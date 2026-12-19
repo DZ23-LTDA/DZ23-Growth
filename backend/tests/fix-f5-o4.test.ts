@@ -17,7 +17,7 @@ import { fingerprintText } from '../api/src/service-orders/orders/order.service.
 import { PRODUTO, fakeSaleV2Backend, shiftId, terminalId } from './helpers/pos-sale-v2-fake.js';
 import { NOTA_3_ITENS_JSON } from './helpers/purchase-xml-entry-fixtures.js';
 
-import type { FiscalImportedProduct, FiscalStockEntries } from '../api/src/fiscal-focus/index.js';
+import type { FiscalImportedProduct } from '../api/src/fiscal-focus/index.js';
 import type { StoredSaleV2 } from '../api/src/pos/sales-v2/index.js';
 import type { ServiceOrderContent } from '../api/src/service-orders/service-order.types.js';
 
@@ -105,22 +105,25 @@ describe('FIX-F5-O4 M3: lote e correlação da importação F2-I2', () => {
     expect(otherExpiry?.stock).toMatchObject({ lotConflict: true });
   });
 
-  it('a entrada anotada leva o PRÓPRIO produto (com o estoque) — sem casar entradas e produtos pela posição', async () => {
+  // F5-L1 (R-F5-01): a importação não anota nem grava entrada de estoque. A garantia de antes (nada casa entrada e produto pela
+  // posição) perdeu o objeto: não há entrada. Fica provado que nenhuma porta de estoque é chamada, mesmo se alguém passar uma.
+  it('F5-L1: a importação não anota entrada de estoque (nenhuma porta é chamada) e o repositório do Postgres não lê estoque', async () => {
     const repository = new InMemoryCatalogRepository();
     const recorded: Array<{ productId: string; sku: string | undefined }> = [];
-    const stock: FiscalStockEntries<unknown> = {
-      async record(_tx, _context, entry) { recorded.push({ productId: entry.productId, sku: entry.product.sku }); },
+    const stock = {
+      async record(_tx: unknown, _context: unknown, entry: { productId: string; product: { sku: string } }) { recorded.push({ productId: entry.productId, sku: entry.product.sku }); },
     };
-    const importer = new CatalogFiscalProductImportRepository({ backend: inMemoryCatalogBackend(repository), ledger: new InMemoryFiscalImportLedger(), stock, audit: async () => undefined });
+    const importer = new CatalogFiscalProductImportRepository({ backend: inMemoryCatalogBackend(repository), ledger: new InMemoryFiscalImportLedger(), audit: async () => undefined, ...{ stock } } as ConstructorParameters<typeof CatalogFiscalProductImportRepository>[0]);
     const products: FiscalImportedProduct[] = [
       { itemNumber: 4, sku: 'B-SINT', name: 'B SINTETICO', quantity: 1, unitPrice: 1 },
       { itemNumber: 2, sku: 'A-SINT', name: 'A SINTETICO', quantity: 2, unitPrice: 1 },
     ];
     const result = await importer.import({ tenantId: 't', companyId: 'c', actorId: 'quem', requestId: 'r' }, '3'.repeat(44), products);
-    expect(recorded).toEqual(result.products.map((item) => ({ productId: item.id, sku: item.sku })));
+    expect(result.products.map((item) => item.sku)).toEqual(['B-SINT', 'A-SINT']);
+    expect(recorded).toEqual([]);
     const repositorySource = source('fiscal-focus/drizzle-fiscal-product-import.repository.ts');
     expect(repositorySource).not.toMatch(/call\.products\[index\]/u);
-    expect(repositorySource).toContain('stockInfoOf(entry.product, entry.quantity');
+    expect(repositorySource).not.toMatch(/stockInfoOf|StockLedger|ledger\.post/u);
   });
 });
 

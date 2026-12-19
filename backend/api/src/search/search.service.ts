@@ -1,10 +1,11 @@
 import { performance } from 'node:perf_hooks';
 
+import { formatQuantityBR } from '../../../shared/src/quantity.js';
 import { decideAccess } from '../access-control/access-policy.js';
 import { accessResourceFor } from '../access-control/workspace-resource-map.js';
 import { titleVisibilities, titleVisibilityFor } from '../finance/ledger/title-visibility.js';
 import { maskPartyCpf, partyDocumentSearchPolicy, shouldMaskPartyDocument } from '../routes/parties/party-access.js';
-import { SEARCH_CURRENT_PHASE, availableSearchTypes, escapeLikePattern, parseSearchQuery } from './search-text.js';
+import { SEARCH_CURRENT_PHASE, SEARCH_STOCK_AVAILABLE_FROM, availableSearchTypes, escapeLikePattern, parseSearchQuery, searchPhaseReached } from './search-text.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { AccessTarget } from '../access-control/access-policy.js';
@@ -125,6 +126,8 @@ const TYPE_SOURCES: Readonly<Record<SearchType, TypeSource>> = Object.freeze({
   finance: { recordResource: null, accessResources: ['finance_receivables', 'finance_payables'], href: '/dashboard/financeiro', param: 'registro', untitled: 'Título sem descrição' },
   // FIX-O7 (P-a): pedido de compra da F5 (`purchase_orders`), dono = quem criou; a tela de Compras abre `?registro=<id do pedido>`.
   purchase: { recordResource: null, accessResources: ['purchases'], href: '/dashboard/compras', param: 'registro', untitled: 'Compra sem número' },
+  // F5-H3: ordem de serviço (`service_orders`), dono = técnico ou vendedor; a tela abre pelo detalhe da OS (o navegador troca o link).
+  service_order: { recordResource: null, accessResources: ['service_orders'], href: '/dashboard/ordens-de-servico', param: 'registro', untitled: 'Ordem de serviço sem número' },
   document: { recordResource: 'documents', accessResources: ['documents'], href: '/dashboard/documentos', param: 'registro', untitled: 'Documento sem título' },
   task: { recordResource: 'tasks', accessResources: ['tasks'], href: '/dashboard/tarefas', param: 'registro', untitled: 'Tarefa sem título' },
   fiscal_document: { recordResource: null, accessResources: ['fiscal'], href: '/dashboard/fiscal', param: 'registro', untitled: 'Nota fiscal' },
@@ -135,13 +138,13 @@ const TYPE_SOURCES: Readonly<Record<SearchType, TypeSource>> = Object.freeze({
 const PARTY_TYPES: ReadonlySet<SearchType> = new Set<SearchType>(['customer', 'supplier']);
 
 /** Tipos que seguem a unidade de negócio do usuário (tarefa em workspace_records; pedido de compra da F5). */
-const UNIT_SCOPED_TYPES: ReadonlySet<SearchType> = new Set<SearchType>(['task', 'purchase']);
+const UNIT_SCOPED_TYPES: ReadonlySet<SearchType> = new Set<SearchType>(['task', 'purchase', 'service_order']);
 
 /**
  * FIX-O7 (P-a): tipos do domínio novo em que o DONO do negócio vê todas as unidades (a regra da lista de pedidos de compra);
  * para qualquer outra pessoa a lista de unidades vai SEMPRE (vazia = só registros sem unidade, nunca "sem filtro").
  */
-const OWNER_SEES_ALL_UNITS: ReadonlySet<SearchType> = new Set<SearchType>(['purchase']);
+const OWNER_SEES_ALL_UNITS: ReadonlySet<SearchType> = new Set<SearchType>(['purchase', 'service_order']);
 
 export type SearchServiceDependencies = {
   repository: SearchRepository;
@@ -156,12 +159,16 @@ export class SearchService {
   private readonly access: SearchAccessPort;
   private readonly now: () => number;
   private readonly available: readonly SearchType[];
+  /** F5-H3: o saldo do produto só vale a partir da F5. */
+  private readonly stockEnabled: boolean;
 
   constructor(dependencies: SearchServiceDependencies) {
     this.repository = dependencies.repository;
     this.access = dependencies.access;
     this.now = dependencies.now ?? (() => performance.now());
-    this.available = availableSearchTypes(dependencies.phase ?? SEARCH_CURRENT_PHASE);
+    const phase = dependencies.phase ?? SEARCH_CURRENT_PHASE;
+    this.available = availableSearchTypes(phase);
+    this.stockEnabled = searchPhaseReached(phase, SEARCH_STOCK_AVAILABLE_FROM);
   }
 
   async search(input: SearchInput): Promise<SearchResponse> {
@@ -177,10 +184,12 @@ export class SearchService {
     });
     if (!access) return done([]);
 
+    // F5-H3: saldo do produto só na fase certa e só para quem vê o estoque da empresa inteira (sem dono por registro).
+    const stockVisible = this.stockEnabled && canViewCompanyStock(input.actorId, access);
     const requested = input.types ? this.available.filter((type) => input.types!.includes(type)) : [...this.available];
     const filters = requested
       .filter((type) => canViewType(input.actorId, access, type))
-      .map((type) => filterFor(type, input, access));
+      .map((type) => filterFor(type, input, access, stockVisible));
     if (filters.length === 0) return done([]);
 
     const candidates = await this.repository.search({
@@ -200,11 +209,19 @@ export class SearchService {
       if (bucket.length >= SEARCH_RESULTS_PER_TYPE) continue;
       if (!canViewRecord(input.actorId, access, candidate)) continue;
       if (OWNER_SEES_ALL_UNITS.has(candidate.type) && !unitVisible(access, input.businessUnitIds, candidate)) continue;
-      bucket.push(toResult(candidate, input.actorId, access));
+      bucket.push(toResult(candidate, input.actorId, access, stockVisible));
       perType.set(candidate.type, bucket);
     }
     return done(requested.flatMap((type) => perType.get(type) ?? []));
   }
+}
+
+/**
+ * F5-H3: o saldo é da empresa (a rota de saldos exige a empresa inteira): vê quem tem "estoque: ver" que NÃO é só dos seus (o estoque
+ * não tem dono por registro; `record: {}` nega a concessão "só os seus").
+ */
+function canViewCompanyStock(actorId: string, access: EffectiveAccess): boolean {
+  return decideAccess(actorId, access, { resource: 'inventory', action: 'view', record: {} }).allowed;
 }
 
 function canViewType(actorId: string, access: EffectiveAccess, type: SearchType): boolean {
@@ -212,8 +229,14 @@ function canViewType(actorId: string, access: EffectiveAccess, type: SearchType)
 }
 
 /** Pistas para o banco estreitar; nunca substituem a decisão por registro (canViewRecord). */
-function filterFor(type: SearchType, input: SearchInput, access: EffectiveAccess): SearchTypeFilter {
+function filterFor(type: SearchType, input: SearchInput, access: EffectiveAccess, stockVisible: boolean): SearchTypeFilter {
   const filter: SearchTypeFilter = { type };
+  // F5-H3: o dono soma todos os depósitos; os outros, os sem unidade e os das unidades da sessão (lista SEMPRE, mesmo vazia).
+  if (type === 'product' && stockVisible) {
+    filter.stock = access.isOwner === true
+      ? { allUnits: true, businessUnitIds: [] }
+      : { allUnits: false, businessUnitIds: [...new Set(input.businessUnitIds)].sort() };
+  }
   if (type === 'finance') {
     // F3-C4: a regra da API de títulos (B5) por direção: "só os seus" por direção e escopo de centro.
     // F3-FIX5: o escopo de centro também vai por direção (antes, o de uma direção filtrava as duas).
@@ -307,9 +330,11 @@ export function recordTarget(candidate: Pick<SearchCandidate, 'data'>): NonNulla
   };
 }
 
-function toResult(candidate: SearchCandidate, actorId: string, access: EffectiveAccess): SearchResult {
+function toResult(candidate: SearchCandidate, actorId: string, access: EffectiveAccess, stockVisible: boolean): SearchResult {
   const source = TYPE_SOURCES[candidate.type];
-  const data = PARTY_TYPES.has(candidate.type) ? withPartyDocument(candidate, actorId, access) : candidate.data;
+  const base = PARTY_TYPES.has(candidate.type) ? withPartyDocument(candidate, actorId, access) : candidate.data;
+  // O saldo nunca sai sem a permissão, mesmo que o repositório o mande.
+  const data = candidate.type === 'product' && !stockVisible && 'onHandMilli' in base ? { ...base, onHandMilli: undefined } : base;
   const { title, subtitle } = describe(candidate.type, data);
   return {
     type: candidate.type,
@@ -354,6 +379,11 @@ const STATUS_LABELS: Readonly<Record<string, string>> = Object.freeze({
   ativo: 'Ativo', suspenso: 'Suspenso', encerrado: 'Encerrado',
 });
 
+/** F5-H3: situação da ordem de serviço como a tela mostra. */
+const SERVICE_ORDER_STATUS_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  aberta: 'Aberta', agendada: 'Agendada', em_execucao: 'Em execução', aguardando_aceite: 'Aguardando aceite', concluida: 'Concluída', faturada: 'Faturada', cancelada: 'Cancelada',
+});
+
 /** "Orçamento nº 12 · João da Silva" (sem pessoa: só "Orçamento nº 12"). */
 function numbered(label: string | undefined, number: string | undefined, partyName: string | undefined): string | undefined {
   if (!label || !number) return undefined;
@@ -379,7 +409,18 @@ function describe(type: SearchType, data: Record<string, unknown>): { title: str
     case 'product': {
       const sku = field('sku');
       const service = field('itemType') === 'servico' ? 'Serviço' : undefined;
-      return { title: field('name') ?? field('title'), subtitle: sku && service ? `${sku} · ${service}` : sku ?? service };
+      // F5-H3: saldo em mãos (milésimos inteiros do servidor), só quando o repositório mandou e a pessoa pode ver (serviço não tem).
+      const onHand = data.onHandMilli;
+      const stock = typeof onHand === 'number' && Number.isSafeInteger(onHand) && onHand >= 0 ? `Saldo ${formatQuantityBR(onHand)}` : undefined;
+      const extra = service ?? stock;
+      return { title: field('name') ?? field('title'), subtitle: sku && extra ? `${sku} · ${extra}` : sku ?? extra };
+    }
+    case 'service_order': {
+      // F5-H3: "Ordem de serviço OS-000012" e "Cliente · Situação" (sem cliente, só a situação).
+      const number = field('number');
+      const status = SERVICE_ORDER_STATUS_LABELS[field('status') ?? ''];
+      const party = field('partyName');
+      return { title: number ? `Ordem de serviço ${number}` : undefined, subtitle: party && status ? `${party} · ${status}` : party ?? status };
     }
     case 'sale': {
       const kind = field('kind');

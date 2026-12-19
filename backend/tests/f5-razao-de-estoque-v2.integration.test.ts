@@ -582,15 +582,25 @@ describeWithDatabase('F5-B1: razão de estoque v2 no Postgres real', () => {
       expect(error).toMatchObject({ code: '23505', constraint: 'uq_inventory_stock_movements_effect_key_v2' });
     });
 
-    it('a mesma effect_key em dois produtos legados (sem depósito) continua aceita', async () => {
-      const result = await asApp(A, async () => {
-        for (const product of [items.plain, items.other]) {
-          await app.query(`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, effect_key, created_by)
-            VALUES (gen_random_uuid(), $1, $2, $3, 'pos_sale', -1, 5, 4, 'pdv:mesma-chave-sintetica', 'teste')`, [A.tenantId, A.companyId, product]);
-        }
-        return (await app.query("SELECT count(*)::int AS total FROM public.inventory_stock_movements WHERE effect_key = 'pdv:mesma-chave-sintetica'")).rows[0];
-      });
-      expect(result).toEqual({ total: 2 });
+    // F5-L1 (antigo → novo): antes, o app gravava movimento legado (sem depósito) e a mesma effect_key em dois produtos era
+    // aceita. Desde o corte, o app não grava movimento sem depósito (INVENTORY_LOCATION_REQUIRED); a forma legada só entra
+    // pelo migrador (manutenção, numa transação desfeita aqui), e para ela a unicidade da effect_key do caminho novo não vale.
+    it('F5-L1: movimento legado (sem depósito) do app é recusado, mesmo com effect_key repetida; pelo migrador, a mesma effect_key em dois produtos legados continua aceita', async () => {
+      const legacyMove = (client: Client, product: string) => client.query(`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, effect_key, created_by)
+        VALUES (gen_random_uuid(), $1, $2, $3, 'pos_sale', -1, 5, 4, 'pdv:mesma-chave-sintetica', 'teste')`, [A.tenantId, A.companyId, product]);
+      const refused = await errorOf(asApp(A, () => legacyMove(app, items.plain)));
+      expect(refused).toMatchObject({ code: '23514', message: 'INVENTORY_LOCATION_REQUIRED', hint: 'DZ23_INVENTORY_LOCATION_REQUIRED' });
+      await admin.query('BEGIN');
+      try {
+        await adminScope(A);
+        for (const product of [items.plain, items.other]) await legacyMove(admin, product);
+        const result = (await admin.query("SELECT count(*)::int AS total FROM public.inventory_stock_movements WHERE effect_key = 'pdv:mesma-chave-sintetica'")).rows[0];
+        expect(result).toEqual({ total: 2 });
+      } finally {
+        await admin.query('ROLLBACK');
+      }
+      expect(await asApp(A, async () => (await app.query("SELECT count(*)::int AS total FROM public.inventory_stock_movements WHERE effect_key = 'pdv:mesma-chave-sintetica'")).rows[0]))
+        .toEqual({ total: 0 });
     });
 
     it('estorno do mesmo movimento duas vezes é recusado pelo banco', async () => {
@@ -659,20 +669,38 @@ describeWithDatabase('F5-B1: razão de estoque v2 no Postgres real', () => {
       expect(stored).toEqual({ stock: '2.000', value: '2000' });
     });
 
-    it('movimento legado sem depósito continua aceito até o corte (o valor não muda)', async () => {
-      await asApp(A, async () => {
+    // F5-L1 (antigo → novo): "movimento legado sem depósito continua aceito até o corte" — o corte chegou. O app não grava mais
+    // movimento sem depósito (INVENTORY_LOCATION_REQUIRED, 23514) e nada muda no saldo; o migrador ainda grava a forma legada
+    // (manutenção, numa transação desfeita aqui) e ela continua conferida pelo CHECK da forma legada.
+    it('F5-L1: movimento sem depósito é recusado para o app (o saldo e o valor não mudam); a forma legada só pelo migrador, ainda conferida', async () => {
+      const before = await asApp(A, async () => (await app.query('SELECT stock::text, stock_value_cents::text AS value FROM public.inventory_item_stock WHERE product_id = $1', [items.plain])).rows[0]);
+      expect(before).toEqual({ stock: '2.000', value: '2000' });
+      const refused = await errorOf(asApp(A, async () => {
         await app.query(`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, effect_key, created_by)
           VALUES (gen_random_uuid(), $1, $2, $3, 'pos_sale', -1, 2, 1, $4, 'teste')`, [A.tenantId, A.companyId, items.plain, `pdv-legado:${randomUUID()}`]);
         await app.query('UPDATE public.inventory_item_stock SET stock = 1 WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3', [A.tenantId, A.companyId, items.plain]);
         await app.query('SET CONSTRAINTS ALL IMMEDIATE');
-      }, true);
+      }, true));
+      expect(refused).toMatchObject({ code: '23514', message: 'INVENTORY_LOCATION_REQUIRED' });
       const stored = await asApp(A, async () => (await app.query('SELECT stock::text, stock_value_cents::text AS value FROM public.inventory_item_stock WHERE product_id = $1', [items.plain])).rows[0]);
-      // O caminho antigo mexe só na quantidade; a conferência da B2 acusa a diferença (é o certo, ADR-0007 §2.12).
-      expect(stored).toEqual({ stock: '1.000', value: '2000' });
-      // Legado não leva valor, depósito, lote nem vínculo de estorno.
-      const shaped = await errorOf(asApp(A, () => app.query(`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, value_cents, created_by)
-        VALUES (gen_random_uuid(), $1, $2, $3, 'entry', 1, 1, 2, 100, 'teste')`, [A.tenantId, A.companyId, items.other])));
-      expect(shaped).toMatchObject({ code: '23514', constraint: 'inventory_stock_movements_legacy_shape_check' });
+      expect(stored).toEqual(before);
+      // Sem depósito e com valor: para o app, a recusa é a do corte (o gatilho roda antes do CHECK).
+      const insertShaped = (client: Client) => client.query(`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, value_cents, created_by)
+        VALUES (gen_random_uuid(), $1, $2, $3, 'entry', 1, 1, 2, 100, 'teste')`, [A.tenantId, A.companyId, items.other]);
+      expect(await errorOf(asApp(A, () => insertShaped(app)))).toMatchObject({ code: '23514', message: 'INVENTORY_LOCATION_REQUIRED' });
+      await admin.query('BEGIN');
+      try {
+        await adminScope(A);
+        // Legado não leva valor, depósito, lote nem vínculo de estorno: o migrador esbarra no CHECK da forma legada.
+        await admin.query('SAVEPOINT forma');
+        expect(await errorOf(insertShaped(admin))).toMatchObject({ code: '23514', constraint: 'inventory_stock_movements_legacy_shape_check' });
+        await admin.query('ROLLBACK TO SAVEPOINT forma');
+        // Na forma legada (só quantidade), o migrador grava.
+        await admin.query(`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, effect_key, created_by)
+          VALUES (gen_random_uuid(), $1, $2, $3, 'pos_sale', -1, 2, 1, $4, 'teste')`, [A.tenantId, A.companyId, items.plain, `pdv-legado:${randomUUID()}`]);
+      } finally {
+        await admin.query('ROLLBACK');
+      }
     });
 
     it('reserved + blocked maior que on_hand é recusado', async () => {

@@ -92,3 +92,46 @@ export class ResourceMovedError extends Error {
 export function assertWorkspaceResourceNotMoved(resource: string): void {
   if (isRetiredWorkspaceResource(resource)) throw new ResourceMovedError(resource);
 }
+
+/**
+ * F5-L1: pedidos de compra e agendamentos ganharam domínio próprio (F5-C1 e F5-E2). A ESCRITA no JSON antigo saiu (criar,
+ * editar e excluir respondem 410 RESOURCE_MOVED com o caminho novo em `details.next`, depois do perfil e antes do corpo,
+ * do módulo e do banco; o banco também recusa, gatilho da migração 20261213001200). A LEITURA continua ("Registros do
+ * sistema anterior") até a dona decidir.
+ */
+export const F5_WRITE_RETIRED_WORKSPACE_RESOURCES = ['purchases', 'calendar'] as const satisfies readonly WorkspaceRecordResource[];
+
+export type F5WriteRetiredResource = typeof F5_WRITE_RETIRED_WORKSPACE_RESOURCES[number];
+
+/** Para onde a escrita de cada recurso foi (o `next` do 410). */
+export const F5_WRITE_RETIRED_DESTINATIONS: Readonly<Record<F5WriteRetiredResource, string>> = Object.freeze({
+  purchases: '/api/purchases/orders',
+  calendar: '/api/appointments',
+});
+
+const F5_WRITE_RETIRED: ReadonlySet<string> = new Set(F5_WRITE_RETIRED_WORKSPACE_RESOURCES);
+
+export function isF5WriteRetiredResource(resource: string): resource is F5WriteRetiredResource {
+  return F5_WRITE_RETIRED.has(resource);
+}
+
+/** 410 da escrita antiga de compras e agenda: `details.next` (padrão da F4-L1) e `details.movedTo` (padrão da F2-I3). */
+export class ResourceWriteMovedError extends Error {
+  readonly code = 'RESOURCE_MOVED';
+  readonly statusCode = 410;
+  readonly details: { resource: F5WriteRetiredResource; next: string; movedTo: string };
+
+  constructor(resource: F5WriteRetiredResource) {
+    const next = F5_WRITE_RETIRED_DESTINATIONS[resource];
+    super(resource === 'purchases'
+      ? `Pedidos de compra não são mais gravados aqui: use Compras (${next}). Os pedidos do sistema anterior continuam para consulta.`
+      : `A agenda não é mais gravada aqui: use a Agenda (${next}). Os compromissos do sistema anterior continuam para consulta.`);
+    this.name = 'ResourceWriteMovedError';
+    this.details = { resource, next, movedTo: next };
+  }
+}
+
+/** Lança o 410 da escrita antiga (compras e agenda, F5-L1); a leitura não passa por aqui. */
+export function assertWorkspaceResourceWritable(resource: string): void {
+  if (isF5WriteRetiredResource(resource)) throw new ResourceWriteMovedError(resource);
+}

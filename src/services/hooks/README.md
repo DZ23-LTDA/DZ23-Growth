@@ -60,7 +60,6 @@ Hooks disponíveis (barrel em `src/services/hooks/index.ts`):
 | Contracts       | `useContracts`     | `useContractsHooks.*`          |
 | Agents          | `useAgents`        | `useAgentsHooks.*`             |
 | Knowledge Base  | `useKnowledgeBase` | `useKnowledgeHooks.*`          |
-| Purchases       | `usePurchases`     | `usePurchasesHooks.*`          |
 | WhatsApp        | `useWhatsapp`      | `useWhatsappHooks.*`           |
 
 ---

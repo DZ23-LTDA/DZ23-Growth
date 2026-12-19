@@ -15,7 +15,8 @@ import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
  * F5-B2 — migração 20261213000370_f5_razao_subtransacao.sql no Postgres real (risco registrado pela F5-B1):
  *   - movimento gravado dentro de SAVEPOINT LIBERADO é aceito no commit pelos dois gatilhos adiados (empresa e depósito × lote);
  *   - dentro de SAVEPOINT DESFEITO não deixa rastro (nem movimento, nem saldo) e o commit passa;
- *   - o caminho antigo continua: movimento do caminho novo e do legado (F2) na transação principal;
+ *   - o caminho novo na transação principal; F5-L1: o legado (sem depósito) do app é recusado (INVENTORY_LOCATION_REQUIRED) e só o
+ *     migrador grava a forma legada, que o gatilho da F2 continua conferindo pela transação de topo (com e sem savepoint);
  *   - saldo sem movimento continua recusado (com e sem savepoint);
  *   - a coluna ledger_xact_id é carimbada pelo banco (valor enviado pelo app é sobrescrito) e é a da transação de TOPO;
  *   - ciclo up → down → up da 000370 numa transação desfeita.
@@ -156,7 +157,13 @@ describeWithDatabase('F5-B2: razão de estoque × ponto de salvamento (Postgres 
     expect(await onHand()).toBe('6.000');
   });
 
-  it('caminho antigo continua: movimento do caminho novo e do legado (F2) na transação principal', async () => {
+  /*
+   * F5-L1 (antigo → novo): "o caminho antigo continua" — o corte chegou. O app não grava mais movimento legado (sem depósito):
+   * INVENTORY_LOCATION_REQUIRED (23514), com e sem savepoint, e o saldo não muda. A forma legada só entra pelo migrador
+   * (manutenção); para ela, o gatilho da F2 continua conferindo pela transação de TOPO, com e sem savepoint (a garantia
+   * original deste caso). O migrador confirma (COMMIT), como o app fazia antes: os casos seguintes partem do mesmo saldo (6).
+   */
+  it('F5-L1: caminho novo na transação principal; legado do app recusado (com e sem savepoint); legado pelo migrador conferido pela transação de topo', async () => {
     const key = `principal-${randomUUID()}`;
     expect(await failureOf(async () => {
       await begin();
@@ -164,23 +171,43 @@ describeWithDatabase('F5-B2: razão de estoque × ponto de salvamento (Postgres 
       await app.query('COMMIT');
     })).toBeNull();
     expect(await position()).toEqual({ stock: '8.000', value: '800' });
-    // Legado (sem depósito, só quantidade): o gatilho da F2 também confere pela transação de topo — com e sem savepoint.
+    // Legado (sem depósito, só quantidade): saída de 1 sobre o saldo atual, no cliente dado, numa transação já aberta.
+    const legacyOutput = async (client: Client, savepoint: boolean, legacyKey: string) => {
+      if (savepoint) await client.query('SAVEPOINT legado');
+      const current = await client.query<{ stock: string }>('SELECT stock::text AS stock FROM public.inventory_item_stock WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3 FOR UPDATE',
+        [scope.tenantId, scope.companyId, productId]);
+      const before = Number(current.rows[0]!.stock);
+      await client.query(
+        `INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, effect_key, reason, created_by)
+         VALUES ($1, $2, $3, $4, 'output', -1, $5, $6, $7, 'Saída legada SINTETICO', 'teste')`,
+        [randomUUID(), scope.tenantId, scope.companyId, productId, before, before - 1, legacyKey]);
+      await client.query('UPDATE public.inventory_item_stock SET stock = $4 WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3', [scope.tenantId, scope.companyId, productId, before - 1]);
+      if (savepoint) await client.query('RELEASE SAVEPOINT legado');
+      await client.query('COMMIT');
+    };
     for (const savepoint of [false, true]) {
-      const legacyKey = `legado-${savepoint ? 'sp' : 'principal'}-${randomUUID()}`;
-      expect(await failureOf(async () => {
+      const legacyKey = `legado-app-${savepoint ? 'sp' : 'principal'}-${randomUUID()}`;
+      const refused = await failureOf(async () => {
         await begin();
-        if (savepoint) await app.query('SAVEPOINT legado');
-        const current = await app.query<{ stock: string }>('SELECT stock::text AS stock FROM public.inventory_item_stock WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3 FOR UPDATE',
-          [scope.tenantId, scope.companyId, productId]);
-        const before = Number(current.rows[0]!.stock);
-        await app.query(
-          `INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, effect_key, reason, created_by)
-           VALUES ($1, $2, $3, $4, 'output', -1, $5, $6, $7, 'Saída legada SINTETICO', 'teste')`,
-          [randomUUID(), scope.tenantId, scope.companyId, productId, before, before - 1, legacyKey]);
-        await app.query('UPDATE public.inventory_item_stock SET stock = $4 WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3', [scope.tenantId, scope.companyId, productId, before - 1]);
-        if (savepoint) await app.query('RELEASE SAVEPOINT legado');
-        await app.query('COMMIT');
-      })).toBeNull();
+        await legacyOutput(app, savepoint, legacyKey);
+      });
+      expect(refused).toMatchObject({ code: '23514', message: 'INVENTORY_LOCATION_REQUIRED' });
+      expect(await movementsWithKey(legacyKey)).toBe(0);
+    }
+    expect(await position()).toEqual({ stock: '8.000', value: '800' });
+    for (const savepoint of [false, true]) {
+      const legacyKey = `legado-migrador-${savepoint ? 'sp' : 'principal'}-${randomUUID()}`;
+      let failure: { code?: string; message: string } | null = null;
+      try {
+        await admin.query('BEGIN');
+        await adminCompanyScope(admin, scope, true);
+        await legacyOutput(admin, savepoint, legacyKey);
+      } catch (error) {
+        await admin.query('ROLLBACK').catch(() => undefined);
+        failure = { code: (error as { code?: string }).code, message: (error as Error).message };
+      }
+      expect(failure).toBeNull();
+      expect(await movementsWithKey(legacyKey)).toBe(1);
     }
     expect((await position())?.stock).toBe('6.000');
   });

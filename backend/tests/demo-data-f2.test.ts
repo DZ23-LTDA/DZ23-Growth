@@ -27,14 +27,15 @@ const of = (fixtures: readonly DemoFixture[], resource: DemoFixture['resource'])
 describe('demonstração no domínio novo (F2-I1)', () => {
   it('recursos: pessoas, itens, oportunidades e orçamentos no domínio novo; tarefas e compromissos nos registros', () => {
     expect([...DEMO_DOMAIN_RESOURCES].sort()).toEqual(['catalog_items', 'crm_opportunities', 'parties', 'sales_quotes']);
-    expect([...DEMO_WORKSPACE_RESOURCES].sort()).toEqual(['calendar', 'tasks']);
+    // F5-L1: compromisso não é mais gravado no JSON antigo de agenda (a agenda é a tabela appointments).
+    expect([...DEMO_WORKSPACE_RESOURCES].sort()).toEqual(['tasks']);
     expect([...DEMO_RESOURCES].sort()).toEqual([...DEMO_DOMAIN_RESOURCES, ...DEMO_WORKSPACE_RESOURCES].sort());
     for (const legacy of ['contacts', 'products', 'deals', 'finance', 'pos-quotes']) expect(DEMO_RESOURCES as readonly string[]).not.toContain(legacy);
-    expect(DEMO_COUNTS).toEqual({ parties: 5, catalog_items: 5, tasks: 3, calendar: 2, crm_opportunities: 3, sales_quotes: 2 });
-    expect(DEMO_RECORD_TOTAL).toBe(20);
+    expect(DEMO_COUNTS).toEqual({ parties: 5, catalog_items: 5, tasks: 3, crm_opportunities: 3, sales_quotes: 2 });
+    expect(DEMO_RECORD_TOTAL).toBe(18);
   });
 
-  it.each(BUSINESS_BRANCHES)('ramo %s: 20 registros; nenhuma venda e nenhum título', (branch) => {
+  it.each(BUSINESS_BRANCHES)('ramo %s: 18 registros; nenhuma venda e nenhum título', (branch) => {
     const fixtures = demoFixturesFor(branch, NOW);
     expect(fixtures).toHaveLength(DEMO_RECORD_TOTAL);
     for (const resource of DEMO_RESOURCES) expect(of(fixtures, resource), resource).toHaveLength(DEMO_COUNTS[resource]);

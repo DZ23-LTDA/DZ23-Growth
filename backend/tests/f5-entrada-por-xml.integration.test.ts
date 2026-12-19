@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit-trail/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { DrizzleFiscalProductImportRepository, FiscalFocusError, parseReceivedInvoiceProducts } from '../api/src/fiscal-focus/index.js';
+import { DrizzleFiscalProductImportRepository, parseReceivedInvoiceProducts } from '../api/src/fiscal-focus/index.js';
 import { PostgresInventoryReconciliationSource, PostgresStockLedgerRepository, StockLedgerService, findDivergences } from '../api/src/inventory/ledger/index.js';
 import { PurchaseOrderService } from '../api/src/purchases/orders/order.service.js';
 import { postgresPurchaseBackend } from '../api/src/purchases/purchases.backend.js';
@@ -33,8 +33,8 @@ import type { XmlEntryChoiceInput } from '../api/src/purchases/xml-entry/index.j
  *     origem xml (C2) com as linhas e o custo do XML (vProd, rateio exato) → razão (três saldos, movimento com depósito) →
  *     entrada da nota em purchase_xml_entries; lote do rastro; conta da nota reaproveitada;
  *   - uma nota = uma entrada: duas confirmações simultâneas (conexões diferentes) → uma; mesma chave de acesso em outra
- *     empresa → independente; a importação F2-I2 passa pelo razão e divide a mesma chave com a entrada por XML (409 nos dois
- *     sentidos); repetição da importação não entra de novo; conferência do estoque sem divergência;
+ *     empresa → independente; desde a F5-L1 a importação F2-I2 só cadastra no catálogo (sem movimento, saldo nem custo de
+ *     estoque, sem ocupar a chave): a nota importada entra por XML uma vez só; conferência do estoque sem divergência;
  *   - RLS, só inserção, gatilhos (recebimento xml sem entrada não fecha; item do XML em recebimento manual), semeio das
  *     importações F2-I2 já feitas e o ciclo up → down → up (com e sem transação, com dado).
  */
@@ -360,7 +360,17 @@ describeWithDatabase('F5-C3: entrada por XML no PostgreSQL (duas conexões de dz
     }
   });
 
-  it('importação F2-I2 passa pelo razão: empresa, unidade e depósito sobem juntos e o movimento tem depósito; repetida com a mesma chave não entra duas vezes', async () => {
+  /*
+   * F5-L1 (R-F5-01, ADR-0007 P-06), antigo → novo: até a L1 a importação F2-I2 da nota recebida passava pelo razão (movimento
+   * 'nota_importada' com depósito, custo do item, entrada 'importacao_produtos' que ocupava a "uma entrada por nota"). Desde o
+   * corte ela SÓ cadastra ou vincula os produtos no catálogo: nenhum movimento, saldo, lote ou custo de estoque, e a nota fica
+   * livre para a entrada por XML — a ÚNICA porta de estoque vinda de nota. Os quatro testes abaixo provam isso no lugar das
+   * provas antigas (razão pela importação; zero divergência; mesmo custo pelos dois caminhos; uma entrada entre os dois).
+   */
+  const movementsOfImport = (scope: PurchaseScope, importKey: string) => sql<{ n: number }>(scope, `SELECT count(*)::int AS n FROM public.inventory_stock_movements AS m
+    WHERE m.tenant_id = $1 AND m.company_id = $2 AND (m.effect_key LIKE $3 OR m.origin_kind = 'nota_importada')`, [scope.tenantId, scope.companyId, `fiscal-import:${importKey}:%`]);
+
+  it('F5-L1: importação F2-I2 só cadastra no catálogo — nenhum movimento, saldo ou custo de estoque; repetida devolve o gravado; a nota não ocupa a entrada', async () => {
     const importer = new DrizzleFiscalProductImportRepository(database, async (events, tx) => {
       for (const event of events) await auditService.recordInTransaction(auditRequest, { ...event, scope: A, actorId: 'importador-c3' }, tx);
     });
@@ -368,75 +378,97 @@ describeWithDatabase('F5-C3: entrada por XML no PostgreSQL (duas conexões de dz
     const products = parseReceivedInvoiceProducts(payload);
     const context = { tenantId: A.tenantId, companyId: A.companyId, actorId: 'importador-c3', requestId: 'req-f5-c3-f2i2' };
     const importKey = keyFor(50);
+    const stockBefore = await sql(A, 'SELECT stock::text AS stock, stock_value_cents::text AS value FROM public.inventory_item_stock WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3',
+      [A.tenantId, A.companyId, ids.paraf]);
+    // Antes: 10,000 da entrada por XML (2750); a importação somava 5,000 (1250). Agora o saldo não muda.
+    expect(stockBefore).toEqual([{ stock: '10.000', value: '2750' }]);
     const first = await importer.import(context, importKey, products, ids.unitA);
-    expect(first).toMatchObject({ replayed: false, updated: 1 });
+    expect(first).toMatchObject({ replayed: false, updated: 1, products: [{ id: ids.paraf, sku: 'PARAF-SINT-01' }] });
     const replay = await importer.import(context, importKey, products, ids.unitA);
-    expect(replay).toMatchObject({ replayed: true });
-    const movement = await sql<{ qty: string; value: string; location: string; origin: string; effect: string; unit: string | null }>(A, `
-      SELECT m.quantity::text AS qty, m.value_cents::text AS value, m.location_id::text AS location, m.origin_kind AS origin, m.effect_key AS effect, m.business_unit_id::text AS unit
-        FROM public.inventory_stock_movements AS m WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.effect_key LIKE 'fiscal-import:%'`, [A.tenantId, A.companyId]);
-    expect(movement).toEqual([{ qty: '5.000', value: '1250', location: expect.any(String), origin: 'nota_importada', effect: `fiscal-import:${importKey}:1`, unit: ids.unitA }]);
-    const unitLocation = movement[0]!.location;
-    expect(await sql(A, 'SELECT business_unit_id::text AS unit FROM public.inventory_locations WHERE id = $1::uuid', [unitLocation])).toEqual([{ unit: ids.unitA }]);
-    expect(await sql(A, 'SELECT stock::text AS stock FROM public.inventory_stock_balances WHERE tenant_id = $1 AND company_id = $2 AND business_unit_id = $3::uuid AND product_id = $4::uuid',
-      [A.tenantId, A.companyId, ids.unitA, ids.paraf])).toEqual([{ stock: '5.000' }]);
-    expect(await sql(A, 'SELECT on_hand::text AS qty FROM public.inventory_location_balances WHERE tenant_id = $1 AND company_id = $2 AND location_id = $3::uuid AND product_id = $4::uuid',
-      [A.tenantId, A.companyId, unitLocation, ids.paraf])).toEqual([{ qty: '5.000' }]);
-    // A empresa somou: 10,000 do XML + 5,000 da importação; valor 2750 + 1250.
+    expect(replay).toMatchObject({ replayed: true, updated: 1 });
+    expect(await movementsOfImport(A, importKey)).toEqual([{ n: 0 }]);
     expect(await sql(A, 'SELECT stock::text AS stock, stock_value_cents::text AS value FROM public.inventory_item_stock WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3',
-      [A.tenantId, A.companyId, ids.paraf])).toEqual([{ stock: '15.000', value: '4000' }]);
-    expect(await sql(A, "SELECT kind, fiscal_product_import_id IS NOT NULL AS has_import FROM public.purchase_xml_entries WHERE tenant_id = $1 AND company_id = $2 AND access_key = $3",
-      [A.tenantId, A.companyId, importKey])).toEqual([{ kind: 'importacao_produtos', has_import: true }]);
+      [A.tenantId, A.companyId, ids.paraf])).toEqual(stockBefore);
+    // Nem a unidade da importação ganha saldo (antes: 5,000 na unidade e no depósito da unidade).
+    expect(await sql(A, 'SELECT count(*)::int AS n FROM public.inventory_stock_balances WHERE tenant_id = $1 AND company_id = $2 AND business_unit_id = $3::uuid AND product_id = $4::uuid',
+      [A.tenantId, A.companyId, ids.unitA, ids.paraf])).toEqual([{ n: 0 }]);
+    // A importação fica registrada (idempotência pela chave), mas não ocupa a "uma entrada por nota".
+    expect(await sql(A, 'SELECT count(*)::int AS n FROM public.purchase_xml_entries WHERE tenant_id = $1 AND company_id = $2 AND access_key = $3',
+      [A.tenantId, A.companyId, importKey])).toEqual([{ n: 0 }]);
+    await adminCompanyScope(admin, A);
+    await admin.query("SELECT set_config('dz23.business_unit_ids', $1, false)", [ids.unitA]);
+    try {
+      // Junção O9: a importação pós-corte grava o marcador próprio 'focus_nfe_catalogo' (só catálogo): o semeio da 000700, que conta
+      // as importações antigas 'focus_nfe' (que gravavam estoque), não a trata como entrada se a 000700 for desfeita e refeita.
+      expect((await admin.query('SELECT business_unit_id::text AS unit, provider_id FROM public.fiscal_received_product_imports WHERE tenant_id = $1 AND company_id = $2 AND access_key = $3',
+        [A.tenantId, A.companyId, importKey])).rows).toEqual([{ unit: ids.unitA, provider_id: 'focus_nfe_catalogo' }]);
+    } finally {
+      await admin.query("SELECT set_config('dz23.business_unit_ids', '', false)");
+    }
   });
 
-  it('importação F2-I2 sem unidade (empresa B) seguida da conferência do estoque → zero divergência (antes da C3, a importação gravava por fora e divergia)', async () => {
+  it('F5-L1: importação F2-I2 sem unidade (empresa B) não grava estoque; a conferência do estoque continua sem divergência', async () => {
     const importer = new DrizzleFiscalProductImportRepository(database, async (events, tx) => {
       for (const event of events) await auditService.recordInTransaction(auditRequest, { ...event, scope: B, actorId: 'importador-c3' }, tx);
     });
+    const movementsBefore = await sql(B, 'SELECT count(*)::int AS n FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2', [B.tenantId, B.companyId]);
     const result = await importer.import({ tenantId: B.tenantId, companyId: B.companyId, actorId: 'importador-c3', requestId: 'req-f5-c3-f2i2-b' }, keyFor(70),
       parseReceivedInvoiceProducts({ items: [{ codigo_produto: 'PARAF-SINT-01', descricao: 'Parafuso SINTETICO', quantidade_comercial: '2.0000', valor_unitario_comercial: '3.00',
         valor_bruto: '6.00' }] }));
     expect(result).toMatchObject({ replayed: false, updated: 1 });
-    expect(await sql(B, `SELECT (m.location_id = $3::uuid) AS principal, m.value_cents::text AS value, m.movement_type AS kind FROM public.inventory_stock_movements AS m
-      WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.effect_key LIKE 'fiscal-import:%'`, [B.tenantId, B.companyId, ids.locationB]))
-      .toEqual([{ principal: true, value: '600', kind: 'entry' }]);
+    // Antes: um movimento 'entry' de 600 no depósito principal. Agora: nenhum movimento novo na empresa.
+    expect(await movementsOfImport(B, keyFor(70))).toEqual([{ n: 0 }]);
+    expect(await sql(B, 'SELECT count(*)::int AS n FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2', [B.tenantId, B.companyId])).toEqual(movementsBefore);
     expect(findDivergences(await new PostgresInventoryReconciliationSource(database).snapshot(B))).toEqual([]);
   });
 
-  it('FIX-F5-O4 M3: a mesma nota (desconto, frete, seguro, IPI, ST) pela entrada por XML (empresa A) e pela importação F2-I2 (empresa B) dá o MESMO custo no razão', async () => {
+  it('F5-L1 (FIX-F5-O4 M3): a mesma nota (desconto, frete, seguro, IPI, ST) dá o MESMO custo no razão nas duas empresas — pela entrada por XML; a importação F2-I2 não grava custo', async () => {
     const importer = new DrizzleFiscalProductImportRepository(database, async (events, tx) => {
       for (const event of events) await auditService.recordInTransaction(auditRequest, { ...event, scope: B, actorId: 'importador-fixo4' }, tx);
     });
     const importKey = keyFor(80);
     await importer.import({ tenantId: B.tenantId, companyId: B.companyId, actorId: 'importador-fixo4', requestId: 'req-fixo4-m3' }, importKey,
       parseReceivedInvoiceProducts(NOTA_3_ITENS_JSON));
-    const viaXml = await sql<{ item: number; cost: string }>(A, `SELECT l.xml_item_number AS item, l.cost_cents::text AS cost FROM public.purchase_receipt_lines AS l
+    const viaXml = (scope: PurchaseScope) => sql<{ item: number; cost: string }>(scope, `SELECT l.xml_item_number AS item, l.cost_cents::text AS cost FROM public.purchase_receipt_lines AS l
       JOIN public.purchase_receipts AS r ON r.tenant_id = l.tenant_id AND r.company_id = l.company_id AND r.id = l.receipt_id
       JOIN public.fiscal_received_documents AS d ON d.id = r.received_fiscal_document_id
-      WHERE r.tenant_id = $1 AND r.company_id = $2 AND d.access_key = $3 ORDER BY l.xml_item_number`, [A.tenantId, A.companyId, KEY_3_ITENS]);
-    const viaImport = await sql<{ item: number; cost: string }>(B, `SELECT m.origin_line_id::int AS item, m.value_cents::text AS cost FROM public.inventory_stock_movements AS m
-      WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.effect_key LIKE $3 ORDER BY m.origin_line_id::int`, [B.tenantId, B.companyId, `fiscal-import:${importKey}:%`]);
-    expect(viaXml).toEqual([{ item: 1, cost: '2750' }, { item: 2, cost: '1498' }, { item: 3, cost: '322' }]);
-    expect(viaImport).toEqual(viaXml);
+      WHERE r.tenant_id = $1 AND r.company_id = $2 AND d.access_key = $3 ORDER BY l.xml_item_number`, [scope.tenantId, scope.companyId, KEY_3_ITENS]);
+    const ledgerCost = (scope: PurchaseScope) => sql<{ cost: string }>(scope, `SELECT COALESCE(sum(m.value_cents), 0)::text AS cost FROM public.inventory_stock_movements AS m
+      JOIN public.purchase_receipts AS r ON r.tenant_id = m.tenant_id AND r.company_id = m.company_id AND r.id::text = m.origin_id::text
+      JOIN public.fiscal_received_documents AS d ON d.id = r.received_fiscal_document_id
+      WHERE m.tenant_id = $1 AND m.company_id = $2 AND m.origin_kind = 'purchase_receipt' AND d.access_key = $3`, [scope.tenantId, scope.companyId, KEY_3_ITENS]);
+    // Antes: A pela entrada por XML e B pela importação. Agora as duas pela entrada por XML (B entrou no teste das duas empresas).
+    expect(await viaXml(A)).toEqual([{ item: 1, cost: '2750' }, { item: 2, cost: '1498' }, { item: 3, cost: '322' }]);
+    expect(await viaXml(B)).toEqual(await viaXml(A));
+    expect(await ledgerCost(A)).toEqual([{ cost: '4570' }]);
+    expect(await ledgerCost(B)).toEqual(await ledgerCost(A));
+    expect(await movementsOfImport(B, importKey)).toEqual([{ n: 0 }]);
     expect(findDivergences(await new PostgresInventoryReconciliationSource(database).snapshot(B))).toEqual([]);
   });
 
-  it('nota que entrou pela F2-I2 não entra de novo por XML, e vice-versa (uma entrada por nota entre os dois caminhos)', async () => {
+  it('F5-L1: nota importada pela F2-I2 entra por XML (uma vez só); nota que entrou por XML ainda pode ser importada no catálogo, sem estoque', async () => {
     const service = entriesOn(database);
+    // Antes: a nota da importação F2-I2 (chave do primeiro teste da F2-I2) era recusada aqui com enteredBy 'importacao_produtos'.
     const viaImport = await received(A, ids.establishmentA, keyFor(50), cx12With(keyFor(50)));
-    const refused = await service.preview(ctx(A, 'estoquista-c3'), { receivedDocumentId: viaImport, locationId: ids.locationA }).then(() => null, (error: unknown) => error);
-    expect(refused).toMatchObject({ code: 'PURCHASE_XML_ALREADY_ENTERED', details: { enteredBy: 'importacao_produtos' } });
-    // Entrou por XML (chave da cx12, teste da corrida): a importação F2-I2 da mesma chave recusa (e nada entra).
+    const { result } = await confirmFromPreview(service, ctx(A, 'estoquista-c3'), { receivedDocumentId: viaImport, locationId: ids.locationA });
+    expect(result).toMatchObject({ replayed: false, receipt: { source: 'xml', receivedFiscalDocumentId: viaImport } });
+    // A "uma entrada por nota" continua: a segunda entrada por XML da mesma nota é recusada.
+    const again = await service.preview(ctx(A, 'estoquista-c3'), { receivedDocumentId: viaImport, locationId: ids.locationA }).then(() => null, (error: unknown) => error);
+    expect(again).toMatchObject({ code: 'PURCHASE_XML_ALREADY_ENTERED', details: { enteredBy: 'entrada_xml' } });
+    expect(await sql(A, 'SELECT kind FROM public.purchase_xml_entries WHERE tenant_id = $1 AND company_id = $2 AND access_key = $3', [A.tenantId, A.companyId, keyFor(50)]))
+      .toEqual([{ kind: 'entrada_xml' }]);
+    // Antes: a importação F2-I2 de uma nota que entrou por XML era recusada (409 FISCAL_IMPORT_STOCK_ALREADY_ENTERED). Agora ela só
+    // mexe no catálogo, então importa — e nenhum movimento de estoque nasce dela.
     const importer = new DrizzleFiscalProductImportRepository(database, async (events, tx) => {
       for (const event of events) await auditService.recordInTransaction(auditRequest, { ...event, scope: A, actorId: 'importador-c3' }, tx);
     });
     const before = await sql(A, 'SELECT count(*)::int AS n FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2', [A.tenantId, A.companyId]);
-    const error = await importer.import({ tenantId: A.tenantId, companyId: A.companyId, actorId: 'importador-c3', requestId: 'req' }, KEY_CX12,
-      parseReceivedInvoiceProducts({ items: [{ codigo_produto: 'COPO-UN', descricao: 'Copo SINTETICO', quantidade_comercial: '1', valor_unitario_comercial: '1.00' }] }))
-      .then(() => null, (failureValue: unknown) => failureValue);
-    expect(error).toBeInstanceOf(FiscalFocusError);
-    expect(error).toMatchObject({ code: 'FISCAL_IMPORT_STOCK_ALREADY_ENTERED', statusCode: 409 });
+    const imported = await importer.import({ tenantId: A.tenantId, companyId: A.companyId, actorId: 'importador-c3', requestId: 'req' }, KEY_CX12,
+      parseReceivedInvoiceProducts({ items: [{ codigo_produto: 'COPO-UN', descricao: 'Copo SINTETICO', quantidade_comercial: '1', valor_unitario_comercial: '1.00' }] }));
+    expect(imported).toMatchObject({ replayed: false, updated: 1, products: [{ id: ids.copo }] });
     expect(await sql(A, 'SELECT count(*)::int AS n FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2', [A.tenantId, A.companyId])).toEqual(before);
+    expect(await sql(A, 'SELECT kind FROM public.purchase_xml_entries WHERE tenant_id = $1 AND company_id = $2 AND access_key = $3', [A.tenantId, A.companyId, KEY_CX12]))
+      .toEqual([{ kind: 'entrada_xml' }]);
   });
 
   it('depois de tudo (entradas por XML e importação F2-I2), a conferência do estoque acha zero divergência', async () => {
@@ -496,8 +528,9 @@ describeWithDatabase('F5-C3: entrada por XML no PostgreSQL (duas conexões de dz
       const seeded = await admin.query('SELECT kind, access_key FROM public.purchase_xml_entries WHERE tenant_id = $1 AND company_id = $2 AND access_key = ANY($3::text[]) ORDER BY access_key',
         [A.tenantId, A.companyId, [oldKey, keyFor(61), keyFor(50), emptyKey]]);
       // A importação da F4-F3 (só catálogo, sem estoque) e a F2-I2 antiga sem produto não ocupam a chave; a F2-I2 antiga com
-      // produto e a feita neste teste ocupam.
-      expect(seeded.rows).toEqual([{ kind: 'importacao_produtos', access_key: keyFor(50) }, { kind: 'importacao_produtos', access_key: oldKey }]);
+      // produto ocupa. Junção O9 (defeito achado pela F5-RW9, corrigido): a importação feita neste teste (keyFor(50)) já é da
+      // F5-L1 — só catálogo, sem estoque, com o marcador 'focus_nfe_catalogo' — e NÃO ocupa a chave quando a 000700 é refeita.
+      expect(seeded.rows).toEqual([{ kind: 'importacao_produtos', access_key: oldKey }]);
       const rls = await admin.query("SELECT relforcerowsecurity AS forced FROM pg_class WHERE oid = 'public.fiscal_received_product_imports'::regclass");
       expect(rls.rows).toEqual([{ forced: true }]);
     } finally {

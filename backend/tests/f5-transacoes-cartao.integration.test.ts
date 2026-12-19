@@ -122,8 +122,9 @@ describeWithDatabase('F5-D4: transações de cartão do PDV (Postgres real)', ()
         }
         const saleId = randomUUID();
         await app.query(
-          `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, business_unit_id, discount, subtotal, total, status, created_by)
-           VALUES ($1, $2, $3, $4, $5, 0, 150, 150, 'concluida', $6)`,
+          // F5-L1: a coluna antiga em reais é só leitura para o app; a venda grava só os centavos.
+          `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, business_unit_id, discount_cents, subtotal_cents, total_cents, status, created_by)
+           VALUES ($1, $2, $3, $4, $5, 0, 15000, 15000, 'concluida', $6)`,
           [saleId, tenantId, company, shiftIds[0], unitIds[0], OWNER],
         );
         if (company === companies.a) {

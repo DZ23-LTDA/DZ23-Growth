@@ -160,6 +160,8 @@ describe('consulta e tipos (F1-G1)', () => {
       'customer', 'product', 'sale', 'finance', 'purchase', 'contract', 'document', 'task', 'fiscal_document', 'conversation',
       // F2-I1: fornecedor e oportunidade (consultados só a partir da F2; ver search-f2-sources.test.ts).
       'supplier', 'opportunity',
+      // F5-H3: ordem de serviço (consultada só a partir da F5; ver f5-h3-busca.test.ts).
+      'service_order',
     ]);
     expect(parseSearchTypes(undefined)).toEqual([...SEARCH_TYPES]);
     expect(parseSearchTypes('')).toEqual([...SEARCH_TYPES]);

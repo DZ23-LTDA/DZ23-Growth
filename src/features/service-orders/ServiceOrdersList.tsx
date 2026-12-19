@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
 import { SearchPicker } from "@/features/sales/SearchPicker";
+import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
 
 import { SERVICE_ORDER_STATUSES, serviceOrderErrorInfo, type ServiceOrder, type ServiceOrderListParams, type ServiceOrderStatus } from "./api";
 import { brl, dateTimeBr } from "./format";
@@ -19,6 +20,7 @@ import { TechnicianSelect } from "./TechnicianSelect";
 
 export const SERVICE_ORDERS_PAGE_SIZE = 50;
 const NO_ORDERS: readonly ServiceOrder[] = [];
+const noop = (): void => undefined;
 
 /**
  * F5-E5 — lista das ordens de serviço: contadores por estado (do servidor), filtros de estado, técnico, cliente e período, tabela em
@@ -39,6 +41,8 @@ export function ServiceOrdersList() {
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
   const [formOpen, setFormOpen] = useState(false);
+  // F5-H3: `?novo=1` (atalho "Nova OS" e missão da primeira OS) abre o formulário, só para quem pode criar OS.
+  useRecordFromUrl({ records: NO_ORDERS, ready: true, onOpen: noop, onCreate: () => setFormOpen(true), createResource: "service_orders" });
   // P-b: o técnico é escolhido numa lista (pelo nome): o id vai direto para a consulta, sem esperar a digitação.
   const technicianApplied = technician;
 

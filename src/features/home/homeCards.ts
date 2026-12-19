@@ -111,6 +111,9 @@ export const HOME_CARDS: Readonly<Record<HomeCardId, HomeCardDefinition>> = {
     // O resumo do Início ainda não conta estoque; o cartão entra quando a fonte existir. F2-J1: a
     // virada para F2 o anunciaria sem número (read devolve null); a fonte é do estoque (F5).
     availableFrom: "F5",
+    // F5-H3: a partir da F5 o cartão "Estoque" (`OperationsCards`) responde com os números do servidor do estoque (abaixo do mínimo e
+    // lotes vencendo) e este sai: nunca dois números do mesmo assunto no Início.
+    supersededFrom: "F5",
     read: () => null,
   },
   agenda_hoje: {

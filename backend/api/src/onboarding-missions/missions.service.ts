@@ -55,6 +55,14 @@ export type MissionFacts = {
    * E pelo menos um certificado A1 ativo (o último enviado de um estabelecimento ativo, não removido e não vencido).
    */
   hasFiscalSetup: boolean;
+  /** F5-H3: há saldo em algum depósito (ou houve saldo inicial lançado). Só o razão de estoque grava saldo. */
+  hasStockSetup: boolean;
+  /** F5-H3: pelo menos um recebimento de compra confirmado (a entrada no estoque aconteceu). */
+  hasPurchaseEntry: boolean;
+  /** F5-H3: pelo menos um turno do caixa aberto alguma vez (não apagado). */
+  hasShift: boolean;
+  /** F5-H3: pelo menos uma ordem de serviço. */
+  hasServiceOrder: boolean;
 };
 
 export function emptyMissionFacts(): MissionFacts {
@@ -75,6 +83,10 @@ export function emptyMissionFacts(): MissionFacts {
     hasReconciliation: false,
     hasCharge: false,
     hasFiscalSetup: false,
+    hasStockSetup: false,
+    hasPurchaseEntry: false,
+    hasShift: false,
+    hasServiceOrder: false,
   };
 }
 
@@ -96,6 +108,10 @@ const MISSION_FACT: Readonly<Record<MissionId, keyof MissionFacts>> = Object.fre
   primeiras_conciliadas: 'hasReconciliation',
   primeira_cobranca: 'hasCharge',
   emissao_notas: 'hasFiscalSetup',
+  primeiro_deposito: 'hasStockSetup',
+  primeira_entrada_compra: 'hasPurchaseEntry',
+  primeiro_turno_caixa: 'hasShift',
+  primeira_os: 'hasServiceOrder',
 });
 
 /** O que o servidor sabe da empresa para calcular as missões. */

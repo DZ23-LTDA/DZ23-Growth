@@ -92,13 +92,14 @@ describe('tipos da F2 e "nada anunciado sem funcionar" (F2-I1)', () => {
     for (const type of ['customer', 'product', 'sale', 'contract'] as const) expect(SEARCH_TYPE_AVAILABLE_FROM[type], type).toBe('F1');
     expect(availableSearchTypes('F1')).not.toContain('supplier');
     expect(availableSearchTypes('F1')).not.toContain('opportunity');
-    expect(availableSearchTypes('F2')).toEqual([...SEARCH_TYPES]);
+    // F5-H3: a ordem de serviço só entra na F5; até a F4 os tipos disponíveis são os de antes.
+    expect(availableSearchTypes('F2')).toEqual(SEARCH_TYPES.filter((type) => SEARCH_TYPE_AVAILABLE_FROM[type] !== 'F5'));
     expect(parseSearchTypes('supplier,opportunity')).toEqual(['supplier', 'opportunity']);
   });
 
   it('F4-J1: a fase atual da busca é F4, a mesma das missões (fornecedor e oportunidade, da F2, continuam valendo)', () => {
     expect(SEARCH_CURRENT_PHASE).toBe('F4');
-    expect(availableSearchTypes()).toEqual([...SEARCH_TYPES]);
+    expect(availableSearchTypes()).toEqual(SEARCH_TYPES.filter((type) => SEARCH_TYPE_AVAILABLE_FROM[type] !== 'F5'));
   });
 
   it('na F1 o banco nem é consultado para fornecedor e oportunidade (nem pedindo explicitamente)', async () => {

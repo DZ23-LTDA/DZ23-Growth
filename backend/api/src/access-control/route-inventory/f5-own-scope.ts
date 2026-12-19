@@ -189,6 +189,8 @@ export const F5_OWN_SCOPE: Readonly<Record<string, F5OwnScope>> = Object.freeze(
   'GET /api/pos/v2/offline-sales/:id/resolve-preview': 'dono',
   'POST /api/pos/v2/offline-sales/:id/stock-now': 'dono',
   'POST /api/pos/v2/offline-sales/:id/reverse': 'dono',
+  // F5-H3: visão do caixa do Início e do sino — "só os seus" conta só os turnos que a pessoa abriu e as vendas offline do turno dela.
+  'GET /api/pos/v2/overview': 'dono',
   // Ordem de serviço (f5-ordens-servico, f5-os-execucao, f5-os-faturamento): pelo técnico OU vendedor da OS.
   'GET /api/service-orders': 'dono',
   'POST /api/service-orders': 'dono',

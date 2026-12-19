@@ -1,22 +1,13 @@
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import { decideAccess } from '../../access-control/access-policy.js';
-import { AccessDeniedError, accessDeniedMessage, canViewAllOf, requireAccess, requireCompanyWideAccess } from '../../access-control/require-access.js';
+import { canViewAllOf, requireAccess, requireCompanyWideAccess } from '../../access-control/require-access.js';
 import { successResponse } from '../../core/responses.js';
+import { RouteMovedError, movedPathWithId } from '../../core/route-moved.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
-import { PosError, posCashRegisters, posSales } from '../../pos/index.js';
-import { reprocessPendingSalesSync, syncSaleToSalesDomain } from '../../pos/pos-sales-sync.js';
-import {
-  cancelSaleBodySchema,
-  cashMovementBodySchema,
-  closeRegisterBodySchema,
-  finalizeSaleBodySchema,
-  openRegisterBodySchema,
-  posCompanyQuerySchema,
-  posIdParamsSchema,
-} from './pos.schemas.js';
-import { cancelSaleInSalesDomain, createCommissionForSale } from './pos-advanced.handlers.js';
+import { posCashRegisters, posSales } from '../../pos/index.js';
+import { posCompanyQuerySchema } from './pos.schemas.js';
 import { requirePosModule } from './pos-module.js';
 
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -24,12 +15,10 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../../access-control/access.types.js';
 import type { DatabaseService } from '../../database/index.js';
 import type { SuccessResponse } from '../../core/responses.js';
-import type { PosSalesSyncDeps } from '../../pos/pos-sales-sync.js';
 import type {
   PosCashMovement,
   PosCashRegister,
   PosSale,
-  PosFinalizeSaleInput,
 } from '../../pos/index.js';
 
 /*
@@ -55,66 +44,34 @@ export async function handleGetCurrentRegister(
   return successResponse(register, request.id);
 }
 
-export async function handleOpenRegister(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<SuccessResponse<PosCashRegister>> {
-  const actor = requireAuthentication(request);
+/** F5-L1: escrita antiga do PDV cortada — perfil (pos.create), módulo/licença do PDV e depois 410 RESOURCE_MOVED com o caminho novo; nada é lido nem gravado. */
+export async function handleOpenRegister(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
   await requireAccess(request, { resource: 'pos', action: 'create' });
   await requirePosModule(app, scope);
-  const body = openRegisterBodySchema.parse(request.body);
-  const businessUnitId = resolveRequestedBusinessUnitId(request, body.businessUnitId, scope, 'workspace:data:write');
-
-  return successResponse(await app.pos.openRegister(scope, {
-    operator: body.operator,
-    initialAmount: body.initialAmount,
-    actorId: actor.id,
-    ...(businessUnitId ? { businessUnitId } : {}),
-  }), request.id);
+  const next = '/api/pos/v2/shifts';
+  throw new RouteMovedError(next, `Abrir o caixa pelo caminho antigo foi desligado: abra o turno escolhendo o terminal (${next}).`);
 }
 
-export async function handleCloseRegister(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<SuccessResponse<PosCashRegister>> {
-  const actor = requireAuthentication(request);
+/** F5-L1: escrita antiga do PDV cortada — perfil (pos.edit), módulo/licença do PDV e depois 410 RESOURCE_MOVED com o caminho novo; nada é lido nem gravado. */
+export async function handleCloseRegister(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  const access = await requireAccess(request, { resource: 'pos', action: 'edit' });
+  await requireAccess(request, { resource: 'pos', action: 'edit' });
   await requirePosModule(app, scope);
-  const { id } = posIdParamsSchema.parse(request.params);
-  await requireOwnShift(request, app, access, 'edit', scope, id);
-  const body = closeRegisterBodySchema.parse(request.body);
-
-  const register = await app.pos.closeRegister(scope, {
-    registerId: id,
-    informedAmount: body.informedAmount,
-    ...(body.notes ? { notes: body.notes } : {}),
-    actorId: actor.id,
-    ...ownerOnlyFlag(request, access, 'edit'),
-  });
-  // F2-FIX13: o fechamento do caixa refaz o que ficou pendente para Vendas (espelho/comissão).
-  await reprocessPendingSalesSync(salesSyncDeps(request, app, scope, actor.id), scope, actor.id);
-  return successResponse(register, request.id);
+  const next = movedPathWithId('/api/pos/v2/shifts/:id/close', request.params);
+  throw new RouteMovedError(next, `Fechar o caixa pelo caminho antigo foi desligado: feche o turno com a contagem por forma de pagamento (${next}).`);
 }
 
-export async function handleReopenRegister(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<SuccessResponse<PosCashRegister>> {
-  const actor = requireAuthentication(request);
+/** F5-L1: escrita antiga do PDV cortada — perfil (pos.approve), módulo/licença do PDV e depois 410 RESOURCE_MOVED com o caminho novo; nada é lido nem gravado. */
+export async function handleReopenRegister(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  // FIX-F5-O0 (ADR-0008 §2.2): reabrir turno exige pos.approve (era pos.edit, que o operador de caixa tem).
-  const access = await requireAccess(request, { resource: 'pos', action: 'approve' });
+  await requireAccess(request, { resource: 'pos', action: 'approve' });
   await requirePosModule(app, scope);
-  const { id } = posIdParamsSchema.parse(request.params);
-  await requireOwnShift(request, app, access, 'approve', scope, id);
-
-  return successResponse(await app.pos.reopenRegister(scope, {
-    registerId: id,
-    actorId: actor.id,
-    ...ownerOnlyFlag(request, access, 'approve'),
-  }), request.id);
+  const next = movedPathWithId('/api/pos/v2/shifts/:id/reopen', request.params);
+  throw new RouteMovedError(next, `Reabrir o caixa pelo caminho antigo foi desligado: reabra o turno com a prévia e a aprovação (${next}).`);
 }
 
 export async function handleListSales(
@@ -130,80 +87,24 @@ export async function handleListSales(
   return successResponse(await app.pos.listSales(scope), request.id);
 }
 
-export async function handleFinalizeSale(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<SuccessResponse<PosSale>> {
-  const actor = requireAuthentication(request);
+/** F5-L1: escrita antiga do PDV cortada — perfil (pos.create), módulo/licença do PDV e depois 410 RESOURCE_MOVED com o caminho novo; nada é lido nem gravado. */
+export async function handleFinalizeSale(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  const access = await requireAccess(request, { resource: 'pos', action: 'create' });
+  await requireAccess(request, { resource: 'pos', action: 'create' });
   await requirePosModule(app, scope);
-  await requireOwnOpenShift(request, app, access, 'create', scope);
-  const idempotencyKey = readIdempotencyKey(request);
-  const body = finalizeSaleBodySchema.parse(request.body);
-  const { businessUnitId: requestedBusinessUnitId, ...saleBody } = body;
-  const businessUnitId = resolveRequestedBusinessUnitId(request, requestedBusinessUnitId, scope, 'workspace:data:write');
-  const owner = ownerOnlyFlag(request, access, 'create');
-  const finalizeSaleInput: PosFinalizeSaleInput = businessUnitId
-    ? { ...saleBody, idempotencyKey, actorId: actor.id, businessUnitId, ...owner }
-    : { ...saleBody, idempotencyKey, actorId: actor.id, ...owner };
-
-  const sale = await app.pos.finalizeSale(scope, finalizeSaleInput);
-
-  const lowStockProductIds = await app.pos.lowStockProductsForSale(scope, sale.id, sale.businessUnitId);
-  for (const productId of lowStockProductIds) {
-    try {
-      await app.automation.executeEvent(scope, {
-        event: 'inventory.low_stock',
-        idempotencyKey: `pos:inventory.low_stock:${sale.id}:${productId}`,
-        payload: { entityId: productId, saleId: sale.id },
-        actorId: actor.id,
-      });
-    } catch (error) {
-      app.log.error({ err: error, requestId: request.id, ...scope, saleId: sale.id, productId }, 'POS low-stock automation dispatch failed after sale commit');
-    }
-  }
-
-  // F2-F1: a venda vai para o domínio de vendas e a comissão sai da C6, depois do commit do caixa.
-  // F2-FIX13: a pendência nasceu na transação da venda; falhou → fica pendente, com tarefa para quem
-  // opera, e é refeita (idempotente). Deu certo → aproveita para refazer as pendências anteriores.
-  const sync = salesSyncDeps(request, app, scope, actor.id);
-  if (await syncSaleToSalesDomain(sync, scope, sale, 'espelhar', actor.id)) {
-    await reprocessPendingSalesSync(sync, scope, actor.id);
-  }
-
-  return successResponse(sale, request.id);
+  const next = '/api/pos/v2/sales';
+  throw new RouteMovedError(next, `Vender pelo caminho antigo (valores em reais calculados no navegador) foi desligado: a venda usa a prévia do servidor em centavos (${next}).`);
 }
 
-export async function handleCancelSale(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<SuccessResponse<PosSale>> {
-  const actor = requireAuthentication(request);
+/** F5-L1: escrita antiga do PDV cortada — perfil (pos.delete), módulo/licença do PDV e depois 410 RESOURCE_MOVED com o caminho novo; nada é lido nem gravado. */
+export async function handleCancelSale(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  // FIX-F5-O0 (ADR-0008 §2.2): cancelar venda exige pos.delete (era pos.edit); "só os seus" só vendas do próprio turno.
-  const access = await requireAccess(request, { resource: 'pos', action: 'delete' });
+  await requireAccess(request, { resource: 'pos', action: 'delete' });
   await requirePosModule(app, scope);
-  const { id } = posIdParamsSchema.parse(request.params);
-  if (isOwnOnly(request, access, 'delete')) {
-    const owner = await posShiftOwners(app).saleOwner(scope, id);
-    if (owner.found) requireOwner(request, access, 'delete', owner);
-  }
-  const body = cancelSaleBodySchema.parse(request.body);
-
-  const sale = await app.pos.cancelSale(scope, {
-    id,
-    reason: body.reason,
-    operator: body.operator,
-    actorId: actor.id,
-  });
-  // F2-F1: espelho em Vendas cancelado e comissão estornada, depois do commit do caixa.
-  // F2-FIX13: com pendência gravada na transação do cancelamento (mesma regra da venda).
-  const sync = salesSyncDeps(request, app, scope, actor.id);
-  if (await syncSaleToSalesDomain(sync, scope, sale, 'cancelar', actor.id)) {
-    await reprocessPendingSalesSync(sync, scope, actor.id);
-  }
-  return successResponse(sale, request.id);
+  const next = movedPathWithId('/api/pos/v2/sales/:id/cancel', request.params);
+  throw new RouteMovedError(next, `Cancelar venda pelo caminho antigo foi desligado: o cancelamento usa a prévia e a confirmação (${next}).`);
 }
 
 export async function handleListCashMovements(
@@ -217,27 +118,14 @@ export async function handleListCashMovements(
   return successResponse(await app.pos.listCashMovements(scope), request.id);
 }
 
-export async function handleCreateCashMovement(
-  request: FastifyRequest,
-  app: FastifyInstance,
-): Promise<SuccessResponse<PosCashMovement>> {
-  const actor = requireAuthentication(request);
+/** F5-L1: escrita antiga do PDV cortada — perfil (pos.create), módulo/licença do PDV e depois 410 RESOURCE_MOVED com o caminho novo; nada é lido nem gravado. */
+export async function handleCreateCashMovement(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  requireAuthentication(request);
   const scope = resolvePosScope(request, 'workspace:data:write');
-  const access = await requireAccess(request, { resource: 'pos', action: 'create' });
+  await requireAccess(request, { resource: 'pos', action: 'create' });
   await requirePosModule(app, scope);
-  await requireOwnOpenShift(request, app, access, 'create', scope);
-  const body = cashMovementBodySchema.parse(request.body);
-  const businessUnitId = resolveRequestedBusinessUnitId(request, body.businessUnitId, scope, 'workspace:data:write');
-
-  return successResponse(await app.pos.createCashMovement(scope, {
-    type: body.type,
-    amount: body.amount,
-    ...(body.reason ? { reason: body.reason } : {}),
-    operator: body.operator,
-    actorId: actor.id,
-    ...(businessUnitId ? { businessUnitId } : {}),
-    ...ownerOnlyFlag(request, access, 'create'),
-  }), request.id);
+  const next = '/api/pos/v2/shifts/:id/cash-movements';
+  throw new RouteMovedError(next, `Sangria e suprimento pelo caminho antigo foram desligados: lance no turno aberto (${next}).`);
 }
 
 export async function handleGetIntegrationOutboxStatus(
@@ -260,9 +148,6 @@ export async function handleGetIntegrationOutboxStatus(
  * serviço, DENTRO da trava do turno (`ownerOnly` repassado a fechar, reabrir, sangria/suprimento e vender): entre a leitura
  * e a gravação o turno aberto do "Caixa 1" pode ter mudado de dono (fechou e outro operador abriu).
  */
-function ownerOnlyFlag(request: FastifyRequest, access: EffectiveAccess, action: AccessAction): { ownerOnly?: true } {
-  return isOwnOnly(request, access, action) ? { ownerOnly: true } : {};
-}
 
 export type PosShiftOwner = { found: boolean; ownerId?: string };
 
@@ -367,37 +252,10 @@ function owns(request: FastifyRequest, access: EffectiveAccess, action: AccessAc
   return decideAccess(request.actor?.id ?? '', access, { resource: 'pos', action, record }).allowed;
 }
 
-function requireOwner(request: FastifyRequest, access: EffectiveAccess, action: AccessAction, owner: PosShiftOwner): void {
-  if (owns(request, access, action, owner)) return;
-  throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'pos', action }));
-}
 
 /** Turno pelo id: alheio → 403; inexistente segue para o serviço (404 do domínio). */
-async function requireOwnShift(
-  request: FastifyRequest,
-  app: FastifyInstance,
-  access: EffectiveAccess,
-  action: AccessAction,
-  scope: PosHandlerScope,
-  registerId: string,
-): Promise<void> {
-  if (!isOwnOnly(request, access, action)) return;
-  const owner = await posShiftOwners(app).registerOwner(scope, registerId);
-  if (owner.found) requireOwner(request, access, action, owner);
-}
 
 /** Turno aberto que o serviço vai usar: de outro operador → 403; nenhum aberto segue para o serviço (409 do domínio). */
-async function requireOwnOpenShift(
-  request: FastifyRequest,
-  app: FastifyInstance,
-  access: EffectiveAccess,
-  action: AccessAction,
-  scope: PosHandlerScope,
-): Promise<void> {
-  if (!isOwnOnly(request, access, action)) return;
-  const owner = await posShiftOwners(app).openRegisterOwner(scope);
-  if (owner.found) requireOwner(request, access, action, owner);
-}
 
 /** Mesma regra de unidade do repositório do PDV (`visibleUnitCondition`). */
 function visibleUnit(column: AnyPgColumn, scope: PosHandlerScope) {
@@ -408,20 +266,6 @@ function visibleUnit(column: AnyPgColumn, scope: PosHandlerScope) {
 }
 
 /** F2-FIX13: como levar a venda do PDV para Vendas (espelho + comissão) ou cancelar o espelho. */
-function salesSyncDeps(
-  request: FastifyRequest,
-  app: FastifyInstance,
-  scope: ReturnType<typeof resolvePosScope>,
-  actorId: string,
-): PosSalesSyncDeps {
-  return {
-    store: app.pos,
-    run: (sale, action) => (action === 'espelhar'
-      ? createCommissionForSale(request, app, scope, sale, actorId)
-      : cancelSaleInSalesDomain(request, app, scope, sale, actorId)),
-    log: { error: (payload, message) => app.log.error({ ...payload, requestId: request.id }, message) },
-  };
-}
 
 function resolvePosScope(
   request: FastifyRequest,
@@ -445,33 +289,4 @@ function resolvePosScope(
   };
 }
 
-function resolveRequestedBusinessUnitId(
-  request: FastifyRequest,
-  requestedBusinessUnitId: string | undefined,
-  scope: ReturnType<typeof resolvePosScope>,
-  permission: 'workspace:data:read' | 'workspace:data:write',
-): string | undefined {
-  if (!requestedBusinessUnitId) return undefined;
-  requirePermission(request, permission, {
-    tenantId: scope.tenantId,
-    companyId: scope.companyId,
-    businessUnitId: requestedBusinessUnitId,
-    scope: 'company',
-  });
-  return requestedBusinessUnitId;
-}
 
-function readIdempotencyKey(request: FastifyRequest): string {
-  const raw = request.headers['idempotency-key'];
-  const key = Array.isArray(raw) ? raw[0] : raw;
-
-  if (!key || key.trim().length < 8 || key.length > 200) {
-    throw new PosError(
-      'POS_IDEMPOTENCY_KEY_REQUIRED',
-      'Idempotency-Key header is required to finalize POS sales.',
-      400,
-    );
-  }
-
-  return key.trim();
-}

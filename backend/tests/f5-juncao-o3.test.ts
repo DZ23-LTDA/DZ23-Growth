@@ -33,7 +33,9 @@ afterEach(async () => {
 
 describe('junção F5 onda 3: inventário de acesso e rotas no app real', () => {
   it('os três fragmentos da onda 3 vêm logo antes dos da onda 4, na ordem C2, B3, B4, com 7, 3 e 12 rotas', () => {
-    const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
+    // Junção O9: as posições contam a partir do fim da onda 6 (f5-os-faturamento); os fragmentos das ondas seguintes vêm depois.
+    const allNames = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
+    const names = allNames.slice(0, allNames.indexOf('f5-os-faturamento') + 1);
     // Junção O4/O5: os 4 fragmentos da onda 4 e os 4 da onda 5 entram no fim (conferidos em f5-juncao-o4/o5.test.ts).
     expect(names.slice(-14, -11)).toEqual(['f5-recebimentos', 'f5-lotes', 'f5-reservas-transferencias']);
     expect(names.slice(-18, -14)).toEqual(['f5-estoque', 'f5-pdv-turno', 'f5-agenda', 'f5-pdv-tef']);

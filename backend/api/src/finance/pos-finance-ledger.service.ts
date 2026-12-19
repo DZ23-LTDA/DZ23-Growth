@@ -301,14 +301,15 @@ export class PostgresPosFinanceStore implements PosFinanceStore<ScopedDatabaseCl
   }
 
   async insertEntry(db: ScopedDatabaseClient, scope: FinanceScope, entry: PosFinanceEntry, at: Date): Promise<void> {
+    // F5-L1 (ADR-0008 §2.5 (5)): grava só a coluna em centavos; a antiga em reais é só leitura (o gatilho a calcula).
     await db.execute(sql`
       INSERT INTO pos_finance_ledger_entries (
         id, tenant_id, company_id, sale_id, original_entry_id, workspace_record_id, fin_installment_id, movement_type,
-        payment_index, payment_method, amount, status, effect_key, created_by, created_at
+        payment_index, payment_method, amount_cents, status, effect_key, created_by, created_at
       ) VALUES (
         ${entry.id}::uuid, ${scope.tenantId}, ${scope.companyId}, ${entry.saleId}::uuid, ${entry.originalEntryId}::uuid,
         ${entry.workspaceRecordId}::uuid, ${entry.finInstallmentId}::uuid, ${entry.movementType},
-        ${entry.paymentIndex}, ${entry.paymentMethod}, ${entry.amount}, ${entry.status}, ${entry.effectKey}, ${entry.createdBy}, ${at}
+        ${entry.paymentIndex}, ${entry.paymentMethod}, ${toCents(entry.amount)}, ${entry.status}, ${entry.effectKey}, ${entry.createdBy}, ${at}
       )
     `);
   }

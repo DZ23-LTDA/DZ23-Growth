@@ -44,7 +44,9 @@ function access(grants: EffectiveAccess['grants']): EffectiveAccess {
 
 describe('junção F5 onda 1: inventário de acesso e rotas no app real', () => {
   it('os quatro fragmentos da onda 1 estão registrados, na ordem B1, C1, D1, E1, logo antes dos quatro da onda 2', () => {
-    const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
+    // Junção O9: as posições contam a partir do fim da onda 6 (f5-os-faturamento); os fragmentos das ondas seguintes vêm depois.
+    const allNames = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
+    const names = allNames.slice(0, allNames.indexOf('f5-os-faturamento') + 1);
     // Junção da onda 2: os quatro fragmentos dela vêm depois (o fim exato da lista é conferido em f5-juncao-o2.test.ts).
     // Junção O3: os 3 fragmentos da onda 3 entram no fim (conferidos em f5-juncao-o3.test.ts).
     // Junção O4/O5: os 4 fragmentos da onda 4 e os 4 da onda 5 entram no fim (conferidos em f5-juncao-o4/o5.test.ts).

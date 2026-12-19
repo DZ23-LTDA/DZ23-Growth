@@ -45,7 +45,9 @@ afterEach(async () => {
 
 describe('junção F5 onda 5: inventário de acesso e rotas no app real', () => {
   it('os quatro fragmentos da onda 5 vêm logo antes dos três da onda 6, na ordem B7, C4, E3, D5, com 3, 3, 8 e 10 rotas; os da onda 4 logo antes', () => {
-    const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
+    // Junção O9: as posições contam a partir do fim da onda 6 (f5-os-faturamento); os fragmentos das ondas seguintes vêm depois.
+    const allNames = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
+    const names = allNames.slice(0, allNames.indexOf('f5-os-faturamento') + 1);
     expect(names.slice(-7, -3)).toEqual(WAVE5.map((item) => item.fragment));
     expect(names.slice(-11, -7)).toEqual(['f5-inventario', 'f5-producao', 'f5-entrada-xml', 'f5-pdv-venda']);
     const routes = (name: string) => Object.keys(ROUTE_ACCESS_FRAGMENTS.find((fragment) => fragment.name === name)!.routes).length;
@@ -79,7 +81,9 @@ describe('junção F5 onda 5: inventário de acesso e rotas no app real', () => 
   it('app.ts: os quatro parâmetros novos de buildApp (B7, C4, E3, D5) logo depois do posV2Sales e antes dos três da onda 6, os registros depois das rotas de que dependem e a porta da C4 nos dois confirms', () => {
     const app = src('app.ts');
     const signature = app.slice(app.indexOf('export async function buildApp('), app.indexOf('): Promise<FastifyInstance> {'));
-    const params = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
+    // Junção O9: as posições contam a partir do fim da onda 6 (serviceOrdersBilling); os parâmetros das ondas seguintes vêm depois.
+    const allParams = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
+    const params = allParams.slice(0, allParams.indexOf('serviceOrdersBilling') + 1);
     expect(params.slice(-8, -3)).toEqual(['posV2Sales', 'inventoryAnalytics', 'purchasePayables', 'serviceOrdersExecution', 'cardReconciliation']);
     // Marcador ausente (-1) não pode passar numa comparação de ordem: cada texto precisa existir no app.ts (mesma regra do H-12).
     const at = (text: string) => {
@@ -160,7 +164,8 @@ describe('junção F5 onda 5: migrações e integrações', () => {
     const helper = test('helpers/f5-downs-posteriores.ts');
     expect(helper).toContain("'000200': [RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
     expect(helper).toContain("'000250': [RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
-    expect(helper).toContain("'000300': [POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
+    // Junção O9: o corte do legado (001200, CUT) é o mais novo e sai primeiro na lista da 000300.
+    expect(helper).toContain("'000300': [CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
     expect(helper).toContain("'000350': [OS_BILLING, OS_EXECUTION, AGENDA],");
     expect(helper).toContain("'000500': [RETURNS, PAYABLES, XML_ENTRY],");
     expect(test('f5-razao-de-estoque-v2.integration.test.ts')).toContain("'20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql',");

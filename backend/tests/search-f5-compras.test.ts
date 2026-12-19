@@ -134,7 +134,7 @@ describe('FIX-O7 (P-a): SQL do tipo purchase', () => {
 });
 
 describe('FIX-O7 (P-a): missão "Registre sua primeira compra"', () => {
-  it('o fato has_purchase conta o pedido de compra da F5 (purchase_orders), mantendo o registro antigo como alternativa', async () => {
+  it('o fato has_purchase conta o pedido de compra da F5 (purchase_orders); desde a L1, o registro antigo não conta mais', async () => {
     const seen: SQL[] = [];
     const database = {
       withTenantScope: async (_scope: unknown, work: (tx: { execute: (query: SQL) => Promise<{ rows: unknown[] }> }) => Promise<unknown>) => work({
@@ -150,7 +150,8 @@ describe('FIX-O7 (P-a): missão "Registre sua primeira compra"', () => {
     const fact = text.slice(text.lastIndexOf('public.purchase_orders') - 200, text.indexOf('AS has_purchase'));
     expect(text).toContain('public.purchase_orders');
     expect(fact).toMatch(/purchase_orders[\s\S]*tenant_id[\s\S]*company_id/u);
-    // O antigo continua valendo até a L1.
-    expect(text).toMatch(/r\.resource = 'purchases'/u);
+    // Junção O9 (F5-L1): a L1 migrou os pedidos abertos do JSON e recusa escrita no recurso antigo; ele deixou de contar.
+    expect(text).not.toMatch(/resource = 'purchases'/u);
+    expect(text).not.toContain('real_records');
   });
 });

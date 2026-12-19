@@ -63,12 +63,14 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
       'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca',
       // F4-PEND-SRV (I7): configure a emissão de notas, vale a partir da F4.
       'emissao_notas',
+      // F5-H3: estoque, compras, caixa e OS, valem a partir da F5.
+      'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os',
     ]);
     expect([...COMMON_MISSIONS]).toEqual(['empresa', 'equipe', 'primeiro_cliente', 'whatsapp']);
-    expect([...MISSION_SETS.comercio]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
-    expect([...MISSION_SETS.servicos]).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
-    expect([...MISSION_SETS.industria]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
-    expect([...MISSION_SETS.misto]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
+    expect([...MISSION_SETS.comercio]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
+    expect([...MISSION_SETS.servicos]).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', 'primeira_os', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
+    expect([...MISSION_SETS.industria]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
+    expect([...MISSION_SETS.misto]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
     // Na F1 (hoje) os conjuntos efetivos são os do plano da F1.
     expect(missionSetFor('comercio', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa']);
     expect(missionSetFor('servicos', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso']);
@@ -89,7 +91,8 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
     // As 9 missões do plano da F1 valem na F1; as 2 da F2-I1 esperam a virada para a F2; as 4 da F3-I8, a virada para a F3.
     const F2_MISSIONS: readonly string[] = ['primeiro_orcamento', 'primeira_venda'];
     const F3_MISSIONS: readonly string[] = ['conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca'];
-    for (const id of MISSION_IDS) expect(MISSION_AVAILABLE_FROM[id]).toBe(id === 'emissao_notas' ? 'F4' : F2_MISSIONS.includes(id) ? 'F2' : F3_MISSIONS.includes(id) ? 'F3' : 'F1');
+    const F5_MISSIONS: readonly string[] = ['primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os'];
+    for (const id of MISSION_IDS) expect(MISSION_AVAILABLE_FROM[id]).toBe(id === 'emissao_notas' ? 'F4' : F5_MISSIONS.includes(id) ? 'F5' : F2_MISSIONS.includes(id) ? 'F2' : F3_MISSIONS.includes(id) ? 'F3' : 'F1');
   });
 
   it('isMissionId só aceita os ids conhecidos', () => {

@@ -1,0 +1,101 @@
+/**
+ * F5-H3 (REQ-F5-110) — avisos do sino para estoque, compras e caixa. Só o que o servidor já contou: o navegador escreve o texto,
+ * não conta, não soma e não decide prazo (o limite de horas do turno e os dias da nota esperando entrada são do servidor/da regra
+ * do aviso). Cada aviso tem id estável e aparece UMA vez; contagem zero, ausente ou de fonte sem acesso não gera aviso.
+ */
+import { STALE_NOTE_DAYS } from "./stale-note-days";
+
+export interface OperationsAlert {
+  /** Estável entre leituras: o mesmo aviso nunca aparece duas vezes. */
+  id: string;
+  kind: "estoque-minimo" | "lotes-vencendo" | "pedidos-aprovacao" | "notas-sem-entrada" | "custo-subiu" | "turno-longo" | "vendas-offline";
+  title: string;
+  detail: string;
+  to: string;
+  /** O que o link faz ("Ver a reposição", "Abrir o caixa"). */
+  actionLabel: string;
+}
+
+export interface OperationsAlertInput {
+  /** Produtos abaixo do mínimo sem pedido que cubra (total do servidor); `null` = sem acesso ou sem resposta. */
+  belowMinimum: number | null;
+  /** Lotes com alerta de validade (`count` do servidor) e a mensagem do mais urgente. */
+  expiringLots: { count: number; first: string | null } | null;
+  /** Pedidos de compra aguardando aprovação (contador do servidor); só para quem pode aprovar. */
+  pendingApproval: number | null;
+  /** Notas recebidas esperando entrada há 3 dias ou mais (total do servidor). */
+  staleNotes: number | null;
+  /** Turnos abertos há mais de `thresholdHours` h (contados pelo servidor) e o mais antigo. */
+  longShifts: { count: number; thresholdHours: number; oldest: { terminalName: string | null; operator: string; hoursOpen: number } | null } | null;
+  offlinePending: number | null;
+  /** Alertas de alta do custo de compra (lista do servidor) e a mensagem do mais novo. */
+  costAlerts: { count: number; first: string | null } | null;
+}
+
+const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+
+/** Os avisos que valem agora, na ordem: estoque, compras, custo, caixa. */
+export function buildOperationsAlerts(input: OperationsAlertInput): OperationsAlert[] {
+  const alerts: OperationsAlert[] = [];
+  const { belowMinimum, expiringLots, pendingApproval, staleNotes, longShifts, offlinePending, costAlerts } = input;
+
+  if (belowMinimum !== null && belowMinimum > 0) {
+    alerts.push({
+      id: "estoque-minimo", kind: "estoque-minimo",
+      title: plural(belowMinimum, "produto abaixo do mínimo", "produtos abaixo do mínimo"),
+      detail: "O disponível está no mínimo ou abaixo e nenhum pedido de compra cobre. Veja a sugestão de compra.",
+      to: "/dashboard/estoque?aba=indicadores", actionLabel: "Ver a reposição",
+    });
+  }
+  if (expiringLots && expiringLots.count > 0) {
+    alerts.push({
+      id: "lotes-vencendo", kind: "lotes-vencendo",
+      title: plural(expiringLots.count, "lote vencendo", "lotes vencendo"),
+      detail: expiringLots.first ?? "Há lote com saldo perto da validade. Venda, use ou dê baixa antes que perca.",
+      to: "/dashboard/estoque?aba=lotes", actionLabel: "Ver os lotes",
+    });
+  }
+  if (pendingApproval !== null && pendingApproval > 0) {
+    alerts.push({
+      id: "pedidos-aprovacao", kind: "pedidos-aprovacao",
+      title: plural(pendingApproval, "pedido de compra aguardando aprovação", "pedidos de compra aguardando aprovação"),
+      detail: "Confira o pedido e aprove ou recuse para a compra seguir.",
+      to: "/dashboard/compras?aba=pedidos", actionLabel: "Ver os pedidos",
+    });
+  }
+  if (staleNotes !== null && staleNotes > 0) {
+    alerts.push({
+      id: "notas-sem-entrada", kind: "notas-sem-entrada",
+      title: plural(staleNotes, `nota recebida sem entrada há ${STALE_NOTE_DAYS} dias ou mais`, `notas recebidas sem entrada há ${STALE_NOTE_DAYS} dias ou mais`),
+      detail: "A mercadoria da nota ainda não entrou no estoque. Dê a entrada pela nota.",
+      to: "/dashboard/compras?aba=notas", actionLabel: "Dar entrada",
+    });
+  }
+  if (costAlerts && costAlerts.count > 0) {
+    alerts.push({
+      id: "custo-subiu", kind: "custo-subiu",
+      title: plural(costAlerts.count, "produto com o custo de compra em alta", "produtos com o custo de compra em alta"),
+      detail: costAlerts.first ?? "O último recebimento custou mais de 10 % acima do anterior. Confira o fornecedor e o preço de venda.",
+      to: "/dashboard/compras?aba=recebimentos", actionLabel: "Ver os recebimentos",
+    });
+  }
+  if (longShifts && longShifts.count > 0) {
+    const oldest = longShifts.oldest;
+    const where = oldest ? `O mais antigo: ${oldest.terminalName ?? "Caixa"}, de ${oldest.operator}, aberto há ${oldest.hoursOpen} h. ` : "";
+    alerts.push({
+      id: "turno-longo", kind: "turno-longo",
+      title: plural(longShifts.count, `turno aberto há mais de ${longShifts.thresholdHours} h`, `turnos abertos há mais de ${longShifts.thresholdHours} h`),
+      detail: `${where}Feche o turno ou confirme que ainda está em uso.`,
+      to: "/dashboard/caixa", actionLabel: "Abrir o caixa",
+    });
+  }
+  if (offlinePending !== null && offlinePending > 0) {
+    alerts.push({
+      id: "vendas-offline", kind: "vendas-offline",
+      title: plural(offlinePending, "venda offline com pendência", "vendas offline com pendência"),
+      detail: "A venda chegou, mas falta resolver: dar a baixa do estoque agora ou estornar a venda.",
+      to: "/dashboard/caixa", actionLabel: "Resolver pendências",
+    });
+  }
+  return alerts;
+}

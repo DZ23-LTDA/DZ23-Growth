@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
-import { Ban, Eye, LogOut } from "lucide-react";
+import { LogOut } from "lucide-react";
 
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { PosAdvancedTab } from "@/components/pos/PosAdvancedTab";
 import { PosFiscalTab } from "@/components/pos/PosFiscalTab";
-import { METHOD_LABEL as LEGACY_METHOD_LABEL } from "@/components/pos/receiptText";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -17,7 +16,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { runtime } from "@/config/runtime";
@@ -58,63 +56,10 @@ import { TerminalsSettings } from "@/features/pos/TerminalsSettings";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { formatBRL } from "@/lib/money";
-import type { CashMovement, Sale } from "@/services/pos.service";
 import { posService } from "@/services/pos.service";
 import { posAdvancedService } from "@/services/posAdvanced.service";
 import { useAuthStore } from "@/stores/authStore";
 import { usePosAdvancedStore } from "@/stores/posAdvancedStore";
-
-/* ------------------------------------------------------------------------------------------------
- * Listas móveis do caminho ANTIGO (reais). Mantidas só porque `responsive-business-lists.test.tsx` as importa; a tela nova não
- * as usa (as vendas do turno são a `ShiftSalesList`, em centavos). A L1 remove as duas junto com o teste (pedido de junção).
- * ---------------------------------------------------------------------------------------------- */
-
-/** @deprecated Caminho antigo do PDV (reais). A tela usa `ShiftSalesList`. */
-export function PosSalesMobileList({ sales, customerName, onView, onCancel }: {
-  sales: Sale[];
-  customerName: (sale: Sale) => string;
-  onView: (sale: Sale) => void;
-  onCancel?: (sale: Sale) => void;
-}) {
-  return (
-    <div className="space-y-3 md:hidden" data-testid="pos-sales-mobile-list">
-      {sales.map((sale) => (
-        <article key={sale.id} className={`rounded-lg border bg-card p-4 ${sale.status === "cancelada" ? "opacity-60" : ""}`}>
-          <div className="flex items-start justify-between gap-3">
-            <div><p className="font-medium">{customerName(sale)}</p><p className="text-xs text-muted-foreground">{new Date(sale.createdAt).toLocaleTimeString("pt-BR")} · {sale.items.reduce((units, item) => units + item.quantity, 0)} item(ns)</p></div>
-            <p className="font-semibold">{formatBRL(sale.total)}</p>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-1">
-            {sale.payments.map((payment, index) => <Badge key={index} variant="outline">{LEGACY_METHOD_LABEL[payment.method]}</Badge>)}
-            <Badge variant={sale.status === "cancelada" ? "destructive" : "secondary"}>{sale.status === "cancelada" ? "Cancelada" : "Concluída"}</Badge>
-            {!sale.synced && <Badge variant="outline">Aguardando sincronização</Badge>}
-          </div>
-          <div className="mt-4 grid grid-cols-2 gap-2">
-            <Button size="sm" variant="outline" onClick={() => onView(sale)}><Eye className="mr-1 h-4 w-4" />Ver comprovante</Button>
-            {onCancel ? <Button size="sm" variant="outline" disabled={sale.status !== "concluida"} onClick={() => onCancel(sale)}><Ban className="mr-1 h-4 w-4 text-destructive" />Cancelar venda</Button> : null}
-          </div>
-        </article>
-      ))}
-    </div>
-  );
-}
-
-/** @deprecated Caminho antigo do PDV (reais). O histórico do turno novo mostra sangria e suprimento como eventos. */
-export function PosCashMovementsMobileList({ movements }: { movements: CashMovement[] }) {
-  return (
-    <div className="space-y-3 md:hidden" data-testid="pos-cash-movements-mobile-list">
-      {movements.map((movement) => (
-        <article key={movement.id} className="rounded-lg border bg-card p-4">
-          <div className="flex items-start justify-between gap-3">
-            <div><Badge variant={movement.type === "sangria" ? "destructive" : "secondary"}>{movement.type === "sangria" ? "Retirada" : "Suprimento"}</Badge><p className="mt-2 text-xs text-muted-foreground">{new Date(movement.createdAt).toLocaleTimeString("pt-BR")}</p></div>
-            <p className={`font-semibold ${movement.type === "sangria" ? "text-rose-700" : "text-emerald-700"}`}>{movement.type === "sangria" ? "-" : "+"} {formatBRL(movement.amount)}</p>
-          </div>
-          <p className="mt-3 text-sm text-muted-foreground">{movement.reason ?? "Sem observação"}</p>
-        </article>
-      ))}
-    </div>
-  );
-}
 
 /* ------------------------------------------------------------------------------------------------
  * Tela nova do Caixa (F5-D7)

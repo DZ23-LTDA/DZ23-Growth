@@ -9,6 +9,7 @@ import { AccessService } from '../api/src/access-control/access.service.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { PostgresDemoDataRepository } from '../api/src/onboarding-missions/demo-data.repository.js';
 import { DemoDataService } from '../api/src/onboarding-missions/demo-data.service.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
@@ -23,6 +24,7 @@ import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
+import type { LedgerSqlClient } from '../api/src/inventory/ledger/index.js';
 import '../api/src/plugins/auth.js';
 
 /*
@@ -120,6 +122,22 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
    * Limpeza sem engolir erro (regra da FIX17). Ficam inquilino, empresas, pessoas e o funil da
    * demonstração (histórico só de inclusão) — ids aleatórios num banco descartável.
    */
+  /** F5-L1: o depósito principal da empresa A (o razão v2 exige depósito), gravado pelo migrador no escopo da empresa. */
+  async function depositOfCompanyA(): Promise<string> {
+    const id = randomUUID();
+    await admin.query('BEGIN');
+    try {
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyA]);
+      await admin.query(`INSERT INTO public.inventory_locations (id, tenant_id, company_id, code, name, is_default_for_sales, created_by)
+        VALUES ($1, $2, $3, 'PRINCIPAL', 'Depósito principal SINTETICO', true, $4)`, [id, tenantId, companyA, owner]);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+    return id;
+  }
+
   async function cleanup(): Promise<void> {
     // F3-FIX13: o título do razão (e os cadastros do financeiro da empresa A) do caso do achado 1 no razão.
     await deleteLedgerDataOfTenant(admin, tenantId);
@@ -131,15 +149,20 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
     for (const statement of [
       'DELETE FROM public.sales_contract_items WHERE tenant_id = $1',
       'DELETE FROM public.sales_contracts WHERE tenant_id = $1',
-      'DELETE FROM public.inventory_item_stock WHERE tenant_id = $1',
     ]) {
       await admin.query(statement, [tenantId]);
     }
     // F5-B1: o razão é só-inserção (gatilho recusa DELETE até do dono); os gatilhos saem só nesta transação (como na F3).
+    // F5-L1: o saldo veio do razão v2 (saldo por depósito, lote, saldo da empresa e o depósito), com RLS por empresa para todo
+    // papel: a limpeza liga o escopo da empresa A e roda os gatilhos adiados antes de religar (SET CONSTRAINTS ALL IMMEDIATE).
     await admin.query('BEGIN');
     try {
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyA]);
       await admin.query('ALTER TABLE public.inventory_stock_movements DISABLE TRIGGER USER');
-      await admin.query('DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
+      for (const table of ['inventory_location_balances', 'inventory_stock_movements', 'inventory_lots', 'inventory_stock_balances', 'inventory_item_stock', 'inventory_locations']) {
+        await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      }
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
       await admin.query('ALTER TABLE public.inventory_stock_movements ENABLE TRIGGER USER');
       await admin.query('COMMIT');
     } catch (error) {
@@ -291,13 +314,16 @@ describeWithDatabase('F2-FIX19: título do Financeiro só com pessoa viva da mes
     const variant = randomUUID();
     await admin.query(`INSERT INTO public.catalog_item_variants (id, tenant_id, company_id, item_id, attributes, sku)
       VALUES ($1, $2, $3, $4, '{"cor":"verde"}'::jsonb, $5)`, [variant, tenantId, companyA, demoItem, `SKU-FIX19-VAR-${run}`]);
-    // Saldo real só na variação (a movimentação no razão na mesma transação, como exige o gatilho do estoque).
-    await asApp(async (tx) => {
-      await tx.execute(sql`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, reason, created_by)
-        VALUES (${randomUUID()}::uuid, ${tenantId}, ${companyA}, ${variant}::uuid, 'entry', 3, 0, 3, 'Entrada real da variação FIX19', ${owner})`);
-      await tx.execute(sql`INSERT INTO public.inventory_item_stock (tenant_id, company_id, product_id, item_id, variant_id, stock, created_by, updated_by)
-        VALUES (${tenantId}, ${companyA}, ${variant}::uuid, ${demoItem}::uuid, ${variant}::uuid, 3, ${owner}, ${owner})`);
-    });
+    // Saldo real só na variação. F5-L1 (antigo → novo): entrava pelo caminho antigo (movimento SEM depósito + linha de saldo
+    // gravados à mão pelo app); desde o corte o banco recusa movimento sem depósito (INVENTORY_LOCATION_REQUIRED). A entrada
+    // real da variação passa pelo razão v2 (depósito, custo em centavos), que grava o movimento e o saldo na mesma transação.
+    const location = await depositOfCompanyA();
+    await asApp((tx) => new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository()).post(tx, scopeA, owner, [{
+      kind: 'entry', productId: variant, locationId: location, lotId: null, qtyMilli: 3_000, valueCents: 300,
+      origin: { kind: 'estoque_manual', id: `fix19-${run}` }, effectKey: `teste-fix19:${randomUUID()}`, reason: 'Entrada real da variação FIX19',
+    }]));
+    expect((await admin.query('SELECT item_id::text AS item, variant_id::text AS variant, stock::text AS stock FROM public.inventory_item_stock WHERE tenant_id = $1 AND product_id = $2',
+      [tenantId, variant])).rows).toEqual([{ item: demoItem, variant, stock: '3.000' }]);
     const removed = await demo.remove({ ...scopeA, actorId: owner });
     expect(removed.kept).toBeGreaterThanOrEqual(1);
     const item = await admin.query('SELECT deleted_at FROM public.catalog_items WHERE id = $1', [demoItem]);

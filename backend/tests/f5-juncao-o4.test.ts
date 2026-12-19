@@ -40,7 +40,9 @@ afterEach(async () => {
 
 describe('junção F5 onda 4: inventário de acesso e rotas no app real', () => {
   it('os quatro fragmentos da onda 4 vêm logo antes dos quatro da onda 5 e dos três da onda 6, na ordem B5, B6, C3, D3, com 8, 11, 3 e 6 rotas', () => {
-    const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
+    // Junção O9: as posições contam a partir do fim da onda 6 (f5-os-faturamento); os fragmentos das ondas seguintes vêm depois.
+    const allNames = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
+    const names = allNames.slice(0, allNames.indexOf('f5-os-faturamento') + 1);
     // Junção O5: os 4 fragmentos da onda 5 entraram no fim (conferidos no f5-juncao-o5); os da onda 4 andaram 4 posições.
     expect(names.slice(-11, -7)).toEqual(WAVE4.map((item) => item.fragment));
     expect(names.slice(-14, -11)).toEqual(['f5-recebimentos', 'f5-lotes', 'f5-reservas-transferencias']);
@@ -72,7 +74,9 @@ describe('junção F5 onda 4: inventário de acesso e rotas no app real', () => 
   it('app.ts: os quatro parâmetros novos de buildApp (B5, B6, C3, D3) logo depois do inventoryTransfers e antes dos da onda 5 e da onda 6, e os registros depois das rotas de que dependem', () => {
     const app = src('app.ts');
     const signature = app.slice(app.indexOf('export async function buildApp('), app.indexOf('): Promise<FastifyInstance> {'));
-    const params = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
+    // Junção O9: as posições contam a partir do fim da onda 6 (serviceOrdersBilling); os parâmetros das ondas seguintes vêm depois.
+    const allParams = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
+    const params = allParams.slice(0, allParams.indexOf('serviceOrdersBilling') + 1);
     // Junção O5: os 4 parâmetros da onda 5 entraram no fim (conferidos no f5-juncao-o5).
     expect(params.slice(-12, -7)).toEqual(['inventoryTransfers', 'inventoryCounts', 'inventoryProduction', 'purchaseXmlEntry', 'posV2Sales']);
     // Marcador ausente (-1) não pode passar numa comparação de ordem: cada texto precisa existir no app.ts (mesma regra do H-12).
@@ -153,14 +157,15 @@ describe('junção F5 onda 4: migrações e integrações', () => {
     // Junção O5: a conta a pagar (C4, PAYABLES) entrou na frente das listas da 000200, 000250 e 000500 (conferido no f5-juncao-o5).
     expect(helper).toContain("'000200': [RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
     expect(helper).toContain("'000250': [RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
-    expect(helper).toContain("'000300': [POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
+    // Junção O9: o corte do legado (001200, CUT) é o mais novo e sai primeiro na lista da 000300.
+    expect(helper).toContain("'000300': [CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
     expect(helper).toContain("'000500': [RETURNS, PAYABLES, XML_ENTRY],");
     expect(test('f5-razao-de-estoque-v2.integration.test.ts')).toContain(
       "'20261213000700_f5_entrada_por_xml.sql', '20261213000650_f5_ficha_tecnica_producao.sql', '20261213000600_f5_inventario.sql',\n        '20261213000550_f5_transferencias.sql',");
     expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
     expect(test('f5-recebimentos.integration.test.ts')).toContain("expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);");
     expect(test('f5-pdv-centavos-terminais.integration.test.ts')).toContain(
-      "toEqual(['20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql'])");
+      "toEqual(['20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql'])");
   });
 });
 

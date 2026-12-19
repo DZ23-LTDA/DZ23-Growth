@@ -17,6 +17,15 @@ import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
 
 /*
+ * F5-L1 (corte do legado, 20261213001200) — o que mudou neste arquivo (antigo → novo):
+ *   - convivência reais ↔ centavos para o app → o app grava SÓ centavos; gravar a coluna antiga em reais é recusado
+ *     (POS_LEGACY_MONEY_COLUMN_READ_ONLY, 42501); a regra antiga (só a antiga → calcula a nova; as duas → batem) fica só
+ *     para o migrador (manutenção e down/), provada numa transação desfeita;
+ *   - turno sem terminal ganhava o "Caixa 1" pelo gatilho → terminal_id NOT NULL (23502), sem gatilho de preenchimento; o
+ *     "Caixa 1" do caminho antigo é criado pelo serviço (PosRepository → ShiftService), inclusive na corrida;
+ *   - as preparações gravam o turno com um terminal SINTETICO da unidade (fixtures) e o dinheiro em centavos;
+ *   - os ciclos down → up da D1 rodam antes o down/ do corte (ordem inversa) e o ciclo completo sobe o corte de novo.
+ *
  * F5-D1 no Postgres real (migração 20261213000300_f5_pdv_centavos_terminais.sql), banco descartável dz23_f5_d1:
  *   - convivência reais ↔ centavos pelo gatilho (só a antiga, só a nova, as duas divergentes), no app (dz23_app, RLS);
  *   - o caminho antigo do PDV (PosRepository, sem edição) continua gravando e as colunas novas acompanham; abre turno e
@@ -44,6 +53,10 @@ const read = (path: URL) => {
 };
 const upSql = read(new URL('20261213000300_f5_pdv_centavos_terminais.sql', scriptsDir));
 const downSql = read(new URL('down/20261213000300_f5_pdv_centavos_terminais.sql', scriptsDir));
+// F5-L1 (RW9): o corte do legado (20261213001200) depende da D1 (troca os gatilhos dela e põe terminal_id NOT NULL). Nos
+// ciclos down → up da D1, o down/ do corte roda ANTES (ordem inversa, pelo ajudante dos downs posteriores — junção O9) e, no
+// ciclo completo, o corte sobe de novo no fim.
+const cutUpSql = read(new URL('20261213001200_f5_corte_legado.sql', scriptsDir));
 
 const tenantId = randomUUID();
 const companies = { a: randomUUID(), b: randomUUID(), flow: randomUUID() };
@@ -68,6 +81,8 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
   const app2 = new Client({ connectionString: appUrl });
   let database: DatabaseService;
   let pos: PosRepository;
+  /** F5-L1: terminal SINTETICO de cada (empresa, unidade) das preparações (chave `empresa|unidade`). */
+  const fixtureTerminals: Record<string, string> = {};
 
   beforeAll(async () => {
     await admin.connect();
@@ -91,6 +106,16 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
         );
       }
     }, { commit: true });
+    // F5-L1: um terminal SINTETICO por unidade da A (e um sem unidade na A e na B) para as preparações que gravam turno
+    // direto no banco (terminal_id NOT NULL; o banco não cria mais o "Caixa 1").
+    await asApp(companies.a, async () => {
+      for (const [key, unit] of [...Object.entries(units).map(([name, value]) => [name, value.id] as const), ['none', null] as const]) {
+        fixtureTerminals[`${companies.a}|${unit ?? ''}`] = await insertTerminal(app, { unit, code: `FX-${key.toUpperCase()}-${suffix}` });
+      }
+    }, { commit: true });
+    await asApp(companies.b, async () => {
+      fixtureTerminals[`${companies.b}|`] = await insertTerminal(app, { company: companies.b, unit: null, code: `FX-B-${suffix}` });
+    }, { commit: true, units: [] });
     await admin.query(
       "INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'servico', 'Corte SINTETICO', $4, 25.50, 'dono')",
       [CORTE, tenantId, companies.flow, `CORTE-${randomUUID()}`],
@@ -186,15 +211,44 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
 
   const one = async <T>(client: Client, text: string, params: unknown[] = []): Promise<T> => (await client.query(text, params)).rows[0] as T;
 
+  /**
+   * Turno gravado direto no banco. F5-L1: sem `terminal`, usa o terminal SINTETICO da (empresa, unidade); `terminal: null`
+   * grava sem terminal (o banco recusa: NOT NULL). `initial` grava a coluna antiga em reais (só o migrador pode).
+   */
   async function insertRegister(client: Client, values: { company?: string; unit?: string | null; status?: string; terminal?: string | null; initial?: string; initialCents?: number }): Promise<string> {
     const id = randomUUID();
+    const company = values.company ?? companies.a;
+    const unit = values.unit ?? null;
+    const terminal = values.terminal === undefined ? (fixtureTerminals[`${company}|${unit ?? ''}`] ?? null) : values.terminal;
     await client.query(
       `INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, business_unit_id, terminal_id, operator, status, initial_amount, initial_amount_cents, opened_at, closed_at, created_by)
        VALUES ($1, $2, $3, $4, $5, 'Operadora SINTETICO', $6, $7, $8, now(), CASE WHEN $6 IN ('fechado', 'divergente') THEN now() END, 'teste:f5d1')`,
-      [id, tenantId, values.company ?? companies.a, values.unit ?? null, values.terminal ?? null, values.status ?? 'aberto', values.initial ?? null,
-        values.initialCents ?? null],
+      [id, tenantId, company, unit, terminal, values.status ?? 'aberto', values.initial ?? null, values.initialCents ?? null],
     );
     return id;
+  }
+
+  /** O erro de um comando dentro da transação aberta, sem perdê-la (SAVEPOINT). */
+  async function refusedInSavepoint(client: Client, work: () => Promise<unknown>): Promise<PgError> {
+    await client.query('SAVEPOINT recusa_l1');
+    const error = await errorOf(work());
+    await client.query('ROLLBACK TO SAVEPOINT recusa_l1');
+    return error;
+  }
+
+  /** "Caixa 1" do caminho antigo na unidade, criado pelo serviço (PosRepository → ShiftService), como a rota antiga fazia. */
+  async function ensureLegacyCaixa1(company: string, unit: string | null): Promise<string> {
+    const scope = { tenantId, companyId: company, businessUnitIds: unit ? [unit] : [] };
+    await pos.openRegister(scope, { operator: 'Operadora SINTETICO', initialAmount: 0, actorId: 'user-operadora', ...(unit ? { businessUnitId: unit } : {}) })
+      .catch((error: { code?: string }) => {
+        if (error.code !== 'POS_REGISTER_ALREADY_OPEN') throw error;
+      });
+    return (await one<{ id: string }>(admin, `SELECT ${caixa1Id(company, unit)}::text AS id`)).id;
+  }
+
+  /** O corte (001200) está aplicado? (o gatilho que deixa a coluna antiga só leitura existe) */
+  async function cutApplied(): Promise<boolean> {
+    return (await one<{ n: number }>(admin, "SELECT count(*)::int AS n FROM pg_catalog.pg_trigger WHERE tgname = 'trg_pos_cash_registers_money_readonly' AND NOT tgisinternal")).n === 1;
   }
 
   async function insertTerminal(client: Client, values: { company?: string; unit?: string | null; code: string }): Promise<string> {
@@ -211,41 +265,74 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
    * Convivência reais ↔ centavos (gatilho), como dz23_app
    * ---------------------------------------------------------------------------------------------- */
 
-  it('escrever só a coluna antiga calcula a nova (0,1 + 0,2 do JavaScript vira 30 centavos)', async () => {
+  // F5-L1 (antigo → novo): "escrever só a coluna antiga calcula a nova" valia para o app até o corte. Agora o app que grava a
+  // coluna antiga em reais é recusado (INSERT e UPDATE, nas tabelas do PDV); a regra antiga continua só para o migrador
+  // (manutenção e down/) — inclusive o 0,1 + 0,2 do JavaScript virando 30 centavos.
+  it('F5-L1: o app que grava a coluna antiga em reais é recusado (INSERT e UPDATE); só o migrador calcula a nova a partir da antiga (0,1 + 0,2 → 30 centavos)', async () => {
+    const readOnly = { code: '42501', message: 'POS_LEGACY_MONEY_COLUMN_READ_ONLY', hint: 'DZ23_POS_LEGACY_MONEY_COLUMN_READ_ONLY' };
     await asApp(companies.a, async () => {
-      const register = await insertRegister(app, { unit: units.u4.id, status: 'fechado', initial: '12.34' });
-      expect(await one(app, 'SELECT initial_amount::text AS reais, initial_amount_cents::int AS cents FROM public.pos_cash_registers WHERE id = $1', [register]))
-        .toEqual({ reais: '12.34', cents: 1234 });
-      await app.query('UPDATE public.pos_cash_registers SET expected_amount = 50.10, informed_amount = 50.00, difference = -0.10 WHERE id = $1', [register]);
-      expect(await one(app, 'SELECT expected_amount_cents::int AS e, informed_amount_cents::int AS i, difference_cents::int AS d FROM public.pos_cash_registers WHERE id = $1', [register]))
-        .toEqual({ e: 5010, i: 5000, d: -10 });
-      // O caminho antigo limpa o fechamento ao reabrir: as colunas novas acompanham (vazias).
-      await app.query('UPDATE public.pos_cash_registers SET expected_amount = NULL, informed_amount = NULL, difference = NULL WHERE id = $1', [register]);
-      expect(await one(app, 'SELECT expected_amount_cents AS e, informed_amount_cents AS i, difference_cents AS d FROM public.pos_cash_registers WHERE id = $1', [register]))
-        .toEqual({ e: null, i: null, d: null });
-
+      const onInsert = await refusedInSavepoint(app, () => insertRegister(app, { unit: units.u4.id, status: 'fechado', initial: '12.34' }));
+      expect(onInsert).toMatchObject(readOnly);
+      expect(onInsert.detail).toContain('pos_cash_registers.initial_amount');
+      expect(onInsert.detail).toContain('initial_amount_cents');
+      const register = await insertRegister(app, { unit: units.u4.id, status: 'fechado', initialCents: 1234 });
+      expect(await refusedInSavepoint(app, () => app.query('UPDATE public.pos_cash_registers SET expected_amount = 50.10 WHERE id = $1', [register]))).toMatchObject(readOnly);
       const sale = randomUUID();
-      await app.query(
+      expect(await refusedInSavepoint(app, () => app.query(
         `INSERT INTO public.pos_sales (id, tenant_id, company_id, business_unit_id, register_id, discount, subtotal, total, status) VALUES ($1, $2, $3, $4, $5, 0, $6, $6, 'concluida')`,
-        [sale, tenantId, companies.a, units.u4.id, register, 0.1 + 0.2],
-      );
+        [sale, tenantId, companies.a, units.u4.id, register, 0.1 + 0.2]))).toMatchObject(readOnly);
       await app.query(
-        "INSERT INTO public.pos_sale_items (id, tenant_id, company_id, sale_id, product_id, name, unit_price, quantity) VALUES ($1, $2, $3, $4, 'p', 'Item', 0.30, 1)",
-        [randomUUID(), tenantId, companies.a, sale],
-      );
-      await app.query("INSERT INTO public.pos_sale_payments (id, tenant_id, company_id, sale_id, method, amount) VALUES ($1, $2, $3, $4, 'pix', 0.30)",
-        [randomUUID(), tenantId, companies.a, sale]);
-      await app.query(
+        `INSERT INTO public.pos_sales (id, tenant_id, company_id, business_unit_id, register_id, discount_cents, subtotal_cents, total_cents, status) VALUES ($1, $2, $3, $4, $5, 0, 30, 30, 'concluida')`,
+        [sale, tenantId, companies.a, units.u4.id, register]);
+      expect(await refusedInSavepoint(app, () => app.query('UPDATE public.pos_sales SET total = 0.31 WHERE id = $1', [sale]))).toMatchObject(readOnly);
+      for (const [label, statement] of [
+        ['item', "INSERT INTO public.pos_sale_items (id, tenant_id, company_id, sale_id, product_id, name, unit_price, quantity) VALUES ($1, $2, $3, $4, 'p', 'Item', 0.30, 1)"],
+        ['pagamento', "INSERT INTO public.pos_sale_payments (id, tenant_id, company_id, sale_id, method, amount) VALUES ($1, $2, $3, $4, 'pix', 0.30)"],
+      ] as const) {
+        expect(await refusedInSavepoint(app, () => app.query(statement, [randomUUID(), tenantId, companies.a, sale])), label).toMatchObject(readOnly);
+      }
+      expect(await refusedInSavepoint(app, () => app.query(
         "INSERT INTO public.pos_cash_movements (id, tenant_id, company_id, business_unit_id, register_id, type, amount, operator) VALUES ($1, $2, $3, $4, $5, 'suprimento', 0.10, 'Operadora')",
-        [randomUUID(), tenantId, companies.a, units.u4.id, register],
-      );
-      expect(await one(app, 'SELECT total::text AS total, total_cents::int AS cents, change_cents::int AS change FROM public.pos_sales WHERE id = $1', [sale]))
-        .toEqual({ total: '0.30', cents: 30, change: 0 });
-      expect(await one(app, 'SELECT unit_price_cents::int AS price, discount::text AS discount, discount_cents::int AS discount_cents FROM public.pos_sale_items WHERE sale_id = $1', [sale]))
-        .toEqual({ price: 30, discount: '0.00', discount_cents: 0 });
-      expect(await one(app, 'SELECT amount_cents::int AS cents FROM public.pos_sale_payments WHERE sale_id = $1', [sale])).toEqual({ cents: 30 });
-      expect(await one(app, 'SELECT amount_cents::int AS cents FROM public.pos_cash_movements WHERE register_id = $1', [register])).toEqual({ cents: 10 });
+        [randomUUID(), tenantId, companies.a, units.u4.id, register]))).toMatchObject(readOnly);
+      // Pelos centavos, o app grava e o banco calcula a antiga (exata).
+      expect(await one(app, 'SELECT initial_amount::text AS reais, total::text AS total FROM public.pos_cash_registers AS r JOIN public.pos_sales AS s ON s.register_id = r.id WHERE r.id = $1', [register]))
+        .toEqual({ reais: '12.34', total: '0.30' });
     });
+
+    // O migrador conserva a regra da D1 (só a antiga → calcula a nova), numa transação desfeita no fim.
+    await admin.query('BEGIN');
+    try {
+      for (const table of OLD_TABLES) await admin.query(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`);
+      await admin.query('ALTER TABLE public.business_units NO FORCE ROW LEVEL SECURITY');
+      const register = await insertRegister(admin, { unit: units.u4.id, status: 'fechado', initial: '12.34' });
+      expect(await one(admin, 'SELECT initial_amount::text AS reais, initial_amount_cents::int AS cents FROM public.pos_cash_registers WHERE id = $1', [register]))
+        .toEqual({ reais: '12.34', cents: 1234 });
+      await admin.query('UPDATE public.pos_cash_registers SET expected_amount = 50.10, informed_amount = 50.00, difference = -0.10 WHERE id = $1', [register]);
+      expect(await one(admin, 'SELECT expected_amount_cents::int AS e, informed_amount_cents::int AS i, difference_cents::int AS d FROM public.pos_cash_registers WHERE id = $1', [register]))
+        .toEqual({ e: 5010, i: 5000, d: -10 });
+      await admin.query('UPDATE public.pos_cash_registers SET expected_amount = NULL, informed_amount = NULL, difference = NULL WHERE id = $1', [register]);
+      expect(await one(admin, 'SELECT expected_amount_cents AS e, informed_amount_cents AS i, difference_cents AS d FROM public.pos_cash_registers WHERE id = $1', [register]))
+        .toEqual({ e: null, i: null, d: null });
+      const sale = randomUUID();
+      await admin.query(
+        `INSERT INTO public.pos_sales (id, tenant_id, company_id, business_unit_id, register_id, discount, subtotal, total, status) VALUES ($1, $2, $3, $4, $5, 0, $6, $6, 'concluida')`,
+        [sale, tenantId, companies.a, units.u4.id, register, 0.1 + 0.2]);
+      await admin.query("INSERT INTO public.pos_sale_items (id, tenant_id, company_id, sale_id, product_id, name, unit_price, quantity) VALUES ($1, $2, $3, $4, 'p', 'Item', 0.30, 1)",
+        [randomUUID(), tenantId, companies.a, sale]);
+      await admin.query("INSERT INTO public.pos_sale_payments (id, tenant_id, company_id, sale_id, method, amount) VALUES ($1, $2, $3, $4, 'pix', 0.30)",
+        [randomUUID(), tenantId, companies.a, sale]);
+      await admin.query(
+        "INSERT INTO public.pos_cash_movements (id, tenant_id, company_id, business_unit_id, register_id, type, amount, operator) VALUES ($1, $2, $3, $4, $5, 'suprimento', 0.10, 'Operadora')",
+        [randomUUID(), tenantId, companies.a, units.u4.id, register]);
+      expect(await one(admin, 'SELECT total::text AS total, total_cents::int AS cents, change_cents::int AS change FROM public.pos_sales WHERE id = $1', [sale]))
+        .toEqual({ total: '0.30', cents: 30, change: 0 });
+      expect(await one(admin, 'SELECT unit_price_cents::int AS price, discount::text AS discount, discount_cents::int AS discount_cents FROM public.pos_sale_items WHERE sale_id = $1', [sale]))
+        .toEqual({ price: 30, discount: '0.00', discount_cents: 0 });
+      expect(await one(admin, 'SELECT amount_cents::int AS cents FROM public.pos_sale_payments WHERE sale_id = $1', [sale])).toEqual({ cents: 30 });
+      expect(await one(admin, 'SELECT amount_cents::int AS cents FROM public.pos_cash_movements WHERE register_id = $1', [register])).toEqual({ cents: 10 });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   });
 
   it('escrever a nova mantém a antiga igual (inclusive no UPDATE e com sinal)', async () => {
@@ -278,17 +365,30 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
     });
   });
 
-  it('as duas divergentes são recusadas (POS_MONEY_COLUMNS_DIVERGENT); iguais passam', async () => {
+  // F5-L1 (antigo → novo): para o app, as duas colunas juntas (iguais ou divergentes) são recusadas porque a antiga é só
+  // leitura; a conferência "as duas divergentes → POS_MONEY_COLUMNS_DIVERGENT; iguais passam" continua para o migrador.
+  it('F5-L1: as duas colunas juntas — o app é recusado mesmo com valores iguais; para o migrador, divergentes são recusadas (POS_MONEY_COLUMNS_DIVERGENT) e iguais passam', async () => {
     await asApp(companies.a, async () => {
-      const insert = await errorOf(insertRegister(app, { unit: units.u4.id, status: 'fechado', initial: '1.00', initialCents: 101 }));
+      for (const initialCents of [100, 101]) {
+        expect(await refusedInSavepoint(app, () => insertRegister(app, { unit: units.u4.id, status: 'fechado', initial: '1.00', initialCents })), String(initialCents))
+          .toMatchObject({ code: '42501', message: 'POS_LEGACY_MONEY_COLUMN_READ_ONLY' });
+      }
+    });
+    await admin.query('BEGIN');
+    try {
+      for (const table of OLD_TABLES) await admin.query(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`);
+      await admin.query('ALTER TABLE public.business_units NO FORCE ROW LEVEL SECURITY');
+      const insert = await refusedInSavepoint(admin, () => insertRegister(admin, { unit: units.u4.id, status: 'fechado', initial: '1.00', initialCents: 101 }));
       expect(insert).toMatchObject({ code: '23514', message: 'POS_MONEY_COLUMNS_DIVERGENT', hint: 'DZ23_POS_MONEY_COLUMNS_DIVERGENT' });
       expect(insert.detail).toContain('pos_cash_registers.initial_amount');
-    });
-    await asApp(companies.a, async () => {
-      const register = await insertRegister(app, { unit: units.u4.id, status: 'fechado', initial: '1.00', initialCents: 100 });
-      const update = await errorOf(app.query('UPDATE public.pos_cash_registers SET expected_amount = 2.00, expected_amount_cents = 201 WHERE id = $1', [register]));
+      const register = await insertRegister(admin, { unit: units.u4.id, status: 'fechado', initial: '1.00', initialCents: 100 });
+      const update = await refusedInSavepoint(admin, () => admin.query('UPDATE public.pos_cash_registers SET expected_amount = 2.00, expected_amount_cents = 201 WHERE id = $1', [register]));
       expect(update).toMatchObject({ code: '23514', message: 'POS_MONEY_COLUMNS_DIVERGENT' });
-    });
+      await admin.query('UPDATE public.pos_cash_registers SET expected_amount = 2.00, expected_amount_cents = 200 WHERE id = $1', [register]);
+      expect(await one(admin, 'SELECT expected_amount::text AS e, expected_amount_cents::int AS c FROM public.pos_cash_registers WHERE id = $1', [register])).toEqual({ e: '2.00', c: 200 });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   });
 
   /* ------------------------------------------------------------------------------------------------
@@ -350,15 +450,28 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
     // O próprio caminho antigo recusa o segundo (409) e o banco recusa mesmo sem a conferência do repositório.
     await expect(pos.openRegister(scope, { operator: 'Outra', initialAmount: 0, actorId: 'user-2', businessUnitId: units.u2.id }))
       .rejects.toMatchObject({ code: 'POS_REGISTER_ALREADY_OPEN', statusCode: 409 });
-    const raw = await errorOf(asApp(companies.a, () => insertRegister(app, { unit: units.u2.id, initial: '0.00' })));
+    // F5-L1 (antigo → novo): o turno gravado direto SEM terminal ganhava o "Caixa 1" pelo gatilho e esbarrava no índice; agora o
+    // banco recusa já pelo NOT NULL (23502). No "Caixa 1" ocupado, o índice por terminal continua recusando (23505).
+    const withoutTerminal = await errorOf(asApp(companies.a, () => insertRegister(app, { unit: units.u2.id, terminal: null, initialCents: 0 })));
+    expect(withoutTerminal).toMatchObject({ code: '23502', column: 'terminal_id' });
+    const raw = await errorOf(asApp(companies.a, () => insertRegister(app, { unit: units.u2.id, terminal: terminal.id, initialCents: 0 })));
     expect(raw).toMatchObject({ code: '23505', constraint: 'uq_pos_cash_registers_one_open_per_terminal' });
-    // Sem unidade, a empresa também fica com um só (o "Caixa 1" sem unidade).
-    await asApp(companies.b, () => insertRegister(app, { company: companies.b, initial: '0.00' }), { commit: true, units: [] });
-    const legacy = await errorOf(asApp(companies.b, () => insertRegister(app, { company: companies.b, initial: '0.00' }), { units: [] }));
+    // Sem unidade, a empresa também fica com um só (o "Caixa 1" sem unidade, aberto agora pelo serviço do caminho antigo).
+    const caixa1B = await ensureLegacyCaixa1(companies.b, null);
+    expect(await asApp(companies.b, () => one(app, 'SELECT code, is_legacy_default, business_unit_id FROM public.pos_terminals WHERE id = $1', [caixa1B]), { units: [] }))
+      .toEqual({ code: 'CAIXA-1', is_legacy_default: true, business_unit_id: null });
+    const legacy = await errorOf(asApp(companies.b, () => insertRegister(app, { company: companies.b, terminal: caixa1B, initialCents: 0 }), { units: [] }));
     expect(legacy).toMatchObject({ code: '23505', constraint: 'uq_pos_cash_registers_one_open_per_terminal' });
+    expect(await errorOf(asApp(companies.b, () => insertRegister(app, { company: companies.b, terminal: null, initialCents: 0 }), { units: [] })))
+      .toMatchObject({ code: '23502', column: 'terminal_id' });
   });
 
-  it('corrida de duas conexões no caminho antigo numa unidade sem Caixa 1: um turno abre, o outro é recusado (23505)', async () => {
+  // F5-L1 (antigo → novo): a corrida "no caminho antigo" acontecia DENTRO do banco (o gatilho criava o "Caixa 1" de cada
+  // inserção). Agora: (1) a corrida de duas conexões num mesmo terminal continua — uma abre, a outra recebe 23505; (2) sem
+  // terminal o banco recusa e não cria "Caixa 1"; (3) a criação do "Caixa 1" passou para o serviço do caminho antigo, e a
+  // corrida de duas aberturas simultâneas numa unidade sem "Caixa 1" abre um turno e cria UM "Caixa 1".
+  it('F5-L1: corrida de duas conexões no mesmo terminal (um abre, o outro 23505); sem terminal o banco recusa e não cria "Caixa 1"; corrida no serviço do caminho antigo cria um só "Caixa 1"', async () => {
+    const raceTerminal = await asApp(companies.a, () => insertTerminal(app, { unit: units.u3.id, code: `CORRIDA-${suffix}` }), { commit: true });
     await app.query('BEGIN');
     await app2.query('BEGIN');
     try {
@@ -366,49 +479,63 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
         await client.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true), set_config('dz23.business_unit_ids', $3, true)",
           [tenantId, companies.a, units.u3.id]);
       }
-      const first = await insertRegister(app, { unit: units.u3.id, initial: '0.00' });
-      // A segunda espera a primeira (mesmo "Caixa 1" sendo criado) e, quando ela confirma, esbarra no índice por terminal.
-      const second = insertRegister(app2, { unit: units.u3.id, initial: '0.00' }).then(() => ({ code: 'NO_ERROR' } as PgError), (error: PgError) => error);
+      const first = await insertRegister(app, { unit: units.u3.id, terminal: raceTerminal, initialCents: 0 });
+      // A segunda espera a primeira (mesma chave do índice por terminal) e, quando ela confirma, esbarra no índice.
+      const second = insertRegister(app2, { unit: units.u3.id, terminal: raceTerminal, initialCents: 0 }).then(() => ({ code: 'NO_ERROR' } as PgError), (error: PgError) => error);
       await new Promise((resolve) => setTimeout(resolve, 300));
       await app.query('COMMIT');
       expect(await second).toMatchObject({ code: '23505', constraint: 'uq_pos_cash_registers_one_open_per_terminal' });
       await app2.query('ROLLBACK');
-      const opened = await asApp(companies.a, () => app.query(`SELECT id::text AS id FROM public.pos_cash_registers WHERE business_unit_id = $1 AND status IN ('aberto', 'fechando')`, [units.u3.id]));
+      const opened = await asApp(companies.a, () => app.query(`SELECT id::text AS id FROM public.pos_cash_registers WHERE terminal_id = $1 AND status IN ('aberto', 'fechando')`, [raceTerminal]));
       expect(opened.rows).toEqual([{ id: first }]);
-      const caixa1 = await asApp(companies.a, () => app.query('SELECT count(*)::int AS n FROM public.pos_terminals WHERE business_unit_id = $1 AND is_legacy_default', [units.u3.id]));
-      expect(caixa1.rows[0]).toEqual({ n: 1 });
     } finally {
       await app.query('ROLLBACK').catch(() => undefined);
       await app2.query('ROLLBACK').catch(() => undefined);
     }
+    const legacyCount = () => asApp(companies.a, async () => (await app.query('SELECT count(*)::int AS n FROM public.pos_terminals WHERE business_unit_id = $1 AND is_legacy_default', [units.u3.id])).rows[0]);
+    expect(await errorOf(asApp(companies.a, () => insertRegister(app, { unit: units.u3.id, terminal: null, initialCents: 0 }))))
+      .toMatchObject({ code: '23502', column: 'terminal_id' });
+    expect(await legacyCount()).toEqual({ n: 0 });
+    const scope = { tenantId, companyId: companies.a, businessUnitIds: [units.u3.id] };
+    const race = await Promise.allSettled([1, 2].map((n) => pos.openRegister(scope, { operator: `Operadora ${n} SINTETICO`, initialAmount: 0, actorId: `user-${n}`, businessUnitId: units.u3.id })));
+    expect(race.map((outcome) => outcome.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((race.find((outcome) => outcome.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ code: 'POS_REGISTER_ALREADY_OPEN', statusCode: 409 });
+    expect(await legacyCount()).toEqual({ n: 1 });
   });
 
   it('segundo turno aberto ou em fechamento no mesmo terminal é recusado pelo banco', async () => {
     await asApp(companies.a, async () => {
+      // F5-L1: dinheiro inicial só em centavos (a coluna antiga é só leitura para o app).
       const terminal = await insertTerminal(app, { unit: units.u1.id, code: `T-FECH-${suffix}` });
-      await insertRegister(app, { unit: units.u1.id, terminal, status: 'fechando', initial: '0.00' });
+      await insertRegister(app, { unit: units.u1.id, terminal, status: 'fechando', initialCents: 0 });
       for (const status of ['aberto', 'fechando']) {
         await app.query('SAVEPOINT segundo');
-        const error = await errorOf(insertRegister(app, { unit: units.u1.id, terminal, status, initial: '0.00' }));
+        const error = await errorOf(insertRegister(app, { unit: units.u1.id, terminal, status, initialCents: 0 }));
         expect(error, status).toMatchObject({ code: '23505', constraint: 'uq_pos_cash_registers_one_open_per_terminal' });
         await app.query('ROLLBACK TO SAVEPOINT segundo');
       }
       // Fechado não conta: o terminal pode ter vários turnos fechados.
-      await insertRegister(app, { unit: units.u1.id, terminal, status: 'fechado', initial: '0.00' });
+      await insertRegister(app, { unit: units.u1.id, terminal, status: 'fechado', initialCents: 0 });
     });
   });
 
-  it('dois terminais da mesma unidade abrem ao mesmo tempo; terminal de outra unidade é recusado', async () => {
+  // F5-L1 (antigo → novo): o primeiro turno vinha do "caminho antigo" (sem terminal → "Caixa 1" pelo gatilho). Agora cada
+  // turno nomeia o terminal; sem terminal, o banco recusa (23502). A garantia (dois terminais da unidade abertos juntos;
+  // terminal de outra unidade recusado) é a mesma.
+  it('dois terminais da mesma unidade abrem ao mesmo tempo; terminal de outra unidade é recusado; sem terminal, recusado (F5-L1)', async () => {
     await asApp(companies.a, async () => {
       const caixa2 = await insertTerminal(app, { unit: units.u1.id, code: `CX2-${suffix}` });
-      const viaOldPath = await insertRegister(app, { unit: units.u1.id, initial: '0.00' });
-      const viaTerminal = await insertRegister(app, { unit: units.u1.id, terminal: caixa2, initial: '0.00' });
+      const caixa3 = await insertTerminal(app, { unit: units.u1.id, code: `CX3-${suffix}` });
+      expect(await refusedInSavepoint(app, () => insertRegister(app, { unit: units.u1.id, terminal: null, initialCents: 0 })))
+        .toMatchObject({ code: '23502', column: 'terminal_id' });
+      const viaCaixa3 = await insertRegister(app, { unit: units.u1.id, terminal: caixa3, initialCents: 0 });
+      const viaCaixa2 = await insertRegister(app, { unit: units.u1.id, terminal: caixa2, initialCents: 0 });
       const open = await app.query(
         `SELECT r.id::text AS id, t.code FROM public.pos_cash_registers AS r JOIN public.pos_terminals AS t ON t.id = r.terminal_id
-          WHERE r.id = ANY($1::uuid[]) AND r.status = 'aberto' ORDER BY t.code, r.id`, [[viaOldPath, viaTerminal]]);
-      expect(open.rows.map((row) => row.code).sort()).toEqual([`CAIXA-1-${units.u1.code}`, `CX2-${suffix}`].sort());
+          WHERE r.id = ANY($1::uuid[]) AND r.status = 'aberto' ORDER BY t.code, r.id`, [[viaCaixa3, viaCaixa2]]);
+      expect(open.rows.map((row) => row.code).sort()).toEqual([`CX2-${suffix}`, `CX3-${suffix}`].sort());
       await app.query('SAVEPOINT outra');
-      const mismatch = await errorOf(insertRegister(app, { unit: units.u2.id, terminal: caixa2, status: 'fechado', initial: '0.00' }));
+      const mismatch = await errorOf(insertRegister(app, { unit: units.u2.id, terminal: caixa2, status: 'fechado', initialCents: 0 }));
       expect(mismatch).toMatchObject({ code: '23514', message: 'POS_TERMINAL_BUSINESS_UNIT_MISMATCH' });
       await app.query('ROLLBACK TO SAVEPOINT outra');
     });
@@ -500,7 +627,7 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
   });
 
   it('pos_shift_events recusa UPDATE/DELETE (app sem privilégio; gatilho até para o dono); unidade é a do turno', async () => {
-    const register = await asApp(companies.a, () => insertRegister(app, { unit: units.u4.id, status: 'fechado', initial: '0.00' }), { commit: true });
+    const register = await asApp(companies.a, () => insertRegister(app, { unit: units.u4.id, status: 'fechado', initialCents: 0 }), { commit: true });
     const event = await asApp(companies.a, async () => {
       const inserted = await one<{ id: string; business_unit_id: string }>(app,
         `INSERT INTO public.pos_shift_events (tenant_id, company_id, business_unit_id, register_id, event_type, amount_cents, idempotency_key, request_fingerprint, created_by)
@@ -526,7 +653,7 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
   });
 
   it('pos_shift_closing_lines recusa UPDATE/DELETE; diferença = informado − esperado e justificativa obrigatória', async () => {
-    const register = await asApp(companies.a, () => insertRegister(app, { unit: units.u4.id, status: 'fechado', initial: '0.00' }), { commit: true });
+    const register = await asApp(companies.a, () => insertRegister(app, { unit: units.u4.id, status: 'fechado', initialCents: 0 }), { commit: true });
     const line = await asApp(companies.a, async () => {
       const inserted = await one<{ id: string }>(app,
         `INSERT INTO public.pos_shift_closing_lines (tenant_id, company_id, register_id, closing_seq, method, expected_cents, informed_cents, difference_cents, justification, created_by)
@@ -585,30 +712,29 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
     }, { commit: true });
     const onInactive = await errorOf(asApp(companies.a, () => insertRegister(app, { unit: units.u3.id, terminal, initialCents: 0 })));
     expect(onInactive).toMatchObject({ code: '23514', message: 'POS_TERMINAL_INACTIVE' });
-    // Caixa 1 do caminho antigo desativado à força (o dono desliga a guarda só nesta transação): o caminho antigo
-    // (sem terminal) também é recusado, em vez de abrir turno num terminal desativado.
+    // Caixa 1 do caminho antigo desativado à força (o dono desliga a guarda só nesta transação): turno nele é recusado, em
+    // vez de abrir num terminal desativado. F5-L1 (antigo → novo): antes o turno vinha SEM terminal e o gatilho escolhia o
+    // "Caixa 1"; agora o "Caixa 1" vem do serviço do caminho antigo e o turno nomeia o terminal (sem terminal: 23502).
+    const caixa1U3 = await ensureLegacyCaixa1(companies.a, units.u3.id);
     await admin.query('BEGIN');
     try {
       await admin.query('ALTER TABLE public.pos_cash_registers NO FORCE ROW LEVEL SECURITY');
       await admin.query('ALTER TABLE public.business_units NO FORCE ROW LEVEL SECURITY');
-      const legacyRegister = await insertRegister(admin, { unit: units.u3.id, status: 'fechado', initialCents: 0 });
-      const legacy = await one<{ terminal_id: string }>(admin, 'SELECT terminal_id::text FROM public.pos_cash_registers WHERE id = $1', [legacyRegister]);
       await admin.query('ALTER TABLE public.pos_terminals DISABLE TRIGGER trg_pos_terminals_guard');
-      await admin.query('UPDATE public.pos_terminals SET active = false WHERE id = $1', [legacy.terminal_id]);
+      await admin.query('UPDATE public.pos_terminals SET active = false WHERE id = $1', [caixa1U3]);
       await admin.query('ALTER TABLE public.pos_terminals ENABLE TRIGGER trg_pos_terminals_guard');
-      await admin.query('SAVEPOINT antigo');
-      expect(await errorOf(insertRegister(admin, { unit: units.u3.id, initialCents: 0 }))).toMatchObject({ code: '23514', message: 'POS_TERMINAL_INACTIVE' });
-      await admin.query('ROLLBACK TO SAVEPOINT antigo');
+      expect(await refusedInSavepoint(admin, () => insertRegister(admin, { unit: units.u3.id, terminal: caixa1U3, status: 'fechado', initialCents: 0 })))
+        .toMatchObject({ code: '23514', message: 'POS_TERMINAL_INACTIVE' });
+      expect(await refusedInSavepoint(admin, () => insertRegister(admin, { unit: units.u3.id, terminal: null, initialCents: 0 })))
+        .toMatchObject({ code: '23502', column: 'terminal_id' });
     } finally {
       await admin.query('ROLLBACK');
     }
   });
 
   it('FIX-F5-O1: desativar o Caixa 1 do caminho antigo é recusado (até para o dono); outro terminal desativa normalmente', async () => {
-    const legacy = await asApp(companies.a, async () => {
-      await insertRegister(app, { unit: units.u2.id, status: 'fechado', initialCents: 0 });
-      return (await one<{ id: string }>(app, `SELECT id::text FROM public.pos_terminals WHERE id = ${caixa1Id(companies.a, units.u2.id)}`)).id;
-    }, { commit: true });
+    // F5-L1: o "Caixa 1" da unidade vem do serviço do caminho antigo (antes: turno sem terminal + gatilho da D1).
+    const legacy = await ensureLegacyCaixa1(companies.a, units.u2.id);
     const byApp = await errorOf(asApp(companies.a, () => app.query('UPDATE public.pos_terminals SET active = false, updated_by = $2 WHERE id = $1', [legacy, 'teste:f5d1'])));
     expect(byApp).toMatchObject({ code: '23514', message: 'POS_LEGACY_TERMINAL_DEACTIVATION_FORBIDDEN' });
     expect(await errorOf(admin.query('UPDATE public.pos_terminals SET active = false WHERE id = $1', [legacy])))
@@ -631,8 +757,9 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
       const registerA = await insertRegister(admin, { company: companies.a, status: 'fechado', initialCents: 0, unit: units.u4.id });
       const registerB = await insertRegister(admin, { company: companies.b, status: 'fechado', initialCents: 0 });
       const movementB = randomUUID();
+      // F5-L1: turnos nos terminais SINTETICOS da preparação e o movimento em centavos (o caminho novo).
       await admin.query(
-        "INSERT INTO public.pos_cash_movements (id, tenant_id, company_id, register_id, type, amount, operator) VALUES ($1, $2, $3, $4, 'sangria', 1.00, 'Operadora')",
+        "INSERT INTO public.pos_cash_movements (id, tenant_id, company_id, register_id, type, amount_cents, operator) VALUES ($1, $2, $3, $4, 'sangria', 100, 'Operadora')",
         [movementB, tenantId, companies.b, registerB]);
       await admin.query('SAVEPOINT evento');
       const crossed = await errorOf(admin.query(
@@ -667,7 +794,12 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
     // Junção F5 onda 2: as cobranças no cartão (D4, 000450) apontam venda, turno e terminal, e o estorno da venda (D2,
     // 000380) muda os CHECKs de pos_shift_events: os downs delas rodam antes do da D1, nesta mesma transação desfeita.
     // Junção O4: a 000750 (venda do PDV v2, D3: FK do terminal da venda) sai antes.
-    expect(await undoLaterF5Migrations(admin, '000300')).toEqual(['20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql']);
+    // F5-L1 (RW9; junção O9): o corte (001200) é o mais novo e mexe na D1 (gatilhos de dinheiro e terminal_id NOT NULL): o
+    // ajudante dos downs posteriores o desce primeiro, nesta mesma transação desfeita (sem ele, o "terminal_id = NULL" abaixo
+    // esbarra no NOT NULL).
+    expect(await cutApplied()).toBe(true);
+    expect(await undoLaterF5Migrations(admin, '000300')).toEqual(['20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql']);
+    expect(await cutApplied()).toBe(false);
     for (const table of OLD_TABLES) await admin.query(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`);
     for (const table of ['pos_shift_events', 'pos_shift_closing_lines']) {
       await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
@@ -870,7 +1002,7 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
     });
   });
 
-  it('ciclo up → down → up com as colunas antigas intactas e os dois índices antigos de volta; o down recusa quando perderia dado', async () => {
+  it('ciclo up → down → up com as colunas antigas intactas e os dois índices antigos de volta; o down recusa quando perderia dado (F5-L1: o corte desce antes e sobe depois)', async () => {
     const fingerprint = async () => {
       const parts: string[] = [];
       for (const [table, columns] of [
@@ -927,6 +1059,16 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
       expect(pending.n).toBe(0);
       const mismatch = await one<{ n: number }>(admin, 'SELECT count(*)::int AS n FROM public.pos_sales WHERE total * 100 <> total_cents');
       expect(mismatch.n).toBe(0);
+
+      // F5-L1 (RW9): o corte sobe de novo sobre a D1 refeita (a conferência final dele exige o RLS forçado de volta) e o banco
+      // volta ao estado de depois do corte: terminal obrigatório e a coluna antiga só leitura.
+      for (const table of OLD_TABLES) await admin.query(`ALTER TABLE public.${table} FORCE ROW LEVEL SECURITY`);
+      await admin.query(cutUpSql);
+      expect(await cutApplied()).toBe(true);
+      expect(await one(admin, "SELECT attnotnull FROM pg_catalog.pg_attribute WHERE attrelid = 'public.pos_cash_registers'::regclass AND attname = 'terminal_id'"))
+        .toEqual({ attnotnull: true });
+      expect(await one(admin, "SELECT count(*)::int AS n FROM pg_catalog.pg_trigger WHERE NOT tgisinternal AND (tgname LIKE 'trg\\_pos\\_%\\_money\\_sync' OR tgname = 'trg_pos_cash_registers_terminal')"))
+        .toEqual({ n: 0 });
     } finally {
       await admin.query('ROLLBACK');
     }

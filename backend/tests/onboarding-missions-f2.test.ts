@@ -32,7 +32,8 @@ describe('missões novas da F2 (F2-I1)', () => {
   it('F4-J1: a fase atual das missões é F4; as da F2 (orçamento e venda) e as do financeiro continuam valendo e entra a emissão de notas', () => {
     expect(MISSIONS_CURRENT_PHASE).toBe('F4');
     // Na virada da F4 (J1) o conjunto do ramo é o conjunto inteiro (com emissao_notas); na fase F2 as do financeiro ficam de fora.
-    expect(missionSetFor('comercio')).toEqual(MISSION_SETS.comercio);
+    // F5-H3: as missões da F5 só entram na virada da F5 (J1); com a fase atual em F4 o conjunto é o de antes.
+    expect(missionSetFor('comercio')).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F5'));
     expect(missionSetFor('comercio', 'F2')).toEqual(MISSION_SETS.comercio.filter((id) => ['F1', 'F2'].includes(MISSION_AVAILABLE_FROM[id])));
     expect(missionSetFor('industria')).toContain('primeira_venda');
   });
@@ -42,7 +43,7 @@ describe('missões novas da F2 (F2-I1)', () => {
     expect(MISSION_IDS).toContain('primeira_venda');
     expect(MISSION_AVAILABLE_FROM.primeiro_orcamento).toBe('F2');
     expect(MISSION_AVAILABLE_FROM.primeira_venda).toBe('F2');
-    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas'].includes(item))) {
+    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os'].includes(item))) {
       expect(MISSION_AVAILABLE_FROM[id], id).toBe('F1');
     }
   });

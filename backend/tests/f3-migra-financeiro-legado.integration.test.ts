@@ -187,10 +187,16 @@ describeWithDatabase('F3-C3: financeiro antigo copiado para o razão (PostgreSQL
       VALUES ($1, $2, $3, 1, $4, 'Serviço C3', 1, 200.00, 200.00)`, [tenantId, companyA, SALE, ITEM_A]);
     await admin.query('COMMIT');
     await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Lucas', 'user-lucas', 'teste:fixture')`, [LUCAS, tenantId, companyA]);
-    await asAppCommit(companyA, `INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, operator, status, initial_amount, opened_at) VALUES ($1, $2, $3, 'Operadora', 'aberto', 0, now())`,
-      [REGISTER, tenantId, companyA]);
-    await asAppCommit(companyA, `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, client_id, discount, subtotal, total, status)
-      VALUES ($1, $2, $3, $4, $5, 0, 80, 80, 'concluida')`, [POS_SALE, tenantId, companyA, REGISTER, PARTY_A]);
+    // F5-L1 (antigo → novo): o turno entrava sem terminal (o gatilho da D1 o ligava ao "Caixa 1") e o app gravava o dinheiro
+    // em reais; desde o corte, terminal_id é NOT NULL e o app grava só centavos (a coluna em reais é só leitura e o banco a
+    // calcula). O registro antigo do financeiro (o que este teste copia) é o mesmo.
+    const terminal = randomUUID();
+    await admin.query("INSERT INTO public.pos_terminals (id, tenant_id, company_id, name, code, created_by, updated_by) VALUES ($1, $2, $3, 'Caixa F3-C3', 'F3C3', 'dono', 'dono')",
+      [terminal, tenantId, companyA]);
+    await asAppCommit(companyA, `INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, terminal_id, operator, status, initial_amount_cents, opened_at)
+      VALUES ($1, $2, $3, $4, 'Operadora', 'aberto', 0, now())`, [REGISTER, tenantId, companyA, terminal]);
+    await asAppCommit(companyA, `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, client_id, discount_cents, subtotal_cents, total_cents, status)
+      VALUES ($1, $2, $3, $4, $5, 0, 8000, 8000, 'concluida')`, [POS_SALE, tenantId, companyA, REGISTER, PARTY_A]);
 
     for (const record of legacy) {
       await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data, created_by, updated_by, created_at, updated_at, deleted_at)
@@ -206,10 +212,11 @@ describeWithDatabase('F3-C3: financeiro antigo copiado para o razão (PostgreSQL
         idempotency_key, owner_id, created_by) VALUES ($1, $2, $3, $4, '2026-11-01', '2026-11-30', '2026-12-10', 15.00, $5, 'aberto', $6, 'user-lucas', 'dono')`,
       [PAYOUT, tenantId, companyA, LUCAS, R.comissao, `c3-payout-${PAYOUT}`]);
     });
-    for (const [index, record, method, amount, status] of [[0, R.pdvDinheiro, 'dinheiro', 50, 'paid'], [1, R.pdvFiado, 'fiado', 30, 'receivable']] as const) {
+    // F5-L1: o efeito do PDV em centavos inteiros (amount_cents); a coluna antiga em reais é calculada pelo banco.
+    for (const [index, record, method, amountCents, status] of [[0, R.pdvDinheiro, 'dinheiro', 5000, 'paid'], [1, R.pdvFiado, 'fiado', 3000, 'receivable']] as const) {
       await admin.query(`INSERT INTO public.pos_finance_ledger_entries (id, tenant_id, company_id, sale_id, workspace_record_id, movement_type, payment_index, payment_method,
-        amount, status, effect_key, created_by) VALUES ($1, $2, $3, $4, $5, 'pos_sale', $6, $7, $8, $9, $10, 'operadora')`,
-      [randomUUID(), tenantId, companyA, POS_SALE, record, index, method, amount, status, `pos-effect-c3-${POS_SALE}`]);
+        amount_cents, status, effect_key, created_by) VALUES ($1, $2, $3, $4, $5, 'pos_sale', $6, $7, $8, $9, $10, 'operadora')`,
+      [randomUUID(), tenantId, companyA, POS_SALE, record, index, method, amountCents, status, `pos-effect-c3-${POS_SALE}`]);
     }
     firstRun = await sync(companyA);
     const runB = await sync(companyB);
@@ -230,6 +237,7 @@ describeWithDatabase('F3-C3: financeiro antigo copiado para o razão (PostgreSQL
     await admin.query('DELETE FROM public.pos_finance_ledger_entries WHERE tenant_id = $1', [tenantId]);
     await asAppCommit(companyA, 'DELETE FROM public.pos_sales WHERE tenant_id = $1', [tenantId]);
     await asAppCommit(companyA, 'DELETE FROM public.pos_cash_registers WHERE tenant_id = $1', [tenantId]);
+    await admin.query('DELETE FROM public.pos_terminals WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.commission_payouts WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM public.sales_receivable_links WHERE tenant_id = $1', [tenantId]);
     await revalidateC5Required();

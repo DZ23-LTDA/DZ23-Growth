@@ -147,10 +147,18 @@ async function outcome(app: FastifyInstance, person: Person, target: Call): Prom
   const body = response.json() as { error?: { code?: string }; code?: string };
   const code = body.error?.code ?? body.code;
   if (response.statusCode === 409 && code === 'TEST_REACHED_SERVICE') return 'chegou';
+  // F5-L1: a escrita antiga foi cortada — quem passa do perfil recebe 410 RESOURCE_MOVED com o caminho novo (nada chega ao serviço).
+  if (response.statusCode === 410 && code === 'RESOURCE_MOVED') return 'cortada';
   if (response.statusCode === 403) return String(code);
   return `${response.statusCode}:${String(code)}`;
 }
 
+/*
+ * F5-L1: as rotas antigas de ESCRITA (abrir, fechar, reabrir, vender, cancelar, sangria/suprimento) respondem 410 depois do
+ * perfil. As ações da ADR-0008 §2.2 continuam valendo AQUI (403 ACCESS_ACTION_DENIED antes do 410); o "só os seus" pelo dono
+ * do turno passou a ser provado só no caminho novo (/api/pos/v2/shifts*, /api/pos/v2/sales*: pos-shift-endpoint.test.ts,
+ * pos-v2-sales-endpoint e as integrações da D2/D3), porque a rota antiga não lê mais nenhum turno (nada é revelado).
+ */
 describe('FIX-F5-O0: PDV antigo — ações da ADR-0008 §2.2 e "só os seus" pelo dono do turno', () => {
   it('o leitor do dono do turno existe e pode ser trocado (sem banco nos testes)', () => {
     expect(typeof setReader).toBe('function');
@@ -161,8 +169,8 @@ describe('FIX-F5-O0: PDV antigo — ações da ADR-0008 §2.2 e "só os seus" pe
     expect(await outcome(app, 'caixa-1', route.reopen(registers.caixa1))).toBe('ACCESS_ACTION_DENIED');
     expect(await outcome(app, 'vendedor-1', route.reopen(registers.vendedor1))).toBe('ACCESS_ACTION_DENIED');
     expect(await outcome(app, 'financeiro-1', route.reopen(registers.caixa1))).toBe('ACCESS_ACTION_DENIED');
-    expect(await outcome(app, 'dono-1', route.reopen(registers.caixa1))).toBe('chegou');
-    expect(await outcome(app, 'admin-1', route.reopen(registers.vendedor1))).toBe('chegou');
+    expect(await outcome(app, 'dono-1', route.reopen(registers.caixa1))).toBe('cortada');
+    expect(await outcome(app, 'admin-1', route.reopen(registers.vendedor1))).toBe('cortada');
   });
 
   it('cancelar venda exige pos.delete: operador de caixa e vendedor não cancelam (nem venda do próprio turno); dono e administrador cancelam', async () => {
@@ -170,8 +178,8 @@ describe('FIX-F5-O0: PDV antigo — ações da ADR-0008 §2.2 e "só os seus" pe
     expect(await outcome(app, 'caixa-1', route.cancel(sales.doCaixa1))).toBe('ACCESS_ACTION_DENIED');
     expect(await outcome(app, 'vendedor-1', route.cancel(sales.doVendedor1))).toBe('ACCESS_ACTION_DENIED');
     expect(await outcome(app, 'contador-1', route.cancel(sales.doCaixa1))).toBe('ACCESS_ACTION_DENIED');
-    expect(await outcome(app, 'dono-1', route.cancel(sales.doCaixa1))).toBe('chegou');
-    expect(await outcome(app, 'admin-1', route.cancel(sales.doVendedor1))).toBe('chegou');
+    expect(await outcome(app, 'dono-1', route.cancel(sales.doCaixa1))).toBe('cortada');
+    expect(await outcome(app, 'admin-1', route.cancel(sales.doVendedor1))).toBe('cortada');
   });
 
   it('caixa atual: o operador vê o próprio turno; outro operador e o vendedor recebem "não há caixa aberto" (null)', async () => {
@@ -194,47 +202,49 @@ describe('FIX-F5-O0: PDV antigo — ações da ADR-0008 §2.2 e "só os seus" pe
     expect(await outcome(app, 'atendente-1', route.current)).toBe('ACCESS_ACTION_DENIED');
   });
 
-  it('fechar: o operador fecha o próprio turno e não fecha o de outro (403 ACCESS_OWN_ONLY, nada chega ao serviço)', async () => {
-    const { app, serviceCalls } = await appWith();
-    expect(await outcome(app, 'caixa-2', route.close(registers.caixa1))).toBe('ACCESS_OWN_ONLY');
-    expect(await outcome(app, 'vendedor-1', route.close(registers.caixa1))).toBe('ACCESS_OWN_ONLY');
+  it('fechar (F5-L1): quem tem pos.edit recebe 410 sem ler o turno nem chegar ao serviço; o "só os seus" é do caminho novo', async () => {
+    const { app, serviceCalls, reads } = await appWith();
+    expect(await outcome(app, 'caixa-2', route.close(registers.caixa1))).toBe('cortada');
+    expect(await outcome(app, 'vendedor-1', route.close(registers.caixa1))).toBe('cortada');
+    expect(await outcome(app, 'caixa-1', route.close(registers.caixa1))).toBe('cortada');
     expect(serviceCalls()).toBe(0);
-    expect(await outcome(app, 'caixa-1', route.close(registers.caixa1))).toBe('chegou');
+    expect(reads()).toBe(0);
   });
 
-  it('R-F5-06: o vendedor abre e fecha o PRÓPRIO turno e não fecha o de outro', async () => {
-    const { app } = await appWith({ openRegister: null });
-    expect(await outcome(app, 'vendedor-1', route.open)).toBe('chegou');
-    expect(await outcome(app, 'vendedor-1', route.close(registers.vendedor1))).toBe('chegou');
-    expect(await outcome(app, 'vendedor-2', route.close(registers.vendedor1))).toBe('ACCESS_OWN_ONLY');
-    expect(await outcome(app, 'vendedor-1', route.close(registers.caixa1))).toBe('ACCESS_OWN_ONLY');
+  it('R-F5-06 (F5-L1): o vendedor continua com pos.create/pos.edit (passa do perfil) e recebe 410 nas rotas antigas', async () => {
+    const { app, serviceCalls } = await appWith({ openRegister: null });
+    expect(await outcome(app, 'vendedor-1', route.open)).toBe('cortada');
+    expect(await outcome(app, 'vendedor-1', route.close(registers.vendedor1))).toBe('cortada');
+    expect(await outcome(app, 'vendedor-2', route.close(registers.vendedor1))).toBe('cortada');
+    expect(await outcome(app, 'vendedor-1', route.close(registers.caixa1))).toBe('cortada');
+    expect(serviceCalls()).toBe(0);
   });
 
-  it('vender, sangria e suprimento: só no turno aberto pela própria pessoa; no turno de outro operador → 403 ACCESS_OWN_ONLY', async () => {
-    const { app, serviceCalls } = await appWith();
+  it('vender, sangria e suprimento (F5-L1): 410 para quem tem pos.create, sem ler o turno aberto nem chegar ao serviço', async () => {
+    const { app, serviceCalls, reads } = await appWith();
     for (const target of [route.finalize, route.sangria, route.suprimento]) {
-      expect(await outcome(app, 'caixa-2', target), target.url).toBe('ACCESS_OWN_ONLY');
-      expect(await outcome(app, 'vendedor-1', target), target.url).toBe('ACCESS_OWN_ONLY');
+      expect(await outcome(app, 'caixa-2', target), target.url).toBe('cortada');
+      expect(await outcome(app, 'vendedor-1', target), target.url).toBe('cortada');
+      expect(await outcome(app, 'caixa-1', target), target.url).toBe('cortada');
     }
     expect(serviceCalls()).toBe(0);
-    for (const target of [route.finalize, route.sangria, route.suprimento]) {
-      expect(await outcome(app, 'caixa-1', target), target.url).toBe('chegou');
-    }
+    expect(reads()).toBe(0);
   });
 
-  it('sem turno aberto: abrir e vender seguem para o serviço (o domínio responde que falta caixa), sem 403', async () => {
+  it('sem turno aberto (F5-L1): abrir, vender e sangria pela rota antiga → 410 (nunca 403 de domínio)', async () => {
     const { app } = await appWith({ openRegister: null });
-    expect(await outcome(app, 'caixa-2', route.open)).toBe('chegou');
-    expect(await outcome(app, 'caixa-2', route.finalize)).toBe('chegou');
-    expect(await outcome(app, 'caixa-2', route.sangria)).toBe('chegou');
+    expect(await outcome(app, 'caixa-2', route.open)).toBe('cortada');
+    expect(await outcome(app, 'caixa-2', route.finalize)).toBe('cortada');
+    expect(await outcome(app, 'caixa-2', route.sangria)).toBe('cortada');
   });
 
   it('dono e administrador continuam podendo tudo em qualquer turno, sem ler o dono do turno', async () => {
     const { app, reads } = await appWith();
     for (const person of ['dono-1', 'admin-1'] as const) {
-      for (const target of [route.open, route.close(registers.caixa1), route.reopen(registers.caixa1), route.finalize, route.cancel(sales.doCaixa1), route.sangria, route.suprimento, route.outbox]) {
-        expect(await outcome(app, person, target), `${person} ${target.url}`).toBe('chegou');
+      for (const target of [route.open, route.close(registers.caixa1), route.reopen(registers.caixa1), route.finalize, route.cancel(sales.doCaixa1), route.sangria, route.suprimento]) {
+        expect(await outcome(app, person, target), `${person} ${target.url}`).toBe('cortada');
       }
+      expect(await outcome(app, person, route.outbox), `${person} outbox`).toBe('chegou');
     }
     expect(reads()).toBe(0);
   });

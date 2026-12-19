@@ -20,10 +20,11 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { useCalendar, useCreateTask, useFinance, useTasks } from "@/services/hooks";
+import { useCreateTask, useFinance, useTasks } from "@/services/hooks";
+import { addDays, dateBr, dayOf, startOfDayIso, timeBr, todayInAgenda } from "@/features/appointments/api";
+import { useAppointments } from "@/features/appointments/hooks";
 import { useOpportunityOptions } from "@/features/crm/lookups";
 import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
-import type { Appointment } from "@/stores/calendarStore";
 import type { Invoice } from "@/features/finance/invoice-view";
 import { InvoiceTruncatedNotice } from "@/features/finance/InvoiceTruncatedNotice";
 import type { Task } from "@/types/sofia";
@@ -56,6 +57,8 @@ const KIND_META: Record<SuggestionKind, { label: string; tone: string }> = {
   "stale-client": { label: "Cliente parado", tone: "bg-slate-100 text-slate-700" },
 };
 
+const NO_APPOINTMENTS: never[] = [];
+
 export function SofiaAiPage() {
   usePageTitle("Sofia");
 
@@ -85,8 +88,10 @@ export function SofiaAiPage() {
   const createTask = useCreateTask();
   const tasks = tasksData as Task[];
   const invoices = invoicesData as Invoice[];
-  const calendarQuery = useCalendar({ enabled: canCalendar });
-  const { data: appointmentsData = [] } = calendarQuery;
+  // F5-L1 (G-28): a agenda nova (/api/appointments), só o dia de hoje no horário de Brasília, com o gate calendar.view.
+  const agendaToday = todayInAgenda();
+  const calendarQuery = useAppointments({ from: startOfDayIso(agendaToday), to: startOfDayIso(addDays(agendaToday, 1)) }, canCalendar);
+  const { data: appointments = NO_APPOINTMENTS } = calendarQuery;
   // F1-B7: a Sofia lê a empresa inteira para sugerir; a tela espera as fontes e explica quando
   // ainda não há nada da empresa para ela olhar (os cartões de configuração continuam na tela).
   // F1-FIX12: cada fonte entra com o MESMO `enabled` do hook; desligada não segura a tela.
@@ -97,7 +102,6 @@ export function SofiaAiPage() {
     { query: financeQuery, enabled: canFinance },
     { query: calendarQuery, enabled: canCalendar },
   ]);
-  const appointments = appointmentsData as Appointment[];
   const ignored = useIgnored((s) => s.ids);
   const ignore = useIgnored((s) => s.add);
 
@@ -130,12 +134,12 @@ export function SofiaAiPage() {
       }
     });
     appointments.forEach((a) => {
-      if (a.status === "agendado" && new Date(a.startAt) > new Date()) {
+      if (a.status === "agendado" && new Date(a.startsAt) > new Date()) {
         out.push({
           id: `appt-${a.id}`,
           kind: "unconfirmed-appointment",
           title: a.title,
-          description: `${a.professional} · ${new Date(a.startAt).toLocaleString("pt-BR")}`,
+          description: `Agendado para ${dateBr(dayOf(a.startsAt))} às ${timeBr(a.startsAt)}`,
           refId: a.id,
         });
       }

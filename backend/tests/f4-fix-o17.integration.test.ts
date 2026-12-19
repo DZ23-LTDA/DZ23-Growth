@@ -75,6 +75,30 @@ function originsWithBarrier(parties: number): FiscalOriginReader {
   };
 }
 
+type ConsumerBackend = ReturnType<typeof postgresSettlementConsumerBackend>;
+
+/**
+ * Junção F5 O9 (intermitência: 2 de 19 cópias limpas, `blocked` [false, false, false] no lugar de [true, true, false]). O limite
+ * seguro do cursor lê o retrato do SERVIDOR inteiro (`pg_current_snapshot()`): uma transação de escrita aberta em QUALQUER banco do
+ * mesmo Postgres (outra suíte, outra cópia, outro agente rodando ao mesmo tempo) segura o cursor na rodada — em produção é o certo
+ * (uma rodada de atraso, sem pular evento), mas o resultado destes testes dependia de ninguém mais estar escrevendo no servidor
+ * (reproduzido com uma transação aberta no banco `postgres`: as duas conferências do item 2 falham). Aqui o retrato é o real (o
+ * `seq` visível, o `xmax` e a regra da marca são os do banco) e só as transações DESTE teste, registradas em `own`, contam como
+ * abertas. O consumidor ganha também um backend próprio (estado do limite seguro e das tentativas não vaza de um teste ao outro).
+ */
+function ownTransactionsWatermark(backend: ConsumerBackend, own: ReadonlySet<string>): ConsumerBackend {
+  return {
+    ...backend,
+    async eventWatermark(tx, scope) {
+      const real = await backend.eventWatermark(tx, scope);
+      const result = await tx.execute(sql`SELECT x::text AS xid FROM pg_catalog.pg_snapshot_xip(pg_catalog.pg_current_snapshot()) AS x`);
+      const open = (result.rows as Array<{ xid: string }>).map((row) => row.xid).filter((xid) => own.has(xid));
+      const xmin = open.reduce((lowest, xid) => (BigInt(xid) < BigInt(lowest) ? xid : lowest), real.xmax);
+      return { ...real, xmin };
+    },
+  };
+}
+
 describeWithDatabase('F4-FIX-O17: emissão sem segunda conexão e cursor da liquidação no PostgreSQL', () => {
   const admin = new Client({ connectionString: migrationUrl });
   let database: DatabaseService;
@@ -162,11 +186,12 @@ describeWithDatabase('F4-FIX-O17: emissão sem segunda conexão e cursor da liqu
     const first = await saleTitle(company);
     const second = await saleTitle(company);
     const seen: string[] = [];
+    const own = new Set<string>();
     const contract = postgresFiscalFinanceContract({
       audit: async () => undefined, calculations: { get: async () => null },
     });
     const consumer = new SettlementLinkConsumer({
-      backend: postgresSettlementConsumerBackend(database),
+      backend: ownTransactionsWatermark(postgresSettlementConsumerBackend(database), own),
       service: { recomputeForFinanceDocument: async (tx, scope, id) => { seen.push(id); return contract.settlement.recomputeForFinanceDocument(tx, scope, id); } },
     });
     // Leva o cursor até o fim do que já existe (as vendas criadas acima).
@@ -179,6 +204,8 @@ describeWithDatabase('F4-FIX-O17: emissão sem segunda conexão e cursor da liqu
     let opened!: () => void;
     const isOpen = new Promise<void>((resolve) => { opened = resolve; });
     const slow = database.withTenantScope(company, async (tx) => {
+      // A transação longa é DESTE teste: o retrato a vê aberta (o xid nasce aqui, antes da baixa).
+      own.add(((await tx.execute(sql`SELECT pg_catalog.pg_current_xact_id()::text AS xid`)).rows[0] as { xid: string }).xid);
       await settle(tx, company, first.installments[0]!.id);
       opened();
       await gate;
@@ -211,7 +238,8 @@ describeWithDatabase('F4-FIX-O17: emissão sem segunda conexão e cursor da liqu
     const seen: string[] = [];
     const logs: Array<Record<string, unknown>> = [];
     const consumer = new SettlementLinkConsumer({
-      backend: postgresSettlementConsumerBackend(database),
+      // Nenhuma transação deste teste fica aberta entre as rodadas: a de outros bancos do servidor não segura o cursor.
+      backend: ownTransactionsWatermark(postgresSettlementConsumerBackend(database), new Set()),
       service: {
         recomputeForFinanceDocument: async (tx, _scope, id) => {
           // Erro do banco (divisão por zero) só no título quebrado: sem o ponto de salvamento, a transação da página abortaria.

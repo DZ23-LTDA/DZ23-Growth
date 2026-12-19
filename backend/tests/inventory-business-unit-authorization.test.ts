@@ -76,12 +76,13 @@ describe('inventory Business Unit authorization', () => {
 
     expect(visible.statusCode, visible.body).toBe(200);
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ businessUnitIds: [unitA] }));
-    expect(created.statusCode, created.body).toBe(200);
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ businessUnitId: unitA }));
+    // F5-L1: gravar pela rota antiga saiu — 410 com o caminho novo (a unidade da escrita é conferida no razão v2), sem serviço.
+    expect(created.statusCode, created.body).toBe(410);
+    expect(created.json().error).toEqual(expect.objectContaining({ code: 'RESOURCE_MOVED', details: { next: '/api/inventory/v2/movements' } }));
     expect(forgedRead.statusCode).toBe(403);
-    expect(forgedWrite.statusCode).toBe(403);
+    expect(forgedWrite.statusCode).toBe(410);
     expect(list).toHaveBeenCalledTimes(1);
-    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('preserves legacy no-unit records only for a no-unit session and denies cross-unit generic inventory records', async () => {
@@ -116,8 +117,9 @@ describe('inventory Business Unit authorization', () => {
 
     expect(movements.statusCode).toBe(200);
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ businessUnitIds: [] }));
-    expect(mutation.statusCode).toBe(403);
-    expect(mutation.json().error.code).toBe('INVENTORY_BUSINESS_UNIT_FORBIDDEN');
+    // F5-L1: a gravação antiga responde 410 (caminho novo) antes de olhar unidade; nada chega ao estoque.
+    expect(mutation.statusCode).toBe(410);
+    expect(mutation.json().error.code).toBe('RESOURCE_MOVED');
     // F2-I3: a leitura do produto antigo saiu (410); o saldo não é mais projetado por ali.
     expect(create).not.toHaveBeenCalled();
   });
@@ -148,13 +150,12 @@ describe('inventory Business Unit authorization', () => {
     const oneUnit = await context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unitB}`, headers: ownerHeaders });
     expect(oneUnit.statusCode, oneUnit.body).toBe(200);
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ businessUnitIds: [unitB] }));
-    // Gravar: o dono escolhe a unidade (qualquer uma); sem escolher, pede a unidade (400), nunca "sem acesso" (403).
+    // F5-L1: gravar pela rota antiga saiu (410 com /api/inventory/v2/movements, com ou sem unidade escolhida).
     const written = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: ownerHeaders, payload: { productId, businessUnitId: unitB, type: 'entrada', quantity: 1 } });
-    expect(written.statusCode, written.body).toBe(200);
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ businessUnitId: unitB }));
+    expect(written.statusCode, written.body).toBe(410);
     const unchosen = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...ownerHeaders, 'idempotency-key': 'owner-all-units-0002' }, payload: { productId, type: 'entrada', quantity: 1 } });
-    expect(unchosen.statusCode, unchosen.body).toBe(400);
-    expect(unchosen.json().error.code).toBe('INVENTORY_BUSINESS_UNIT_REQUIRED');
+    expect(unchosen.statusCode, unchosen.body).toBe(410);
+    expect(unchosen.json().error.code).toBe('RESOURCE_MOVED');
 
     // Quem não é dono continua só com a unidade dele (lista vazia = nada; outra unidade = 403).
     const memberHeaders = { ...auth(await token('manager-a', unitA)), 'idempotency-key': 'member-unit-a-0001' };
@@ -162,8 +163,8 @@ describe('inventory Business Unit authorization', () => {
     expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ businessUnitIds: [unitA] }));
     expect(list.mock.lastCall![0]).not.toHaveProperty('allUnits');
     expect((await context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unitB}`, headers: memberHeaders })).statusCode).toBe(403);
-    expect((await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: memberHeaders, payload: { productId, businessUnitId: unitB, type: 'saida', quantity: 1 } })).statusCode).toBe(403);
-    expect(create).toHaveBeenCalledTimes(1);
+    expect((await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: memberHeaders, payload: { productId, businessUnitId: unitB, type: 'saida', quantity: 1 } })).statusCode).toBe(410);
+    expect(create).not.toHaveBeenCalled();
   });
 
   // FIX-F5-O3c (B3): o DONO com unidade de outra empresa ou inexistente → 404 "unidade não encontrada", o MESMO nos dois casos,
@@ -195,7 +196,12 @@ describe('inventory Business Unit authorization', () => {
       const viaQuery = await context.app.inject({ method: 'POST', url: `/api/inventory/movements?businessUnitId=${unit}`, headers: ownerHeaders(`owner-foreign-query-000${index}`),
         payload: { productId, type: 'entrada', quantity: 1 } });
       const read = await context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unit}`, headers: ownerHeaders(`owner-foreign-read-000${index}`) });
-      for (const response of [written, viaQuery, read]) {
+      // F5-L1: a gravação antiga responde 410 (sem consultar a unidade nem o estoque); a leitura segue com o 404 igual.
+      for (const response of [written, viaQuery]) {
+        expect(response.statusCode, response.body).toBe(410);
+        expect(response.json().error.code).toBe('RESOURCE_MOVED');
+      }
+      for (const response of [read]) {
         expect(response.statusCode, response.body).toBe(404);
         expect(response.json().error).toMatchObject({ code: 'INVENTORY_BUSINESS_UNIT_NOT_FOUND' });
         expect(response.json().error.message).toMatch(/^Unidade não encontrada nesta empresa/u);
@@ -208,10 +214,10 @@ describe('inventory Business Unit authorization', () => {
     expect(list).not.toHaveBeenCalled();
     expect(exists).toHaveBeenCalledWith({ tenantId: 'tenant_1', companyId: 'company-1' }, missingUnit);
 
-    // A unidade da empresa continua gravando e lendo.
+    // A unidade da empresa continua lendo; gravar pela rota antiga é 410 (F5-L1).
     const ok = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: ownerHeaders('owner-own-unit-0001'), payload: { productId, businessUnitId: unitB, type: 'entrada', quantity: 1 } });
-    expect(ok.statusCode, ok.body).toBe(200);
-    expect(create).toHaveBeenCalledTimes(1);
+    expect(ok.statusCode, ok.body).toBe(410);
+    expect(create).not.toHaveBeenCalled();
     expect((await context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unitB}`, headers: ownerHeaders('owner-own-read-0001') })).statusCode).toBe(200);
   });
 

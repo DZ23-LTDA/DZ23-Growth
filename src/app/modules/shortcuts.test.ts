@@ -34,6 +34,8 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
       cliente: "n c", fornecedor: "n f", produto: "n p", servico: "n s", tarefa: "n a", compromisso: "n e",
       oportunidade: "n l", receita: "n r", despesa: "n d", compra: "n m", contrato: "n k", venda: "n v",
       orcamento: "n o", transferencia: "n t", cobranca: "n b", extrato: "n i", nota: "n n",
+      // F5-H3: valem a partir da F5.
+      pedido_compra: "n g", os: "n w",
     });
   });
 

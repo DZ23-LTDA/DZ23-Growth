@@ -206484,6 +206484,216 @@
         }
       }
     },
+    "/api/pos/v2/overview": {
+      "get": {
+        "summary": "Visão do caixa para o Início e o sino (turnos abertos, turnos longos, vendas offline pendentes)",
+        "tags": [
+          "PDV"
+        ],
+        "description": "Sem parâmetros. Exige caixa: ver e o módulo PDV ligado. Devolve { generatedAt, openShifts { count, longOpen { thresholdHours (14), count, items [{ id, terminalId, terminalName, operator, openedAt, hoursOpen }] } }, offlinePending { count } }. Turno aberto = aberto ou em fechamento. Pendência offline = venda com pendência de estoque ou recusada, ainda sem resolver. \"Só os seus\": só os turnos que a pessoa abriu e as vendas offline do turno dela.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Números do caixa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Números do caixa",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Consulta com campo desconhecido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Consulta com campo desconhecido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite ver o caixa (ACCESS_ACTION_DENIED) ou o módulo PDV está desligado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite ver o caixa (ACCESS_ACTION_DENIED) ou o módulo PDV está desligado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "MODULE_DISABLED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/card-reconciliation/files": {
       "get": {
         "summary": "Lista os arquivos do adquirente",
@@ -237055,7 +237265,7 @@
         "tags": [
           "fiscal"
         ],
-        "description": "Lê a nota recebida na Focus NFe pela chave de acesso e cria ou atualiza os produtos dela no catálogo, com a entrada no estoque pelo razão. Repetir a mesma chave devolve o mesmo resultado (`replayed`). Exige fiscal: criar.",
+        "description": "Lê a nota recebida na Focus NFe pela chave de acesso e cria ou atualiza os produtos dela no catálogo. Não dá entrada no estoque (F5-L1): `stockEntry.next` aponta a entrada por XML em Compras. Repetir a mesma chave devolve o mesmo resultado (`replayed`). Exige fiscal: criar.",
         "security": [
           {
             "bearerAuth": []
@@ -237116,10 +237326,24 @@
                           "type": "boolean",
                           "description": "true quando a mesma chave já tinha sido importada (nada gravado de novo)."
                         },
-                        "costUnknownItems": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "description": "Produtos da nota que entraram no estoque com custo desconhecido (valor 0): algum valor da nota fora do formato, total que não fecha ou item descartado. Calculado a cada chamada (inclusive na repetição); o registro da importação não o guarda."
+                        "stockEntry": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "F5-L1: a importação não muda o estoque. `next` é a tela da entrada por XML (Compras → Notas para dar entrada).",
+                          "properties": {
+                            "entered": {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "next": {
+                              "type": "string"
+                            }
+                          }
                         }
                       }
                     },

@@ -12,6 +12,13 @@ import type {
 } from './fiscal-product-import.types.js';
 import type { FiscalActorContext, FiscalProviderCredential } from './fiscal-focus.types.js';
 
+/** F5-L1 (R-F5-01, ADR-0007 P-06): o que a resposta da importação diz sobre o estoque (nada entra por aqui). */
+export const FISCAL_IMPORT_STOCK_ENTRY = Object.freeze({
+  entered: false as const,
+  message: 'Os produtos da nota foram cadastrados ou atualizados no catálogo; o estoque não mudou. Para dar entrada no estoque, use Compras → Notas para dar entrada.',
+  next: '/dashboard/compras?aba=notas',
+});
+
 export class FiscalProductImportService {
   constructor(
     private readonly repository: FiscalProductImportRepository,
@@ -37,14 +44,15 @@ export class FiscalProductImportService {
       );
     }
     const result = await this.repository.import(context, input.accessKey, products, input.businessUnitId);
-    // FIX-F5-O4b (B2): quantos produtos da nota entraram com custo desconhecido (0 no razão; a pessoa ajusta o custo depois).
-    // Calculado da nota (lida de novo a cada chamada), também na repetição.
-    return { ...result, costUnknownItems: products.filter((product) => product.stock.costCents === null).length };
+    // F5-L1 (R-F5-01): a importação só cria ou vincula os produtos; o estoque entra pela entrada por XML em Compras.
+    return { ...result, stockEntry: FISCAL_IMPORT_STOCK_ENTRY };
   }
 }
 
 /**
- * F5-C3 (R-F5-01, ADR-0007 P-06): o que a entrada no RAZÃO precisa de cada produto da nota, lido do texto original (nunca do
+ * F5-C3 (R-F5-01, ADR-0007 P-06): o que a entrada no RAZÃO precisava de cada produto da nota. F5-L1: a importação não grava
+ * mais estoque; o leitor continua lendo quantidade, custo rateado e lote só como informação (nada disso chega ao estoque), do
+ * texto original (nunca do
  * `quantity`/`unitPrice` em ponto flutuante): quantidade em milésimos pelo leitor de MÁQUINA (R-F5-07: só ponto, até 4
  * casas, a 4ª zero), valor total da linha (vProd / valor_bruto) em centavos (só ponto, até 2 casas), o nItem do primeiro
  * item com o código (a chave do efeito `fiscal-import:<chave>:<nItem>`) e o lote do `rastro` (um só por código).

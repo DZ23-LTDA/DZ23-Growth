@@ -1,6 +1,7 @@
 /**
- * POS service: REST boundary for cash register, sales and cash movements.
- * Pages MUST NOT import usePosStore directly.
+ * POS service: a fila offline do caixa (IndexedDB) e a leitura das vendas antigas.
+ * F5-L1 (ADR-0008 §8): o caminho antigo em reais (abrir/fechar/reabrir caixa, vender, cancelar, sangria pela rota antiga, o
+ * painel calculado no navegador e o interruptor manual de "modo offline" com o store zustand) saiu; o caixa é a API v2.
  *
  * F5-D6 (ADR-0008 §2.6–§2.10): a venda sem internet vai para a fila do IndexedDB (`features/pos/offline`), com o turno e o
  * terminal EM QUE FOI FEITA, `soldAt` do aparelho e valores em centavos e milésimos; `syncOffline` chama o executor
@@ -9,10 +10,7 @@
  */
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
-import { makeIdempotencyKey } from "@/lib/idempotency";
-import { toCents } from "@/lib/money";
 import { useAuthStore } from "@/stores/authStore";
-import { usePosStore } from "@/stores/posStore";
 import { assertCatalogFresh, saveCatalog, type CachedProduct } from "@/features/pos/offline/catalog-cache";
 import {
   connection,
@@ -53,9 +51,9 @@ function unwrap<T>(payload: T | ApiEnvelope<T>): T {
 }
 
 
-/** Sem internet: detectado (falha de envio, `navigator.onLine`) ou o aviso antigo da tela (a L1 remove o interruptor). */
+/** Sem internet: detectado (falha de envio, `navigator.onLine`); não há interruptor manual (F5-L1). */
 function isOffline(): boolean {
-  return usePosStore.getState().offlineMode || connection.isOffline();
+  return connection.isOffline();
 }
 
 /**
@@ -71,42 +69,8 @@ function sessionScope(): { tenantId: string; companyId: string } {
   return { tenantId: selectedTenantId, companyId: selectedCompanyId };
 }
 
-const UUID_IN_KEY = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/iu;
-
-/**
- * FIX-O6 G-03: o `clientSaleId` da venda offline sai da chave de repetição da tela (`sale_<uuid>`, a mesma em dois cliques ou numa
- * nova tentativa do mesmo carrinho), para a fila (idempotente por `clientSaleId`) e o servidor (`pos-v2:<deviceId>:<clientSaleId>`)
- * não gravarem a venda duas vezes. Chave com UUID → o UUID em minúsculas; chave sem UUID → UUID no formato v5 tirado do SHA-256 da
- * chave (estável); sem chave (ou sem `crypto.subtle`) → UUID aleatório, como antes.
- */
-async function offlineClientSaleId(idempotencyKey: string | undefined): Promise<string> {
-  const embedded = idempotencyKey ? UUID_IN_KEY.exec(idempotencyKey)?.[0] : undefined;
-  if (embedded) return embedded.toLowerCase();
-  const subtle = globalThis.crypto?.subtle;
-  if (idempotencyKey && subtle) {
-    const digest = new Uint8Array(await subtle.digest("SHA-256", new TextEncoder().encode(`dz23-pdv-venda-offline:${idempotencyKey}`)));
-    const bytes = digest.slice(0, 16);
-    bytes[6] = (bytes[6]! & 0x0f) | 0x50;
-    bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  }
-  return globalThis.crypto?.randomUUID?.() ?? makeIdempotencyKey("sale");
-}
-
 const SYNC_TIMEOUT_MS = 8_000;
 let failedRounds = 0;
-
-/** Texto decimal exato → inteiro na escala (milésimos de quantidade), sem float: "1.5" → 1500. */
-function decimalToScaled(value: number, scale: number, field: string): number {
-  const text = String(value);
-  const match = /^(\d+)(?:\.(\d+))?$/u.exec(text);
-  const decimals = 10 ** scale;
-  if (!match || (match[2] ?? "").length > scale) {
-    throw new OfflineBlockedError("POS_OFFLINE_INVALID", `${field}: use no máximo ${scale} casas decimais.`);
-  }
-  return Number(match[1]) * decimals + Number((match[2] ?? "").padEnd(scale, "0"));
-}
 
 async function offlineQueue() {
   return createOfflineQueue(await getPosDb(), sessionScope());
@@ -208,173 +172,10 @@ const offline = {
   },
 };
 
-function offlineUnavailable(action: string): never {
-  throw new ApiError({
-    code: "network",
-    message: `${action} exige conexão. As vendas continuam disponíveis no modo offline.`,
-  });
-}
-
-function cacheRegister(register: CashRegister | null): CashRegister | null {
-  usePosStore.setState({ register });
-  return register;
-}
-
-function cacheSales(remote: Sale[]): Sale[] {
-  const pending = usePosStore.getState().sales.filter((sale) => !sale.synced);
-  const ids = new Set(remote.map((sale) => sale.id));
-  const merged = [...pending.filter((sale) => !ids.has(sale.id)), ...remote];
-  usePosStore.setState({ sales: merged });
-  return merged;
-}
-
-function cacheMovements(movements: CashMovement[]): CashMovement[] {
-  usePosStore.setState({ movements });
-  return movements;
-}
-
-function expectedCashFor(register: CashRegister, sales: Sale[], movements: CashMovement[]) {
-  let total = register.initialAmount;
-
-  for (const sale of sales) {
-    if (sale.registerId !== register.id || sale.status !== "concluida") continue;
-    for (const payment of sale.payments) {
-      if (payment.method === "dinheiro") total += payment.amount;
-    }
-  }
-
-  for (const movement of movements) {
-    if (movement.registerId !== register.id) continue;
-    total += movement.type === "suprimento" ? movement.amount : -movement.amount;
-  }
-
-  return Number(total.toFixed(2));
-}
-
 export const posService = {
-  async getRegister() {
-    if (isOffline()) return usePosStore.getState().register;
-    return cacheRegister(unwrap<CashRegister | null>(await api.get("/api/pos/register/current")));
-  },
+  /** Vendas do caminho antigo, só leitura (reais convertidos pelo servidor a partir dos centavos; aba Avançado e relatórios). */
   async getSales() {
-    if (isOffline()) return usePosStore.getState().sales;
-    return cacheSales(unwrap<Sale[]>(await api.get("/api/pos/sales")));
-  },
-  async getMovements() {
-    if (isOffline()) return usePosStore.getState().movements;
-    return cacheMovements(unwrap<CashMovement[]>(await api.get("/api/pos/cash-movements")));
-  },
-  async getOfflineMode() {
-    return isOffline();
-  },
-  async setOfflineMode(value: boolean) {
-    if (!value) await posService.syncOffline();
-    usePosStore.getState().setOfflineMode(value);
-    return value;
-  },
-  async openRegister(operator: string, initial: number) {
-    if (isOffline()) return offlineUnavailable("Abrir o caixa");
-    return unwrap<CashRegister>(await api.post("/api/pos/registers/open", {
-      operator,
-      initialAmount: initial,
-    }));
-  },
-  async closeRegister(payload: { informedAmount: number; notes?: string }) {
-    if (isOffline()) return offlineUnavailable("Fechar o caixa");
-    const register = await posService.getRegister();
-    if (!register) return null;
-
-    return unwrap<CashRegister>(await api.post(
-      `/api/pos/registers/${encodeURIComponent(register.id)}/close`,
-      payload,
-    ));
-  },
-  async reopenRegister() {
-    if (isOffline()) return offlineUnavailable("Reabrir o caixa");
-    const register = await posService.getRegister();
-    if (!register) return null;
-
-    return unwrap<CashRegister>(await api.post(
-      `/api/pos/registers/${encodeURIComponent(register.id)}/reopen`,
-    ));
-  },
-  async getExpectedCash() {
-    const register = await posService.getRegister();
-    if (!register) return 0;
-
-    const [sales, movements] = await Promise.all([
-      posService.getSales(),
-      posService.getMovements(),
-    ]);
-
-    return expectedCashFor(register, sales, movements);
-  },
-  async registerCashMovement(input: {
-    type: CashMovementType;
-    amount: number;
-    reason?: string;
-    operator: string;
-  }, options: { idempotencyKey?: string } = {}) {
-    if (isOffline()) return offlineUnavailable("Registrar sangria ou suprimento");
-    // F2-FIX5: chave estável por diálogo aberto. `retry: false` porque o servidor ainda não
-    // deduplica movimentos por essa chave; um reenvio automático do cliente HTTP lançaria em dobro.
-    return unwrap<CashMovement>(await api.post("/api/pos/cash-movements", input, {
-      idempotencyKey: options.idempotencyKey ?? makeIdempotencyKey("cash"),
-      retry: false,
-    }));
-  },
-  async finalizeSale(payload: {
-    items: SaleItem[];
-    payments: SalePayment[];
-    discount: number;
-    subtotal: number;
-    total: number;
-    clientId?: string;
-    vendor?: string;
-    observations?: string;
-  }, options: { idempotencyKey?: string } = {}) {
-    if (isOffline()) {
-      // F5-D6: a venda vai para a fila do IndexedDB (não mais para o zustand), no turno guardado, com o relógio do aparelho.
-      const register = usePosStore.getState().register;
-      if (!register || register.closedAt) return offlineUnavailable("Registrar a venda");
-      const clientSaleId = await offlineClientSaleId(options.idempotencyKey);
-      const cashCents = payload.payments.filter((payment) => payment.method === "dinheiro").reduce((sum, payment) => sum + toCents(payment.amount), 0);
-      const paidCents = payload.payments.reduce((sum, payment) => sum + toCents(payment.amount), 0);
-      // Troco (única conta permitida no navegador, ADR-0008): o que passou do total sai do dinheiro; o servidor confere.
-      const changeCents = Math.min(Math.max(paidCents - toCents(payload.total), 0), cashCents);
-      const queued = await offline.enqueue({
-        clientSaleId,
-        items: payload.items.map((item) => ({
-          productId: item.productId, name: item.name, qtyMilli: decimalToScaled(item.quantity, 3, "Quantidade"), unitPriceCents: toCents(item.unitPrice),
-          discountCents: toCents(item.discount ?? 0),
-        })),
-        discountCents: toCents(payload.discount),
-        payments: payload.payments.map((payment) => ({ method: payment.method, amountCents: toCents(payment.amount) })),
-        changeCents,
-        ...(payload.clientId ? { clientId: payload.clientId } : {}),
-        ...(payload.vendor ? { vendor: payload.vendor } : {}),
-        ...(payload.observations ? { observations: payload.observations } : {}),
-      });
-      const sale: Sale = {
-        id: queued.clientSaleId, registerId: queued.shiftId, items: payload.items, payments: payload.payments, discount: payload.discount,
-        subtotal: payload.subtotal, total: payload.total, createdAt: queued.soldAt, status: "concluida", synced: false,
-        ...(payload.clientId ? { clientId: payload.clientId } : {}), ...(payload.vendor ? { vendor: payload.vendor } : {}),
-        ...(payload.observations ? { observations: payload.observations } : {}),
-      };
-      return sale;
-    }
-    // F2-FIX5: a tela passa a chave do carrinho; uma nova tentativa reusa a mesma chave e o
-    // servidor devolve a venda já gravada em vez de duplicar estoque e financeiro.
-    return unwrap<Sale>(await api.post("/api/pos/sales/finalize", payload, {
-      idempotencyKey: options.idempotencyKey ?? makeIdempotencyKey("sale"),
-    }));
-  },
-  async cancelSale(input: { id: string; reason: string; operator: string }) {
-    if (isOffline()) return offlineUnavailable("Cancelar uma venda");
-    return unwrap<Sale>(await api.post(
-      `/api/pos/sales/${encodeURIComponent(input.id)}/cancel`,
-      { reason: input.reason, operator: input.operator },
-    ));
+    return unwrap<Sale[]>(await api.get("/api/pos/sales"));
   },
   /**
    * F5-D6: envia a fila do IndexedDB pelo executor (uma por vez, em ordem de `soldAt`; negócio marca e segue; rede para com
@@ -407,45 +208,6 @@ export const posService = {
     return { ...outcome, synced: outcome.accepted + outcome.pending + outcome.rejected, at: new Date().toISOString() };
   },
   offline,
-  async dashboard() {
-    const [register, sales, movements, offlineMode, queue] = await Promise.all([
-      posService.getRegister(),
-      posService.getSales(),
-      posService.getMovements(),
-      posService.getOfflineMode(),
-      // F5-D6: o contador sai da fila real (antes `pendingSync: 0` fixo); sem IndexedDB, nenhuma pendência local.
-      offline.summary().catch(() => ({ pending: 0 })),
-    ]);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todays = sales.filter((sale) => new Date(sale.createdAt).getTime() >= today.getTime());
-    const concluded = todays.filter((sale) => sale.status === "concluida");
-    const totalSold = concluded.reduce((acc, sale) => acc + sale.total, 0);
-    const itemsSold = concluded.reduce(
-      (acc, sale) => acc + sale.items.reduce((itemAcc, item) => itemAcc + item.quantity, 0),
-      0,
-    );
-    const byMethod: Record<string, number> = {};
-
-    for (const sale of concluded) {
-      for (const payment of sale.payments) {
-        byMethod[payment.method] = (byMethod[payment.method] ?? 0) + payment.amount;
-      }
-    }
-
-    return {
-      register,
-      salesToday: concluded.length,
-      totalSold,
-      averageTicket: concluded.length ? totalSold / concluded.length : 0,
-      itemsSold,
-      cancellations: todays.filter((sale) => sale.status === "cancelada").length,
-      byMethod,
-      pendingSync: queue.pending,
-      offlineMode,
-      expectedCash: register ? expectedCashFor(register, sales, movements) : 0,
-    };
-  },
 };
 
 export type {

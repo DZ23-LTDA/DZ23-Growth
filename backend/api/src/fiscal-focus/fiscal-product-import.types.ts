@@ -20,10 +20,10 @@ export interface FiscalProductImportResult {
   products: Array<{ id: string; sku: string; name: string }>;
   replayed: boolean;
   /**
-   * FIX-F5-O4b (B2): produtos da nota que entraram no estoque com custo desconhecido (valor 0; algum valor da nota fora do
-   * formato, total que não fecha ou item descartado). Vem do serviço; o registro gravado da importação não o guarda.
+   * F5-L1 (R-F5-01): a importação NÃO dá entrada no estoque (`entered: false`); `next` é a tela da entrada por XML (Compras →
+   * Notas para dar entrada). Vem do serviço; o registro gravado da importação não o guarda.
    */
-  costUnknownItems?: number;
+  stockEntry?: { entered: false; message: string; next: string };
 }
 
 export interface FiscalProductImportRepository {

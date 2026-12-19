@@ -24,7 +24,9 @@ export type SearchRecordType =
   | "conversation"
   // F2-I1/I4: fornecedor (pessoa com papel de fornecedor ou transportadora) e oportunidade do funil.
   | "supplier"
-  | "opportunity";
+  | "opportunity"
+  // F5-H3: ordem de serviço (por número e cliente); o servidor só a procura a partir da F5.
+  | "service_order";
 
 /**
  * F3-I8: o tipo `finance` agora é o título do razão (conta a receber ou a pagar, achado pela descrição, pelo número ou pela

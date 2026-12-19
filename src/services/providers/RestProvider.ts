@@ -43,7 +43,6 @@ import type { Automation } from "@/stores/automationsStore";
 import type { SofiaDocument } from "@/stores/documentsStore";
 import type { Agent } from "@/stores/agentsStore";
 import type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
-import type { PurchaseOrder } from "@/stores/purchasesStore";
 import type { TeamMember } from "@/stores/teamStore";
 import type { FinancialDocument } from "@/stores/financialDocumentsStore";
 
@@ -214,7 +213,6 @@ export interface RestProviderShape {
   knowledge: ICrudService<KnowledgeArticle>;
   agents: ICrudService<Agent>;
   documents: ICrudService<SofiaDocument>;
-  purchases: ICrudService<PurchaseOrder>;
   financialDocuments: ICrudService<FinancialDocument>;
 }
 
@@ -230,6 +228,5 @@ export const RestProvider: RestProviderShape = {
   knowledge: build<KnowledgeArticle>("knowledge"),
   agents: build<Agent>("agents"),
   documents: build<SofiaDocument>("documents"),
-  purchases: build<PurchaseOrder>("purchases"),
   financialDocuments: build<FinancialDocument>("financialDocuments"),
 };

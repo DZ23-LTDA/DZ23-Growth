@@ -54,6 +54,7 @@ import { FinanceAnswers } from "@/features/home/FinanceAnswers";
 import { FiscalNotesCard } from "@/features/home/FiscalNotesCard";
 import { HomeCard } from "@/features/home/HomeCard";
 import { homeCardState, visibleHomeCards } from "@/features/home/homeCards";
+import { OperationsCards } from "@/features/home/OperationsCards";
 import { MissionsPanel } from "@/features/missions/MissionsPanel";
 import { useMissions } from "@/features/missions/useMissions";
 
@@ -324,6 +325,8 @@ export function DashboardPage() {
           )}
           {/* F4-I7: o cartão das notas fiscais lê o servidor das notas, não o resumo; só a partir da F4 e para quem vê notas. */}
           <div className="mt-3 grid gap-3 empty:hidden sm:grid-cols-2 xl:grid-cols-3"><FiscalNotesCard /></div>
+          {/* F5-H3: estoque, compras, caixa e ordens de serviço; só no ramo que usa cada tela, só para quem a vê e só a partir da F5. */}
+          <div className="mt-3 empty:hidden"><OperationsCards branch={branchProfile.branch} /></div>
         </section>
       ) : null}
 

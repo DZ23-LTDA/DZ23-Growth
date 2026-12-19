@@ -3,7 +3,19 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { addDays, startOfDayIso, todayInAgenda } from "@/features/appointments/api";
+
 import { OperationalOverview } from "./OperationalOverview";
+
+/** Agendamento da agenda nova (formato da API) hoje, às `hour` em Brasília. */
+function appointmentToday(id: string, title: string, hour: number, status = "agendado"): Record<string, unknown> {
+  const startsAt = new Date(`${todayInAgenda()}T${String(hour).padStart(2, "0")}:00:00-03:00`).toISOString();
+  return {
+    id, professionalMemberId: "membro-1", customerPartyId: null, serviceOrderId: null, businessUnitId: null, startsAt,
+    endsAt: new Date(Date.parse(startsAt) + 3_600_000).toISOString(), durationMin: 60, status, type: "reuniao", title, notes: null,
+    opportunityId: null, outsideWorkingHours: false, version: 1, createdAt: startsAt, updatedAt: startsAt,
+  };
+}
 
 const state = vi.hoisted(() => ({
   tasks: [] as Record<string, unknown>[],
@@ -25,10 +37,36 @@ vi.mock("@/hooks/useAuth", () => ({
 vi.mock("@/services/hooks", () => ({
   useTasks: () => query(state.tasks),
   useWhatsapp: () => query(state.conversations),
+  // F5-L1 (G-28): a agenda antiga (JSON, /api/calendar) não é mais lida; se a tela voltar a usá-la, o compromisso
+  // "só do JSON antigo" apareceria e o teste abaixo falha.
   useCalendar: () => query(state.calendar),
   useFinance: () => ({ ...query(state.finance), truncated: state.financeTruncated }),
   useDocuments: () => query(state.documents),
 }));
+
+// F5-L1 (G-28): os compromissos de hoje vêm da agenda nova (GET /api/appointments, dia de Brasília); só a rede é trocada.
+const agenda = vi.hoisted(() => ({
+  items: [] as Array<Record<string, unknown>>,
+  calls: [] as Array<{ from: string; to: string }>,
+  allowCalendar: true,
+}));
+vi.mock("@/features/appointments/api", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/features/appointments/api")>();
+  return {
+    ...original,
+    listAppointments: vi.fn(async (params: { from: string; to: string }) => {
+      agenda.calls.push({ from: params.from, to: params.to });
+      return agenda.items;
+    }),
+  };
+});
+vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-1" } } }) }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return {
+    useAccess: () => fakeAccess({ allow: agenda.allowCalendar ? ["calendar"] : [] }),
+  };
+});
 
 vi.mock("@/services/integration-connections.service", () => ({
   useIntegrationConnections: () => query(state.integrations),
@@ -64,9 +102,12 @@ describe("OperationalOverview", () => {
     state.documents = [];
     state.integrations = [];
     state.approvals = [];
+    agenda.items = [];
+    agenda.calls = [];
+    agenda.allowCalendar = true;
   });
 
-  it("shows honest empty states without invented operational data", () => {
+  it("shows honest empty states without invented operational data", async () => {
     renderOverview();
 
     // The greeting used to be the literal "Bom dia", which greeted the owner
@@ -74,9 +115,10 @@ describe("OperationalOverview", () => {
     // this asserts the heading names the person and carries a valid greeting;
     // which greeting belongs to which hour is pinned in lib/greeting.test.ts.
     expect(screen.getByRole("heading", { name: /^(Bom dia|Boa tarde|Boa noite), Ana$/ })).toBeInTheDocument();
+    // F5-L1 (G-28): a agenda nova é uma consulta de verdade; o painel sai do "carregando" quando ela responde.
+    expect(await screen.findByText("Nenhum compromisso para hoje")).toBeInTheDocument();
     expect(screen.getByText("Nenhuma pendência urgente")).toBeInTheDocument();
     expect(screen.getByText("Nenhuma conversa recebida")).toBeInTheDocument();
-    expect(screen.getByText("Nenhum compromisso para hoje")).toBeInTheDocument();
     expect(screen.getByText("Resumo ainda indisponível")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Conectar WhatsApp" })).toHaveAttribute(
       "href",
@@ -88,15 +130,12 @@ describe("OperationalOverview", () => {
 
   it("derives attention, finance and integration status from real records", async () => {
     const now = new Date();
+    // F5-L1 (G-28): o compromisso de hoje vem da agenda nova; o do JSON antigo fica de fora.
+    state.calendar = [{ id: "event-antigo", title: "Só no JSON antigo", startAt: now.toISOString() }];
     state.tasks = [{ id: "task-1", status: "open" }];
     state.conversations = [{ id: "chat-1", contactName: "Cliente Exemplo", unreadCount: 2 }];
-    state.calendar = [
-      {
-        id: "event-1",
-        title: "Reunião",
-        startAt: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 14).toISOString(),
-      },
-    ];
+    agenda.items = [appointmentToday("event-1", "Reunião", 14)];
+    void now;
     // F3-FIX12: parcelas no formato real (centavos); a conta a PAGAR paga e a vencida não entram em "Recebido"/"A receber".
     state.finance = [
       { id: "paid-1", status: "paga", direction: "receber", amount: 1250, amountCents: 125_000, openCents: 0, paidAt: "2026-12-01", dueAt: "2026-11-30", createdAt: "2026-11-01T00:00:00.000Z" },
@@ -110,7 +149,7 @@ describe("OperationalOverview", () => {
 
     renderOverview();
 
-    expect(screen.getByRole("link", { name: /1 tarefas em aberto/ })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: /1 tarefas em aberto/ })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /1 cobranças vencidas/ })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /1 documentos para revisar/ })).toBeInTheDocument();
     expect(screen.getByText("Cliente Exemplo")).toBeInTheDocument();
@@ -120,9 +159,46 @@ describe("OperationalOverview", () => {
     expect(screen.queryByText("R$ 2.249,00")).not.toBeInTheDocument();
     expect(screen.queryByTestId("invoice-truncated-notice")).not.toBeInTheDocument();
     expect(screen.getByText("Funcionando")).toBeInTheDocument();
+    expect(await screen.findByText("Reunião")).toBeInTheDocument();
+    expect(screen.queryByText("Só no JSON antigo")).not.toBeInTheDocument();
     expect(
       await screen.findByRole("link", { name: /1 ações da Sofia aguardando aprovação/ }),
     ).toHaveAttribute("href", "/dashboard/aprovacoes");
+  });
+
+  it("G-28 (F5-L1): os compromissos de hoje vêm de GET /api/appointments (dia de Brasília); o que só existe no JSON antigo não aparece", async () => {
+    const today = todayInAgenda();
+    agenda.items = [
+      appointmentToday("novo-2", "Visita técnica", 15),
+      appointmentToday("novo-1", "Reunião da agenda nova", 9),
+      appointmentToday("novo-3", "Cancelado não conta", 10, "cancelado"),
+    ];
+    state.calendar = [
+      { id: "antigo-1", title: "Compromisso só do JSON antigo", startAt: new Date().toISOString(), status: "agendado" },
+    ];
+
+    renderOverview();
+
+    expect(await screen.findByText("Reunião da agenda nova")).toBeInTheDocument();
+    expect(screen.getByText("Visita técnica")).toBeInTheDocument();
+    expect(screen.queryByText("Cancelado não conta")).not.toBeInTheDocument();
+    expect(screen.queryByText("Compromisso só do JSON antigo")).not.toBeInTheDocument();
+    // Ordem do dia e horário de Brasília.
+    const items = screen.getAllByText(/Reunião da agenda nova|Visita técnica/u).map((node) => node.textContent);
+    expect(items).toEqual(["Reunião da agenda nova", "Visita técnica"]);
+    expect(screen.getByText("09:00")).toBeInTheDocument();
+    expect(agenda.calls).toEqual([{ from: startOfDayIso(today), to: startOfDayIso(addDays(today, 1)) }]);
+  });
+
+  it("G-28 (F5-L1): sem calendar.view a agenda não é pedida e o texto continua o mesmo", async () => {
+    agenda.allowCalendar = false;
+    agenda.items = [appointmentToday("novo-1", "Não pode aparecer", 9)];
+
+    renderOverview();
+
+    expect(screen.getByText("Nenhum compromisso para hoje")).toBeInTheDocument();
+    expect(screen.queryByText("Não pode aparecer")).not.toBeInTheDocument();
+    expect(agenda.calls).toEqual([]);
   });
 
   it("F3-FIX12: leitura truncada no teto mostra o aviso de total incompleto", () => {

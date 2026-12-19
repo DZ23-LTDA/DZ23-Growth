@@ -41,6 +41,8 @@ const tenantId = randomUUID();
 const companyId = randomUUID();
 // F2-F2: o orçamento do PDV é documento de venda e só aceita item do catálogo.
 const PRODUTO = randomUUID();
+// F5-L1: o depósito da empresa (o razão v2 exige depósito).
+const LOCATION = randomUUID();
 const users = {
   dono: randomUUID(), financeiro: randomUUID(), contador: randomUUID(), vendedor: randomUUID(), vendedor2: randomUUID(), comprador: randomUUID(), atendente: randomUUID(),
 };
@@ -71,7 +73,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     moduleAccess.enable({ tenantId, companyId }, 'pos');
     context = await buildTestApp(
       { DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '5000' },
-      { moduleAccess, billing: cobrancaComPlano('business', tenantId, companyId) },
+      // F5-L1: o razão v2 (rota nova do movimento) no Postgres — padrão do plugin quando o backend não vem preenchido.
+      { moduleAccess, billing: cobrancaComPlano('business', tenantId, companyId), inventoryV2: { backend: undefined } } as unknown as Parameters<typeof buildTestApp>[1],
     );
     // F2-F2: os orçamentos do PDV no domínio de vendas do Postgres real (dz23_app, RLS).
     context.app.posQuotes = createPostgresPosQuotesFacade(context.app.database) as unknown as typeof context.app.posQuotes;
@@ -145,6 +148,17 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
       );
     }
     await admin.query("INSERT INTO catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto', $4, 10.00, 'dono')", [PRODUTO, tenantId, companyId, `PROD-${run}`]);
+    // F5-L1: o depósito principal da empresa, no escopo dela (depósitos têm RLS por empresa).
+    await admin.query('BEGIN');
+    try {
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+      await admin.query(`INSERT INTO inventory_locations (id, tenant_id, company_id, code, name, is_default_for_sales, created_by)
+        VALUES ($1, $2, $3, 'PRINCIPAL', 'Depósito principal SINTETICO', true, 'dono')`, [LOCATION, tenantId, companyId]);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
   }
 
   /** Papel do token = papel do RBAC que o vínculo da empresa dá (coerente com o membership). */
@@ -192,8 +206,16 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     const productId = randomUUID();
     await admin.query("INSERT INTO catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, 'produto', 'Produto FIX13', $4, 10, 'dono')", [productId, tenantId, companyId, `FIX13-${run}`]);
 
-    const entry = await call('comprador', 'POST', '/api/inventory/movements', { productId, type: 'entrada', quantity: 4 });
-    expect(entry.statusCode, entry.body).toBe(200);
+    // F5-L1 (antigo → novo): gravar pela rota antiga responde 410 RESOURCE_MOVED (depois do perfil) e não grava; o comprador grava
+    // pelo razão v2, no depósito da empresa. A decisão pelo perfil é a mesma nas duas rotas: sem "criar" no estoque → 403 antes.
+    const legacyEntry = await call('comprador', 'POST', '/api/inventory/movements', { productId, type: 'entrada', quantity: 4 });
+    expect(legacyEntry.statusCode, legacyEntry.body).toBe(410);
+    expect(legacyEntry.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/inventory/v2/movements' } });
+    expect(await movementCount()).toBe(0);
+    const entry = await call('comprador', 'POST', '/api/inventory/v2/movements', {
+      idempotencyKey: `fix13-entrada-${run}`, kind: 'entry', productId, locationId: LOCATION, qtyMilli: 4_000, valueCents: 4_000, reason: 'Entrada FIX13',
+    });
+    expect(entry.statusCode, entry.body).toBe(201);
     const list = await call('comprador', 'GET', '/api/inventory/movements');
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json().data).toEqual([expect.objectContaining({ productId, type: 'entrada', previousStock: 0, resultingStock: 4 })]);
@@ -212,6 +234,11 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
       const write = await call(key, 'POST', '/api/inventory/movements', { productId, type: 'saida', quantity: 1 });
       expect(write.statusCode, `${key}: ${write.body}`).toBe(403);
       expect(write.json().error.code).toBe('ACCESS_ACTION_DENIED');
+      const writeV2 = await call(key, 'POST', '/api/inventory/v2/movements', {
+        idempotencyKey: `fix13-saida-${key}-${run}`, kind: 'output', productId, locationId: LOCATION, qtyMilli: 1_000, reason: 'Saída FIX13',
+      });
+      expect(writeV2.statusCode, `${key} v2: ${writeV2.body}`).toBe(403);
+      expect(writeV2.json().error.code).toBe('ACCESS_ACTION_DENIED');
     }
     expect(await movementCount()).toBe(1);
     const stock = await asApp<{ stock: string }>('SELECT stock::text AS stock FROM inventory_item_stock WHERE product_id = $1', [productId]);
@@ -243,6 +270,10 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
     const open = await call('atendente', 'POST', '/api/pos/registers/open', { operator: 'Atendente', initialAmount: 0 });
     expect(open.statusCode, open.body).toBe(403);
     expect(open.json().error.code).toBe('ACCESS_ACTION_DENIED');
+    // F5-L1: a rota nova do turno decide pelo mesmo perfil, antes do corpo e do banco.
+    const openV2 = await call('atendente', 'POST', '/api/pos/v2/shifts', { idempotencyKey: `fix13-turno-${run}`, terminalId: randomUUID(), initialAmountCents: 0, operator: 'Atendente' });
+    expect(openV2.statusCode, openV2.body).toBe(403);
+    expect(openV2.json().error.code).toBe('ACCESS_ACTION_DENIED');
     const allowed = await call('dono', 'GET', '/api/pos/register/current');
     expect(allowed.statusCode, allowed.body).toBe(200);
     expect(allowed.json().data).toBeNull();
@@ -298,7 +329,8 @@ describeWithDatabase('F1-FIX13: estoque, atendimento e PDV decidem pelo perfil, 
  *   - o dono desliga o PDV pela API de módulos; abrir caixa dá 409 WORKSPACE_MODULE_NOT_INSTALLED
  *     e nenhum caixa é gravado; o comprador (sem o PDV no perfil; F5-A1: o contador passou a ver o
  *     caixa) recebe 403 do perfil antes;
- *   - religado, o dono abre o caixa (linha gravada em pos_cash_registers);
+ *   - religado, o dono abre o caixa (linha gravada em pos_cash_registers); F5-L1: pela rota nova do turno (POST /api/pos/v2/shifts,
+ *     com terminal), e a antiga responde 410 RESOURCE_MOVED com o caminho novo, sem gravar;
  *   - plano sem o PDV (`modules.business` desligado): 403 BILLING_FEATURE_DISABLED, nada gravado.
  */
 /** O serviço de módulos real, criado depois do app (precisa dos registros do banco e da cobrança). */
@@ -314,6 +346,9 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
   const tenantId = randomUUID();
   const companyId = randomUUID();
   const users = { dono: randomUUID(), comprador: randomUUID() };
+  // F5-L1: o turno v2 abre num terminal da empresa (terminal_id é obrigatório desde o corte).
+  const terminal16 = randomUUID();
+  const openShiftBody = () => ({ idempotencyKey: `fix16-turno-${randomUUID()}`, terminalId: terminal16, initialAmountCents: 0, operator: 'Caixa' });
   type UserKey16 = keyof typeof users;
   const memberships: Record<UserKey16, { role: string; preset: string }> = {
     dono: { role: 'company_owner', preset: 'dono' },
@@ -328,7 +363,8 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
     const moduleAccess = new LazyRealModuleAccessFix16();
     const context = await buildTestApp(
       { DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '5000' },
-      { moduleAccess, billing },
+      // F5-L1: o turno v2 no Postgres — padrão do plugin quando o backend não vem preenchido.
+      { moduleAccess, billing, posV2: { backend: undefined } } as unknown as Parameters<typeof buildTestApp>[1],
     );
     moduleAccess.real = new WorkspaceModuleAccessService(context.app.workspaceRecords, context.app.billing.features);
     contexts.push(context);
@@ -357,8 +393,23 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
   });
 
   async function cleanup(): Promise<void> {
-    await admin.query('DELETE FROM pos_cash_movements WHERE tenant_id = $1', [tenantId]);
-    await admin.query('DELETE FROM pos_cash_registers WHERE tenant_id = $1', [tenantId]);
+    // F5-L1: o turno v2 grava o turno, o evento (só-inserção) e o terminal; as tabelas do PDV têm RLS por empresa também para o
+    // migrador. A limpeza roda no escopo da empresa, com os gatilhos de só-inserção desligados só nesta transação.
+    await admin.query('BEGIN');
+    try {
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true), set_config('dz23.business_unit_ids', '', true)",
+        [tenantId, companyId]);
+      for (const table of ['pos_shift_closing_lines', 'pos_shift_events']) await admin.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+      for (const table of ['pos_shift_closing_lines', 'pos_shift_events', 'pos_cash_movements', 'pos_cash_registers', 'pos_terminals']) {
+        await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
+      }
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
+      for (const table of ['pos_shift_closing_lines', 'pos_shift_events']) await admin.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     await admin.query('DELETE FROM workspace_records WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM company_memberships WHERE tenant_id = $1', [tenantId]);
     await admin.query('DELETE FROM tenant_memberships WHERE tenant_id = $1', [tenantId]);
@@ -386,6 +437,17 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
         "INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status, access_profile_id) VALUES ($1, $2, $3, $4, $5, 'active', $6)",
         [randomUUID(), tenantId, companyId, users[key], role, profile.rows[0]!.id],
       );
+    }
+    // F5-L1: o terminal do PDV da empresa (sem unidade), no escopo dela.
+    await admin.query('BEGIN');
+    try {
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+      await admin.query(`INSERT INTO pos_terminals (id, tenant_id, company_id, name, code, created_by, updated_by)
+        VALUES ($1, $2, $3, 'Caixa FIX16 SINTETICO', 'FIX16', 'dono', 'dono')`, [terminal16, tenantId, companyId]);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
     }
   }
 
@@ -429,6 +491,8 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
 
     for (const [method, url, payload] of [
       ['POST', '/api/pos/registers/open', { operator: 'Caixa', initialAmount: 0 }],
+      // F5-L1: a rota nova do turno confere o mesmo módulo e o mesmo perfil, antes do corpo.
+      ['POST', '/api/pos/v2/shifts', openShiftBody()],
       ['GET', '/api/pos/register/current', undefined],
       ['POST', '/api/pos/cash-movements', { type: 'suprimento', amount: 5, operator: 'Caixa' }],
       ['POST', '/api/pos/advanced/quotes', { validUntil: '2026-12-31', items: [{ productId: 'produto-1', name: 'Produto', quantity: 1, unitPrice: 10 }], total: 10, idempotencyKey: `orcamento-${run16}` }],
@@ -444,8 +508,14 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
 
     const on = await call(context, 'dono', 'PATCH', `/api/modules/${stateId}`, { recordType: 'module_state', moduleId: 'pos', enabled: true, settings: {} });
     expect(on.statusCode, on.body).toBe(200);
-    const opened = await call(context, 'dono', 'POST', '/api/pos/registers/open', { operator: 'Caixa', initialAmount: 0 });
-    expect(opened.statusCode, opened.body).toBe(200);
+    // F5-L1 (antigo → novo): religado, abrir pela rota antiga responde 410 RESOURCE_MOVED com o caminho novo (nada gravado); o turno
+    // abre no terminal pela rota nova (linha gravada em pos_cash_registers).
+    const legacyOpened = await call(context, 'dono', 'POST', '/api/pos/registers/open', { operator: 'Caixa', initialAmount: 0 });
+    expect(legacyOpened.statusCode, legacyOpened.body).toBe(410);
+    expect(legacyOpened.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/pos/v2/shifts' } });
+    expect(await registerCount()).toBe(0);
+    const opened = await call(context, 'dono', 'POST', '/api/pos/v2/shifts', openShiftBody());
+    expect(opened.statusCode, opened.body).toBe(201);
     expect(await registerCount()).toBe(1);
   }, 120_000);
 
@@ -454,6 +524,7 @@ describeWithDatabase('F1-FIX16: PDV confere módulo e licença, no PostgreSQL', 
     const before = await registerCount();
     for (const [method, url, payload] of [
       ['POST', '/api/pos/registers/open', { operator: 'Caixa', initialAmount: 0 }],
+      ['POST', '/api/pos/v2/shifts', openShiftBody()],
       ['GET', '/api/pos/register/current', undefined],
       ['GET', '/api/pos/advanced', undefined],
     ] as const) {

@@ -25,7 +25,10 @@ describe('/api/purchases business-unit authorization', () => {
     while (closeCallbacks.length) await closeCallbacks.pop()?.();
   });
 
-  it('creates in an active unit, preserves legacy creation and denies another unit', async () => {
+  // F5-L1: o pedido de compra em JSON não grava mais — criar, editar e excluir respondem 410 com /api/purchases/orders, depois do
+  // perfil e antes do corpo e do banco (nada é lido). A unidade da escrita é conferida nas compras novas (purchase-orders tests).
+  // A LEITURA continua com o recorte de unidade ("Registros do sistema anterior").
+  it('F5-L1: criar pedido em JSON → 410 com /api/purchases/orders em qualquer unidade, sem gravar', async () => {
     const context = await unitScopedApp();
     const create = vi.spyOn(context.app.workspaceRecords, 'create').mockImplementation(async (input) => ({ id: allowedPurchaseId, ...input.data }));
     const headers = { authorization: `Bearer ${await managerToken()}` };
@@ -34,12 +37,13 @@ describe('/api/purchases business-unit authorization', () => {
     const legacy = await context.app.inject({ method: 'POST', url: '/api/purchases', headers, payload: purchasePayload('Compra sem unidade') });
     const denied = await context.app.inject({ method: 'POST', url: '/api/purchases', headers, payload: purchasePayload('Compra negada', deniedUnitId) });
 
-    expect(allowed.statusCode, allowed.body).toBe(200);
-    expect(legacy.statusCode, legacy.body).toBe(200);
-    expect(denied.statusCode).toBe(403);
-    expect(denied.json().error.code).toBe('AUTH_PERMISSION_DENIED');
-    expect(create).toHaveBeenCalledTimes(2);
-    expect(create.mock.calls[0]?.[0].data.businessUnitId).toBe(allowedUnitId);
+    for (const response of [allowed, legacy, denied]) {
+      expect([403, 410], response.body).toContain(response.statusCode);
+      if (response.statusCode === 410) expect(response.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/purchases/orders' } });
+    }
+    expect(allowed.statusCode).toBe(410);
+    expect(legacy.statusCode).toBe(410);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('lists only legacy and active-unit purchases through the repository scope contract', async () => {
@@ -55,7 +59,7 @@ describe('/api/purchases business-unit authorization', () => {
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ businessUnitIds: [allowedUnitId] }));
   });
 
-  it('enforces unit access and immutable assignment on read, update and delete', async () => {
+  it('leitura com o recorte de unidade continua; F5-L1: editar e excluir → 410 sem ler o registro', async () => {
     const context = await unitScopedApp();
     vi.spyOn(context.app.workspaceRecords, 'get').mockImplementation(async (input) => records[input.id]);
     const update = vi.spyOn(context.app.workspaceRecords, 'update').mockImplementation(async (input) => ({ ...records[input.id], ...input.data }));
@@ -65,14 +69,14 @@ describe('/api/purchases business-unit authorization', () => {
     expect((await context.app.inject({ method: 'GET', url: `/api/purchases/${allowedPurchaseId}`, headers })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'GET', url: `/api/purchases/${legacyPurchaseId}`, headers })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'GET', url: `/api/purchases/${deniedPurchaseId}`, headers })).statusCode).toBe(403);
-    expect((await context.app.inject({ method: 'PATCH', url: `/api/purchases/${allowedPurchaseId}`, headers, payload: { notes: 'Atualizada' } })).statusCode).toBe(200);
+    expect((await context.app.inject({ method: 'PATCH', url: `/api/purchases/${allowedPurchaseId}`, headers, payload: { notes: 'Atualizada' } })).statusCode).toBe(410);
     const reassigned = await context.app.inject({ method: 'PATCH', url: `/api/purchases/${allowedPurchaseId}`, headers, payload: { businessUnitId: deniedUnitId } });
-    expect(reassigned.statusCode).toBe(409);
-    expect(reassigned.json().error.code).toBe('PURCHASE_BUSINESS_UNIT_IMMUTABLE');
-    expect((await context.app.inject({ method: 'DELETE', url: `/api/purchases/${deniedPurchaseId}`, headers })).statusCode).toBe(403);
-    expect((await context.app.inject({ method: 'DELETE', url: `/api/purchases/${legacyPurchaseId}`, headers })).statusCode).toBe(200);
-    expect(update).toHaveBeenCalledTimes(1);
-    expect(remove).toHaveBeenCalledTimes(1);
+    expect(reassigned.statusCode).toBe(410);
+    expect(reassigned.json().error.code).toBe('RESOURCE_MOVED');
+    expect((await context.app.inject({ method: 'DELETE', url: `/api/purchases/${deniedPurchaseId}`, headers })).statusCode).toBe(410);
+    expect((await context.app.inject({ method: 'DELETE', url: `/api/purchases/${legacyPurchaseId}`, headers })).statusCode).toBe(410);
+    expect(update).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
   });
 
   it('registers explicit Route Policy for every purchase method', async () => {

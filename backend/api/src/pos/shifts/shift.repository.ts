@@ -232,11 +232,29 @@ export class PostgresShiftRepository implements ShiftRepository<DatabaseTransact
   }
 
   async legacyTerminal(tx: DatabaseTransaction, scope: ShiftScope, businessUnitId: string | null): Promise<ShiftTerminalRow | null> {
-    const result = await tx.execute(sql`${TERMINAL_SELECT}
-      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND is_legacy_default
-        AND business_unit_id IS NOT DISTINCT FROM ${businessUnitId}::uuid`);
-    const row = result.rows[0] as Record<string, unknown> | undefined;
-    return row ? toTerminal(row) : null;
+    const select = async () => {
+      const result = await tx.execute(sql`${TERMINAL_SELECT}
+        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND is_legacy_default
+          AND business_unit_id IS NOT DISTINCT FROM ${businessUnitId}::uuid`);
+      const row = result.rows[0] as Record<string, unknown> | undefined;
+      return row ? toTerminal(row) : null;
+    };
+    const found = await select();
+    if (found) return found;
+    // F5-L1: o banco não cria mais o "Caixa 1" sozinho (o gatilho de preenchimento saiu e terminal_id é NOT NULL). O serviço do
+    // caminho antigo (sem rota desde a L1; usado pelo PosRepository e por testes) cria o MESMO "Caixa 1" que o gatilho criava —
+    // id determinístico, código CAIXA-1[-<unidade>], estabelecimento matriz — e a corrida cai no ON CONFLICT do id.
+    await tx.execute(sql`
+      INSERT INTO public.pos_terminals (id, tenant_id, company_id, business_unit_id, establishment_id, name, code, is_legacy_default, created_by, updated_by)
+      SELECT pg_catalog.md5('dz23:f5:pos-terminal-caixa-1:v1|' || ${scope.tenantId} || '|' || ${scope.companyId} || '|' || COALESCE(${businessUnitId}::text, ''))::uuid,
+             ${scope.tenantId}, ${scope.companyId}, ${businessUnitId}::uuid,
+             (SELECT e.id FROM public.company_establishments AS e WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.is_head_office LIMIT 1),
+             'Caixa 1', CASE WHEN ${businessUnitId}::uuid IS NULL THEN 'CAIXA-1' ELSE 'CAIXA-1-' || unit.code END, true, 'system:pdv-caixa-1', 'system:pdv-caixa-1'
+        FROM (SELECT 1) AS one
+        LEFT JOIN public.business_units AS unit ON unit.tenant_id = ${scope.tenantId} AND unit.company_id = ${scope.companyId} AND unit.id = ${businessUnitId}::uuid
+       WHERE ${businessUnitId}::uuid IS NULL OR unit.id IS NOT NULL
+      ON CONFLICT (id) DO NOTHING`);
+    return select();
   }
 
   async openShiftOfTerminal(tx: DatabaseTransaction, scope: ShiftScope, terminalId: string): Promise<ShiftRow | null> {

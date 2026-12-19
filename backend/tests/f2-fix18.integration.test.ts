@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { postgresLegacyMigrationReportReader } from '../api/src/legacy-migration-report/legacy-migration-report.js';
 import { PostgresDemoDataRepository } from '../api/src/onboarding-missions/demo-data.repository.js';
 import { DemoDataService } from '../api/src/onboarding-missions/demo-data.service.js';
@@ -17,6 +18,7 @@ import { deleteSalesDocumentsOfTenant } from './helpers/sales-documents-cleanup.
 
 import type { FastifyInstance } from 'fastify';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
+import type { LedgerSqlClient } from '../api/src/inventory/ledger/index.js';
 import type { SalesDocumentDraft } from '../api/src/sales/index.js';
 
 /*
@@ -90,21 +92,42 @@ describeWithDatabase('F2-FIX18: vendedor sem histórico de crédito, guardas do 
    * demonstração: o histórico de etapas é só de inclusão (DZ23_AUDIT_APPEND_ONLY) e segura a oportunidade,
    * que segura a pessoa — ids aleatórios num banco descartável.
    */
+  /** F5-L1: o depósito principal da empresa A (o razão v2 exige depósito), gravado pelo migrador no escopo da empresa. */
+  async function depositOfCompanyA(): Promise<string> {
+    const id = randomUUID();
+    await admin.query('BEGIN');
+    try {
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyA]);
+      await admin.query(`INSERT INTO public.inventory_locations (id, tenant_id, company_id, code, name, is_default_for_sales, created_by)
+        VALUES ($1, $2, $3, 'PRINCIPAL', 'Depósito principal SINTETICO', true, $4)`, [id, tenantId, companyA, owner]);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
+    return id;
+  }
+
   async function cleanup(): Promise<void> {
     await deleteSalesDocumentsOfTenant(admin, tenantId);
     for (const statement of [
       'DELETE FROM public.quote_share_links WHERE tenant_id = $1',
       'DELETE FROM public.sales_contract_items WHERE tenant_id = $1',
       'DELETE FROM public.sales_contracts WHERE tenant_id = $1',
-      'DELETE FROM public.inventory_item_stock WHERE tenant_id = $1',
     ]) {
       await admin.query(statement, [tenantId]);
     }
     // F5-B1: o razão é só-inserção (gatilho recusa DELETE até do dono); os gatilhos saem só nesta transação (como na F3).
+    // F5-L1: o saldo veio do razão v2 (saldo por depósito, lote, saldo da empresa e o depósito), com RLS por empresa para todo
+    // papel: a limpeza liga o escopo da empresa A e roda os gatilhos adiados antes de religar (SET CONSTRAINTS ALL IMMEDIATE).
     await admin.query('BEGIN');
     try {
+      await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyA]);
       await admin.query('ALTER TABLE public.inventory_stock_movements DISABLE TRIGGER USER');
-      await admin.query('DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
+      for (const table of ['inventory_location_balances', 'inventory_stock_movements', 'inventory_lots', 'inventory_stock_balances', 'inventory_item_stock', 'inventory_locations']) {
+        await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
+      }
+      await admin.query('SET CONSTRAINTS ALL IMMEDIATE');
       await admin.query('ALTER TABLE public.inventory_stock_movements ENABLE TRIGGER USER');
       await admin.query('COMMIT');
     } catch (error) {
@@ -273,13 +296,16 @@ describeWithDatabase('F2-FIX18: vendedor sem histórico de crédito, guardas do 
     const state = await admin.query<{ records: Record<string, string[]> }>(
       `SELECT onboarding_state -> 'demoRecords' AS records FROM public.company_settings WHERE tenant_id = $1 AND company_id = $2`, [tenantId, companyA]);
     const stocked = state.rows[0]!.records.catalog_items[0]!;
-    // Saldo real com a movimentação no razão (o gatilho do estoque exige a dupla na mesma transação).
-    await asApp(async (tx) => {
-      await tx.execute(sql`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, reason, created_by)
-        VALUES (${randomUUID()}::uuid, ${tenantId}, ${companyA}, ${stocked}::uuid, 'entry', 7, 0, 7, 'Entrada real FIX18', ${owner})`);
-      await tx.execute(sql`INSERT INTO public.inventory_item_stock (tenant_id, company_id, product_id, item_id, stock, created_by, updated_by)
-        VALUES (${tenantId}, ${companyA}, ${stocked}::uuid, ${stocked}::uuid, 7, ${owner}, ${owner})`);
-    });
+    // F5-L1 (antigo → novo): o saldo real entrava pelo caminho antigo (movimento SEM depósito + linha de saldo gravados à mão
+    // pelo app); desde o corte o banco recusa movimento sem depósito (INVENTORY_LOCATION_REQUIRED). A entrada real passa pelo
+    // razão v2 (depósito, custo em centavos), que grava o movimento e o saldo (inventory_item_stock) na mesma transação.
+    const location = await depositOfCompanyA();
+    await asApp((tx) => new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository()).post(tx, scopeA, owner, [{
+      kind: 'entry', productId: stocked, locationId: location, lotId: null, qtyMilli: 7_000, valueCents: 700,
+      origin: { kind: 'estoque_manual', id: `fix18-${run}` }, effectKey: `teste-fix18:${randomUUID()}`, reason: 'Entrada real FIX18',
+    }]));
+    expect((await admin.query('SELECT stock::text AS stock FROM public.inventory_item_stock WHERE tenant_id = $1 AND product_id = $2', [tenantId, stocked])).rows)
+      .toEqual([{ stock: '7.000' }]);
     const removed = await demo.remove({ ...scopeA, actorId: owner });
     expect(removed.kept).toBe(1);
     const item = await admin.query('SELECT deleted_at FROM public.catalog_items WHERE id = $1', [stocked]);

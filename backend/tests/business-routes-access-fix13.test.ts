@@ -213,7 +213,8 @@ const certificateBase64 = Buffer.concat([Buffer.from([0x30]), Buffer.alloc(1_000
 
 const inventoryRoutes: Route[] = [
   { method: 'GET', url: '/api/inventory/movements', target: ['inventory', 'view'] },
-  { method: 'POST', url: '/api/inventory/movements', payload: { productId: id, type: 'entrada', quantity: 1 }, target: ['inventory', 'create'] },
+  // F5-L1: o movimento manual antigo saiu (410 com /api/inventory/v2/movements, depois do perfil, sem serviço).
+  { method: 'POST', url: '/api/inventory/movements', payload: { productId: id, type: 'entrada', quantity: 1 }, target: ['inventory', 'create'], moved: true },
 ];
 
 const inboxRoutes: Route[] = [
@@ -261,13 +262,14 @@ const inboxRoutes: Route[] = [
 const posRoutes: Route[] = [
   { method: 'GET', url: '/api/pos/register/current', target: ['pos', 'view'] },
   { method: 'GET', url: '/api/pos/integration-outbox/status', target: ['pos', 'view'], companyWide: true },
-  { method: 'POST', url: '/api/pos/registers/open', payload: { operator: 'Caixa', initialAmount: 0 }, target: ['pos', 'create'] },
-  { method: 'POST', url: `/api/pos/registers/${id}/close`, payload: { informedAmount: 0 }, target: ['pos', 'edit'] },
+  // F5-L1: a escrita antiga do caixa saiu (410 com o caminho /api/pos/v2/*, depois do perfil, sem serviço).
+  { method: 'POST', url: '/api/pos/registers/open', payload: { operator: 'Caixa', initialAmount: 0 }, target: ['pos', 'create'], moved: true },
+  { method: 'POST', url: `/api/pos/registers/${id}/close`, payload: { informedAmount: 0 }, target: ['pos', 'edit'], moved: true },
   // FIX-F5-O0 (ADR-0008 §2.2): reabrir = pos.approve; cancelar venda = pos.delete (eram pos.edit).
-  { method: 'POST', url: `/api/pos/registers/${id}/reopen`, payload: {}, target: ['pos', 'approve'] },
-  { method: 'POST', url: '/api/pos/sales/finalize', payload: { items: [item], payments: [{ method: 'dinheiro', amount: 10 }], discount: 0, subtotal: 10, total: 10 }, target: ['pos', 'create'] },
-  { method: 'POST', url: `/api/pos/sales/${id}/cancel`, payload: { reason: 'Erro de digitação', operator: 'Caixa' }, target: ['pos', 'delete'] },
-  { method: 'POST', url: '/api/pos/cash-movements', payload: { type: 'sangria', amount: 5, operator: 'Caixa' }, target: ['pos', 'create'] },
+  { method: 'POST', url: `/api/pos/registers/${id}/reopen`, payload: {}, target: ['pos', 'approve'], moved: true },
+  { method: 'POST', url: '/api/pos/sales/finalize', payload: { items: [item], payments: [{ method: 'dinheiro', amount: 10 }], discount: 0, subtotal: 10, total: 10 }, target: ['pos', 'create'], moved: true },
+  { method: 'POST', url: `/api/pos/sales/${id}/cancel`, payload: { reason: 'Erro de digitação', operator: 'Caixa' }, target: ['pos', 'delete'], moved: true },
+  { method: 'POST', url: '/api/pos/cash-movements', payload: { type: 'sangria', amount: 5, operator: 'Caixa' }, target: ['pos', 'create'], moved: true },
   { method: 'POST', url: '/api/pos/advanced/suspended', payload: { operator: 'Caixa', items: [item], idempotencyKey: 'suspensa-0001' }, target: ['pos', 'create'] },
   { method: 'POST', url: `/api/pos/advanced/suspended/${id}/resume`, target: ['pos', 'edit'] },
   { method: 'DELETE', url: `/api/pos/advanced/suspended/${id}`, target: ['pos', 'delete'] },
@@ -450,7 +452,7 @@ describe('F1-FIX13: rotas de negócio decidem pelo perfil de acesso no servidor'
     }
   });
 
-  it('estoque: quem pode ver recebe a lista (200); quem pode criar registra o movimento (200)', async () => {
+  it('estoque: quem pode ver recebe a lista (200); F5-L1: o movimento pela rota antiga → 410 com o caminho novo, sem serviço', async () => {
     const context = await appWithMembers();
     try {
       for (const member of ['dono-1', 'admin-1', 'leitura-1'] as const) {
@@ -458,8 +460,9 @@ describe('F1-FIX13: rotas de negócio decidem pelo perfil de acesso no servidor'
         expect(list.statusCode, `${member}: ${list.body}`).toBe(200);
       }
       const created = await send(context.app, 'admin-1', inventoryRoutes[1]!);
-      expect(created.statusCode, created.body).toBe(200);
-      expect(context.inventory.recordManualMovement).toHaveBeenCalledTimes(1);
+      expect(created.statusCode, created.body).toBe(410);
+      expect(created.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/inventory/v2/movements' } });
+      expect(context.inventory.recordManualMovement).not.toHaveBeenCalled();
     } finally {
       await context.close();
     }

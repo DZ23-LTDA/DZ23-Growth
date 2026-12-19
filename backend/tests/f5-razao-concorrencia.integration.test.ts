@@ -30,7 +30,8 @@ import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
  *   - desativar depósito × entrada simultânea: nunca fica saldo em depósito inativo;
  *   - nenhum caminho de produção do estoque grava movimento legado (sem depósito) depois da B2;
  *   - divergência fabricada pelo caminho antigo: a conferência acusa (empresa × depósitos, empresa × razão, valor) e não corrige;
- *     o razão recusa encadear numa posição divergente.
+ *     o razão recusa encadear numa posição divergente. F5-L1: o app não grava mais o caminho antigo (INVENTORY_LOCATION_REQUIRED),
+ *     saldo zero com valor é recusado pelo CHECK validado até para o migrador, e a divergência é fabricada pelo migrador.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -281,17 +282,60 @@ describeWithDatabase('F5-B2: razão de estoque com duas conexões (Postgres real
     expect(await divergences()).toEqual([]);
   });
 
-  it('divergência fabricada pelo caminho antigo: a conferência acusa e não corrige; o razão recusa encadear nela', async () => {
+  /*
+   * F5-L1 (antigo → novo): a divergência era fabricada pelo APP no caminho antigo (saída legada sem depósito que zerava a empresa
+   * e deixava o valor velho: "saldo zero com valor"). Desde o corte: (1) o app não grava movimento sem depósito
+   * (INVENTORY_LOCATION_REQUIRED) e nada muda; (2) saldo zero com valor não existe mais no banco — o CHECK validado
+   * inventory_item_stock_zero_value_check recusa até o migrador (o nível "saldo_zero_com_valor" da conferência segue coberto nos
+   * testes de unidade da conferência); (3) a forma legada só entra pelo migrador (manutenção): uma saída legada de 1 (2 → 1) deixa a
+   * empresa divergente dos depósitos e do razão, e a garantia original continua — a conferência acusa e não corrige, e o razão
+   * recusa encadear nela.
+   */
+  it('divergência fabricada pelo caminho antigo (só pelo migrador desde a F5-L1): a conferência acusa e não corrige; o razão recusa encadear nela', async () => {
     await post([entry(products.z, 2_000, 2_000)]);
-    // Caminho antigo (sem depósito, só quantidade, como a F2 gravava): zera a empresa e deixa o valor velho.
-    await inTx(async (tx) => {
+    // Saída legada (sem depósito) de `quantity` sobre o saldo 2, gravada pelo migrador numa transação já aberta.
+    const legacyOutput = (quantity: number) => admin.query(
+      `INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, effect_key, reason, created_by)
+       VALUES ($1, $2, $3, $4, 'output', $5, 2, $6, $7, 'Saída legada SINTETICO', 'teste')`,
+      [randomUUID(), scope.tenantId, scope.companyId, products.z, -quantity, 2 - quantity, `legado-${randomUUID()}`]);
+    // (1) O app (dz23_app) não grava mais o caminho antigo.
+    const refused = await errorOf(inTx(async (tx) => {
       await tx.execute(sql`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, effect_key, reason, created_by)
         VALUES (${randomUUID()}::uuid, ${scope.tenantId}, ${scope.companyId}, ${products.z}::uuid, 'output', -2, 2, 0, ${`legado-${randomUUID()}`}, 'Saída legada SINTETICO', 'teste')`);
       await tx.execute(sql`UPDATE public.inventory_item_stock SET stock = 0 WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND product_id = ${products.z}::uuid`);
-    });
+    }));
+    const messages: string[] = [];
+    for (let current = refused as { message?: string; cause?: unknown } | null, depth = 0; current && depth < 5; current = current.cause as typeof current, depth += 1) {
+      messages.push(String(current.message));
+    }
+    expect(messages).toContain('INVENTORY_LOCATION_REQUIRED');
+    expect(await company(products.z)).toEqual({ stock: '2.000', value: '2000' });
+    expect((await divergences()).filter((divergence) => divergence.productId === products.z)).toEqual([]);
+    // (2) Zerar a empresa deixando o valor velho: nem o migrador consegue (CHECK validado na F5-L1).
+    await admin.query('BEGIN');
+    try {
+      await adminCompanyScope(admin, scope, true);
+      await legacyOutput(2);
+      expect(await errorOf(admin.query('UPDATE public.inventory_item_stock SET stock = 0 WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3',
+        [scope.tenantId, scope.companyId, products.z]))).toMatchObject({ code: '23514', constraint: 'inventory_item_stock_zero_value_check' });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    expect(await company(products.z)).toEqual({ stock: '2.000', value: '2000' });
+    // (3) Caminho antigo pelo migrador (sem depósito, só quantidade, como a F2 gravava): 2 → 1, o valor velho fica.
+    await admin.query('BEGIN');
+    try {
+      await adminCompanyScope(admin, scope, true);
+      await legacyOutput(1);
+      await admin.query('UPDATE public.inventory_item_stock SET stock = 1 WHERE tenant_id = $1 AND company_id = $2 AND product_id = $3', [scope.tenantId, scope.companyId, products.z]);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    }
     const found = (await divergences()).filter((divergence) => divergence.productId === products.z).map((divergence) => divergence.level);
-    expect(found).toEqual(['empresa_x_depositos', 'empresa_x_razao_quantidade', 'saldo_zero_com_valor']);
-    expect(await company(products.z)).toEqual({ stock: '0.000', value: '2000' });
+    expect(found).toEqual(['empresa_x_depositos', 'empresa_x_razao_quantidade']);
+    expect(await company(products.z)).toEqual({ stock: '1.000', value: '2000' });
     expect(await errorOf(post([entry(products.z, 1_000, 100)]))).toMatchObject({ code: 'INVENTORY_LEDGER_INCONSISTENT' });
     // Valor ≠ Σ razão: o gatilho só deixa o valor mudar pelo caminho novo; aqui só com os gatilhos desligados (como um defeito
     // ou uma restauração manual faria). A conferência acusa.
@@ -309,7 +353,7 @@ describeWithDatabase('F5-B2: razão de estoque com duas conexões (Postgres real
     const levels = (await divergences()).filter((divergence) => divergence.productId === products.z).map((divergence) => divergence.level);
     expect(levels).toContain('empresa_x_razao_valor');
     expect(levels).toContain('empresa_x_depositos');
-    expect(await company(products.z)).toEqual({ stock: '0.000', value: '1500' });
+    expect(await company(products.z)).toEqual({ stock: '1.000', value: '1500' });
   });
 });
 

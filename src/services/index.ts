@@ -10,5 +10,4 @@ export { automationService } from "./automation.service";
 export { knowledgeService } from "./knowledge.service";
 export { agentsService } from "./agents.service";
 export { documentsService } from "./documents.service";
-export { purchasesService } from "./purchases.service";
 export * from "./types";

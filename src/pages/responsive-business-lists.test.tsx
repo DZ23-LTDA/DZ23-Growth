@@ -7,7 +7,6 @@ import { ReportRowsMobile } from "./ReportsPage";
 import { StoredDocumentMobileList } from "./DocumentsPage";
 import { InventoryMovementMobileList, InventoryProductMobileList } from "./InventoryPage";
 import { SettingsSectionNavigation, TeamMemberMobileList } from "./SettingsPage";
-import { PosCashMovementsMobileList, PosSalesMobileList } from "./PosPage";
 
 describe("mobile business lists", () => {
   // F2-G1: a lista móvel de clientes (ContactMobileList) saiu com a troca para o domínio de pessoas.
@@ -73,28 +72,7 @@ describe("mobile business lists", () => {
     expect(onDelete).toHaveBeenCalledWith("member-2");
   });
 
-  it("keeps POS receipt and cancellation actions on mobile", () => {
-    const onView = vi.fn();
-    const onCancel = vi.fn();
-    const sale = { id: "sale-2", registerId: "register-1", items: [{ productId: "p1", name: "Produto", unitPrice: 50, quantity: 2 }], discount: 0, subtotal: 100, total: 100, payments: [{ method: "pix" as const, amount: 100 }], createdAt: "2026-07-26T12:00:00.000Z", status: "concluida" as const, synced: true };
-    render(<PosSalesMobileList sales={[sale]} customerName={() => "Cliente Balcão"} onView={onView} onCancel={onCancel} />);
-    expect(screen.getByTestId("pos-sales-mobile-list")).toHaveClass("md:hidden");
-    fireEvent.click(screen.getByRole("button", { name: /ver comprovante/i }));
-    fireEvent.click(screen.getByRole("button", { name: /cancelar venda/i }));
-    expect(onView).toHaveBeenCalledWith(sale);
-    expect(onCancel).toHaveBeenCalledWith(sale);
-  });
-
-  it("G-12: a lista antiga de vendas do caixa conta UNIDADES, não linhas", () => {
-    const sale = { id: "sale-3", registerId: "register-1", items: [{ productId: "p1", name: "Produto", unitPrice: 50, quantity: 3 }], discount: 0, subtotal: 150, total: 150, payments: [{ method: "pix" as const, amount: 150 }], createdAt: "2026-07-26T12:00:00.000Z", status: "concluida" as const, synced: true };
-    render(<PosSalesMobileList sales={[sale]} customerName={() => "Cliente Balcão"} onView={vi.fn()} onCancel={vi.fn()} />);
-    expect(screen.getByText(/3 item\(ns\)/u)).toBeInTheDocument();
-  });
-
-  it("shows cash movements using business language on mobile", () => {
-    render(<PosCashMovementsMobileList movements={[{ id: "cash-1", registerId: "register-1", type: "sangria", amount: 40, reason: "Pagamento fornecedor", operator: "Ana", createdAt: "2026-07-26T12:00:00.000Z" }]} />);
-    expect(screen.getByTestId("pos-cash-movements-mobile-list")).toHaveClass("md:hidden");
-    expect(screen.getByText("Retirada")).toBeInTheDocument();
-    expect(screen.getByText("Pagamento fornecedor")).toBeInTheDocument();
-  });
+  // F5-L1: as listas móveis do caminho antigo do caixa (reais) saíram com ele. A tela do caixa (D7) mostra as vendas do turno
+  // pela ShiftSalesList (centavos do servidor, cancelar com motivo e prévia; src/features/pos/ShiftSalesList.test.tsx) e
+  // sangria/suprimento como eventos do turno (src/features/pos/ShiftHistory.test.tsx); 390 px no aceite da D7 e da J1.
 });

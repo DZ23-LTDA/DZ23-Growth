@@ -557,7 +557,10 @@ export class ShiftService<Tx = unknown> {
    * Caminho antigo (rotas /api/pos/registers*, até a L1): mesmas regras, sem chave e sem prévia
    * ---------------------------------------------------------------------------------------- */
 
-  /** Abre turno no "Caixa 1" da unidade (o gatilho da D1 cria o "Caixa 1" se a unidade ainda não tem). */
+  /**
+   * Abre turno no "Caixa 1" da unidade. Desde o corte (F5-L1, 20261213001200) o gatilho de preenchimento da D1 saiu e
+   * `terminal_id` é obrigatório: quem acha ou cria o "Caixa 1" da unidade é o repositório (`legacyTerminal`, shift.repository.ts).
+   */
   async legacyOpen(ctx: PosActorContext, input: { businessUnitId: string | null; operator: string; initialAmountCents: number }): Promise<Shift> {
     const initialAmountCents = requireCents(input.initialAmountCents, 'Dinheiro inicial', { positive: false });
     return this.run(ctx.scope, async (tx) => {

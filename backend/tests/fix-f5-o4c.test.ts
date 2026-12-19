@@ -198,38 +198,42 @@ describe('FIX-F5-O4c M1: devolução, comissão e conversão buscam a venda pelo
   });
 });
 
-describe('FIX-F5-O4c B3: `costUnknownItems` no contrato da importação de produtos da NF-e recebida', () => {
-  type Schema = { type?: string; minimum?: number; description?: string; properties?: Record<string, Schema>; items?: Schema };
+// F5-L1 (R-F5-01): a importação não dá mais entrada no estoque; `costUnknownItems` (custo desconhecido da entrada) saiu do
+// contrato e entrou `stockEntry` (entered: false + o caminho da entrada por XML). As mesmas garantias do contrato continuam:
+// documentado no OpenAPI gerado e no artefato guardado, e o esquema não corta campos a mais.
+describe('FIX-F5-O4c B3 → F5-L1: `stockEntry` no contrato da importação de produtos da NF-e recebida', () => {
+  type Schema = { type?: string; minimum?: number; description?: string; enum?: unknown[]; properties?: Record<string, Schema>; items?: Schema };
   const dataOf = (operation: { responses?: Record<string, { content?: Record<string, { schema?: Schema }> }> } | undefined) =>
     operation?.responses?.['200']?.content?.['application/json']?.schema?.properties?.data;
 
-  it('o OpenAPI da rota (gerado e o artefato guardado) descreve a resposta com `costUnknownItems` inteiro ≥ 0', async () => {
+  it('o OpenAPI da rota (gerado e o artefato guardado) descreve a resposta com `stockEntry` (entered: false, message, next)', async () => {
     const context = await buildTestApp();
     try {
       await context.app.ready();
       const document = context.app.swagger() as { paths: Record<string, { post?: Parameters<typeof dataOf>[0] }> };
       const data = dataOf(document.paths['/api/fiscal/imports/received-nfe']?.post);
-      expect(data?.properties?.costUnknownItems).toMatchObject({ type: 'integer', minimum: 0 });
-      expect(data?.properties?.costUnknownItems?.description).toContain('custo desconhecido');
-      expect(Object.keys(data?.properties ?? {}).sort()).toEqual(['accessKey', 'businessUnitId', 'costUnknownItems', 'created', 'products', 'replayed', 'updated']);
+      expect(data?.properties?.stockEntry).toMatchObject({ type: 'object', properties: { entered: { type: 'boolean', enum: [false] }, message: { type: 'string' }, next: { type: 'string' } } });
+      expect(data?.properties?.stockEntry?.description).toContain('não muda o estoque');
+      expect(Object.keys(data?.properties ?? {}).sort()).toEqual(['accessKey', 'businessUnitId', 'created', 'products', 'replayed', 'stockEntry', 'updated']);
     } finally {
       await context.close();
     }
     const stored = JSON.parse(readFileSync(new URL('../docs/openapi/dz23-api-1.0.openapi.json', import.meta.url), 'utf8')) as { paths: Record<string, { post?: Parameters<typeof dataOf>[0] }> };
-    expect(dataOf(stored.paths['/api/fiscal/imports/received-nfe']?.post)?.properties?.costUnknownItems).toMatchObject({ type: 'integer', minimum: 0 });
+    expect(dataOf(stored.paths['/api/fiscal/imports/received-nfe']?.post)?.properties?.stockEntry).toMatchObject({ type: 'object' });
+    expect(dataOf(stored.paths['/api/fiscal/imports/received-nfe']?.post)?.properties).not.toHaveProperty('costUnknownItems');
   });
 
-  it('o esquema documenta e não corta a resposta: campos a mais continuam e `costUnknownItems` sai como número', async () => {
+  it('o esquema documenta e não corta a resposta: campos a mais continuam e `stockEntry` sai inteiro', async () => {
     const app = Fastify();
     try {
       app.get('/teste', { schema: { response: receivedInvoiceImportRouteSchema.response } }, async () => ({
         success: true, requestId: 'req-1', timestamp: '2026-12-14T10:00:00.000Z', meta: { extra: 1 },
-        data: { accessKey: '3'.repeat(44), created: 1, updated: 0, products: [{ id: 'p1', sku: 'SKU-SINTETICO', name: 'Produto SINTETICO', unit: 'UN' }], replayed: false, costUnknownItems: 1, outro: 'x' },
+        data: { accessKey: '3'.repeat(44), created: 1, updated: 0, products: [{ id: 'p1', sku: 'SKU-SINTETICO', name: 'Produto SINTETICO', unit: 'UN' }], replayed: false, stockEntry: { entered: false, message: 'Para dar entrada no estoque, use Compras → Notas para dar entrada.', next: '/dashboard/compras?aba=notas' }, outro: 'x' },
       }));
       const body = (await app.inject({ method: 'GET', url: '/teste' })).json();
       expect(body).toEqual({
         success: true, requestId: 'req-1', timestamp: '2026-12-14T10:00:00.000Z', meta: { extra: 1 },
-        data: { accessKey: '3'.repeat(44), created: 1, updated: 0, products: [{ id: 'p1', sku: 'SKU-SINTETICO', name: 'Produto SINTETICO', unit: 'UN' }], replayed: false, costUnknownItems: 1, outro: 'x' },
+        data: { accessKey: '3'.repeat(44), created: 1, updated: 0, products: [{ id: 'p1', sku: 'SKU-SINTETICO', name: 'Produto SINTETICO', unit: 'UN' }], replayed: false, stockEntry: { entered: false, message: 'Para dar entrada no estoque, use Compras → Notas para dar entrada.', next: '/dashboard/compras?aba=notas' }, outro: 'x' },
       });
     } finally {
       await app.close();

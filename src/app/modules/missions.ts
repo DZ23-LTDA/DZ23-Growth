@@ -150,6 +150,33 @@ export const MISSION_CATALOG: Readonly<Record<MissionId, MissionCatalogEntry>> =
     actionLabel: "Configurar notas",
     path: "/dashboard/configuracoes/fiscal",
   },
+  // F5-H3: valem a partir da F5 (a virada J1 liga a fase e as telas de destino no menu do ramo); cada uma só no ramo que usa a tela.
+  primeiro_deposito: {
+    title: "Cadastre o primeiro depósito e o saldo inicial",
+    why: "Com o depósito e o saldo inicial lançados, o estoque sai do zero e cada venda passa a baixar o que existe de verdade.",
+    actionLabel: "Cadastrar depósito",
+    path: "/dashboard/configuracoes/estoque",
+  },
+  primeira_entrada_compra: {
+    title: "Faça a primeira entrada de compra",
+    why: "Receber a compra no estoque guarda o custo da mercadoria e mostra quanto você deve ao fornecedor.",
+    actionLabel: "Receber compra",
+    path: "/dashboard/compras",
+    query: { aba: "recebimentos" },
+  },
+  primeiro_turno_caixa: {
+    title: "Abra o primeiro turno do caixa",
+    why: "O turno aberto registra o dinheiro do dia e confere, no fechamento, o que entrou em cada forma de pagamento.",
+    actionLabel: "Abrir o turno",
+    path: "/dashboard/caixa",
+  },
+  primeira_os: {
+    title: "Abra a primeira OS",
+    why: "A ordem de serviço guarda o que foi pedido, as peças e as horas, e vira cobrança quando você fatura.",
+    actionLabel: "Abrir uma OS",
+    path: "/dashboard/ordens-de-servico",
+    query: { novo: "1" },
+  },
 };
 
 /**

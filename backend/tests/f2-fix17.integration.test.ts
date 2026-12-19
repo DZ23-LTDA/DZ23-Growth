@@ -100,13 +100,21 @@ describeWithDatabase('F2-FIX17: pendência do PDV por empresa e unidade; pessoa 
     }
   }
 
+  /**
+   * F5-L1 (antigo → novo): o turno entrava sem terminal (o gatilho da D1 o ligava ao "Caixa 1") e o dinheiro em reais; desde o
+   * corte, terminal_id é NOT NULL e o dinheiro é gravado em centavos inteiros. A preparação cria um terminal SINTETICO da empresa
+   * (sem unidade, como o turno) por venda; a garantia do teste (pendência por empresa e unidade) é a mesma.
+   */
   async function sale(companyId: string, id: string, unit: string | null): Promise<void> {
     await asMigrator(companyId, [U1, U2], async () => {
       const register = randomUUID();
-      await admin.query(`INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, operator, status, initial_amount, opened_at)
-        VALUES ($1, $2, $3, 'Operador FIX17', 'fechado', 0, now())`, [register, tenantId, companyId]);
-      await admin.query(`INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, discount, subtotal, total, status, business_unit_id)
-        VALUES ($1, $2, $3, $4, 0, 10, 10, 'concluida', $5)`, [id, tenantId, companyId, register, unit]);
+      const terminal = randomUUID();
+      await admin.query(`INSERT INTO public.pos_terminals (id, tenant_id, company_id, name, code, created_by, updated_by)
+        VALUES ($1, $2, $3, 'Caixa SINTETICO FIX17', $4, $5, $5)`, [terminal, tenantId, companyId, `FIX17-${terminal.slice(0, 8).toUpperCase()}`, actor]);
+      await admin.query(`INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, terminal_id, operator, status, initial_amount_cents, opened_at)
+        VALUES ($1, $2, $3, $4, 'Operador FIX17', 'fechado', 0, now())`, [register, tenantId, companyId, terminal]);
+      await admin.query(`INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, discount_cents, subtotal_cents, total_cents, status, business_unit_id)
+        VALUES ($1, $2, $3, $4, 0, 1000, 1000, 'concluida', $5)`, [id, tenantId, companyId, register, unit]);
     });
   }
 
@@ -116,6 +124,7 @@ describeWithDatabase('F2-FIX17: pendência do PDV por empresa e unidade; pessoa 
       await asMigrator(companyId, [U1, U2], async () => {
         await admin.query('DELETE FROM public.pos_sales WHERE tenant_id = $1', [tenantId]);
         await admin.query('DELETE FROM public.pos_cash_registers WHERE tenant_id = $1', [tenantId]);
+        await admin.query('DELETE FROM public.pos_terminals WHERE tenant_id = $1 AND company_id = $2', [tenantId, companyId]);
       });
     }
     await admin.query('DELETE FROM public.workspace_records WHERE tenant_id = $1', [tenantId]);

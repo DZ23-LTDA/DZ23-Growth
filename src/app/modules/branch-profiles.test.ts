@@ -112,6 +112,8 @@ describe("perfil do ramo (DEC-63 revista em 08/12/2026: o ramo separa menu princ
       [
         "cliente", "fornecedor", "produto", "servico", "tarefa", "compromisso", "oportunidade",
         "receita", "despesa", "compra", "contrato", "venda", "orcamento", "transferencia", "cobranca", "extrato", "nota",
+        // F5-H3: Novo pedido de compra e Nova OS (valem a partir da F5).
+        "pedido_compra", "os",
       ].sort(),
     );
   });

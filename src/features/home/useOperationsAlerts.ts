@@ -1,0 +1,83 @@
+import { useAccess } from "@/features/access/useAccess";
+
+import {
+  useBelowMinimum,
+  useCostAlerts,
+  useExpiringLots,
+  usePosOverview,
+  usePurchaseCounters,
+  useStaleEnterableNotes,
+} from "./operations-hooks";
+import { buildOperationsAlerts, type OperationsAlert } from "./operationsAlerts";
+
+export interface OperationsAlertsState {
+  alerts: OperationsAlert[];
+  /** Verdadeiro enquanto alguma fonte ainda não respondeu e não há aviso para mostrar. */
+  loading: boolean;
+  /** Fontes que falharam (nome curto): o sino diz que não conseguiu ler, nunca "sem avisos". */
+  failed: string[];
+  refetch: () => void;
+}
+
+/**
+ * F5-H3 — os avisos de estoque, compras e caixa do sino, a partir do que o servidor conta. Cada fonte só é pedida a quem tem acesso
+ * a ela (o servidor confere de novo) e só quando `enabled` (a partir da F5). Compartilha as leituras (e o cache) com os cartões do
+ * Início: o mesmo número nunca é pedido duas vezes.
+ */
+export function useOperationsAlerts(options: { enabled: boolean }): OperationsAlertsState {
+  const { can } = useAccess();
+  const canInventory = options.enabled && can("inventory", "view");
+  const canApprove = options.enabled && can("purchases", "view") && can("purchases", "approve");
+  const canNotes = options.enabled && can("purchases", "view") && can("fiscal_received", "view");
+  const canCosts = options.enabled && can("purchases", "view");
+  const canPos = options.enabled && can("pos", "view");
+
+  const below = useBelowMinimum(canInventory);
+  const expiring = useExpiringLots(canInventory);
+  const counters = usePurchaseCounters(canApprove);
+  const notes = useStaleEnterableNotes(canNotes);
+  const costs = useCostAlerts(canCosts);
+  const pos = usePosOverview(canPos);
+
+  const costItems = costs.data?.items ?? [];
+  const oldest = pos.data?.openShifts.longOpen.items[0];
+  const alerts = buildOperationsAlerts({
+    belowMinimum: canInventory ? below.data ?? null : null,
+    expiringLots: canInventory && expiring.data ? { count: expiring.data.count, first: expiring.data.alerts[0]?.title ?? null } : null,
+    pendingApproval: canApprove ? counters.data?.aguardando_aprovacao ?? null : null,
+    staleNotes: canNotes ? notes.data ?? null : null,
+    costAlerts: canCosts && costs.data ? { count: costItems.length, first: costItems[0]?.message ?? null } : null,
+    longShifts: canPos && pos.data
+      ? {
+        count: pos.data.openShifts.longOpen.count,
+        thresholdHours: pos.data.openShifts.longOpen.thresholdHours,
+        oldest: oldest ? { terminalName: oldest.terminalName, operator: oldest.operator, hoursOpen: oldest.hoursOpen } : null,
+      }
+      : null,
+    offlinePending: canPos && pos.data ? pos.data.offlinePending.count : null,
+  });
+
+  const failed = [
+    ...(canInventory && below.isError ? ["estoque"] : []),
+    ...(canInventory && expiring.isError ? ["lotes"] : []),
+    ...(canApprove && counters.isError ? ["pedidos de compra"] : []),
+    ...(canNotes && notes.isError ? ["notas recebidas sem entrada"] : []),
+    ...(canCosts && costs.isError ? ["custo de compra"] : []),
+    ...(canPos && pos.isError ? ["caixa"] : []),
+  ];
+  const waiting = (enabled: boolean, query: { isPending: boolean; fetchStatus: string }) => enabled && query.isPending && query.fetchStatus !== "idle";
+  const pending = waiting(canInventory, below) || waiting(canInventory, expiring) || waiting(canApprove, counters)
+    || waiting(canNotes, notes) || waiting(canCosts, costs) || waiting(canPos, pos);
+  return {
+    alerts,
+    loading: pending && alerts.length === 0,
+    failed,
+    refetch: () => {
+      if (canInventory) { void below.refetch(); void expiring.refetch(); }
+      if (canApprove) void counters.refetch();
+      if (canNotes) void notes.refetch();
+      if (canCosts) void costs.refetch();
+      if (canPos) void pos.refetch();
+    },
+  };
+}

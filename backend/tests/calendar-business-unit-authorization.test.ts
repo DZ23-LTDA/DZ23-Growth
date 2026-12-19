@@ -25,7 +25,10 @@ describe('/api/calendar business-unit authorization', () => {
     while (closeCallbacks.length) await closeCallbacks.pop()?.();
   });
 
-  it('creates in an active unit, preserves legacy creation and denies another unit', async () => {
+  // F5-L1: a agenda antiga (JSON) não grava mais — criar, editar e excluir respondem 410 com /api/appointments, depois do perfil e
+  // antes do corpo e do banco (nada é lido: nem a unidade do registro). A unidade da escrita é conferida na agenda nova
+  // (appointments-endpoint.test.ts, f5-agenda.integration.test.ts). A LEITURA continua com o recorte de unidade abaixo.
+  it('F5-L1: criar na agenda antiga → 410 com /api/appointments em qualquer unidade, sem gravar', async () => {
     const context = await unitScopedApp();
     vi.spyOn(context.app.workspaceRecords, 'listAll').mockResolvedValue([]);
     const create = vi.spyOn(context.app.workspaceRecords, 'create').mockImplementation(async (input) => ({ id: allowedEventId, ...input.data }));
@@ -35,12 +38,13 @@ describe('/api/calendar business-unit authorization', () => {
     const legacy = await context.app.inject({ method: 'POST', url: '/api/calendar', headers, payload: eventPayload('Legacy') });
     const denied = await context.app.inject({ method: 'POST', url: '/api/calendar', headers, payload: eventPayload('Denied', deniedUnitId) });
 
-    expect(allowed.statusCode, allowed.body).toBe(200);
-    expect(legacy.statusCode, legacy.body).toBe(200);
-    expect(denied.statusCode).toBe(403);
-    expect(denied.json().error.code).toBe('AUTH_PERMISSION_DENIED');
-    expect(create).toHaveBeenCalledTimes(2);
-    expect(create.mock.calls[0]?.[0].data.businessUnitId).toBe(allowedUnitId);
+    for (const response of [allowed, legacy, denied]) {
+      expect([403, 410], response.body).toContain(response.statusCode);
+      if (response.statusCode === 410) expect(response.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/appointments' } });
+    }
+    expect(allowed.statusCode).toBe(410);
+    expect(legacy.statusCode).toBe(410);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('lists only legacy and active-unit events through the repository scope contract', async () => {
@@ -56,7 +60,7 @@ describe('/api/calendar business-unit authorization', () => {
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ businessUnitIds: [allowedUnitId] }));
   });
 
-  it('enforces unit access and immutable assignment on read, update and delete', async () => {
+  it('leitura com o recorte de unidade continua; F5-L1: editar e excluir → 410 sem ler o registro', async () => {
     const context = await unitScopedApp();
     vi.spyOn(context.app.workspaceRecords, 'get').mockImplementation(async (input) => records[input.id]);
     vi.spyOn(context.app.workspaceRecords, 'listAll').mockResolvedValue([]);
@@ -67,24 +71,24 @@ describe('/api/calendar business-unit authorization', () => {
     expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${allowedEventId}`, headers })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${legacyEventId}`, headers })).statusCode).toBe(200);
     expect((await context.app.inject({ method: 'GET', url: `/api/calendar/${deniedEventId}`, headers })).statusCode).toBe(403);
-    expect((await context.app.inject({ method: 'PATCH', url: `/api/calendar/${allowedEventId}`, headers, payload: { title: 'Updated' } })).statusCode).toBe(200);
+    expect((await context.app.inject({ method: 'PATCH', url: `/api/calendar/${allowedEventId}`, headers, payload: { title: 'Updated' } })).statusCode).toBe(410);
     const reassigned = await context.app.inject({ method: 'PATCH', url: `/api/calendar/${allowedEventId}`, headers, payload: { businessUnitId: deniedUnitId } });
-    expect(reassigned.statusCode).toBe(409);
-    expect(reassigned.json().error.code).toBe('CALENDAR_BUSINESS_UNIT_IMMUTABLE');
-    expect((await context.app.inject({ method: 'DELETE', url: `/api/calendar/${deniedEventId}`, headers })).statusCode).toBe(403);
-    expect((await context.app.inject({ method: 'DELETE', url: `/api/calendar/${legacyEventId}`, headers })).statusCode).toBe(200);
-    expect(update).toHaveBeenCalledTimes(1);
-    expect(remove).toHaveBeenCalledTimes(1);
+    expect(reassigned.statusCode).toBe(410);
+    expect(reassigned.json().error.code).toBe('RESOURCE_MOVED');
+    expect((await context.app.inject({ method: 'DELETE', url: `/api/calendar/${deniedEventId}`, headers })).statusCode).toBe(410);
+    expect((await context.app.inject({ method: 'DELETE', url: `/api/calendar/${legacyEventId}`, headers })).statusCode).toBe(410);
+    expect(update).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
   });
 
-  it('scopes availability checks so inaccessible units cannot be inferred', async () => {
+  it('F5-L1: sem gravação na agenda antiga, não há conferência de disponibilidade nela (nada é lido)', async () => {
     const context = await unitScopedApp();
     const listAll = vi.spyOn(context.app.workspaceRecords, 'listAll').mockResolvedValue([]);
     vi.spyOn(context.app.workspaceRecords, 'create').mockImplementation(async (input) => ({ id: allowedEventId, ...input.data }));
 
     const response = await context.app.inject({ method: 'POST', url: '/api/calendar', headers: { authorization: `Bearer ${await managerToken()}` }, payload: eventPayload('Scoped availability', allowedUnitId) });
-    expect(response.statusCode, response.body).toBe(200);
-    expect(listAll).toHaveBeenCalledWith(expect.objectContaining({ resource: 'calendar', businessUnitIds: [allowedUnitId] }));
+    expect(response.statusCode, response.body).toBe(410);
+    expect(listAll).not.toHaveBeenCalled();
   });
 
   it('registers explicit Route Policy for every calendar method', async () => {

@@ -12,7 +12,7 @@ import {
   workspaceModuleFeatureKeys,
 } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
-import { ResourceMovedError, assertWorkspaceResourceNotMoved, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
+import { ResourceMovedError, assertWorkspaceResourceNotMoved, assertWorkspaceResourceWritable, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
 import { projectModuleStates } from '../../workspace-records/module-state-projection.js';
 import { AccessDeniedError, filterByAccess, requireAccess, requireAnyAccess, requireWorkspaceAccess, requireWorkspaceActionFirst, workspaceAccessTarget, workspaceListAccess } from '../../access-control/require-access.js';
 import { AccessContextError } from '../../access-control/access.service.js';
@@ -245,6 +245,8 @@ export async function handleCreateWorkspaceRecord(
   );
   // F1-FIX12 item 7: sem a ação no recurso, 403 antes de validar corpo, estado ou cobrança.
   await requireWorkspaceActionFirst(request, resource, 'create', request.body);
+  // F5-L1: compras e agenda não gravam mais no JSON antigo (410 com o caminho novo), depois do perfil e antes do corpo.
+  assertWorkspaceResourceWritable(resource);
   let body = validateWorkspaceDomainRecord(resource, withoutServerOnlyKeys(sanitizeWorkspaceRecordData(request.body)), 'create');
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
 
@@ -311,6 +313,8 @@ export async function handleUpdateWorkspaceRecord(
   // F1-FIX12 item 7: sem a ação no recurso, 403 antes de validar corpo, procurar o registro (404),
   // conferir a transição (409/422) ou chamar a cobrança.
   await requireWorkspaceActionFirst(request, resource, 'edit', request.body);
+  // F5-L1: compras e agenda não gravam mais no JSON antigo (410 com o caminho novo), depois do perfil e antes do corpo.
+  assertWorkspaceResourceWritable(resource);
   let body = validateWorkspaceDomainRecord(resource, withoutServerOnlyKeys(sanitizeWorkspaceRecordData(request.body)), 'update');
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
 
@@ -411,6 +415,8 @@ export async function handleDeleteWorkspaceRecord(
   });
   // F1-FIX12 item 7: sem `delete` no recurso, 403 antes de procurar o registro (nunca 404).
   await requireWorkspaceActionFirst(request, resource, 'delete');
+  // F5-L1: compras e agenda não gravam mais no JSON antigo (410 com o caminho novo), depois do perfil e antes do banco.
+  assertWorkspaceResourceWritable(resource);
   await assertResourceModule(app, scope, resource);
   const previous = await app.workspaceRecords.get({ ...scope, resource, id });
   if (!previous) {

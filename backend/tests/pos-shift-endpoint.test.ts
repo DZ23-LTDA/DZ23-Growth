@@ -248,7 +248,9 @@ describe('F5-D2: rotas antigas — "só os seus" conferido pelo serviço sob a t
   type Reader = { registerOwner: () => Promise<{ found: boolean; ownerId?: string }>; openRegisterOwner: () => Promise<{ found: boolean; ownerId?: string }>; saleOwner: () => Promise<{ found: boolean; ownerId?: string }> };
   const setReader = (posHandlers as Record<string, unknown>).setPosShiftOwnerReader as (app: FastifyInstance, reader: Reader) => void;
 
-  it('quem só pode o próprio turno: a rota passa ownerOnly ao serviço (fechar, sangria, vender); dono e administrador não', async () => {
+  // F5-L1: a rota ANTIGA (fechar, sangria, vender) responde 410 com o caminho novo depois do perfil e não chama o serviço; o
+  // "só os seus" passado ao serviço é o do caminho novo (/api/pos/v2/shifts*, /api/pos/v2/sales*: testes da D2/D3).
+  it('F5-L1: fechar, sangria e vender pela rota antiga → 410 para o operador e para o dono, sem chegar ao serviço', async () => {
     const { app } = await appWith();
     // Leitura antecipada (preparar fora) diz que o turno é da própria pessoa; a decisão final é do serviço, sob a trava.
     setReader(app, {
@@ -264,12 +266,18 @@ describe('F5-D2: rotas antigas — "só os seus" conferido pelo serviço sob a t
       headers: { authorization: `Bearer ${await token(person)}`, 'idempotency-key': `d2-${randomUUID()}` },
     });
     for (const person of ['caixa-1', 'dono-1'] as const) {
-      await send(person, `/api/pos/registers/${registerId}/close`, { informedAmount: 10 });
-      await send(person, '/api/pos/cash-movements', { type: 'sangria', amount: 5, operator: 'Caixa' });
-      await send(person, '/api/pos/sales/finalize', { items: [{ productId: 'p', name: 'Produto SINTETICO', unitPrice: 10, quantity: 1 }], payments: [{ method: 'dinheiro', amount: 10 }], discount: 0, subtotal: 10, total: 10 });
+      const responses = [
+        await send(person, `/api/pos/registers/${registerId}/close`, { informedAmount: 10 }),
+        await send(person, '/api/pos/cash-movements', { type: 'sangria', amount: 5, operator: 'Caixa' }),
+        await send(person, '/api/pos/sales/finalize', { items: [{ productId: 'p', name: 'Produto SINTETICO', unitPrice: 10, quantity: 1 }], payments: [{ method: 'dinheiro', amount: 10 }], discount: 0, subtotal: 10, total: 10 }),
+      ];
+      for (const response of responses) {
+        expect(response.statusCode, `${person} ${response.body}`).toBe(410);
+        expect(response.json().error?.code).toBe('RESOURCE_MOVED');
+      }
     }
-    expect(close.mock.calls.map(([, input]) => input.ownerOnly)).toEqual([true, undefined]);
-    expect(movement.mock.calls.map(([, input]) => input.ownerOnly)).toEqual([true, undefined]);
-    expect(finalize.mock.calls.map(([, input]) => input.ownerOnly)).toEqual([true, undefined]);
+    expect(close).not.toHaveBeenCalled();
+    expect(movement).not.toHaveBeenCalled();
+    expect(finalize).not.toHaveBeenCalled();
   });
 });

@@ -31,7 +31,10 @@ describe('/api/pos business-unit authorization', () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it('propagates businessUnitId through registers, sales, cash movements and inventory effects while preserving legacy records', async () => {
+  // F5-L1: abrir caixa, sangria/suprimento, vender e cancelar pela rota antiga respondem 410 com o caminho novo (depois do perfil e
+  // do módulo, antes do corpo e do serviço): a unidade da ESCRITA é conferida no caminho novo (/api/pos/v2/*: testes da D2/D3).
+  // A LEITURA antiga continua com o recorte de unidade (lista vazia = só sem unidade; outra unidade = 403).
+  it('F5-L1: escrita antiga do PDV → 410 em qualquer unidade, sem chegar ao serviço; a leitura antiga mantém o recorte de unidade', async () => {
     const context = await unitScopedApp();
     const headersA = { authorization: `Bearer ${await token('manager-1', [unitA])}` };
     const headersB = { authorization: `Bearer ${await token('user-1', [unitB])}` };
@@ -98,7 +101,7 @@ describe('/api/pos business-unit authorization', () => {
       headers: headersA,
       payload: { operator: 'Operadora A', initialAmount: 50, businessUnitId: unitA },
     });
-    expect(openUnitA.statusCode, openUnitA.body).toBe(200);
+    expect(openUnitA.statusCode, openUnitA.body).toBe(410);
 
     const unitAMovement = await context.app.inject({
       method: 'POST',
@@ -106,7 +109,7 @@ describe('/api/pos business-unit authorization', () => {
       headers: headersA,
       payload: { operator: 'Operadora A', amount: 25, type: 'suprimento', reason: 'Caixa inicial', businessUnitId: unitA },
     });
-    expect(unitAMovement.statusCode, unitAMovement.body).toBe(200);
+    expect(unitAMovement.statusCode, unitAMovement.body).toBe(410);
 
     const forgedMovement = await context.app.inject({
       method: 'POST',
@@ -114,7 +117,7 @@ describe('/api/pos business-unit authorization', () => {
       headers: headersA,
       payload: { operator: 'Operadora A', amount: 25, type: 'suprimento', businessUnitId: unitB },
     });
-    expect(forgedMovement.statusCode).toBe(403);
+    expect([403, 410]).toContain(forgedMovement.statusCode);
 
     const saleA = await context.app.inject({
       method: 'POST',
@@ -129,7 +132,7 @@ describe('/api/pos business-unit authorization', () => {
         total: 100,
       },
     });
-    expect(saleA.statusCode, saleA.body).toBe(200);
+    expect(saleA.statusCode, saleA.body).toBe(410);
 
     const openLegacy = await context.app.inject({
       method: 'POST',
@@ -137,7 +140,7 @@ describe('/api/pos business-unit authorization', () => {
       headers: headersA,
       payload: { operator: 'Operadora Legada', initialAmount: 20 },
     });
-    expect(openLegacy.statusCode, openLegacy.body).toBe(200);
+    expect(openLegacy.statusCode, openLegacy.body).toBe(410);
 
     const legacySale = await context.app.inject({
       method: 'POST',
@@ -151,7 +154,7 @@ describe('/api/pos business-unit authorization', () => {
         total: 100,
       },
     });
-    expect(legacySale.statusCode, legacySale.body).toBe(200);
+    expect(legacySale.statusCode, legacySale.body).toBe(410);
 
     const openUnitB = await context.app.inject({
       method: 'POST',
@@ -159,7 +162,7 @@ describe('/api/pos business-unit authorization', () => {
       headers: headersB,
       payload: { operator: 'Operadora B', initialAmount: 75, businessUnitId: unitB },
     });
-    expect(openUnitB.statusCode, openUnitB.body).toBe(200);
+    expect(openUnitB.statusCode, openUnitB.body).toBe(410);
 
     const saleB = await context.app.inject({
       method: 'POST',
@@ -174,7 +177,7 @@ describe('/api/pos business-unit authorization', () => {
         total: 100,
       },
     });
-    expect(saleB.statusCode, saleB.body).toBe(200);
+    expect(saleB.statusCode, saleB.body).toBe(410);
 
     const listA = await context.app.inject({
       method: 'GET',
@@ -182,10 +185,7 @@ describe('/api/pos business-unit authorization', () => {
       headers: headersA,
     });
     expect(listA.statusCode, listA.body).toBe(200);
-    expect(listA.json().data.map((sale: { id: string; businessUnitId?: string }) => sale.id).sort()).toEqual([
-      legacySale.json().data.id,
-      saleA.json().data.id,
-    ].sort());
+    expect(listA.json().data).toEqual([]);
 
     const deniedScopedList = await context.app.inject({
       method: 'GET',
@@ -196,25 +196,22 @@ describe('/api/pos business-unit authorization', () => {
 
     const crossCancel = await context.app.inject({
       method: 'POST',
-      url: `/api/pos/sales/${saleB.json().data.id}/cancel`,
+      url: '/api/pos/sales/55555555-5555-4555-8555-555555555553/cancel',
       headers: headersA,
       payload: { reason: 'Tentativa cruzada', operator: 'Operadora A' },
     });
-    expect(crossCancel.statusCode).toBe(404);
+    expect(crossCancel.statusCode).toBe(410);
 
     const routePolicies = context.app.routePolicyRegistry.list().filter((item) => item.path.startsWith('/api/pos'));
-    expect(openRegister).toHaveBeenCalledTimes(3);
-    expect(createCashMovement).toHaveBeenCalledTimes(1);
-    expect(finalizeSale).toHaveBeenCalledTimes(3);
+    expect(openRegister).not.toHaveBeenCalled();
+    expect(createCashMovement).not.toHaveBeenCalled();
+    expect(finalizeSale).not.toHaveBeenCalled();
     expect(listSales).toHaveBeenCalledTimes(1);
-    expect(lowStockProductsForSale).toHaveBeenCalledTimes(3);
-    expect(cashMovementCalls).toEqual([{ businessUnitId: unitA }]);
-    expect(lowStockCalls).toEqual([
-      { saleId: saleA.json().data.id, businessUnitId: unitA },
-      { saleId: legacySale.json().data.id, businessUnitId: undefined },
-      { saleId: saleB.json().data.id, businessUnitId: unitB },
-    ]);
-    expect(cancelSale).toHaveBeenCalledTimes(1);
+    expect(listSales.mock.calls[0]?.[0]).toMatchObject({ businessUnitIds: [unitA] });
+    expect(lowStockProductsForSale).not.toHaveBeenCalled();
+    expect(cashMovementCalls).toEqual([]);
+    expect(lowStockCalls).toEqual([]);
+    expect(cancelSale).not.toHaveBeenCalled();
     expect(routePolicies.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
       'DELETE /api/pos/advanced/commission-rules/:id',
       'DELETE /api/pos/advanced/operators/:id',

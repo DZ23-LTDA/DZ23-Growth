@@ -23,11 +23,10 @@ const SCANNED = [join(ROOT, "src/features/pos"), join(ROOT, "src/components/pos"
  */
 const ALLOWED = new Set(["src/features/pos/offline/estimativa-offline.ts", "src/components/pos/scale-label.ts"]);
 /**
- * LEGADO com prazo (não é exceção da regra): a aba "Avançado" ainda lê o serviço antigo em reais (venda suspensa, relatório
- * por vendedor/produto) e soma no navegador. A L1 remove a aba antiga junto com o serviço; até lá ela fica listada aqui, à
- * parte, e o teste abaixo impede que a lista cresça. Nada de cálculo novo entra nela.
+ * LEGADO com prazo: vazio desde a F5-L1. A aba "Avançado" deixou de somar no navegador (o total da venda suspensa e o
+ * relatório por vendedor/produto/forma em reais saíram) e passou a valer a mesma regra dos outros arquivos do caixa.
  */
-const LEGACY = new Set(["src/components/pos/PosAdvancedTab.tsx"]);
+const LEGACY = new Set<string>([]);
 
 const FORBIDDEN: Array<{ name: string; pattern: RegExp }> = [
   { name: "cartTotals (soma do carrinho no navegador)", pattern: /\bcartTotals\b/u },
@@ -80,8 +79,11 @@ describe("sem cálculo no navegador do caixa (F5-D7)", () => {
     expect(readFileSync(join(ROOT, "src/components/pos/PosProductPicker.tsx"), "utf8")).not.toMatch(/\bcartTotals\b/u);
   });
 
-  it("o legado com prazo (aba Avançado, sai na L1) é só um arquivo e não cresce", () => {
-    expect([...LEGACY]).toEqual(["src/components/pos/PosAdvancedTab.tsx"]);
+  it("F5-L1: o legado com prazo acabou — a aba Avançado entra na varredura como qualquer arquivo do caixa", () => {
+    expect([...LEGACY]).toEqual([]);
+    const advanced = readFileSync(join(ROOT, "src/components/pos/PosAdvancedTab.tsx"), "utf8");
+    expect(advanced).not.toMatch(/function ReportsPanel/u);
+    expect(advanced).not.toMatch(/i\.unitPrice \* i\.quantity/u);
   });
 
   it("as exceções continuam sendo só as duas declaradas, e existem", () => {

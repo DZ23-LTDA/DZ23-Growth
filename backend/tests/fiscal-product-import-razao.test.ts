@@ -44,22 +44,20 @@ describe('F5-C3: importação F2-I2 pelo razão — leitura da nota', () => {
 });
 
 describe('F5-C3: importação F2-I2 pelo razão — o adaptador do Postgres', () => {
-  it('não grava movimento nem saldo por SQL próprio: entra pelo StockLedgerPort.post, com origem nota_importada e chave fiscal-import:<chave>:<nItem>', () => {
+  // F5-L1 (R-F5-01, ADR-0007 P-06): a importação não grava estoque nenhum — nem por SQL próprio (como antes da C3) nem pelo
+  // razão (como a C3 fazia). Continuam: o registro da importação (T1) e uma transação só, sem transação aninhada.
+  it('F5-L1: não grava movimento, saldo nem entrada da nota (nem por SQL próprio, nem pelo StockLedgerPort.post)', () => {
     const repository = source('drizzle-fiscal-product-import.repository.ts');
     expect(repository).not.toMatch(/(INSERT\s+INTO|UPDATE)\s+(?:public\.)?(inventory_stock_movements|inventory_item_stock|inventory_stock_balances|inventory_location_balances)\b/iu);
-    expect(repository).toContain('this.stock.ledger.post(tx, scope, actorId, requests)');
-    expect(repository).toContain("origin: { kind: 'nota_importada', id: importId, lineId: String(stock.itemNumber) }");
-    expect(repository).toContain('effectKey: `fiscal-import:${accessKey}:${stock.itemNumber}`');
-    expect(repository).toContain('resolveDefaultSalesLocation(tx, scope, actorId, record.businessUnitId ?? null)');
+    expect(repository).not.toMatch(/ledger\.post\(|StockLedger|nota_importada|fiscal-import:|resolveDefaultSalesLocation/u);
     // T1 (o registro da importação) e a entrada da nota ANTES do post.
     // FIX-F5-O4 (B6): cada marca tem de EXISTIR (indexOf −1 passaria no "menor que").
     expect(repository.indexOf('async save(')).toBeGreaterThanOrEqual(0);
     expect(repository.indexOf('isDuplicate(')).toBeGreaterThan(repository.indexOf('async save('));
     const save = repository.slice(repository.indexOf('async save('), repository.indexOf('isDuplicate('));
-    const marks = ['tx.insert(fiscalReceivedProductImports)', "kind: 'importacao_produtos'", 'ledger.post('].map((mark) => save.indexOf(mark));
-    for (const mark of marks) expect(mark).toBeGreaterThanOrEqual(0);
-    expect(marks[0]).toBeLessThan(marks[1]!);
-    expect(marks[1]).toBeLessThan(marks[2]!);
+    expect(save).toContain('tx.insert(fiscalReceivedProductImports)');
+    expect(save).not.toContain("kind: 'importacao_produtos'");
+    expect(save).not.toContain('ledger.post(');
     // Leitura cedo fora da transação (sem transação aninhada) e o mesmo `tx` no razão.
     expect(repository).toContain('withTenantScope(');
     expect(repository).not.toMatch(/withTenantScope\([^)]*\)[^;]*withTenantScope\(/u);

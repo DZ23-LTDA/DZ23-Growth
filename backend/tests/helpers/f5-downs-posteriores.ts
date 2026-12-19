@@ -27,6 +27,10 @@ import type { Client } from 'pg';
  *   000450 (cobranças no cartão, D4) ← 001000 (venda offline, D6: o CHECK do corpo offline usa dz23_private.f5_contains_card_number)
  *   000350 (ordens de serviço, E1) ← 001050 (venda de origem OS, E4: FK da venda para a OS)
  *   000850 (execução da OS, E3)    ← 001050 (venda de origem OS, E4: 'bill' no CHECK de operation da chave de repetição da OS)
+ *   000300 (PDV em centavos, D1)   ← 001200 (corte do legado, L1: troca os gatilhos de dinheiro da D1 pelos que recusam a coluna
+ *                                    antiga e põe terminal_id NOT NULL sem o gatilho de preenchimento). É a mais nova: sai primeiro.
+ *                                    O down/ do corte não recusa por dado. Os downs da B1 (000200) e da C1 (000250) rodam com o
+ *                                    corte aplicado (sem dependência de estrutura; f5-razao-de-estoque-v2 e f5-compras provam).
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -196,11 +200,13 @@ const OS_BILLING: LaterDown = {
     "DELETE FROM public.service_order_requests WHERE operation = 'bill'",
   ],
 };
+// F5-L1 (junção O9): o corte do legado (001200) mexe na D1 (gatilhos de dinheiro e terminal_id NOT NULL).
+const CUT: LaterDown = { migration: '20261213001200_f5_corte_legado.sql', table: 'public.pos_cash_registers', prepare: [] };
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
   '000200': [RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
   '000250': [RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
-  '000300': [POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
+  '000300': [CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
   '000350': [OS_BILLING, OS_EXECUTION, AGENDA],
   '000450': [POS_OFFLINE],
   '000500': [RETURNS, PAYABLES, XML_ENTRY],
@@ -223,6 +229,12 @@ async function applied(admin: Client, later: LaterDown): Promise<boolean> {
     // sales_documents existe desde a F2: o que diz se a 001050 está aplicada é a coluna da OS.
     return (await admin.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'sales_documents' AND column_name = 'service_order_id'",
+    )).rows[0]!.n === 1;
+  }
+  if (later === CUT) {
+    // pos_cash_registers existe desde a baseline: o que diz se a 001200 está aplicada é o gatilho que deixa a coluna antiga só leitura.
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM pg_catalog.pg_trigger WHERE tgname = 'trg_pos_cash_registers_money_readonly' AND NOT tgisinternal",
     )).rows[0]!.n === 1;
   }
   if (later === LEDGER_SUBTRANSACTION) {

@@ -1,9 +1,8 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { describe, expect, it, vi } from 'vitest';
 
 import { FiscalProductImportService, parseReceivedInvoiceProducts } from '../api/src/fiscal-focus/index.js';
-import { bufferedFiscalStockEntries } from '../api/src/fiscal-focus/drizzle-fiscal-product-import.repository.js';
+import * as drizzleFiscalImport from '../api/src/fiscal-focus/drizzle-fiscal-product-import.repository.js';
 import { LIST_ALL_MAX, SaleV2Service, fitLegacyPayments } from '../api/src/pos/sales-v2/index.js';
 import { fakeSaleV2Backend, shiftId, terminalId } from './helpers/pos-sale-v2-fake.js';
 
@@ -140,7 +139,9 @@ describe('FIX-F5-O4b B1/B2: importação de produtos da NF-e', () => {
     expect(complete.map((product) => [product.sku, product.stock.costCents])).toEqual([['A', 1_000], ['B', 700]]);
   });
 
-  it('B2: a resposta da importação informa quantos itens ficaram sem custo (`costUnknownItems`)', async () => {
+  // F5-L1 (R-F5-01): a importação não dá entrada no estoque; o "custo desconhecido" da entrada (`costUnknownItems`) saiu e a
+  // resposta diz que o estoque não mudou e onde dar entrada (`stockEntry`), com ou sem item descartado.
+  it('B2 → F5-L1: a resposta da importação diz que o estoque não mudou (`stockEntry`), com ou sem item sem custo', async () => {
     const repository: FiscalProductImportRepository = {
       import: vi.fn(async (_context, accessKey: string, products: FiscalImportedProduct[]) => ({
         accessKey, created: products.length, updated: 0, products: products.map((product, index) => ({ id: `item-${index}`, sku: product.sku, name: product.name })), replayed: false,
@@ -149,29 +150,21 @@ describe('FIX-F5-O4b B1/B2: importação de produtos da NF-e', () => {
     const service = (payload: Record<string, unknown>) => new FiscalProductImportService(repository, { getReceivedInvoice: async () => ({ providerStatus: 'autorizado', providerHttpStatus: 200, payload }) });
     const context = { tenantId: 't', companyId: 'c', actorId: 'quem', requestId: 'r' };
     const request = { accessKey: '4'.repeat(44), cnpj: '12345678000190' };
-    await expect(service(withDropped).importByAccessKey(context, { apiKey: 'token' }, request)).resolves.toMatchObject({ created: 1, costUnknownItems: 1 });
+    const dropped = await service(withDropped).importByAccessKey(context, { apiKey: 'token' }, request);
+    expect(dropped).toMatchObject({ created: 1, stockEntry: { entered: false, next: '/dashboard/compras?aba=notas' } });
+    expect(dropped).not.toHaveProperty('costUnknownItems');
     const known = { items: [{ numero_item: 1, codigo_produto: 'K', descricao: 'K SINTETICO', quantidade_comercial: '1', valor_unitario_comercial: '10', valor_bruto: '10.00' }] };
-    await expect(service(known).importByAccessKey(context, { apiKey: 'token' }, request)).resolves.toMatchObject({ created: 1, costUnknownItems: 0 });
+    await expect(service(known).importByAccessKey(context, { apiKey: 'token' }, request)).resolves.toMatchObject({ created: 1, stockEntry: { entered: false } });
   });
 });
 
-describe('FIX-F5-O4b B3: a entrada anotada da importação exige o produto da nota', () => {
-  it('sem `product` → erro explícito (nada é anotado); com ele, anota', async () => {
-    type Calls = Parameters<typeof bufferedFiscalStockEntries>[0];
-    type Store = Calls extends AsyncLocalStorage<infer T> ? T : never;
-    const calls: Calls = new AsyncLocalStorage<Store>();
-    const stock = bufferedFiscalStockEntries(calls);
-    const context = { tenantId: 't', companyId: 'c', actorId: 'quem', requestId: 'r' };
-    const store: Store = { businessUnitId: undefined, entries: [] };
-    const entry = { accessKey: '5'.repeat(44), productId: 'p-1', quantity: 1 };
-    // Chamada sem o produto (um chamador em JavaScript ou um tipo afrouxado): o tipo já exige; em execução, erro explícito.
-    await expect(calls.run(store, () => Reflect.apply(stock.record, stock, [undefined, context, entry]) as Promise<void>))
-      .rejects.toThrow('FISCAL_IMPORT_STOCK_PRODUCT_REQUIRED');
-    expect(store.entries).toEqual([]);
-    const product: FiscalImportedProduct = { itemNumber: 1, sku: 'P', name: 'P SINTETICO', quantity: 1, unitPrice: 1 };
-    await calls.run(store, () => Reflect.apply(stock.record, stock, [undefined, context, { ...entry, product }]) as Promise<void>);
-    expect(store.entries).toEqual([{ ...entry, product }]);
+// F5-L1 (R-F5-01): a "entrada anotada" da importação (bufferedFiscalStockEntries) saiu com a gravação de estoque; não há mais o
+// que exigir do produto da nota para o estoque. Fica provado que o adaptador não existe mais (nem pode ser usado por engano).
+describe('FIX-F5-O4b B3 → F5-L1: a importação não tem mais entrada anotada de estoque', () => {
+  it('o adaptador de entrada anotada (bufferedFiscalStockEntries) saiu do repositório do Postgres', async () => {
+    expect(Object.keys(drizzleFiscalImport).sort()).toEqual(['DrizzleFiscalProductImportRepository', 'PostgresFiscalImportLedger']);
   });
+
 });
 
 describe('FIX-F5-O4b B4: o dublê da venda v2 guarda a chave por unidade, como o índice único do banco', () => {
