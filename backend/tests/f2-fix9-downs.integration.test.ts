@@ -85,8 +85,18 @@ describeWithDatabase('F2-FIX9: downs do funil e das importações (transação d
     return rows[0]!.found;
   }
 
+  /**
+   * Downs rodam na ordem inversa: antes do down do funil, os das fases seguintes que apontam para ele já saíram.
+   * Aqui (transação desfeita) só tira a FK da agenda da F5 (correção O8, appointments.crm_opportunity_id), como o
+   * down da 20261213000400_f5_agenda faria ao apagar a tabela.
+   */
+  async function detachLaterPhases(): Promise<void> {
+    await admin.query('ALTER TABLE IF EXISTS public.appointments DROP CONSTRAINT IF EXISTS appointments_crm_opportunity_fkey');
+  }
+
   /** Dentro da transação desfeita: zera o funil (outras suítes podem ter deixado dados no banco). */
   async function emptyCrm(): Promise<void> {
+    await detachLaterPhases();
     await admin.query('ALTER TABLE public.crm_stage_history DISABLE TRIGGER trg_crm_stage_history_append_only');
     await admin.query('DELETE FROM public.crm_stage_history');
     await admin.query('ALTER TABLE public.crm_stage_history ENABLE TRIGGER trg_crm_stage_history_append_only');
