@@ -52,6 +52,8 @@ export const salesDocuments = pgTable('sales_documents', {
   fiscalOperationRuleId: uuid('fiscal_operation_rule_id'),
   origin: text('origin').$type<SalesOrigin>().notNull().default('manual'),
   sourceDocumentId: uuid('source_document_id'),
+  /** F5-E4 (migração 20261213001050): a OS faturada (origem `ordem_servico`); sem UPDATE para o dz23_app. */
+  serviceOrderId: uuid('service_order_id'),
   opportunityId: uuid('opportunity_id'),
   contractId: uuid('contract_id'),
   ownerId: text('owner_id').notNull(),

@@ -51,12 +51,14 @@ describe(`F4-H3: migração ${name}`, () => {
     const check = between(sql, 'CREATE OR REPLACE FUNCTION dz23_private.accounting_event_check()', '$check$;');
     expect(check).not.toContain('SECURITY DEFINER');
     expect(check).toContain("SET search_path TO 'pg_catalog'");
+    // O catálogo da F4 (sem o que a F5-H1 acrescentou depois: papel `valor_estoque` e o estorno do estoque, conferidos em
+    // f5-evento-contabil-estoque-migration.test.ts sobre a 20261213001100).
     const roles = between(check, 'c_roles CONSTANT text[] := ARRAY[', '];');
-    for (const role of ACCOUNTING_VALUE_ROLES) expect(roles).toContain(`'${role}'`);
+    for (const role of ACCOUNTING_VALUE_ROLES.filter((item) => item !== 'valor_estoque')) expect(roles).toContain(`'${role}'`);
     const taxKinds = between(check, 'c_tax_kinds CONSTANT text[] := ARRAY[', '];');
     for (const kind of ACCOUNTING_TAX_KINDS) expect(taxKinds).toContain(`'${kind}'`);
     const reversals = between(check, 'c_reversal_types CONSTANT text[] := ARRAY[', '];');
-    for (const type of ACCOUNTING_REVERSAL_TYPES) expect(reversals).toContain(`'${type}'`);
+    for (const type of ACCOUNTING_REVERSAL_TYPES.filter((item) => !item.startsWith('inventory.'))) expect(reversals).toContain(`'${type}'`);
     for (const type of ACCOUNTING_EVENT_TYPES.filter((item) => item.startsWith('fiscal.'))) expect(check).toContain(`'${type}'`);
     for (const key of ['fiscalDocumentId', 'accessKey', 'fiscalEnvironment', 'fiscalModel', 'fiscalPurpose', 'calculationId', 'returnedDocumentId',
       'receivedDocumentId', 'taxKind']) expect(check).toContain(`'${key}'`);

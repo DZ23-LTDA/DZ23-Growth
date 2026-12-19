@@ -1,0 +1,214 @@
+import { scopeKeyOf, type PosDb } from "./idb";
+
+/**
+ * F5-D6 (ADR-0008 §2.6, §2.7): fila local da venda offline (store `fila` do `dz23-pdv`). Uma venda por registro, da empresa da
+ * sessão (`tenantId:companyId`): `clientSaleId` (UUID do carrinho), `deviceId`, terminal e turno EM QUE FOI FEITA, operador,
+ * `soldAt` (relógio do aparelho), itens e pagamentos em centavos e milésimos inteiros, troco e a impressão digital calculada no
+ * aparelho (o servidor recalcula; a daqui só detecta adulteração local). Estados: na_fila → enviando → aceita |
+ * pendencia_estoque | recusada. Limites: 500 vendas ou 24 h da mais antiga não enviada (aviso em 400 / 20 h). Offline só dinheiro e
+ * Pix, sem desconto manual. Nada é calculado aqui além do que o caixa já mostrou (o servidor confere tudo).
+ */
+export type QueueState = "na_fila" | "enviando" | "aceita" | "pendencia_estoque" | "recusada";
+export type OfflinePaymentMethod = "dinheiro" | "pix" | "debito" | "credito" | "vale" | "voucher" | "fiado" | "crediario" | "link";
+
+export interface QueuedSaleItem {
+  productId: string;
+  name: string;
+  qtyMilli: number;
+  unitPriceCents: number;
+  discountCents: number;
+}
+
+export interface QueuedSaleInput {
+  clientSaleId: string;
+  deviceId: string;
+  terminalId: string;
+  shiftId: string;
+  operatorUserId: string;
+  soldAt: string;
+  items: QueuedSaleItem[];
+  discountCents: number;
+  payments: Array<{ method: OfflinePaymentMethod; amountCents: number }>;
+  changeCents: number;
+  clientId?: string;
+  vendor?: string;
+  observations?: string;
+}
+
+export interface QueuedSale extends QueuedSaleInput {
+  id: string;
+  scopeKey: string;
+  tenantId: string;
+  companyId: string;
+  fingerprint: string | null;
+  state: QueueState;
+  reason: string | null;
+  offlineSaleId: string | null;
+  saleId: string | null;
+  updatedAt: string;
+}
+
+export const QUEUE_LIMITS = {
+  maxSales: 500,
+  warnSales: 400,
+  maxAgeMs: 24 * 3_600_000,
+  warnAgeMs: 20 * 3_600_000,
+  /** `aceita` sai da fila em até 24 h (ou no "sair"). */
+  acceptedRetentionMs: 24 * 3_600_000,
+} as const;
+
+const OFFLINE_METHODS = new Set<OfflinePaymentMethod>(["dinheiro", "pix"]);
+const UNSENT: ReadonlySet<QueueState> = new Set<QueueState>(["na_fila", "enviando"]);
+const PROBLEMS: ReadonlySet<QueueState> = new Set<QueueState>(["pendencia_estoque", "recusada"]);
+
+export class OfflineBlockedError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = "OfflineBlockedError";
+  }
+}
+
+export interface QueueLimits {
+  level: "ok" | "aviso" | "bloqueado";
+  message: string | null;
+}
+
+export interface OfflineQueue {
+  enqueue(sale: QueuedSaleInput): Promise<QueuedSale>;
+  /** Vendas desta empresa em ordem de `soldAt` (empate por `clientSaleId`). */
+  list(): Promise<QueuedSale[]>;
+  mark(clientSaleId: string, state: QueueState, reason?: string | null, extra?: { offlineSaleId?: string | null; saleId?: string | null }): Promise<void>;
+  /** `pending` = ainda não enviadas (na_fila + enviando); `problems` = pendência de estoque ou recusada (visíveis até o servidor resolver). */
+  count(): Promise<{ pending: number; oldestSoldAt: string | null; problems: number }>;
+  limits(): Promise<QueueLimits>;
+  /** Ao reabrir: `enviando` volta a `na_fila` (o servidor responde `replayed`). */
+  resetSending(): Promise<number>;
+  /** Tira as aceitas há mais de 24 h. */
+  purgeAccepted(): Promise<number>;
+  /** Vendas de OUTRAS empresas neste aparelho (só contadas; nunca enviadas com esta sessão). */
+  foreignCount(): Promise<number>;
+}
+
+const order = (left: QueuedSale, right: QueuedSale) => (left.soldAt === right.soldAt
+  ? (left.clientSaleId < right.clientSaleId ? -1 : left.clientSaleId > right.clientSaleId ? 1 : 0)
+  : left.soldAt < right.soldAt ? -1 : 1);
+
+/** JSON canônico (chaves em ordem, sem espaços) — o mesmo do servidor (`sale-totals.ts`). */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>).filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(",")}}`;
+}
+
+const lowerOrNull = (value: string | undefined) => (value ? value.toLowerCase() : null);
+const textOrNull = (value: string | undefined) => (value && value.trim() !== "" ? value.trim() : null);
+
+/** Impressão digital da venda (ADR-0008 §2.6), no aparelho. `null` se o navegador não tem SubtleCrypto. */
+export async function saleFingerprint(sale: QueuedSaleInput): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const text = `pos-sale-v2:${canonicalJson({
+    terminalId: lowerOrNull(sale.terminalId), shiftId: lowerOrNull(sale.shiftId), clientId: textOrNull(sale.clientId), vendor: textOrNull(sale.vendor),
+    items: sale.items.map((item) => ({ productId: lowerOrNull(item.productId), qtyMilli: item.qtyMilli, unitPriceCents: item.unitPriceCents, discountCents: item.discountCents, lotId: null })),
+    discountCents: sale.discountCents,
+    payments: sale.payments.map((payment) => ({ method: payment.method, amountCents: payment.amountCents, installments: null, tefTransactionId: null })),
+    changeCents: sale.changeCents, observations: textOrNull(sale.observations),
+  })}`;
+  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** O registro da fila (puro): usado pela gravação e para semear testes em lote. */
+export function queuedRecord(scope: { tenantId: string; companyId: string }, sale: QueuedSaleInput, fingerprint: string | null, at: Date): QueuedSale {
+  const scopeKey = scopeKeyOf(scope);
+  return {
+    ...sale, id: `${scopeKey}:${sale.clientSaleId}`, scopeKey, tenantId: scope.tenantId, companyId: scope.companyId, fingerprint,
+    state: "na_fila", reason: null, offlineSaleId: null, saleId: null, updatedAt: at.toISOString(),
+  };
+}
+
+/** Regras da venda offline (ADR-0008 §2.7): só dinheiro e Pix; desconto manual só online. */
+export function assertOfflineAllowed(sale: Pick<QueuedSaleInput, "payments" | "discountCents" | "items">): void {
+  if (sale.payments.some((payment) => payment.method === "debito" || payment.method === "credito")) {
+    throw new OfflineBlockedError("POS_OFFLINE_CARD_NOT_ALLOWED", "Sem internet o cartão não funciona (a maquininha precisa de conexão). Use dinheiro ou Pix.");
+  }
+  if (sale.payments.some((payment) => !OFFLINE_METHODS.has(payment.method))) {
+    throw new OfflineBlockedError("POS_OFFLINE_PAYMENT_METHOD_NOT_ALLOWED", "Sem internet só vale dinheiro e Pix. Fiado, crediário, vale, voucher e link esperam a conexão.");
+  }
+  if (sale.discountCents > 0 || sale.items.some((item) => item.discountCents > 0)) {
+    throw new OfflineBlockedError("POS_OFFLINE_DISCOUNT_NOT_ALLOWED", "Desconto manual só com internet. Tire o desconto ou espere a conexão voltar.");
+  }
+}
+
+function limitsOf(unsent: readonly QueuedSale[], now: Date): QueueLimits {
+  const oldest = unsent.reduce<string | null>((min, item) => (min === null || item.soldAt < min ? item.soldAt : min), null);
+  const age = oldest === null ? 0 : now.getTime() - Date.parse(oldest);
+  if (unsent.length >= QUEUE_LIMITS.maxSales || age > QUEUE_LIMITS.maxAgeMs) {
+    return {
+      level: "bloqueado",
+      message: `Limite da venda sem internet atingido (${QUEUE_LIMITS.maxSales} vendas ou 24 h da mais antiga). Conecte e envie as vendas da fila para vender de novo.`,
+    };
+  }
+  if (unsent.length >= QUEUE_LIMITS.warnSales || age > QUEUE_LIMITS.warnAgeMs) {
+    return {
+      level: "aviso",
+      message: `Atenção: ${unsent.length} vendas na fila (aviso a partir de ${QUEUE_LIMITS.warnSales}; limite ${QUEUE_LIMITS.maxSales} ou 24 h). Conecte assim que puder.`,
+    };
+  }
+  return { level: "ok", message: null };
+}
+
+export function createOfflineQueue(db: PosDb, scope: { tenantId: string; companyId: string }, now: () => Date = () => new Date()): OfflineQueue {
+  const scopeKey = scopeKeyOf(scope);
+  const mine = () => db.byScope<QueuedSale>("fila", scopeKey);
+
+  return {
+    async enqueue(sale) {
+      assertOfflineAllowed(sale);
+      const existing = await db.get<QueuedSale>("fila", `${scopeKey}:${sale.clientSaleId}`);
+      if (existing) return existing;
+      const limits = limitsOf((await mine()).filter((item) => UNSENT.has(item.state)), now());
+      if (limits.level === "bloqueado") throw new OfflineBlockedError("POS_OFFLINE_QUEUE_FULL", limits.message!);
+      const record = queuedRecord(scope, sale, await saleFingerprint(sale), now());
+      await db.put("fila", record);
+      return record;
+    },
+    async list() {
+      return (await mine()).sort(order);
+    },
+    async mark(clientSaleId, state, reason = null, extra = {}) {
+      const current = await db.get<QueuedSale>("fila", `${scopeKey}:${clientSaleId}`);
+      if (!current) return;
+      await db.put("fila", {
+        ...current, state, reason: reason ?? null, updatedAt: now().toISOString(),
+        ...(extra.offlineSaleId !== undefined ? { offlineSaleId: extra.offlineSaleId } : {}),
+        ...(extra.saleId !== undefined ? { saleId: extra.saleId } : {}),
+      });
+    },
+    async count() {
+      const all = await mine();
+      const unsent = all.filter((item) => UNSENT.has(item.state));
+      const oldestSoldAt = unsent.reduce<string | null>((min, item) => (min === null || item.soldAt < min ? item.soldAt : min), null);
+      return { pending: unsent.length, oldestSoldAt, problems: all.filter((item) => PROBLEMS.has(item.state)).length };
+    },
+    async limits() {
+      return limitsOf((await mine()).filter((item) => UNSENT.has(item.state)), now());
+    },
+    async resetSending() {
+      const sending = (await mine()).filter((item) => item.state === "enviando");
+      await db.putMany("fila", sending.map((item) => ({ ...item, state: "na_fila" as const, updatedAt: now().toISOString() })));
+      return sending.length;
+    },
+    async purgeAccepted() {
+      const limit = now().getTime() - QUEUE_LIMITS.acceptedRetentionMs;
+      const old = (await mine()).filter((item) => item.state === "aceita" && Date.parse(item.updatedAt) < limit);
+      for (const item of old) await db.delete("fila", item.id);
+      return old.length;
+    },
+    async foreignCount() {
+      return (await db.all<QueuedSale>("fila")).filter((item) => item.scopeKey !== scopeKey).length;
+    },
+  };
+}

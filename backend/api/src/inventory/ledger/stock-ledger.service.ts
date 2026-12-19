@@ -24,7 +24,7 @@ import { assertQtyMilli, formatQuantityBR, InventoryMathError, multiplyQty } fro
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { isExpired, pickFefo } from './fefo.js';
 import { lotKey, normalizeNewLot, upsertNewLots } from './lot-upsert.js';
-import { NoopInventoryAccountingPort } from './inventory-accounting.port.js';
+import { InventoryAccountingRecorder } from '../../accounting-events/inventory-accounting.recorder.js';
 import {
   AVERAGE_OUTFLOW_KINDS, DOCUMENT_REVERSIBLE_KINDS, EXPIRED_REFUSED_KINDS, INBOUND_KINDS, InventoryLedgerError, MANUALLY_REVERSIBLE_KINDS, RETURN_OF, SALE_LIKE_KINDS,
   STOCK_MOVEMENT_KINDS, TWO_WAY_KINDS, VALUE_ALLOWED_KINDS, availabilityKey,
@@ -41,7 +41,7 @@ import type {
 } from './stock-ledger.types.js';
 
 export interface StockLedgerDeps<Tx> {
-  /** Fato contábil (F5-H1). Padrão: não emite. */
+  /** Fato contábil (F5-H1). Padrão: o `InventoryAccountingRecorder` (grava o fato na mesma transação, decisão 18); `NoopInventoryAccountingPort` desliga. */
   accounting?: InventoryAccountingPort<Tx>;
   /** Data de negócio (AAAA-MM-DD) do FEFO e do vencimento. Padrão: hoje em America/Sao_Paulo. */
   today?: () => string;
@@ -318,7 +318,9 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
   private readonly today: () => string;
 
   constructor(private readonly repository: StockLedgerRepository<Tx>, deps: StockLedgerDeps<Tx> = {}) {
-    this.accounting = deps.accounting ?? new NoopInventoryAccountingPort<Tx>();
+    // F5 onda 6 (junção): o fato contábil do estoque (H1) nasce na MESMA transação do movimento, em todos os razões que não
+    // passam outra porta (no Postgres lê pela própria tx; em memória, pelo repositório). `NoopInventoryAccountingPort` desliga.
+    this.accounting = deps.accounting ?? new InventoryAccountingRecorder<Tx>({ movements: repository });
     this.today = deps.today ?? (() => saoPauloToday());
   }
 

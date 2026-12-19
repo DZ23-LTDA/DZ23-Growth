@@ -667,7 +667,7 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
     // Junção F5 onda 2: as cobranças no cartão (D4, 000450) apontam venda, turno e terminal, e o estorno da venda (D2,
     // 000380) muda os CHECKs de pos_shift_events: os downs delas rodam antes do da D1, nesta mesma transação desfeita.
     // Junção O4: a 000750 (venda do PDV v2, D3: FK do terminal da venda) sai antes.
-    expect(await undoLaterF5Migrations(admin, '000300')).toEqual(['20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql']);
+    expect(await undoLaterF5Migrations(admin, '000300')).toEqual(['20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql']);
     for (const table of OLD_TABLES) await admin.query(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`);
     for (const table of ['pos_shift_events', 'pos_shift_closing_lines']) {
       await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);

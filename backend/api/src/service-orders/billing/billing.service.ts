@@ -1,0 +1,388 @@
+/**
+ * F5-E4 (REQ-F5-088, 089, 090): faturar a ordem de serviço pela venda (origem `ordem_servico`).
+ *
+ *   preview(ctx, osId, condição?) → os itens da OS viram as linhas da venda (peça como produto; serviço e mão de obra como
+ *       serviço, pelo item do catálogo), total IGUAL ao da OS (conferido pela conta da venda), parcelas calculadas no
+ *       servidor e o `previewHash` (cobre a OS — id, versão, itens, total, cliente — e a condição de pagamento que a pessoa
+ *       escolheu; as datas das parcelas, derivadas do dia, ficam fora e são recalculadas no faturar). OS já faturada: a prévia
+ *       mostra a venda (`billedSale`).
+ *   bill(ctx, osId, { previewHash, idempotencyKey, paymentTerms }) (service_orders: aprovar, decidido na rota) → cria a venda
+ *       pelo `SalesService` com origem `ordem_servico` e a OS em `serviceOrderId`, CONFIRMADA (a conta a receber nasce pela
+ *       porta de recebíveis da F3, como toda venda; o estoque da venda ignora a origem — as peças saíram na E3) e passa a OS
+ *       para `faturada`. A nota sai pelo botão "Emitir nota" da venda (F4: o leitor de origem `venda`).
+ *
+ * Regras: OS alheia, de outra empresa, de unidade fora do alcance ou inexistente → o MESMO 404, antes de chave, hash ou
+ * estado. Aceite exigido e não colhido → 409 SERVICE_ORDER_ACCEPTANCE_REQUIRED; fora de `concluida` (cancelada, em
+ * execução…) → 409 SERVICE_ORDER_NOT_BILLABLE; prévia que não bate → 409 SERVICE_ORDER_PREVIEW_STALE. Faturar duas vezes →
+ * a MESMA venda (`replayed`): mesma chave + mesmo corpo, ou a OS já faturada (outra chave, outra pessoa, corrida); mesma
+ * chave com outro corpo → 409 SERVICE_ORDER_IDEMPOTENCY_CONFLICT.
+ *
+ * Preparar fora, conferir dentro (ADR-0007 §2.9): leitura da OS numa transação curta; as leituras de Vendas (pessoa, itens,
+ * tabela) SEM transação aberta (`prepare` da porta); depois UMA transação: a OS `FOR UPDATE` primeiro (T1 do faturamento,
+ * reconfere versão e estado), depois o fluxo da venda nova da F2 (pessoa travada no crédito, numeração), a mudança de
+ * estado da OS (versão + 1, evento, trilha) e a chave de repetição. Nenhum estoque é travado (a B8 ignora a origem) e
+ * nenhum caminho trava a venda antes da OS.
+ */
+import { canonicalServiceOrderJson } from '../acceptance/content-hash.js';
+import { fingerprintText } from '../orders/order.service.js';
+import { ServiceOrderError } from '../service-order.errors.js';
+import { saoPauloToday } from '../../inventory/ledger/index.js';
+import { addDays, computeTotals, defaultInstallments, isIsoDate } from '../../sales/sales-totals.js';
+import { PAYMENT_METHODS } from '../../../../shared/src/sales.js';
+
+import type { PaymentMethod, SalesInstallment } from '../../../../shared/src/sales.js';
+import type { OrderRow } from '../orders/order.repository.js';
+import type { ServiceOrderModule } from '../index.js';
+import type { ServiceOrder, ServiceOrderClock, ServiceOrderContent, ServiceOrderContext, ServiceOrderItemKind } from '../service-order.types.js';
+
+/* ------------------------------------------------------------------------------------------------
+ * Erros próprios do faturamento (os da OS seguem em ServiceOrderError)
+ * ---------------------------------------------------------------------------------------------- */
+
+const BILLING_ERRORS = {
+  SERVICE_ORDER_PREVIEW_STALE: { status: 409, message: 'A ordem de serviço ou a condição de pagamento mudou depois da prévia. Abra a prévia de novo, confira e confirme.' },
+  SERVICE_ORDER_NOT_BILLABLE: { status: 409, message: 'Só a ordem de serviço concluída é faturada. Conclua a OS (ou, se foi cancelada, abra outra) e tente de novo.' },
+  SERVICE_ORDER_BILLING_EMPTY: { status: 422, message: 'A ordem de serviço não tem itens para faturar. Inclua peças, serviços ou mão de obra antes de concluir.' },
+  SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT: { status: 422, message: 'Um serviço da ordem de serviço não está ligado a um serviço do catálogo, e a venda (e a nota) precisam dele. Cadastre a OS com o serviço do catálogo.' },
+  SERVICE_ORDER_BILLING_TOTAL_MISMATCH: { status: 409, message: 'O total calculado para a venda não bate com o total da ordem de serviço. Nada foi faturado; acione o suporte.' },
+  SERVICE_ORDER_BILLING_TERMS_INVALID: { status: 400, message: 'Condição de pagamento inválida: de 1 a 120 parcelas, intervalo de 0 a 365 dias, forma de pagamento da lista e primeiro vencimento AAAA-MM-DD (não antes de hoje).' },
+} as const satisfies Record<string, { status: number; message: string }>;
+
+export type ServiceOrderBillingErrorCode = keyof typeof BILLING_ERRORS;
+export const SERVICE_ORDER_BILLING_ERROR_CODES = Object.freeze(Object.keys(BILLING_ERRORS) as ServiceOrderBillingErrorCode[]);
+
+export function serviceOrderBillingErrorStatus(code: ServiceOrderBillingErrorCode): number {
+  return BILLING_ERRORS[code].status;
+}
+
+export class ServiceOrderBillingError extends Error {
+  readonly expose = true;
+  readonly statusCode: number;
+
+  constructor(readonly code: ServiceOrderBillingErrorCode, readonly details?: Record<string, unknown>, message?: string) {
+    super(message ?? BILLING_ERRORS[code].message);
+    this.name = 'ServiceOrderBillingError';
+    this.statusCode = BILLING_ERRORS[code].status;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Tipos
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Condição de pagamento escolhida pela pessoa (o servidor calcula as parcelas). */
+export interface ServiceOrderPaymentTerms {
+  installments?: number | undefined;
+  intervalDays?: number | undefined;
+  method?: PaymentMethod | undefined;
+  /** Primeiro vencimento (AAAA-MM-DD); sem ele, hoje + intervalo. */
+  firstDueDate?: string | undefined;
+}
+
+type NormalizedTerms = { installments: number; intervalDays: number; method: PaymentMethod; firstDueDate: string | null };
+
+/** Padrão: uma parcela, 30 dias, forma "a combinar" (a mesma forma padrão das vendas). */
+export const DEFAULT_BILLING_TERMS: Readonly<NormalizedTerms> = Object.freeze({ installments: 1, intervalDays: 30, method: 'a_combinar', firstDueDate: null });
+
+export interface ServiceOrderBillingLine {
+  serviceOrderItemId: string;
+  kind: ServiceOrderItemKind;
+  /** Como a linha vai para a venda e para a nota: peça = produto; serviço e mão de obra = serviço (F4 decide NF-e/NFS-e). */
+  saleItemType: 'produto' | 'servico';
+  itemId: string;
+  description: string;
+  /** Quantidade em texto de máquina (ponto, até 3 casas), como a venda guarda. */
+  quantity: string;
+  qtyMilli: number;
+  unitPriceCents: number;
+  discountCents: number;
+  totalCents: number;
+}
+
+export interface BilledSale {
+  id: string;
+  number: number;
+  status: string;
+  totalCents: number;
+}
+
+export interface ServiceOrderBillingPreview {
+  orderId: string;
+  number: string;
+  version: number;
+  status: ServiceOrder['status'];
+  customerPartyId: string;
+  lines: ServiceOrderBillingLine[];
+  totalCents: number;
+  paymentTerms: NormalizedTerms;
+  /** Estimadas: datas derivadas do dia (recalculadas no faturar); valores = total dividido pela venda (sobra na 1ª). */
+  installments: SalesInstallment[];
+  previewHash: string;
+  /** OS já faturada: a venda dela (link na tela). */
+  billedSale: BilledSale | null;
+}
+
+export interface ServiceOrderBillInput {
+  previewHash: string;
+  idempotencyKey: string;
+  paymentTerms?: ServiceOrderPaymentTerms | undefined;
+}
+
+export interface ServiceOrderBillResult {
+  order: ServiceOrder;
+  sale: BilledSale;
+  replayed: boolean;
+}
+
+/** O que a porta de Vendas recebe para criar a venda da OS. */
+export interface BillingSaleRequest {
+  serviceOrderId: string;
+  serviceOrderNumber: string;
+  customerPartyId: string;
+  issueDate: string;
+  lines: readonly ServiceOrderBillingLine[];
+  installments: readonly SalesInstallment[];
+  /** Chave da venda derivada da OS (a mesma OS = a mesma chave). */
+  idempotencyKey: string;
+}
+
+/**
+ * Porta de Vendas do faturamento (o `SalesService` da F2 atende: `salesServiceBillingPort`). `prepare` roda SEM transação
+ * aberta (leituras de Vendas); `confirm` e `findByServiceOrder`, na transação da OS (a mesma conexão).
+ */
+export interface ServiceOrderBillingSalePort<Tx> {
+  prepare(ctx: ServiceOrderContext, request: BillingSaleRequest): Promise<unknown>;
+  confirm(tx: Tx, ctx: ServiceOrderContext, prepared: unknown): Promise<BilledSale>;
+  findByServiceOrder(tx: Tx, ctx: ServiceOrderContext, serviceOrderId: string): Promise<BilledSale | null>;
+}
+
+export interface ServiceOrderBillingDependencies<Tx> {
+  module: Pick<ServiceOrderModule<Tx>, 'orders' | 'core'>;
+  sales: ServiceOrderBillingSalePort<Tx>;
+  /** Padrão: o relógio da OS. A data de emissão e os vencimentos são o dia de São Paulo dele. */
+  clock?: ServiceOrderClock;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Funções puras
+ * ---------------------------------------------------------------------------------------------- */
+
+const methods = new Set<string>(PAYMENT_METHODS);
+const HASH = /^[0-9a-f]{64}$/u;
+
+function integerIn(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+/** Condição normalizada (padrões preenchidos) ou 400 SERVICE_ORDER_BILLING_TERMS_INVALID. */
+export function normalizeBillingTerms(terms: ServiceOrderPaymentTerms | undefined, today: string): NormalizedTerms {
+  if (terms !== undefined && (terms === null || typeof terms !== 'object')) throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TERMS_INVALID');
+  const installments = terms?.installments ?? DEFAULT_BILLING_TERMS.installments;
+  const intervalDays = terms?.intervalDays ?? DEFAULT_BILLING_TERMS.intervalDays;
+  const method = terms?.method ?? DEFAULT_BILLING_TERMS.method;
+  const firstDueDate = terms?.firstDueDate ?? null;
+  if (!integerIn(installments, 1, 120) || !integerIn(intervalDays, 0, 365) || !methods.has(method)
+    || (firstDueDate !== null && (!isIsoDate(firstDueDate) || firstDueDate < today))) {
+    throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TERMS_INVALID', { field: 'paymentTerms' });
+  }
+  return { installments, intervalDays, method, firstDueDate };
+}
+
+/** Milésimos → texto de máquina da venda ("2", "1.5", "0.125"). */
+export function qtyMilliToSaleQuantity(qtyMilli: number): string {
+  const whole = Math.trunc(qtyMilli / 1000);
+  const fraction = String(qtyMilli % 1000).padStart(3, '0').replace(/0+$/u, '');
+  return fraction === '' ? String(whole) : `${whole}.${fraction}`;
+}
+
+/** Itens da OS → linhas da venda, na ordem da OS; o total pela conta da venda tem que dar o total da OS. */
+export function billingLines(content: ServiceOrderContent): ServiceOrderBillingLine[] {
+  if (content.items.length === 0) throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_EMPTY');
+  const lines = content.items.map((item): ServiceOrderBillingLine => {
+    if (item.productId === null) {
+      throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT', { itemId: item.id, kind: item.kind },
+        `O item "${item.description.slice(0, 80)}" da ordem de serviço não está ligado a um item do catálogo; a venda e a nota precisam dele.`);
+    }
+    return {
+      serviceOrderItemId: item.id, kind: item.kind, saleItemType: item.kind === 'peca' ? 'produto' : 'servico', itemId: item.productId,
+      description: item.description, quantity: qtyMilliToSaleQuantity(item.qtyMilli), qtyMilli: item.qtyMilli, unitPriceCents: item.unitPriceCents,
+      discountCents: item.discountCents, totalCents: item.totalCents,
+    };
+  });
+  const computed = computeTotals({
+    items: lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, unitPriceCents: line.unitPriceCents, discountCents: line.discountCents })),
+  });
+  const mismatch = computed.items.findIndex((line, index) => line.lineTotalCents !== lines[index]!.totalCents);
+  if (mismatch >= 0 || computed.totals.totalCents !== content.totalCents) {
+    throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TOTAL_MISMATCH', { serviceOrderTotalCents: content.totalCents, saleTotalCents: computed.totals.totalCents });
+  }
+  return lines;
+}
+
+function installmentsFor(totalCents: number, terms: NormalizedTerms, today: string): SalesInstallment[] {
+  const firstDue = terms.firstDueDate ?? addDays(today, terms.intervalDays);
+  try {
+    return defaultInstallments(totalCents, terms.installments, firstDue, terms.intervalDays, terms.method);
+  } catch {
+    throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TERMS_INVALID', { field: 'paymentTerms' });
+  }
+}
+
+/** Hash da prévia: a OS como foi vista (id, versão, cliente, linhas, total) e a condição escolhida (HKDF-SHA256). */
+function previewHashOf(row: OrderRow, lines: readonly ServiceOrderBillingLine[], totalCents: number, terms: NormalizedTerms): string {
+  return fingerprintText(canonicalServiceOrderJson({
+    purpose: 'os-faturamento:v1', orderId: row.id, version: row.version, customerPartyId: row.customerPartyId, totalCents,
+    lines: lines.map((line) => ({ id: line.serviceOrderItemId, kind: line.kind, itemId: line.itemId, qtyMilli: line.qtyMilli, unitPriceCents: line.unitPriceCents,
+      discountCents: line.discountCents, totalCents: line.totalCents })),
+    terms,
+  }));
+}
+
+/** Chave da venda derivada da OS: a mesma OS gera sempre a mesma venda (a chave do pedido é a da OS, não da venda). */
+export const serviceOrderSaleKey = (orderId: string): string => `os-faturamento:${orderId.toLowerCase()}`;
+
+/* ------------------------------------------------------------------------------------------------
+ * Serviço
+ * ---------------------------------------------------------------------------------------------- */
+
+type SeenOrder = { row: OrderRow; content: ServiceOrderContent; hasAcceptance: boolean };
+
+export class ServiceOrderBillingService<Tx> {
+  private readonly clock: ServiceOrderClock;
+
+  constructor(private readonly deps: ServiceOrderBillingDependencies<Tx>) {
+    this.clock = deps.clock ?? deps.module.core.deps.clock;
+  }
+
+  private get core() {
+    return this.deps.module.core;
+  }
+
+  private today(): string {
+    return saoPauloToday(() => this.clock.now());
+  }
+
+  /**
+   * A OS pode ser faturada? OS cancelada recusa primeiro (colher o aceite nunca a destravaria: a próxima ação é abrir outra
+   * OS, FIX-O6 E-05); para as demais, o aceite exigido vem antes (a próxima ação é colher o aceite), depois o estado.
+   */
+  private assertBillable(row: OrderRow, hasAcceptance: boolean): void {
+    if (row.status !== 'cancelada' && row.acceptanceRequired && !hasAcceptance) throw new ServiceOrderError('SERVICE_ORDER_ACCEPTANCE_REQUIRED', { status: row.status });
+    if (row.status !== 'concluida') {
+      throw new ServiceOrderBillingError('SERVICE_ORDER_NOT_BILLABLE', { status: row.status },
+        row.status === 'cancelada'
+          ? 'A ordem de serviço foi cancelada e não pode ser faturada. Abra outra OS, se o serviço ainda for cobrado.'
+          : 'Só a ordem de serviço concluída é faturada. Conclua a OS (com o aceite do cliente, se a empresa exigir) e tente de novo.');
+    }
+  }
+
+  private async hasAcceptance(tx: Tx, ctx: ServiceOrderContext, row: OrderRow): Promise<boolean> {
+    return (await this.core.repository.listAcceptances(tx, ctx, [row.id])).length > 0;
+  }
+
+  private build(seen: SeenOrder, terms: NormalizedTerms, today: string): Omit<ServiceOrderBillingPreview, 'billedSale' | 'status'> {
+    const lines = billingLines(seen.content);
+    return {
+      orderId: seen.row.id, number: seen.row.number, version: seen.row.version, customerPartyId: seen.row.customerPartyId, lines, totalCents: seen.content.totalCents,
+      paymentTerms: terms, installments: installmentsFor(seen.content.totalCents, terms, today), previewHash: previewHashOf(seen.row, lines, seen.content.totalCents, terms),
+    };
+  }
+
+  /** Prévia do faturamento (sem gravar nada). OS faturada: a prévia traz a venda em `billedSale`. */
+  async preview(ctx: ServiceOrderContext, orderId: string, paymentTerms?: ServiceOrderPaymentTerms): Promise<ServiceOrderBillingPreview> {
+    const read = await this.core.transaction(ctx, async (tx) => {
+      const row = await this.core.loadVisible(tx, ctx, orderId, false);
+      const billedSale = row.status === 'faturada' ? await this.deps.sales.findByServiceOrder(tx, ctx, row.id) : null;
+      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row), billedSale };
+    });
+    const today = this.today();
+    const terms = normalizeBillingTerms(paymentTerms, today);
+    if (read.row.status !== 'faturada') this.assertBillable(read.row, read.hasAcceptance);
+    return { ...this.build(read, terms, today), status: read.row.status, billedSale: read.billedSale };
+  }
+
+  /** Fatura a OS (service_orders: aprovar, conferido na rota antes do corpo). */
+  async bill(ctx: ServiceOrderContext, orderId: string, input: ServiceOrderBillInput): Promise<ServiceOrderBillResult> {
+    // 1. Leitura curta (sem trava): o 404 vem ANTES de chave, hash e estado; repetição e OS já faturada devolvem a venda.
+    const seen = await this.core.transaction(ctx, async (tx): Promise<SeenOrder | ServiceOrderBillResult> => {
+      const row = await this.core.loadVisible(tx, ctx, orderId, false);
+      const replayed = await this.replay(tx, ctx, row, input);
+      if (replayed) return replayed;
+      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row) };
+    });
+    if ('replayed' in seen) return seen;
+    const keyHash = this.core.keyHash(input.idempotencyKey);
+    const today = this.today();
+    const terms = normalizeBillingTerms(input.paymentTerms, today);
+    this.assertBillable(seen.row, seen.hasAcceptance);
+    const built = this.build(seen, terms, today);
+    if (typeof input.previewHash !== 'string' || !HASH.test(input.previewHash) || input.previewHash !== built.previewHash) {
+      throw new ServiceOrderBillingError('SERVICE_ORDER_PREVIEW_STALE', { version: seen.row.version });
+    }
+    const fingerprint = this.fingerprint(input, terms);
+
+    // 2. Leituras de Vendas sem transação aberta (pessoa, itens do catálogo, tabela de preço, configuração).
+    const prepared = await this.deps.sales.prepare(ctx, {
+      serviceOrderId: seen.row.id, serviceOrderNumber: seen.row.number, customerPartyId: seen.row.customerPartyId, issueDate: today, lines: built.lines,
+      installments: built.installments, idempotencyKey: serviceOrderSaleKey(seen.row.id),
+    });
+
+    // 3. Uma transação: OS (T1) → venda nova da F2 (crédito, número, recebíveis, comissão) → OS faturada → chave.
+    const attempt = () => this.core.transaction(ctx, async (tx): Promise<ServiceOrderBillResult> => {
+      const row = await this.core.loadVisible(tx, ctx, orderId, true);
+      const replayed = await this.replay(tx, ctx, row, input);
+      if (replayed) return replayed;
+      if (row.version !== seen.row.version) throw new ServiceOrderBillingError('SERVICE_ORDER_PREVIEW_STALE', { version: row.version });
+      this.assertBillable(row, await this.hasAcceptance(tx, ctx, row));
+      const sale = await this.deps.sales.confirm(tx, ctx, prepared);
+      if (sale.totalCents !== row.totalCents) {
+        throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TOTAL_MISMATCH', { serviceOrderTotalCents: row.totalCents, saleTotalCents: sale.totalCents });
+      }
+      const updated = await this.deps.module.orders.transitionInTransaction(tx, ctx, row, 'faturada', {
+        allowBilling: true, auditAfter: { saleId: sale.id, saleNumber: sale.number, totalCents: sale.totalCents },
+      });
+      await this.core.repository.insertRequest(tx, ctx, { keyHash, operation: 'bill', fingerprint, orderId: row.id, actorId: ctx.actorId, createdAt: this.clock.now().toISOString() });
+      return { order: await this.core.toOrder(tx, ctx, updated), sale, replayed: false };
+    });
+    try {
+      return await attempt();
+    } catch (error) {
+      if (this.core.isRequestConflict(error)) return attempt();
+      throw error;
+    }
+  }
+
+  private fingerprint(input: ServiceOrderBillInput, terms: NormalizedTerms): string {
+    return fingerprintText(canonicalServiceOrderJson({ previewHash: input.previewHash, terms }));
+  }
+
+  /**
+   * Repetição: a mesma chave (mesmo pedido, mesma pessoa, mesma OS) devolve a venda; a mesma chave com outro corpo → 409; a
+   * OS já faturada (outra chave, outra pessoa ou a corrida perdida) devolve a venda que existe. Chave inválida aqui não
+   * recusa: a conferência da chave vem depois (o replay da OS faturada não depende dela).
+   */
+  private async replay(tx: Tx, ctx: ServiceOrderContext, row: OrderRow, input: ServiceOrderBillInput): Promise<ServiceOrderBillResult | null> {
+    let keyHash: string | null;
+    try {
+      keyHash = this.core.keyHash(input.idempotencyKey);
+    } catch {
+      keyHash = null;
+    }
+    const existing = keyHash === null ? null : await this.core.repository.findRequest(tx, ctx, keyHash);
+    if (existing) {
+      const terms = normalizeBillingTerms(input.paymentTerms, this.today());
+      this.core.matchesRequest(existing, { operation: 'bill', orderId: row.id, actorId: ctx.actorId, fingerprint: this.fingerprint(input, terms) });
+    }
+    if (!existing && row.status !== 'faturada') return null;
+    const sale = await this.deps.sales.findByServiceOrder(tx, ctx, row.id);
+    if (!sale) {
+      if (existing) throw new ServiceOrderError('SERVICE_ORDER_IDEMPOTENCY_CONFLICT');
+      throw new ServiceOrderBillingError('SERVICE_ORDER_NOT_BILLABLE', { status: row.status });
+    }
+    return { order: await this.core.toOrder(tx, ctx, row), sale, replayed: true };
+  }
+}
+
+export function createServiceOrderBillingService<Tx>(deps: ServiceOrderBillingDependencies<Tx>): ServiceOrderBillingService<Tx> {
+  return new ServiceOrderBillingService(deps);
+}

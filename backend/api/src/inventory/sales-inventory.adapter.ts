@@ -57,7 +57,8 @@ import type { LedgerReservationRow, LocationBalanceRow, ReturnedTotals } from '.
  * acrescenta a `SALES_ORIGINS` e ao CHECK de origem; até lá, documento com origem que Vendas não conhece é recusado pela porta
  * (`SALES_INVENTORY_ORIGIN_UNKNOWN`), nunca baixado em dobro nem ignorado calado.
  */
-export const SALES_INVENTORY_SKIPPED_ORIGINS: ReadonlySet<SalesOrigin> = new Set<SalesOrigin>(['pdv']);
+// F5-E4: `ordem_servico` entrou em SALES_ORIGINS e aqui (as peças da OS saíram no consumo da E3; faturar não baixa de novo).
+export const SALES_INVENTORY_SKIPPED_ORIGINS: ReadonlySet<SalesOrigin> = new Set<SalesOrigin>(['pdv', 'ordem_servico']);
 const KNOWN_ORIGINS: ReadonlySet<string> = new Set<string>(SALES_ORIGINS);
 
 /** Tipo de origem gravado no razão (venda e cancelamento da venda de Vendas). */

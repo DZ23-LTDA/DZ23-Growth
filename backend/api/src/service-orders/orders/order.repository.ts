@@ -80,7 +80,9 @@ export interface EventRow {
 
 /** F5-E3 (migração 20261213000850): agendar, apontamento de mão de obra e devolução de peça usam a mesma chave de repetição. */
 export type RequestOperation = 'open' | 'transition' | 'cancel' | 'accept' | 'photo' | 'checklist'
-  | 'schedule' | 'labor_start' | 'labor_stop' | 'labor_manual' | 'labor_cancel' | 'part_return';
+  | 'schedule' | 'labor_start' | 'labor_stop' | 'labor_manual' | 'labor_cancel' | 'part_return'
+  // F5-E4 (migração 20261213001050): faturar a OS.
+  | 'bill';
 
 export interface RequestRow {
   keyHash: string;

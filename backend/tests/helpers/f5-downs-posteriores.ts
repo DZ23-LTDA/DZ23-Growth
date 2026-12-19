@@ -22,6 +22,11 @@ import type { Client } from 'pg';
  *   000500 (recebimentos, C2)      ← 000800 (conta a pagar e último custo, C4: FK do alerta de custo para o recebimento) e 000700
  *                                    (entrada por XML, C3: FK do recebimento, coluna xml_item_number e o CHECK do produto)
  *   000200 e 000250 também ← 000800 (pela 000500)
+ *   000500 (recebimentos, C2)      ← 000900 (devolução de compra, C5: FK da devolução e da linha); 000200 e 000250 também (pela 000500)
+ *   000300 (PDV em centavos, D1)   ← 001000 (venda offline, D6: FK do aparelho e da venda offline para o terminal)
+ *   000450 (cobranças no cartão, D4) ← 001000 (venda offline, D6: o CHECK do corpo offline usa dz23_private.f5_contains_card_number)
+ *   000350 (ordens de serviço, E1) ← 001050 (venda de origem OS, E4: FK da venda para a OS)
+ *   000850 (execução da OS, E3)    ← 001050 (venda de origem OS, E4: 'bill' no CHECK de operation da chave de repetição da OS)
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -158,13 +163,48 @@ const OS_EXECUTION: LaterDown = {
   ],
 };
 
+// F5-C5 (junção O6): a 000900 aponta FK para o recebimento e a linha (000500), o depósito e o lote (000200) e os títulos. O down/
+// recusa com devolução gravada; os gatilhos recusam apagar. Nesta transação (desfeita no fim) os gatilhos saem e o dado sai antes.
+const RETURNS: LaterDown = {
+  migration: '20261213000900_f5_devolucao_compra.sql',
+  table: 'public.purchase_returns',
+  prepare: [
+    ...['purchase_return_lines', 'purchase_returns'].map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    'DELETE FROM public.purchase_return_lines', 'DELETE FROM public.purchase_returns',
+  ],
+};
+// F5-D6 (junção O6): a 001000 aponta FK do aparelho e da venda offline para o terminal (000300) e acrescenta pos_sales.sold_at. O
+// down/ recusa com aparelho, venda offline ou sold_at gravados; os gatilhos recusam apagar. Nesta transação (desfeita no fim) os
+// gatilhos saem e o dado sai antes (pos_sales tem FORCE com política sem o migrador: NO FORCE só nesta transação).
+const POS_OFFLINE: LaterDown = {
+  migration: '20261213001000_f5_sincronizacao_offline.sql',
+  table: 'public.pos_devices',
+  prepare: [
+    ...['pos_offline_sales', 'pos_devices', 'pos_sales'].flatMap((table) => [`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`, `ALTER TABLE public.${table} DISABLE TRIGGER USER`]),
+    'DELETE FROM public.pos_offline_sales', 'DELETE FROM public.pos_devices', 'UPDATE public.pos_sales SET sold_at = NULL WHERE sold_at IS NOT NULL',
+  ],
+};
+// F5-E4 (junção O6): a 001050 aponta FK da venda para a OS (000350) e acrescenta 'bill' ao CHECK de operation da chave de repetição
+// da OS (000850). O down/ recusa com venda de OS ou chave de faturar: nesta transação (desfeita no fim) a venda perde a ligação
+// (origem manual) e a chave sai antes.
+const OS_BILLING: LaterDown = {
+  migration: '20261213001050_f5_venda_origem_os.sql',
+  table: 'public.sales_documents',
+  prepare: [
+    ...['sales_documents', 'service_order_requests'].map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    "UPDATE public.sales_documents SET origin = 'manual', service_order_id = NULL WHERE service_order_id IS NOT NULL OR origin = 'ordem_servico'",
+    "DELETE FROM public.service_order_requests WHERE operation = 'bill'",
+  ],
+};
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
-const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000500', readonly LaterDown[]> = {
-  '000200': [PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
-  '000250': [PAYABLES, XML_ENTRY, RECEIPTS],
-  '000300': [SALE_V2, TEF, REFUND_EVENT],
-  '000350': [OS_EXECUTION, AGENDA],
-  '000500': [PAYABLES, XML_ENTRY],
+const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
+  '000200': [RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
+  '000250': [RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
+  '000300': [POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
+  '000350': [OS_BILLING, OS_EXECUTION, AGENDA],
+  '000450': [POS_OFFLINE],
+  '000500': [RETURNS, PAYABLES, XML_ENTRY],
+  '000850': [OS_BILLING],
 };
 
 async function applied(admin: Client, later: LaterDown): Promise<boolean> {
@@ -177,6 +217,12 @@ async function applied(admin: Client, later: LaterDown): Promise<boolean> {
   if (later === REFUND_EVENT) {
     return (await admin.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM pg_catalog.pg_constraint WHERE conrelid = 'public.pos_shift_events'::regclass AND conname = 'pos_shift_events_refund_check'",
+    )).rows[0]!.n === 1;
+  }
+  if (later === OS_BILLING) {
+    // sales_documents existe desde a F2: o que diz se a 001050 está aplicada é a coluna da OS.
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'sales_documents' AND column_name = 'service_order_id'",
     )).rows[0]!.n === 1;
   }
   if (later === LEDGER_SUBTRANSACTION) {

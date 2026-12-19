@@ -44,10 +44,10 @@ afterEach(async () => {
 });
 
 describe('junção F5 onda 5: inventário de acesso e rotas no app real', () => {
-  it('os quatro fragmentos da onda 5 estão no fim da lista, na ordem B7, C4, E3, D5, com 3, 3, 8 e 10 rotas; os da onda 4 logo antes', () => {
+  it('os quatro fragmentos da onda 5 vêm logo antes dos três da onda 6, na ordem B7, C4, E3, D5, com 3, 3, 8 e 10 rotas; os da onda 4 logo antes', () => {
     const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
-    expect(names.slice(-4)).toEqual(WAVE5.map((item) => item.fragment));
-    expect(names.slice(-8, -4)).toEqual(['f5-inventario', 'f5-producao', 'f5-entrada-xml', 'f5-pdv-venda']);
+    expect(names.slice(-7, -3)).toEqual(WAVE5.map((item) => item.fragment));
+    expect(names.slice(-11, -7)).toEqual(['f5-inventario', 'f5-producao', 'f5-entrada-xml', 'f5-pdv-venda']);
     const routes = (name: string) => Object.keys(ROUTE_ACCESS_FRAGMENTS.find((fragment) => fragment.name === name)!.routes).length;
     expect(WAVE5.map((item) => routes(item.fragment))).toEqual(WAVE5.map((item) => item.routes));
     // Nenhuma decisão nova filtra em silêncio: todas pelo perfil antes do corpo (negar) ou por registro (alheio = 404).
@@ -76,12 +76,17 @@ describe('junção F5 onda 5: inventário de acesso e rotas no app real', () => 
     }
   });
 
-  it('app.ts: os quatro parâmetros novos de buildApp no FIM (B7, C4, E3, D5), os registros depois das rotas de que dependem e a porta da C4 nos dois confirms', () => {
+  it('app.ts: os quatro parâmetros novos de buildApp (B7, C4, E3, D5) logo depois do posV2Sales e antes dos três da onda 6, os registros depois das rotas de que dependem e a porta da C4 nos dois confirms', () => {
     const app = src('app.ts');
     const signature = app.slice(app.indexOf('export async function buildApp('), app.indexOf('): Promise<FastifyInstance> {'));
     const params = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
-    expect(params.slice(-5)).toEqual(['posV2Sales', 'inventoryAnalytics', 'purchasePayables', 'serviceOrdersExecution', 'cardReconciliation']);
-    const at = (text: string) => app.indexOf(text);
+    expect(params.slice(-8, -3)).toEqual(['posV2Sales', 'inventoryAnalytics', 'purchasePayables', 'serviceOrdersExecution', 'cardReconciliation']);
+    // Marcador ausente (-1) não pode passar numa comparação de ordem: cada texto precisa existir no app.ts (mesma regra do H-12).
+    const at = (text: string) => {
+      const index = app.indexOf(text);
+      expect(index, text).toBeGreaterThan(-1);
+      return index;
+    };
     expect(at('await registerInventoryAnalyticsRoutes(app, inventoryAnalytics);')).toBeGreaterThan(at('await registerInventoryProductionRoutes(app, inventoryProduction);'));
     // C4: a MESMA porta nos confirms da C2 e da C3 (só no Postgres: quem passa `backend` passa a porta dele).
     expect(app).toContain('const purchaseReceiptEffects = postgresPurchaseReceiptEffects();');
@@ -153,17 +158,17 @@ describe('junção F5 onda 5: migrações e integrações', () => {
 
   it('downs posteriores: a 000800 (C4) primeiro nas listas da 000200, 000250 e 000500; a 000850 (E3) antes da agenda na da 000350; ciclos conferem', () => {
     const helper = test('helpers/f5-downs-posteriores.ts');
-    expect(helper).toContain("'000200': [PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
-    expect(helper).toContain("'000250': [PAYABLES, XML_ENTRY, RECEIPTS],");
-    expect(helper).toContain("'000300': [SALE_V2, TEF, REFUND_EVENT],");
-    expect(helper).toContain("'000350': [OS_EXECUTION, AGENDA],");
-    expect(helper).toContain("'000500': [PAYABLES, XML_ENTRY],");
+    expect(helper).toContain("'000200': [RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
+    expect(helper).toContain("'000250': [RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
+    expect(helper).toContain("'000300': [POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
+    expect(helper).toContain("'000350': [OS_BILLING, OS_EXECUTION, AGENDA],");
+    expect(helper).toContain("'000500': [RETURNS, PAYABLES, XML_ENTRY],");
     expect(test('f5-razao-de-estoque-v2.integration.test.ts')).toContain("'20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql',");
-    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
+    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
     expect(test('f5-compras.integration.test.ts')).toContain("'purchase_supplier_product_links', 'purchase_cost_alerts')");
-    expect(test('f5-recebimentos.integration.test.ts')).toContain("toEqual(['20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql'])");
+    expect(test('f5-recebimentos.integration.test.ts')).toContain("toEqual(['20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql'])");
     for (const file of ['f5-ordens-de-servico.integration.test.ts', 'f5-guarda-ordem-servico.integration.test.ts']) {
-      expect(test(file), file).toContain("toEqual(['20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql'])");
+      expect(test(file), file).toContain("toEqual(['20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql'])");
     }
   });
 });

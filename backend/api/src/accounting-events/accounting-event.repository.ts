@@ -171,7 +171,11 @@ export class InMemoryAccountingEventStore implements AccountingEventSink<unknown
       if (!(ACCOUNTING_REVERSAL_TARGETS[event.type] ?? []).includes(original.type)) {
         throw new AccountingEventError('ACCOUNTING_EVENT_INVALID', `Estorno ${event.type} não desfaz evento do tipo ${original.type}.`);
       }
-      if (this.events.some((row) => row.reversalOf === event.reversalOf)) throw new AccountingEventError('ACCOUNTING_EVENT_INVALID', 'Evento já estornado.');
+      // F5-H1: um estorno por evento, menos no estoque — a operação do estoque se estorna em partes (um movimento de cada vez; o
+      // razão garante um estorno por movimento). O banco faz igual (índice accounting_events_one_reversal_key, 20261213001100).
+      if (event.source.domain !== 'inventory' && this.events.some((row) => row.reversalOf === event.reversalOf)) {
+        throw new AccountingEventError('ACCOUNTING_EVENT_INVALID', 'Evento já estornado.');
+      }
     }
     this.seq += 1n;
     const stored: AccountingEvent = Object.freeze({ ...structuredClone(event), seq: this.seq.toString(), recordedAt: this.now().toISOString(),

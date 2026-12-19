@@ -1,5 +1,6 @@
 import { assertSafeCents, formatBRL } from '../../../../shared/src/money.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { postgresShiftCloseGuard } from '../offline-sync/shift-close-guard.js';
 import {
   approvalPreviewHash,
   availableCashCents,
@@ -56,6 +57,8 @@ export interface ShiftBackend<Tx = unknown> {
   transaction<T>(scope: ShiftScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** F5-D6: a guarda real do fechamento que acompanha o backend (Postgres); a opção `guard` do serviço tem prioridade. */
+  readonly closeGuard?: ShiftCloseGuard<Tx>;
 }
 
 export function postgresShiftBackend(database: DatabaseService): ShiftBackend<DatabaseTransaction> {
@@ -63,6 +66,8 @@ export function postgresShiftBackend(database: DatabaseService): ShiftBackend<Da
     repository: new PostgresShiftRepository(),
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
+    // F5-D6 (ADR-0008 §2.9): aparelhos do terminal com venda na fila ou sem notícia há mais de 5 min recusam o fechamento.
+    closeGuard: postgresShiftCloseGuard,
   };
 }
 
@@ -180,7 +185,7 @@ export class ShiftService<Tx = unknown> {
   private readonly now: () => Date;
 
   constructor(private readonly backend: ShiftBackend<Tx>, options: ShiftServiceOptions<Tx> = {}) {
-    this.guard = options.guard ?? (allowAllShiftCloseGuard as ShiftCloseGuard<Tx>);
+    this.guard = options.guard ?? backend.closeGuard ?? (allowAllShiftCloseGuard as ShiftCloseGuard<Tx>);
     this.now = options.now ?? (() => new Date());
   }
 

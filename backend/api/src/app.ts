@@ -162,6 +162,10 @@ import { registerPurchasePayablesRoutes, type PurchasePayablesPluginDependencies
 import { postgresPurchaseReceiptEffects } from './purchases/payables/index.js';
 import { registerServiceOrderExecutionRoutes, type ServiceOrderExecutionPluginDependencies } from './plugins/service-orders-execution.js';
 import { registerCardReconciliationRoutes, type CardReconciliationPluginDependencies } from './plugins/card-reconciliation.js';
+import { registerPurchaseReturnsRoutes, type PurchaseReturnsPluginDependencies } from './plugins/purchases-returns.js';
+import { postgresPurchaseReturnFinance } from './purchases/returns/index.js';
+import { registerPosSyncRoutes, type PosSyncPluginDependencies } from './plugins/pos-sync.js';
+import { registerServiceOrderBillingRoutes, type ServiceOrderBillingPluginDependencies } from './plugins/service-orders-billing.js';
 import { createSalesInventoryWithReservations } from './inventory/sales-inventory.wiring.js';
 import { postgresServiceOrderBackend } from './service-orders/index.js';
 import { serviceOrderAcceptanceAnonymizer } from './service-orders/acceptance/party-anonymizer-link.js';
@@ -465,6 +469,12 @@ export async function buildApp(
   serviceOrdersExecution: ServiceOrderExecutionPluginDependencies = {},
   // F5-D5: conciliação de cartões (arquivo do adquirente, casar, confirmar no financeiro, desfazer, pendências). App de teste: em memória. Padrão: Postgres.
   cardReconciliation: CardReconciliationPluginDependencies = {},
+  // F5-C5: devolução de compra (razão pela porta e efeito no título pela F3). App de teste: em memória. Padrão: Postgres.
+  purchaseReturns: PurchaseReturnsPluginDependencies = {},
+  // F5-D6: venda offline do PDV (aparelhos, fila sincronizada, pendências). App de teste: backend falso. Padrão: Postgres.
+  posSync: PosSyncPluginDependencies = {},
+  // F5-E4: faturamento da OS pela venda de origem ordem_servico. App de teste: backend da OS em memória. Padrão: Postgres.
+  serviceOrdersBilling: ServiceOrderBillingPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -917,6 +927,8 @@ export async function buildApp(
   await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry.backend ? purchaseXmlEntry : { payable: purchaseReceiptEffects, ...purchaseXmlEntry });
   // F5 onda 5 (junção): vínculo da nota que chega depois do recebimento manual e leituras de custo (C4).
   await registerPurchasePayablesRoutes(app, purchasePayables);
+  // F5 onda 6 (junção): devolução de compra (C5) — razão pela porta (mesma tx) e abatimento/crédito do fornecedor pela F3 (mesma tx).
+  await registerPurchaseReturnsRoutes(app, purchaseReturns.backend ? purchaseReturns : { finance: postgresPurchaseReturnFinance(), ...purchaseReturns });
   await registerPosTerminalRoutes(app, posTerminals);
   // F5 onda 2 (junção): turno do PDV (D2) e maquininha/TEF (D4), depois dos terminais; usam app.access e app.auditTrail.
   await registerPosV2Routes(app, posV2);
@@ -924,6 +936,9 @@ export async function buildApp(
   // F5 onda 4 (junção): venda do PDV v2 (D3); usa app.access, app.auditTrail, app.pos e app.posSales (o plugin público do PDV
   // decora os dois antes).
   await registerPosV2SalesRoutes(app, posV2Sales);
+  // F5 onda 6 (junção): venda offline do PDV (D6) — aparelhos, fila sincronizada e pendências; usa app.access, app.auditTrail,
+  // app.pos e app.posSales, como a venda v2.
+  await registerPosSyncRoutes(app, posSync);
   // F5 onda 5 (junção): conciliação de cartões (D5); usa app.access e app.auditTrail; o financeiro da F3 pela porta (mesma tx).
   await registerCardReconciliationRoutes(app, cardReconciliation);
   await registerServiceOrderRoutes(app, serviceOrders);
@@ -931,6 +946,18 @@ export async function buildApp(
   await registerAppointmentRoutes(app, appointments);
   // F5 onda 5 (junção): execução da OS (E3) — agenda, peças e mão de obra —, depois das OS e da agenda.
   await registerServiceOrderExecutionRoutes(app, serviceOrdersExecution);
+  // F5 onda 6 (junção): faturamento da OS (E4) — a venda de origem ordem_servico pelo SalesService com as MESMAS portas de
+  // vendas (recebíveis do razão, comissões e o estoque da B8, que ignora a origem ordem_servico), na transação da OS.
+  await registerServiceOrderBillingRoutes(app, {
+    ...serviceOrdersBilling,
+    sales: serviceOrdersBilling.sales ?? {
+      ...sales,
+      lookups: salesLookups,
+      receivables: sales.receivables ?? salesReceivables,
+      commissions: sales.commissions ?? commissionsService,
+      ...(salesInventory ? { inventory: salesInventory } : {}),
+    },
+  });
   // Junção F5 onda 1 (E1, juncoes.md item 8): o pedido do titular anonimiza também os aceites das OS do cliente, no MESMO
   // COMMIT (Postgres). Com loja própria (app de teste), quem passa a loja passa também os anonimizadores ligados.
   await registerPrivacySubjectsRoutes(app, {

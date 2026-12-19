@@ -224,6 +224,11 @@ import type { PurchasePayablesPluginDependencies } from '../../api/src/plugins/p
 import type { ServiceOrderExecutionPluginDependencies } from '../../api/src/plugins/service-orders-execution.js';
 import { inMemoryCardReconBackend } from '../../api/src/card-reconciliation/index.js';
 import type { CardReconciliationPluginDependencies } from '../../api/src/plugins/card-reconciliation.js';
+import type { PurchaseReturnsPluginDependencies } from '../../api/src/plugins/purchases-returns.js';
+import { inMemoryPurchaseReturnBackend } from '../../api/src/purchases/returns/index.js';
+import type { PosSyncPluginDependencies } from '../../api/src/plugins/pos-sync.js';
+import { fakeOfflineSync } from './pos-offline-sync-fake.js';
+import type { ServiceOrderBillingPluginDependencies } from '../../api/src/plugins/service-orders-billing.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -370,6 +375,12 @@ export type BuildTestAppOptions = {
   serviceOrdersExecution?: ServiceOrderExecutionPluginDependencies;
   /** F5-D5: conciliação de cartões (padrão: em memória, sem pagamentos do PDV). */
   cardReconciliation?: CardReconciliationPluginDependencies;
+  /** F5-C5: devolução de compra (padrão: em memória, sobre um recebimento vazio e sem porta financeira). */
+  purchaseReturns?: PurchaseReturnsPluginDependencies;
+  /** F5-D6: venda offline do PDV (padrão: backend falso da fila, sem espelho em Vendas). */
+  posSync?: PosSyncPluginDependencies;
+  /** F5-E4: faturamento da OS (padrão: o MESMO backend em memória das OS). */
+  serviceOrdersBilling?: ServiceOrderBillingPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -798,6 +809,16 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     { backend: serviceOrderBackend, ...(options.serviceOrdersExecution ?? {}) },
     // F5-D5: conciliação de cartões em memória (o teste do fluxo passa `backend` com as vendas dele).
     { backend: inMemoryCardReconBackend(), ownerBusinessUnitIds: async () => [], ...(options.cardReconciliation ?? {}) },
+    // F5-C5: devolução de compra sobre um recebimento em memória vazio, sem porta financeira (o teste da rota passa o backend do cenário dele).
+    (() => {
+      const ledgerRepository = new InMemoryStockLedgerRepository();
+      return { backend: inMemoryPurchaseReturnBackend(inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) })),
+        ...(options.purchaseReturns ?? {}) };
+    })(),
+    // F5-D6: venda offline do PDV sobre a fila falsa (sem espelho em Vendas).
+    { backend: fakeOfflineSync().backend, salesSync: async () => true, ...(options.posSync ?? {}) },
+    // F5-E4: faturamento da OS sobre o MESMO backend em memória das OS.
+    { backend: serviceOrderBackend, ...(options.serviceOrdersBilling ?? {}) },
   );
 
   return {

@@ -18,6 +18,7 @@ import {
 } from '../api/src/service-orders/index.js';
 import { validEnv } from './helpers/env.js';
 import { runDownStatementByStatement } from './helpers/f5-down-transacao.js';
+import { undoLaterF5Migrations } from './helpers/f5-downs-posteriores.js';
 import { adminCompanyScope, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { MemoryServiceOrderStorage, serviceOrderContext, syntheticPng } from './helpers/service-order-sintetico.js';
@@ -350,7 +351,12 @@ describeWithDatabase('F5-E3: OS → agenda, peças e mão de obra no PostgreSQL'
       professionalMemberId: 'tecnico-3', serviceOrderId: order.id, status: 'agendado', version: first.appointment!.version });
 
     // Outro profissional (outra chave): o antigo é cancelado e nasce outro; a repetição da 1ª chave devolve o ATIVO (o novo).
-    const swapped = await execution.scheduling.schedule(ctx(), agenda(), order.id, { ...body, professionalMemberId: 'tecnico-2', idempotencyKey: key('troca') });
+    // A troca acontece um minuto depois: com o relógio parado os dois nasceriam no mesmo instante e "o último criado"
+    // ficaria decidido pelo UUID aleatório (teste intermitente). O relógio volta logo depois da troca.
+    const before = clock.at;
+    clock.at = new Date(before.getTime() + 60_000);
+    const swapped = await execution.scheduling.schedule(ctx(), agenda(), order.id, { ...body, professionalMemberId: 'tecnico-2', idempotencyKey: key('troca') })
+      .finally(() => { clock.at = before; });
     expect(swapped.appointment!.id).not.toBe(first.appointment!.id);
     expect((await execution.scheduling.schedule(ctx(), agenda(), order.id, body)).appointment).toMatchObject({ id: swapped.appointment!.id, status: 'agendado',
       professionalMemberId: 'tecnico-2' });
@@ -460,6 +466,8 @@ describeWithDatabase('F5-E3: OS → agenda, peças e mão de obra no PostgreSQL'
   it('ciclo up → down → up numa transação desfeita no fim (o dado da execução sai antes, só nela)', async () => {
     await admin.query('BEGIN');
     try {
+      // Junção O6: a venda de origem OS (E4) sai antes ('bill' no CHECK de operation da chave de repetição da OS).
+      expect(await undoLaterF5Migrations(admin, '000850')).toEqual(['20261213001050_f5_venda_origem_os.sql']);
       for (const table of ['service_order_part_movements', 'service_order_labor_entries', 'service_order_requests']) {
         await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       }

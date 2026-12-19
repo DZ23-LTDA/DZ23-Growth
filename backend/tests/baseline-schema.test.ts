@@ -188,6 +188,10 @@ const FORWARD_MIGRATIONS = [
   '20261213000800_f5_compra_a_pagar_e_custo.sql', // F5-C4: f5-compra-a-pagar-migration.test.ts, f5-compra-a-pagar.integration.test.ts
   '20261213000850_f5_os_pecas_mao_de_obra.sql', // F5-E3: f5-os-pecas-mao-de-obra-migration.test.ts, f5-os-pecas-mao-de-obra.integration.test.ts
   '20261213000870_f5_conciliacao_cartoes.sql', // F5-D5: f5-conciliacao-cartoes-migration.test.ts, f5-conciliacao-cartoes.integration.test.ts
+  '20261213000900_f5_devolucao_compra.sql', // F5-C5: f5-devolucao-compra-migration.test.ts, f5-devolucao-compra.integration.test.ts
+  '20261213001000_f5_sincronizacao_offline.sql', // F5-D6: f5-sincronizacao-offline-migration.test.ts, f5-sincronizacao-offline.integration.test.ts
+  '20261213001050_f5_venda_origem_os.sql', // F5-E4: f5-venda-origem-os-migration.test.ts, f5-venda-origem-os.integration.test.ts
+  '20261213001100_f5_evento_contabil_estoque.sql', // F5-H1: f5-evento-contabil-estoque-migration.test.ts, f5-evento-contabil-estoque.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

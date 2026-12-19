@@ -241,7 +241,9 @@ describeWithDatabase('F5-B1: razão de estoque v2 no Postgres real', () => {
       // Junção O3: as três migrações da onda 3 que apontam para o razão v2 (B4, B3, C2) saem antes, na ordem inversa.
       // Junção O4: entrada por XML (C3), ficha técnica e produção (B6) e inventário (B5) saem antes, também na ordem inversa.
       // Junção O5: a conta a pagar e o último custo (C4) saem primeiro (FK do alerta para o recebimento).
+      // Junção O6: a devolução de compra (C5) sai antes de todas (FK da devolução para o recebimento, o depósito e o lote).
       expect(await undoLaterF5Migrations(admin, '000200')).toEqual([
+        '20261213000900_f5_devolucao_compra.sql',
         '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000650_f5_ficha_tecnica_producao.sql', '20261213000600_f5_inventario.sql',
         '20261213000550_f5_transferencias.sql', '20261213000520_f5_alertas_validade.sql', '20261213000500_f5_recebimentos.sql', '20261213000370_f5_razao_subtransacao.sql',
       ]);

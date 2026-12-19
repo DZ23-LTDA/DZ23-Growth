@@ -99,6 +99,11 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
         throw new SalesError('SALES_SOURCE_ALREADY_CONVERTED');
       }
     }
+    // F5-E4: uma venda viva por OS (como o índice uq_sales_documents_service_order).
+    if (prepared.serviceOrderId !== undefined && !cancelled.has(prepared.status)
+      && stored.some((row) => row.doc.serviceOrderId === prepared.serviceOrderId && !cancelled.has(row.doc.status))) {
+      throw new SalesError('SALES_SERVICE_ORDER_ALREADY_BILLED');
+    }
     const now = this.tick();
     const doc = materialize(prepared, id, now, now);
     this.state.documents.set(id, { scopeKey: key, doc, legacySource: prepared.legacySource });
@@ -121,6 +126,15 @@ export class InMemorySalesRepository implements SalesRepository<InMemorySalesTra
     const source = sourceDocumentId.toLowerCase();
     const row = [...this.state.documents.values()].find((candidate) => candidate.scopeKey === key
       && candidate.doc.sourceDocumentId === source && candidate.doc.kind === kind && !cancelled.has(candidate.doc.status));
+    return row ? structuredClone(row.doc) : null;
+  }
+
+  async findActiveByServiceOrder(scope: SalesScope, serviceOrderId: string): Promise<SalesDocument | null> {
+    const key = scopeKey(scope);
+    if (!isUuid(serviceOrderId)) return null;
+    const order = serviceOrderId.toLowerCase();
+    const row = [...this.state.documents.values()].find((candidate) => candidate.scopeKey === key
+      && candidate.doc.serviceOrderId === order && !cancelled.has(candidate.doc.status));
     return row ? structuredClone(row.doc) : null;
   }
 

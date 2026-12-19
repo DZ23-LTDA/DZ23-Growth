@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { crossesMinimumStock, expandInventoryStockItems, InventoryStockService } from '../api/src/inventory/inventory-stock.service.js';
-import { InMemoryStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
+import { InMemoryStockLedgerRepository, NoopInventoryAccountingPort, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 
 import type { InventoryStockLedger, StockProductRow } from '../api/src/inventory/inventory-stock.service.js';
 import type { DatabaseService } from '../api/src/database/index.js';
@@ -64,7 +64,9 @@ function setup(catalog: Row[] = [catalogRow], kits: Row[] = []) {
   const repository = new InMemoryStockLedgerRepository();
   for (const row of catalog) repository.seedProduct(scope, { productId: String(row.id), name: String(row.name), type: row.type === 'servico' ? 'servico' : row.type === 'kit' ? 'kit' : 'produto' });
   repository.seedBusinessUnit(scope, { id: UNIT_ID, code: 'LOJA1', name: 'Loja 1' });
-  const ledger: InventoryStockLedger = { service: new StockLedgerService(repository, { today: () => '2026-12-13' }), repository };
+  // Junção F5 onda 6: o razão grava o fato contábil por padrão (H1). Aqui a transação é o banco FALSO (tem execute: o gravador
+  // iria ao SQL) sobre o razão em memória: o fato contábil fica desligado (provado em inventory-accounting-events.test.ts).
+  const ledger: InventoryStockLedger = { service: new StockLedgerService(repository, { today: () => '2026-12-13', accounting: new NoopInventoryAccountingPort() }), repository };
   const fake = new FakeCatalogDb(catalog, kits);
   const db = fake as unknown as DatabaseClient;
   /** Saldo inicial pelo próprio razão (entrada com custo), no depósito padrão da unidade (ou da empresa). */

@@ -21,7 +21,9 @@ export type SalesErrorCode =
   | 'SALES_SALESPERSON_NOT_FOUND'
   | 'SALES_PRICE_LIST_NOT_FOUND'
   | 'SALES_TOTALS_MISMATCH'
-  | 'SALES_SETTINGS_INVALID';
+  | 'SALES_SETTINGS_INVALID'
+  // F5-E4: a OS já tem uma venda viva.
+  | 'SALES_SERVICE_ORDER_ALREADY_BILLED';
 
 const messages: Record<SalesErrorCode, string> = {
   SALES_INVALID: 'Documento de venda inválido: confira cliente, número, estado, origem e o tamanho dos textos.',
@@ -46,6 +48,7 @@ const messages: Record<SalesErrorCode, string> = {
   SALES_SALESPERSON_NOT_FOUND: 'Vendedor não encontrado nesta empresa. Escolha um vendedor da lista.',
   SALES_PRICE_LIST_NOT_FOUND: 'Tabela de preço não encontrada nesta empresa. Escolha uma tabela da lista.',
   SALES_TOTALS_MISMATCH: 'Os valores do documento não fecham (itens, desconto, frete e parcelas). Revise e salve de novo.',
+  SALES_SERVICE_ORDER_ALREADY_BILLED: 'Esta ordem de serviço já foi faturada: abra a venda dela em vez de faturar de novo.',
   SALES_SETTINGS_INVALID: 'Configuração de venda inválida: desconto máximo de 0 % a 100 %, validade de 1 a 3.650 dias, de 1 a 120 parcelas, intervalo de 0 a 365 dias e rodapé de até 2.000 caracteres.',
 };
 

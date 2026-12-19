@@ -228,7 +228,7 @@ describeWithDatabase('junção F5 onda 1: classe de guarda ordem_servico e LGPD 
     try {
       // Junção F5 onda 2: o agendamento da E2 (000400) aponta a OS (o TRUNCATE recusa); o down dela roda antes, nesta
       // transação desfeita.
-      expect(await undoLaterF5Migrations(admin, '000350')).toEqual(['20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql']);
+      expect(await undoLaterF5Migrations(admin, '000350')).toEqual(['20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql']);
       for (const table of OS_TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       await admin.query(`TRUNCATE ${OS_TABLES.map((table) => `public.${table}`).join(', ')}`);
       for (const table of OS_TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);

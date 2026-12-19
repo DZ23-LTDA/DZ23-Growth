@@ -21,6 +21,7 @@ import {
 } from '../api/src/pos/tef/index.js';
 import { startTefSimulator, type TefSimulator } from '../scripts/simuladores/tef-simulador.js';
 import { validEnv } from './helpers/env.js';
+import { undoLaterF5Migrations } from './helpers/f5-downs-posteriores.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
@@ -519,6 +520,8 @@ describeWithDatabase('F5-D4: transações de cartão do PDV (Postgres real)', ()
       const refused = await errorOf(admin.query(downSql));
       expect(refused.message).toMatch(/^DZ23_F5_TEF_DOWN_HAS_ROWS:/u);
       await admin.query('ROLLBACK TO SAVEPOINT recusa');
+      // Junção O6: a venda offline (D6) sai antes (o CHECK do corpo offline usa a função do detector de cartão desta migração).
+      expect(await undoLaterF5Migrations(admin, '000450')).toEqual(['20261213001000_f5_sincronizacao_offline.sql']);
       await admin.query('ALTER TABLE public.pos_card_transactions DISABLE TRIGGER USER');
       await admin.query('ALTER TABLE public.pos_card_transactions NO FORCE ROW LEVEL SECURITY');
       await admin.query('DELETE FROM public.pos_card_transactions');
