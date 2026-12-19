@@ -9,7 +9,7 @@ import type { RouteAccessFragment } from './index.js';
  * sem a ação recebe 403 ACCESS_* antes de qualquer leitura que revele existência. Depois, com o registro: nota de outra
  * empresa → 404 igual à inexistente; pedido de unidade fora do alcance ou de outro dono com "só os seus" → 404 do pedido;
  * depósito de unidade fora do alcance → 422 igual ao inexistente; nota já entrada → 409 (o recebimento só aparece para quem
- * o vê).
+ * o vê). F5-H2: a nota recebida não tem dono na empresa — "só os seus" recebe 403 ACCESS_OWN_ONLY nas três rotas.
  */
 export const purchaseXmlEntryRouteAccess: RouteAccessFragment = {
   name: 'f5-entrada-xml',

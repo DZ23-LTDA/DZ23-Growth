@@ -45,6 +45,8 @@ type FactsRow = {
  * As tabelas `fin_*` não têm demonstração; o RLS por empresa vale (sem escopo de conta: o fato é da empresa).
  * F4-PEND-SRV (I7): emissão configurada = emissor fiscal com conexão validada (open_notas_br ou Focus) E certificado A1 ativo
  * (o último de um estabelecimento ativo, sem remoção e dentro da validade), como a guarda da emissão o enxerga.
+ * FIX-O7 (P-a): compra = pedido de compra da F5 (`purchase_orders`, qualquer situação; a tabela não tem demonstração); o
+ * registro antigo (`workspace_records`, recurso `purchases`) continua valendo como alternativa até a L1.
  */
 export class PostgresMissionsRepository implements MissionsRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -101,7 +103,9 @@ export class PostgresMissionsRepository implements MissionsRepository {
             WHERE p.tenant_id = ${tenantId} AND p.company_id = ${companyId}
               AND p.status = 'concluida' AND p.deleted_at IS NULL) AS has_pos_sale,
           EXISTS (SELECT 1 FROM real_records r WHERE r.resource = 'calendar') AS has_calendar_event,
-          EXISTS (SELECT 1 FROM real_records r WHERE r.resource = 'purchases') AS has_purchase,
+          (EXISTS (SELECT 1 FROM public.purchase_orders po
+             WHERE po.tenant_id = ${tenantId} AND po.company_id = ${companyId})
+           OR EXISTS (SELECT 1 FROM real_records r WHERE r.resource = 'purchases')) AS has_purchase,
           (EXISTS (SELECT 1 FROM public.evolution_tenant_instances e
              WHERE e.tenant_id::text = ${tenantId} AND e.company_id::text = ${companyId}
                AND e.deleted_at IS NULL AND e.connection_state = 'open')

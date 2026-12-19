@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { requireAccess } from '../access-control/require-access.js';
+import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook } from '../audit-trail/audit-writer.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
@@ -32,6 +32,18 @@ export function purchaseAccessFirst(resource: AccessResource, action: AccessActi
   return async (request: FastifyRequest): Promise<void> => {
     purchaseSession(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
     await requireAccess(request, { resource, action });
+  };
+}
+
+/**
+ * F5-H2: barreira antes do corpo para dado ou ação da EMPRESA INTEIRA, sem dono por registro (regra de alçada, custo de
+ * compra e alertas de custo, entrada pela nota recebida): como `purchaseAccessFirst` e, se toda concessão da ação for "só os
+ * seus", 403 ACCESS_OWN_ONLY (falha fechada: não há o que filtrar).
+ */
+export function purchaseCompanyWideAccessFirst(resource: AccessResource, action: AccessAction) {
+  return async (request: FastifyRequest): Promise<void> => {
+    purchaseSession(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
+    await requireCompanyWideAccess(request, { resource, action });
   };
 }
 

@@ -117,7 +117,8 @@ describe('F5-E1: rotas da ordem de serviço', () => {
       .filter((route) => route.method !== 'HEAD' && route.path.startsWith('/api/service-orders') && !execution.has(`${route.method} ${route.path}`))
       .map((route) => `${route.method} ${route.path}`).sort();
     expect(registered).toEqual(Object.keys(serviceOrdersRouteAccess.routes).sort());
-    expect(registered).toHaveLength(17);
+    // FIX-O7 (P-b): +1, GET /api/service-orders/technicians (técnicos da empresa para o formulário da OS).
+    expect(registered).toHaveLength(18);
   });
 
   it('perfil sem permissão recebe 403 antes de ler o corpo (corpo inválido, id inexistente: sempre 403)', async () => {
@@ -345,5 +346,60 @@ describe('F5-E1: rotas da ordem de serviço', () => {
     expect(templates.templates).toHaveLength(1);
     const answered = await fixture.send('tecnico-1', 'PUT', `/api/service-orders/${order.id}/checklist`, { templateId: data(template).template.id, answers: [{ itemKey: 'liga', value: true }] });
     expect([answered.statusCode, data(answered).order.checklist[0].value]).toEqual([200, true]);
+  });
+});
+
+/*
+ * FIX-O7 lote A (P-b, servidor): a OS escolhe o técnico pelo NOME (antes, "código do membro" digitado) e o detalhe mostra o nome.
+ *   GET /api/service-orders/technicians   ordens de serviço: ver   { items: [{ id, name }] } — membros ativos da empresa, por nome e id;
+ *   detalhe da OS: `technicianName` (null sem técnico ou quando o nome não é conhecido).
+ * Dado pessoal mínimo: só id e nome (sem e-mail, telefone, documento ou papel). Cadastro de trabalho: visível sem filtro.
+ */
+describe('FIX-O7 (P-b): técnicos da OS', () => {
+  const named = async () => {
+    const fixture = await buildFixture();
+    fixture.backend.repository.addMember(SCOPE, 'tecnico-1', 'Técnica Ana SINTETICO');
+    fixture.backend.repository.addMember(SCOPE, 'tecnico-2', 'Bruno Técnico SINTETICO');
+    fixture.backend.repository.addMember(SCOPE, 'admin-1', 'Administradora SINTETICO');
+    // Mesma pessoa com outro nome na OUTRA empresa: nunca aparece aqui.
+    fixture.backend.repository.addMember(OTHER_COMPANY, 'vendedor-9', 'Pessoa da empresa B SINTETICO');
+    return fixture;
+  };
+
+  it('lista só os membros ativos desta empresa, por nome e id, só com id e name', async () => {
+    const fixture = await named();
+    const response = await fixture.send('tecnico-1', 'GET', '/api/service-orders/technicians');
+    expect(response.statusCode).toBe(200);
+    const items = data(response).items as Array<{ id: string; name: string }>;
+    expect(items.every((item) => Object.keys(item).sort().join(',') === 'id,name')).toBe(true);
+    expect(items.map((item) => item.name)).toEqual([...items.map((item) => item.name)].sort((a, b) => a.localeCompare(b, 'pt-BR')));
+    expect(items.find((item) => item.id === 'tecnico-1')?.name).toBe('Técnica Ana SINTETICO');
+    expect(items.find((item) => item.id === 'tecnico-2')?.name).toBe('Bruno Técnico SINTETICO');
+    expect(items.map((item) => item.id)).not.toContain('vendedor-9');
+    expect(response.body).not.toMatch(/@|email|phone|telefone|document|role/iu);
+    expect(fixture.app.routePolicyInventory.some((route) => route.method === 'GET' && route.path === '/api/service-orders/technicians')).toBe(true);
+    expect(serviceOrdersRouteAccess.routes['GET /api/service-orders/technicians']).toMatchObject({ kind: 'profile', checks: [['service_orders', 'view']], probe: 'deny' });
+  });
+
+  it('sem service_orders: ver → 403 antes de qualquer leitura (consulta inválida também); consulta desconhecida de quem vê → 400', async () => {
+    const fixture = await named();
+    for (const url of ['/api/service-orders/technicians', '/api/service-orders/technicians?email=1']) {
+      const denied = await fixture.send('comprador-1', 'GET', url);
+      expect([denied.statusCode, errorCode(denied.body)], url).toEqual([403, 'ACCESS_ACTION_DENIED']);
+    }
+    const bad = await fixture.send('tecnico-1', 'GET', '/api/service-orders/technicians?email=1');
+    expect([bad.statusCode, errorCode(bad.body)]).toEqual([400, 'VALIDATION_ERROR']);
+  });
+
+  it('o detalhe da OS traz technicianName (o nome, nunca o id no lugar); sem técnico → null', async () => {
+    const fixture = await named();
+    const withTech = await fixture.openDirect({ technicianMemberId: 'tecnico-1' }, 'chave-rota-nome-tecnico-sintetico');
+    const detail = data(await fixture.send('admin-1', 'GET', `/api/service-orders/${withTech.id}`)).order;
+    expect(detail).toMatchObject({ technicianMemberId: 'tecnico-1', technicianName: 'Técnica Ana SINTETICO' });
+    const without = await fixture.openDirect({ technicianMemberId: null }, 'chave-rota-sem-tecnico-sintetico');
+    expect(data(await fixture.send('admin-1', 'GET', `/api/service-orders/${without.id}`)).order.technicianName).toBeNull();
+    // Editar o técnico devolve o nome do novo na mesma resposta.
+    const edited = await fixture.send('admin-1', 'PATCH', `/api/service-orders/${withTech.id}`, { expectedVersion: detail.version, technicianMemberId: 'tecnico-2' });
+    expect([edited.statusCode, data(edited).order.technicianName]).toEqual([200, 'Bruno Técnico SINTETICO']);
   });
 });

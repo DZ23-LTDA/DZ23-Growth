@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { BadgePercent, FileCheck2, FileUp, ScrollText, ShieldCheck, UserCog, Wallet } from "lucide-react";
+import { BadgePercent, Boxes, FileCheck2, FileUp, ScrollText, ShieldCheck, UserCog, Wallet } from "lucide-react";
 import { FINANCE_SETTINGS_PATH } from "@/features/finance-settings/paths";
 import { FISCAL_SETUP_PATH } from "@/features/fiscal/paths";
 import { IMPORT_DATA_PATH } from "@/features/imports/paths";
@@ -49,6 +49,8 @@ export const ACCESS_PROFILES_PATH = "/dashboard/configuracoes/usuarios-e-perfis"
 export const AUDIT_PATH = "/dashboard/configuracoes/auditoria";
 export const SALES_SETTINGS_PATH = "/dashboard/configuracoes/vendas";
 export const PRIVACY_REQUESTS_PATH = "/dashboard/configuracoes/privacidade-titulares";
+/** F5-F2 (junção da onda 7): Configurações › Estoque (depósitos e o padrão de venda). */
+export const INVENTORY_SETTINGS_PATH = "/dashboard/configuracoes/estoque";
 
 export const SETTINGS_PAGE_LINKS: readonly SettingsPageLink[] = [
   {
@@ -96,6 +98,16 @@ export const SETTINGS_PAGE_LINKS: readonly SettingsPageLink[] = [
     icon: FileCheck2,
     group: "Operação",
     access: { resource: "fiscal_setup", action: "view" },
+  },
+  {
+    // F5-F2 (junção da onda 7): depósitos da empresa e o depósito padrão de venda. Ver exige inventory.view (a rota); criar,
+    // renomear, trocar o padrão e desativar exigem inventory.edit (o servidor confere).
+    id: "estoque",
+    label: "Estoque",
+    to: INVENTORY_SETTINGS_PATH,
+    icon: Boxes,
+    group: "Operação",
+    access: { resource: "inventory", action: "view" },
   },
   {
     // F2-H4: fila de pedidos do titular (LGPD art. 18). Ver exige privacy_requests.view (a rota);

@@ -1,275 +1,183 @@
-import { useMemo, useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
+
+import { PageHeader } from "@/components/ds/PageHeader";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { CrudTable, StatusPill } from "@/components/common/CrudTable";
-import { EntityFormDialog, type FieldDef } from "@/components/common/EntityFormDialog";
-import { type PurchaseOrder, type PurchaseStatus, type PurchaseEvent } from "@/stores/purchasesStore";
-import { usePageTitle } from "@/hooks/usePageTitle";
-import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
-import { usePartyClients } from "@/features/parties/lookups";
-import { isoDateFromToday, useCreatePurchasePayable, type PurchasePayableInput } from "@/features/finance/purchase-payable";
-import { useCatalogProducts } from "@/features/catalog/lookups";
-import { usePurchasesHooks } from "@/services/hooks";
-import { useRegisterMovement } from "@/services/hooks/useInventory";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAccess } from "@/features/access/useAccess";
 import { FISCAL_RECEIVED_PATH } from "@/features/fiscal/paths";
+import type { ReceivedNote } from "@/features/fiscal/received/api";
+import { ApprovalRuleDialog } from "@/features/purchases/ApprovalRuleDialog";
+import { OrderDetail } from "@/features/purchases/OrderDetail";
+import { OrderForm } from "@/features/purchases/OrderForm";
+import { OrdersList } from "@/features/purchases/OrdersList";
+import { QuotationCompare } from "@/features/purchases/QuotationCompare";
+import { QuotationForm } from "@/features/purchases/QuotationForm";
+import { QuotationsList } from "@/features/purchases/QuotationsList";
+import { ReceivedNotesList } from "@/features/purchases/ReceivedNotesList";
+import { ReceiptForm } from "@/features/purchases/ReceiptForm";
+import { ReceiptsList } from "@/features/purchases/ReceiptsList";
+import { ReturnDetail } from "@/features/purchases/ReturnDetail";
+import { ReturnDialog } from "@/features/purchases/ReturnDialog";
+import { ReturnsList } from "@/features/purchases/ReturnsList";
+import { XmlEntryWizard } from "@/features/purchases/XmlEntryWizard";
+import { purchaseErrorInfo, type PurchaseOrder } from "@/features/purchases/api";
+import { useStartReceipt } from "@/features/purchases/hooks";
+import { buildPurchaseTabs, isPurchaseTabId, type PurchaseTabId } from "@/features/purchases/tabs";
+import { RECORD_PARAM, NEW_RECORD_PARAM, useRecordFromUrl } from "@/features/search/useRecordFromUrl";
+import { usePageTitle } from "@/hooks/usePageTitle";
+import { createIdempotencyKeeper } from "@/lib/idempotency";
 
-const STATUSES: PurchaseStatus[] = ["Rascunho", "Enviado", "Recebido", "Cancelado"];
-const tone = (s: PurchaseStatus) => s === "Recebido" ? "green" : s === "Cancelado" ? "red" : s === "Enviado" ? "blue" : "gray";
-const fmt = (v: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
-const now = () => new Date().toISOString();
+/** Parâmetro da URL que pede uma aba ao abrir a página (`?aba=notas`). */
+const TAB_PARAM = "aba";
+/** Junção da onda 7: parâmetro que abre um recebimento (o kardex do estoque aponta para `?aba=recebimentos&recebimento=<id>`). */
+const RECEIPT_PARAM = "recebimento";
+/** P-d (auditoria O7): parâmetro que abre uma devolução (`?aba=devolucoes&devolucao=<id>`, para o kardex e links). */
+const RETURN_PARAM = "devolucao";
+const NO_RECORDS: readonly PurchaseOrder[] = [];
 
+/**
+ * F5-F1 — Compras: pedidos (com aprovação), cotações, recebimentos com conferência, entrada pela nota do fornecedor (XML) e
+ * devolução. Total, custo, saldo e a decisão de cada etapa vêm do servidor; a tela só mostra e pede a confirmação.
+ *
+ * Ligações (auditoria O7): `?registro=<id>` (busca global) abre o pedido pelo id, sem depender da primeira página da lista
+ * (P-a); quem chega por um link volta para a aba Pedidos mesmo depois de ter clicado em outra aba (G-07).
+ */
 export function PurchasesPage() {
   usePageTitle("Compras");
-  const listQuery = usePurchasesHooks.useList();
-  const { data: itemsData = [], isLoading } = listQuery;
   const { can } = useAccess();
-  const items = itemsData as PurchaseOrder[];
-  const createPurchaseMutation = usePurchasesHooks.useCreate();
-  const createPurchase = Object.assign(
-    (data: Partial<PurchaseOrder>) => createPurchaseMutation.mutate(data),
-    createPurchaseMutation,
-  );
-  const updatePurchaseMutation = usePurchasesHooks.useUpdate();
-  const updatePurchase = Object.assign(
-    (id: string, patch: Partial<PurchaseOrder>) => updatePurchaseMutation.mutate({ id, patch }),
-    updatePurchaseMutation,
-  );
-  const removePurchaseMutation = usePurchasesHooks.useRemove();
-  const removePurchase = Object.assign((id: string) => removePurchaseMutation.mutate(id), removePurchaseMutation);
+  const [params, setParams] = useSearchParams();
+  const tabs = buildPurchaseTabs(can);
+  const [chosen, setChosen] = useState<PurchaseTabId | null>(null);
+  const requested = params.get(TAB_PARAM);
+  const preferred: PurchaseTabId = isPurchaseTabId(requested) ? requested : "pedidos";
+  const wanted = chosen ?? preferred;
+  const activeId: PurchaseTabId = tabs.some((tab) => tab.id === wanted) ? wanted : (tabs[0]?.id ?? "pedidos");
+  const selectTab = (id: PurchaseTabId) => {
+    setChosen(id);
+    if (params.get(TAB_PARAM)) setParams((current) => { const next = new URLSearchParams(current); next.delete(TAB_PARAM); return next; }, { replace: true });
+  };
 
-  // F1-FIX9: listas do formulário só para quem as vê (um 403 abria o aviso global "Acesso restrito").
-  // F2-I4: o fornecedor vinculado vem do cadastro de fornecedores (`/api/parties?role=supplier`) e o
-  // produto do catálogo novo (`/api/catalog/items`).
-  const { data: suppliers = [] } = usePartyClients("supplier", { enabled: can("suppliers") });
-  const { data: products = [] } = useCatalogProducts({ enabled: can("products"), type: ["produto", "kit"] });
-  const createPayable = useCreatePurchasePayable();
-  const payableOf = (p: PurchaseOrder): PurchasePayableInput => ({
-    purchaseId: p.id,
-    number: p.number,
-    productName: p.productName,
-    ...(p.supplierId ? { supplierId: p.supplierId } : {}),
-    totalCents: Math.round(p.quantity * p.unitCost * 100),
-    dueDate: isoDateFromToday(14),
-    competenceDate: isoDateFromToday(0),
-  });
-  const registerMovement = useRegisterMovement();
-
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [open, setOpen] = useState(false);
+  const [orderId, setOrderId] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<PurchaseOrder | null>(null);
-  const [timelineOf, setTimelineOf] = useState<PurchaseOrder | null>(null);
+  const [quotationFormOpen, setQuotationFormOpen] = useState(false);
+  const [quotationId, setQuotationId] = useState<string | null>(null);
+  const [receiptId, setReceiptId] = useState<string | null>(() => params.get(RECEIPT_PARAM));
+  const closeReceipt = () => {
+    setReceiptId(null);
+    if (params.get(RECEIPT_PARAM)) setParams((current) => { const next = new URLSearchParams(current); next.delete(RECEIPT_PARAM); return next; }, { replace: true });
+  };
+  const [returnId, setReturnId] = useState<string | null>(() => params.get(RETURN_PARAM));
+  const closeReturn = () => {
+    setReturnId(null);
+    if (params.get(RETURN_PARAM)) setParams((current) => { const next = new URLSearchParams(current); next.delete(RETURN_PARAM); return next; }, { replace: true });
+  };
+  const [returnReceiptId, setReturnReceiptId] = useState<string | null>(null);
+  const [xmlNote, setXmlNote] = useState<ReceivedNote | null>(null);
+  const [ruleOpen, setRuleOpen] = useState(false);
+  const startReceipt = useStartReceipt();
+  const receiptKeys = useRef(createIdempotencyKeeper("compra-recebimento-inicio"));
 
-  // F1-G3: a paleta abre o pedido achado (`?registro=`); o menu "Novo" pede o formulário (`?novo=1`).
+  const openNewOrder = () => { setEditing(null); setFormOpen(true); };
+
+  // G-07: `?novo=1` (menu Novo) leva para a aba Pedidos, mesmo que a pessoa já tenha escolhido outra aba.
+  const wantsNew = params.get(NEW_RECORD_PARAM) === "1";
+  useEffect(() => {
+    if (wantsNew) setChosen("pedidos");
+  }, [wantsNew]);
   useRecordFromUrl({
-    records: items,
-    ready: !isLoading,
-    onOpen: (order) => { setEditing(order); setOpen(true); },
-    onCreate: () => { setEditing(null); setOpen(true); },
+    // `?registro=` é tratado abaixo (pelo id, P-a); aqui só o `?novo=1`.
+    records: NO_RECORDS,
+    ready: false,
+    onOpen: () => undefined,
+    onCreate: openNewOrder,
     createResource: "purchases",
   });
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((i) => {
-      const mq = !q || i.number.toLowerCase().includes(q) || i.supplier.toLowerCase().includes(q);
-      const ms = statusFilter === "all" || i.status === statusFilter;
-      return mq && ms;
-    });
-  }, [items, search, statusFilter]);
+  // P-a + G-07: `?registro=<id>` abre o pedido buscando-o pelo id (o detalhe faz `GET /api/purchases/orders/:id` e mostra
+  // "não encontrado" quando o pedido não existe ou está fora do perfil), volta para a aba Pedidos e sai do endereço.
+  const recordId = params.get(RECORD_PARAM);
+  useEffect(() => {
+    if (!recordId) return;
+    setOrderId(recordId);
+    setChosen("pedidos");
+    setParams((current) => { const next = new URLSearchParams(current); next.delete(RECORD_PARAM); return next; }, { replace: true });
+  }, [recordId, setParams]);
 
-  const appendTimeline = (p: PurchaseOrder, e: PurchaseEvent, patch: Partial<PurchaseOrder> = {}) => {
-    updatePurchase.mutate({ id: p.id, patch: { ...patch, timeline: [...(p.timeline ?? []), e] } });
-  };
+  // P-d: `?devolucao=<id>` (kardex do estoque) abre o detalhe da devolução na aba Devoluções.
+  const linkedReturnId = params.get(RETURN_PARAM);
+  useEffect(() => {
+    if (!linkedReturnId) return;
+    setReturnId(linkedReturnId);
+    setChosen("devolucoes");
+  }, [linkedReturnId]);
 
-  const approve = async (p: PurchaseOrder) => {
-    const total = p.quantity * p.unitCost;
-    let inv: { id: string };
+  const receive = async (order: PurchaseOrder) => {
     try {
-      inv = await createPayable.mutateAsync(payableOf(p));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Não foi possível gerar a conta a pagar. Tente de novo.");
-      return;
-    }
-    appendTimeline(p, { at: now(), kind: "finance", message: `Conta a pagar criada (${fmt(total)})` }, {
-      status: "Enviado",
-      approvedAt: now(),
-      invoiceId: inv.id,
-    });
-    toast.success("Compra aprovada — conta a pagar gerada");
-  };
-
-  const receive = async (p: PurchaseOrder) => {
-    // Primeiro a conta a pagar (se ainda não havia): se o financeiro recusar, o estoque não se mexe.
-    let extraPatch: Partial<PurchaseOrder> = { status: "Recebido", receivedAt: now() };
-    let invMsg = "Sem produto vinculado — estoque não movimentado";
-    if (p.productId) invMsg = `Entrada de ${p.quantity} un no estoque`;
-    if (!p.invoiceId) {
-      let inv: { id: string };
-      try {
-        inv = await createPayable.mutateAsync(payableOf(p));
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Não foi possível gerar a conta a pagar. Tente de novo.");
-        return;
-      }
-      extraPatch = { ...extraPatch, invoiceId: inv.id };
-    }
-    if (p.productId) {
-      // F2-I4: o saldo sobe pela movimentação de entrada (o servidor grava o estoque). Antes a tela
-      // também regravava `stock` no produto antigo, contando a entrada duas vezes.
-      registerMovement.mutate({
-        productId: p.productId,
-        type: "entrada",
-        quantity: p.quantity,
-        reason: `Recebimento compra ${p.number}`,
-        reference: p.id,
+      const result = await startReceipt.mutateAsync({
+        idempotencyKey: receiptKeys.current.keyFor(order.id),
+        purchaseOrderId: order.id,
+        supplierPartyId: order.supplierPartyId,
+        locationId: order.locationId,
       });
+      receiptKeys.current.reset();
+      setOrderId(null);
+      setReceiptId(result.receipt.id);
+    } catch (error) {
+      toast.error("Não foi possível iniciar o recebimento", { description: purchaseErrorInfo(error).message });
     }
-    updatePurchase.mutate({
-      id: p.id,
-      patch: {
-        ...extraPatch,
-        timeline: [
-          ...(p.timeline ?? []),
-          { at: now(), kind: "inventory", message: invMsg },
-          { at: now(), kind: "received", message: "Compra recebida" },
-        ],
-      },
-    });
-    toast.success("Compra recebida — estoque e financeiro atualizados");
   };
 
-  const cancel = (p: PurchaseOrder) => {
-    appendTimeline(p, { at: now(), kind: "status", message: "Compra cancelada" }, { status: "Cancelado" });
-    toast.success("Compra cancelada");
-  };
+  const canCreate = can("purchases", "create");
+  const actions = (
+    <>
+      {can("fiscal_received") ? <Button asChild variant="outline"><Link to={FISCAL_RECEIVED_PATH}>Notas fiscais recebidas</Link></Button> : null}
+      {activeId === "pedidos" && can("settings", "edit") ? <Button type="button" variant="outline" onClick={() => setRuleOpen(true)}>Alçada de aprovação</Button> : null}
+      {activeId === "pedidos" && canCreate ? <Button type="button" onClick={openNewOrder}>Novo pedido</Button> : null}
+      {activeId === "cotacoes" && canCreate ? <Button type="button" onClick={() => setQuotationFormOpen(true)}>Nova cotação</Button> : null}
+    </>
+  );
 
   return (
-    <>
-      {can("fiscal_received", "view") ? (
-        <p className="mb-3 text-sm text-muted-foreground">
-          Notas dos fornecedores?{" "}
-          <Link to={FISCAL_RECEIVED_PATH} className="font-medium text-primary underline underline-offset-4 focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Notas fiscais recebidas</Link>
-        </p>
-      ) : null}
-      <CrudTable<PurchaseOrder>
-        title="Compras"
-        description="Pedidos a fornecedores integrados a Financeiro, Estoque e Contatos."
-        query={listQuery}
-        canCreate={can("purchases", "create")}
-        items={filtered}
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Buscar por número ou fornecedor"
-        isFiltered={search.trim().length > 0 || statusFilter !== "all"}
-        emptyTitle="Nenhum pedido de compra registrado"
-        emptyDescription="Crie um pedido para acompanhar fornecedores, status e recebimento."
-        emptyFilteredTitle="Nenhum resultado para esse filtro"
-        createLabel="Novo pedido"
-        filters={
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Todos status</SelectItem>
-              {STATUSES.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
-            </SelectContent>
-          </Select>
-        }
-        onCreate={() => { setEditing(null); setOpen(true); }}
-        onEdit={(i) => { setEditing(i); setOpen(true); }}
-        onDelete={(i) => removePurchase.mutate(i.id)}
-        extraActions={(i) => (
-          <>
-            <Button size="sm" variant="ghost" onClick={() => setTimelineOf(i)}>Timeline</Button>
-            {i.status === "Rascunho" && <Button size="sm" variant="ghost" onClick={() => approve(i)}>Aprovar</Button>}
-            {(i.status === "Rascunho" || i.status === "Enviado") && (
-              <Button size="sm" variant="ghost" onClick={() => receive(i)}>Receber</Button>
-            )}
-            {i.status !== "Recebido" && i.status !== "Cancelado" && (
-              <Button size="sm" variant="ghost" onClick={() => cancel(i)}>Cancelar</Button>
-            )}
-          </>
-        )}
-        columns={[
-          { key: "n", header: "Número", render: (i) => <span className="font-mono text-xs">{i.number}</span> },
-          { key: "s", header: "Fornecedor", render: (i) => (
-            <span className="font-medium">{i.supplier}{i.supplierId && <span className="ml-1 text-xs text-muted-foreground">· vinculado</span>}</span>
-          ) },
-          { key: "p", header: "Produto", render: (i) => i.productName },
-          { key: "q", header: "Qtd", render: (i) => i.quantity },
-          { key: "t", header: "Total", render: (i) => fmt(i.quantity * i.unitCost) },
-          { key: "st", header: "Status", render: (i) => <StatusPill tone={tone(i.status)}>{i.status}</StatusPill> },
-        ]}
-      />
+    <div className="space-y-6">
+      <PageHeader title="Compras" description="Pedidos ao fornecedor, aprovação, recebimento com conferência, entrada pela nota e devolução." actions={actions} />
+      <Tabs value={activeId} onValueChange={(value) => selectTab(value as PurchaseTabId)}>
+        <TabsList className="h-auto flex-wrap">
+          {tabs.map((tab) => <TabsTrigger key={tab.id} value={tab.id}>{tab.label}</TabsTrigger>)}
+        </TabsList>
+        <TabsContent value="pedidos" className="mt-4">
+          {activeId === "pedidos" ? <OrdersList onOpen={(order) => setOrderId(order.id)} onNew={canCreate ? openNewOrder : undefined} /> : null}
+        </TabsContent>
+        <TabsContent value="cotacoes" className="mt-4">
+          {activeId === "cotacoes" ? <QuotationsList onOpen={(quotation) => setQuotationId(quotation.id)} onNew={canCreate ? () => setQuotationFormOpen(true) : undefined} /> : null}
+        </TabsContent>
+        <TabsContent value="recebimentos" className="mt-4">
+          {activeId === "recebimentos" ? <ReceiptsList onOpen={(receipt) => setReceiptId(receipt.id)} /> : null}
+        </TabsContent>
+        <TabsContent value="notas" className="mt-4">
+          {activeId === "notas" ? <ReceivedNotesList canEnter={canCreate} onEnter={setXmlNote} /> : null}
+        </TabsContent>
+        <TabsContent value="devolucoes" className="mt-4">
+          {activeId === "devolucoes" ? <ReturnsList canReturn={can("purchases", "approve")} onNew={setReturnReceiptId} onOpen={setReturnId} /> : null}
+        </TabsContent>
+      </Tabs>
 
-      <EntityFormDialog
-        open={open} onOpenChange={setOpen}
-        formKey={editing ? `compras:editar:${editing.id}` : "compras:novo"}
-        title={editing ? "Editar pedido" : "Novo pedido"}
-        fields={[
-          { name: "number", label: "Número", type: "text", required: true },
-          { name: "supplierId", label: "Fornecedor (cadastro)", type: "select",
-            options: [{ value: "", label: "— livre —" }, ...suppliers.map((c) => ({ value: c.id, label: `${c.company ?? c.name}` }))] },
-          { name: "supplier", label: "Fornecedor (nome livre)", type: "text", required: true },
-          { name: "productId", label: "Produto (vincular)", type: "select",
-            options: [{ value: "", label: "— livre —" }, ...products.map((p) => ({ value: p.id, label: p.name }))] },
-          { name: "productName", label: "Produto (nome livre)", type: "text", required: true },
-          { name: "quantity", label: "Quantidade", type: "number", required: true },
-          { name: "unitCost", label: "Custo unitário", type: "number", required: true },
-          { name: "status", label: "Status", type: "select", options: STATUSES.map((s) => ({ value: s, label: s })), required: true },
-        ] as FieldDef[]}
-        initial={editing ?? { status: "Rascunho", quantity: 1, unitCost: 0 }}
-        onSubmit={(v) => {
-          const supplierId = (v.supplierId as string) || undefined;
-          const productId = (v.productId as string) || undefined;
-          const linkedSupplier = supplierId ? suppliers.find((c) => c.id === supplierId) : null;
-          const linkedProduct = productId ? products.find((p) => p.id === productId) : null;
-          const data: Omit<PurchaseOrder, "id" | "createdAt"> = {
-            number: String(v.number ?? ""),
-            supplier: linkedSupplier?.company ?? linkedSupplier?.name ?? String(v.supplier ?? ""),
-            supplierId,
-            productName: linkedProduct?.name ?? String(v.productName ?? ""),
-            productId,
-            quantity: Number(v.quantity ?? 0),
-            unitCost: Number(v.unitCost ?? 0),
-            status: (v.status as PurchaseStatus) ?? "Rascunho",
-          };
-          if (editing) {
-            updatePurchase.mutate({
-              id: editing.id,
-              patch: {
-                ...data,
-                timeline: [...(editing.timeline ?? []), { at: now(), kind: "note", message: "Pedido atualizado" }],
-              },
-            });
-            toast.success("Pedido atualizado");
-          } else {
-            createPurchase.mutate({ ...data, timeline: [{ at: now(), kind: "created", message: "Pedido criado" }] });
-            toast.success("Pedido criado");
-          }
-        }}
+      <OrderDetail
+        orderId={orderId}
+        onOpenChange={(open) => { if (!open) setOrderId(null); }}
+        onEdit={(order) => { setEditing(order); setOrderId(null); setFormOpen(true); }}
+        onReceive={(order) => void receive(order)}
       />
-
-      <Dialog open={!!timelineOf} onOpenChange={(o) => !o && setTimelineOf(null)}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>Timeline · {timelineOf?.number}</DialogTitle></DialogHeader>
-          <div className="space-y-2 max-h-96 overflow-auto">
-            {(timelineOf?.timeline ?? []).length === 0 && (
-              <p className="text-sm text-muted-foreground">Nenhum evento registrado.</p>
-            )}
-            {(timelineOf?.timeline ?? []).map((e, idx) => (
-              <div key={idx} className="rounded-md border p-2 text-sm">
-                <div className="text-xs text-muted-foreground">{new Date(e.at).toLocaleString("pt-BR")} · {e.kind}</div>
-                <div>{e.message}</div>
-              </div>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
-    </>
+      <OrderForm open={formOpen} order={editing} onOpenChange={setFormOpen} onSaved={(order) => setOrderId(order.id)} />
+      <QuotationForm open={quotationFormOpen} onOpenChange={setQuotationFormOpen} onSaved={(quotation) => setQuotationId(quotation.id)} />
+      <QuotationCompare quotationId={quotationId} onOpenChange={(open) => { if (!open) setQuotationId(null); }} onOrdersCreated={(created) => { if (created[0]) { selectTab("pedidos"); setOrderId(created[0].id); } }} />
+      <ReceiptForm receiptId={receiptId} onOpenChange={(open) => { if (!open) closeReceipt(); }} onReturn={(receipt) => { closeReceipt(); setReturnReceiptId(receipt.id); }} />
+      <ReturnDialog receiptId={returnReceiptId} onOpenChange={(open) => { if (!open) setReturnReceiptId(null); }} />
+      <ReturnDetail returnId={returnId} onOpenChange={(open) => { if (!open) closeReturn(); }} />
+      <XmlEntryWizard note={xmlNote} onOpenChange={(open) => { if (!open) setXmlNote(null); }} />
+      {ruleOpen ? <ApprovalRuleDialog open onOpenChange={setRuleOpen} /> : null}
+    </div>
   );
 }

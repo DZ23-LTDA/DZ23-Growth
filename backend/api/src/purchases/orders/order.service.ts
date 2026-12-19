@@ -76,6 +76,8 @@ export function purchaseOrderPreviewHash(order: PurchaseOrder): string {
 }
 
 export type PurchaseOrderListQueryInput = { status?: PurchaseOrderStatus; supplierPartyId?: string; limit?: number; offset?: number };
+/** FIX-O7 (P-d): o pedido no detalhe e na prévia, com o nome de quem criou (só o nome; null quando não é conhecido). */
+export type PurchaseOrderWithCreator = PurchaseOrder & { createdByName: string | null };
 
 /** Corpo do pedido já conferido no formato (sem cadastro): o que entra na impressão digital da idempotência. */
 type OrderShape = {
@@ -517,8 +519,8 @@ export class PurchaseOrderService<Tx = unknown> {
 
   /* ------------------------------------------- leitura ---------------------------------------- */
 
-  async preview(ctx: PurchaseReadContext, id: string): Promise<{ order: PurchaseOrder; previewHash: string; approvalRule: ApprovalRule | null;
-    differentApproverRequired: boolean; canApprove: boolean }> {
+  async preview(ctx: PurchaseReadContext, id: string): Promise<{ order: PurchaseOrderWithCreator; createdByName: string | null; previewHash: string;
+    approvalRule: ApprovalRule | null; differentApproverRequired: boolean; canApprove: boolean }> {
     this.assertAction(ctx, 'view');
     return this.run(ctx.scope, async (tx) => {
       const record = await this.load(tx, ctx, id, false);
@@ -527,13 +529,23 @@ export class PurchaseOrderService<Tx = unknown> {
       const order = toView(record);
       const canApprove = record.status === 'aguardando_aprovacao' && decision.allowed
         && decideAccess(ctx.actorId, ctx.access, { resource: 'purchases', action: 'approve', record: { ownerId: record.createdBy } }).allowed;
-      return { order, previewHash: purchaseOrderPreviewHash(order), approvalRule: rule, differentApproverRequired: decision.differentApproverRequired, canApprove };
+      // FIX-O7 (P-d): o nome de quem criou vai para o diálogo de aprovar, FORA do previewHash (o hash é do pedido que se aprova).
+      // Vai no pedido (`order.createdByName`) e no topo da prévia (`createdByName`), as duas leituras do contrato do FIX-O7.
+      const previewHash = purchaseOrderPreviewHash(order);
+      const withName = await this.withCreatorName(tx, ctx, order);
+      return { order: withName, createdByName: withName.createdByName, previewHash, approvalRule: rule, differentApproverRequired: decision.differentApproverRequired, canApprove };
     });
   }
 
-  async get(ctx: PurchaseReadContext, id: string): Promise<PurchaseOrder> {
+  async get(ctx: PurchaseReadContext, id: string): Promise<PurchaseOrderWithCreator> {
     this.assertAction(ctx, 'view');
-    return this.run(ctx.scope, async (tx) => toView(await this.load(tx, ctx, id, false)));
+    return this.run(ctx.scope, async (tx) => this.withCreatorName(tx, ctx, toView(await this.load(tx, ctx, id, false))));
+  }
+
+  /** FIX-O7 (P-d): só o nome de quem criou (sem e-mail, telefone nem documento); membro desconhecido → null. */
+  private async withCreatorName(tx: Tx, ctx: PurchaseReadContext, order: PurchaseOrder): Promise<PurchaseOrderWithCreator> {
+    const names = await this.backend.references.memberNames(tx, ctx.scope, [order.createdBy]);
+    return { ...order, createdByName: names.get(order.createdBy) ?? null };
   }
 
   async list(ctx: PurchaseReadContext, query: PurchaseOrderListQueryInput = {}): Promise<{ items: PurchaseOrder[]; total: number;

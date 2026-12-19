@@ -120,9 +120,15 @@ const listQuery = z.object({
   hasXml: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
   // F4-F3: "sem conta a pagar" (sem) ou só as já lançadas (com).
   payable: z.enum(['com', 'sem']).optional(),
+  // FIX-O7 (G-05): `providerStatus` é o mesmo filtro de `status` (nome do contrato da tela de Compras); os dois, só iguais.
+  providerStatus: z.enum(RECEIVED_PROVIDER_STATUSES).optional(),
+  // FIX-O7 (G-05): só as notas ainda sem entrada de estoque (nao) ou só as que já tiveram (sim).
+  entered: z.enum(['sim', 'nao']).optional(),
   limit: z.coerce.number().int().min(1).max(RECEIVED_LIST_MAX_LIMIT).optional(),
   offset: z.coerce.number().int().min(0).max(100_000).optional(),
-}).strict();
+}).strict().refine((query) => query.status === undefined || query.providerStatus === undefined || query.status === query.providerStatus, {
+  message: 'Use status ou providerStatus (o mesmo filtro), não os dois com valores diferentes.', path: ['providerStatus'],
+});
 // FIX-CODEX-O6 (D1): environment = só este ambiente (sem ele, o mais real com recebida; a soma nunca mistura ambientes).
 const supplierQuery = z.object({ establishmentId: UUID.optional(), from: DATE.optional(), to: DATE.optional(), environment: z.enum(FISCAL_ENVIRONMENTS).optional() }).strict();
 
@@ -164,7 +170,8 @@ const schemas = {
   list: {
     tags, security, summary: 'Lista as notas recebidas',
     description: 'Filtros: establishmentId, model (nfe, cte, nfse_nacional), status, manifestation (a_manifestar, vence_7_dias ou o tipo), from, to (emissão), '
-      + `search (chave, CNPJ ou nome do emitente), hasXml (true/false), payable (com/sem conta a pagar lançada), limit (até ${RECEIVED_LIST_MAX_LIMIT}), offset. Cada nota traz reformTaxes `
+      + `search (chave, CNPJ ou nome do emitente), hasXml (true/false), payable (com/sem conta a pagar lançada), providerStatus (o mesmo filtro de status), `
+      + `entered (sim/nao: já teve ou ainda não teve entrada de estoque pela nota), limit (até ${RECEIVED_LIST_MAX_LIMIT}), offset; total = quantas no filtro. Cada nota traz reformTaxes `
       + '{ status (lido, sem_destaque, nao_lido), ibsCents, cbsCents } lido do XML guardado. Contadores: toManifest, dueIn7Days. Exige notas recebidas: ver.',
     response: common,
   },
@@ -309,16 +316,18 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
   app.get('/api/fiscal/v2/received', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
+    const providerStatus = query.status ?? query.providerStatus;
     const filters: ReceivedListQuery = {
       ...(query.establishmentId ? { establishmentId: query.establishmentId.toLowerCase() } : {}),
       ...(query.model ? { model: query.model } : {}),
-      ...(query.status ? { providerStatus: query.status } : {}),
+      ...(providerStatus ? { providerStatus } : {}),
       ...(query.manifestation ? { manifestation: query.manifestation } : {}),
       ...(query.from ? { from: query.from } : {}),
       ...(query.to ? { to: query.to } : {}),
       ...(query.search ? { search: query.search } : {}),
       ...(query.hasXml !== undefined ? { hasXml: query.hasXml } : {}),
       ...(query.payable ? { payable: query.payable } : {}),
+      ...(query.entered ? { entered: query.entered } : {}),
       ...(query.limit !== undefined ? { limit: query.limit } : {}),
       ...(query.offset !== undefined ? { offset: query.offset } : {}),
     };

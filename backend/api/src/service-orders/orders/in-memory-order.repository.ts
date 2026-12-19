@@ -79,13 +79,33 @@ export class InMemoryServiceOrderRepository implements ServiceOrderRepository<In
   addParty(scope: ServiceOrderScope, id: string): void { this.state.references[`parte:${scopeKey(scope)}:${id}`] = true; }
   addProduct(scope: ServiceOrderScope, id: string): void { this.state.references[`produto:${scopeKey(scope)}:${id}`] = true; }
   addBusinessUnit(scope: ServiceOrderScope, id: string): void { this.state.references[`unidade:${scopeKey(scope)}:${id}`] = true; }
-  /** FIX-F5-O1: membro ativo da empresa (técnico/vendedor). Sem cadastro, ninguém é membro (falha fechada). */
-  addMember(scope: ServiceOrderScope, id: string): void { this.state.references[`membro:${scopeKey(scope)}:${id}`] = true; }
+  /** FIX-F5-O1: membro ativo da empresa (técnico/vendedor). Sem cadastro, ninguém é membro (falha fechada). FIX-O7 (P-b): com o nome. */
+  addMember(scope: ServiceOrderScope, id: string, name?: string): void {
+    this.state.references[`membro:${scopeKey(scope)}:${id}`] = true;
+    if (name !== undefined) this.names.set(`${scopeKey(scope)}:${id}`, name);
+  }
+  /** FIX-O7 (P-b): nome de cada membro (fora do estado transacional: cadastro de pessoas, não da OS). */
+  private readonly names = new Map<string, string>();
   /** Fuso de negócio da empresa (ADR-0002); padrão America/Sao_Paulo. */
   readonly timeZones = new InMemoryBusinessTimeZones();
 
   async missingMembers(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, memberIds: readonly string[]): Promise<string[]> {
     return [...new Set(memberIds)].filter((id) => this.state.references[`membro:${scopeKey(scope)}:${id}`] !== true);
+  }
+
+  async listMembers(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope): Promise<Array<{ id: string; name: string | null }>> {
+    const prefix = `membro:${scopeKey(scope)}:`;
+    return Object.keys(this.state.references).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))
+      .map((id) => ({ id, name: this.names.get(`${scopeKey(scope)}:${id}`) ?? null }));
+  }
+
+  async memberNames(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, memberIds: readonly string[]): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    for (const id of new Set(memberIds)) {
+      const name = this.names.get(`${scopeKey(scope)}:${id}`);
+      if (name !== undefined) map.set(id, name);
+    }
+    return map;
   }
 
   async findRequest(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, keyHash: string): Promise<RequestRow | null> {

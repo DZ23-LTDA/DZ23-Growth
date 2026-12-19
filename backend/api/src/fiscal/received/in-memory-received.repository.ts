@@ -46,12 +46,20 @@ export class InMemoryFiscalReceivedRepository implements FiscalReceivedRepositor
   failNextUpsert: Error | null = null;
   /** Quantas leituras chegaram ao repositório (teste: 403 antes de qualquer leitura). */
   reads = 0;
+  /** FIX-O7 (G-05): chaves com entrada de estoque pela nota (`purchase_xml_entries` da F5-C3), por empresa. */
+  readonly xmlEntries: Array<ReceivedScope & { accessKey: string }> = [];
 
   constructor(
     private readonly establishments: readonly ScopedEstablishment[],
     private readonly archiveFiles: () => readonly FiscalFileRow[] = () => [],
     private readonly productImports: ReadonlyArray<ReceivedScope & { accessKey: string; id: string }> = [],
   ) {}
+
+  /** FIX-O7 (G-05): a mesma regra do Postgres — entrada pela nota da F5-C3 ou importação de produtos antiga, da mesma empresa. */
+  private entered(row: ReceivedRow): boolean {
+    return this.xmlEntries.some((item) => same(item, row) && item.accessKey === row.accessKey)
+      || this.productImports.some((item) => same(item, row) && item.accessKey === row.accessKey);
+  }
 
   private withImport(row: ReceivedRow): ReceivedRow {
     const imported = this.productImports.find((item) => same(item, row) && item.accessKey === row.accessKey);
@@ -226,6 +234,7 @@ export class InMemoryFiscalReceivedRepository implements FiscalReceivedRepositor
         && !(row.issuerName ?? '').toLowerCase().includes(search)) return false;
       if (query.hasXml !== undefined && row.xmlDownloaded !== query.hasXml) return false;
       if (query.payable !== undefined && (row.payableDocumentId !== null) !== (query.payable === 'com')) return false;
+      if (query.entered !== undefined && this.entered(row) !== (query.entered === 'sim')) return false;
       return true;
     }).sort((left, right) => (right.issuedAt ?? '').localeCompare(left.issuedAt ?? '') || right.firstSeenAt.localeCompare(left.firstSeenAt) || left.id.localeCompare(right.id));
     const offset = query.offset ?? 0;

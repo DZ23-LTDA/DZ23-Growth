@@ -21,7 +21,7 @@ import {
   ShieldEllipsis,
   ShoppingCart,
   Sparkles,
-  Users, Truck, Percent,
+  Users, Truck, Percent, Wrench,
 } from "lucide-react";
 import type { ComponentType } from "react";
 import { ALL_MENU_BRANCHES, isAvailable, type ModuleEntry } from "./types";
@@ -151,6 +151,14 @@ export const MODULE_REGISTRY: readonly ModuleEntry[] = [
     page: () => import("@/pages/SuppliersPage"),
     showInMenu: true, availableFrom: "F2",
     menuBranches: ["comercio", "industria", "misto"],
+  },
+  {
+    // F5-E5 (junção da onda 7): ordens de serviço. Detalhe em /dashboard/ordens-de-servico/:id (router.tsx, mesmo acesso).
+    id: "ordens-servico", label: "Ordens de serviço", path: "/dashboard/ordens-de-servico", icon: Wrench, section: "operar",
+    access: { resource: "service_orders", action: "view" },
+    page: named(() => import("@/pages/ServiceOrdersPage"), "ServiceOrdersPage"),
+    showInMenu: true, availableFrom: "F5",
+    menuBranches: ["servicos", "misto"],
   },
   {
     id: "documentos", label: "Documentos", path: "/dashboard/documentos", icon: FileText, section: "operar",

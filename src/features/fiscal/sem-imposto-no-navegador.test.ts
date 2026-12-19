@@ -167,6 +167,10 @@ function startsRegex(before: string): boolean {
 const ALLOWED_TAX_ARITHMETIC: ReadonlyArray<{ file: string; expression: string; why: string }> = [
   { file: "src/features/fiscal/issue/issue-labels.ts", expression: "ppm / 10_000", why: "percentFromPpm: mostra em % a alíquota em ppm que o servidor devolveu" },
   { file: "src/features/fiscal/reforma/format.ts", expression: "ppm / 10_000", why: "formata em % a alíquota em ppm devolvida pelo simulador do servidor" },
+  // Junção F5 O7: não é imposto — é o percentual de cada parcela da condição de pagamento do pedido de compra (F5-F1), em ppm do servidor.
+  { file: "src/features/purchases/OrderDetail.tsx", expression: "part.percentPpm / 10_000", why: "mostra em % a parcela da condição de pagamento (ppm do servidor); não é imposto" },
+  // FIX-O7 (P-d): o formulário do pedido passou a editar as parcelas da condição de pagamento; o campo mostra o ppm em %.
+  { file: "src/features/purchases/format.ts", expression: "ppm / 10_000", why: "texto do campo da parcela da condição de pagamento (ppm do servidor); não é imposto" },
 ];
 
 /**

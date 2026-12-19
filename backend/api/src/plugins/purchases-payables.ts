@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import {
-  E401, E403_READ, E403_RECORD, E503, IDEMPOTENCY_KEY, UUID, errorEnvelope, ok, purchaseAccessFirst, purchaseContext, security, tags,
+  E401, E403_READ, E403_RECORD, E503, IDEMPOTENCY_KEY, UUID, errorEnvelope, ok, purchaseAccessFirst, purchaseCompanyWideAccessFirst, purchaseContext, security, tags,
 } from '../purchases/purchase-http.js';
 import { PurchaseCostQueryService, ReceiptNoteLinkService, ReceiptPayableService, postgresPayablesBackend } from '../purchases/payables/index.js';
 import { PurchaseReceiptService } from '../purchases/receipts/receipt.service.js';
@@ -93,12 +93,13 @@ export async function registerPurchasePayablesRoutes(app: FastifyInstance, depen
     return reply.status(result.replayed ? 200 : 201).send(successResponse(result, request.id));
   });
 
-  app.get('/api/purchases/products/purchase-costs', { schema: schemas.costs, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  // F5-H2: custo de compra e custo médio são da empresa (sem dono por registro) — "só os seus" recebe 403 ACCESS_OWN_ONLY.
+  app.get('/api/purchases/products/purchase-costs', { schema: schemas.costs, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
     const query = costsQuery.parse(request.query ?? {});
     return successResponse(await servicesOf().costs.productCosts(await read(request), query.productIds), request.id);
   });
 
-  app.get('/api/purchases/costs/alerts', { schema: schemas.alerts, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/costs/alerts', { schema: schemas.alerts, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
     const query = alertsQuery.parse(request.query ?? {});
     return successResponse(await servicesOf().costs.costAlerts(await read(request), query.limit !== undefined ? { limit: query.limit } : {}), request.id);
   });

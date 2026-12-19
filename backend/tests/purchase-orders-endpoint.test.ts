@@ -76,10 +76,11 @@ describe('F5-C1: inventário de acesso das rotas de compras', { timeout: 60_000 
     const { app } = await buildFixture();
     const declared = Object.keys(purchasesRouteAccess.routes).sort();
     const registered = [...new Set(app.routePolicyInventory
-      .filter((route) => route.method !== 'HEAD' && /^\/api\/purchases\/(orders|quotations|approval-rule)/u.test(route.path))
+      // FIX-O7 (P-d): + GET /api/purchases/locations (depósitos para o pedido, no plugin dos pedidos).
+      .filter((route) => route.method !== 'HEAD' && /^\/api\/purchases\/(orders|quotations|approval-rule|locations)/u.test(route.path))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
-    expect(declared).toHaveLength(19);
+    expect(declared).toHaveLength(20);
   });
 
   it('perfil sem purchases recebe 403 antes de ler o corpo', async () => {
@@ -163,6 +164,40 @@ describe('F5-C1: /api/purchases/orders', { timeout: 60_000 }, () => {
     expect(timeline.map((event: { kind: string }) => event.kind).sort()).toEqual(['alterado', 'aprovado', 'criado', 'enviado']);
     const cancel = await send('atendente-1', 'POST', `/api/purchases/orders/${order.id}/cancel`, { reason: 'Sem verba' });
     expect([cancel.statusCode, errorCode(cancel.body)]).toEqual([403, 'ACCESS_ACTION_DENIED']);
+  });
+});
+
+/*
+ * FIX-O7 lote A (P-d item 4): nome de quem criou o pedido (`createdByName`) no detalhe e na prévia, para o diálogo de aprovar.
+ * Só o nome (nada de e-mail, telefone ou documento); fora do previewHash (trocar o nome da pessoa não vence a prévia).
+ */
+describe('FIX-O7 (P-d): createdByName no pedido e na prévia', { timeout: 60_000 }, () => {
+  it('detalhe e prévia trazem o nome de quem criou, sem e-mail; o nome não entra no previewHash; criador desconhecido → null', async () => {
+    const { send, backend } = await buildFixture();
+    backend.references.addMember(SCOPE, { id: 'admin-1', name: 'Administradora SINTETICO' });
+    const order = data(await send('admin-1', 'POST', '/api/purchases/orders', orderBody())).order;
+    expect((await send('admin-1', 'POST', `/api/purchases/orders/${order.id}/submit`, {})).statusCode).toBe(200);
+
+    const detail = data(await send('financeiro-1', 'GET', `/api/purchases/orders/${order.id}`)).order;
+    expect(detail).toMatchObject({ createdBy: 'admin-1', createdByName: 'Administradora SINTETICO' });
+    const preview = data(await send('financeiro-1', 'GET', `/api/purchases/orders/${order.id}/preview`));
+    expect(preview.order).toMatchObject({ createdBy: 'admin-1', createdByName: 'Administradora SINTETICO' });
+    expect(preview.createdByName).toBe('Administradora SINTETICO');
+    expect(JSON.stringify({ detail, preview })).not.toMatch(/@|email|e-mail|phone|telefone|document/iu);
+
+    // A pessoa troca de nome: a prévia mostra o nome novo e o hash continua o mesmo (o nome não é o que se aprova).
+    backend.references.addMember(SCOPE, { id: 'admin-1', name: 'Administradora Renomeada SINTETICO' });
+    const again = data(await send('financeiro-1', 'GET', `/api/purchases/orders/${order.id}/preview`));
+    expect([again.order.createdByName, again.previewHash]).toEqual(['Administradora Renomeada SINTETICO', preview.previewHash]);
+    const approved = await send('financeiro-1', 'POST', `/api/purchases/orders/${order.id}/approve`, { previewHash: preview.previewHash, idempotencyKey: 'aprovacao-nome-sintetico-01' });
+    expect(approved.statusCode).toBe(200);
+
+    // Quem criou não é membro conhecido (nem nome): null, nunca o id no lugar do nome.
+    const unknown = data(await send('atendente-1', 'POST', '/api/purchases/orders', orderBody({ idempotencyKey: 'pedido-nome-sintetico-0002' }))).order;
+    expect(data(await send('financeiro-1', 'GET', `/api/purchases/orders/${unknown.id}`)).order.createdByName).toBeNull();
+    // Membro de OUTRA empresa com o mesmo id não empresta o nome.
+    backend.references.addMember(PURCHASE_OTHER_SCOPE, { id: 'atendente-1', name: 'Pessoa da B SINTETICO' });
+    expect(data(await send('financeiro-1', 'GET', `/api/purchases/orders/${unknown.id}`)).order.createdByName).toBeNull();
   });
 });
 

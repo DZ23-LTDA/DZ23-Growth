@@ -48,8 +48,12 @@ import type {
   ServiceOrderSettings,
   ServiceOrderStatus,
   ServiceOrderStorage,
+  ServiceOrderTechnician,
   ServiceOrderTransitionInput,
 } from '../service-order.types.js';
+
+/** FIX-O7 (P-b): rótulo do membro sem nome cadastrado na lista de técnicos (nunca o id, nunca o e-mail). */
+const UNNAMED_MEMBER = 'Pessoa sem nome cadastrado';
 
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -157,6 +161,9 @@ export class ServiceOrderCore<Tx> {
     const order = await this.toOrder(tx, scope, row);
     const answers = await this.repository.listAnswers(tx, scope, row.id);
     const photos = await this.repository.listLiveAttachments(tx, scope, row.id, 'foto');
+    // FIX-O7 (P-b): o nome do técnico (só o nome) para o detalhe mostrar no lugar do id.
+    const technicianName = row.technicianMemberId === null ? null
+      : (await this.repository.memberNames(tx, scope, [row.technicianMemberId])).get(row.technicianMemberId) ?? null;
     return {
       ...order,
       checklist: answers.map((answer): ChecklistAnswer => ({
@@ -164,6 +171,7 @@ export class ServiceOrderCore<Tx> {
         answeredBy: answer.answeredBy, answeredAt: answer.answeredAt,
       })),
       photos: photos.map(photoView),
+      technicianName,
     };
   }
 
@@ -534,6 +542,18 @@ export class ServiceOrderService<Tx> {
 
   async settings(ctx: ServiceOrderContext): Promise<ServiceOrderSettings> {
     return this.core.transaction(ctx, (tx) => this.repository.getSettings(tx, ctx));
+  }
+
+  /**
+   * FIX-O7 (P-b): técnicos para o formulário da OS — os membros ativos da empresa (os mesmos que `assertMembers` aceita), só id e
+   * nome, por nome (ordem do português) e id. Cadastro de trabalho: sem filtro de "só os seus" nem de unidade (não há valor nem
+   * dado de outra pessoa além do nome). Sem nome cadastrado: "Pessoa sem nome cadastrado".
+   */
+  async technicians(ctx: ServiceOrderContext): Promise<ServiceOrderTechnician[]> {
+    const members = await this.core.transaction(ctx, (tx) => this.repository.listMembers(tx, ctx));
+    const collator = new Intl.Collator('pt-BR', { sensitivity: 'base' });
+    return members.map((member) => ({ id: member.id, name: member.name ?? UNNAMED_MEMBER }))
+      .sort((left, right) => collator.compare(left.name, right.name) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   }
 
   /** Regra da empresa (vale para as OS abertas depois dela). */

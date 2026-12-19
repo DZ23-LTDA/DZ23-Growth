@@ -165,6 +165,13 @@ export interface ServiceOrderRepository<Tx> {
   missingProducts(tx: Tx, scope: ServiceOrderScope, productIds: readonly string[]): Promise<string[]>;
   /** FIX-F5-O1: os ids (técnico/vendedor) que NÃO são membros ativos da empresa (vínculo da empresa ou dono/administrador do inquilino). */
   missingMembers(tx: Tx, scope: ServiceOrderScope, memberIds: readonly string[]): Promise<string[]>;
+  /**
+   * FIX-O7 (P-b): os membros ATIVOS da empresa (o mesmo conjunto de `missingMembers`) com o nome — e SÓ o nome (dado pessoal
+   * mínimo). Nome não cadastrado → null.
+   */
+  listMembers(tx: Tx, scope: ServiceOrderScope): Promise<Array<{ id: string; name: string | null }>>;
+  /** FIX-O7 (P-b): nome de quem é (ou foi) membro da empresa, por id; quem não é membro (ou não tem nome) fica de fora. */
+  memberNames(tx: Tx, scope: ServiceOrderScope, memberIds: readonly string[]): Promise<Map<string, string>>;
   getSettings(tx: Tx, scope: ServiceOrderScope): Promise<{ acceptanceRequired: boolean }>;
   saveSettings(tx: Tx, scope: ServiceOrderScope, settings: { acceptanceRequired: boolean }, actorId: string, at: string): Promise<void>;
   insertOrder(tx: Tx, scope: ServiceOrderScope, row: OrderRow): Promise<void>;
@@ -384,6 +391,41 @@ export class PostgresServiceOrderRepository implements ServiceOrderRepository<Da
       ORDER BY 1`);
     const present = new Set(found.map((row) => row.user_id));
     return ids.filter((id) => !present.has(id));
+  }
+
+  // FIX-O7 (P-b): o nome vem de `lookup_user_by_id` (SECURITY DEFINER da linha de base, EXECUTE para dz23_app; o dz23_app não lê
+  // a tabela de pessoas): só a coluna `name` sai daqui — nunca e-mail, telefone ou documento.
+  async listMembers(tx: DatabaseTransaction, scope: ServiceOrderScope): Promise<Array<{ id: string; name: string | null }>> {
+    const rows = await this.rows<{ id: string; name: string | null }>(tx, sql`
+      SELECT m.user_id AS id, NULLIF(pg_catalog.btrim(u.name), '') AS name
+        FROM (SELECT cm.user_id::text AS user_id FROM public.company_memberships AS cm
+               WHERE cm.tenant_id = ${scope.tenantId} AND cm.company_id = ${scope.companyId} AND cm.status = 'active'
+              UNION
+              SELECT tm.user_id::text AS user_id FROM public.tenant_memberships AS tm
+               WHERE tm.tenant_id = ${scope.tenantId} AND tm.status = 'active' AND tm.role IN ('tenant_owner', 'tenant_admin')) AS m
+        CROSS JOIN LATERAL public.lookup_user_by_id(m.user_id) AS u
+       WHERE u.status = 'active'
+       ORDER BY name NULLS LAST, id`);
+    return rows.map((row) => ({ id: String(row.id), name: row.name === null ? null : String(row.name) }));
+  }
+
+  async memberNames(tx: DatabaseTransaction, scope: ServiceOrderScope, memberIds: readonly string[]): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    const ids = [...new Set(memberIds.filter((id) => typeof id === 'string' && id !== ''))];
+    if (ids.length === 0) return map;
+    const list = sql.join(ids.map((id) => sql`${id}`), sql`, `);
+    const rows = await this.rows<{ id: string; name: string | null }>(tx, sql`
+      SELECT m.id, NULLIF(pg_catalog.btrim(u.name), '') AS name
+        FROM (SELECT DISTINCT v.id FROM (VALUES ${sql.join(ids.map((id) => sql`(${id}::text)`), sql`, `)}) AS v(id)) AS m
+        CROSS JOIN LATERAL public.lookup_user_by_id(m.id) AS u
+       WHERE m.id IN (SELECT cm.user_id::text FROM public.company_memberships AS cm
+                       WHERE cm.tenant_id = ${scope.tenantId} AND cm.company_id = ${scope.companyId} AND cm.user_id::text IN (${list})
+                      UNION
+                      SELECT tm.user_id::text FROM public.tenant_memberships AS tm
+                       WHERE tm.tenant_id = ${scope.tenantId} AND tm.role IN ('tenant_owner', 'tenant_admin') AND tm.user_id::text IN (${list}))
+       ORDER BY m.id`);
+    for (const row of rows) if (typeof row.name === 'string') map.set(String(row.id), row.name);
+    return map;
   }
 
   async getSettings(tx: DatabaseTransaction, scope: ServiceOrderScope): Promise<{ acceptanceRequired: boolean }> {

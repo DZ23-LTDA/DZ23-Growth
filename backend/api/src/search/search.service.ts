@@ -123,7 +123,8 @@ const TYPE_SOURCES: Readonly<Record<SearchType, TypeSource>> = Object.freeze({
   opportunity: { recordResource: null, accessResources: ['sales'], href: '/dashboard/funil', param: 'registro', untitled: 'Oportunidade sem título' },
   // F3-C4: título do razão (`fin_documents`), com a visibilidade da API de títulos (B5) — não é mais registro de workspace.
   finance: { recordResource: null, accessResources: ['finance_receivables', 'finance_payables'], href: '/dashboard/financeiro', param: 'registro', untitled: 'Título sem descrição' },
-  purchase: { recordResource: 'purchases', accessResources: ['purchases'], href: '/dashboard/compras', param: 'registro', untitled: 'Compra sem número' },
+  // FIX-O7 (P-a): pedido de compra da F5 (`purchase_orders`), dono = quem criou; a tela de Compras abre `?registro=<id do pedido>`.
+  purchase: { recordResource: null, accessResources: ['purchases'], href: '/dashboard/compras', param: 'registro', untitled: 'Compra sem número' },
   document: { recordResource: 'documents', accessResources: ['documents'], href: '/dashboard/documentos', param: 'registro', untitled: 'Documento sem título' },
   task: { recordResource: 'tasks', accessResources: ['tasks'], href: '/dashboard/tarefas', param: 'registro', untitled: 'Tarefa sem título' },
   fiscal_document: { recordResource: null, accessResources: ['fiscal'], href: '/dashboard/fiscal', param: 'registro', untitled: 'Nota fiscal' },
@@ -133,8 +134,14 @@ const TYPE_SOURCES: Readonly<Record<SearchType, TypeSource>> = Object.freeze({
 /** Tipos de pessoa: levam a política de CPF ao banco e mascaram o CPF de quem não se pode editar. */
 const PARTY_TYPES: ReadonlySet<SearchType> = new Set<SearchType>(['customer', 'supplier']);
 
-/** Tipos guardados em workspace_records que seguem a unidade de negócio do usuário. */
+/** Tipos que seguem a unidade de negócio do usuário (tarefa em workspace_records; pedido de compra da F5). */
 const UNIT_SCOPED_TYPES: ReadonlySet<SearchType> = new Set<SearchType>(['task', 'purchase']);
+
+/**
+ * FIX-O7 (P-a): tipos do domínio novo em que o DONO do negócio vê todas as unidades (a regra da lista de pedidos de compra);
+ * para qualquer outra pessoa a lista de unidades vai SEMPRE (vazia = só registros sem unidade, nunca "sem filtro").
+ */
+const OWNER_SEES_ALL_UNITS: ReadonlySet<SearchType> = new Set<SearchType>(['purchase']);
 
 export type SearchServiceDependencies = {
   repository: SearchRepository;
@@ -192,6 +199,7 @@ export class SearchService {
       const bucket = perType.get(candidate.type) ?? [];
       if (bucket.length >= SEARCH_RESULTS_PER_TYPE) continue;
       if (!canViewRecord(input.actorId, access, candidate)) continue;
+      if (OWNER_SEES_ALL_UNITS.has(candidate.type) && !unitVisible(access, input.businessUnitIds, candidate)) continue;
       bucket.push(toResult(candidate, input.actorId, access));
       perType.set(candidate.type, bucket);
     }
@@ -222,7 +230,9 @@ function filterFor(type: SearchType, input: SearchInput, access: EffectiveAccess
   } else if (access.isOwner !== true && onlyOwnRecords(input.actorId, access, type)) {
     filter.ownerId = input.actorId;
   }
-  if (UNIT_SCOPED_TYPES.has(type)) filter.businessUnitIds = [...new Set(input.businessUnitIds)].sort();
+  if (UNIT_SCOPED_TYPES.has(type) && !(OWNER_SEES_ALL_UNITS.has(type) && access.isOwner === true)) {
+    filter.businessUnitIds = [...new Set(input.businessUnitIds)].sort();
+  }
   if (PARTY_TYPES.has(type)) filter.documentSearch = partyDocumentSearchPolicy(input.actorId, access);
   return filter;
 }
@@ -234,6 +244,17 @@ function onlyOwnRecords(actorId: string, access: EffectiveAccess, type: SearchTy
   return visible.every((resource) => access.grants
     .filter((grant) => isObject(grant) && grant.resource === resource && Array.isArray(grant.actions) && grant.actions.includes('view'))
     .every((grant) => grant.ownOnly === true));
+}
+
+/**
+ * FIX-O7 (P-a): conferência da unidade por registro (defesa em profundidade, além do filtro do banco): sem unidade é da
+ * empresa (visível); com unidade, o dono vê todas e os outros só as suas. `businessUnitId` ausente ou fora do formato = fechado.
+ */
+function unitVisible(access: EffectiveAccess, businessUnitIds: readonly string[], candidate: SearchCandidate): boolean {
+  const data = isObject(candidate.data) ? candidate.data : {};
+  if (!('businessUnitId' in data)) return false;
+  if (data.businessUnitId === null || access.isOwner === true) return true;
+  return typeof data.businessUnitId === 'string' && businessUnitIds.includes(data.businessUnitId);
 }
 
 function canViewRecord(actorId: string, access: EffectiveAccess, candidate: SearchCandidate): boolean {

@@ -32,6 +32,7 @@ import type {
  *   PUT    /api/service-orders/settings                           settings: editar         muda a regra
  *   GET    /api/service-orders/checklist-templates                service_orders: ver      modelos de checklist
  *   POST   /api/service-orders/checklist-templates                service_orders: editar   cria modelo (empresa inteira)
+ *   GET    /api/service-orders/technicians                        service_orders: ver      FIX-O7: técnicos (id e nome) para o formulário
  *   GET    /api/service-orders/:id                                service_orders: ver      detalhe (itens, checklist, fotos, aceite)
  *   PATCH  /api/service-orders/:id                                service_orders: editar   edita (expectedVersion), só até a execução
  *   GET    /api/service-orders/:id/events                         service_orders: ver      linha do tempo
@@ -207,6 +208,7 @@ const ERRORS = {
   readSettings: { codes: [] },
   updateSettings: { codes: ['SERVICE_ORDER_ITEM_INVALID'], rule: 'Informe se a empresa exige o aceite (sim ou não)', write: true },
   listTemplates: { codes: [] },
+  listTechnicians: { codes: [] },
   createTemplate: { codes: ['SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID'], rule: 'Modelo de checklist fora das regras', write: true },
   get: { codes: ['SERVICE_ORDER_NOT_FOUND'], notFound: ORDER_NOT_FOUND },
   update: {
@@ -380,14 +382,22 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     return successResponse(result, request.id);
   });
 
+  // F5-H2: LER a regra de aceite é cadastro de trabalho (o técnico "só os seus" sabe se precisa colher o aceite); MUDAR é
+  // configuração da empresa inteira — "só os seus" recebe 403 ACCESS_OWN_ONLY.
   app.get('/api/service-orders/settings', { schema: schema('Regra de aceite das ordens de serviço', 'Se a empresa exige o aceite do cliente para concluir (padrão: exige).', ERRORS.readSettings), preValidation: gate('service_orders', 'view') }, async (request) => {
     parse(emptyQuery, request.query);
     return successResponse({ settings: await module.orders.settings(await contextOf(request, 'view')) }, request.id);
   });
 
-  app.put('/api/service-orders/settings', { schema: schema('Mudar a regra de aceite', 'Vale para as OS abertas depois. Exige configurações: editar.', ERRORS.updateSettings), preValidation: gate('settings', 'edit') }, async (request) => {
+  app.put('/api/service-orders/settings', { schema: schema('Mudar a regra de aceite', 'Vale para as OS abertas depois. Exige configurações: editar.', ERRORS.updateSettings), preValidation: gate('settings', 'edit', { companyWide: true }) }, async (request) => {
     const body = parse(settingsBody, request.body);
     return successResponse({ settings: await module.orders.updateSettings(await contextOf(request, 'edit'), body) }, request.id);
+  });
+
+  // FIX-O7 (P-b): técnicos para escolher no formulário da OS (antes, "código do membro" digitado). Cadastro de trabalho, sem filtro.
+  app.get('/api/service-orders/technicians', { schema: schema('Técnicos da empresa', 'FIX-O7: { items: [{ id, name }] } — membros ativos da empresa (os que a OS aceita como técnico ou vendedor), só id e nome (sem e-mail, telefone ou documento), por nome e id.', ERRORS.listTechnicians), preValidation: gate('service_orders', 'view') }, async (request) => {
+    parse(emptyQuery, request.query);
+    return successResponse({ items: await module.orders.technicians(await contextOf(request, 'view')) }, request.id);
   });
 
   app.get('/api/service-orders/checklist-templates', { schema: schema('Modelos de checklist', 'Modelos da empresa (nome, id).', ERRORS.listTemplates), preValidation: gate('service_orders', 'view') }, async (request) => {

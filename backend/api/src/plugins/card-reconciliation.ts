@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { requireAccess } from '../access-control/require-access.js';
+import { requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import {
   ACQUIRER_FILE_MAX_BYTES,
@@ -139,10 +139,13 @@ export async function registerCardReconciliationRoutes(app: FastifyInstance, dep
   const ownerUnitsOf = new WeakMap<FastifyRequest, string[]>();
   const ownerBusinessUnitIds = dependencies.ownerBusinessUnitIds ?? ((scope: { tenantId: string; companyId: string }) => companyBusinessUnitIds(app.database, scope));
 
-  /** Barreiras antes do corpo: sessão → empresa → RBAC → perfil. */
+  /**
+   * Barreiras antes do corpo: sessão → empresa → RBAC → perfil. F5-H2: arquivo do adquirente, casamentos e baixas não têm dono
+   * por registro (são da empresa) — "só os seus" recebe 403 ACCESS_OWN_ONLY (falha fechada: não há o que filtrar).
+   */
   const accessFirst = (action: Action) => async (request: FastifyRequest) => {
     const session = sessionOf(request, action);
-    const access = await requireAccess(request, { resource: 'reconciliation', action });
+    const access = await requireCompanyWideAccess(request, { resource: 'reconciliation', action });
     accessOf.set(request, access);
     if (access.isOwner === true) ownerUnitsOf.set(request, await ownerBusinessUnitIds({ tenantId: session.scope.tenantId, companyId: session.scope.companyId }));
   };

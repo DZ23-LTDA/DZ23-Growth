@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import {
-  DATE, E401, E403_CREATE, E403_READ, E503, IDEMPOTENCY_KEY, UUID, errorEnvelope, ok, purchaseAccessFirst, purchaseContext, security, tags,
+  DATE, E401, E403_CREATE, E403_READ, E503, IDEMPOTENCY_KEY, UUID, errorEnvelope, ok, purchaseCompanyWideAccessFirst, purchaseContext, security, tags,
 } from '../purchases/purchase-http.js';
 import { PurchaseXmlEntryService } from '../purchases/xml-entry/xml-entry.service.js';
 import { postgresXmlEntryBackend } from '../purchases/xml-entry/xml-entry.backend.js';
@@ -118,7 +118,8 @@ export async function registerPurchaseXmlEntryRoutes(app: FastifyInstance, depen
   const read = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:read', sink);
   const write = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:write', sink);
 
-  app.post('/api/purchases/xml-entries/preview', { schema: schemas.preview, preValidation: purchaseAccessFirst('purchases', 'create') }, async (request) => {
+  // F5-H2: a nota recebida chega pela distribuição DF-e, sem dono na empresa — "só os seus" recebe 403 ACCESS_OWN_ONLY.
+  app.post('/api/purchases/xml-entries/preview', { schema: schemas.preview, preValidation: purchaseCompanyWideAccessFirst('purchases', 'create') }, async (request) => {
     const body = previewBody.parse(request.body ?? {});
     const preview = await serviceOf().preview(await read(request), {
       receivedDocumentId: body.receivedDocumentId, locationId: body.locationId,
@@ -128,7 +129,7 @@ export async function registerPurchaseXmlEntryRoutes(app: FastifyInstance, depen
     return successResponse({ preview }, request.id);
   });
 
-  app.post('/api/purchases/xml-entries', { schema: schemas.confirm, preValidation: purchaseAccessFirst('purchases', 'create') }, async (request, reply) => {
+  app.post('/api/purchases/xml-entries', { schema: schemas.confirm, preValidation: purchaseCompanyWideAccessFirst('purchases', 'create') }, async (request, reply) => {
     const body = confirmBody.parse(request.body ?? {});
     const result = await serviceOf().confirm(await write(request), {
       receivedDocumentId: body.receivedDocumentId, locationId: body.locationId, previewHash: body.previewHash, idempotencyKey: body.idempotencyKey,
@@ -139,7 +140,7 @@ export async function registerPurchaseXmlEntryRoutes(app: FastifyInstance, depen
     return reply.status(result.replayed ? 200 : 201).send(successResponse(result, request.id));
   });
 
-  app.get('/api/purchases/xml-entries/:receivedDocumentId', { schema: schemas.status, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/xml-entries/:receivedDocumentId', { schema: schemas.status, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
     const { receivedDocumentId } = statusParams.parse(request.params ?? {});
     return successResponse({ status: await serviceOf().status(await read(request), receivedDocumentId) }, request.id);
   });

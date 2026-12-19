@@ -241,6 +241,12 @@ export interface ReceivedListQuery {
   hasXml?: boolean;
   /** F4-F3: só as que já viraram conta a pagar (com) ou só as que ainda não (sem). */
   payable?: 'com' | 'sem';
+  /**
+   * FIX-O7 (G-05): só as que já tiveram entrada de estoque (`sim`) ou só as que ainda não (`nao`). Entrada = a chave tem linha em
+   * `purchase_xml_entries` da empresa (entrada pelo XML, importação de produtos ou vínculo a recebimento da F5-C3) ou importação
+   * de produtos do caminho antigo (`fiscal_received_product_imports`). Ausente = todas (a tela da F4 não muda).
+   */
+  entered?: 'sim' | 'nao';
   limit?: number;
   offset?: number;
 }

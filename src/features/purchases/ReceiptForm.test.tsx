@@ -1,0 +1,232 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { api } from "@/lib/api";
+import type { FakeAccessOptions } from "@/test/access";
+import { expectNoAxeViolations } from "@/test/axe";
+import { setViewport } from "@/test/parties";
+
+import type { Receipt, ReceiptPreview } from "./api";
+import { ReceiptForm } from "./ReceiptForm";
+import { PRODUTO_FARINHA, apiError, fakeApi, installFake, makeLine, makeOrder, makeReceipt, newFake, renderPurchases, type FakePurchases } from "./test-utils";
+
+vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+const mocks = vi.hoisted(() => ({ access: { options: {} as FakeAccessOptions } }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(mocks.access.options) };
+});
+
+const mockedApi = fakeApi(api);
+let server: FakePurchases;
+
+const HASH = "c".repeat(64);
+const ORDER_LINE = makeLine({ qtyMilli: 10000, purchaseUnit: "UN", conversionFactor4: 10000, unitPriceCents: 1000, lineTotalCents: 10000, receivedQtyMilli: 2000 });
+const ORDER = makeOrder({ status: "aprovado", lines: [ORDER_LINE] });
+
+function savedLine(): Receipt["lines"][number] {
+  return {
+    id: "dddddddd-0000-4000-8000-000000000001", lineNo: 1, orderLineId: ORDER_LINE.id, productId: PRODUTO_FARINHA, qtyMilli: 12000, purchaseUnit: "UN", conversionFactor4: 10000,
+    stockQtyMilli: 12000, unitPriceCents: 1000, discountCents: 0, ipiCents: 0, icmsStCents: 0, productCents: 12000, costCents: 12000, lot: null, stockMovementId: null,
+  };
+}
+
+function previewOf(receipt: Receipt, extra: Partial<ReceiptPreview> = {}): ReceiptPreview {
+  return {
+    receipt,
+    stockEffects: [{ lineId: "dddddddd-0000-4000-8000-000000000001", productId: PRODUTO_FARINHA, qtyMilli: 12000, valueCents: 12000, estimatedAverageCost: "11.0000" }],
+    previewHash: HASH,
+    costVisible: true,
+    pendingDivergenceIds: [],
+    canAcceptDivergences: true,
+    ...extra,
+  };
+}
+
+const DIVERGENCIA = { id: "eeeeeeee-0000-4000-8000-000000000001", kind: "quantidade_a_mais" as const, lineId: "dddddddd-0000-4000-8000-000000000001", expected: "8.000", received: "12.000", blocking: true };
+
+function setup(receipt: Receipt, preview?: ReceiptPreview) {
+  server.orders = [ORDER];
+  server.receipts = [receipt];
+  server.receiptPreview = preview ?? previewOf(receipt);
+  return renderPurchases(<ReceiptForm receiptId={receipt.id} onOpenChange={vi.fn()} />);
+}
+
+async function openPreview() {
+  await userEvent.click(await screen.findByRole("button", { name: "Ver prévia da entrada" }));
+  return screen.findByLabelText("Prévia da entrada no estoque");
+}
+
+describe("ReceiptForm — conferência, divergências e entrada no estoque (F5-F1)", () => {
+  beforeEach(() => {
+    server = newFake();
+    for (const fn of Object.values(mockedApi)) fn.mockReset();
+    installFake(mockedApi, server);
+    mocks.access.options = {};
+    setViewport(1280);
+  });
+
+  it("mostra o pedido, o já recebido e deixa digitar o que chegou agora", async () => {
+    setup(makeReceipt({ purchaseOrderId: ORDER.id, status: "rascunho" }));
+    const table = await screen.findByRole("table", { name: "Conferência dos itens" });
+    expect(within(table).getByText("10 UN")).toBeInTheDocument();
+    expect(within(table).getByText("2 UN")).toBeInTheDocument();
+    await userEvent.type(await within(table).findByLabelText("Quantidade recebida de Farinha de trigo"), "3");
+    await userEvent.click(screen.getByRole("button", { name: "Salvar conferência" }));
+    await waitFor(() => expect(server.count("PUT", /\/lines$/u)).toBe(1));
+    const body = server.last("PUT", /\/lines$/u)?.arg as { expectedVersion: number; lines: Array<Record<string, unknown>> };
+    expect(body.expectedVersion).toBe(1);
+    expect(body.lines[0]).toMatchObject({ orderLineId: ORDER_LINE.id, productId: PRODUTO_FARINHA, qtyMilli: 3000, unitPriceCents: 1000, conversionFactor4: 10000 });
+  });
+
+  it("G-03: editar depois da prévia desliga a prévia e a confirmação até salvar de novo", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt);
+    const preview = await openPreview();
+    expect(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" })).toBeEnabled();
+    const qty = screen.getByLabelText("Quantidade recebida de Farinha de trigo");
+    await userEvent.clear(qty);
+    await userEvent.type(qty, "20");
+    expect(screen.queryByLabelText("Prévia da entrada no estoque")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirmar entrada no estoque" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Ver prévia da entrada" })).toBeDisabled();
+    expect(screen.getByText("Salve a conferência para ver a prévia.")).toBeInTheDocument();
+    expect(server.count("POST", /\/confirm$/u)).toBe(0);
+    // Salvar liga a prévia de novo, já sobre o que foi salvo.
+    await userEvent.click(screen.getByRole("button", { name: "Salvar conferência" }));
+    await waitFor(() => expect(server.count("PUT", /\/lines$/u)).toBe(1));
+    expect((server.last("PUT", /\/lines$/u)?.arg as { lines: Array<{ qtyMilli: number }> }).lines[0]?.qtyMilli).toBe(20000);
+    expect(await screen.findByLabelText("Prévia da entrada no estoque")).toBeInTheDocument();
+  });
+
+  it("G-03: mudar uma despesa da nota também pede salvar antes de confirmar", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt);
+    await openPreview();
+    await userEvent.type(screen.getByLabelText("Frete"), "5");
+    expect(screen.queryByRole("button", { name: "Confirmar entrada no estoque" })).toBeNull();
+  });
+
+  it("G-03: o diálogo de confirmação mostra a quantidade que entra de cada produto", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt);
+    const preview = await openPreview();
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    expect(within(dialog).getByText("Farinha de trigo: entram 12 UN")).toBeInTheDocument();
+  });
+
+  it("divergência sem aceite bloqueia Confirmar", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()], divergences: [DIVERGENCIA] });
+    setup(receipt, previewOf(receipt, { pendingDivergenceIds: [DIVERGENCIA.id] }));
+    const preview = await openPreview();
+    const confirm = within(preview).getByRole("button", { name: "Confirmar entrada no estoque" });
+    expect(confirm).toBeDisabled();
+    expect(await within(preview).findByText("Quantidade a mais que o pedido — Farinha de trigo")).toBeInTheDocument();
+    expect(within(preview).getByText("Esperado 8 · Recebido 12")).toBeInTheDocument();
+    await userEvent.click(within(preview).getByRole("checkbox", { name: "Aceitar esta divergência" }));
+    expect(confirm).toBeEnabled();
+  });
+
+  it("quem não pode aceitar divergência vê o motivo e continua bloqueado", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()], divergences: [DIVERGENCIA] });
+    setup(receipt, previewOf(receipt, { pendingDivergenceIds: [DIVERGENCIA.id], canAcceptDivergences: false }));
+    const preview = await openPreview();
+    expect(within(preview).getByText("Precisa do aceite de alguém com permissão de aprovar compras.")).toBeInTheDocument();
+    expect(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" })).toBeDisabled();
+  });
+
+  it("valor derivado aparece como estimado e o resultado mostra o real", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt);
+    server.receiptConfirm = {
+      receipt: { ...receipt, status: "confirmado", payableDocumentId: "ffffffff-0000-4000-8000-000000000001" },
+      movements: [{ lineId: savedLine().id, movementId: "99999999-0000-4000-8000-000000000001", productId: PRODUTO_FARINHA, lotId: null, qtyMilli: 12000, valueCents: 12000, averageUnitCost: "11.5000" }],
+      orderStatus: "parcialmente_recebido",
+      replayed: false,
+    };
+    const preview = await openPreview();
+    const avg = within(preview).getByText(/R\$ 11,0000/u);
+    expect(avg.textContent).toContain("estimado");
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    expect(within(dialog).getByText(/Para desfazer: só pela devolução de compra/u)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    const result = await screen.findByLabelText("Resultado da entrada");
+    expect(within(result).getByText(/R\$ 11,5000/u)).toBeInTheDocument();
+    expect(within(result).queryByText("estimado")).toBeNull();
+    await waitFor(() => expect(server.count("POST", /\/confirm$/u)).toBe(1));
+    const body = server.last("POST", /\/confirm$/u)?.arg as { previewHash: string; idempotencyKey: string; acceptedDivergenceIds: string[] };
+    expect(body.previewHash).toBe(HASH);
+    expect(body.acceptedDivergenceIds).toEqual([]);
+    expect(body.idempotencyKey.length).toBeGreaterThanOrEqual(16);
+  });
+
+  it("confirmar com divergência aceita envia o id aceito", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()], divergences: [DIVERGENCIA] });
+    setup(receipt, previewOf(receipt, { pendingDivergenceIds: [DIVERGENCIA.id] }));
+    server.receiptConfirm = { receipt: { ...receipt, status: "confirmado" }, movements: [], orderStatus: "recebido", replayed: false };
+    const preview = await openPreview();
+    await userEvent.click(within(preview).getByRole("checkbox", { name: "Aceitar esta divergência" }));
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    await waitFor(() => expect(server.count("POST", /\/confirm$/u)).toBe(1));
+    expect((server.last("POST", /\/confirm$/u)?.arg as { acceptedDivergenceIds: string[] }).acceptedDivergenceIds).toEqual([DIVERGENCIA.id]);
+  });
+
+  it("prévia velha: explica e deixa ver a prévia de novo", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt);
+    server.failNext("POST", /\/confirm$/u, apiError(409, "PURCHASE_RECEIPT_PREVIEW_STALE", "stale"));
+    const preview = await openPreview();
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    expect(await within(dialog).findByText(/O recebimento mudou depois da prévia/u)).toBeInTheDocument();
+    const before = server.count("GET", /\/preview$/u);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ver a prévia de novo" }));
+    await waitFor(() => expect(server.count("GET", /\/preview$/u)).toBeGreaterThan(before));
+  });
+
+  it("perfil sem custo: a prévia não mostra custo nem custo médio", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt, previewOf(receipt, { costVisible: false, stockEffects: [{ lineId: savedLine().id, productId: PRODUTO_FARINHA, qtyMilli: 12000 }] }));
+    const preview = await openPreview();
+    expect(within(preview).queryByText(/Custo médio depois/u)).toBeNull();
+    expect(within(preview).getByText(/O seu perfil não vê custos/u)).toBeInTheDocument();
+  });
+
+  it("recebimento confirmado: mostra os itens e a saída para devolução só a quem aprova", async () => {
+    const receipt = makeReceipt({ status: "confirmado", confirmedAt: "2026-12-12T10:00:00.000Z", lines: [savedLine()], totalCostCents: 12000 });
+    server.receipts = [receipt];
+    const onReturn = vi.fn();
+    renderPurchases(<ReceiptForm receiptId={receipt.id} onOpenChange={vi.fn()} onReturn={onReturn} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Devolver mercadoria ao fornecedor" }));
+    expect(onReturn).toHaveBeenCalledWith(expect.objectContaining({ id: receipt.id }));
+  });
+
+  it("comprador não vê Devolver no recebimento confirmado", async () => {
+    mocks.access.options = { denyActions: [["purchases", "approve"]] };
+    const receipt = makeReceipt({ status: "confirmado", confirmedAt: "2026-12-12T10:00:00.000Z", lines: [savedLine()] });
+    server.receipts = [receipt];
+    renderPurchases(<ReceiptForm receiptId={receipt.id} onOpenChange={vi.fn()} onReturn={vi.fn()} />);
+    await screen.findByRole("table", { name: "Itens recebidos" });
+    expect(screen.queryByRole("button", { name: "Devolver mercadoria ao fornecedor" })).toBeNull();
+  });
+
+  it("390 px: a conferência vira cartões", async () => {
+    setViewport(390);
+    setup(makeReceipt({ purchaseOrderId: ORDER.id, status: "rascunho" }));
+    const list = await screen.findByRole("list", { name: "Conferência dos itens" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("não tem violações de acessibilidade", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()], divergences: [DIVERGENCIA] });
+    setup(receipt, previewOf(receipt, { pendingDivergenceIds: [DIVERGENCIA.id] }));
+    await openPreview();
+    await expectNoAxeViolations(document.body);
+  });
+});

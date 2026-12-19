@@ -16,6 +16,11 @@ const SAFE_DYNAMIC_ROUTE_FIXTURES = new Map([
     "/dashboard/fiscal/:id",
     "/dashboard/fiscal/00000000-0000-4000-8000-000000000000",
   ],
+  // F5-E5 (junção da onda 7): detalhe da ordem de serviço. Id que não existe, só leitura: a tela diz "não encontrada".
+  [
+    "/dashboard/ordens-de-servico/:id",
+    "/dashboard/ordens-de-servico/00000000-0000-4000-8000-000000000000",
+  ],
 ]);
 
 const MODULE_REGISTRY_PATH = "src/app/modules/registry.ts";

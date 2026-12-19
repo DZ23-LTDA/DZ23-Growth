@@ -88,11 +88,13 @@ describe('F5-B1: inventário de acesso dos depósitos', () => {
   it('toda rota do plugin tem decisão no fragmento f5-depositos e vice-versa', async () => {
     const { app } = await buildFixture();
     const declared = Object.keys(inventoryLocationsRouteAccess.routes).sort();
+    // FIX-O7 (P-e): o plugin dos depósitos também registra as configurações do estoque (GET/PUT /api/inventory/v2/settings).
+    const SETTINGS = '/api/inventory/v2/settings';
     const registered = [...new Set(app.routePolicyInventory
-      .filter((route) => route.method !== 'HEAD' && route.path.startsWith(URL_BASE))
+      .filter((route) => route.method !== 'HEAD' && (route.path.startsWith(URL_BASE) || route.path === SETTINGS))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
-    expect(declared).toEqual([`GET ${URL_BASE}`, `PATCH ${URL_BASE}/:id`, `POST ${URL_BASE}`]);
+    expect(declared).toEqual([`GET ${URL_BASE}`, `GET ${SETTINGS}`, `PATCH ${URL_BASE}/:id`, `POST ${URL_BASE}`, `PUT ${SETTINGS}`]);
     expect(inventoryLocationsRouteAccess.routes[`GET ${URL_BASE}`]).toMatchObject({ kind: 'profile', checks: [['inventory', 'view']], probe: 'deny' });
     expect(inventoryLocationsRouteAccess.routes[`POST ${URL_BASE}`]).toMatchObject({ kind: 'profile', checks: [['inventory', 'edit']], probe: 'deny' });
     expect(inventoryLocationsRouteAccess.routes[`PATCH ${URL_BASE}/:id`]).toMatchObject({ kind: 'profile', checks: [['inventory', 'edit']], probe: 'deny' });

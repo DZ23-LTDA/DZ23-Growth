@@ -27,6 +27,7 @@ export type ModuleId =
   | "documentos"
   | "contratos"
   | "fornecedores"
+  | "ordens-servico"
   | "comissoes"
   | "funil"
   | "relatorios"

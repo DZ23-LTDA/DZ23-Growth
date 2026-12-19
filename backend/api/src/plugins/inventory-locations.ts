@@ -9,14 +9,17 @@ import {
   inventoryLocationErrorStatus,
   postgresInventoryLocationBackend,
 } from '../inventory/locations/index.js';
+import { inMemoryInventorySettingsBackend, postgresInventorySettingsBackend } from '../inventory/settings/index.js';
 import { requirePermission } from '../security/index.js';
 import {
   inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed, isInventoryOwnerRequest,
 } from './inventory-route-access.js';
+import { registerInventorySettingsRoutes } from './inventory-settings.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { InventoryActorContext, InventoryLocationBackend, InventoryScope } from '../inventory/locations/index.js';
+import type { InventorySettingsBackend } from '../inventory/settings/index.js';
 
 /**
  * F5-B1: API dos depósitos do estoque (ADR-0007 §2.7).
@@ -38,6 +41,12 @@ export type InventoryLocationPluginDependencies = {
   backend?: InventoryLocationBackend<unknown>;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
+  /**
+   * FIX-O7 (P-e): configurações do estoque (`GET/PUT /api/inventory/v2/settings`, plugin `inventory-settings.ts`), registradas
+   * junto com os depósitos (a mesma página de Configurações → Estoque). Padrão: Postgres; quando o app de teste troca o
+   * `backend` dos depósitos pelo de memória sem dizer este, também memória (o app de teste não tem banco).
+   */
+  settingsBackend?: InventorySettingsBackend<unknown>;
 };
 
 type Session = { scope: InventoryScope; actorId: string };
@@ -201,4 +210,9 @@ export async function registerInventoryLocationRoutes(app: FastifyInstance, depe
     };
     return successResponse({ location: await service.update(contextOf(request, session), id, patch) }, request.id);
   });
+
+  // FIX-O7 (P-e): configurações do estoque da empresa, na mesma página de Configurações → Estoque.
+  const settingsBackend = dependencies.settingsBackend
+    ?? (dependencies.backend ? inMemoryInventorySettingsBackend() : postgresInventorySettingsBackend(app.database) as InventorySettingsBackend<unknown>);
+  await registerInventorySettingsRoutes(app, { backend: settingsBackend, audit: sink });
 }

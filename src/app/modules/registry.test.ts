@@ -91,6 +91,7 @@ describe("registro único de módulos", () => {
       documentos: "documents",
       contratos: "contracts",
       fornecedores: "suppliers",
+      "ordens-servico": "service_orders", // F5-E5 (junção da onda 7)
       comissoes: "commissions",
       funil: "sales",
       relatorios: "reports",

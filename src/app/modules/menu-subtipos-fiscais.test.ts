@@ -13,7 +13,7 @@ const NEW_SUBTYPES = ["transporte_carga", "transporte_passageiros", "telecom", "
 /** Escrito à mão: mudar o registro sem mudar esta lista deve falhar (nenhum item novo por causa dos subtipos). */
 const REGISTRY_IDS = [
   "inicio", "atendimento", "tarefas", "agenda", "clientes", "vendas", "funil", "produtos", "comissoes", "estoque", "caixa", "compras",
-  "fornecedores", "documentos", "contratos", "financeiro", "bancos", "conciliacao", "cobrancas", "fluxo-dre", "pagamentos", "notas",
+  "fornecedores", "ordens-servico", "documentos", "contratos", "financeiro", "bancos", "conciliacao", "cobrancas", "fluxo-dre", "pagamentos", "notas",
   "relatorios", "sofia", "aprovacoes", "configuracoes",
 ];
 

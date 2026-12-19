@@ -64,7 +64,7 @@ async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: 
       ON i.id = e.fin_installment_id AND i.tenant_id = e.tenant_id AND i.company_id = e.company_id
     WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId}
       AND e.sale_id = ${posSaleId}::uuid AND e.movement_type = 'pos_sale' AND e.amount_cents > 0
-    ORDER BY e.payment_index
+    ORDER BY e.payment_index, e.id
   `);
   const today = todayInBrazil();
   return entries.rows.map((row, index) => {

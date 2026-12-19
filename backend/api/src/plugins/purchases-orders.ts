@@ -7,7 +7,7 @@ import { PurchaseOrderService } from '../purchases/orders/order.service.js';
 import { postgresPurchaseBackend } from '../purchases/purchases.backend.js';
 import {
   CENTS, DATE, E401, E403_APPROVE, E403_CREATE, E403_READ, E403_RECORD, E403_SETTINGS, E503, IDEMPOTENCY_KEY, PAGE, QTY_MILLI, REASON, UUID, errorEnvelope, idParams, idParamsSchema, ok, purchaseAccessFirst,
-  purchaseContext, security, tags,
+  purchaseCompanyWideAccessFirst, purchaseContext, security, tags,
 } from '../purchases/purchase-http.js';
 import { PURCHASE_ORDER_STATUSES } from '../purchases/purchases.types.js';
 
@@ -31,7 +31,9 @@ import type { PurchaseOrderInput, PurchaseOrderLineInput, PurchaseOrderPatch } f
  *   GET   /api/purchases/orders/:id/timeline       view    linha do tempo
  *   GET   /api/purchases/approval-rule             view    alçada da empresa
  *   PUT   /api/purchases/approval-rule             settings.edit
+ *   GET   /api/purchases/locations                 view    FIX-O7: depósitos ativos para o pedido (unidade da pessoa; sem saldo nem custo)
  *
+ * FIX-O7: o detalhe e a prévia do pedido trazem `createdByName` (só o nome de quem criou; fora do previewHash).
  * Inventário de acesso: fragmento `f5-compras`. Junção: `app.ts` chama `registerPurchaseOrdersRoutes(app)` depois de
  * `registerAccessControl` e de `registerAuditTrailRoutes` (usa `app.access` e `app.auditTrail`).
  */
@@ -92,6 +94,7 @@ const patchBody = z.object({
 const approveBody = z.object({ previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'previewHash: 64 caracteres hexadecimais da prévia.'), idempotencyKey: IDEMPOTENCY_KEY }).strict();
 const reasonBody = z.object({ reason: REASON }).strict();
 const listQuery = z.object({ status: z.enum(PURCHASE_ORDER_STATUSES).optional(), supplierPartyId: UUID.optional(), ...PAGE }).strict();
+const emptyQuery = z.object({}).strict();
 const ruleBody = z.object({
   minTotalCents: CENTS,
   requireDifferentApprover: z.boolean(),
@@ -173,6 +176,7 @@ const schemas = {
   cancel: { tags, security, params, summary: 'Cancela o pedido', description: 'Corpo { reason }. Rascunho: purchases.delete; enviado ou aprovado: purchases.delete e purchases.approve. Parcialmente recebido → 409 PURCHASE_ORDER_PARTIALLY_RECEIVED; recebido ou cancelado → 409.', response: { ...onRecord, 409: E409_CANCEL, 422: E422_REASON } },
   timeline: { tags, security, params, summary: 'Linha do tempo do pedido', description: 'Eventos só inserção (criado, alterado com o resumo da mudança, enviado, aprovado, recusado, cancelado, recebimento, devolução), em ordem estável (occurred_at, id).', response: read },
   ruleGet: { tags, security, summary: 'Alçada de aprovação da empresa', description: 'rule = null: sem alçada (quem tem purchases.approve aprova, inclusive o próprio pedido).', response: { 200: ok('Alçada'), 401: E401, 403: E403_READ } },
+  locations: { tags, security, summary: 'Depósitos para o pedido de compra', description: 'FIX-O7: { items: [{ id, code, name, businessUnitId }] } — depósitos ATIVOS da empresa, sem saldo nem custo, para quem compra (não exige estoque: ver). O dono vê todas as unidades; os outros, os depósitos sem unidade e os das suas unidades (sem unidade nenhuma: só os sem unidade). Ordem: sem unidade primeiro, depois unidade, código e id.', response: { 200: ok('Depósitos'), 400: E400, 401: E401, 403: E403_READ } },
   rulePut: { tags, security, summary: 'Configura a alçada de aprovação', description: 'Corpo { minTotalCents, requireDifferentApprover, active, expectedVersion (0 para criar) }. A partir de minTotalCents (inclusive) e com requireDifferentApprover, quem criou o pedido não aprova. Exige settings.edit.', response: { 200: ok('Alçada'), 400: E400, 401: E401, 403: E403_SETTINGS, 409: E409_RULE, 422: E422_RULE, 503: E503 } },
 } as const;
 
@@ -250,12 +254,23 @@ export async function registerPurchaseOrdersRoutes(app: FastifyInstance, depende
     return successResponse({ events: await orders.timeline(await read(request), id) }, request.id);
   });
 
-  app.get('/api/purchases/approval-rule', { schema: schemas.ruleGet, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => (
+  // F5-H2: a alçada é configuração da empresa inteira — "só os seus" (ver ou configurar) recebe 403 ACCESS_OWN_ONLY.
+  app.get('/api/purchases/approval-rule', { schema: schemas.ruleGet, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => (
     successResponse({ rule: await rules.get(await read(request)) }, request.id)
   ));
 
-  app.put('/api/purchases/approval-rule', { schema: schemas.rulePut, preValidation: purchaseAccessFirst('settings', 'edit') }, async (request) => {
+  app.put('/api/purchases/approval-rule', { schema: schemas.rulePut, preValidation: purchaseCompanyWideAccessFirst('settings', 'edit') }, async (request) => {
     const body = ruleBody.parse(request.body ?? {});
     return successResponse({ rule: await rules.save(await write(request), body) }, request.id);
+  });
+
+  // FIX-O7 (P-d): depósitos para quem COMPRA (sem exigir estoque: ver). Cadastro de trabalho: "só os seus" também escolhe o
+  // depósito do próprio pedido. Unidade: o dono vê todas; os outros SEMPRE com a lista das suas (vazia = só os sem unidade).
+  app.get('/api/purchases/locations', { schema: schemas.locations, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+    emptyQuery.parse(request.query ?? {});
+    const ctx = await read(request);
+    const units: readonly string[] | 'all' = ctx.access.isOwner === true ? 'all' : [...ctx.businessUnitIds];
+    const items = await backend.transaction(ctx.scope, (tx) => backend.references.activeLocations(tx, ctx.scope, units));
+    return successResponse({ items }, request.id);
   });
 }

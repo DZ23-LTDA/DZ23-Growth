@@ -160,3 +160,29 @@ describe("F4-I7: a virada para a F4 não cria item de menu em nenhum ramo (DEC-6
     expect(naF4.find((entry) => entry.id === "configuracoes")!.path).toBe("/dashboard/configuracoes");
   });
 });
+
+describe("F5: itens novos do menu por ramo (DEC-63)", () => {
+  it("F5-E5: 'Ordens de serviço' entra só em serviços e misto; comércio e indústria não ganham nada", () => {
+    const entry = MODULE_REGISTRY.find((item) => item.id === "ordens-servico");
+    expect(entry?.availableFrom).toBe("F5");
+    expect(entry?.section).toBe("operar");
+    expect([...(entry?.menuBranches ?? [])]).toEqual(["servicos", "misto"]);
+    const f5 = MODULE_REGISTRY.filter((item) => item.showInMenu && isAvailable(item.availableFrom, "F5"));
+    for (const key of ALL_KEYS) {
+      const main = ids(splitMenu(f5, BRANCH_PROFILES[key], []).main);
+      if (key === "servicos" || key === "misto") expect(main).toContain("ordens-servico");
+      else expect(main).not.toContain("ordens-servico");
+    }
+  });
+
+  it("F5: o menu principal de cada ramo é o da F4 mais 'Ordens de serviço' em serviços e misto, e nada some", () => {
+    const f5 = MODULE_REGISTRY.filter((item) => item.showInMenu && isAvailable(item.availableFrom, "F5"));
+    expect(f5.map((item) => item.id)).toEqual([...allIds().slice(0, allIds().indexOf("fornecedores") + 1), "ordens-servico", ...allIds().slice(allIds().indexOf("fornecedores") + 1)]);
+    for (const key of ALL_KEYS) {
+      const { main, more } = splitMenu(f5, BRANCH_PROFILES[key], []);
+      const expected = key === "servicos" || key === "misto" ? [...MENU_PRINCIPAL[key], "ordens-servico"] : MENU_PRINCIPAL[key];
+      expect(ids(main), key).toEqual(expected);
+      expect([...ids(main), ...ids(more)].sort(), key).toEqual([...allIds(), "ordens-servico"].sort());
+    }
+  });
+});

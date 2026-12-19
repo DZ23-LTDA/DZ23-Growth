@@ -65,7 +65,7 @@ const MAX_CANDIDATES_PER_TYPE = 50;
  * F3-C4: o título (tipo `finance`) saiu também: lê `fin_documents` (razão), nunca o JSON antigo.
  */
 const WORKSPACE_RESOURCE: Readonly<Partial<Record<SearchType, string>>> = Object.freeze({
-  purchase: 'purchases',
+  // FIX-O7 (P-a): a compra saiu também: lê o pedido de compra da F5 (`purchase_orders`), não o registro antigo.
   document: 'documents',
   task: 'tasks',
 });
@@ -122,6 +122,7 @@ function branchFor(filter: SearchTypeFilter, input: SearchRepositoryInput, patte
     case 'contract': return contractBranch(filter, input, patterns, limit);
     case 'opportunity': return opportunityBranch(filter, input, patterns, limit);
     case 'finance': return financeBranch(filter, input, patterns, limit);
+    case 'purchase': return purchaseBranch(filter, input, patterns, limit);
     default: return workspaceBranch(filter, input, patterns, limit);
   }
 }
@@ -317,6 +318,38 @@ function financeBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, p
     LEFT JOIN public.parties pp ON pp.tenant_id = d.tenant_id AND pp.company_id = d.company_id AND pp.id = d.party_id
     WHERE ${sql.join(conditions, sql` AND `)}
     ORDER BY d.updated_at DESC, d.id
+    LIMIT ${limit})`;
+}
+
+/**
+ * FIX-O7 (P-a): pedido de compra da F5 (`purchase_orders`), pelo número ("PC-000012", também sem o hífen) e pelo nome do
+ * fornecedor (nome fantasia só de pessoa não anonimizada). Dono = quem criou (`created_by`, a regra da lista de pedidos);
+ * unidade: ausente = todas (só o dono); lista = o pedido sem unidade e o das unidades; lista vazia = só o sem unidade.
+ */
+const PURCHASE_TEXT = sql`pg_catalog.concat_ws(' ',
+  dz23_private.search_normalize(pg_catalog.concat_ws(' ', o.number, pp.name, CASE WHEN pp.anonymized_at IS NULL THEN pp.trade_name END)),
+  dz23_private.search_compact(o.number))`;
+
+function purchaseBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const conditions: SQL[] = [
+    sql`o.tenant_id = ${input.tenantId}`,
+    sql`o.company_id = ${input.companyId}`,
+    matches(PURCHASE_TEXT, patterns),
+  ];
+  if (filter.ownerId !== undefined) conditions.push(sql`o.created_by = ${filter.ownerId}`);
+  if (filter.businessUnitIds !== undefined) {
+    conditions.push(filter.businessUnitIds.length > 0
+      ? sql`(o.business_unit_id IS NULL OR o.business_unit_id::text = ANY(${textArray(filter.businessUnitIds)}))`
+      : sql`o.business_unit_id IS NULL`);
+  }
+  return sql`(SELECT 'purchase'::text AS type, o.id::text AS id,
+      jsonb_build_object('number', o.number, 'supplier', pp.name, 'status', o.status, 'ownerId', o.created_by,
+        'businessUnitId', o.business_unit_id::text) AS data,
+      o.created_by AS created_by
+    FROM public.purchase_orders o
+    LEFT JOIN public.parties pp ON pp.tenant_id = o.tenant_id AND pp.company_id = o.company_id AND pp.id = o.supplier_party_id
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY o.updated_at DESC, o.id
     LIMIT ${limit})`;
 }
 

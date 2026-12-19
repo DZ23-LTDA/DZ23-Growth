@@ -140,6 +140,14 @@ export interface ServiceOrderPhoto {
 export interface ServiceOrderDetail extends ServiceOrder {
   checklist: ChecklistAnswer[];
   photos: ServiceOrderPhoto[];
+  /** FIX-O7 (P-b): nome do técnico (só o nome); null sem técnico ou com nome não cadastrado — nunca o id no lugar. */
+  technicianName: string | null;
+}
+
+/** FIX-O7 (P-b): membro ativo da empresa para escolher como técnico da OS (só id e nome: dado pessoal mínimo). */
+export interface ServiceOrderTechnician {
+  id: string;
+  name: string;
 }
 
 export interface ServiceOrderEvent {

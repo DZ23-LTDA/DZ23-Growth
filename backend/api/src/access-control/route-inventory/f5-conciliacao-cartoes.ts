@@ -7,7 +7,8 @@ import type { RouteAccessFragment } from './index.js';
  * da conciliação (`reconciliation`, a mesma da conciliação bancária da F3): ver lê arquivos, casamentos e pendências; criar
  * importa, casa, pede a prévia e dá baixa no financeiro; aprovar desfaz (estorna o financeiro). Perfil sem a ação → 403 ACCESS_*.
  * Depois: só a empresa da sessão; casamento de venda de unidade fora do alcance (só o dono vê todas) e conta fora do escopo
- * de contas do perfil → 404 igual ao inexistente.
+ * de contas do perfil → 404 igual ao inexistente. F5-H2: arquivo, casamento e baixa não têm dono por registro — "só os seus"
+ * recebe 403 ACCESS_OWN_ONLY em todas as rotas (falha fechada).
  */
 const UNIT = 'F5-D5: unidade pela venda (só o dono vê todas; lista vazia = só o que não tem unidade); outra empresa ou unidade fora do alcance → 404.';
 
