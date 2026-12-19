@@ -136,7 +136,8 @@ export interface SaleV2Repository<Tx> {
   catalog(tx: Tx, scope: SaleV2Scope, productIds: readonly string[]): Promise<Map<string, SaleV2CatalogProduct>>;
   kitComponents(tx: Tx, scope: SaleV2Scope, kitIds: readonly string[]): Promise<Map<string, Array<{ productId: string; factor4: number }>>>;
   terminal(tx: Tx, scope: SaleV2Scope, terminalId: string): Promise<SaleV2Terminal | null>;
-  shift(tx: Tx, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share'): Promise<SaleV2ShiftRow | null>;
+  /** `update` só no cancelamento com dinheiro a devolver: o turno da venda é travado uma vez, sem subir de FOR SHARE para FOR UPDATE. */
+  shift(tx: Tx, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share' | 'update'): Promise<SaleV2ShiftRow | null>;
   /** Reivindica a chave (`INSERT … ON CONFLICT` com o alvo do índice da unidade ou da empresa): a única espera é a de outra transação com a MESMA chave. */
   claim(tx: Tx, scope: SaleV2Scope, input: { businessUnitId: string | null; key: string; fingerprint: string; actorId: string }): Promise<ClaimResult>;
   /** Leitura sem trava da chave já gravada (preparo: a repetição da venda devolve a venda mesmo com o turno já fechado). */
@@ -259,9 +260,9 @@ export class PostgresSaleV2Repository implements SaleV2Repository<DatabaseTransa
     return row ? { id: String(row.id), businessUnitId: textOrNull(row.business_unit_id), defaultLocationId: textOrNull(row.default_location_id), active: row.active === true } : null;
   }
 
-  async shift(tx: DatabaseTransaction, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share'): Promise<SaleV2ShiftRow | null> {
+  async shift(tx: DatabaseTransaction, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share' | 'update'): Promise<SaleV2ShiftRow | null> {
     if (!isUuid(shiftId)) return null;
-    const suffix = lock === 'share' ? sql` FOR SHARE OF r` : sql``;
+    const suffix = lock === 'share' ? sql` FOR SHARE OF r` : lock === 'update' ? sql` FOR UPDATE OF r` : sql``;
     const result = await tx.execute(sql`
       SELECT r.id::text AS id, r.terminal_id::text AS terminal_id, r.business_unit_id::text AS business_unit_id, r.status, r.created_by, r.operator
         FROM public.pos_cash_registers AS r

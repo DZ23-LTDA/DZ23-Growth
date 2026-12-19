@@ -3,13 +3,16 @@ import { describe, expect, it } from "vitest";
 import { INVENTORY_TABS, resolveInventoryTab, visibleInventoryTabs } from "./tabs";
 
 describe("abas do estoque (tabs.ts) — extensível pela F3", () => {
-  it("as cinco abas da F2 na ordem do plano, com ids estáveis para ?aba=", () => {
+  it("as cinco abas da F2 e as três da F3 na ordem do plano, com ids estáveis para ?aba=", () => {
     expect(INVENTORY_TABS.map((tab) => [tab.id, tab.label])).toEqual([
       ["saldos", "Saldos"],
       ["movimentos", "Movimentos"],
       ["lotes", "Lotes e validade"],
       ["transferencias", "Transferências"],
       ["reservas", "Reservas e bloqueios"],
+      ["inventario", "Inventário"],
+      ["producao", "Produção"],
+      ["indicadores", "Indicadores"],
     ]);
   });
 
@@ -23,11 +26,12 @@ describe("abas do estoque (tabs.ts) — extensível pela F3", () => {
 
   it("só aparecem as abas que o perfil pode ver, e a ordem é a do campo order", () => {
     const only = visibleInventoryTabs(() => true);
-    expect(only.map((tab) => tab.id)).toEqual(["saldos", "movimentos", "lotes", "transferencias", "reservas"]);
+    expect(only.map((tab) => tab.id)).toEqual(["saldos", "movimentos", "lotes", "transferencias", "reservas", "inventario", "producao", "indicadores"]);
+    expect(INVENTORY_TABS.filter((tab) => ["inventario", "producao", "indicadores"].includes(tab.id)).map((tab) => tab.order)).toEqual([60, 70, 80]);
     expect(visibleInventoryTabs(() => false)).toEqual([]);
-    const extra = { id: "inventario", label: "Inventário", order: 60, resource: "inventory" as const, action: "view" as const, component: () => null };
-    expect(visibleInventoryTabs(() => true, [...INVENTORY_TABS, extra]).map((tab) => tab.id).at(-1)).toBe("inventario");
-    expect(visibleInventoryTabs(() => true, [extra, ...INVENTORY_TABS]).map((tab) => tab.id).at(-1)).toBe("inventario");
+    const extra = { id: "extra", label: "Extra", order: 90, resource: "inventory" as const, action: "view" as const, component: () => null };
+    expect(visibleInventoryTabs(() => true, [...INVENTORY_TABS, extra]).map((tab) => tab.id).at(-1)).toBe("extra");
+    expect(visibleInventoryTabs(() => true, [extra, ...INVENTORY_TABS]).map((tab) => tab.id).at(-1)).toBe("extra");
   });
 
   it("resolve a aba pedida na URL e cai na primeira quando não existe", () => {

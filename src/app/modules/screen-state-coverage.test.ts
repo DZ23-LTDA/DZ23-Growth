@@ -42,6 +42,8 @@ const EMPTY_OBJECTS: ReadonlyArray<readonly [RegExp, unknown]> = [
   [/\/api\/profile$/u, { name: "", email: "ana@empresa-a.test", phone: "", language: "pt-BR", timezone: "America/Sao_Paulo" }],
   // Empresa nova: nenhum caixa aberto ainda.
   [/\/api\/pos\/register\/current/u, null],
+  // Junção FIX-O8 (P-D7-c): empresa nova sem Configurações › Caixa gravadas — o servidor devolve os padrões (updatedAt null).
+  [/\/api\/pos\/v2\/settings$/u, { settings: { offlineSalesEnabled: false, blindClosing: false, scaleLabelFormat: null, updatedAt: null } }],
   // Lote 18 (Codex): empresa nova — fluxo de caixa sem movimento, conferido com o razão (relatório sem corpo agora é erro).
   [/\/api\/finance\/cash-flow/u, { granularity: "mes", from: "2026-12", to: "2026-12", rows: [], partial: false, overdue: { inCents: 0, outCents: 0 }, ledgerCheck: { ledgerCashCents: 0, differenceCents: 0 } }],
   // F2-J1: empresa nova já tem o funil padrão (o servidor cria na primeira leitura, F2-C7), sem oportunidades.

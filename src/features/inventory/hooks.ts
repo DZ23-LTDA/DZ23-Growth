@@ -1,11 +1,39 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { useCatalogProducts, useCatalogProductSearch } from "@/features/catalog/lookups";
+import { findCatalogProductByCode, searchCatalogProducts, useCatalogProducts, useCatalogProductSearch } from "@/features/catalog/lookups";
 import { keepWithinCompany } from "@/features/keep-within-company";
 import { useTenant } from "@/hooks/useTenant";
 
 import {
+  approveCount,
+  cancelCount,
+  cancelProduction,
+  closeCount,
+  completeProduction,
+  createBom,
+  createProductionOrder,
+  getAbc,
+  getCount,
+  getProductionOrder,
+  getReplenishment,
+  getTurnover,
+  listBoms,
+  listCounts,
+  listProductionOrders,
+  openCount,
+  previewProduction,
+  previewProductionReverse,
+  recordCount,
+  reverseProduction,
+  reviewCount,
+  type AnalyticsFilters,
+  type BomBody,
+  type CountRecordItem,
+  type CountStatus,
+  type OpenCountBody,
+  type ProductionOrderBody,
+  type ProductionStatus,
   cancelTransfer,
   completeTransfer,
   createBlock,
@@ -123,9 +151,12 @@ export function useTransferPreview(transferId: string | null) {
 function refresh(queryClient: QueryClient, companyId: string) {
   return queryClient.invalidateQueries({
     queryKey: inventoryKeys.all(companyId),
-    predicate: (query) => query.queryKey[2] !== "reverse-preview" && query.queryKey[2] !== "transfer-preview",
+    predicate: (query) => !PREVIEW_KEYS.has(String(query.queryKey[2])),
   });
 }
+
+/** Prévias que não se recarregam sozinhas depois de uma escrita (a do item concluído daria erro de estado). */
+const PREVIEW_KEYS = new Set(["reverse-preview", "transfer-preview", "count-review", "production-preview", "production-reverse-preview"]);
 
 function useRefresh() {
   const queryClient = useQueryClient();
@@ -200,6 +231,151 @@ export function useCompleteTransfer() {
 export function useCancelTransfer() {
   const onSuccess = useRefresh();
   return useMutation({ mutationFn: (input: { id: string; reason: string }) => cancelTransfer(input.id, input.reason), onSuccess });
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * F5-F3 — inventário, ficha técnica, produção e indicadores
+ * ---------------------------------------------------------------------------------------------- */
+
+export function useCounts(filters: { status?: CountStatus; page?: number; pageSize?: number }) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.counts(companyId, filters), queryFn: () => listCounts(filters), placeholderData: keepWithinCompany(companyId) });
+}
+
+/** Um inventário pelo id (link `?contagem=<id>` do extrato); `null` não busca. */
+export function useCount(countId: string | null) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.count(companyId, countId ?? ""), queryFn: () => getCount(countId as string), enabled: Boolean(countId), retry: false });
+}
+
+/** Prévia do ajuste: nunca do cache (o servidor confere o `previewHash` na aprovação). */
+export function useCountReview(countId: string | null) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({
+    queryKey: inventoryKeys.countReview(companyId, countId ?? ""),
+    queryFn: () => reviewCount(countId as string),
+    enabled: Boolean(countId),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useOpenCount() {
+  const onSuccess = useRefresh();
+  return useMutation({ mutationFn: (body: OpenCountBody) => openCount(body), onSuccess });
+}
+
+export function useRecordCount() {
+  const onSuccess = useRefresh();
+  return useMutation({ mutationFn: (input: { id: string; items: CountRecordItem[] }) => recordCount(input.id, input.items), onSuccess });
+}
+
+export function useCloseCount() {
+  const onSuccess = useRefresh();
+  return useMutation({ mutationFn: (id: string) => closeCount(id), onSuccess });
+}
+
+export function useCancelCount() {
+  const onSuccess = useRefresh();
+  return useMutation({ mutationFn: (input: { id: string; reason: string }) => cancelCount(input.id, input.reason), onSuccess });
+}
+
+export function useApproveCount() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: (input: { id: string; idempotencyKey: string; previewHash: string }) => approveCount(input.id, { idempotencyKey: input.idempotencyKey, previewHash: input.previewHash }),
+    onSuccess,
+  });
+}
+
+export function useBoms(filters: { productId?: string; page?: number; pageSize?: number }) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.boms(companyId, filters), queryFn: () => listBoms(filters), placeholderData: keepWithinCompany(companyId) });
+}
+
+export function useCreateBom() {
+  const onSuccess = useRefresh();
+  return useMutation({ mutationFn: (body: BomBody) => createBom(body), onSuccess });
+}
+
+export function useProductionOrders(filters: { status?: ProductionStatus; page?: number; pageSize?: number }) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.productionOrders(companyId, filters), queryFn: () => listProductionOrders(filters), placeholderData: keepWithinCompany(companyId) });
+}
+
+/** Uma ordem de produção pelo id (link `?ordem=<id>` do extrato); `null` não busca. */
+export function useProductionOrder(orderId: string | null) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.productionOrder(companyId, orderId ?? ""), queryFn: () => getProductionOrder(orderId as string), enabled: Boolean(orderId), retry: false });
+}
+
+export function useProductionPreview(orderId: string | null, extraCostCents: number) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({
+    queryKey: inventoryKeys.productionPreview(companyId, orderId ?? "", extraCostCents),
+    queryFn: () => previewProduction(orderId as string, extraCostCents),
+    enabled: Boolean(orderId),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useCreateProductionOrder() {
+  const onSuccess = useRefresh();
+  return useMutation({ mutationFn: (body: ProductionOrderBody) => createProductionOrder(body), onSuccess });
+}
+
+export function useCompleteProduction() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: (input: { id: string; idempotencyKey: string; previewHash: string; extraCostCents: number }) =>
+      completeProduction(input.id, { idempotencyKey: input.idempotencyKey, previewHash: input.previewHash, extraCostCents: input.extraCostCents }),
+    onSuccess,
+  });
+}
+
+export function useCancelProduction() {
+  const onSuccess = useRefresh();
+  return useMutation({ mutationFn: (input: { id: string; reason: string }) => cancelProduction(input.id, input.reason), onSuccess });
+}
+
+/** FIX-O8 P-F3-c: prévia do estorno; nunca do cache e só quando a pessoa pede o estorno (`null` não busca). */
+export function useProductionReversePreview(orderId: string | null) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({
+    queryKey: inventoryKeys.productionReversePreview(companyId, orderId ?? ""),
+    queryFn: () => previewProductionReverse(orderId as string),
+    enabled: Boolean(orderId),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useReverseProduction() {
+  const onSuccess = useRefresh();
+  return useMutation({
+    mutationFn: (input: { id: string; idempotencyKey: string; previewHash: string; reason: string }) =>
+      reverseProduction(input.id, { idempotencyKey: input.idempotencyKey, previewHash: input.previewHash, reason: input.reason }),
+    onSuccess,
+  });
+}
+
+export function useAbc(filters: AnalyticsFilters) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.abc(companyId, filters), queryFn: () => getAbc(filters), placeholderData: keepWithinCompany(companyId), retry: false });
+}
+
+export function useTurnover(filters: AnalyticsFilters) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.turnover(companyId, filters), queryFn: () => getTurnover(filters), placeholderData: keepWithinCompany(companyId), retry: false });
+}
+
+export function useReplenishment(filters: AnalyticsFilters & { onlySuggested?: boolean }) {
+  const companyId = useInventoryCompanyId();
+  return useQuery({ queryKey: inventoryKeys.replenishment(companyId, filters), queryFn: () => getReplenishment(filters), placeholderData: keepWithinCompany(companyId), retry: false });
 }
 
 /** FIX-O7 P-e: uma transferência pelo id (link `?transferencia=<id>`); `null` não busca. */
@@ -280,6 +456,17 @@ export function useProductSearch(term: string) {
     [search.data],
   );
   return { data, isFetching: search.isFetching, isError: search.isError, isSuccess: search.isSuccess };
+}
+
+/**
+ * FIX-O8 G-18: o produto lido pelo leitor (ou digitado) na hora do Enter, esperando a resposta do servidor: primeiro a busca
+ * exata por código (SKU ou código de barras, a mesma do Caixa); sem ela, o primeiro achado por nome. Nunca o resultado de uma
+ * busca de tecla anterior, que pode ainda não ter chegado.
+ */
+export async function findStockProduct(term: string): Promise<ProductOption | null> {
+  const exact = await findCatalogProductByCode(term, [...STOCKED]);
+  const product = exact ?? (await searchCatalogProducts(term, [...STOCKED]))[0] ?? null;
+  return product ? { id: product.id, label: product.name, ...(product.sku ? { detail: product.sku } : {}) } : null;
 }
 
 /** Nome do depósito por id; depósito desconhecido vira "Outro depósito" e sem depósito vira "—". */

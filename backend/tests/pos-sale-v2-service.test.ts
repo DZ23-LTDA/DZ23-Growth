@@ -196,6 +196,43 @@ describe('F5-D3: cancelamento v2 — ordem, prévia e repetição', () => {
       .toMatchObject({ code: 'POS_SALE_CANCEL_REASON_REQUIRED', statusCode: 422 });
   });
 
+  it('correção O8 (P-D7-e): turno da venda em fechamento → prévia e cancelamento 409 POS_SHIFT_CLOSING e nada muda', async () => {
+    const { service, created, log, setShiftStatus, sales } = await sold();
+    const preview = await service.cancelPreview(ctx(), created.id);
+    setShiftStatus('fechando');
+    const previewError = await failure(service.cancelPreview(ctx(), created.id));
+    expect(previewError).toMatchObject({ code: 'POS_SHIFT_CLOSING', statusCode: 409 });
+    expect((previewError as { message?: string }).message).toMatch(/Cancele o fechamento antes de estornar a venda/u);
+    log.length = 0;
+    const error = await failure(service.cancel(ctx(), created.id, { reason: 'Cliente desistiu da compra', previewHash: preview.previewHash, idempotencyKey: `cancelar-${randomUUID()}` }));
+    expect(error).toMatchObject({ code: 'POS_SHIFT_CLOSING', statusCode: 409 });
+    expect((error as { message?: string }).message).toMatch(/Cancele o fechamento antes de estornar a venda/u);
+    // Nada muda: sem devolução de dinheiro, sem marcar cancelada, sem financeiro; a transação termina desfeita.
+    for (const step of ['refundCash', 'markCanceled', 'reverseFinance', 'outbox', 'salesSync', 'markTef']) {
+      expect(log.some((entry) => entry.startsWith(step)), step).toBe(false);
+    }
+    expect(log.at(-1)).toBe('rollback');
+    expect(sales.get(created.id)!.status).toBe('concluida');
+    // O turno da venda é travado DEPOIS do estorno de estoque (T3–T5) — o turno é sempre a última trava (T6).
+    expect(indexOf(log, 'postStock:pos_reversal')).toBeLessThan(indexOf(log, 'shift:'));
+  });
+
+  it('correção O8 (P-D7-e): turno da venda aberto, fechado ou divergente → cancela como antes', async () => {
+    for (const status of ['aberto', 'fechado', 'divergente'] as const) {
+      const { service, created, log, setShiftStatus } = await sold();
+      setShiftStatus(status);
+      const preview = await service.cancelPreview(ctx(), created.id);
+      log.length = 0;
+      const result = await service.cancel(ctx(), created.id, { reason: 'Cliente desistiu da compra', previewHash: preview.previewHash, idempotencyKey: `cancelar-${randomUUID()}` });
+      expect(result.sale.status, status).toBe('cancelada');
+      // Turno da venda travado (T6) antes do dinheiro devolvido no turno atual, depois do estorno de estoque.
+      const order = ['postStock:pos_reversal', 'shift:', 'refundCash:5000', 'markCanceled'];
+      const positions = order.map((step) => indexOf(log, step));
+      expect(positions.every((position) => position >= 0), `${status} ${JSON.stringify(log)}`).toBe(true);
+      expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    }
+  });
+
   it('lista: "só os seus" filtra pelo dono do turno; cursor fora do formato → 422', async () => {
     const { service, log, created } = await sold();
     const mine = await service.list(ctx({ ownerOnly: true }), {});

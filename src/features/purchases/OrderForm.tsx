@@ -151,19 +151,57 @@ export interface OrderFormProps {
   /** Pedido em rascunho para editar; ausente = novo pedido. */
   order?: PurchaseOrder | null;
   onSaved?: (order: PurchaseOrder) => void;
+  /**
+   * Junção da onda 8 (F3 → F1): itens que a reposição do estoque sugere (`/dashboard/compras?novo=1&itens=…`), com a quantidade
+   * em milésimos na UNIDADE DE ESTOQUE do produto. Só valem para o pedido novo.
+   */
+  initialLines?: ReadonlyArray<{ productId: string; qtyMilli: number }>;
+  /** Depósito que vai receber, quando o link da reposição traz um (`&deposito=<id>`). Só vale para o pedido novo. */
+  initialLocationId?: string;
 }
 
 export function OrderForm(props: OrderFormProps) {
   return <OrderFormBody key={`${props.order?.id ?? "novo"}-${props.open ? "on" : "off"}`} {...props} />;
 }
 
-function OrderFormBody({ open, onOpenChange, order, onSaved }: OrderFormProps) {
+/**
+ * Pedido novo vindo da reposição: cada item na unidade de estoque do produto, com fator 1. O link não traz unidade nem fator de
+ * compra e o navegador não converte quantidade; quem compra em caixa troca a unidade, o fator e a quantidade.
+ */
+function valuesFromReplenishment(
+  lines: ReadonlyArray<{ productId: string; qtyMilli: number }>,
+  locationId: string | undefined,
+  unitOf: (id: string) => string | undefined,
+): OrderFormValues {
+  return {
+    ...emptyValues(),
+    locationId: locationId ?? "",
+    lines: lines.map((line) => ({ ...EMPTY_LINE, productId: line.productId, qty: qtyToInput(line.qtyMilli), unit: (unitOf(line.productId) ?? "").toUpperCase(), factor: "1" })),
+  };
+}
+
+function OrderFormBody({ open, onOpenChange, order, onSaved, initialLines, initialLocationId }: OrderFormProps) {
   const editing = order ?? null;
-  const initial = useMemo(() => (editing ? valuesFromOrder(editing) : emptyValues()), [editing]);
-  const form = useDraftForm<OrderFormValues>({ formKey: editing ? `compras:pedido:editar:${editing.id}` : "compras:pedido:novo", initial, active: open });
+  const fromReplenishment = !editing && (initialLines?.length ?? 0) > 0 ? initialLines! : null;
+  const { products, isLoading: loadingProducts } = useProductNames();
+  // A unidade de estoque chega com a lista de produtos: a inicial é refeita quando ela carrega (antes de a pessoa mexer).
+  const initial = useMemo(
+    () => (editing
+      ? valuesFromOrder(editing)
+      : fromReplenishment
+        ? valuesFromReplenishment(fromReplenishment, initialLocationId, (id) => products.find((product) => product.id === id)?.unit)
+        : emptyValues()),
+    [editing, fromReplenishment, initialLocationId, products],
+  );
+  // Rascunho da reposição em chave própria por link (não mistura com o rascunho comum nem com outro link).
+  const formKey = editing
+    ? `compras:pedido:editar:${editing.id}`
+    : fromReplenishment
+      ? `compras:pedido:novo:reposicao:${initialLocationId ?? ""}:${fromReplenishment.map((line) => `${line.productId}~${line.qtyMilli}`).join(",")}`
+      : "compras:pedido:novo";
+  const form = useDraftForm<OrderFormValues>({ formKey, initial, active: open });
   const { values, setValues } = form;
   const { suppliers, isLoading: loadingSuppliers } = useSupplierNames();
-  const { products, isLoading: loadingProducts } = useProductNames();
   const { locations, canSee: seesLocations, isLoading: loadingLocations } = useLocationNames();
   const create = useCreateOrder();
   const update = useUpdateOrder();
@@ -239,6 +277,12 @@ function OrderFormBody({ open, onOpenChange, order, onSaved }: OrderFormProps) {
 
           <fieldset className="space-y-4">
             <legend className="text-sm font-semibold">Itens</legend>
+            {fromReplenishment ? (
+              <p className="text-xs text-muted-foreground">
+                Itens sugeridos pela reposição do estoque, com a quantidade na unidade de estoque (fator 1). Se for comprar em outra
+                unidade (caixa, fardo), troque a unidade, o fator e a quantidade.
+              </p>
+            ) : null}
             {loadingProducts ? <p className="text-xs text-muted-foreground">Carregando os produtos…</p> : null}
             {values.lines.map((line, index) => (
               <div key={index} className="space-y-3 rounded-md border border-border p-3">

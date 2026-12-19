@@ -44,6 +44,8 @@ export interface ShiftRepository<Tx> {
   updateShift(tx: Tx, scope: ShiftScope, id: string, expectedVersion: number, patch: ShiftPatch): Promise<ShiftRow>;
   /** Agregados do turno (centavos) para o esperado por forma e o `previewHash`. Sem o inicial (vem do turno). */
   closingFacts(tx: Tx, scope: ShiftScope, shiftId: string): Promise<Omit<ClosingFacts, 'initialCents'>>;
+  /** Correção O8 (P-D7-a): contagem e total (centavos) das vendas do turno, agregados no banco; o ticket médio é do serviço. */
+  salesTotals(tx: Tx, scope: ShiftScope, shiftId: string): Promise<{ salesCount: number; canceledCount: number; totalSoldCents: number }>;
   insertCashMovement(tx: Tx, scope: ShiftScope, values: NewCashMovement): Promise<CashMovement>;
   findCashMovement(tx: Tx, scope: ShiftScope, id: string): Promise<CashMovement | null>;
   insertEvent(tx: Tx, scope: ShiftScope, event: NewShiftEvent): Promise<ShiftEventRow>;
@@ -326,6 +328,17 @@ export class PostgresShiftRepository implements ShiftRepository<DatabaseTransact
       lastSale: lastRow ? { createdAt: iso(lastRow.created_at), id: lastRow.id } : null,
       movementsCount: [...byType.values()].reduce((total, row) => total + Number(row.quantity), 0),
     };
+  }
+
+  async salesTotals(tx: DatabaseTransaction, scope: ShiftScope, shiftId: string): Promise<{ salesCount: number; canceledCount: number; totalSoldCents: number }> {
+    const result = await tx.execute(sql`
+      SELECT pg_catalog.count(*) FILTER (WHERE status <> 'cancelada')::int AS sales,
+             pg_catalog.count(*) FILTER (WHERE status = 'cancelada')::int AS canceled,
+             COALESCE(pg_catalog.sum(total_cents) FILTER (WHERE status <> 'cancelada'), 0)::text AS total_cents
+        FROM public.pos_sales
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND register_id = ${shiftId}::uuid AND deleted_at IS NULL`);
+    const row = result.rows[0] as { sales?: number; canceled?: number; total_cents?: string } | undefined;
+    return { salesCount: Number(row?.sales ?? 0), canceledCount: Number(row?.canceled ?? 0), totalSoldCents: centsFromDb(row?.total_cents ?? '0') };
   }
 
   async insertCashMovement(tx: DatabaseTransaction, scope: ShiftScope, values: NewCashMovement): Promise<CashMovement> {

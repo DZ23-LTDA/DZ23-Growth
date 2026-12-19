@@ -507,4 +507,93 @@ describeWithDatabase('F5-E2: agenda tipada no PostgreSQL', () => {
     const denied = await errorOf(app.query('SELECT * FROM dz23_private.f5_appointments_backfill_legacy()'));
     expect(denied.code).toBe('42501');
   });
+
+  // Correção O8 (P-E6-b): oportunidade do funil por SQL do dono (migrador): pipeline → etapa → oportunidade, na empresa pedida.
+  const opportunity = async (scope: typeof scopeA, title: string) => {
+    const pipeline = (await admin.query<{ id: string }>("INSERT INTO public.crm_pipelines (tenant_id, company_id, name) VALUES ($1, $2, $3) RETURNING id::text AS id",
+      [scope.tenantId, scope.companyId, `Funil ${title}`])).rows[0]!.id;
+    const stage = (await admin.query<{ id: string }>("INSERT INTO public.crm_stages (tenant_id, company_id, pipeline_id, name, kind) VALUES ($1, $2, $3::uuid, 'Contato', 'aberta') RETURNING id::text AS id",
+      [scope.tenantId, scope.companyId, pipeline])).rows[0]!.id;
+    return (await admin.query<{ id: string }>(`INSERT INTO public.crm_opportunities (tenant_id, company_id, pipeline_id, stage_id, title, owner_id)
+      VALUES ($1, $2, $3::uuid, $4::uuid, $5, 'dono-1') RETURNING id::text AS id`, [scope.tenantId, scope.companyId, pipeline, stage, title])).rows[0]!.id;
+  };
+
+  it('correção O8 (P-E6-b): vínculo com a oportunidade no banco — FK composta, gravado uma vez, também em estado final; outra empresa → 404', async () => {
+    const prof = await professional('oportunidade');
+    const oppA = await opportunity(scopeA, 'Oportunidade A SINTETICO');
+    const oppA2 = await opportunity(scopeA, 'Oportunidade A2 SINTETICO');
+    const oppB = await opportunity(scopeB, 'Oportunidade B SINTETICO');
+    const created = (await service.create(ctx(), input({ professionalMemberId: prof, startsAt: '2027-02-01T12:00:00.000Z' }), key('opp'))).appointment;
+    expect(created.opportunityId).toBeNull();
+    // Oportunidade de outra empresa → o mesmo 404 da inexistente (nada muda).
+    expect((await errorOf(service.linkOpportunity(ctx(), created.id, { opportunityId: oppB, expectedVersion: 1, idempotencyKey: key('opp-b') }))).domain).toBe('APPOINTMENT_OPPORTUNITY_NOT_FOUND');
+    const linked = await service.linkOpportunity(ctx(), created.id, { opportunityId: oppA, expectedVersion: 1, idempotencyKey: key('opp-a') });
+    expect(linked).toMatchObject({ replayed: false, appointment: { opportunityId: oppA, version: 2 } });
+    expect((await service.get(ctx(), created.id)).opportunityId).toBe(oppA);
+    expect((await service.linkOpportunity(ctx(), created.id, { opportunityId: oppA, expectedVersion: 1, idempotencyKey: key('opp-a-de-novo') })).replayed).toBe(true);
+    expect((await errorOf(service.linkOpportunity(ctx(), created.id, { opportunityId: oppA2, expectedVersion: 2, idempotencyKey: key('opp-a2') }))).domain).toBe('APPOINTMENT_OPPORTUNITY_LINKED');
+    // O gatilho garante o mesmo no banco (dz23_app): o vínculo não muda nem some; a FK recusa a oportunidade de outra empresa.
+    await asApp(scopeA, async () => {
+      await app.query('SAVEPOINT s1');
+      const change = await errorOf(app.query('UPDATE public.appointments SET crm_opportunity_id = $2::uuid, version = version + 1 WHERE id = $1::uuid', [created.id, oppA2]));
+      expect([change.code, change.hint]).toEqual(['23514', 'DZ23_APPOINTMENT_OPPORTUNITY_LINKED']);
+      await app.query('ROLLBACK TO SAVEPOINT s1');
+      const unlink = await errorOf(app.query('UPDATE public.appointments SET crm_opportunity_id = NULL, version = version + 1 WHERE id = $1::uuid', [created.id]));
+      expect(unlink.hint).toBe('DZ23_APPOINTMENT_OPPORTUNITY_LINKED');
+      await app.query('ROLLBACK TO SAVEPOINT s1');
+      const fresh = (await insertRow(app, scopeA, prof, '2027-02-02T12:00:00Z', '2027-02-02T13:00:00Z')).rows[0]!.id;
+      const foreign = await errorOf(app.query('UPDATE public.appointments SET crm_opportunity_id = $2::uuid, version = version + 1 WHERE id = $1::uuid', [fresh, oppB]));
+      expect([foreign.code, foreign.constraint]).toEqual(['23503', 'appointments_crm_opportunity_fkey']);
+    });
+    // Estado final (a visita feita vira oportunidade): só o vínculo passa; vínculo + estado/horário junto não.
+    const done = (await service.create(ctx(), input({ professionalMemberId: prof, startsAt: '2027-02-03T12:00:00.000Z' }), key('opp-final'))).appointment;
+    const concluded = await service.setStatus(ctx(), done.id, 'concluido');
+    expect((await service.linkOpportunity(ctx(), done.id, { opportunityId: oppA2, expectedVersion: concluded.appointment.version, idempotencyKey: key('opp-final-link') })).appointment)
+      .toMatchObject({ status: 'concluido', opportunityId: oppA2 });
+    const other = (await service.create(ctx(), input({ professionalMemberId: prof, startsAt: '2027-02-04T12:00:00.000Z' }), key('opp-final-2'))).appointment;
+    await service.setStatus(ctx(), other.id, 'cancelado');
+    await asApp(scopeA, async () => {
+      const mixed = await errorOf(app.query("UPDATE public.appointments SET crm_opportunity_id = $2::uuid, status = 'agendado', version = version + 1 WHERE id = $1::uuid", [other.id, oppA]));
+      expect([mixed.code, mixed.hint]).toEqual(['23514', 'DZ23_APPOINTMENT_INVALID_STATUS_TRANSITION']);
+    });
+  });
+
+  it('correção O8 (P-E6-a): equipe da agenda no banco — só ativos da empresa, só id e nome; unidade: dono vê todos, lista vazia = só sem unidade', async () => {
+    // Inquilino e empresa reais (uuid): a unidade de negócio é da empresa em public.companies (como no FIX-O2 acima).
+    const scopeP = { tenantId: randomUUID(), companyId: randomUUID() };
+    await admin.query("INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino SINTETICO O8', 'active')", [scopeP.tenantId, `tenant-o8-${scopeP.tenantId}`]);
+    await admin.query("INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa SINTETICO O8', 'active')",
+      [scopeP.companyId, scopeP.tenantId, `empresa-o8-${scopeP.companyId}`]);
+    const people = { semUnidade: randomUUID(), unidade1: randomUUID(), unidade2: randomUUID(), inativo: randomUUID(), outraEmpresa: randomUUID() };
+    const unit1 = randomUUID();
+    const unit2 = randomUUID();
+    for (const [label, id] of Object.entries(people)) {
+      await admin.query("INSERT INTO public.users (id, email, name, status) VALUES ($1, $2, $3, $4)",
+        [id, `o8-${label}-${id.slice(0, 8)}@exemplo.test`, `O8 ${label} SINTETICO`, label === 'inativo' ? 'disabled' : 'active']);
+    }
+    for (const unit of [unit1, unit2]) {
+      await asApp(scopeP, () => app.query(
+        "INSERT INTO public.business_units (id, tenant_id, company_id, code, name, status, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, 'Unidade SINTETICO O8', 'ACTIVE', 'teste:o8', now(), now())",
+        [unit, scopeP.tenantId, scopeP.companyId, `UN-${randomUUID().slice(0, 8).toUpperCase()}`]), true);
+    }
+    for (const id of [people.semUnidade, people.unidade1, people.unidade2, people.inativo]) {
+      await admin.query("INSERT INTO public.company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES ($1, $2, $3, $4, 'operator', 'active')",
+        [randomUUID(), scopeP.tenantId, scopeP.companyId, id]);
+    }
+    await admin.query("INSERT INTO public.company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES ($1, $2, $3, $4, 'operator', 'active')",
+      [randomUUID(), scopeB.tenantId, scopeB.companyId, people.outraEmpresa]);
+    for (const [unit, user] of [[unit1, people.unidade1], [unit2, people.unidade2]] as const) {
+      await asApp(scopeP, () => app.query("INSERT INTO public.business_unit_memberships (id, tenant_id, company_id, business_unit_id, user_id, role, status, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, 'MEMBER', 'ACTIVE', 'teste', now(), now())",
+        [randomUUID(), scopeP.tenantId, scopeP.companyId, unit, user]), true);
+    }
+    const ids = async (unitIds: string[] | null) => (await service.professionals({ ...ctx('atendente-1', { scope: scopeP }), unitIds })).map((item) => item.id);
+    const mine = new Set(Object.values(people));
+    const filtered = async (unitIds: string[] | null) => (await ids(unitIds)).filter((id) => mine.has(id));
+    expect(new Set(await filtered(null))).toEqual(new Set([people.semUnidade, people.unidade1, people.unidade2]));
+    expect(await filtered([])).toEqual([people.semUnidade]);
+    expect(new Set(await filtered([unit1]))).toEqual(new Set([people.semUnidade, people.unidade1]));
+    const all = await service.professionals({ ...ctx('atendente-1', { scope: scopeP }), unitIds: null });
+    expect(all.find((item) => item.id === people.unidade1)).toEqual({ id: people.unidade1, name: 'O8 unidade1 SINTETICO' });
+    for (const item of all) expect(Object.keys(item).sort()).toEqual(['id', 'name']);
+  });
 });

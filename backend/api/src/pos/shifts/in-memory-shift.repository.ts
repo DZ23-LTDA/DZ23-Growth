@@ -25,7 +25,7 @@ import type {
 export type InMemoryShiftOptions = { now?: () => Date };
 
 type MemorySale = {
-  id: string; tenantId: string; companyId: string; shiftId: string; status: 'concluida' | 'cancelada'; changeCents: number; createdAt: string;
+  id: string; tenantId: string; companyId: string; shiftId: string; status: 'concluida' | 'cancelada'; changeCents: number; totalCents: number; createdAt: string;
   payments: Array<{ method: ShiftClosingMethod; amountCents: number }>;
 };
 type MemoryMovement = Omit<CashMovement, 'type'> & { tenantId: string; companyId: string; type: CashMovement['type'] | 'venda' | 'cancelamento' };
@@ -158,6 +158,12 @@ export class InMemoryShiftRepository implements ShiftRepository<unknown> {
     };
   }
 
+  async salesTotals(_tx: unknown, scope: ShiftScope, shiftId: string): Promise<{ salesCount: number; canceledCount: number; totalSoldCents: number }> {
+    const sales = this.state.sales.filter((sale) => sameCompany(sale, scope) && sale.shiftId === shiftId);
+    const sold = sales.filter((sale) => sale.status !== 'cancelada');
+    return { salesCount: sold.length, canceledCount: sales.length - sold.length, totalSoldCents: sold.reduce((total, sale) => total + sale.totalCents, 0) };
+  }
+
   async insertCashMovement(_tx: unknown, scope: ShiftScope, values: NewCashMovement): Promise<CashMovement> {
     const movement: MemoryMovement = {
       id: randomUUID(), tenantId: scope.tenantId, companyId: scope.companyId, shiftId: values.shiftId, type: values.type, amountCents: values.amountCents,
@@ -256,14 +262,21 @@ export class InMemoryShiftRepository implements ShiftRepository<unknown> {
     return { id: row.id, businessUnitId: row.businessUnitId, active: row.active, isLegacyDefault: row.isLegacyDefault };
   }
 
-  /** Venda do turno (a D3 grava de verdade): pagamentos por forma, troco e estado. */
-  addSale(scope: ShiftScope, sale: { shiftId: string; payments: Array<{ method: ShiftClosingMethod; amountCents: number }>; changeCents?: number; status?: 'concluida' | 'cancelada'; id?: string }): string {
+  /**
+   * Venda do turno (a D3 grava de verdade): pagamentos por forma, troco e estado. `totalCents` (correção O8) padrão: pagamentos
+   * menos o troco.
+   */
+  addSale(scope: ShiftScope, sale: {
+    shiftId: string; payments: Array<{ method: ShiftClosingMethod; amountCents: number }>; changeCents?: number; totalCents?: number; status?: 'concluida' | 'cancelada'; id?: string;
+  }): string {
     for (const payment of sale.payments) {
       if (!(SHIFT_CLOSING_METHODS as readonly string[]).includes(payment.method)) throw new Error(`forma desconhecida: ${payment.method}`);
     }
     const id = sale.id ?? randomUUID();
+    const changeCents = sale.changeCents ?? 0;
     this.state.sales.push({
-      id, tenantId: scope.tenantId, companyId: scope.companyId, shiftId: sale.shiftId, status: sale.status ?? 'concluida', changeCents: sale.changeCents ?? 0,
+      id, tenantId: scope.tenantId, companyId: scope.companyId, shiftId: sale.shiftId, status: sale.status ?? 'concluida', changeCents,
+      totalCents: sale.totalCents ?? sale.payments.reduce((total, payment) => total + payment.amountCents, 0) - changeCents,
       createdAt: this.stamp(), payments: sale.payments.map((payment) => ({ ...payment })),
     });
     return id;

@@ -228,7 +228,7 @@ export class PostgresExecutionRepository implements ExecutionRepository<Tx> {
     const [row] = await rowsOf<Record<string, unknown>>(tx, sql`
       SELECT a.id::text AS id, a.professional_member_id, a.customer_party_id::text AS customer_party_id, a.service_order_id::text AS service_order_id,
              a.business_unit_id::text AS business_unit_id, ${iso('a.starts_at')} AS starts_at, ${iso('a.ends_at')} AS ends_at, a.status, a.type, a.title, a.notes,
-             a.outside_working_hours, a.version, a.legacy_record_id::text AS legacy_record_id, ${iso('a.created_at')} AS created_at,
+             a.outside_working_hours, a.version, a.legacy_record_id::text AS legacy_record_id, a.crm_opportunity_id::text AS crm_opportunity_id, ${iso('a.created_at')} AS created_at,
              ${iso('a.updated_at')} AS updated_at, a.created_by, a.updated_by
         FROM public.appointments AS a
        WHERE a.tenant_id = ${scope.tenantId} AND a.company_id = ${scope.companyId} AND a.service_order_id = ${orderId}::uuid
@@ -241,7 +241,7 @@ export class PostgresExecutionRepository implements ExecutionRepository<Tx> {
       businessUnitId: text(row.business_unit_id), startsAt, endsAt, durationMin: Math.round((Date.parse(endsAt) - Date.parse(startsAt)) / 60_000),
       status: String(row.status) as Appointment['status'], type: String(row.type) as Appointment['type'], title: String(row.title), notes: text(row.notes),
       outsideWorkingHours: row.outside_working_hours === true, version: toInteger(row.version), legacyRecordId: text(row.legacy_record_id),
-      createdAt: String(row.created_at), updatedAt: String(row.updated_at), createdBy: String(row.created_by), updatedBy: text(row.updated_by),
+      opportunityId: text(row.crm_opportunity_id), createdAt: String(row.created_at), updatedAt: String(row.updated_at), createdBy: String(row.created_by), updatedBy: text(row.updated_by),
     };
   }
 }

@@ -206,6 +206,40 @@ describe('F5-D3: rotas /api/pos/v2/sales — venda, repetição, "só os seus" e
     expect(canceled.body.data?.sale).toMatchObject({ status: 'cancelada', fiscal: { canIssue: false } });
   });
 
+  it('correção O8 (P-D7-e): venda de turno em fechamento → prévia e cancelamento 409 POS_SHIFT_CLOSING; nada muda; aberto, fechado e divergente cancelam', async () => {
+    const { app, fake, events } = await appWith();
+    const created = await call(app, 'caixa-1', 'POST', '/api/pos/v2/sales', saleBody());
+    const id = created.body.data!.sale!.id as string;
+    const preview = await call(app, 'dono-1', 'GET', `/api/pos/v2/sales/${id}/cancel-preview`);
+    fake.setShiftStatus('fechando');
+    const blockedPreview = await call(app, 'dono-1', 'GET', `/api/pos/v2/sales/${id}/cancel-preview`);
+    expect(blockedPreview.status).toBe(409);
+    expect(blockedPreview.body.error).toMatchObject({ code: 'POS_SHIFT_CLOSING', message: expect.stringMatching(/Cancele o fechamento antes de estornar a venda/u) });
+    const blocked = await call(app, 'dono-1', 'POST', `/api/pos/v2/sales/${id}/cancel`, {
+      idempotencyKey: `cancelar-${randomUUID()}`, previewHash: preview.body.data!.preview!.previewHash, reason: 'Cliente desistiu da compra',
+    });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error?.code).toBe('POS_SHIFT_CLOSING');
+    expect(fake.sales.get(id)!.status).toBe('concluida');
+    expect(fake.log).not.toContain('markCanceled');
+    expect(events.map((event) => event.action)).toEqual(['pos.sale.created']);
+    fake.setShiftStatus('aberto');
+    for (const status of ['aberto', 'fechado', 'divergente'] as const) {
+      const sale = await call(app, 'caixa-1', 'POST', '/api/pos/v2/sales', saleBody());
+      expect(sale.status, `${status} ${JSON.stringify(sale.body)}`).toBe(201);
+      const saleId = sale.body.data!.sale!.id as string;
+      fake.setShiftStatus(status);
+      const next = await call(app, 'dono-1', 'GET', `/api/pos/v2/sales/${saleId}/cancel-preview`);
+      expect(next.status, status).toBe(200);
+      const canceled = await call(app, 'dono-1', 'POST', `/api/pos/v2/sales/${saleId}/cancel`, {
+        idempotencyKey: `cancelar-${randomUUID()}`, previewHash: next.body.data!.preview!.previewHash, reason: 'Cliente desistiu da compra',
+      });
+      expect(canceled.status, `${status} ${JSON.stringify(canceled.body)}`).toBe(200);
+      expect(canceled.body.data?.sale).toMatchObject({ status: 'cancelada' });
+      fake.setShiftStatus('aberto');
+    }
+  });
+
   it('venda em turno de outro operador (só os seus) → 404 POS_SHIFT_NOT_FOUND, sem revelar que existe', async () => {
     const { app, fake } = await appWith();
     const response = await call(app, 'caixa-2', 'POST', '/api/pos/v2/sales', saleBody());

@@ -1,5 +1,6 @@
 import { PageHeader } from "@/components/ds/PageHeader";
 import { AccessGate } from "@/features/access/AccessGate";
+import { CardReconciliationPanel } from "@/features/card-reconciliation/CardReconciliationPanel";
 import { ReconciliationWorkspace } from "@/features/reconciliation/ReconciliationWorkspace";
 import { usePageTitle } from "@/hooks/usePageTitle";
 
@@ -17,6 +18,11 @@ export function ReconciliationPage() {
       />
       <AccessGate resource="reconciliation">
         <ReconciliationWorkspace />
+        {/* F5-D7 (junção da onda 8, DEC-63): a conciliação de cartões também fica aqui, em Financeiro › Conciliação. */}
+        <section aria-labelledby="conciliacao-cartoes" className="space-y-3 border-t pt-4">
+          <h2 id="conciliacao-cartoes" className="text-base font-semibold">Conciliação de cartões</h2>
+          <CardReconciliationPanel />
+        </section>
       </AccessGate>
     </div>
   );

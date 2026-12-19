@@ -149,6 +149,8 @@ export function fakeSaleV2Backend(options: {
   // Junção O4: `posted` (as saídas gravadas) deixa o teste conferir que o estorno aponta a saída EXATA da venda.
   // FIX-F5-O4b (B5): `closeShift` fecha o turno do dublê de verdade (as leituras, com e sem trava, passam a ver `fechado`).
   const closeShift = () => { shift.status = 'fechado'; };
-  return { backend, log, sales, requests, claims, posted, closeShift };
+  // Correção O8 (P-D7-e): o turno da venda muda de estado depois da venda (fechamento iniciado, fechado, divergente).
+  const setShiftStatus = (status: SaleV2ShiftRow['status']) => { shift.status = status; };
+  return { backend, log, sales, requests, claims, posted, closeShift, setShiftStatus };
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
 
@@ -35,7 +35,23 @@ const TAB_PARAM = "aba";
 const RECEIPT_PARAM = "recebimento";
 /** P-d (auditoria O7): parâmetro que abre uma devolução (`?aba=devolucoes&devolucao=<id>`, para o kardex e links). */
 const RETURN_PARAM = "devolucao";
+/**
+ * Junção da onda 8 (F3 → F1): a reposição do estoque leva a `?novo=1&itens=<produtoId>~<milésimos>,…&deposito=<id>`
+ * (`purchaseOrderLink` em `features/inventory/api.ts`; quantidade na unidade de estoque).
+ */
+const ITEMS_PARAM = "itens";
+const LOCATION_PARAM = "deposito";
 const NO_RECORDS: readonly PurchaseOrder[] = [];
+
+/** Lê `itens` do link; descarta par sem produto ou com quantidade que não seja inteiro positivo (milésimos). */
+function parseLinkedItems(text: string | null): Array<{ productId: string; qtyMilli: number }> {
+  if (!text) return [];
+  return text.split(",").flatMap((pair) => {
+    const [productId = "", qty = ""] = pair.split("~");
+    const qtyMilli = Number(qty);
+    return productId.trim() && /^\d+$/u.test(qty) && Number.isSafeInteger(qtyMilli) && qtyMilli > 0 ? [{ productId: productId.trim(), qtyMilli }] : [];
+  });
+}
 
 /**
  * F5-F1 — Compras: pedidos (com aprovação), cotações, recebimentos com conferência, entrada pela nota do fornecedor (XML) e
@@ -81,6 +97,16 @@ export function PurchasesPage() {
   const receiptKeys = useRef(createIdempotencyKeeper("compra-recebimento-inicio"));
 
   const openNewOrder = () => { setEditing(null); setFormOpen(true); };
+  // Junção da onda 8: itens e depósito da reposição (F3) para o pedido novo; saem do endereço quando o pedido fecha.
+  const linkedItemsText = params.get(ITEMS_PARAM);
+  const linkedLines = useMemo(() => parseLinkedItems(linkedItemsText), [linkedItemsText]);
+  const linkedLocationId = params.get(LOCATION_PARAM) ?? undefined;
+  const setOrderFormOpen = (open: boolean) => {
+    setFormOpen(open);
+    if (!open && (params.has(ITEMS_PARAM) || params.has(LOCATION_PARAM))) {
+      setParams((current) => { const next = new URLSearchParams(current); next.delete(ITEMS_PARAM); next.delete(LOCATION_PARAM); return next; }, { replace: true });
+    }
+  };
 
   // G-07: `?novo=1` (menu Novo) leva para a aba Pedidos, mesmo que a pessoa já tenha escolhido outra aba.
   const wantsNew = params.get(NEW_RECORD_PARAM) === "1";
@@ -170,7 +196,14 @@ export function PurchasesPage() {
         onEdit={(order) => { setEditing(order); setOrderId(null); setFormOpen(true); }}
         onReceive={(order) => void receive(order)}
       />
-      <OrderForm open={formOpen} order={editing} onOpenChange={setFormOpen} onSaved={(order) => setOrderId(order.id)} />
+      <OrderForm
+        open={formOpen}
+        order={editing}
+        onOpenChange={setOrderFormOpen}
+        onSaved={(order) => setOrderId(order.id)}
+        initialLines={linkedLines}
+        initialLocationId={linkedLocationId}
+      />
       <QuotationForm open={quotationFormOpen} onOpenChange={setQuotationFormOpen} onSaved={(quotation) => setQuotationId(quotation.id)} />
       <QuotationCompare quotationId={quotationId} onOpenChange={(open) => { if (!open) setQuotationId(null); }} onOrdersCreated={(created) => { if (created[0]) { selectTab("pedidos"); setOrderId(created[0].id); } }} />
       <ReceiptForm receiptId={receiptId} onOpenChange={(open) => { if (!open) closeReceipt(); }} onReturn={(receipt) => { closeReceipt(); setReturnReceiptId(receipt.id); }} />

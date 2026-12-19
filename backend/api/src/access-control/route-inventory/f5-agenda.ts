@@ -19,7 +19,13 @@ export const appointmentsRouteAccess: RouteAccessFragment = {
     'GET /api/appointments': filter([['calendar', 'view']], 'F5-E2: agendamentos de um período (até 62 dias), ORDER BY starts_at, professional_member_id, id; "só os seus" vê só a própria agenda.'),
     'POST /api/appointments': deny([['calendar', 'create']], `F5-E2: cria (idempotencyKey 16–128); conflito recusado pelo banco → 409 APPOINTMENT_PROFESSIONAL_CONFLICT; fora do expediente → 422 (a tela confirma). ${OWN_PROFESSIONAL}`),
     'GET /api/appointments/availability': deny([['calendar', 'view']], `F5-E2: horários livres do dia no fuso do expediente (sugestão). ${OWN_PROFESSIONAL}`),
+    // Correção O8 (P-E6-a): equipe da agenda pela permissão da agenda (cadastro de trabalho: só id e nome, sem e-mail; "só os
+    // seus" também lê; unidade: só o dono vê todos, lista vazia = só quem não tem unidade).
+    'GET /api/appointments/professionals': deny([['calendar', 'view']], 'Correção O8 (P-E6-a): equipe ativa da empresa, só id e nome, por nome e id; unidades da sessão (lista vazia = só sem unidade).'),
     'GET /api/appointments/:id': byRecord([['calendar', 'view']], OWN),
+    // Correção O8 (P-E6-b): vínculo com a oportunidade do funil, gravado uma vez.
+    'POST /api/appointments/:id/opportunity': byRecord([['calendar', 'edit']],
+      `${OWN} Liga a oportunidade (expectedVersion, idempotencyKey); a mesma de novo → o mesmo; outra → 409 APPOINTMENT_OPPORTUNITY_LINKED; oportunidade de outra empresa → 404.`),
     'POST /api/appointments/:id/reschedule': byRecord([['calendar', 'edit']], `${OWN} Remarca com expectedVersion; para o próprio horário não conflita consigo.`),
     'POST /api/appointments/:id/status': byRecord([['calendar', 'edit']], `${OWN} Confirmar, concluir, cancelar ou falta (finais não mudam).`),
     'GET /api/appointments/professionals/:memberId/working-hours': deny([['calendar', 'view']], `F5-E2: expediente do profissional (fuso IANA). ${OWN_PROFESSIONAL}`),

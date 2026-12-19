@@ -10,6 +10,7 @@
  *   GET|POST /api/inventory/v2/blocks, POST /api/inventory/v2/blocks/:id/release
  *   GET|POST /api/inventory/v2/transfers, GET …/:id, GET …/:id/preview, POST …/:id/complete, POST …/:id/cancel
  *   GET|PUT /api/inventory/v2/settings (FIX-O7, Lote A), GET /api/business-units (só os nomes)
+ *   F5-F3: inventário (counts), ficha técnica (boms), produção (production-orders) e indicadores (analytics/*)
  *
  * Só leitura e escrita HTTP: quem decide acesso, saldo, custo e total é o servidor. Quantidade em milésimos inteiros
  * (`*Milli`), dinheiro em centavos inteiros (`*Cents`), datas `AAAA-MM-DD`. Custo só chega a quem pode vê-lo (`costVisible`):
@@ -544,6 +545,502 @@ export async function listBusinessUnits(): Promise<BusinessUnitOption[]> {
   return asList<{ id?: unknown; name?: unknown }>(data)
     .filter((unit): unit is { id: string; name: string } => typeof unit.id === "string" && typeof unit.name === "string")
     .map((unit) => ({ id: unit.id, name: unit.name }));
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * F5-F3 — Inventário (contagem cega e ajuste aprovado; servidor F5-B5)
+ *   GET|POST /api/inventory/v2/counts, GET …/:id, POST …/:id/items, POST …/:id/close,
+ *   GET …/:id/review (prévia; valor ESTIMADO fora do hash), POST …/:id/approve, POST …/:id/cancel
+ * ---------------------------------------------------------------------------------------------- */
+
+export type CountStatus = "aberta" | "contando" | "em_revisao" | "aprovada" | "cancelada";
+
+export interface CountNewLot {
+  code: string;
+  expiresOn: string | null;
+  manufacturedOn: string | null;
+}
+
+/** Linha da contagem como quem conta a recebe. Na contagem cega o servidor NÃO manda `snapshotQtyMilli`. */
+export interface CountLine {
+  lineId: string;
+  baseLineId: string;
+  productId: string;
+  lotId: string | null;
+  newLot: CountNewLot | null;
+  snapshotQtyMilli?: number;
+  counted: boolean;
+  countedQtyMilli: number | null;
+  countedBy: string | null;
+  countedAt: string | null;
+  recountOf: string | null;
+  recounts: number;
+}
+
+export interface InventoryCount {
+  id: string;
+  locationId: string;
+  status: CountStatus;
+  blind: boolean;
+  version: number;
+  productIds: string[] | null;
+  reason: string | null;
+  openedAt: string;
+  createdBy: string;
+  closedAt: string | null;
+  closedBy: string | null;
+  approvedAt: string | null;
+  approvedBy: string | null;
+  selfApproved: boolean | null;
+  /** Valores REAIS do ajuste: só depois de aprovado e só para quem pode ver custo. */
+  approvedShortageCents?: number | null;
+  approvedSurplusCents?: number | null;
+  cancelledAt: string | null;
+  cancelledBy: string | null;
+  cancelReason: string | null;
+  lines: CountLine[];
+}
+
+export interface CountsPage extends Page<InventoryCount> {
+  costVisible: boolean;
+}
+
+export interface CountDetail {
+  count: InventoryCount;
+  costVisible: boolean;
+}
+
+export interface CountReviewLine {
+  lineId: string;
+  productId: string;
+  lotId: string | null;
+  newLot: CountNewLot | null;
+  counted: boolean;
+  snapshotQtyMilli: number;
+  movementsDuringCountMilli: number | null;
+  expectedQtyMilli: number;
+  countedQtyMilli: number | null;
+  countedBy: string | null;
+  countedAt: string | null;
+  /** Contado − esperado, calculado pelo servidor. */
+  differenceMilli: number | null;
+  direction: "in" | "out" | null;
+  /** Valor ESTIMADO ao custo médio (fora do hash); só para quem vê custo. */
+  estimatedValueCents?: number | null;
+  costUnknown?: boolean;
+}
+
+export interface CountReview {
+  count: InventoryCount;
+  previewHash: string;
+  uncountedLines: number;
+  lines: CountReviewLine[];
+  costVisible: boolean;
+  estimatedShortageCents?: number;
+  estimatedSurplusCents?: number;
+  estimated?: boolean;
+  cost?: string;
+}
+
+export interface CountApproved {
+  count: InventoryCount;
+  lines: Array<CountReviewLine & { valueCents?: number }>;
+  /** Valores REAIS gravados pelo razão (só para quem vê custo). */
+  shortageCents?: number;
+  surplusCents?: number;
+  replayed: boolean;
+  costVisible: boolean;
+}
+
+export interface CountRecordItem {
+  productId: string;
+  lotId?: string | null;
+  /** FIX-O8 P-F3-b: lote que ainda não existe no sistema (achado na prateleira); o servidor o cria na aprovação. */
+  newLot?: { code: string; expiresOn?: string } | null;
+  qtyMilli: number;
+  recountOf?: string | null;
+}
+
+export interface OpenCountBody {
+  idempotencyKey: string;
+  locationId: string;
+  blind: boolean;
+  /** FIX-O8 P-F3-b: inventário parcial (1 a 500 produtos); sem a lista, o depósito inteiro. */
+  productIds?: string[];
+  reason?: string | null;
+}
+
+/** Limite do servidor para o inventário parcial (`productIds`, 1 a 500). */
+export const COUNT_MAX_PRODUCTS = 500;
+
+export async function listCounts(filters: { status?: CountStatus; page?: number; pageSize?: number } = {}): Promise<CountsPage> {
+  const data = unwrap<Partial<CountsPage>>(await api.get("/api/inventory/v2/counts", { query: compact(filters), ...QUIET }));
+  return { ...pageOf<InventoryCount>(data), costVisible: data?.costVisible === true };
+}
+
+function countDetailOf(raw: unknown): CountDetail {
+  const data = unwrap<Partial<CountDetail>>(raw);
+  const count = data.count as InventoryCount;
+  return { count: { ...count, lines: asList<CountLine>(count?.lines) }, costVisible: data.costVisible === true };
+}
+
+export async function getCount(id: string): Promise<CountDetail> {
+  return countDetailOf(await api.get(`/api/inventory/v2/counts/${enc(id)}`, { ...QUIET }));
+}
+
+export async function openCount(body: OpenCountBody): Promise<CountDetail> {
+  return countDetailOf(await api.post("/api/inventory/v2/counts", body, { ...QUIET }));
+}
+
+export async function recordCount(id: string, items: CountRecordItem[]): Promise<CountDetail> {
+  return countDetailOf(await api.post(`/api/inventory/v2/counts/${enc(id)}/items`, { items }, { ...QUIET }));
+}
+
+export async function closeCount(id: string): Promise<CountDetail> {
+  return countDetailOf(await api.post(`/api/inventory/v2/counts/${enc(id)}/close`, {}, { ...QUIET }));
+}
+
+export async function cancelCount(id: string, reason: string): Promise<CountDetail> {
+  return countDetailOf(await api.post(`/api/inventory/v2/counts/${enc(id)}/cancel`, { reason }, { ...QUIET }));
+}
+
+export async function reviewCount(id: string): Promise<CountReview> {
+  const data = unwrap<CountReview>(await api.get(`/api/inventory/v2/counts/${enc(id)}/review`, { ...QUIET }));
+  return { ...data, lines: asList<CountReviewLine>(data?.lines), costVisible: data?.costVisible === true };
+}
+
+export async function approveCount(id: string, body: { idempotencyKey: string; previewHash: string }): Promise<CountApproved> {
+  const data = unwrap<CountApproved>(await api.post(`/api/inventory/v2/counts/${enc(id)}/approve`, body, { ...QUIET }));
+  return { ...data, lines: asList(data?.lines), replayed: data?.replayed === true, costVisible: data?.costVisible === true };
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * F5-F3 — Ficha técnica e produção (servidor F5-B6)
+ *   GET|POST /api/inventory/v2/boms, GET|POST /api/inventory/v2/production-orders, GET …/:id,
+ *   GET …/:id/preview?extraCostCents= (custo ESTIMADO fora do hash), POST …/:id/complete, POST …/:id/cancel
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface BomItem {
+  id: string;
+  lineNo: number;
+  productId: string;
+  /** Quantidade por unidade do acabado ×10⁴ (0,2500 = 2500), como o servidor guarda. */
+  factor4: number;
+}
+
+export interface BillOfMaterials {
+  id: string;
+  productId: string;
+  version: number;
+  validFrom: string;
+  validTo: string | null;
+  notes: string | null;
+  items: BomItem[];
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface BomBody {
+  idempotencyKey: string;
+  productId: string;
+  validFrom: string;
+  notes?: string | null;
+  /** Quantidade em texto de máquina, com ponto e até 4 casas ("0.2500"). */
+  items: Array<{ productId: string; quantity: string }>;
+}
+
+export type ProductionStatus = "rascunho" | "concluida" | "cancelada" | "estornada";
+
+export interface ProductionOrderItem {
+  id: string;
+  lineNo: number;
+  productId: string;
+  factor4: number;
+  qtyMilli: number;
+  roundedToZero: boolean;
+}
+
+export interface ProductionOrder {
+  id: string;
+  productId: string;
+  bomId: string;
+  locationId: string;
+  qtyMilli: number;
+  outputLot: CountNewLot | null;
+  status: ProductionStatus;
+  version: number;
+  reason: string | null;
+  items: ProductionOrderItem[];
+  createdAt: string;
+  createdBy: string;
+  completedAt: string | null;
+  completedBy: string | null;
+  /** Custos REAIS (só para quem vê custo). */
+  extraCostCents?: number | null;
+  consumedValueCents?: number | null;
+  outputValueCents?: number | null;
+  cancelledAt: string | null;
+  cancelledBy: string | null;
+  cancelReason: string | null;
+  reversedAt: string | null;
+  reversedBy?: string | null;
+  reverseReason?: string | null;
+  /** Valores REAIS do estorno (só para quem vê custo): o que saiu do acabado e o que voltou aos componentes. */
+  reversedOutputValueCents?: number | null;
+  reversedConsumedValueCents?: number | null;
+  reverseCostDifferenceCents?: number | null;
+}
+
+export interface ProductionOrdersPage extends Page<ProductionOrder> {
+  costVisible: boolean;
+}
+
+export interface ProductionDetail {
+  order: ProductionOrder;
+  costVisible: boolean;
+}
+
+export interface ProductionPreviewLine {
+  itemId: string;
+  lineNo: number;
+  productId: string;
+  qtyMilli: number;
+  roundedToZero: boolean;
+  availableQtyMilli: number;
+  sufficient: boolean;
+  estimatedValueCents?: number | null;
+}
+
+export interface ProductionPreview {
+  order: ProductionOrder;
+  previewHash: string;
+  sufficient: boolean;
+  lines: ProductionPreviewLine[];
+  costVisible: boolean;
+  extraCostCents?: number;
+  /** ESTIMADOS ao custo médio (fora do hash). */
+  estimatedConsumedValueCents?: number;
+  estimatedOutputValueCents?: number;
+  estimated?: boolean;
+  cost?: string;
+}
+
+export interface ProductionCompleted {
+  order: ProductionOrder;
+  replayed: boolean;
+  costVisible: boolean;
+}
+
+/** Um movimento que a produção gravou e que o estorno desfaz (quantidade e valor exatos, sem sinal). */
+export interface ProductionReverseMovement {
+  id: string;
+  /** `production_output` = o acabado que entrou (sai no estorno); `production_consume` = componente que saiu (volta). */
+  kind: string;
+  itemId: string | null;
+  productId: string;
+  locationId: string;
+  lotId: string | null;
+  qtyMilli: number;
+  /** Só para quem vê custo. */
+  valueCents?: number;
+}
+
+/** FIX-O8 P-F3-c: prévia do estorno (`GET …/reverse-preview`): o que volta, o que sai e o disponível do acabado agora. */
+export interface ProductionReversePreview {
+  order: ProductionOrder;
+  previewHash: string;
+  sufficient: boolean;
+  outputAvailableQtyMilli: number;
+  movements: ProductionReverseMovement[];
+  costVisible: boolean;
+  cost?: string;
+}
+
+export interface ProductionOrderBody {
+  idempotencyKey: string;
+  productId: string;
+  locationId: string;
+  qtyMilli: number;
+  outputLot?: { code: string; expiresOn?: string | null } | null;
+  reason?: string | null;
+}
+
+export async function listBoms(filters: { productId?: string; page?: number; pageSize?: number } = {}): Promise<Page<BillOfMaterials>> {
+  return pageOf<BillOfMaterials>(unwrap<Partial<Page<BillOfMaterials>>>(await api.get("/api/inventory/v2/boms", { query: compact(filters), ...QUIET })));
+}
+
+export async function createBom(body: BomBody): Promise<BillOfMaterials> {
+  return unwrap<{ bom: BillOfMaterials }>(await api.post("/api/inventory/v2/boms", body, { ...QUIET })).bom;
+}
+
+export async function listProductionOrders(filters: { status?: ProductionStatus; page?: number; pageSize?: number } = {}): Promise<ProductionOrdersPage> {
+  const data = unwrap<Partial<ProductionOrdersPage>>(await api.get("/api/inventory/v2/production-orders", { query: compact(filters), ...QUIET }));
+  return { ...pageOf<ProductionOrder>(data), costVisible: data?.costVisible === true };
+}
+
+export async function getProductionOrder(id: string): Promise<ProductionDetail> {
+  const data = unwrap<Partial<ProductionDetail>>(await api.get(`/api/inventory/v2/production-orders/${enc(id)}`, { ...QUIET }));
+  return { order: data.order as ProductionOrder, costVisible: data.costVisible === true };
+}
+
+export async function createProductionOrder(body: ProductionOrderBody): Promise<ProductionDetail> {
+  const data = unwrap<Partial<ProductionDetail>>(await api.post("/api/inventory/v2/production-orders", body, { ...QUIET }));
+  return { order: data.order as ProductionOrder, costVisible: data.costVisible === true };
+}
+
+export async function previewProduction(id: string, extraCostCents: number): Promise<ProductionPreview> {
+  const data = unwrap<ProductionPreview>(await api.get(`/api/inventory/v2/production-orders/${enc(id)}/preview`, { query: { extraCostCents }, ...QUIET }));
+  return { ...data, lines: asList<ProductionPreviewLine>(data?.lines), costVisible: data?.costVisible === true };
+}
+
+export async function completeProduction(id: string, body: { idempotencyKey: string; previewHash: string; extraCostCents: number }): Promise<ProductionCompleted> {
+  const data = unwrap<ProductionCompleted>(await api.post(`/api/inventory/v2/production-orders/${enc(id)}/complete`, body, { ...QUIET }));
+  return { order: data.order, replayed: data.replayed === true, costVisible: data.costVisible === true };
+}
+
+export async function cancelProduction(id: string, reason: string): Promise<ProductionDetail> {
+  const data = unwrap<Partial<ProductionDetail>>(await api.post(`/api/inventory/v2/production-orders/${enc(id)}/cancel`, { reason }, { ...QUIET }));
+  return { order: data.order as ProductionOrder, costVisible: data.costVisible === true };
+}
+
+/** FIX-O8 P-F3-c: prévia do estorno da produção concluída (estoque: aprovar). */
+export async function previewProductionReverse(id: string): Promise<ProductionReversePreview> {
+  const data = unwrap<ProductionReversePreview>(await api.get(`/api/inventory/v2/production-orders/${enc(id)}/reverse-preview`, { ...QUIET }));
+  return { ...data, movements: asList<ProductionReverseMovement>(data?.movements), costVisible: data?.costVisible === true };
+}
+
+/** FIX-O8 P-F3-c: estorna a produção pelo valor exato, uma vez só; corpo `{ idempotencyKey, previewHash, reason }`. */
+export async function reverseProduction(id: string, body: { idempotencyKey: string; previewHash: string; reason: string }): Promise<ProductionCompleted> {
+  const data = unwrap<ProductionCompleted>(await api.post(`/api/inventory/v2/production-orders/${enc(id)}/reverse`, body, { ...QUIET }));
+  return { order: data.order, replayed: data.replayed === true, costVisible: data.costVisible === true };
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * F5-F3 — Indicadores (servidor F5-B7; só leitura). Percentual em ppm inteiro; giro e cobertura já em texto ("2.50").
+ *   GET /api/inventory/v2/analytics/abc | turnover | replenishment
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface AnalyticsFilters {
+  from?: string;
+  to?: string;
+  locationId?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface AnalyticsHeader {
+  generatedAt: string;
+  source: string;
+  period: { from: string; to: string; days: number; timeZone: string };
+  scope: { locationIds: string[]; wholeCompany: boolean };
+  costVisible: boolean;
+  page: number;
+  pageSize: number;
+  total: number;
+}
+
+export type AbcClass = "A" | "B" | "C";
+
+export interface AbcItem {
+  rank: number;
+  productId: string;
+  productName: string;
+  cls: AbcClass;
+  sharePpm: number;
+  cumulativePpm: number;
+  consumedQtyMilli: number;
+  consumedValueCents?: number;
+  noMovement: boolean;
+}
+
+export interface AbcReport extends AnalyticsHeader {
+  basis: "valor" | "quantidade";
+  cuts: { aPpm: number; bPpm: number };
+  summary: { A: { products: number }; B: { products: number }; C: { products: number }; totalConsumedValueCents?: number };
+  items: AbcItem[];
+}
+
+export interface TurnoverValueBlock {
+  cogsCents: number;
+  openingValueCents: number;
+  closingValueCents: number;
+  averageValueCents: number;
+  turns: string | null;
+  coverageDays: string | null;
+}
+
+export interface TurnoverItem {
+  productId: string;
+  productName: string;
+  consumedQtyMilli: number;
+  openingQtyMilli: number;
+  closingQtyMilli: number;
+  averageQtyMilli: number;
+  turnsByQuantity: string | null;
+  coverageDaysByQuantity: string | null;
+  value?: TurnoverValueBlock | null;
+  costUnknown?: boolean;
+  ledgerConsistent: boolean;
+}
+
+export interface TurnoverReport extends AnalyticsHeader {
+  valueBasis: "empresa" | "indisponivel_por_deposito" | "sem_permissao";
+  totals?: TurnoverValueBlock | null;
+  items: TurnoverItem[];
+}
+
+export type ReplenishmentStatus = "sem_minimo" | "acima_do_minimo" | "no_minimo" | "coberto_por_pedidos" | "comprar";
+
+export interface ReplenishmentItem {
+  productId: string;
+  productName: string;
+  onHandMilli: number;
+  reservedMilli: number;
+  blockedMilli: number;
+  expiredMilli: number;
+  availableMilli: number;
+  openPurchaseMilli: number;
+  minMilli: number | null;
+  maxMilli: number | null;
+  multipleMilli: number | null;
+  /** Sugestão de compra calculada pelo servidor (unidade de estoque). */
+  suggestedMilli: number;
+  status: ReplenishmentStatus;
+  consumedQtyMilli: number;
+  coverageDaysByQuantity: string | null;
+}
+
+export interface ReplenishmentReport extends AnalyticsHeader {
+  limitsScope: "empresa";
+  items: ReplenishmentItem[];
+}
+
+function reportOf<T extends { items: unknown[] }>(raw: unknown): T {
+  const data = unwrap<T>(raw);
+  return { ...data, items: asList(data?.items) };
+}
+
+export async function getAbc(filters: AnalyticsFilters & { basis?: "valor" | "quantidade" } = {}): Promise<AbcReport> {
+  return reportOf<AbcReport>(await api.get("/api/inventory/v2/analytics/abc", { query: compact(filters), ...QUIET }));
+}
+
+export async function getTurnover(filters: AnalyticsFilters = {}): Promise<TurnoverReport> {
+  return reportOf<TurnoverReport>(await api.get("/api/inventory/v2/analytics/turnover", { query: compact(filters), ...QUIET }));
+}
+
+export async function getReplenishment(filters: AnalyticsFilters & { onlySuggested?: boolean } = {}): Promise<ReplenishmentReport> {
+  return reportOf<ReplenishmentReport>(await api.get("/api/inventory/v2/analytics/replenishment", { query: compact(filters), ...QUIET }));
+}
+
+/**
+ * "Criar pedido de compra" a partir da reposição: abre o pedido novo de Compras (F1) com os itens sugeridos.
+ * Formato combinado com a junção: `?novo=1&itens=<produto>~<milésimos>,…` (quantidade na unidade de estoque) e, quando o
+ * recorte é um depósito, `&deposito=<id>`.
+ */
+export function purchaseOrderLink(items: ReadonlyArray<{ productId: string; qtyMilli: number }>, locationId?: string): string {
+  const params = new URLSearchParams({ novo: "1", itens: items.map((item) => `${item.productId}~${item.qtyMilli}`).join(",") });
+  if (locationId) params.set("deposito", locationId);
+  return `/dashboard/compras?${params.toString()}`;
 }
 
 /* ------------------------------------------------------------------------------------------------

@@ -23,6 +23,9 @@ import { ReconciliationPage } from "./ReconciliationPage";
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
+// Junção F5 O8: a página ganhou a seção da conciliação de cartões (F5-D7), com testes próprios (`CardReconciliationPanel.test.tsx`)
+// e a ligação conferida em `src/app/f5-juncao-o8.test.tsx`; aqui ela vira um marcador para estes casos seguirem só a bancária.
+vi.mock("@/features/card-reconciliation/CardReconciliationPanel", () => ({ CardReconciliationPanel: () => <p>Conciliação de cartões (marcador)</p> }));
 const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
 vi.mock("@/features/access/useAccess", async () => {
   const { fakeAccess } = await import("@/test/access");

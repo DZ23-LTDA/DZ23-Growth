@@ -171,6 +171,10 @@ const ALLOWED_TAX_ARITHMETIC: ReadonlyArray<{ file: string; expression: string; 
   { file: "src/features/purchases/OrderDetail.tsx", expression: "part.percentPpm / 10_000", why: "mostra em % a parcela da condição de pagamento (ppm do servidor); não é imposto" },
   // FIX-O7 (P-d): o formulário do pedido passou a editar as parcelas da condição de pagamento; o campo mostra o ppm em %.
   { file: "src/features/purchases/format.ts", expression: "ppm / 10_000", why: "texto do campo da parcela da condição de pagamento (ppm do servidor); não é imposto" },
+  // Junção F5 O8: não é imposto — são os percentuais da curva ABC do estoque (F5-F3), em ppm calculados pelo servidor.
+  { file: "src/features/inventory/indicators-format.ts", expression: "ppm / 1_000", why: "formatPpm: mostra em % (uma casa) a participação/acumulado da curva ABC que o servidor devolveu; não é imposto" },
+  { file: "src/features/inventory/AbcChart.tsx", expression: "PPM / PPM", why: "geometria do gráfico ABC (altura da barra/linha a partir do ppm do servidor); não é imposto" },
+  { file: "src/features/inventory/AbcChart.tsx", expression: "PPM * PLOT_H", why: "geometria do gráfico ABC (altura no desenho); não é imposto" },
 ];
 
 /**

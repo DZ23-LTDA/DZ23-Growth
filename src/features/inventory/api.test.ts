@@ -5,7 +5,7 @@ import { apiError, apiMock, ok } from "@/test/parties";
 
 import {
   completeTransfer, createMovement, getInventorySettings, getTransfer, inventoryErrorInfo, listBalances, listBusinessUnits, listLots,
-  listMovements, reverseMovement, unwrap, updateInventorySettings,
+  listMovements, openCount, previewProductionReverse, recordCount, reverseMovement, reverseProduction, unwrap, updateInventorySettings,
 } from "./api";
 import { id } from "./test-fixtures";
 
@@ -68,6 +68,32 @@ describe("api do estoque", () => {
     await completeTransfer(id(6), { idempotencyKey: "chave-de-teste-0003", previewHash: "b".repeat(64) });
     expect(mocked.post.mock.calls[1]![0]).toBe(`/api/inventory/v2/transfers/${id(6)}/complete`);
     expect(mocked.post.mock.calls[1]![1]).toEqual({ idempotencyKey: "chave-de-teste-0003", previewHash: "b".repeat(64) });
+  });
+});
+
+describe("FIX-O8: estorno da produção, inventário parcial e lote novo na contagem", () => {
+  it("P-F3-c: a prévia do estorno lê o caminho certo e devolve os movimentos do servidor", async () => {
+    mocked.get.mockResolvedValue(ok({ order: { id: id(8) }, previewHash: "a".repeat(64), sufficient: true, outputAvailableQtyMilli: 4_000, movements: [{ id: id(9), kind: "production_output" }], costVisible: true }));
+    const preview = await previewProductionReverse(id(8));
+    expect(mocked.get.mock.calls[0]![0]).toBe(`/api/inventory/v2/production-orders/${id(8)}/reverse-preview`);
+    expect(preview).toMatchObject({ previewHash: "a".repeat(64), sufficient: true, outputAvailableQtyMilli: 4_000, costVisible: true });
+    expect(preview.movements).toHaveLength(1);
+  });
+
+  it("P-F3-c: o estorno manda exatamente { idempotencyKey, previewHash, reason }", async () => {
+    mocked.post.mockResolvedValue(ok({ order: { id: id(8), status: "estornada" }, movements: [], replayed: false, costVisible: false }));
+    const result = await reverseProduction(id(8), { idempotencyKey: "chave-de-teste-0009", previewHash: "c".repeat(64), reason: "Ficha errada" });
+    expect(mocked.post.mock.calls[0]![0]).toBe(`/api/inventory/v2/production-orders/${id(8)}/reverse`);
+    expect(mocked.post.mock.calls[0]![1]).toEqual({ idempotencyKey: "chave-de-teste-0009", previewHash: "c".repeat(64), reason: "Ficha errada" });
+    expect(result).toMatchObject({ order: { status: "estornada" }, replayed: false, costVisible: false });
+  });
+
+  it("P-F3-b: abrir inventário parcial manda os productIds; contar lote novo manda newLot", async () => {
+    mocked.post.mockResolvedValue(ok({ count: { id: id(8), lines: [] }, costVisible: false }));
+    await openCount({ idempotencyKey: "chave-de-teste-0010", locationId: id(1), blind: true, productIds: [id(11), id(12)] });
+    expect(mocked.post.mock.calls[0]![1]).toEqual({ idempotencyKey: "chave-de-teste-0010", locationId: id(1), blind: true, productIds: [id(11), id(12)] });
+    await recordCount(id(8), [{ productId: id(12), lotId: null, newLot: { code: "L-1", expiresOn: "2027-01-31" }, qtyMilli: 2_000 }]);
+    expect(mocked.post.mock.calls[1]![1]).toEqual({ items: [{ productId: id(12), lotId: null, newLot: { code: "L-1", expiresOn: "2027-01-31" }, qtyMilli: 2_000 }] });
   });
 });
 

@@ -191627,6 +191627,537 @@
         }
       }
     },
+    "/api/pos/v2/settings": {
+      "get": {
+        "summary": "Configurações do caixa da empresa",
+        "tags": [
+          "PDV"
+        ],
+        "description": "Exige caixa: ver (\"só os seus\" também lê). { settings: { offlineSalesEnabled, blindClosing, scaleLabelFormat (null = padrão; { kind: preco|peso, codeStart, codeLength, valueStart, valueLength }), updatedAt (null = nada gravado) } }.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Configurações",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Configurações",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "MODULE_DISABLED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Grava as configurações do caixa",
+        "tags": [
+          "PDV"
+        ],
+        "description": "Corpo { idempotencyKey (16–128), offlineSalesEnabled, blindClosing, scaleLabelFormat, expectedUpdatedAt (o updatedAt lido; null se não havia) }. Exige caixa: aprovar (empresa inteira). Versão velha → 409 POS_SETTINGS_STALE; repetição com o mesmo conteúdo → 200 replayed. Trilha pos.settings.updated.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Configurações gravadas (ou as mesmas, na repetição)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Configurações gravadas (ou as mesmas, na repetição)",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "POS_TERMINAL_PATCH_EMPTY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "MODULE_DISABLED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Outra pessoa gravou depois da leitura",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Outra pessoa gravou depois da leitura",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_SETTINGS_STALE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Formato da etiqueta fora das regras",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Formato da etiqueta fora das regras",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_SETTINGS_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pos/v2/shifts": {
       "post": {
         "summary": "Abre turno no terminal do PDV (idempotente)",
@@ -192097,7 +192628,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Query terminalId. Exige caixa: ver. \"Só os seus\": o turno de outro operador volta como nenhum (null).",
+        "description": "Query terminalId. Exige caixa: ver. \"Só os seus\": o turno de outro operador volta como nenhum (null). shift.summary = { salesCount (não canceladas), canceledCount, totalSoldCents (só as não canceladas), averageTicketCents (meio para o par) }, inteiros calculados no servidor.",
         "security": [
           {
             "bearerAuth": []
@@ -192434,7 +192965,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Exige caixa: ver.",
+        "description": "Exige caixa: ver. shift.summary = { salesCount (não canceladas), canceledCount, totalSoldCents (só as não canceladas), averageTicketCents (meio para o par) }, inteiros calculados no servidor.",
         "parameters": [
           {
             "schema": {
@@ -197802,6 +198333,284 @@
             },
             "in": "path",
             "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato ou desconhecido; dado de cartão nunca é aceito)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato ou desconhecido; dado de cartão nunca é aceito)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED), o turno é de outra pessoa (\"só os seus\": ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED), o turno é de outra pessoa (\"só os seus\": ACCESS_OWN_ONLY) ou o módulo PDV está desligado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "MODULE_DISABLED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Cobrança ou turno não encontrado nesta empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Cobrança ou turno não encontrado nesta empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_TEF_SHIFT_NOT_FOUND",
+                            "POS_TEF_TRANSACTION_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos/v2/tef/shifts/{shiftId}/summary": {
+      "get": {
+        "summary": "Resumo do cartão do turno (fechamento)",
+        "tags": [
+          "PDV"
+        ],
+        "description": "Exige caixa: ver. { approved: { debito|credito: { count, amountCents, feeCents? } }, open: { pendente, incerta, desfazendo }, approvedWithoutSale }, calculado no servidor. feeCents só para quem vê a conciliação de cartões. \"Só os seus\": turno alheio → 404 igual ao inexistente.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "shiftId",
             "required": true
           }
         ],
@@ -216276,7 +217085,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -216336,7 +217146,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -216735,7 +217546,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -216795,7 +217607,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -217196,7 +218009,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -217256,7 +218070,471 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Regra de negócio da agenda (fora do expediente, dados fora das regras)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Regra de negócio da agenda (fora do expediente, dados fora das regras)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "APPOINTMENT_OUTSIDE_WORKING_HOURS",
+                            "APPOINTMENT_INVALID",
+                            "APPOINTMENT_PROFESSIONAL_NOT_FOUND",
+                            "APPOINTMENT_CUSTOMER_NOT_FOUND",
+                            "APPOINTMENT_SERVICE_ORDER_NOT_FOUND",
+                            "APPOINTMENT_BUSINESS_UNIT_NOT_FOUND",
+                            "APPOINTMENT_WORKING_HOURS_INVALID",
+                            "APPOINTMENT_TIME_OFF_INVALID",
+                            "APPOINTMENT_TIME_ZONE_INVALID",
+                            "APPOINTMENT_RANGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: Trilha fora do ar; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: Trilha fora do ar; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/appointments/professionals": {
+      "get": {
+        "summary": "Equipe da agenda",
+        "tags": [
+          "Agenda"
+        ],
+        "description": "Pessoas ativas da empresa para a agenda: { items: [{ id, name }] }, por nome e id. Sem e-mail. \"Só os seus\" também lê.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Criado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Criado",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "APPOINTMENT_IDEMPOTENCY_KEY_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação na agenda (ou a agenda de outro profissional, ou a unidade de negócio)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação na agenda (ou a agenda de outro profissional, ou a unidade de negócio)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "APPOINTMENT_BUSINESS_UNIT_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Agendamento ou folga não encontrado nesta empresa (ou fora dos seus)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Agendamento ou folga não encontrado nesta empresa (ou fora dos seus)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "APPOINTMENT_NOT_FOUND",
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Conflito de horário, versão, estado ou repetição",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Conflito de horário, versão, estado ou repetição",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "APPOINTMENT_PROFESSIONAL_CONFLICT",
+                            "APPOINTMENT_CONCURRENT_UPDATE",
+                            "APPOINTMENT_INVALID_STATUS_TRANSITION",
+                            "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -217667,7 +218945,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -217727,7 +219006,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -218138,7 +219418,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -218198,7 +219479,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -218609,7 +219891,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -218669,7 +219952,481 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Regra de negócio da agenda (fora do expediente, dados fora das regras)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Regra de negócio da agenda (fora do expediente, dados fora das regras)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "APPOINTMENT_OUTSIDE_WORKING_HOURS",
+                            "APPOINTMENT_INVALID",
+                            "APPOINTMENT_PROFESSIONAL_NOT_FOUND",
+                            "APPOINTMENT_CUSTOMER_NOT_FOUND",
+                            "APPOINTMENT_SERVICE_ORDER_NOT_FOUND",
+                            "APPOINTMENT_BUSINESS_UNIT_NOT_FOUND",
+                            "APPOINTMENT_WORKING_HOURS_INVALID",
+                            "APPOINTMENT_TIME_OFF_INVALID",
+                            "APPOINTMENT_TIME_ZONE_INVALID",
+                            "APPOINTMENT_RANGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: Trilha fora do ar; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: Trilha fora do ar; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/appointments/{id}/opportunity": {
+      "post": {
+        "summary": "Ligar o agendamento à oportunidade",
+        "tags": [
+          "Agenda"
+        ],
+        "description": "Corpo { opportunityId, expectedVersion, idempotencyKey }. A mesma oportunidade de novo devolve o mesmo (replayed); outra → 409 APPOINTMENT_OPPORTUNITY_LINKED; versão velha → 409; oportunidade de outra empresa → 404.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Criado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Criado",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "APPOINTMENT_IDEMPOTENCY_KEY_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação na agenda (ou a agenda de outro profissional, ou a unidade de negócio)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação na agenda (ou a agenda de outro profissional, ou a unidade de negócio)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "APPOINTMENT_BUSINESS_UNIT_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Agendamento ou folga não encontrado nesta empresa (ou fora dos seus)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Agendamento ou folga não encontrado nesta empresa (ou fora dos seus)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "APPOINTMENT_NOT_FOUND",
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Conflito de horário, versão, estado ou repetição",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Conflito de horário, versão, estado ou repetição",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "APPOINTMENT_PROFESSIONAL_CONFLICT",
+                            "APPOINTMENT_CONCURRENT_UPDATE",
+                            "APPOINTMENT_INVALID_STATUS_TRANSITION",
+                            "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -219080,7 +220837,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -219140,7 +220898,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -219549,7 +221308,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -219609,7 +221369,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -220020,7 +221781,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -220080,7 +221842,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -220489,7 +222252,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -220549,7 +222313,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {
@@ -220960,7 +222725,8 @@
                           "type": "string",
                           "enum": [
                             "APPOINTMENT_NOT_FOUND",
-                            "APPOINTMENT_TIME_OFF_NOT_FOUND"
+                            "APPOINTMENT_TIME_OFF_NOT_FOUND",
+                            "APPOINTMENT_OPPORTUNITY_NOT_FOUND"
                           ]
                         },
                         "message": {
@@ -221020,7 +222786,8 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
-                            "APPOINTMENT_IDEMPOTENCY_CONFLICT"
+                            "APPOINTMENT_IDEMPOTENCY_CONFLICT",
+                            "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
                         },
                         "message": {

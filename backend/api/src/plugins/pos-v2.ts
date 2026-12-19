@@ -111,6 +111,7 @@ const read = { 200: ok('Dados'), 400: E400, 401: E401, 403: E403, 404: E404, 409
 const write = { 200: ok('Gravado (ou o mesmo de antes, com a mesma chave)'), 201: ok('Turno aberto'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 };
 const security = [{ bearerAuth: [] }];
 const tags = ['PDV'];
+const SUMMARY_DOC = 'shift.summary = { salesCount (não canceladas), canceledCount, totalSoldCents (só as não canceladas), averageTicketCents (meio para o par) }, inteiros calculados no servidor.';
 const params = { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } } as const;
 const doc = <R extends typeof read | typeof write>(summary: string, description: string, response: R, withParams = true) =>
   ({ tags, security, summary, description, response, ...(withParams ? { params } : {}) }) as const;
@@ -186,13 +187,15 @@ export async function registerPosV2Routes(app: FastifyInstance, dependencies: Po
     return reply.status(result.replayed ? 200 : 201).send(successResponse(result, request.id));
   });
 
-  app.get('/api/pos/v2/shifts/current', { schema: doc('Turno aberto do terminal', 'Query terminalId. Exige caixa: ver. "Só os seus": o turno de outro operador volta como nenhum (null).', read, false),
+  // Correção O8 (P-D7-a): as duas leituras trazem `shift.summary` = { salesCount, canceledCount, totalSoldCents, averageTicketCents }.
+  app.get('/api/pos/v2/shifts/current', { schema: doc('Turno aberto do terminal',
+    `Query terminalId. Exige caixa: ver. "Só os seus": o turno de outro operador volta como nenhum (null). ${SUMMARY_DOC}`, read, false),
     preValidation: accessFirst(view) }, async (request) => {
     const { terminalId } = currentQuery.parse(request.query ?? {});
     return successResponse({ shift: await service.current(contextOf(request, view.permission), terminalId) }, request.id);
   });
 
-  app.get('/api/pos/v2/shifts/:id', { schema: doc('Turno, fechamento vigente e prévias de aprovação', 'Exige caixa: ver.', read), preValidation: accessFirst(view) }, async (request) =>
+  app.get('/api/pos/v2/shifts/:id', { schema: doc('Turno, fechamento vigente e prévias de aprovação', `Exige caixa: ver. ${SUMMARY_DOC}`, read), preValidation: accessFirst(view) }, async (request) =>
     successResponse(await service.get(contextOf(request, view.permission), idOf(request)), request.id));
 
   app.get('/api/pos/v2/shifts/:id/history', { schema: doc('Histórico do turno', 'Eventos em ordem e todos os fechamentos numerados (os que deixaram de valer também). Exige caixa: ver.', read),

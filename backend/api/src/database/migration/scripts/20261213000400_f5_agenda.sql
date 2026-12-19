@@ -12,6 +12,8 @@
 --      só para agendado/confirmado — encostar (fim = início) não conflita; cancelado, concluído e falta não ocupam.
 --      Gatilho dz23_private.f5_appointment_guard: transições (lista v_allowed = APPOINTMENT_STATUS_TRANSITIONS do
 --      TypeScript), versão + 1 em toda mudança, chaves imutáveis, final não muda nem remarca, nunca DELETE.
+--      Correção O8 (P-E6-b, corrigida no lugar, J-4): crm_opportunity_id (FK composta para crm_opportunities, F2-funil) —
+--      a oportunidade criada a partir do agendamento; gravada uma vez (também em estado final), não muda nem some.
 --   2. public.professional_working_hours — expediente: dia da semana (0 = domingo), início e fim em minutos do dia (hora
 --      local) e o fuso IANA do estabelecimento (CHECK dz23_private.is_business_time_zone, F3-FUSO). Sem sobreposição no
 --      mesmo dia (exclusão) e um só fuso por profissional (exclusão com <>). Turno que vira o dia = dois intervalos.
@@ -41,10 +43,10 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F5_AGENDA_MIGRATION_ROLE:%', CURRENT_USER
       USING HINT = 'Rode as migrações como dz23_migrator.';
   END IF;
-  FOREACH dependency IN ARRAY ARRAY['public.parties', 'public.business_units', 'public.service_orders', 'public.workspace_records'] LOOP
+  FOREACH dependency IN ARRAY ARRAY['public.parties', 'public.business_units', 'public.service_orders', 'public.workspace_records', 'public.crm_opportunities'] LOOP
     IF pg_catalog.to_regclass(dependency) IS NULL THEN
       RAISE EXCEPTION 'DZ23_F5_AGENDA_DEPENDENCY_MISSING:%', dependency
-        USING HINT = 'As migrações da F2 (pessoas) e a 20261213000350 (ordens de serviço da F5-E1) precisam estar aplicadas.';
+        USING HINT = 'As migrações da F2 (pessoas e funil, 20261202001300) e a 20261213000350 (ordens de serviço da F5-E1) precisam estar aplicadas.';
     END IF;
   END LOOP;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'btree_gist') THEN
@@ -75,6 +77,7 @@ CREATE TABLE public.appointments (
     outside_working_hours boolean DEFAULT false NOT NULL,
     version integer DEFAULT 1 NOT NULL,
     legacy_record_id uuid,
+    crm_opportunity_id uuid,
     created_at timestamp with time zone DEFAULT pg_catalog.now() NOT NULL,
     updated_at timestamp with time zone DEFAULT pg_catalog.now() NOT NULL,
     created_by text NOT NULL,
@@ -82,6 +85,7 @@ CREATE TABLE public.appointments (
     CONSTRAINT appointments_pkey PRIMARY KEY (id),
     CONSTRAINT appointments_scope_id_key UNIQUE (tenant_id, company_id, id),
     CONSTRAINT appointments_customer_fkey FOREIGN KEY (tenant_id, company_id, customer_party_id) REFERENCES public.parties (tenant_id, company_id, id),
+    CONSTRAINT appointments_crm_opportunity_fkey FOREIGN KEY (tenant_id, company_id, crm_opportunity_id) REFERENCES public.crm_opportunities (tenant_id, company_id, id),
     CONSTRAINT appointments_service_order_fkey FOREIGN KEY (tenant_id, company_id, service_order_id) REFERENCES public.service_orders (tenant_id, company_id, id),
     CONSTRAINT appointments_business_unit_fkey FOREIGN KEY (tenant_id, company_id, business_unit_id) REFERENCES public.business_units (tenant_id, company_id, id),
     CONSTRAINT appointments_scope_check CHECK (pg_catalog.char_length(tenant_id) BETWEEN 1 AND 200 AND pg_catalog.char_length(company_id) BETWEEN 1 AND 200),
@@ -105,12 +109,16 @@ COMMENT ON TABLE public.appointments IS
 COMMENT ON COLUMN public.appointments.starts_at IS 'F5-E2: instante de início (UTC, ADR-0002). O dia de negócio é o do fuso do expediente do profissional.';
 COMMENT ON COLUMN public.appointments.service_order_id IS 'F5-E2: OS do agendamento (FK composta). A E3 grava ao agendar a OS (scheduleServiceOrder).';
 COMMENT ON COLUMN public.appointments.legacy_record_id IS 'F5-E2: registro do JSON antigo (workspace_records, recurso calendar) convertido por dz23_private.f5_appointments_backfill_legacy (L1).';
+COMMENT ON COLUMN public.appointments.crm_opportunity_id IS
+  'Correção O8 (P-E6-b): oportunidade do funil criada a partir do agendamento (FK composta). Gravada uma vez (POST /api/appointments/:id/opportunity); não muda nem some (f5_appointment_guard).';
 
 CREATE INDEX appointments_period_idx ON public.appointments USING btree (tenant_id, company_id, starts_at, professional_member_id, id);
 CREATE INDEX appointments_professional_idx ON public.appointments USING btree (tenant_id, company_id, professional_member_id, starts_at, id);
 CREATE INDEX appointments_service_order_idx ON public.appointments USING btree (tenant_id, company_id, service_order_id) WHERE (service_order_id IS NOT NULL);
 CREATE UNIQUE INDEX appointments_legacy_record_key ON public.appointments USING btree (tenant_id, company_id, legacy_record_id)
   WHERE (legacy_record_id IS NOT NULL);
+CREATE INDEX appointments_crm_opportunity_idx ON public.appointments USING btree (tenant_id, company_id, crm_opportunity_id)
+  WHERE (crm_opportunity_id IS NOT NULL);
 
 CREATE TABLE public.professional_working_hours (
     id uuid DEFAULT pg_catalog.gen_random_uuid() NOT NULL,
@@ -178,7 +186,8 @@ CREATE TABLE public.appointment_requests (
     CONSTRAINT appointment_requests_pkey PRIMARY KEY (id),
     CONSTRAINT appointment_requests_key_key UNIQUE (tenant_id, company_id, key_hash),
     CONSTRAINT appointment_requests_appointment_fkey FOREIGN KEY (tenant_id, company_id, appointment_id) REFERENCES public.appointments (tenant_id, company_id, id),
-    CONSTRAINT appointment_requests_operation_check CHECK (operation = ANY (ARRAY['create'::text, 'reschedule'::text, 'status'::text, 'time_off'::text])),
+    -- Correção O8 (P-E6-b): `opportunity` = vínculo com a oportunidade do funil (alvo: o agendamento).
+    CONSTRAINT appointment_requests_operation_check CHECK (operation = ANY (ARRAY['create'::text, 'reschedule'::text, 'status'::text, 'time_off'::text, 'opportunity'::text])),
     CONSTRAINT appointment_requests_target_check CHECK (CASE WHEN operation = 'time_off'
       THEN (time_off_id IS NOT NULL AND appointment_id IS NULL) ELSE (appointment_id IS NOT NULL AND time_off_id IS NULL) END),
     CONSTRAINT appointment_requests_hash_check CHECK ((key_hash ~ '^[0-9a-f]{64}$'::text) AND (fingerprint ~ '^[0-9a-f]{64}$'::text)),
@@ -208,6 +217,7 @@ CREATE FUNCTION dz23_private.f5_appointment_guard() RETURNS trigger
 DECLARE
   v_allowed constant text[] := ARRAY['agendado>confirmado', 'agendado>concluido', 'agendado>cancelado', 'agendado>faltou', 'confirmado>concluido', 'confirmado>cancelado', 'confirmado>faltou'];
   v_blocking constant text[] := ARRAY['agendado', 'confirmado'];
+  v_link_only boolean;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'APPOINTMENT_IMMUTABLE' USING ERRCODE = '42501', HINT = 'DZ23_APPOINTMENT_IMMUTABLE',
@@ -219,7 +229,19 @@ BEGIN
     RAISE EXCEPTION 'APPOINTMENT_IMMUTABLE' USING ERRCODE = '42501', HINT = 'DZ23_APPOINTMENT_IMMUTABLE',
       DETAIL = 'Empresa, quem criou, quando e a origem no sistema anterior não mudam.';
   END IF;
-  IF NOT (OLD.status = ANY (v_blocking)) THEN
+  -- Correção O8 (P-E6-b): o vínculo com a oportunidade do funil é gravado uma vez e não muda nem some.
+  IF OLD.crm_opportunity_id IS NOT NULL AND NEW.crm_opportunity_id IS DISTINCT FROM OLD.crm_opportunity_id THEN
+    RAISE EXCEPTION 'APPOINTMENT_OPPORTUNITY_LINKED' USING ERRCODE = '23514', HINT = 'DZ23_APPOINTMENT_OPPORTUNITY_LINKED',
+      DETAIL = 'O agendamento já está ligado a uma oportunidade; o vínculo não muda.';
+  END IF;
+  -- Só o vínculo (e a versão/autoria) mudando: vale também para o agendamento em estado final (a visita feita vira oportunidade).
+  v_link_only := NEW.crm_opportunity_id IS DISTINCT FROM OLD.crm_opportunity_id
+    AND (NEW.professional_member_id, NEW.customer_party_id, NEW.service_order_id, NEW.business_unit_id, NEW.starts_at, NEW.ends_at, NEW.status,
+         NEW.type, NEW.title, NEW.notes, NEW.outside_working_hours)
+        IS NOT DISTINCT FROM
+        (OLD.professional_member_id, OLD.customer_party_id, OLD.service_order_id, OLD.business_unit_id, OLD.starts_at, OLD.ends_at, OLD.status,
+         OLD.type, OLD.title, OLD.notes, OLD.outside_working_hours);
+  IF NOT (OLD.status = ANY (v_blocking)) AND NOT v_link_only THEN
     IF NEW.starts_at IS DISTINCT FROM OLD.starts_at OR NEW.ends_at IS DISTINCT FROM OLD.ends_at THEN
       RAISE EXCEPTION 'APPOINTMENT_NOT_RESCHEDULABLE' USING ERRCODE = '23514', HINT = 'DZ23_APPOINTMENT_NOT_RESCHEDULABLE',
         DETAIL = pg_catalog.format('O agendamento está %s e não pode ser remarcado.', OLD.status);

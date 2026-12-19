@@ -207,10 +207,11 @@ describe('F5-D1: rotas dos terminais', () => {
     const { app } = await buildFixture();
     const declared = Object.keys(posTerminalsRouteAccess.routes).sort();
     const registered = [...new Set(app.routePolicyInventory
-      .filter((route) => route.method !== 'HEAD' && route.path.startsWith('/api/pos/v2/terminals'))
+      .filter((route) => route.method !== 'HEAD' && (route.path.startsWith('/api/pos/v2/terminals') || route.path === '/api/pos/v2/settings'))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
-    expect(declared).toEqual(['GET /api/pos/v2/terminals', 'PATCH /api/pos/v2/terminals/:id', 'POST /api/pos/v2/terminals']);
+    // Correção O8 (P-D7-c): + Configurações › Caixa (GET/PUT /api/pos/v2/settings) no mesmo plugin.
+    expect(declared).toEqual(['GET /api/pos/v2/settings', 'GET /api/pos/v2/terminals', 'PATCH /api/pos/v2/terminals/:id', 'POST /api/pos/v2/terminals', 'PUT /api/pos/v2/settings']);
   });
 
   it('perfil sem caixa recebe 403 antes de ler o corpo; quem não aprova também (corpo inválido → 403, não 400)', async () => {

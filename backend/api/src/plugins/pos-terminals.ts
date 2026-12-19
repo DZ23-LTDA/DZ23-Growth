@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { PosSettingsService, inMemoryPosSettingsBackend, postgresPosSettingsBackend } from '../pos/settings/pos-settings.service.js';
+import { POS_SETTINGS_ERROR_CODES, posSettingsErrorStatus } from '../pos/settings/pos-settings.types.js';
 import { TERMINAL_ERROR_CODES, TerminalService, postgresTerminalBackend, terminalErrorStatus } from '../pos/terminals/index.js';
 import { requirePosModule } from '../routes/pos/pos-module.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
@@ -10,6 +12,8 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
+import type { PosSettingsBackend } from '../pos/settings/pos-settings.service.js';
+import type { PosSettingsActorContext } from '../pos/settings/pos-settings.types.js';
 import type { TerminalActorContext, TerminalBackend, TerminalScope } from '../pos/terminals/index.js';
 
 /**
@@ -18,6 +22,8 @@ import type { TerminalActorContext, TerminalBackend, TerminalScope } from '../po
  *   GET   /api/pos/v2/terminals        caixa: ver       terminais da empresa (das unidades da sessão), ordem total
  *   POST  /api/pos/v2/terminals        caixa: aprovar   idempotente (idempotencyKey 16–128); código único na empresa
  *   PATCH /api/pos/v2/terminals/:id    caixa: aprovar   nome, estabelecimento, depósito padrão, ativo; outra empresa → 404
+ *   GET   /api/pos/v2/settings         caixa: ver       Configurações › Caixa (correção O8, P-D7-c)
+ *   PUT   /api/pos/v2/settings         caixa: aprovar   venda offline, fechamento cego, etiqueta; expectedUpdatedAt (409 se velho)
  *
  * Ordem (padrão de rota da F4): sessão (401) → empresa ativa da sessão → RBAC `workspace:data:read|write` → perfil
  * (403 ACCESS_*; aprovar exige a empresa inteira) → módulo PDV ligado — tudo no `preValidation`, antes de ler o corpo e de
@@ -30,6 +36,12 @@ import type { TerminalActorContext, TerminalBackend, TerminalScope } from '../po
 export type PosTerminalPluginDependencies = {
   /** Padrão: Postgres (`app.database`, dz23_app no escopo da empresa). App de teste: `inMemoryTerminalBackend()`. */
   backend?: TerminalBackend<unknown>;
+  /**
+   * Correção O8 (P-D7-c): Configurações › Caixa (`pos_settings`). Padrão: Postgres quando os terminais também são do banco
+   * (produção: `app.ts` não passa `backend`); com `backend` injetado (app de teste) e sem este, memória — o app de teste nunca
+   * chega ao banco por esta rota.
+   */
+  settingsBackend?: PosSettingsBackend<unknown>;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
   /** Módulo PDV ligado na empresa e na licença. Padrão: `requirePosModule`. */
@@ -58,6 +70,16 @@ const updateBody = z.object({
   establishmentId: UUID.nullable().optional(),
   defaultLocationId: UUID.nullable().optional(),
   active: z.boolean().optional(),
+}).strict();
+/** Correção O8 (P-D7-c): mesmo objeto do leitor da tela (`ScaleLabelFormat`); as regras de posição são do serviço (422). */
+const POSITION = z.number().int().min(-100).max(100);
+const scaleLabelFormat = z.object({ kind: z.enum(['preco', 'peso']), codeStart: POSITION, codeLength: POSITION, valueStart: POSITION, valueLength: POSITION }).strict();
+const settingsBody = z.object({
+  idempotencyKey: z.string().trim().min(16).max(128),
+  offlineSalesEnabled: z.boolean(),
+  blindClosing: z.boolean(),
+  scaleLabelFormat: scaleLabelFormat.nullable(),
+  expectedUpdatedAt: z.string().min(1).max(64).nullable(),
 }).strict();
 
 /* ------------------------------------------------------------------------------------------------
@@ -113,6 +135,23 @@ const schemas = {
       + 'establishmentId?, defaultLocationId? }. Exige caixa: aprovar (empresa inteira).',
     response: write,
   },
+  settings: {
+    tags, security, summary: 'Configurações do caixa da empresa',
+    description: 'Exige caixa: ver ("só os seus" também lê). { settings: { offlineSalesEnabled, blindClosing, scaleLabelFormat (null = padrão; '
+      + '{ kind: preco|peso, codeStart, codeLength, valueStart, valueLength }), updatedAt (null = nada gravado) } }.',
+    response: { 200: ok('Configurações'), 401: E401, 403: E403 },
+  },
+  updateSettings: {
+    tags, security, summary: 'Grava as configurações do caixa',
+    description: 'Corpo { idempotencyKey (16–128), offlineSalesEnabled, blindClosing, scaleLabelFormat, expectedUpdatedAt (o updatedAt lido; null se não havia) }. '
+      + 'Exige caixa: aprovar (empresa inteira). Versão velha → 409 POS_SETTINGS_STALE; repetição com o mesmo conteúdo → 200 replayed. Trilha pos.settings.updated.',
+    response: {
+      200: ok('Configurações gravadas (ou as mesmas, na repetição)'), 400: E400, 401: E401, 403: E403,
+      409: errorEnvelope(409, POS_SETTINGS_ERROR_CODES.filter((code) => posSettingsErrorStatus(code) === 409), 'Outra pessoa gravou depois da leitura'),
+      422: errorEnvelope(422, POS_SETTINGS_ERROR_CODES.filter((code) => posSettingsErrorStatus(code) === 422), 'Formato da etiqueta fora das regras'),
+      503: E503,
+    },
+  },
   update: {
     tags, security, params, summary: 'Altera terminal do PDV',
     description: 'Nome, estabelecimento, depósito padrão e ativo. Unidade e código não mudam. Terminal com turno aberto não desativa (409). '
@@ -140,6 +179,8 @@ function sessionOf(request: FastifyRequest, permission: Permission): Session {
 export async function registerPosTerminalRoutes(app: FastifyInstance, dependencies: PosTerminalPluginDependencies = {}): Promise<void> {
   const backend = dependencies.backend ?? (postgresTerminalBackend(app.database) as TerminalBackend<unknown>);
   const service = new TerminalService(backend);
+  const settings = new PosSettingsService(dependencies.settingsBackend
+    ?? (dependencies.backend ? inMemoryPosSettingsBackend() : (postgresPosSettingsBackend(app.database) as PosSettingsBackend<unknown>)));
   const sink = dependencies.audit ?? auditSinkOf(app);
   const requireModule = dependencies.requireModule ?? requirePosModule;
 
@@ -179,6 +220,20 @@ export async function registerPosTerminalRoutes(app: FastifyInstance, dependenci
     const { id } = idParams.parse(request.params ?? {});
     const body = updateBody.parse(request.body ?? {});
     return successResponse({ terminal: await service.update(contextOf(request, session), id, exact(body)) }, request.id);
+  });
+
+  // Correção O8 (P-D7-c): Configurações › Caixa. Ler: caixa: ver (o operador "só os seus" precisa do formato da etiqueta e de
+  // saber se a venda offline está ligada); gravar: caixa: aprovar da empresa inteira ("só os seus" → 403 ACCESS_OWN_ONLY).
+  app.get('/api/pos/v2/settings', { schema: schemas.settings, preValidation: accessFirst('view') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:read');
+    return successResponse({ settings: await settings.get(session.scope) }, request.id);
+  });
+
+  app.put('/api/pos/v2/settings', { schema: schemas.updateSettings, preValidation: accessFirst('approve') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const { idempotencyKey, ...input } = settingsBody.parse(request.body);
+    const context: PosSettingsActorContext = contextOf(request, session);
+    return successResponse(await settings.update(context, input, idempotencyKey), request.id);
   });
 }
 

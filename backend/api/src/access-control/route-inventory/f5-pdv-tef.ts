@@ -20,6 +20,9 @@ export const posTefRouteAccess: RouteAccessFragment = {
     'GET /api/pos/v2/tef/connection': deny([['pos', 'view']], 'F5-D4: estado honesto da maquininha ("pronto, aguardando credencial" sem provedor).'),
     'GET /api/pos/v2/tef/transactions': deny([['pos', 'view']], `${OWN} A lista do "só os seus" vem filtrada.`),
     'GET /api/pos/v2/tef/transactions/:id': deny([['pos', 'view']], OWN),
+    // Correção O8 (P-D7-b): resumo do turno para o fechamento; aqui "só os seus" no turno alheio → 404 (igual ao inexistente).
+    'GET /api/pos/v2/tef/shifts/:shiftId/summary': deny([['pos', 'view']],
+      'Correção O8 (P-D7-b): "só os seus" pelo dono do turno; turno alheio ou de outra empresa → 404 POS_TEF_SHIFT_NOT_FOUND; feeCents só para quem vê a conciliação de cartões.'),
     'POST /api/pos/v2/tef/transactions': deny([['pos', 'create']], `${OWN} Idempotente (idempotencyKey 16–128; outro corpo → 409 POS_TEF_IDEMPOTENCY_CONFLICT).`),
     'POST /api/pos/v2/tef/transactions/:id/check': deny([['pos', 'create']], `${OWN} Só leitura na maquininha; grava o resultado.`),
     'POST /api/pos/v2/tef/transactions/:id/cancel': deny([['pos', 'create']], `${OWN} Só cobrança sem venda (com venda → 409 POS_TEF_LINKED_TO_SALE).`),

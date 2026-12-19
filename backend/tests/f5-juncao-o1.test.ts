@@ -50,7 +50,8 @@ describe('junção F5 onda 1: inventário de acesso e rotas no app real', () => 
     // Junção O4/O5: os 4 fragmentos da onda 4 e os 4 da onda 5 entram no fim (conferidos em f5-juncao-o4/o5.test.ts).
     expect(names.slice(-22, -18)).toEqual(['f5-depositos', 'f5-compras', 'f5-pdv-terminais', 'f5-ordens-servico']);
     const routes = (name: string) => Object.keys(ROUTE_ACCESS_FRAGMENTS.find((fragment) => fragment.name === name)!.routes).length;
-    expect([routes('f5-depositos'), routes('f5-compras'), routes('f5-pdv-terminais'), routes('f5-ordens-servico')]).toEqual([5, 20, 3, 18]);
+    // FIX-O8 (P-D7-c): f5-pdv-terminais +2 (GET e PUT /api/pos/v2/settings, Configurações › Caixa).
+    expect([routes('f5-depositos'), routes('f5-compras'), routes('f5-pdv-terminais'), routes('f5-ordens-servico')]).toEqual([5, 20, 5, 18]);
   });
 
   it('o app de teste (app.ts real) registra as rotas de depósitos, compras, terminais e ordens de serviço', async () => {

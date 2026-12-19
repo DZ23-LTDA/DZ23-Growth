@@ -113,7 +113,8 @@ describe('F5-E2: rotas da agenda', () => {
       .filter((route) => route.method !== 'HEAD' && route.path.startsWith('/api/appointments'))
       .map((route) => `${route.method} ${route.path}`).sort();
     expect(registered).toEqual(Object.keys(appointmentsRouteAccess.routes).sort());
-    expect(registered).toHaveLength(11);
+    // Correção O8: + GET /api/appointments/professionals (P-E6-a) e POST /api/appointments/:id/opportunity (P-E6-b).
+    expect(registered).toHaveLength(13);
     for (const decision of Object.values(appointmentsRouteAccess.routes)) {
       expect(decision.kind).toBe('profile');
       if (decision.kind === 'profile') expect(decision.checks.every(([resource]) => resource === 'calendar')).toBe(true);
@@ -279,5 +280,127 @@ describe('F5-E2: rotas da agenda', () => {
     expect(data(listed).timeOff).toHaveLength(1);
     const other = await fixture.send('atendente-1', 'POST', '/api/appointments/professionals/tecnico-1/time-off', { ...off, reason: 'Outro SINTETICO' });
     expect([other.statusCode, errorCode(other.body)]).toEqual([409, 'APPOINTMENT_IDEMPOTENCY_CONFLICT']);
+  });
+});
+
+describe('Correção O8 (P-E6-a): GET /api/appointments/professionals — equipe da agenda com a permissão da agenda', () => {
+  const UNIT_1 = '33333333-3333-4333-8333-333333333331';
+  const UNIT_2 = '33333333-3333-4333-8333-333333333332';
+  const CALENDAR_ONLY: EffectiveAccess = {
+    profileId: 'test:so-agenda', profileName: 'Só agenda', isOwner: false, grants: [{ resource: 'calendar', actions: ['view'], ownOnly: false }],
+    scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+  };
+
+  async function team() {
+    const fixture = await buildFixture();
+    // Nomes e unidades dos membros (o Postgres lê o nome do cadastro de usuários e as unidades do vínculo ATIVO da pessoa).
+    fixture.backend.repository.addMember(SCOPE, 'tecnico-1', { name: 'Bruna Técnica SINTETICO' });
+    fixture.backend.repository.addMember(SCOPE, 'tecnico-2', { name: 'Ana Técnica SINTETICO', businessUnitIds: [UNIT_1] });
+    fixture.backend.repository.addMember(SCOPE, 'vendedor-1', { name: 'Carlos Vendedor SINTETICO', businessUnitIds: [UNIT_2] });
+    fixture.backend.repository.addMember(SCOPE, 'sem-nome-1');
+    fixture.backend.repository.addMember(OTHER_COMPANY, 'outra-empresa-1', { name: 'Pessoa de outra empresa SINTETICO' });
+    return fixture;
+  }
+
+  it('a rota está no fragmento f5-agenda (calendar: ver) e no escopo "cadastro"', async () => {
+    const decision = appointmentsRouteAccess.routes['GET /api/appointments/professionals'];
+    expect(decision && decision.kind === 'profile' ? decision.checks : null).toEqual([['calendar', 'view']]);
+    const { F5_OWN_SCOPE } = await import('../api/src/access-control/route-inventory/f5-own-scope.js');
+    expect(F5_OWN_SCOPE['GET /api/appointments/professionals']).toBe('cadastro');
+  });
+
+  it('perfil só com a agenda (sem ordens de serviço) lê a equipe: só id e nome, por nome e id, só da empresa; nunca e-mail', async () => {
+    const fixture = await team();
+    vi.spyOn(fixture.app.access, 'forRequest').mockResolvedValue(CALENDAR_ONLY);
+    const response = await fixture.send('atendente-1', 'GET', '/api/appointments/professionals');
+    expect(response.statusCode, response.body).toBe(200);
+    // Sem unidade na sessão (quem não é dono): "lista vazia = só sem unidade" → só quem não tem unidade.
+    expect(data(response)).toEqual({ items: [{ id: 'tecnico-1', name: 'Bruna Técnica SINTETICO' }, { id: 'sem-nome-1', name: 'Pessoa sem nome cadastrado' }] });
+    expect(response.body).not.toMatch(/@|email/iu);
+    // A rota dos técnicos da OS continua exigindo ordens de serviço (o perfil só de agenda não passa por lá).
+    expect((await fixture.send('atendente-1', 'GET', '/api/service-orders/technicians')).statusCode).toBe(403);
+  });
+
+  it('unidades: o dono vê todos; com unidades na sessão, os sem unidade e os das unidades; lista vazia = só os sem unidade', async () => {
+    const fixture = await team();
+    const owner = await fixture.send('dono-1', 'GET', '/api/appointments/professionals');
+    expect(data(owner).items.map((item: { id: string }) => item.id)).toEqual(['tecnico-2', 'tecnico-1', 'vendedor-1', 'sem-nome-1']);
+    const ctx = (unitIds: string[] | null): AppointmentContext => ({ ...SCOPE, actorId: 'atendente-1', requestId: 'req', ownOnly: true, unitIds, audit: async () => undefined });
+    expect((await fixture.service.professionals(ctx([UNIT_1]))).map((item) => item.id)).toEqual(['tecnico-2', 'tecnico-1', 'sem-nome-1']);
+    expect((await fixture.service.professionals(ctx([]))).map((item) => item.id)).toEqual(['tecnico-1', 'sem-nome-1']);
+    expect((await fixture.service.professionals(ctx(null))).map((item) => item.id)).toEqual(['tecnico-2', 'tecnico-1', 'vendedor-1', 'sem-nome-1']);
+  });
+
+  it('403 antes de qualquer leitura sem calendar: ver (comprador e perfil vazio)', async () => {
+    const fixture = await team();
+    const response = await fixture.send('comprador-1', 'GET', '/api/appointments/professionals');
+    expect([response.statusCode, errorCode(response.body)]).toEqual([403, 'ACCESS_ACTION_DENIED']);
+  });
+});
+
+describe('Correção O8 (P-E6-b): POST /api/appointments/:id/opportunity — vínculo com a oportunidade do funil', () => {
+  const OPPORTUNITY = '55555555-5555-4555-8555-555555555551';
+  const OPPORTUNITY_2 = '55555555-5555-4555-8555-555555555552';
+  const FOREIGN_OPPORTUNITY = '55555555-5555-4555-8555-555555555559';
+
+  async function linked() {
+    const fixture = await buildFixture();
+    fixture.backend.repository.addOpportunity(SCOPE, OPPORTUNITY);
+    fixture.backend.repository.addOpportunity(SCOPE, OPPORTUNITY_2);
+    fixture.backend.repository.addOpportunity(OTHER_COMPANY, FOREIGN_OPPORTUNITY);
+    return fixture;
+  }
+  const link = (opportunityId: string, expectedVersion: number, key = 'chave-o8-oportunidade-0001') => ({ opportunityId, expectedVersion, idempotencyKey: key });
+
+  it('grava o vínculo (versão + 1, trilha), aparece em opportunityId; repetir igual devolve o mesmo; outra oportunidade → 409', async () => {
+    const fixture = await linked();
+    const appointment = await fixture.createDirect('tecnico-1', '2026-12-14T12:00:00.000Z');
+    expect(data(await fixture.send('atendente-1', 'GET', `/api/appointments/${appointment.id}`)).appointment.opportunityId).toBeNull();
+    const first = await fixture.send('atendente-1', 'POST', `/api/appointments/${appointment.id}/opportunity`, link(OPPORTUNITY, 1));
+    expect(first.statusCode, first.body).toBe(200);
+    expect(data(first)).toMatchObject({ replayed: false, appointment: { id: appointment.id, opportunityId: OPPORTUNITY, version: 2 } });
+    expect(fixture.events.map((event) => event.action)).toContain('appointments.opportunity_linked');
+    // Mesma chave e mesmo corpo → o mesmo resultado; a mesma oportunidade com outra chave (versão já velha) também.
+    const again = await fixture.send('atendente-1', 'POST', `/api/appointments/${appointment.id}/opportunity`, link(OPPORTUNITY, 1));
+    const sameOther = await fixture.send('atendente-1', 'POST', `/api/appointments/${appointment.id}/opportunity`, link(OPPORTUNITY, 1, 'chave-o8-oportunidade-0002'));
+    for (const response of [again, sameOther]) {
+      expect(response.statusCode, response.body).toBe(200);
+      expect(data(response)).toMatchObject({ replayed: true, appointment: { opportunityId: OPPORTUNITY, version: 2 } });
+    }
+    const otherOpportunity = await fixture.send('atendente-1', 'POST', `/api/appointments/${appointment.id}/opportunity`, link(OPPORTUNITY_2, 2, 'chave-o8-oportunidade-0003'));
+    expect([otherOpportunity.statusCode, errorCode(otherOpportunity.body)]).toEqual([409, 'APPOINTMENT_OPPORTUNITY_LINKED']);
+    expect(JSON.parse(otherOpportunity.body).error.message).not.toMatch(PORTUGUESE_ONLY);
+    expect(data(await fixture.send('atendente-1', 'GET', `/api/appointments/${appointment.id}`)).appointment).toMatchObject({ opportunityId: OPPORTUNITY, version: 2 });
+    expect(fixture.events.filter((event) => event.action === 'appointments.opportunity_linked')).toHaveLength(1);
+  });
+
+  it('expectedVersion velho → 409; oportunidade de outra empresa ou inexistente → 404 igual; nada muda', async () => {
+    const fixture = await linked();
+    const appointment = await fixture.createDirect('tecnico-1', '2026-12-14T12:00:00.000Z');
+    const stale = await fixture.send('atendente-1', 'POST', `/api/appointments/${appointment.id}/opportunity`, link(OPPORTUNITY, 7));
+    expect([stale.statusCode, errorCode(stale.body)]).toEqual([409, 'APPOINTMENT_CONCURRENT_UPDATE']);
+    const foreign = await fixture.send('atendente-1', 'POST', `/api/appointments/${appointment.id}/opportunity`, link(FOREIGN_OPPORTUNITY, 1, 'chave-o8-oportunidade-0004'));
+    const unknown = await fixture.send('atendente-1', 'POST', `/api/appointments/${appointment.id}/opportunity`, link(UNKNOWN, 1, 'chave-o8-oportunidade-0005'));
+    expect([foreign.statusCode, errorCode(foreign.body)]).toEqual([404, 'APPOINTMENT_OPPORTUNITY_NOT_FOUND']);
+    expect(JSON.parse(foreign.body).error.message).toBe(JSON.parse(unknown.body).error.message);
+    expect(data(await fixture.send('atendente-1', 'GET', `/api/appointments/${appointment.id}`)).appointment).toMatchObject({ opportunityId: null, version: 1 });
+  });
+
+  it('agendamento alheio ("só os seus") ou de outra empresa → 404; sem calendar: editar → 403 antes do corpo; corpo estrito', async () => {
+    const fixture = await linked();
+    const ofTecnico2 = await fixture.createDirect('tecnico-2', '2026-12-14T12:00:00.000Z');
+    const otherCompany = await fixture.createDirect('tecnico-1', '2026-12-14T12:00:00.000Z', OTHER_COMPANY);
+    const own = await fixture.send('tecnico-1', 'POST', `/api/appointments/${ofTecnico2.id}/opportunity`, link(OPPORTUNITY, 1));
+    expect([own.statusCode, errorCode(own.body)]).toEqual([404, 'APPOINTMENT_NOT_FOUND']);
+    const foreign = await fixture.send('dono-1', 'POST', `/api/appointments/${otherCompany.id}/opportunity`, link(OPPORTUNITY, 1));
+    expect([foreign.statusCode, errorCode(foreign.body)]).toEqual([404, 'APPOINTMENT_NOT_FOUND']);
+    // Somente leitura: recusado no RBAC (sem escrita) ou no perfil, sempre 403 antes do corpo.
+    const reader = await fixture.send('leitura-1', 'POST', `/api/appointments/${ofTecnico2.id}/opportunity`, { lixo: true });
+    expect(reader.statusCode).toBe(403);
+    expect(errorCode(reader.body)).toMatch(/^(ACCESS_ACTION_DENIED|AUTH_PERMISSION_DENIED)$/u);
+    const buyer = await fixture.send('comprador-1', 'POST', `/api/appointments/${ofTecnico2.id}/opportunity`, { lixo: true });
+    expect([buyer.statusCode, errorCode(buyer.body)]).toEqual([403, 'ACCESS_ACTION_DENIED']);
+    const extra = await fixture.send('atendente-1', 'POST', `/api/appointments/${ofTecnico2.id}/opportunity`, { ...link(OPPORTUNITY, 1), dealId: OPPORTUNITY });
+    expect(extra.statusCode).toBe(400);
   });
 });

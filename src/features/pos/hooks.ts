@@ -1,0 +1,241 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { useCatalogCompanyId } from "@/features/catalog/hooks";
+import { keepWithinCompany } from "@/features/keep-within-company";
+import { posService } from "@/services/pos.service";
+
+import {
+  acceptDivergence,
+  cancelClosing,
+  cancelSale,
+  closeShift,
+  createTerminal,
+  forceCloseShift,
+  getClosingPreview,
+  getCurrentShift,
+  getOfflineResolvePreview,
+  getSaleCancelPreview,
+  getShift,
+  getShiftHistory,
+  getPosSettings,
+  getTefConnection,
+  getTefShiftSummary,
+  listOfflineSales,
+  listShiftSales,
+  listTefTransactions,
+  listTerminals,
+  openShift,
+  previewSale,
+  registerCashMovement,
+  reopenShift,
+  reverseOfflineSale,
+  startClosing,
+  stockNow,
+  updatePosSettings,
+  updateTerminal,
+  type InformedLine,
+  type PosSettingsInput,
+  type SaleItemInput,
+} from "./api";
+import { posKeys } from "./keys";
+
+/** Id da empresa ativa (chave das consultas; o mesmo do catálogo). */
+export const usePosCompanyId = useCatalogCompanyId;
+
+/** A prévia só muda quando a pessoa pede de novo: nada de refazer sozinha por baixo do que ela confere. */
+const PREVIEW_OPTIONS = { staleTime: Infinity, gcTime: 0, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+
+/* Consultas */
+
+export function useTerminals(enabled = true) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.terminals(companyId), queryFn: listTerminals, enabled, retry: false, placeholderData: keepWithinCompany(companyId) });
+}
+
+export function useCurrentShift(terminalId: string | null) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.current(companyId, terminalId ?? ""), queryFn: () => getCurrentShift(terminalId as string), enabled: terminalId !== null, retry: false });
+}
+
+export function useShiftDetail(shiftId: string | null) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.shift(companyId, shiftId ?? ""), queryFn: () => getShift(shiftId as string), enabled: shiftId !== null, retry: false });
+}
+
+export function useShiftHistory(shiftId: string | null) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.history(companyId, shiftId ?? ""), queryFn: () => getShiftHistory(shiftId as string), enabled: shiftId !== null, retry: false });
+}
+
+export function useClosingPreview(shiftId: string, enabled: boolean, nonce: number) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.closingPreview(companyId, shiftId, nonce), queryFn: () => getClosingPreview(shiftId), enabled, ...PREVIEW_OPTIONS });
+}
+
+/** Prévia da venda a cada mudança do carrinho (só com internet; sem ela, a tela mostra a estimativa offline). */
+export function useSalePreview(input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number }, enabled: boolean) {
+  const companyId = usePosCompanyId();
+  return useQuery({
+    queryKey: posKeys.salePreview(companyId, input),
+    queryFn: () => previewSale(input),
+    enabled: enabled && input.items.length > 0,
+    retry: false,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** P-D7-d — vendas do turno página a página (`nextCursor` do servidor); "Carregar mais vendas" busca a próxima. */
+export function useShiftSales(shiftId: string | null) {
+  const companyId = usePosCompanyId();
+  return useInfiniteQuery({
+    queryKey: posKeys.sales(companyId, shiftId ?? ""),
+    queryFn: ({ pageParam }) => listShiftSales(shiftId as string, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled: shiftId !== null,
+    retry: false,
+  });
+}
+
+export function useSaleCancelPreview(saleId: string | null, nonce: number) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.cancelPreview(companyId, saleId ?? "", nonce), queryFn: () => getSaleCancelPreview(saleId as string), enabled: saleId !== null, ...PREVIEW_OPTIONS });
+}
+
+export function useTefConnection(enabled = true) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.tefConnection(companyId), queryFn: getTefConnection, enabled, retry: false, staleTime: 60_000 });
+}
+
+export function useApprovedCardCharges(shiftId: string, enabled: boolean) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.tefApproved(companyId, shiftId), queryFn: () => listTefTransactions({ shiftId, status: "aprovada" }), enabled, retry: false });
+}
+
+/** P-D7-b — resumo da maquininha no turno (quantidade e valor aprovados por forma, em aberto, aprovadas sem venda). */
+export function useTefShiftSummary(shiftId: string, enabled: boolean) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.tefSummary(companyId, shiftId), queryFn: () => getTefShiftSummary(shiftId), enabled, retry: false });
+}
+
+/** P-D7-c — Configurações › Caixa (empresa inteira). */
+export function usePosSettings(enabled = true) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.settings(companyId), queryFn: getPosSettings, enabled, retry: false });
+}
+
+export function useUpdatePosSettings() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: PosSettingsInput) => updatePosSettings(input), onSuccess: invalidate });
+}
+
+export function useOfflineSales(enabled = true) {
+  const companyId = usePosCompanyId();
+  return useQuery({ queryKey: posKeys.offlineSales(companyId), queryFn: listOfflineSales, enabled, retry: false });
+}
+
+export function useOfflineResolvePreview(offlineSaleId: string | null, nonce: number) {
+  const companyId = usePosCompanyId();
+  return useQuery({
+    queryKey: posKeys.resolvePreview(companyId, offlineSaleId ?? "", nonce),
+    queryFn: () => getOfflineResolvePreview(offlineSaleId as string),
+    enabled: offlineSaleId !== null,
+    ...PREVIEW_OPTIONS,
+  });
+}
+
+/** Fila deste aparelho (IndexedDB) e o resumo do selo: da fila real (D6), relida a cada 15 s. */
+export function useLocalQueue() {
+  const companyId = usePosCompanyId();
+  return useQuery({
+    queryKey: posKeys.queue(companyId),
+    queryFn: async () => {
+      const [items, summary] = await Promise.all([posService.offline.list(), posService.offline.summary()]);
+      return { items, summary };
+    },
+    retry: false,
+    refetchInterval: 15_000,
+  });
+}
+
+/* Mutações (cada uma refaz as listas do caixa da empresa) */
+
+function useInvalidatePos() {
+  const client = useQueryClient();
+  const companyId = usePosCompanyId();
+  return () => client.invalidateQueries({ queryKey: posKeys.all(companyId) });
+}
+
+export function useOpenShift() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: openShift, onSuccess: invalidate });
+}
+
+export function useCashMovement(shiftId: string) {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: Parameters<typeof registerCashMovement>[1]) => registerCashMovement(shiftId, input), onSuccess: invalidate });
+}
+
+export function useStartClosing() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { shiftId: string; idempotencyKey: string }) => startClosing(input.shiftId, input.idempotencyKey), onSuccess: invalidate });
+}
+
+export function useCancelClosing() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { shiftId: string; idempotencyKey: string }) => cancelClosing(input.shiftId, input.idempotencyKey), onSuccess: invalidate });
+}
+
+export function useCloseShift(shiftId: string) {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { idempotencyKey: string; previewHash: string; informed: InformedLine[] }) => closeShift(shiftId, input), onSuccess: invalidate });
+}
+
+export function useForceClose(shiftId: string) {
+  const invalidate = useInvalidatePos();
+  return useMutation({
+    mutationFn: (input: { idempotencyKey: string; previewHash: string; reason: string; informed: InformedLine[] }) => forceCloseShift(shiftId, input),
+    onSuccess: invalidate,
+  });
+}
+
+export function useReopenShift(shiftId: string) {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { idempotencyKey: string; previewHash: string; reason: string }) => reopenShift(shiftId, input), onSuccess: invalidate });
+}
+
+export function useAcceptDivergence(shiftId: string) {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { idempotencyKey: string; previewHash: string; reason: string }) => acceptDivergence(shiftId, input), onSuccess: invalidate });
+}
+
+export function useCancelSale(saleId: string) {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { idempotencyKey: string; previewHash: string; reason: string }) => cancelSale(saleId, input), onSuccess: invalidate });
+}
+
+export function useStockNow() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { id: string; previewHash: string }) => stockNow(input.id, input.previewHash), onSuccess: invalidate });
+}
+
+export function useReverseOfflineSale() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { id: string; previewHash: string; reason: string }) => reverseOfflineSale(input.id, { previewHash: input.previewHash, reason: input.reason }), onSuccess: invalidate });
+}
+
+export function useSyncNow() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: () => posService.syncOffline(), onSuccess: invalidate });
+}
+
+export function useCreateTerminal() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: createTerminal, onSuccess: invalidate });
+}
+
+export function useUpdateTerminal() {
+  const invalidate = useInvalidatePos();
+  return useMutation({ mutationFn: (input: { id: string; patch: { name?: string; active?: boolean } }) => updateTerminal(input.id, input.patch), onSuccess: invalidate });
+}

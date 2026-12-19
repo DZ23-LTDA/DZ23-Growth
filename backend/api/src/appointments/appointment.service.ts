@@ -43,6 +43,8 @@ import type {
 } from './appointment.repository.js';
 import type {
   Appointment,
+  AppointmentProfessional,
+  LinkOpportunityInput,
   AppointmentClock,
   AppointmentContext,
   AppointmentListQuery,
@@ -71,6 +73,8 @@ const MEMBER_PATTERN = /^[\p{L}\p{N}\p{P}\p{S}]{1,200}$/u;
 const INSTANT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})$/u;
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
+/** Correção O8 (P-E6-a): o mesmo texto dos técnicos da OS para quem não tem nome cadastrado. */
+const UNNAMED_PROFESSIONAL = 'Pessoa sem nome cadastrado';
 /** Tentativas de uma escrita diante de corrida (chave repetida, horário recusado pelo banco, impasse). */
 const MAX_ATTEMPTS = 4;
 /** Impasses seguidos tolerados (cada um custa ~1 s de detecção no Postgres); esgotados → 409 APPOINTMENT_CONCURRENT_UPDATE. */
@@ -201,7 +205,7 @@ function appointmentView(row: AppointmentRow): Appointment {
     businessUnitId: row.businessUnitId, startsAt: row.startsAt, endsAt: row.endsAt,
     durationMin: Math.round((Date.parse(row.endsAt) - Date.parse(row.startsAt)) / MINUTE_MS), status: row.status, type: row.type, title: row.title,
     notes: row.notes, outsideWorkingHours: row.outsideWorkingHours, version: row.version, legacyRecordId: row.legacyRecordId,
-    createdAt: row.createdAt, updatedAt: row.updatedAt, createdBy: row.createdBy, updatedBy: row.updatedBy,
+    opportunityId: row.crmOpportunityId, createdAt: row.createdAt, updatedAt: row.updatedAt, createdBy: row.createdBy, updatedBy: row.updatedBy,
   };
 }
 
@@ -417,7 +421,7 @@ export class AppointmentService<Tx> {
     const row: AppointmentRow = {
       id: randomUUID(), professionalMemberId, customerPartyId, serviceOrderId, businessUnitId, startsAt: slot.startsAt, endsAt: slot.endsAt,
       status: 'agendado', type: prepared.type, title: prepared.title, notes: prepared.notes, outsideWorkingHours: hours.outside, version: 1,
-      legacyRecordId: null, createdAt: at, updatedAt: at, createdBy: ctx.actorId, updatedBy: ctx.actorId,
+      legacyRecordId: null, crmOpportunityId: null, createdAt: at, updatedAt: at, createdBy: ctx.actorId, updatedBy: ctx.actorId,
     };
     await this.repository.insertAppointment(tx, ctx, row);
     await this.repository.insertRequest(tx, ctx, { keyHash, operation: 'create', fingerprint, appointmentId: row.id, timeOffId: null, actorId: ctx.actorId, createdAt: at });
@@ -546,6 +550,53 @@ export class AppointmentService<Tx> {
 
   async get(ctx: AppointmentContext, id: string): Promise<Appointment> {
     return this.transaction(ctx, async (tx) => appointmentView(await this.loadVisible(tx, ctx, id, false)));
+  }
+
+  /**
+   * Correção O8 (P-E6-a): a equipe para a agenda (calendar: ver) — pessoas ativas da empresa, só id e nome, por nome
+   * (ordem do português) e id. Cadastro de trabalho: "só os seus" também lê (precisa dos nomes). Unidades: só o dono vê
+   * todos; os demais, quem não tem unidade e quem tem uma das unidades da sessão (lista vazia = só quem não tem unidade).
+   */
+  async professionals(ctx: AppointmentContext): Promise<AppointmentProfessional[]> {
+    const members = await this.transaction(ctx, (tx) => this.repository.listProfessionals(tx, ctx, ctx.unitIds));
+    const collator = new Intl.Collator('pt-BR', { sensitivity: 'base' });
+    return members.map((member) => ({ id: member.id, name: member.name ?? UNNAMED_PROFESSIONAL }))
+      .sort((left, right) => collator.compare(left.name, right.name) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  }
+
+  /**
+   * Correção O8 (P-E6-b): liga a oportunidade do funil criada a partir do agendamento (calendar: editar). Uma transação: T1
+   * o agendamento visível (`FOR UPDATE`; alheio/outra empresa → 404) → chave de repetição → a mesma oportunidade já ligada
+   * devolve o mesmo (`replayed`); outra → 409 APPOINTMENT_OPPORTUNITY_LINKED → `expectedVersion` velho → 409 → oportunidade
+   * desta empresa (outra ou inexistente → 404) → grava (versão + 1), chave e trilha `appointments.opportunity_linked`.
+   */
+  async linkOpportunity(ctx: AppointmentContext, id: string, input: LinkOpportunityInput): Promise<AppointmentResult> {
+    const keyHash = this.keyHash(input?.idempotencyKey);
+    const opportunityId = typeof input.opportunityId === 'string' && UUID.test(input.opportunityId) ? input.opportunityId.toLowerCase() : null;
+    if (opportunityId === null) throw new AppointmentError('APPOINTMENT_OPPORTUNITY_NOT_FOUND');
+    const expectedVersion = input.expectedVersion;
+    const fingerprint = sha256Text(canonicalJson({ id, opportunityId, expectedVersion }));
+    const attempt = () => this.attemptTransaction(ctx, async (tx): Promise<AppointmentResult> => {
+      const row = await this.loadVisible(tx, ctx, id, true);
+      const existing = await this.repository.findRequest(tx, ctx, keyHash);
+      if (existing) {
+        this.matchesRequest(existing, { operation: 'opportunity', appointmentId: row.id, actorId: ctx.actorId, fingerprint });
+        return { appointment: appointmentView(row), replayed: true };
+      }
+      if (row.crmOpportunityId !== null) {
+        if (row.crmOpportunityId.toLowerCase() === opportunityId) return { appointment: appointmentView(row), replayed: true };
+        throw new AppointmentError('APPOINTMENT_OPPORTUNITY_LINKED');
+      }
+      if (!Number.isInteger(expectedVersion) || row.version !== expectedVersion) throw new AppointmentError('APPOINTMENT_CONCURRENT_UPDATE');
+      if (!(await this.repository.opportunityExists(tx, ctx, opportunityId))) throw new AppointmentError('APPOINTMENT_OPPORTUNITY_NOT_FOUND');
+      const at = this.now();
+      const next: AppointmentRow = { ...row, crmOpportunityId: opportunityId, version: row.version + 1, updatedAt: at, updatedBy: ctx.actorId };
+      if (!(await this.repository.linkOpportunity(tx, ctx, next, row.version))) throw new AppointmentError('APPOINTMENT_CONCURRENT_UPDATE');
+      await this.repository.insertRequest(tx, ctx, { keyHash, operation: 'opportunity', fingerprint, appointmentId: row.id, timeOffId: null, actorId: ctx.actorId, createdAt: at });
+      await this.audit(tx, ctx, 'appointments.opportunity_linked', row.id, 'Agendamento ligado a uma oportunidade do funil.', { ...auditAfter(next), opportunityId });
+      return { appointment: appointmentView(next), replayed: false };
+    });
+    return this.withRaces(attempt, ctx, () => null, null, id);
   }
 
   /** Agendamentos que tocam `[from, to)` (até 62 dias), em ordem total: início, profissional, id. */

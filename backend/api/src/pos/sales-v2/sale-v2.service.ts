@@ -45,8 +45,9 @@ import type {
  *     T7 venda (com troco), pagamentos, movimento de caixa, financeiro da F3, vínculo da cobrança, outbox, pendência do espelho em
  *        Vendas e trilha. Nenhuma venda faz `UPDATE` na linha do turno.
  *   Cancelar: T1 a venda (`FOR UPDATE`), o espelho (trava fiscal da F4) e as cobranças dela → prévia conferida → T3–T5 estorno pelo
- *   VALOR EXATO de cada saída (`reversesMovementId`, mesmo depósito e lote) → T6 turno ATUAL do terminal com `FOR UPDATE` quando há
- *   dinheiro a devolver (F5-D2, evento `estorno_venda`) → T7. A cobrança no cartão é desfeita na maquininha DEPOIS do COMMIT.
+ *   VALOR EXATO de cada saída (`reversesMovementId`, mesmo depósito e lote) → T6 turno DA VENDA (correção O8: `fechando` → 409
+ *   POS_SHIFT_CLOSING, também na prévia) e turno ATUAL do terminal com `FOR UPDATE` quando há dinheiro a devolver (F5-D2, evento
+ *   `estorno_venda`) → T7. A cobrança no cartão é desfeita na maquininha DEPOIS do COMMIT.
  *
  * A rota antiga (`/api/pos/sales/finalize`, `/api/pos/sales/:id/cancel`) usa este mesmo núcleo pela `PosRepository` (mesma ordem de
  * travas), com os códigos que ela já publicou (opções `legacy`).
@@ -426,6 +427,9 @@ export class SaleV2Service<Tx = unknown> {
       const sale = await this.backend.repository.sale(tx, ctx.scope, saleId, 'none');
       if (!sale) throw new SaleV2Error('POS_SALE_NOT_FOUND');
       this.requireOwner(ctx, sale.ownerId, 'delete');
+      // Correção O8 (P-D7-e): a prévia devolve o mesmo motivo do cancelamento (turno da venda em fechamento → 409).
+      const shift = await this.backend.repository.shift(tx, ctx.scope, sale.shiftId, 'none');
+      this.requireShiftNotClosing(shift);
       const cards = await this.linkedCards(tx, ctx.scope, sale.id);
       return this.cancelPreviewOf(sale, cards);
     });
@@ -482,6 +486,12 @@ export class SaleV2Service<Tx = unknown> {
       effectKey: `${reversalKey}:${original.id}`, reason: reason.slice(0, 500),
     }));
     const reversed = requests.length > 0 ? await effects.postStock(tx, scope, ctx.actorId, requests, {}) : [];
+    // T6 — correção O8 (P-D7-e): o turno DA VENDA, por último, sob trava. Em fechamento → 409 POS_SHIFT_CLOSING (o estorno
+    // entraria na contagem já em curso); a transação é desfeita, nada muda. Com dinheiro a devolver a trava já é FOR UPDATE
+    // (o turno atual do terminal costuma ser o mesmo: sem subir de FOR SHARE para FOR UPDATE, sem impasse entre dois
+    // cancelamentos); sem dinheiro, FOR SHARE (o fechamento, FOR UPDATE, espera ou é esperado).
+    const saleShift = await repository.shift(tx, scope, sale.shiftId, preview.refundCashCents > 0 ? 'update' : 'share');
+    this.requireShiftNotClosing(saleShift);
     // T6 — dinheiro devolvido sai do turno ATUAL do terminal (FOR UPDATE); sem turno aberto → 409 POS_SHIFT_REQUIRED.
     if (preview.refundCashCents > 0) {
       await effects.refundCash(tx, {
@@ -658,6 +668,13 @@ export class SaleV2Service<Tx = unknown> {
     if (!ctx.ownerOnly || (ownerId !== null && ownerId === ctx.actorId)) return;
     if (ctx.foreignShift === 'forbidden') throw new AccessDeniedError('ACCESS_OWN_ONLY', accessDeniedMessage('ACCESS_OWN_ONLY', { resource: 'pos', action }));
     throw action === 'create' ? new SaleV2Error('POS_SHIFT_NOT_FOUND') : new SaleV2Error('POS_SALE_NOT_FOUND');
+  }
+
+  /** Correção O8 (P-D7-e): venda de turno em fechamento não é estornada (aberto, fechado e divergente seguem como antes). */
+  private requireShiftNotClosing(shift: SaleV2ShiftRow | null): void {
+    if (shift?.status === 'fechando') {
+      throw new SaleV2Error('POS_SHIFT_CLOSING', 'O caixa desta venda está em fechamento. Cancele o fechamento antes de estornar a venda.');
+    }
   }
 
   private shiftNotFound(ctx: SaleV2ActorContext): Error {

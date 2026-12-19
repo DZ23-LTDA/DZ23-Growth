@@ -369,3 +369,42 @@ describe('F5-D2: caminho antigo (rotas /api/pos/registers*)', () => {
     expect(env.memory.rawEvents().at(-1)).toMatchObject({ eventType: 'reabertura', approvedBy: 'gerente-1', closingSeq: 1 });
   });
 });
+
+describe('Correção O8 (P-D7-a): resumo de vendas do turno vindo do servidor', () => {
+  it('soma só as não canceladas, conta as canceladas à parte, centavos inteiros e ticket médio com meio para o par', async () => {
+    const env = setup();
+    const shift = await openShift(env);
+    // 1000,50 → par (1000); a cancelada (5000) fica fora do total e do ticket médio.
+    env.memory.addSale(scope, { shiftId: shift.id, payments: [{ method: 'dinheiro', amountCents: 1000 }], totalCents: 1000 });
+    env.memory.addSale(scope, { shiftId: shift.id, payments: [{ method: 'pix', amountCents: 1001 }], totalCents: 1001 });
+    env.memory.addSale(scope, { shiftId: shift.id, payments: [{ method: 'credito', amountCents: 5000 }], totalCents: 5000, status: 'cancelada' });
+    const detail = await env.service.get(env.ctx('caixa-1'), shift.id);
+    expect(detail.shift.summary).toEqual({ salesCount: 2, canceledCount: 1, totalSoldCents: 2001, averageTicketCents: 1000 });
+    const current = await env.service.current(env.ctx('caixa-1'), env.terminal.id);
+    expect(current?.summary).toEqual({ salesCount: 2, canceledCount: 1, totalSoldCents: 2001, averageTicketCents: 1000 });
+    for (const value of Object.values(detail.shift.summary!)) expect(Number.isSafeInteger(value)).toBe(true);
+    // 1001,50 → par (1002).
+    env.memory.addSale(scope, { shiftId: shift.id, payments: [{ method: 'pix', amountCents: 1004 }], totalCents: 1004 });
+    expect((await env.service.get(env.ctx('caixa-1'), shift.id)).shift.summary).toEqual({ salesCount: 3, canceledCount: 1, totalSoldCents: 3005, averageTicketCents: 1002 });
+  });
+
+  it('turno sem venda → zeros; o total usa o valor da venda (troco não entra)', async () => {
+    const env = setup();
+    const shift = await openShift(env);
+    expect((await env.service.get(env.ctx('caixa-1'), shift.id)).shift.summary).toEqual({ salesCount: 0, canceledCount: 0, totalSoldCents: 0, averageTicketCents: 0 });
+    env.memory.addSale(scope, { shiftId: shift.id, payments: [{ method: 'dinheiro', amountCents: 2000 }], changeCents: 500, totalCents: 1500 });
+    expect((await env.service.get(env.ctx('caixa-1'), shift.id)).shift.summary).toEqual({ salesCount: 1, canceledCount: 0, totalSoldCents: 1500, averageTicketCents: 1500 });
+  });
+
+  it('"só os seus": turno de outro operador → 404 (sem resumo); o turno atual de outro volta nenhum; outro turno não entra na soma', async () => {
+    const env = setup();
+    const shift = await openShift(env);
+    env.memory.addSale(scope, { shiftId: shift.id, payments: [{ method: 'pix', amountCents: 700 }], totalCents: 700 });
+    const other = env.memory.seedTerminal(scope, { businessUnitId: 'loja-1' });
+    const second = (await env.service.open(env.ctx('caixa-2'), { terminalId: other.id, initialAmountCents: 0, operator: 'Outra' }, key())).shift;
+    env.memory.addSale(scope, { shiftId: second.id, payments: [{ method: 'pix', amountCents: 9900 }], totalCents: 9900 });
+    expect(await failure(env.service.get(env.ctx('caixa-2', { ownerOnly: true }), shift.id))).toMatchObject({ code: 'POS_SHIFT_NOT_FOUND', statusCode: 404 });
+    expect(await env.service.current(env.ctx('caixa-2', { ownerOnly: true }), env.terminal.id)).toBeNull();
+    expect((await env.service.get(env.ctx('caixa-1', { ownerOnly: true }), shift.id)).shift.summary).toEqual({ salesCount: 1, canceledCount: 0, totalSoldCents: 700, averageTicketCents: 700 });
+  });
+});

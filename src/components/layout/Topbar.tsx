@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { APP_ROUTES } from "@/config/routes";
 import { useAuth } from "@/hooks/useAuth";
+import { posService } from "@/services/pos.service";
 import { useProfileStore } from "@/stores/profileStore";
 
 /**
@@ -51,8 +52,12 @@ function UserMenu() {
   const { signOut, user } = useAuth();
   const navigate = useNavigate();
   async function handleSignOut() {
+    // F5-D7 (junção da onda 8, ADR-0008 §2.7): o "Sair" apaga o catálogo e o turno do PDV neste aparelho (a fila com venda não
+    // aceita fica) e avisa quantas vendas ainda não foram enviadas. Se a limpeza falhar, a pessoa sai do mesmo jeito.
+    const pdv = await posService.offline.logout().catch(() => null);
     await signOut();
     toast.success("Sessão encerrada");
+    if (pdv?.warning) toast.warning(pdv.warning);
     navigate("/auth/login", { replace: true });
   }
   // F02-FIX4 item 3: sem nome da pessoa, rótulo neutro — nunca um perfil fictício.

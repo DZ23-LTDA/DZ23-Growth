@@ -23,7 +23,7 @@ export function buildReceiptText(sale: Sale, customer: string, company = "DZ23")
     "----------------------------",
     ...sale.items.map(
       (i) =>
-        `${i.quantity}x ${i.name}  R$ ${(i.unitPrice * i.quantity).toFixed(2)}`,
+        `${i.quantity}x ${i.name}  R$ ${i.unitPrice.toFixed(2)} cada`,
     ),
     "----------------------------",
     `Subtotal:  R$ ${sale.subtotal.toFixed(2)}`,

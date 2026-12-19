@@ -18,5 +18,9 @@ export const posTerminalsRouteAccess: RouteAccessFragment = {
     'GET /api/pos/v2/terminals': deny([['pos', 'view']]),
     'POST /api/pos/v2/terminals': deny([['pos', 'approve']], CONFIG),
     'PATCH /api/pos/v2/terminals/:id': deny([['pos', 'approve']], `${CONFIG} Terminal com turno aberto não desativa (409 POS_TERMINAL_HAS_OPEN_SHIFT).`),
+    // Correção O8 (P-D7-c): Configurações › Caixa (`pos_settings`, uma linha por empresa).
+    'GET /api/pos/v2/settings': deny([['pos', 'view']], 'Correção O8 (P-D7-c): o operador "só os seus" também lê (venda offline ligada e formato da etiqueta).'),
+    'PUT /api/pos/v2/settings': deny([['pos', 'approve']],
+      'Correção O8 (P-D7-c): empresa inteira ("só os seus" → 403 ACCESS_OWN_ONLY); expectedUpdatedAt velho → 409 POS_SETTINGS_STALE; trilha pos.settings.updated.'),
   },
 };

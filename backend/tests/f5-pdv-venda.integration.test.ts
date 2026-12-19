@@ -17,6 +17,7 @@ import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/in
 import { PosRepository } from '../api/src/pos/index.js';
 import { createPostgresPosSalesBridge } from '../api/src/pos/pos-sales.bridge.js';
 import { SaleV2Service, legacyPosSaleOf, postgresSaleV2Backend } from '../api/src/pos/sales-v2/index.js';
+import { PosSettingsService, postgresPosSettingsBackend } from '../api/src/pos/settings/pos-settings.service.js';
 import { ShiftService, postgresShiftBackend } from '../api/src/pos/shifts/index.js';
 import { TefService, TefSimulatorAdapter, postgresTefBackend } from '../api/src/pos/tef/index.js';
 import { startTefSimulator, type TefSimulator } from '../scripts/simuladores/tef-simulador.js';
@@ -416,6 +417,45 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
     expect(await rows(A, "SELECT id FROM public.inventory_stock_movements WHERE origin_kind = 'pdv_cancelamento' AND origin_id = $1", [sale.id])).toHaveLength(1);
     expect(await rows(A, "SELECT id FROM public.pos_shift_events WHERE event_type = 'estorno_venda' AND payload ->> 'saleId' = $1", [sale.id])).toHaveLength(1);
     await closeShift(A, current, 'caixa-2');
+  });
+
+  it('correção O8 (P-D7-e, P-D7-a): turno em fechamento recusa cancelar (prévia e cancelamento 409, nada muda); resumo do turno em centavos do banco', async () => {
+    const shiftId = await openShift(A, terminals.a);
+    const first = await sales.finalize(ctx(A), input(terminals.a, shiftId));
+    const second = await sales.finalize(ctx(A), input(terminals.a, shiftId, { payments: [{ method: 'pix', amountCents: 5000 }], changeCents: 0 }));
+    const preview = await sales.cancelPreview(ctx(A, 'dono-1'), second.id);
+    // Resumo do turno lido no Postgres: 2 vendas de 5000, ticket médio 5000; nada cancelado ainda.
+    expect((await shifts.get(shiftCtx(A), shiftId)).shift.summary).toEqual({ salesCount: 2, canceledCount: 0, totalSoldCents: 10000, averageTicketCents: 5000 });
+    await shifts.startClosing(shiftCtx(A), shiftId, key('iniciar'));
+    expect(await failure(sales.cancelPreview(ctx(A, 'dono-1'), second.id))).toMatchObject({ code: 'POS_SHIFT_CLOSING', statusCode: 409 });
+    expect(await failure(sales.cancel(ctx(A, 'dono-1'), second.id, { reason: 'Cliente desistiu da compra', previewHash: preview.previewHash, idempotencyKey: key('cancelar') })))
+      .toMatchObject({ code: 'POS_SHIFT_CLOSING', statusCode: 409 });
+    expect(await rows(A, 'SELECT status FROM public.pos_sales WHERE id = $1', [second.id])).toEqual([{ status: 'concluida' }]);
+    expect(await rows(A, "SELECT id FROM public.inventory_stock_movements WHERE origin_kind = 'pdv_cancelamento' AND origin_id = $1", [second.id])).toEqual([]);
+    await shifts.cancelClosing(shiftCtx(A), shiftId, key('cancelar-fechamento'));
+    // Aberto de novo: cancela como antes; o resumo tira a cancelada do total e do ticket médio.
+    await sales.cancel(ctx(A, 'dono-1'), first.id, { reason: 'Cliente desistiu da compra', previewHash: (await sales.cancelPreview(ctx(A, 'dono-1'), first.id)).previewHash, idempotencyKey: key('cancelar-aberto') });
+    expect((await shifts.current(shiftCtx(A), terminals.a))?.summary).toEqual({ salesCount: 1, canceledCount: 1, totalSoldCents: 5000, averageTicketCents: 5000 });
+    await closeShift(A, shiftId);
+  });
+
+  it('correção O8 (P-D7-c): Configurações › Caixa no Postgres — cria a linha da empresa, versão por updated_at com microssegundos, versão velha → 409, A não vê B', async () => {
+    const settingsService = new PosSettingsService(postgresPosSettingsBackend(database));
+    const audits: string[] = [];
+    const actor = (scope: EstoqueScope) => ({ scope: scopeOf(scope), actorId: 'dono-1', audit: async (event: { action: string }) => { audits.push(event.action); } });
+    const before = await settingsService.get(scopeOf(B));
+    const created = await settingsService.update(actor(B), { offlineSalesEnabled: true, blindClosing: false, scaleLabelFormat: { kind: 'peso', codeStart: 1, codeLength: 5, valueStart: 7, valueLength: 5 }, expectedUpdatedAt: before.updatedAt }, key('caixa-config'));
+    expect(created.settings).toMatchObject({ offlineSalesEnabled: true, blindClosing: false, scaleLabelFormat: { kind: 'peso', codeStart: 1, codeLength: 5, valueStart: 7, valueLength: 5 } });
+    expect(created.settings.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u);
+    expect(await rows(B, 'SELECT scale_label_format FROM public.pos_settings WHERE company_id = $1', [B.companyId])).toEqual([{ scale_label_format: 'kind=peso;codigo=1,5;valor=7,5' }]);
+    const stale = await failure(settingsService.update(actor(B), { offlineSalesEnabled: false, blindClosing: false, scaleLabelFormat: null, expectedUpdatedAt: before.updatedAt }, key('caixa-config-velha')));
+    expect(stale).toMatchObject({ code: 'POS_SETTINGS_STALE', statusCode: 409 });
+    const updated = await settingsService.update(actor(B), { offlineSalesEnabled: false, blindClosing: false, scaleLabelFormat: null, expectedUpdatedAt: created.settings.updatedAt }, key('caixa-config-2'));
+    expect(updated).toMatchObject({ replayed: false, settings: { offlineSalesEnabled: false, scaleLabelFormat: null } });
+    expect(updated.settings.updatedAt).not.toBe(created.settings.updatedAt);
+    expect(audits).toEqual(['pos.settings.updated', 'pos.settings.updated']);
+    // A empresa A não enxerga a linha de B (RLS da empresa).
+    expect((await settingsService.get(scopeOf(A))).offlineSalesEnabled).toBe(false);
   });
 
   it('TEF: cobrança aprovada ligada à venda uma vez; outra venda com a mesma cobrança → 422; negada → 422; cancelar a venda desfaz na maquininha', async () => {

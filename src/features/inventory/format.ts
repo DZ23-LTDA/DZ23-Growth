@@ -7,6 +7,8 @@
  */
 import { formatBRL, fromCents } from "@/lib/money";
 
+import type { ProductionStatus } from "./api";
+
 const SAO_PAULO = "America/Sao_Paulo";
 
 function groupThousands(whole: string): string {
@@ -127,6 +129,14 @@ const KIND_LABELS: Readonly<Record<string, string>> = {
 export function movementKindLabel(kind: string): string {
   return KIND_LABELS[kind] ?? kind;
 }
+
+/** FIX-O8 G-25: nome da situação da ordem de produção (um só lugar para a lista e para o painel da ordem). */
+export const PRODUCTION_STATUS_LABELS: Readonly<Record<ProductionStatus, string>> = {
+  rascunho: "Rascunho",
+  concluida: "Concluída",
+  cancelada: "Cancelada",
+  estornada: "Estornada",
+};
 
 export interface OriginInfo {
   label: string;

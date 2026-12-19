@@ -134,6 +134,23 @@ describe('F5-E2: migração da agenda tipada', () => {
     expect(body).not.toMatch(/workspace_records/u);
   });
 
+  it('correção O8 (P-E6-b): coluna crm_opportunity_id com FK composta para crm_opportunities, dependência conferida e vínculo imutável no gatilho', () => {
+    const body = code(up);
+    expect(body).toContain('crm_opportunity_id uuid,');
+    expect(body).toContain('CONSTRAINT appointments_crm_opportunity_fkey FOREIGN KEY (tenant_id, company_id, crm_opportunity_id) REFERENCES public.crm_opportunities (tenant_id, company_id, id)');
+    expect(body).toMatch(/CREATE INDEX appointments_crm_opportunity_idx ON public\.appointments USING btree \(tenant_id, company_id, crm_opportunity_id\)\s*WHERE \(crm_opportunity_id IS NOT NULL\)/u);
+    expect(up).toContain("'public.crm_opportunities'");
+    // A chave de repetição do vínculo usa a mesma tabela (operação nova `opportunity`, alvo = o agendamento).
+    expect(body).toContain("CHECK (operation = ANY (ARRAY['create'::text, 'reschedule'::text, 'status'::text, 'time_off'::text, 'opportunity'::text]))");
+    const guard = /CREATE FUNCTION dz23_private\.f5_appointment_guard\(\)[\s\S]+?\$guard\$;/u.exec(up)?.[0] ?? '';
+    // Gravado uma vez, não muda nem some; agendamento em estado final aceita SÓ o vínculo (nada de horário ou estado).
+    expect(guard).toContain('OLD.crm_opportunity_id IS NOT NULL AND NEW.crm_opportunity_id IS DISTINCT FROM OLD.crm_opportunity_id');
+    expect(guard).toContain("HINT = 'DZ23_APPOINTMENT_OPPORTUNITY_LINKED'");
+    expect(guard).toMatch(/v_link_only/u);
+    // O down recusa com vínculo gravado (dado que só existe aqui).
+    expect(code(down)).toContain('a.crm_opportunity_id IS NOT NULL');
+  });
+
   it('sem a palavra proibida e sem CT-e/MDF-e', () => {
     for (const sql of [up, down]) {
       expect(sql.toLowerCase()).not.toContain(['tele', 'gram'].join(''));

@@ -3,9 +3,12 @@ import type { ComponentType } from "react";
 import type { AccessAction, AccessResource } from "@/features/access/useAccess";
 
 import { BalancesList } from "./BalancesList";
+import { CountsList } from "./CountsList";
 import { HoldsTab } from "./HoldsTab";
+import { IndicatorsTab } from "./IndicatorsTab";
 import { LotsList } from "./LotsList";
 import { MovementsKardex } from "./MovementsKardex";
+import { ProductionTab } from "./ProductionTab";
 import { TransfersList } from "./TransfersList";
 
 export interface InventoryTabDef {
@@ -30,6 +33,10 @@ export const INVENTORY_TABS: readonly InventoryTabDef[] = [
   { id: "lotes", label: "Lotes e validade", order: 30, resource: "inventory", action: "view", component: LotsList },
   { id: "transferencias", label: "Transferências", order: 40, resource: "inventory", action: "view", component: TransfersList },
   { id: "reservas", label: "Reservas e bloqueios", order: 50, resource: "inventory", action: "view", component: HoldsTab },
+  // F5-F3
+  { id: "inventario", label: "Inventário", order: 60, resource: "inventory", action: "view", component: CountsList },
+  { id: "producao", label: "Produção", order: 70, resource: "inventory", action: "view", component: ProductionTab },
+  { id: "indicadores", label: "Indicadores", order: 80, resource: "inventory", action: "view", component: IndicatorsTab },
 ];
 
 /** As abas que o perfil pode ver, na ordem do campo `order`. */

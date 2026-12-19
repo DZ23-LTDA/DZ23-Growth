@@ -27,7 +27,9 @@ import type { AuditSink } from '../audit-trail/audit-trail.service.js';
  *   GET    /api/appointments                                             calendar: ver     período (from/to, até 62 dias)
  *   POST   /api/appointments                                             calendar: criar   cria (idempotencyKey)
  *   GET    /api/appointments/availability                                calendar: ver     horários livres do dia
+ *   GET    /api/appointments/professionals                               calendar: ver     equipe (id e nome; correção O8)
  *   GET    /api/appointments/:id                                         calendar: ver     detalhe
+ *   POST   /api/appointments/:id/opportunity                             calendar: editar  liga a oportunidade (correção O8)
  *   POST   /api/appointments/:id/reschedule                              calendar: editar  remarca (expectedVersion)
  *   POST   /api/appointments/:id/status                                  calendar: editar  confirmar/concluir/cancelar/falta
  *   GET    /api/appointments/professionals/:memberId/working-hours       calendar: ver     expediente
@@ -118,6 +120,8 @@ const workingHoursBody = z.object({
   intervals: z.array(z.object({ weekday: z.number().int(), startMinute: MINUTES, endMinute: MINUTES }).strict()).max(42),
 }).strict();
 const rangeQuery = z.object({ from: INSTANT, to: INSTANT }).strict();
+// Correção O8 (P-E6-b): o vínculo com a oportunidade do funil.
+const opportunityBody = z.object({ opportunityId: UUID, expectedVersion: z.number().int().min(1), idempotencyKey: KEY }).strict();
 const timeOffBody = z.object({ startsAt: INSTANT, endsAt: INSTANT, reason: z.string().max(500).nullable().optional(), idempotencyKey: KEY.optional() }).strict();
 
 function errorEnvelope(status: number, codes: readonly string[], description: string) {
@@ -237,6 +241,13 @@ export async function registerAppointmentRoutes(app: FastifyInstance, dependenci
     return successResponse({ availability: await service.availability(await contextOf(request, 'view'), query) }, request.id);
   });
 
+  // Correção O8 (P-E6-a): a equipe da agenda com a permissão da AGENDA (antes a tela lia os técnicos da OS e o perfil só de
+  // agenda recebia 403). Cadastro de trabalho: só id e nome, sem e-mail; unidades como na lista ("lista vazia = só sem unidade").
+  app.get('/api/appointments/professionals', { schema: schema('Equipe da agenda', 'Pessoas ativas da empresa para a agenda: { items: [{ id, name }] }, por nome e id. Sem e-mail. "Só os seus" também lê.'), preValidation: gate('view') }, async (request) => {
+    parse(emptyQuery, request.query);
+    return successResponse({ items: await service.professionals(await contextOf(request, 'view')) }, request.id);
+  });
+
   app.get('/api/appointments/:id', { schema: schema('Agendamento', 'Detalhe do agendamento.'), preValidation: gate('view') }, async (request) => {
     const { id } = parse(idParams, request.params);
     parse(emptyQuery, request.query);
@@ -253,6 +264,12 @@ export async function registerAppointmentRoutes(app: FastifyInstance, dependenci
     const { id } = parse(idParams, request.params);
     const { status, ...options } = parse(statusBody, request.body);
     return successResponse(await service.setStatus(await contextOf(request, 'edit'), id, status, options), request.id);
+  });
+
+  app.post('/api/appointments/:id/opportunity', { schema: schema('Ligar o agendamento à oportunidade', 'Corpo { opportunityId, expectedVersion, idempotencyKey }. A mesma oportunidade de novo devolve o mesmo (replayed); outra → 409 APPOINTMENT_OPPORTUNITY_LINKED; versão velha → 409; oportunidade de outra empresa → 404.'), preValidation: gate('edit') }, async (request) => {
+    const { id } = parse(idParams, request.params);
+    const body = parse(opportunityBody, request.body);
+    return successResponse(await service.linkOpportunity(await contextOf(request, 'edit'), id, body), request.id);
   });
 
   app.get('/api/appointments/professionals/:memberId/working-hours', { schema: schema('Expediente do profissional', 'Intervalos por dia da semana (0 = domingo), minutos do dia no fuso do expediente.'), preValidation: gate('view') }, async (request) => {

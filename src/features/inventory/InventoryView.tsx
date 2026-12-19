@@ -11,7 +11,7 @@ const TAB_PARAM = "aba";
 
 /**
  * F5-F2 — Estoque: saldos por depósito e lote, movimentos (kardex com custo), lotes e validade, transferências, reservas e
- * bloqueios. A aba aberta vai na URL (`?aba=`), então o cartão, o sino e a busca abrem direto na aba certa. Só a aba aberta
+ * bloqueios; e (F5-F3) inventário, produção e indicadores. A aba aberta vai na URL (`?aba=`), então o cartão, o sino e a busca abrem direto na aba certa. Só a aba aberta
  * busca dados. Depósitos ficam em Configurações › Estoque (`LocationsSettings`).
  */
 export function InventoryView() {

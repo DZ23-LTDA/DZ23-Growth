@@ -85,6 +85,12 @@ describe("mobile business lists", () => {
     expect(onCancel).toHaveBeenCalledWith(sale);
   });
 
+  it("G-12: a lista antiga de vendas do caixa conta UNIDADES, não linhas", () => {
+    const sale = { id: "sale-3", registerId: "register-1", items: [{ productId: "p1", name: "Produto", unitPrice: 50, quantity: 3 }], discount: 0, subtotal: 150, total: 150, payments: [{ method: "pix" as const, amount: 150 }], createdAt: "2026-07-26T12:00:00.000Z", status: "concluida" as const, synced: true };
+    render(<PosSalesMobileList sales={[sale]} customerName={() => "Cliente Balcão"} onView={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText(/3 item\(ns\)/u)).toBeInTheDocument();
+  });
+
   it("shows cash movements using business language on mobile", () => {
     render(<PosCashMovementsMobileList movements={[{ id: "cash-1", registerId: "register-1", type: "sangria", amount: 40, reason: "Pagamento fornecedor", operator: "Ana", createdAt: "2026-07-26T12:00:00.000Z" }]} />);
     expect(screen.getByTestId("pos-cash-movements-mobile-list")).toHaveClass("md:hidden");

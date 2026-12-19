@@ -42,13 +42,15 @@ function access(grants: EffectiveAccess['grants']): EffectiveAccess {
 }
 
 describe('junção F5 onda 2: inventário de acesso e rotas no app real', () => {
-  it('os quatro fragmentos da onda 2 vêm logo antes dos da onda 3, na ordem B2, D2, E2, D4, com 6, 12, 11 e 6 rotas', () => {
+  it('os quatro fragmentos da onda 2 vêm logo antes dos da onda 3, na ordem B2, D2, E2, D4, com 6, 12, 13 e 7 rotas', () => {
     const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
     // Junção O3: os 3 fragmentos da onda 3 entram no fim (conferidos em f5-juncao-o3.test.ts).
     // Junção O4/O5: depois deles, os 4 da onda 4 e os 4 da onda 5 (conferidos em f5-juncao-o4/o5.test.ts).
     expect(names.slice(-18, -14)).toEqual(['f5-estoque', 'f5-pdv-turno', 'f5-agenda', 'f5-pdv-tef']);
     const routes = (name: string) => Object.keys(ROUTE_ACCESS_FRAGMENTS.find((fragment) => fragment.name === name)!.routes).length;
-    expect([routes('f5-estoque'), routes('f5-pdv-turno'), routes('f5-agenda'), routes('f5-pdv-tef')]).toEqual([6, 12, 11, 6]);
+    // FIX-O8: f5-agenda +2 (P-E6-a GET /api/appointments/professionals; P-E6-b POST /api/appointments/:id/opportunity) e
+    // f5-pdv-tef +1 (P-D7-b GET /api/pos/v2/tef/shifts/:shiftId/summary).
+    expect([routes('f5-estoque'), routes('f5-pdv-turno'), routes('f5-agenda'), routes('f5-pdv-tef')]).toEqual([6, 12, 13, 7]);
   });
 
   it('o app de teste (app.ts real) registra as rotas do razão v2, do turno, da agenda e da maquininha', async () => {

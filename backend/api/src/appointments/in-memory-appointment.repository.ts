@@ -60,10 +60,27 @@ export class InMemoryAppointmentRepository implements AppointmentRepository<InMe
   private readonly units = new Set<string>();
   private readonly serviceOrders = new Map<string, ServiceOrderRef>();
   private readonly timeZones = new Map<string, string>();
+  /** Correção O8 (P-E6-a): nome (cadastro de usuários) e unidades com vínculo ativo de cada pessoa. */
+  private readonly memberProfiles = new Map<string, { name: string | null; businessUnitIds: readonly string[] }>();
+  /** Correção O8 (P-E6-b): oportunidades do funil (não apagadas) por empresa. */
+  private readonly opportunities = new Set<string>();
 
-  /** Pessoa ativa da empresa (o vínculo que o Postgres lê em company_memberships/tenant_memberships). */
-  addMember(scope: AppointmentScope, id: string): void {
-    this.members.add(`${keyOf(scope)}\u0000${id}`);
+  /**
+   * Pessoa ativa da empresa (o vínculo que o Postgres lê em company_memberships/tenant_memberships). Correção O8: `name` e
+   * `businessUnitIds` (vínculos ativos de unidade); chamar de novo atualiza o que foi informado.
+   */
+  addMember(scope: AppointmentScope, id: string, profile: { name?: string | null; businessUnitIds?: readonly string[] } = {}): void {
+    const key = `${keyOf(scope)}\u0000${id}`;
+    this.members.add(key);
+    const current = this.memberProfiles.get(key) ?? { name: null, businessUnitIds: [] };
+    this.memberProfiles.set(key, {
+      name: profile.name !== undefined ? profile.name : current.name,
+      businessUnitIds: profile.businessUnitIds !== undefined ? [...profile.businessUnitIds] : current.businessUnitIds,
+    });
+  }
+
+  addOpportunity(scope: AppointmentScope, id: string): void {
+    this.opportunities.add(`${keyOf(scope)}\u0000${id}`);
   }
 
   addParty(scope: AppointmentScope, id: string): void {
@@ -230,6 +247,27 @@ export class InMemoryAppointmentRepository implements AppointmentRepository<InMe
     const before = state.timeOff.length;
     state.timeOff = state.timeOff.filter((row) => row.id !== id);
     return state.timeOff.length < before;
+  }
+
+  async listProfessionals(_tx: InMemoryAppointmentTx, scope: AppointmentScope, unitIds: readonly string[] | null): Promise<Array<{ id: string; name: string | null }>> {
+    const prefix = `${keyOf(scope)}\u0000`;
+    return [...this.members].filter((key) => key.startsWith(prefix))
+      .map((key) => ({ id: key.slice(prefix.length), profile: this.memberProfiles.get(key) ?? { name: null, businessUnitIds: [] } }))
+      .filter(({ profile }) => unitIds === null || profile.businessUnitIds.length === 0 || profile.businessUnitIds.some((unit) => unitIds.includes(unit)))
+      .map(({ id, profile }) => ({ id, name: profile.name }))
+      .sort((a, b) => (a.name === null ? 1 : 0) - (b.name === null ? 1 : 0) || compare(a.name ?? '', b.name ?? '') || compare(a.id, b.id));
+  }
+
+  async opportunityExists(_tx: InMemoryAppointmentTx, scope: AppointmentScope, opportunityId: string): Promise<boolean> {
+    return this.opportunities.has(`${keyOf(scope)}\u0000${opportunityId}`);
+  }
+
+  async linkOpportunity(_tx: InMemoryAppointmentTx, scope: AppointmentScope, row: Pick<AppointmentRow, 'id' | 'crmOpportunityId' | 'version' | 'updatedAt' | 'updatedBy'>, expectedVersion: number): Promise<boolean> {
+    const state = this.state(scope);
+    const index = state.appointments.findIndex((existing) => existing.id === row.id && existing.version === expectedVersion && existing.crmOpportunityId === null);
+    if (index < 0) return false;
+    state.appointments[index] = { ...state.appointments[index]!, crmOpportunityId: row.crmOpportunityId, version: row.version, updatedAt: row.updatedAt, updatedBy: row.updatedBy };
+    return true;
   }
 }
 

@@ -266,6 +266,20 @@ export class TefService<Tx = unknown> {
     return this.backend.repository.shiftSummary(tx, scope, shiftId);
   }
 
+  /**
+   * Correção O8 (P-D7-b): o mesmo resumo, só leitura, para a rota da tela (transação própria, sem trava). Turno inexistente, de
+   * outra empresa ou unidade (RLS) e, para "só os seus" (`ownerId`), turno aberto por outra pessoa → 404 POS_TEF_SHIFT_NOT_FOUND,
+   * a mesma resposta (não revela que existe).
+   */
+  async shiftSummaryFor(scope: TefScope, shiftId: string, ownerId: string | null): Promise<ShiftCardSummary> {
+    const id = idOf(shiftId, 'Turno');
+    return this.run(scope, async (tx) => {
+      const owner = await this.backend.repository.shiftOwner(tx, scope, id);
+      if (owner === null || (ownerId !== null && owner !== ownerId)) throw new TefError('POS_TEF_SHIFT_NOT_FOUND');
+      return this.backend.repository.shiftSummary(tx, scope, id);
+    });
+  }
+
   /** Inicia a cobrança. Sem provedor → 409 POS_TEF_NOT_CONNECTED (nada é gravado). */
   async start(ctx: TefActorContext, rawInput: StartCardChargeInput, rawKey: string): Promise<TefResult> {
     if (!this.provider) throw new TefError('POS_TEF_NOT_CONNECTED');

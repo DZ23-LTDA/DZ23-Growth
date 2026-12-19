@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { BadgePercent, Boxes, FileCheck2, FileUp, ScrollText, ShieldCheck, UserCog, Wallet } from "lucide-react";
+import { BadgePercent, Boxes, CalendarClock, FileCheck2, FileUp, ScrollText, ShieldCheck, Store, UserCog, Wallet } from "lucide-react";
 import { FINANCE_SETTINGS_PATH } from "@/features/finance-settings/paths";
 import { FISCAL_SETUP_PATH } from "@/features/fiscal/paths";
 import { IMPORT_DATA_PATH } from "@/features/imports/paths";
@@ -51,6 +51,17 @@ export const SALES_SETTINGS_PATH = "/dashboard/configuracoes/vendas";
 export const PRIVACY_REQUESTS_PATH = "/dashboard/configuracoes/privacidade-titulares";
 /** F5-F2 (junção da onda 7): Configurações › Estoque (depósitos e o padrão de venda). */
 export const INVENTORY_SETTINGS_PATH = "/dashboard/configuracoes/estoque";
+/**
+ * F5-E6 (junção da onda 8): Configurações › Agenda (expediente e folgas dos profissionais). Mesmo valor de `AGENDA_SETTINGS_PATH`
+ * em `features/appointments/api.ts` (conferido em `src/app/f5-juncao-o8.test.tsx`); não é importado de lá porque os roteiros de
+ * `scripts/` leem este arquivo no Node, que não carrega o `business-date.ts` que a API da agenda usa.
+ */
+export const AGENDA_SETTINGS_PATH = "/dashboard/configuracoes/agenda";
+/**
+ * FIX-O8 (P-D7-c, junção): Configurações › Caixa. Mesmo valor de `POS_SETTINGS_PATH` em `features/pos/PosSettingsForm.tsx`
+ * (conferido em `src/app/f5-juncao-fix-o8.test.tsx`); não é importado de lá pelo mesmo motivo da Agenda (os roteiros de `scripts/`).
+ */
+export const POS_SETTINGS_PATH = "/dashboard/configuracoes/caixa";
 
 export const SETTINGS_PAGE_LINKS: readonly SettingsPageLink[] = [
   {
@@ -108,6 +119,26 @@ export const SETTINGS_PAGE_LINKS: readonly SettingsPageLink[] = [
     icon: Boxes,
     group: "Operação",
     access: { resource: "inventory", action: "view" },
+  },
+  {
+    // F5-E6 (junção da onda 8): expediente semanal e folgas de cada profissional. Ver exige calendar.view (a rota); gravar exige
+    // calendar.edit ("só os seus" mexe só no próprio expediente; o servidor confere).
+    id: "agenda",
+    label: "Agenda",
+    to: AGENDA_SETTINGS_PATH,
+    icon: CalendarClock,
+    group: "Operação",
+    access: { resource: "calendar", action: "view" },
+  },
+  {
+    // FIX-O8 (P-D7-c, junção): venda sem internet, fechamento cego e etiqueta de balança da empresa inteira. A rota abre com
+    // pos.view (o operador lê o formato da etiqueta), mas a entrada só aparece para quem grava: pos.approve (o servidor confere).
+    id: "caixa",
+    label: "Caixa",
+    to: POS_SETTINGS_PATH,
+    icon: Store,
+    group: "Operação",
+    access: { resource: "pos", action: "approve" },
   },
   {
     // F2-H4: fila de pedidos do titular (LGPD art. 18). Ver exige privacy_requests.view (a rota);

@@ -295,6 +295,22 @@ describe('F5-D4: serviço da maquininha (TEF)', () => {
     expect(summary.approvedWithoutSale).toBe(0);
   });
 
+  it('correção O8 (P-D7-b): resumo do turno para a tela — o dono do turno vê; turno alheio ("só os seus"), de outra empresa ou inexistente → 404 igual', async () => {
+    const { service, backend, ctx } = setup();
+    backend.memory.setFeeConfig(SCOPE, { credito: { '*': 20_000 } });
+    await service.start(ctx(), charge(10_000, { cartRef: 'carrinho-resumo-1', method: 'credito', installments: 1 }), key());
+    await service.start(ctx(), charge(2_550, { cartRef: 'carrinho-resumo-2', method: 'debito', installments: 1 }), key());
+    const summary = await service.shiftSummaryFor(SCOPE, SHIFT, OPERATOR);
+    expect(summary.approved.credito).toEqual({ count: 1, amountCents: 10_000, feeCents: 200 });
+    expect(summary.approved.debito).toMatchObject({ count: 1, amountCents: 2_550 });
+    expect(summary).toMatchObject({ open: { pendente: 0, incerta: 0, desfazendo: 0 }, approvedWithoutSale: 2 });
+    expect(await service.shiftSummaryFor(SCOPE, SHIFT, null)).toEqual(summary);
+    const foreign = await errorOf(service.shiftSummaryFor(SCOPE, SHIFT_OF_OTHER, OPERATOR));
+    const otherCompany = await errorOf(service.shiftSummaryFor(SCOPE, FOREIGN_SHIFT, null));
+    const unknown = await errorOf(service.shiftSummaryFor(SCOPE, UNKNOWN, null));
+    for (const error of [foreign, otherCompany, unknown]) expect([error.statusCode, error.code, error.message]).toEqual([404, 'POS_TEF_SHIFT_NOT_FOUND', unknown.message]);
+  });
+
   it('confirmação depois da venda: idempotente, grava confirmedAt uma vez', async () => {
     const { service, ctx, events } = setup();
     const approved = await service.start(ctx(), charge(2_500, { cartRef: 'carrinho-confirma' }), key());
@@ -440,7 +456,8 @@ describe('F5-D4: rotas da maquininha (TEF)', () => {
       .filter((route) => route.method !== 'HEAD' && route.path.startsWith('/api/pos/v2/tef'))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
-    expect(declared).toHaveLength(6);
+    // Correção O8 (P-D7-b): + GET /api/pos/v2/tef/shifts/:shiftId/summary.
+    expect(declared).toHaveLength(7);
   });
 
   it('perfil sem caixa recebe 403 antes de ler o corpo (corpo inválido → 403, não 400) e nada chega à maquininha', async () => {

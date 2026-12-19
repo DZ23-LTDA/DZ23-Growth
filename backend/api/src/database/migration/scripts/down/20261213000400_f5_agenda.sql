@@ -32,7 +32,8 @@ BEGIN
     RAISE EXCEPTION 'DZ23_F5_AGENDA_DOWN_NOT_IN_TRANSACTION'
       USING HINT = 'Rode numa transação explícita, no psql cada comando na sua linha: BEGIN;  depois  \i down/20261213000400_f5_agenda.sql  depois  COMMIT;';
   END IF;
-  SELECT (SELECT pg_catalog.count(*) FROM public.appointments AS a WHERE a.legacy_record_id IS NULL OR a.version > 1)
+  -- Correção O8 (P-E6-b): o vínculo com a oportunidade do funil também é dado que só existe aqui.
+  SELECT (SELECT pg_catalog.count(*) FROM public.appointments AS a WHERE a.legacy_record_id IS NULL OR a.version > 1 OR a.crm_opportunity_id IS NOT NULL)
          + (SELECT pg_catalog.count(*) FROM public.professional_working_hours)
          + (SELECT pg_catalog.count(*) FROM public.professional_time_off)
          -- FIX-F5-O2: chave de repetição também é dado que só existe aqui (inclusive a de agendamento convertido e intacto).

@@ -33,6 +33,8 @@ export interface AppointmentRow {
   outsideWorkingHours: boolean;
   version: number;
   legacyRecordId: string | null;
+  /** Correção O8 (P-E6-b): oportunidade do funil (FK composta); gravada uma vez por `linkOpportunity`. */
+  crmOpportunityId: string | null;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -48,7 +50,7 @@ export interface AppointmentVisibility {
   unitIds: readonly string[] | null;
 }
 
-export type AppointmentRequestOperation = 'create' | 'reschedule' | 'status' | 'time_off';
+export type AppointmentRequestOperation = 'create' | 'reschedule' | 'status' | 'time_off' | 'opportunity';
 
 /** Chave de repetição: agendamento (`create`/`reschedule`/`status`) OU folga (`time_off`, FIX-F5-O2) — nunca os dois. */
 export interface AppointmentRequestRow {
@@ -124,6 +126,16 @@ export interface AppointmentRepository<Tx> {
   /** `lock` = `FOR UPDATE` (remover); a repetição da folga lê sem travar. */
   findTimeOff(tx: Tx, scope: AppointmentScope, id: string, ownerId: string | null, lock?: boolean): Promise<TimeOffRow | null>;
   deleteTimeOff(tx: Tx, scope: AppointmentScope, id: string): Promise<boolean>;
+  /**
+   * Correção O8 (P-E6-a): a equipe para a agenda — as pessoas ativas da empresa (a mesma regra de `professionalIsMember` e dos
+   * técnicos da OS), só id e nome (nunca e-mail). `unitIds`: `null` = todas (só o dono); com lista, quem não tem unidade OU tem
+   * vínculo ativo numa delas; `[]` = só quem não tem unidade. Ordem `name NULLS LAST, id` (o serviço ordena pelo nome exibido).
+   */
+  listProfessionals(tx: Tx, scope: AppointmentScope, unitIds: readonly string[] | null): Promise<Array<{ id: string; name: string | null }>>;
+  /** Correção O8 (P-E6-b): oportunidade do funil desta empresa, não apagada. */
+  opportunityExists(tx: Tx, scope: AppointmentScope, opportunityId: string): Promise<boolean>;
+  /** Grava o vínculo se a versão ainda é `expectedVersion` e não havia vínculo; `false` = outra pessoa mudou. */
+  linkOpportunity(tx: Tx, scope: AppointmentScope, row: Pick<AppointmentRow, 'id' | 'crmOpportunityId' | 'version' | 'updatedAt' | 'updatedBy'>, expectedVersion: number): Promise<boolean>;
 }
 
 export interface AppointmentBackend<Tx> {
@@ -181,7 +193,8 @@ function textArray(values: readonly string[]): SQL {
 const APPOINTMENT_COLUMNS = sql`a.id::text AS id, a.professional_member_id, a.customer_party_id::text AS customer_party_id,
   a.service_order_id::text AS service_order_id, a.business_unit_id::text AS business_unit_id, ${iso('a.starts_at')} AS starts_at,
   ${iso('a.ends_at')} AS ends_at, a.status, a.type, a.title, a.notes, a.outside_working_hours, a.version,
-  a.legacy_record_id::text AS legacy_record_id, ${iso('a.created_at')} AS created_at, ${iso('a.updated_at')} AS updated_at, a.created_by, a.updated_by`;
+  a.legacy_record_id::text AS legacy_record_id, a.crm_opportunity_id::text AS crm_opportunity_id, ${iso('a.created_at')} AS created_at,
+  ${iso('a.updated_at')} AS updated_at, a.created_by, a.updated_by`;
 
 function appointmentFrom(row: DbRow): AppointmentRow {
   return {
@@ -189,7 +202,7 @@ function appointmentFrom(row: DbRow): AppointmentRow {
     serviceOrderId: textOrNull(row.service_order_id), businessUnitId: textOrNull(row.business_unit_id), startsAt: text(row.starts_at),
     endsAt: text(row.ends_at), status: text(row.status) as AppointmentStatus, type: text(row.type) as AppointmentType, title: text(row.title),
     notes: textOrNull(row.notes), outsideWorkingHours: row.outside_working_hours === true, version: integer(row.version),
-    legacyRecordId: textOrNull(row.legacy_record_id), createdAt: text(row.created_at), updatedAt: text(row.updated_at),
+    legacyRecordId: textOrNull(row.legacy_record_id), crmOpportunityId: textOrNull(row.crm_opportunity_id), createdAt: text(row.created_at), updatedAt: text(row.updated_at),
     createdBy: text(row.created_by), updatedBy: textOrNull(row.updated_by),
   };
 }
@@ -271,10 +284,10 @@ export class PostgresAppointmentRepository implements AppointmentRepository<Data
   async insertAppointment(tx: DatabaseTransaction, scope: AppointmentScope, row: AppointmentRow): Promise<void> {
     await run(tx, sql`
       INSERT INTO public.appointments (id, tenant_id, company_id, professional_member_id, customer_party_id, service_order_id, business_unit_id,
-        starts_at, ends_at, status, type, title, notes, outside_working_hours, version, legacy_record_id, created_at, updated_at, created_by, updated_by)
+        starts_at, ends_at, status, type, title, notes, outside_working_hours, version, legacy_record_id, crm_opportunity_id, created_at, updated_at, created_by, updated_by)
       VALUES (${row.id}::uuid, ${scope.tenantId}, ${scope.companyId}, ${row.professionalMemberId}, ${row.customerPartyId}::uuid, ${row.serviceOrderId}::uuid,
         ${row.businessUnitId}::uuid, ${row.startsAt}::timestamptz, ${row.endsAt}::timestamptz, ${row.status}, ${row.type}, ${row.title}, ${row.notes},
-        ${row.outsideWorkingHours}, ${row.version}, ${row.legacyRecordId}::uuid, ${row.createdAt}::timestamptz, ${row.updatedAt}::timestamptz,
+        ${row.outsideWorkingHours}, ${row.version}, ${row.legacyRecordId}::uuid, ${row.crmOpportunityId}::uuid, ${row.createdAt}::timestamptz, ${row.updatedAt}::timestamptz,
         ${row.createdBy}, ${row.updatedBy})`);
   }
 
@@ -380,5 +393,43 @@ export class PostgresAppointmentRepository implements AppointmentRepository<Data
 
   async deleteTimeOff(tx: DatabaseTransaction, scope: AppointmentScope, id: string): Promise<boolean> {
     return (await run(tx, sql`DELETE FROM public.professional_time_off AS t WHERE ${scoped('t', scope)} AND t.id = ${id}::uuid`)) === 1;
+  }
+
+  async listProfessionals(tx: DatabaseTransaction, scope: AppointmentScope, unitIds: readonly string[] | null): Promise<Array<{ id: string; name: string | null }>> {
+    // Unidade pelo vínculo ATIVO da pessoa (business_unit_memberships): sem vínculo = sem unidade (vale para a empresa toda).
+    // Visível: sem vínculo ativo de unidade (a pessoa vale para a empresa toda) OU com vínculo ativo numa unidade da sessão
+    // (pessoa de duas lojas aparece para quem vê uma delas). Só o dono (`null`) vê todos.
+    const units = unitIds === null ? null : unitIds.filter((value) => UUID.test(value));
+    const withoutUnit = sql`NOT EXISTS (
+        SELECT 1 FROM public.business_unit_memberships AS bu
+         WHERE bu.tenant_id = ${scope.tenantId} AND bu.company_id = ${scope.companyId} AND bu.user_id::text = m.user_id AND bu.status = 'ACTIVE')`;
+    const inSessionUnit = units === null || units.length === 0 ? sql`false` : sql`EXISTS (
+        SELECT 1 FROM public.business_unit_memberships AS bu
+         WHERE bu.tenant_id = ${scope.tenantId} AND bu.company_id = ${scope.companyId} AND bu.user_id::text = m.user_id AND bu.status = 'ACTIVE'
+           AND bu.business_unit_id = ANY (${uuidArray(units)}))`;
+    const unitFilter = units === null ? sql`true` : sql`(${withoutUnit} OR ${inSessionUnit})`;
+    return (await rows(tx, sql`
+      SELECT m.user_id AS id, NULLIF(pg_catalog.btrim(u.name), '') AS name
+        FROM (SELECT cm.user_id::text AS user_id FROM public.company_memberships AS cm
+               WHERE cm.tenant_id = ${scope.tenantId} AND cm.company_id = ${scope.companyId} AND cm.status = 'active'
+              UNION
+              SELECT tm.user_id::text AS user_id FROM public.tenant_memberships AS tm
+               WHERE tm.tenant_id = ${scope.tenantId} AND tm.status = 'active' AND tm.role IN ('tenant_owner', 'tenant_admin')) AS m
+        CROSS JOIN LATERAL public.lookup_user_by_id(m.user_id) AS u
+       WHERE u.status = 'active' AND ${unitFilter}
+       ORDER BY name NULLS LAST, id`)).map((row) => ({ id: text(row.id), name: textOrNull(row.name) }));
+  }
+
+  async opportunityExists(tx: DatabaseTransaction, scope: AppointmentScope, opportunityId: string): Promise<boolean> {
+    if (!UUID.test(opportunityId)) return false;
+    return (await rows(tx, sql`
+      SELECT 1 AS found FROM public.crm_opportunities AS o WHERE ${scoped('o', scope)} AND o.id = ${opportunityId}::uuid AND o.deleted_at IS NULL`)).length === 1;
+  }
+
+  async linkOpportunity(tx: DatabaseTransaction, scope: AppointmentScope, row: Pick<AppointmentRow, 'id' | 'crmOpportunityId' | 'version' | 'updatedAt' | 'updatedBy'>, expectedVersion: number): Promise<boolean> {
+    return (await run(tx, sql`
+      UPDATE public.appointments AS a
+         SET crm_opportunity_id = ${row.crmOpportunityId}::uuid, version = ${row.version}, updated_at = ${row.updatedAt}::timestamptz, updated_by = ${row.updatedBy}
+       WHERE ${scoped('a', scope)} AND a.id = ${row.id}::uuid AND a.version = ${expectedVersion} AND a.crm_opportunity_id IS NULL`)) === 1;
   }
 }

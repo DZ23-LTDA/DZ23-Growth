@@ -6,13 +6,19 @@
 import { apiError, ok, type ApiRoutes } from "@/test/parties";
 
 import type {
+  AbcItem,
   BalanceRow,
+  BillOfMaterials,
   BlockRow,
+  InventoryCount,
   LocationRow,
   LotRow,
   MovementRow,
+  ProductionOrder,
+  ReplenishmentItem,
   ReservationRow,
   TransferRow,
+  TurnoverItem,
 } from "./api";
 
 export const id = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -34,15 +40,29 @@ export const UNIT_NORTE = { id: id(901), companyId: "empresa-a", code: "NORTE", 
 
 export interface InventorySettingsRow { reserveOnSalesOrder: boolean; expiryAlertDays: number; version: number }
 
-/** O que `@/features/catalog/lookups` devolve nos testes (nenhuma chamada ao catálogo). */
-export function catalogLookupsMock() {
+/**
+ * O que `@/features/catalog/lookups` devolve nos testes (nenhuma chamada ao catálogo).
+ * `searchPending` simula a busca enquanto digita que ainda não chegou do servidor (o leitor de código manda os caracteres e
+ * o Enter em poucos milissegundos): o gancho fica sem dado, e só as buscas por `await` (código exato e nome) respondem.
+ */
+export function catalogLookupsMock(searchPending: () => boolean = () => false) {
+  const byName = (term: string) => {
+    const q = term.trim().toLowerCase();
+    return q ? PRODUCTS.filter((product) => product.name.toLowerCase().includes(q)) : [];
+  };
   return {
     useCatalogProducts: () => ({ data: PRODUCTS, isSuccess: true, isPending: false, isError: false }),
     useCatalogProductSearch: (term: string) => {
-      const q = term.trim().toLowerCase();
-      const data = q ? PRODUCTS.filter((product) => product.name.toLowerCase().includes(q)) : [];
-      return { data, isFetching: false, isError: false, isSuccess: q.length > 0 };
+      if (searchPending()) return { data: undefined, isFetching: true, isError: false, isSuccess: false };
+      const data = byName(term);
+      return { data, isFetching: false, isError: false, isSuccess: term.trim().length > 0 };
     },
+    /** Busca exata por código (id ou SKU, sem caixa), como `/api/catalog/items?code=`. */
+    findCatalogProductByCode: async (code: string) => {
+      const wanted = code.trim().toLowerCase();
+      return PRODUCTS.find((product) => product.id === code.trim() || product.sku.toLowerCase() === wanted) ?? null;
+    },
+    searchCatalogProducts: async (term: string) => byName(term),
   };
 }
 
@@ -102,6 +122,86 @@ export function transferRow(overrides: Partial<TransferRow> = {}): TransferRow {
   };
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * F5-F3 — inventário, ficha técnica, produção e indicadores (dados SINTETICO)
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * Inventário em contagem, CEGO. De propósito, a linha do café traz `snapshotQtyMilli` (9.876): o servidor de verdade não manda
+ * o retrato na contagem cega; aqui ele vem para provar que a tela não o mostra mesmo assim.
+ */
+export function countRow(overrides: Partial<InventoryCount> = {}): InventoryCount {
+  return {
+    id: id(801), locationId: LOC_PRINCIPAL.id, status: "contando", blind: true, version: 2, productIds: null, reason: "Inventário SINTETICO de dezembro",
+    openedAt: "2026-12-15T12:00:00.000Z", createdBy: "u1", closedAt: null, closedBy: null, approvedAt: null, approvedBy: null, selfApproved: null,
+    cancelledAt: null, cancelledBy: null, cancelReason: null,
+    lines: [
+      { lineId: id(811), baseLineId: id(811), productId: PROD_CAFE.id, lotId: null, newLot: null, snapshotQtyMilli: 9_876, counted: false, countedQtyMilli: null, countedBy: null, countedAt: null, recountOf: null, recounts: 0 },
+      { lineId: id(812), baseLineId: id(812), productId: PROD_LEITE.id, lotId: null, newLot: null, counted: true, countedQtyMilli: 11_000, countedBy: "u2", countedAt: "2026-12-15T12:30:00.000Z", recountOf: null, recounts: 0 },
+    ],
+    ...overrides,
+  };
+}
+
+export const COUNT_IN_REVIEW = countRow({
+  id: id(802), status: "em_revisao", closedAt: "2026-12-15T13:00:00.000Z", closedBy: "u2",
+  lines: [
+    { lineId: id(821), baseLineId: id(821), productId: PROD_CAFE.id, lotId: null, newLot: null, counted: true, countedQtyMilli: 9_000, countedBy: "u2", countedAt: "2026-12-15T12:40:00.000Z", recountOf: null, recounts: 0 },
+    { lineId: id(822), baseLineId: id(822), productId: PROD_LEITE.id, lotId: null, newLot: null, counted: true, countedQtyMilli: 12_000, countedBy: "u2", countedAt: "2026-12-15T12:45:00.000Z", recountOf: null, recounts: 0 },
+  ],
+});
+
+export function bomRow(overrides: Partial<BillOfMaterials> = {}): BillOfMaterials {
+  return {
+    id: id(851), productId: PROD_CAFE.id, version: 1, validFrom: "2026-12-01", validTo: null, notes: "Ficha SINTETICO",
+    items: [{ id: id(852), lineNo: 1, productId: PROD_LEITE.id, factor4: 2_500 }], createdAt: "2026-12-01T10:00:00.000Z", createdBy: "u1",
+    ...overrides,
+  };
+}
+
+export function productionRow(overrides: Partial<ProductionOrder> = {}): ProductionOrder {
+  return {
+    id: id(861), productId: PROD_CAFE.id, bomId: id(851), locationId: LOC_PRINCIPAL.id, qtyMilli: 4_000, outputLot: null, status: "rascunho", version: 1,
+    reason: null, items: [{ id: id(871), lineNo: 1, productId: PROD_LEITE.id, factor4: 2_500, qtyMilli: 1_000, roundedToZero: false }],
+    createdAt: "2026-12-15T09:00:00.000Z", createdBy: "u1", completedAt: null, completedBy: null, extraCostCents: null, consumedValueCents: null, outputValueCents: null,
+    cancelledAt: null, cancelledBy: null, cancelReason: null, reversedAt: null, reversedBy: null, reverseReason: null,
+    ...overrides,
+  };
+}
+
+export const PRODUCTION_DONE = productionRow({
+  id: id(862), status: "concluida", completedAt: "2026-12-15T11:00:00.000Z", completedBy: "u1", extraCostCents: 500, consumedValueCents: 2_800, outputValueCents: 3_300,
+});
+
+export const ABC_ITEMS: AbcItem[] = [
+  { rank: 1, productId: PROD_CAFE.id, productName: PROD_CAFE.name, cls: "A", sharePpm: 750_000, cumulativePpm: 750_000, consumedQtyMilli: 30_000, consumedValueCents: 12_000, noMovement: false },
+  { rank: 2, productId: PROD_LEITE.id, productName: PROD_LEITE.name, cls: "B", sharePpm: 200_000, cumulativePpm: 950_000, consumedQtyMilli: 40_000, consumedValueCents: 3_200, noMovement: false },
+  { rank: 3, productId: id(13), productName: "Açúcar 1 kg SINTETICO", cls: "C", sharePpm: 50_000, cumulativePpm: 1_000_000, consumedQtyMilli: 4_000, consumedValueCents: 800, noMovement: false },
+];
+
+export const TURNOVER_ITEMS: TurnoverItem[] = [
+  {
+    productId: PROD_CAFE.id, productName: PROD_CAFE.name, consumedQtyMilli: 30_000, openingQtyMilli: 20_000, closingQtyMilli: 10_000, averageQtyMilli: 15_000,
+    turnsByQuantity: "2.00", coverageDaysByQuantity: "10.00", value: { cogsCents: 12_000, openingValueCents: 8_000, closingValueCents: 4_000, averageValueCents: 6_000, turns: "2.00", coverageDays: "10.00" },
+    costUnknown: false, ledgerConsistent: true,
+  },
+  {
+    productId: PROD_LEITE.id, productName: PROD_LEITE.name, consumedQtyMilli: 0, openingQtyMilli: 12_000, closingQtyMilli: 12_000, averageQtyMilli: 12_000,
+    turnsByQuantity: "0.00", coverageDaysByQuantity: null, value: null, costUnknown: false, ledgerConsistent: true,
+  },
+];
+
+export const REPLENISHMENT_ITEMS: ReplenishmentItem[] = [
+  {
+    productId: PROD_CAFE.id, productName: PROD_CAFE.name, onHandMilli: 10_000, reservedMilli: 2_000, blockedMilli: 1_000, expiredMilli: 0, availableMilli: 7_000,
+    openPurchaseMilli: 0, minMilli: 10_000, maxMilli: 30_000, multipleMilli: 12_000, suggestedMilli: 24_000, status: "comprar", consumedQtyMilli: 30_000, coverageDaysByQuantity: "7.00",
+  },
+  {
+    productId: PROD_LEITE.id, productName: PROD_LEITE.name, onHandMilli: 12_000, reservedMilli: 0, blockedMilli: 0, expiredMilli: 0, availableMilli: 12_000,
+    openPurchaseMilli: 0, minMilli: 5_000, maxMilli: 20_000, multipleMilli: null, suggestedMilli: 0, status: "acima_do_minimo", consumedQtyMilli: 0, coverageDaysByQuantity: null,
+  },
+];
+
 export interface FakeCall { method: string; path: string; query?: Record<string, unknown>; body?: Record<string, unknown> }
 
 export interface FakeInventory {
@@ -126,9 +226,20 @@ export interface FakeInventory {
   businessUnits: Array<typeof UNIT_CENTRO>;
   /** Configurações do estoque da empresa (`GET/PUT /api/inventory/v2/settings`, contrato do Lote A da FIX-O7). */
   settings: InventorySettingsRow;
+  /** F5-F3. */
+  counts: InventoryCount[];
+  boms: BillOfMaterials[];
+  productionOrders: ProductionOrder[];
+  abc: AbcItem[];
+  turnover: TurnoverItem[];
+  replenishment: ReplenishmentItem[];
+  /** O recorte das análises é a empresa inteira (giro em valor) ou um depósito. */
+  wholeCompany: boolean;
   /** Erro que o caminho devolve (a chave é "MÉTODO /caminho/:id"). */
   failures: Record<string, unknown>;
   calls: FakeCall[];
+  /** FIX-O8 G-24: próximo número para os ids que o servidor falso cria (sequenciais, nunca repetidos). */
+  seq: number;
 }
 
 export function newFake(partial: Partial<FakeInventory> = {}): FakeInventory {
@@ -148,10 +259,42 @@ export function newFake(partial: Partial<FakeInventory> = {}): FakeInventory {
     estimateMissing: false,
     businessUnits: [UNIT_CENTRO, UNIT_NORTE],
     settings: { reserveOnSalesOrder: false, expiryAlertDays: 30, version: 1 },
+    counts: [countRow(), COUNT_IN_REVIEW],
+    boms: [bomRow()],
+    productionOrders: [productionRow(), PRODUCTION_DONE],
+    abc: ABC_ITEMS,
+    turnover: TURNOVER_ITEMS,
+    replenishment: REPLENISHMENT_ITEMS,
+    wholeCompany: true,
     failures: {},
     calls: [],
+    seq: 2_000,
     ...partial,
   };
+}
+
+/** Id novo e sequencial do servidor falso. */
+function nextId(server: FakeInventory): string {
+  server.seq += 1;
+  return id(server.seq);
+}
+
+/** Página pedida (`page`, `pageSize`) como o servidor de verdade corta a lista. */
+function pageSlice<T>(items: T[], query: Record<string, unknown>): { items: T[]; page: number; pageSize: number; total: number } {
+  const page = Math.max(1, Number(query.page ?? 1));
+  const pageSize = Math.max(1, Number(query.pageSize ?? 50));
+  return { items: items.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: items.length };
+}
+
+/** "0.3333" → 3333 (fator ×10⁴), como o servidor converte o texto de máquina da ficha técnica. */
+function factor4Of(text: unknown): number {
+  const [whole = "0", fraction = ""] = String(text).split(".");
+  return Number(whole) * 10_000 + Number(fraction.padEnd(4, "0").slice(0, 4));
+}
+
+/** A máquina de estados do inventário no servidor: fora da etapa certa, 409. */
+function requireCountState(count: InventoryCount, allowed: readonly InventoryCount["status"][]): void {
+  if (!allowed.includes(count.status)) throw apiError(409, "INVENTORY_COUNT_STATE", "O inventário está em outra etapa para esta ação.");
 }
 
 function queryOf(arg: unknown): Record<string, unknown> {
@@ -241,6 +384,8 @@ export function inventoryRoutes(server: FakeInventory): ApiRoutes {
       }
       match = /^\/api\/inventory\/v2\/transfers\/([^/]+)$/u.exec(path);
       if (match) { fail("GET", "/transfers/:id"); return ok({ transfer: stripCost(found(server.transfers, match[1]!), server.costVisible), costVisible: server.costVisible }); }
+      const f3 = f3Get(server, path, query, fail, found);
+      if (f3 !== undefined) return f3;
       throw new Error(`GET inesperado ${path}`);
     },
     post: (path, arg) => {
@@ -333,6 +478,8 @@ export function inventoryRoutes(server: FakeInventory): ApiRoutes {
         server.transfers = server.transfers.map((item) => (item.id === row.id ? cancelled : item));
         return ok({ transfer: cancelled, replayed: false, costVisible: server.costVisible });
       }
+      const f3 = f3Post(server, path, body, fail, found);
+      if (f3 !== undefined) return f3;
       throw new Error(`POST inesperado ${path}`);
     },
     patch: (path, arg) => {
@@ -368,6 +515,270 @@ export function inventoryPut(server: FakeInventory): (path: string, arg?: unknow
     server.settings = { reserveOnSalesOrder: body.reserveOnSalesOrder === true, expiryAlertDays: Number(body.expiryAlertDays), version: server.settings.version + 1 };
     return ok({ settings: { ...server.settings } });
   };
+}
+
+type Fail = (method: string, pattern: string) => void;
+type Found = <T extends { id: string }>(rows: T[], rowId: string) => T;
+
+/** Saldo esperado que a revisão do inventário falso usa (o servidor de verdade calcula pelo retrato e pelo razão). */
+const EXPECTED: Record<string, number> = { [PROD_CAFE.id]: 10_000, [PROD_LEITE.id]: 12_000 };
+
+function reviewLines(server: FakeInventory, count: InventoryCount) {
+  return count.lines.map((line) => {
+    const expected = EXPECTED[line.productId] ?? 0;
+    const difference = line.countedQtyMilli === null ? null : line.countedQtyMilli - expected;
+    const estimated = difference ? server.estimatedCents : null;
+    return {
+      lineId: line.lineId, productId: line.productId, lotId: line.lotId, newLot: line.newLot, counted: line.counted, snapshotQtyMilli: expected,
+      movementsDuringCountMilli: line.counted ? 0 : null, expectedQtyMilli: expected, countedQtyMilli: line.countedQtyMilli, countedBy: line.countedBy,
+      countedAt: line.countedAt, differenceMilli: difference, direction: difference === null || difference === 0 ? null : difference < 0 ? "out" : "in",
+      ...(server.costVisible ? { estimatedValueCents: estimated, costUnknown: false } : {}),
+    };
+  });
+}
+
+function countOut(server: FakeInventory, count: InventoryCount): InventoryCount {
+  if (server.costVisible && count.status === "aprovada") return count;
+  const { approvedShortageCents: _shortage, approvedSurplusCents: _surplus, ...rest } = count;
+  return rest;
+}
+
+function orderOut(server: FakeInventory, order: ProductionOrder): ProductionOrder {
+  if (server.costVisible) return order;
+  const {
+    extraCostCents: _extra, consumedValueCents: _consumed, outputValueCents: _output,
+    reversedOutputValueCents: _reversedOutput, reversedConsumedValueCents: _reversedConsumed, reverseCostDifferenceCents: _difference, ...rest
+  } = order;
+  return rest;
+}
+
+/** Os movimentos que a produção concluída gravou (o acabado que entrou e cada componente que saiu), pelo valor exato. */
+function reverseMovements(order: ProductionOrder) {
+  return [
+    { id: id(880), kind: "production_output", itemId: null, productId: order.productId, locationId: order.locationId, lotId: null, qtyMilli: order.qtyMilli, valueCents: order.outputValueCents ?? 0 },
+    ...order.items.map((item, index) => ({
+      id: id(881 + index), kind: "production_consume", itemId: item.id, productId: item.productId, locationId: order.locationId, lotId: null, qtyMilli: item.qtyMilli,
+      valueCents: index === 0 ? (order.consumedValueCents ?? 0) : 0,
+    })),
+  ];
+}
+
+function analyticsHeader(server: FakeInventory, page: { page: number; pageSize: number; total: number }) {
+  return {
+    generatedAt: "2026-12-15T12:00:00.000Z", source: "razão de estoque", period: { from: "2026-11-16", to: "2026-12-15", days: 30, timeZone: "America/Sao_Paulo" },
+    scope: { locationIds: [LOC_PRINCIPAL.id, LOC_LOJA.id], wholeCompany: server.wholeCompany }, costVisible: server.costVisible,
+    page: page.page, pageSize: page.pageSize, total: page.total,
+  };
+}
+
+function f3Get(server: FakeInventory, path: string, query: Record<string, unknown>, fail: Fail, found: Found): unknown {
+  if (path === "/api/inventory/v2/counts") {
+    fail("GET", "/counts");
+    const items = query.status ? server.counts.filter((row) => row.status === query.status) : server.counts;
+    return ok({ items: items.map((row) => countOut(server, row)), page: 1, pageSize: 50, total: items.length, costVisible: server.costVisible });
+  }
+  let match = /^\/api\/inventory\/v2\/counts\/([^/]+)\/review$/u.exec(path);
+  if (match) {
+    fail("GET", "/counts/:id/review");
+    const count = found(server.counts, match[1]!);
+    if (count.status !== "em_revisao") throw apiError(409, "INVENTORY_COUNT_STATE", "O inventário está em outra etapa para esta ação.");
+    const lines = reviewLines(server, count);
+    return ok({
+      count: countOut(server, count), previewHash: server.hash, uncountedLines: lines.filter((line) => !line.counted).length, lines, costVisible: server.costVisible,
+      ...(server.costVisible ? { estimatedShortageCents: server.estimatedCents, estimatedSurplusCents: 0, estimated: true } : { cost: "custo: sem permissão" }),
+    });
+  }
+  match = /^\/api\/inventory\/v2\/counts\/([^/]+)$/u.exec(path);
+  if (match) { fail("GET", "/counts/:id"); return ok({ count: countOut(server, found(server.counts, match[1]!)), costVisible: server.costVisible }); }
+  if (path === "/api/inventory/v2/boms") {
+    fail("GET", "/boms");
+    const items = query.productId ? server.boms.filter((row) => row.productId === query.productId) : server.boms;
+    return ok({ items, page: 1, pageSize: 50, total: items.length });
+  }
+  if (path === "/api/inventory/v2/production-orders") {
+    fail("GET", "/production-orders");
+    const items = query.status ? server.productionOrders.filter((row) => row.status === query.status) : server.productionOrders;
+    return ok({ items: items.map((row) => orderOut(server, row)), page: 1, pageSize: 50, total: items.length, costVisible: server.costVisible });
+  }
+  match = /^\/api\/inventory\/v2\/production-orders\/([^/]+)\/preview$/u.exec(path);
+  if (match) {
+    fail("GET", "/production-orders/:id/preview");
+    const order = found(server.productionOrders, match[1]!);
+    const extra = Number(query.extraCostCents ?? 0);
+    const lines = order.items.map((item) => ({
+      itemId: item.id, lineNo: item.lineNo, productId: item.productId, qtyMilli: item.qtyMilli, roundedToZero: item.roundedToZero,
+      availableQtyMilli: server.available[item.productId] ?? 0, sufficient: (server.available[item.productId] ?? 0) >= item.qtyMilli,
+      ...(server.costVisible ? { estimatedValueCents: server.estimatedCents } : {}),
+    }));
+    return ok({
+      order: orderOut(server, order), previewHash: server.hash, sufficient: lines.every((line) => line.sufficient), lines, costVisible: server.costVisible,
+      ...(server.costVisible
+        ? { extraCostCents: extra, estimatedConsumedValueCents: server.estimatedCents, estimatedOutputValueCents: server.estimatedCents + extra, estimated: true }
+        : { cost: "custo: sem permissão" }),
+    });
+  }
+  match = /^\/api\/inventory\/v2\/production-orders\/([^/]+)\/reverse-preview$/u.exec(path);
+  if (match) {
+    fail("GET", "/production-orders/:id/reverse-preview");
+    const order = found(server.productionOrders, match[1]!);
+    if (order.status !== "concluida") throw apiError(409, "PRODUCTION_ORDER_STATE", "A ordem de produção está em outra etapa para esta ação.");
+    const outputAvailableQtyMilli = server.available[order.productId] ?? 0;
+    return ok({
+      order: orderOut(server, order), previewHash: server.hash, sufficient: outputAvailableQtyMilli >= order.qtyMilli, outputAvailableQtyMilli,
+      movements: reverseMovements(order).map(({ valueCents, ...movement }) => (server.costVisible ? { ...movement, valueCents } : movement)),
+      costVisible: server.costVisible, ...(server.costVisible ? {} : { cost: "custo: sem permissão" }),
+    });
+  }
+  match = /^\/api\/inventory\/v2\/production-orders\/([^/]+)$/u.exec(path);
+  if (match) { fail("GET", "/production-orders/:id"); return ok({ order: orderOut(server, found(server.productionOrders, match[1]!)), costVisible: server.costVisible }); }
+  if (path === "/api/inventory/v2/analytics/abc") {
+    fail("GET", "/analytics/abc");
+    const page = pageSlice(server.abc.map(({ consumedValueCents, ...item }) => (server.costVisible ? { ...item, consumedValueCents } : item)), query);
+    const count = (cls: string) => server.abc.filter((item) => item.cls === cls).length;
+    return ok({
+      ...analyticsHeader(server, page), basis: server.costVisible ? "valor" : "quantidade", cuts: { aPpm: 800_000, bPpm: 950_000 },
+      summary: { A: { products: count("A") }, B: { products: count("B") }, C: { products: count("C") }, ...(server.costVisible ? { totalConsumedValueCents: 16_000 } : {}) },
+      items: page.items,
+    });
+  }
+  if (path === "/api/inventory/v2/analytics/turnover") {
+    fail("GET", "/analytics/turnover");
+    const basis = !server.costVisible ? "sem_permissao" : server.wholeCompany ? "empresa" : "indisponivel_por_deposito";
+    const page = pageSlice(server.turnover.map(({ value, costUnknown, ...item }) => (server.costVisible ? { ...item, value: basis === "empresa" ? value : null, costUnknown } : item)), query);
+    return ok({
+      ...analyticsHeader(server, page), valueBasis: basis, items: page.items,
+      ...(server.costVisible ? { totals: basis === "empresa" ? { cogsCents: 12_000, openingValueCents: 8_000, closingValueCents: 4_000, averageValueCents: 6_000, turns: "2.00", coverageDays: "10.00" } : null } : {}),
+    });
+  }
+  if (path === "/api/inventory/v2/analytics/replenishment") {
+    fail("GET", "/analytics/replenishment");
+    const page = pageSlice(query.onlySuggested === "true" ? server.replenishment.filter((item) => item.status === "comprar") : server.replenishment, query);
+    return ok({ ...analyticsHeader(server, page), limitsScope: "empresa", items: page.items });
+  }
+  return undefined;
+}
+
+function f3Post(server: FakeInventory, path: string, body: Record<string, unknown>, fail: Fail, found: Found): unknown {
+  const replace = (count: InventoryCount) => { server.counts = server.counts.map((item) => (item.id === count.id ? count : item)); };
+  if (path === "/api/inventory/v2/counts") {
+    fail("POST", "/counts");
+    // Inventário parcial: só os produtos escolhidos (`productIds`); sem a lista, o depósito inteiro (aqui, o café).
+    const productIds = Array.isArray(body.productIds) ? (body.productIds as string[]) : [PROD_CAFE.id];
+    const count = countRow({
+      id: nextId(server), locationId: String(body.locationId), status: "aberta", blind: body.blind === true, reason: (body.reason as string | null) ?? null,
+      productIds: Array.isArray(body.productIds) ? productIds : null,
+      lines: productIds.map((productId) => {
+        const lineId = nextId(server);
+        return { lineId, baseLineId: lineId, productId, lotId: null, newLot: null, counted: false, countedQtyMilli: null, countedBy: null, countedAt: null, recountOf: null, recounts: 0 };
+      }),
+    });
+    server.counts = [count, ...server.counts];
+    return ok({ count: countOut(server, count), replayed: false, costVisible: server.costVisible });
+  }
+  let match = /^\/api\/inventory\/v2\/counts\/([^/]+)\/items$/u.exec(path);
+  if (match) {
+    fail("POST", "/counts/:id/items");
+    const count = found(server.counts, match[1]!);
+    requireCountState(count, ["aberta", "contando"]);
+    const items = body.items as Array<{ productId: string; lotId?: string | null; newLot?: InventoryCount["lines"][number]["newLot"]; qtyMilli: number; recountOf?: string | null }>;
+    const sameLot = (line: InventoryCount["lines"][number], item: (typeof items)[number]) =>
+      line.productId === item.productId && (line.newLot?.code ?? null) === (item.newLot?.code ?? null);
+    let lines = count.lines.map((line) => {
+      const item = items.find((entry) => sameLot(line, entry) && (!entry.recountOf || entry.recountOf === line.lineId));
+      return item ? { ...line, counted: true, countedQtyMilli: item.qtyMilli, countedBy: "u1", countedAt: "2026-12-15T14:00:00.000Z", recounts: line.recounts + (item.recountOf ? 1 : 0) } : line;
+    });
+    for (const item of items) {
+      if (!lines.some((line) => sameLot(line, item))) {
+        const lineId = nextId(server);
+        const newLot = item.newLot ? { code: item.newLot.code, expiresOn: item.newLot.expiresOn ?? null, manufacturedOn: item.newLot.manufacturedOn ?? null } : null;
+        lines = [...lines, { lineId, baseLineId: lineId, productId: item.productId, lotId: item.lotId ?? null, newLot, counted: true, countedQtyMilli: item.qtyMilli, countedBy: "u1", countedAt: "2026-12-15T14:00:00.000Z", recountOf: null, recounts: 0 }];
+      }
+    }
+    const next = { ...count, status: "contando" as const, lines };
+    replace(next);
+    return ok({ count: countOut(server, next), replayed: false, costVisible: server.costVisible });
+  }
+  match = /^\/api\/inventory\/v2\/counts\/([^/]+)\/close$/u.exec(path);
+  if (match) {
+    fail("POST", "/counts/:id/close");
+    const count = found(server.counts, match[1]!);
+    requireCountState(count, ["aberta", "contando"]);
+    const next = { ...count, status: "em_revisao" as const, closedAt: "2026-12-15T15:00:00.000Z", closedBy: "u1" };
+    replace(next);
+    return ok({ count: countOut(server, next), replayed: false, costVisible: server.costVisible });
+  }
+  match = /^\/api\/inventory\/v2\/counts\/([^/]+)\/cancel$/u.exec(path);
+  if (match) {
+    fail("POST", "/counts/:id/cancel");
+    const count = found(server.counts, match[1]!);
+    requireCountState(count, ["aberta", "contando", "em_revisao"]);
+    const next = { ...count, status: "cancelada" as const, cancelledAt: "2026-12-15T15:00:00.000Z", cancelReason: String(body.reason) };
+    replace(next);
+    return ok({ count: countOut(server, next), replayed: false, costVisible: server.costVisible });
+  }
+  match = /^\/api\/inventory\/v2\/counts\/([^/]+)\/approve$/u.exec(path);
+  if (match) {
+    fail("POST", "/counts/:id/approve");
+    requireCountState(found(server.counts, match[1]!), ["em_revisao"]);
+    if (body.previewHash !== server.hash) throw apiError(409, "INVENTORY_PREVIEW_STALE", "O inventário mudou depois da prévia. Veja a prévia de novo e confirme.");
+    const count = found(server.counts, match[1]!);
+    const lines = reviewLines(server, count).map((line) => ({ ...line, ...(server.costVisible ? { valueCents: line.differenceMilli ? server.realCents : 0 } : {}) }));
+    const next = { ...count, status: "aprovada" as const, approvedAt: "2026-12-15T16:00:00.000Z", approvedBy: "u1", approvedShortageCents: server.realCents, approvedSurplusCents: 0 };
+    replace(next);
+    return ok({
+      count: countOut(server, next), lines, movements: [], replayed: false, costVisible: server.costVisible,
+      ...(server.costVisible ? { shortageCents: server.realCents, surplusCents: 0 } : { cost: "custo: sem permissão" }),
+    });
+  }
+  if (path === "/api/inventory/v2/boms") {
+    fail("POST", "/boms");
+    const items = (body.items as Array<{ productId: string; quantity: string }>).map((item, index) => ({ id: nextId(server), lineNo: index + 1, productId: item.productId, factor4: factor4Of(item.quantity) }));
+    const bom = bomRow({ id: nextId(server), productId: String(body.productId), version: 2, validFrom: String(body.validFrom), items });
+    server.boms = [bom, ...server.boms];
+    return ok({ bom, closed: null, replayed: false });
+  }
+  if (path === "/api/inventory/v2/production-orders") {
+    fail("POST", "/production-orders");
+    const order = productionRow({ id: nextId(server), productId: String(body.productId), locationId: String(body.locationId), qtyMilli: Number(body.qtyMilli) });
+    server.productionOrders = [order, ...server.productionOrders];
+    return ok({ order: orderOut(server, order), replayed: false, costVisible: server.costVisible });
+  }
+  const replaceOrder = (order: ProductionOrder) => { server.productionOrders = server.productionOrders.map((item) => (item.id === order.id ? order : item)); };
+  match = /^\/api\/inventory\/v2\/production-orders\/([^/]+)\/complete$/u.exec(path);
+  if (match) {
+    fail("POST", "/production-orders/:id/complete");
+    const order = found(server.productionOrders, match[1]!);
+    if (order.status !== "rascunho") throw apiError(409, "PRODUCTION_ORDER_STATE", "A ordem de produção está em outra etapa para esta ação.");
+    if (body.previewHash !== server.hash) throw apiError(409, "INVENTORY_PREVIEW_STALE", "A produção mudou depois da prévia. Veja a prévia de novo e confirme.");
+    const extra = Number(body.extraCostCents ?? 0);
+    const next = { ...order, status: "concluida" as const, completedAt: "2026-12-15T16:00:00.000Z", completedBy: "u1",
+      extraCostCents: extra, consumedValueCents: server.realCents, outputValueCents: server.realCents + extra };
+    replaceOrder(next);
+    return ok({ order: orderOut(server, next), movements: [], replayed: false, costVisible: server.costVisible });
+  }
+  match = /^\/api\/inventory\/v2\/production-orders\/([^/]+)\/reverse$/u.exec(path);
+  if (match) {
+    fail("POST", "/production-orders/:id/reverse");
+    const order = found(server.productionOrders, match[1]!);
+    if (order.status !== "concluida") throw apiError(409, "PRODUCTION_ORDER_STATE", "A ordem de produção está em outra etapa para esta ação.");
+    if (typeof body.idempotencyKey !== "string" || body.idempotencyKey.length < 16) throw apiError(400, "VALIDATION_ERROR", "Chave de idempotência inválida.");
+    if (typeof body.reason !== "string" || body.reason.trim() === "") throw apiError(400, "VALIDATION_ERROR", "Motivo do estorno: de 1 a 500 caracteres.");
+    if (body.previewHash !== server.hash) throw apiError(409, "INVENTORY_PREVIEW_STALE", "A ordem de produção mudou depois da prévia do estorno. Abra a prévia de novo e confirme.");
+    const next: ProductionOrder = {
+      ...order, status: "estornada", reversedAt: "2026-12-15T17:00:00.000Z", reversedBy: "u1", reverseReason: body.reason.trim(),
+      reversedOutputValueCents: order.outputValueCents ?? 0, reversedConsumedValueCents: order.consumedValueCents ?? 0, reverseCostDifferenceCents: 0,
+    };
+    replaceOrder(next);
+    return ok({ order: orderOut(server, next), movements: [], replayed: false, costVisible: server.costVisible });
+  }
+  match = /^\/api\/inventory\/v2\/production-orders\/([^/]+)\/cancel$/u.exec(path);
+  if (match) {
+    fail("POST", "/production-orders/:id/cancel");
+    const next = { ...found(server.productionOrders, match[1]!), status: "cancelada" as const, cancelledAt: "2026-12-15T16:00:00.000Z", cancelReason: String(body.reason) };
+    replaceOrder(next);
+    return ok({ order: orderOut(server, next), replayed: false, costVisible: server.costVisible });
+  }
+  return undefined;
 }
 
 function stripCost(transfer: TransferRow, visible: boolean): TransferRow {

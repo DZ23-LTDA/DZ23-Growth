@@ -61,6 +61,8 @@ const FinanceSettingsPage = lazyNamed(() => import("@/pages/settings/FinanceSett
 const PrivacyRequestsPage = lazyNamed(() => import("@/pages/settings/PrivacyRequestsPage"), "PrivacyRequestsPage");
 const ImportDataPage = lazyNamed(() => import("@/pages/settings/ImportDataPage"), "ImportDataPage");
 const InventorySettingsPage = lazyNamed(() => import("@/pages/settings/InventorySettingsPage"), "InventorySettingsPage");
+const AgendaSettingsPage = lazyNamed(() => import("@/pages/settings/AgendaSettingsPage"), "AgendaSettingsPage");
+const PosSettingsPage = lazyNamed(() => import("@/pages/settings/PosSettingsPage"), "PosSettingsPage");
 const ServiceOrderPage = lazyNamed(() => import("@/pages/ServiceOrderPage"), "ServiceOrderPage");
 
 const PlansPage = lazyNamed(() => import("@/pages/PlansPage"), "PlansPage");
@@ -198,6 +200,11 @@ export const router = createBrowserRouter([
       protectedRoute("dashboard/configuracoes/fiscal", <FiscalSettingsPage />, { access: { resource: "fiscal_setup", action: "view" } }),
       // F5-F2 (junção da onda 7): Configurações › Estoque (depósitos; ver: inventory.view; gravar: inventory.edit, conferido pelo servidor).
       protectedRoute("dashboard/configuracoes/estoque", <InventorySettingsPage />, { access: { resource: "inventory", action: "view" } }),
+      // F5-E6 (junção da onda 8): Configurações › Agenda (expediente e folgas; ver: calendar.view; gravar: calendar.edit, conferido pelo servidor).
+      protectedRoute("dashboard/configuracoes/agenda", <AgendaSettingsPage />, { access: { resource: "calendar", action: "view" } }),
+      // FIX-O8 (P-D7-c, junção): Configurações › Caixa (venda sem internet, fechamento cego e etiqueta de balança; ver: pos.view, o
+      // mesmo do caixa; gravar: pos.approve da empresa inteira, conferido pelo servidor).
+      protectedRoute("dashboard/configuracoes/caixa", <PosSettingsPage />, { access: { resource: "pos", action: "view" } }),
       // F2-H4: fila de pedidos de titulares (LGPD).
       protectedRoute("dashboard/configuracoes/privacidade-titulares", <PrivacyRequestsPage />, { access: { resource: "privacy_requests", action: "view" } }),
       // F2-G7: importar dados (planilha e migração de outro ERP); o servidor também exige create no destino.

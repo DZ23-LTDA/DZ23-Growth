@@ -38,12 +38,12 @@ beforeEach(() => {
 });
 
 describe("Estoque — página (F5-F2)", () => {
-  it("título, cinco abas e a aba Saldos aberta", async () => {
+  it("título, as oito abas (F2 + F3) e a aba Saldos aberta", async () => {
     setup();
     expect(screen.getByRole("heading", { level: 1, name: "Estoque" })).toBeInTheDocument();
     expect(document.title).toBe("Estoque — DZ23");
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
-    expect(tabs).toEqual(["Saldos", "Movimentos", "Lotes e validade", "Transferências", "Reservas e bloqueios"]);
+    expect(tabs).toEqual(["Saldos", "Movimentos", "Lotes e validade", "Transferências", "Reservas e bloqueios", "Inventário", "Produção", "Indicadores"]);
     expect(screen.getByRole("tab", { name: "Saldos" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("row", { name: /Café torrado/u })).toBeInTheDocument();
   });

@@ -195,6 +195,23 @@ describe('F5-D2: rotas /api/pos/v2/shifts — fluxo em centavos e "só os seus"'
       .toEqual([expect.objectContaining({ amountCents: 1200, payload: expect.objectContaining({ saleId }) })]);
   });
 
+  it('correção O8 (P-D7-a): GET /:id e /current trazem shift.summary do servidor (centavos inteiros); "só os seus" alheio → 404 sem resumo', async () => {
+    const { app, terminal, memory } = await appWith();
+    const shiftId = await open(app, 'caixa-1', terminal.id);
+    const scope = { tenantId: tenant, companyId: company };
+    memory.addSale(scope, { shiftId, payments: [{ method: 'dinheiro', amountCents: 1001 }], totalCents: 1001 });
+    memory.addSale(scope, { shiftId, payments: [{ method: 'pix', amountCents: 1002 }], totalCents: 1002 });
+    memory.addSale(scope, { shiftId, payments: [{ method: 'pix', amountCents: 3000 }], totalCents: 3000, status: 'cancelada' });
+    const summary = { salesCount: 2, canceledCount: 1, totalSoldCents: 2003, averageTicketCents: 1002 };
+    expect((await call(app, 'caixa-1', 'GET', `/api/pos/v2/shifts/${shiftId}`)).body.data?.shift?.summary).toEqual(summary);
+    expect((await call(app, 'caixa-1', 'GET', `/api/pos/v2/shifts/current?terminalId=${terminal.id}`)).body.data?.shift?.summary).toEqual(summary);
+    expect((await call(app, 'dono-1', 'GET', `/api/pos/v2/shifts/${shiftId}`)).body.data?.shift?.summary).toEqual(summary);
+    const foreign = await call(app, 'caixa-2', 'GET', `/api/pos/v2/shifts/${shiftId}`);
+    expect(foreign.status).toBe(404);
+    expect(JSON.stringify(foreign.body)).not.toMatch(/totalSoldCents|salesCount/u);
+    expect((await call(app, 'caixa-2', 'GET', `/api/pos/v2/shifts/current?terminalId=${terminal.id}`)).body.data).toEqual({ shift: null });
+  });
+
   it('turno de outra empresa → 404 igual ao inexistente', async () => {
     const { app, memory } = await appWith();
     const other = memory.seedTerminal({ tenantId: tenant, companyId: 'company-2' });

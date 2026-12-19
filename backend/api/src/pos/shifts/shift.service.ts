@@ -1,4 +1,5 @@
 import { assertSafeCents, formatBRL } from '../../../../shared/src/money.js';
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { postgresShiftCloseGuard } from '../offline-sync/shift-close-guard.js';
 import {
@@ -34,6 +35,7 @@ import type {
   ShiftEventRow,
   ShiftGuardReport,
   ShiftRow,
+  ShiftSalesSummary,
   ShiftScope,
   ShiftStatus,
 } from './shift.types.js';
@@ -521,7 +523,7 @@ export class ShiftService<Tx = unknown> {
       if (!terminal) throw new ShiftError('POS_TERMINAL_NOT_FOUND');
       const shift = await this.repo.openShiftOfTerminal(tx, ctx.scope, terminal.id);
       if (!shift || (ctx.ownerOnly && shift.createdBy !== ctx.actorId)) return null;
-      return toShift(shift, await this.repo.closingSeq(tx, ctx.scope, shift.id));
+      return { ...toShift(shift, await this.repo.closingSeq(tx, ctx.scope, shift.id)), summary: await this.salesSummary(tx, ctx.scope, shift.id) };
     });
   }
 
@@ -533,7 +535,7 @@ export class ShiftService<Tx = unknown> {
       const closed = CLOSED_STATES.includes(shift.status);
       const hashInput = { shiftId: shift.id, version: shift.version, status: shift.status, closingSeq };
       return {
-        shift: toShift(shift, closingSeq),
+        shift: { ...toShift(shift, closingSeq), summary: await this.salesSummary(tx, ctx.scope, shift.id) },
         closing: closed ? (closings.at(-1) ?? null) : null,
         divergenceAccepted: closingSeq > 0 && (await this.repo.divergenceAccepted(tx, ctx.scope, shift.id, closingSeq)),
         reopenPreviewHash: closed ? approvalPreviewHash('reabrir', hashInput) : null,
@@ -717,6 +719,15 @@ export class ShiftService<Tx = unknown> {
   private async shiftView(tx: Tx, ctx: PosActorContext, shiftId: string): Promise<Shift> {
     const shift = await this.readOwned(tx, ctx, shiftId, 'view');
     return toShift(shift, await this.repo.closingSeq(tx, ctx.scope, shift.id));
+  }
+
+  /** Correção O8 (P-D7-a): resumo das vendas do turno (já conferido "só os seus" por quem chama); ticket médio meio-par. */
+  private async salesSummary(tx: Tx, scope: ShiftScope, shiftId: string): Promise<ShiftSalesSummary> {
+    const totals = await this.repo.salesTotals(tx, scope, shiftId);
+    const averageTicketCents = totals.salesCount > 0
+      ? Number(divideRoundHalfEven(BigInt(totals.totalSoldCents), BigInt(totals.salesCount)))
+      : 0;
+    return { ...totals, averageTicketCents };
   }
 
   private async facts(tx: Tx, scope: ShiftScope, shift: ShiftRow): Promise<ClosingFacts> {

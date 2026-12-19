@@ -12,7 +12,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
-import type { CardTerminalProvider, TefActorContext, TefBackend, TefScope } from '../pos/tef/index.js';
+import type { CardTerminalProvider, ShiftCardSummary, TefActorContext, TefBackend, TefScope } from '../pos/tef/index.js';
 
 /**
  * F5-D4: API da maquininha/TEF do PDV (ADR-0008 §2.2, §2.3).
@@ -20,6 +20,7 @@ import type { CardTerminalProvider, TefActorContext, TefBackend, TefScope } from
  *   GET  /api/pos/v2/tef/connection               caixa: ver     estado honesto ("pronto, aguardando credencial" sem provedor)
  *   GET  /api/pos/v2/tef/transactions             caixa: ver     cobranças (filtros shiftId, status, limit), ordem total
  *   GET  /api/pos/v2/tef/transactions/:id         caixa: ver
+ *   GET  /api/pos/v2/tef/shifts/:shiftId/summary  caixa: ver     resumo do turno (correção O8, P-D7-b)
  *   POST /api/pos/v2/tef/transactions             caixa: criar   cobra (idempotente: idempotencyKey 16–128)
  *   POST /api/pos/v2/tef/transactions/:id/check   caixa: criar   consulta a maquininha (pendente/incerta) e grava o resultado
  *   POST /api/pos/v2/tef/transactions/:id/cancel  caixa: criar   desfaz cobrança SEM venda (motivo + idempotencyKey)
@@ -48,6 +49,7 @@ type Permission = 'workspace:data:read' | 'workspace:data:write';
 
 const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id no formato UUID.');
 const idParams = z.object({ id: UUID }).strict();
+const shiftParams = z.object({ shiftId: UUID }).strict();
 const listQuery = z.object({
   shiftId: UUID.optional(),
   status: z.enum(['pendente', 'aprovada', 'negada', 'cancelada', 'incerta']).optional(),
@@ -106,6 +108,13 @@ const schemas = {
   connection: { tags, security, summary: 'Estado da maquininha (TEF)', description: 'Exige caixa: ver. Sem provedor: connected=false, "pronto, aguardando credencial".', response: read },
   list: { tags, security, summary: 'Lista as cobranças no cartão', description: 'Exige caixa: ver. "Só os seus": só dos turnos que a pessoa abriu. Ordem: mais recentes, depois id.', response: read },
   get: { tags, security, params, summary: 'Mostra uma cobrança no cartão', description: 'Exige caixa: ver. Turno alheio com "só os seus" → 403.', response: read },
+  summary: {
+    tags, security, params: { type: 'object', properties: { shiftId: { type: 'string', format: 'uuid' } } },
+    summary: 'Resumo do cartão do turno (fechamento)',
+    description: 'Exige caixa: ver. { approved: { debito|credito: { count, amountCents, feeCents? } }, open: { pendente, incerta, desfazendo }, approvedWithoutSale }, '
+      + 'calculado no servidor. feeCents só para quem vê a conciliação de cartões. "Só os seus": turno alheio → 404 igual ao inexistente.',
+    response: read,
+  },
   start: {
     tags, security, summary: 'Cobra no cartão pela maquininha (idempotente)',
     description: 'Corpo { idempotencyKey (16–128), terminalId, shiftId, cartRef, method (debito|credito), installments (1–12; débito 1), amountCents }. '
@@ -184,6 +193,18 @@ export async function registerPosTefRoutes(app: FastifyInstance, dependencies: P
     return successResponse({ transaction: await service.get(session.scope, id, ownerId) }, request.id);
   });
 
+  // Correção O8 (P-D7-b): resumo do cartão do turno para o fechamento na tela. "Só os seus": turno alheio → 404 igual ao
+  // inexistente; `feeCents` (taxa do adquirente, custo) só para quem vê a conciliação de cartões da empresa.
+  app.get('/api/pos/v2/tef/shifts/:shiftId/summary', { schema: schemas.summary, preValidation: accessFirst('view') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:read');
+    const { shiftId } = shiftParams.parse(request.params ?? {});
+    const access = accessOf.get(request);
+    if (!access) throw new Error('POS_TEF_ACCESS_NOT_RESOLVED');
+    const ownerId = ownOnlyOf(request, session, 'view') ? session.actorId : null;
+    const summary = await service.shiftSummaryFor(session.scope, shiftId, ownerId);
+    return successResponse({ summary: summaryView(summary, seesCardFee(session.actorId, access)) }, request.id);
+  });
+
   app.post('/api/pos/v2/tef/transactions', { schema: schemas.start, preValidation: accessFirst('create') }, async (request, reply) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { idempotencyKey, ...body } = startBody.parse(request.body);
@@ -204,6 +225,24 @@ export async function registerPosTefRoutes(app: FastifyInstance, dependencies: P
     const body = cancelBody.parse(request.body);
     return successResponse(await service.cancel(contextOf(request, session), id, body), request.id);
   });
+}
+
+/** Correção O8 (P-D7-b): a taxa do cartão é custo — só quem vê a conciliação de cartões da empresa inteira a recebe. */
+function seesCardFee(actorId: string, access: EffectiveAccess): boolean {
+  return decideAccess(actorId, access, { resource: 'reconciliation', action: 'view', record: {} }).allowed;
+}
+
+type CardSummaryLine = { count: number; amountCents: number; feeCents?: number };
+
+/** Resumo como a tela recebe: sem `feeCents` para quem não vê custo (nem zero: a chave não vai). */
+function summaryView(summary: ShiftCardSummary, withFee: boolean): Omit<ShiftCardSummary, 'approved'> & { approved: Record<keyof ShiftCardSummary['approved'], CardSummaryLine> } {
+  const line = (value: ShiftCardSummary['approved'][keyof ShiftCardSummary['approved']]): CardSummaryLine =>
+    (withFee ? { count: value.count, amountCents: value.amountCents, feeCents: value.feeCents } : { count: value.count, amountCents: value.amountCents });
+  return {
+    approved: { debito: line(summary.approved.debito), credito: line(summary.approved.credito) },
+    open: { ...summary.open },
+    approvedWithoutSale: summary.approvedWithoutSale,
+  };
 }
 
 /** Opcional exato: tira as chaves `undefined`. */

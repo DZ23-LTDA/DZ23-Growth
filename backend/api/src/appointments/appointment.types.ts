@@ -86,10 +86,25 @@ export interface Appointment {
   outsideWorkingHours: boolean;
   version: number;
   legacyRecordId: string | null;
+  /** Correção O8 (P-E6-b): oportunidade do funil criada a partir do agendamento (gravada uma vez). */
+  opportunityId: string | null;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
   updatedBy: string | null;
+}
+
+/** Correção O8 (P-E6-a): pessoa da equipe para a agenda — só id e nome (nunca e-mail). */
+export interface AppointmentProfessional {
+  id: string;
+  name: string;
+}
+
+/** Correção O8 (P-E6-b): `POST /api/appointments/:id/opportunity`. */
+export interface LinkOpportunityInput {
+  opportunityId: string;
+  expectedVersion: number;
+  idempotencyKey: string;
 }
 
 export interface AppointmentResult {
@@ -231,6 +246,8 @@ const ERRORS = {
   APPOINTMENT_TIME_OFF_INVALID: { status: 422, message: 'Folga fora das regras: início e fim com fuso, fim depois do início e no máximo 62 dias.' },
   APPOINTMENT_TIME_ZONE_INVALID: { status: 422, message: 'Fuso horário inválido: use o nome IANA, por exemplo America/Sao_Paulo ou America/Manaus.' },
   APPOINTMENT_RANGE_INVALID: { status: 422, message: 'Período da agenda fora das regras: início e fim com fuso, fim depois do início e no máximo 62 dias.' },
+  APPOINTMENT_OPPORTUNITY_LINKED: { status: 409, message: 'Este agendamento já está ligado a outra oportunidade. Abra a oportunidade ligada pelo detalhe do agendamento.' },
+  APPOINTMENT_OPPORTUNITY_NOT_FOUND: { status: 404, message: 'Oportunidade não encontrada nesta empresa. Atualize o funil e tente de novo.' },
   ACCESS_OWN_ONLY: { status: 403, message: 'Você só pode mexer na sua própria agenda (agendamentos em que você é o profissional).' },
 } as const satisfies Record<string, { status: number; message: string }>;
 
@@ -257,6 +274,7 @@ const HINTS: Readonly<Record<string, AppointmentErrorCode>> = {
   DZ23_APPOINTMENT_INVALID_STATUS_TRANSITION: 'APPOINTMENT_INVALID_STATUS_TRANSITION',
   DZ23_APPOINTMENT_NOT_RESCHEDULABLE: 'APPOINTMENT_NOT_RESCHEDULABLE',
   DZ23_APPOINTMENT_VERSION_REQUIRED: 'APPOINTMENT_CONCURRENT_UPDATE',
+  DZ23_APPOINTMENT_OPPORTUNITY_LINKED: 'APPOINTMENT_OPPORTUNITY_LINKED',
 };
 
 /** Nome da restrição de exclusão do horário (migração 20261213000400). */
@@ -305,6 +323,7 @@ export function appointmentErrorFromDatabase(error: unknown): AppointmentError |
     if (pg.constraint?.includes('customer')) return new AppointmentError('APPOINTMENT_CUSTOMER_NOT_FOUND');
     if (pg.constraint?.includes('service_order')) return new AppointmentError('APPOINTMENT_SERVICE_ORDER_NOT_FOUND');
     if (pg.constraint?.includes('business_unit')) return new AppointmentError('APPOINTMENT_BUSINESS_UNIT_NOT_FOUND');
+    if (pg.constraint?.includes('crm_opportunity')) return new AppointmentError('APPOINTMENT_OPPORTUNITY_NOT_FOUND');
   }
   if (pg.code === '23514') return new AppointmentError('APPOINTMENT_INVALID');
   return null;

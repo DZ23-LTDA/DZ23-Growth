@@ -35,7 +35,10 @@ export const F5_OWN_SCOPE: Readonly<Record<string, F5OwnScope>> = Object.freeze(
   'GET /api/appointments': 'dono',
   'POST /api/appointments': 'dono',
   'GET /api/appointments/availability': 'profissional',
+  // Correção O8 (P-E6-a): a equipe (só id e nome) é cadastro de trabalho de quem só tem a própria agenda.
+  'GET /api/appointments/professionals': 'cadastro',
   'GET /api/appointments/:id': 'dono',
+  'POST /api/appointments/:id/opportunity': 'dono',
   'POST /api/appointments/:id/reschedule': 'dono',
   'POST /api/appointments/:id/status': 'dono',
   'GET /api/appointments/professionals/:memberId/working-hours': 'profissional',
@@ -149,6 +152,9 @@ export const F5_OWN_SCOPE: Readonly<Record<string, F5OwnScope>> = Object.freeze(
   'GET /api/pos/v2/terminals': 'cadastro',
   'POST /api/pos/v2/terminals': 'empresa',
   'PATCH /api/pos/v2/terminals/:id': 'empresa',
+  // Correção O8 (P-D7-c): o operador lê as configurações do caixa (cadastro de trabalho); gravar é da empresa inteira.
+  'GET /api/pos/v2/settings': 'cadastro',
+  'PUT /api/pos/v2/settings': 'empresa',
   'POST /api/pos/v2/shifts': 'dono',
   'GET /api/pos/v2/shifts/current': 'dono',
   'GET /api/pos/v2/shifts/:id': 'dono',
@@ -164,6 +170,7 @@ export const F5_OWN_SCOPE: Readonly<Record<string, F5OwnScope>> = Object.freeze(
   'GET /api/pos/v2/tef/connection': 'cadastro',
   'GET /api/pos/v2/tef/transactions': 'dono',
   'GET /api/pos/v2/tef/transactions/:id': 'dono',
+  'GET /api/pos/v2/tef/shifts/:shiftId/summary': 'dono',
   'POST /api/pos/v2/tef/transactions': 'dono',
   'POST /api/pos/v2/tef/transactions/:id/check': 'dono',
   'POST /api/pos/v2/tef/transactions/:id/cancel': 'dono',

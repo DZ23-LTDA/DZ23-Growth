@@ -56,6 +56,21 @@ export interface Shift {
   closedAt: string | null;
   /** Último fechamento gravado (0 = nunca fechado). */
   closingSeq: number;
+  /** Correção O8 (P-D7-a): só nas leituras `GET /api/pos/v2/shifts/:id` e `/current` (a tela não soma nada). */
+  summary?: ShiftSalesSummary;
+}
+
+/**
+ * Correção O8 (P-D7-a): resumo das vendas do turno, calculado no servidor (centavos inteiros).
+ * - `salesCount`: vendas NÃO canceladas do turno; `canceledCount`: as canceladas;
+ * - `totalSoldCents`: Σ `total_cents` das não canceladas (troco não entra, o total da venda já é o valor vendido);
+ * - `averageTicketCents`: `totalSoldCents / salesCount` com meio para o par (NBR 5891); 0 sem venda.
+ */
+export interface ShiftSalesSummary {
+  salesCount: number;
+  canceledCount: number;
+  totalSoldCents: number;
+  averageTicketCents: number;
 }
 
 export interface ShiftTerminalRow {

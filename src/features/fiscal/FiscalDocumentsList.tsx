@@ -27,9 +27,12 @@ const CAN_RETRY = ["rejeitada", "denegada", "erro_envio"] as const;
 function useDebounced<T>(value: T, delay: number): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
+    // Junção F5 O8: sem relógio quando nada mudou (na montagem o valor já é o atrasado); o `setState` inútil 300 ms depois
+    // chegava no meio da análise de acessibilidade sob carga e gerava aviso de act intermitente na suíte inteira.
+    if (Object.is(value, debounced)) return undefined;
     const timer = window.setTimeout(() => setDebounced(value), delay);
     return () => window.clearTimeout(timer);
-  }, [value, delay]);
+  }, [value, delay, debounced]);
   return debounced;
 }
 
