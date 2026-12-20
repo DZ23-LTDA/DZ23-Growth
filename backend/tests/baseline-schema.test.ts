@@ -193,6 +193,7 @@ const FORWARD_MIGRATIONS = [
   '20261213001050_f5_venda_origem_os.sql', // F5-E4: f5-venda-origem-os-migration.test.ts, f5-venda-origem-os.integration.test.ts
   '20261213001100_f5_evento_contabil_estoque.sql', // F5-H1: f5-evento-contabil-estoque-migration.test.ts, f5-evento-contabil-estoque.integration.test.ts
   '20261213001200_f5_corte_legado.sql', // F5-L1: f5-corte-legado.test.ts, f5-corte-legado.integration.test.ts
+  '20261213001300_f5_catalogo_caixa_tecnico.sql', // F5-J2-FIX: f5-catalogo-caixa-tecnico-migration.test.ts, f5-catalogo-caixa-tecnico.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

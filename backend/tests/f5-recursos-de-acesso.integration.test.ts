@@ -10,6 +10,7 @@ import {
   F5_PRESET_PROFILE_KEYS,
   PRE_F5_ACCESS_RESOURCES,
   PRE_F5_PRESET_PROFILE_KEYS,
+  presetGrantRowsAtF5A1,
   presetGrantRowsBeforeF5,
 } from './helpers/access-matrix-history.js';
 import { runDownStatementByStatement } from './helpers/f5-down-transacao.js';
@@ -26,6 +27,9 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
  *   - o app não muda concessão de preset novo; a empresa B não lê as concessões da A;
  *   - ciclo up → down → up (numa transação desfeita no fim): o down volta à F4 (8 perfis, CHECKs, matriz da F4) e manda
  *     quem tinha preset novo para o "Somente leitura"; o up volta à F5.
+ * F5-J2-FIX: a 20261213001300 (depois desta) dá products [view] ao operador de caixa, ao técnico e ao estoquista e recria a função. O que
+ * esta migração SOZINHA produz (trecho de dados, ciclo) é a matriz como a F5-A1 gravou (f5a1Matrix); o que a função do banco
+ * produz é a matriz atual (currentMatrix). No ciclo, o down da 001300 roda antes do desta (ordem inversa do runbook).
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -37,6 +41,8 @@ const member = { user: randomUUID(), membership: randomUUID() };
 // FIX-F5-O0: mais duas pessoas, uma em cada preset novo restante (operador de caixa e estoquista), para o down.
 const others = { caixa: { user: randomUUID(), membership: randomUUID() }, estoquista: { user: randomUUID(), membership: randomUUID() } };
 const totalGrants = PRESET_PROFILE_KEYS.reduce((sum, key) => sum + PRESET_PROFILES[key].grants.length, 0);
+// F5-J2-FIX: quantas concessões a 20261213000100 sozinha grava (sem as da 20261213001300).
+const totalGrantsAtF5A1 = presetGrantRowsAtF5A1(ACCESS_RESOURCES).length;
 
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
 // FIX-F5-O1: arquivo sumido FALHA (antes virava '' e o teste rodava sem a migração).
@@ -46,6 +52,8 @@ const read = (path: URL) => {
 };
 const upSql = read(new URL('20261213000100_f5_recursos_de_acesso.sql', scriptsDir));
 const downSql = read(new URL('down/20261213000100_f5_recursos_de_acesso.sql', scriptsDir));
+// F5-J2-FIX: a migração seguinte que mexe no mesmo quadro; o down dela roda antes do desta no ciclo.
+const catalogFixDownSql = read(new URL('down/20261213001300_f5_catalogo_caixa_tecnico.sql', scriptsDir));
 
 type PgError = { code?: string; message?: string };
 type GrantRow = { preset_key: string; resource: string; actions: string[]; own_only: boolean };
@@ -55,6 +63,9 @@ const sortRows = (rows: GrantRow[]) => [...rows]
 
 const currentMatrix = (): GrantRow[] => sortRows(PRESET_PROFILE_KEYS.flatMap((key) => PRESET_PROFILES[key].grants
   .map((grant) => ({ preset_key: key, resource: grant.resource, actions: [...grant.actions], own_only: grant.ownOnly }))));
+
+const f5a1Matrix = (): GrantRow[] => sortRows(presetGrantRowsAtF5A1(ACCESS_RESOURCES)
+  .map((row) => ({ preset_key: row.key, resource: row.resource, actions: [...row.actions], own_only: row.ownOnly })));
 
 const f4Matrix = (): GrantRow[] => sortRows(presetGrantRowsBeforeF5(PRE_F5_ACCESS_RESOURCES)
   .map((row) => ({ preset_key: row.key, resource: row.resource, actions: [...row.actions], own_only: row.ownOnly })));
@@ -270,8 +281,9 @@ describeWithDatabase('F5-A1: ordens de serviço e presets de caixa, técnico e e
     try {
       await admin.query(backfill);
       await admin.query(backfill);
-      expect(await counts(companies.legacy)).toEqual({ presets: 11, grants: totalGrants });
-      expect(await matrix(companies.legacy)).toEqual(currentMatrix());
+      // F5-J2-FIX: o trecho desta migração leva ao quadro da F5-A1 (products do caixa e do técnico vêm da 20261213001300).
+      expect(await counts(companies.legacy)).toEqual({ presets: 11, grants: totalGrantsAtF5A1 });
+      expect(await matrix(companies.legacy)).toEqual(f5a1Matrix());
     } finally {
       await admin.query('ROLLBACK');
     }
@@ -389,6 +401,12 @@ describeWithDatabase('F5-A1: ordens de serviço e presets de caixa, técnico e e
         [ours],
       );
       await admin.query('DELETE FROM access_profiles WHERE is_system AND NOT (tenant_id = ANY($1::text[]))', [ours]);
+      // F5-J2-FIX: ordem inversa do runbook — primeiro o down da 20261213001300, que volta ao quadro da F5-A1. A conferência
+      // dele vale para o banco inteiro: a empresa "legacy" deste arquivo ficou montada à mão no quadro da F4 (estado que
+      // nenhuma migração real deixa depois da F5-A1) e sai nesta transação (desfeita no fim).
+      await admin.query('DELETE FROM access_profiles WHERE company_id = $1', [companies.legacy]);
+      await admin.query(catalogFixDownSql);
+      expect(await matrix(companies.a)).toEqual(f5a1Matrix());
       await admin.query(downSql);
       expect(await checkList('access_profile_grants', 'access_profile_grants_resource_check')).toEqual([...PRE_F5_ACCESS_RESOURCES]);
       expect(await checkList('access_profiles', 'access_profiles_preset_key_check')).toEqual([...PRE_F5_PRESET_PROFILE_KEYS]);
@@ -404,8 +422,9 @@ describeWithDatabase('F5-A1: ordens de serviço e presets de caixa, técnico e e
       await admin.query(upSql);
       expect(await checkList('access_profile_grants', 'access_profile_grants_resource_check')).toEqual([...ACCESS_RESOURCES]);
       expect(await checkList('access_profiles', 'access_profiles_preset_key_check')).toEqual([...PRESET_PROFILE_KEYS]);
-      expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants });
-      expect(await matrix(companies.a)).toEqual(currentMatrix());
+      // F5-J2-FIX: esta up sozinha volta ao quadro da F5-A1 (a 20261213001300 não foi reaplicada nesta transação).
+      expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrantsAtF5A1 });
+      expect(await matrix(companies.a)).toEqual(f5a1Matrix());
       expect(await memberPreset()).toBe('somente_leitura');
     } finally {
       await admin.query('ROLLBACK');
@@ -575,6 +594,8 @@ describeWithDatabase('F5-A1: ordens de serviço e presets de caixa, técnico e e
     expect(caixaGrants.rows).toEqual([
       { resource: 'inventory', actions: ['view'], own_only: false },
       { resource: 'pos', actions: ['view', 'create', 'edit'], own_only: true },
+      // F5-J2-FIX (20261213001300): o caixa vê o catálogo (leitor de código).
+      { resource: 'products', actions: ['view'], own_only: false },
     ]);
   });
 

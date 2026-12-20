@@ -125,7 +125,14 @@ function cents(text: string): number | null {
 function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; order: PurchaseOrder | null; onClose: () => void; onReturn?: (receipt: Receipt) => void }) {
   const { can } = useAccess();
   const { nameOf: supplierName } = useSupplierNames();
-  const { nameOf: productName, unitOf } = useProductNames();
+  const { nameOf: catalogName, unitOf } = useProductNames();
+  // F5-J2-FIX: quem recebe sem ver o cadastro de produtos (o estoquista) via "Produto" em todo item; o pedido já traz o nome de cada
+  // item (descrição gravada pelo servidor), que vale quando o cadastro não está visível.
+  const orderNames = new Map((order?.lines ?? []).map((line) => [line.productId, line.description]));
+  const productName = (id: string) => {
+    const name = catalogName(id);
+    return name === "Produto" ? (orderNames.get(id) || name) : name;
+  };
   const editable = (receipt.status === "rascunho" || receipt.status === "em_conferencia") && can("purchases", "edit");
   const [rows, setRows] = useState<Row[]>(() => rowsFor(receipt, order));
   const [header, setHeader] = useState(() => ({

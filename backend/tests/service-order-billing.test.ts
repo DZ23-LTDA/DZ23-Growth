@@ -310,7 +310,8 @@ async function buildRouteFixture(options: { empty?: boolean } = {}) {
   const events: AuditEvent[] = [];
   const audit: AuditSink = { record: async (_request, event) => { events.push(event); } };
   const context = await buildTestApp({}, {
-    serviceOrdersBilling: { backend: env.backend, port: env.port, clock: env.clock, audit },
+    // F5-J2-FIX: as regras de operação (natureza da peça) também em memória; sem regra instalada, nada muda nestes testes.
+    serviceOrdersBilling: { backend: env.backend, port: env.port, clock: env.clock, audit, operationRules: env.operationRules },
     usersFallbackData: {
       users: MEMBER_IDS.map((id) => ({ id, email: `${id}@exemplo.test`, status: 'active' as const, profile: { displayName: id }, createdAt: '2026-12-13T00:00:00.000Z', updatedAt: '2026-12-13T00:00:00.000Z' })),
     },

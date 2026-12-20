@@ -250,8 +250,24 @@ export interface BillingPreview {
   paymentTerms: { installments: number; intervalDays: number; method: PaymentMethod; firstDueDate: string | null };
   /** Estimadas: as datas são recalculadas no faturar. */
   installments: Array<{ number: number | string; dueDate: string; amountCents: number }>;
+  /**
+   * Natureza da operação da nota de produto (peça): as regras normais de NF-e vigentes que o servidor oferece, a escolhida
+   * (ou a única) e se a escolha é obrigatória. `null` (ou ausente): a OS não tem peça.
+   */
+  productFiscalOperation?: ProductFiscalOperation | null;
   previewHash: string;
   billedSale: BilledSale | null;
+}
+
+export interface FiscalOperationOption {
+  id: string;
+  name: string;
+}
+
+export interface ProductFiscalOperation {
+  required: boolean;
+  options: FiscalOperationOption[];
+  chosen: FiscalOperationOption | null;
 }
 
 export interface BillResult {
@@ -478,12 +494,13 @@ export async function cancelLabor(id: string, entryId: string, input: { reason: 
   return unwrap<LaborResult>(await api.post(`${base(id)}/labor/${enc(entryId)}/cancel`, input, { idempotencyKey: input.idempotencyKey, ...QUIET }));
 }
 
-export async function getBillingPreview(id: string, terms: PaymentTerms): Promise<BillingPreview> {
+export async function getBillingPreview(id: string, terms: PaymentTerms, fiscalOperationRuleId?: string): Promise<BillingPreview> {
   const query: Record<string, string | number> = {};
   if (terms.installments) query.installments = terms.installments;
   if (terms.intervalDays !== undefined) query.intervalDays = terms.intervalDays;
   if (terms.method) query.method = terms.method;
   if (terms.firstDueDate) query.firstDueDate = terms.firstDueDate;
+  if (fiscalOperationRuleId) query.fiscalOperationRuleId = fiscalOperationRuleId;
   return unwrap<BillingPreview>(await api.get(`${base(id)}/billing/preview`, { query, ...QUIET }));
 }
 
@@ -513,6 +530,9 @@ export async function getProductUnit(productId: string): Promise<string | null> 
   return typeof data?.item?.unit === "string" && data.item.unit.trim() !== "" ? data.item.unit : null;
 }
 
-export async function billServiceOrder(id: string, input: { previewHash: string; idempotencyKey: string; paymentTerms?: PaymentTerms }): Promise<BillResult> {
+export async function billServiceOrder(
+  id: string,
+  input: { previewHash: string; idempotencyKey: string; paymentTerms?: PaymentTerms; fiscalOperationRuleId?: string },
+): Promise<BillResult> {
   return unwrap<BillResult>(await api.post(`${base(id)}/billing`, input, { idempotencyKey: input.idempotencyKey, ...QUIET }));
 }

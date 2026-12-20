@@ -70,6 +70,32 @@ describe("PaymentDialog — várias formas, troco e TEF com estado (F5-D7)", () 
     expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ method: "credito", amountCents: 4990, tefTransactionId: expect.any(String) })], 0);
   });
 
+  // F5-J2-FIX: o e2e achou que a venda no débito aprovada na maquininha não finalizava — a tela mandava `installments: 1` no
+  // débito e o servidor (FIX-F5-O4) recusa parcela fora do crédito ("parcelas só no cartão de crédito").
+  it("débito aprovado na maquininha: a venda vai SEM parcelas (parcela só no crédito)", async () => {
+    const user = userEvent.setup();
+    const { onConfirm } = renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Pagamento" });
+    await user.selectOptions(within(dialog).getByLabelText("Forma 1"), "debito");
+    await user.click(within(dialog).getByRole("button", { name: "Cobrar no cartão a forma 1" }));
+    expect(await within(dialog).findByText("Aprovada — NSU 123456")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Finalizar venda" }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const [payments] = onConfirm.mock.calls[0]!;
+    expect(payments).toEqual([{ method: "debito", amountCents: 4990, tefTransactionId: expect.any(String) }]);
+  });
+
+  it("débito sem maquininha ligada (só registrado): também sem parcelas", async () => {
+    const user = userEvent.setup();
+    server.tefConnection = { provider: "nenhum", connected: false, simulator: false, message: "Pronto, aguardando credencial: configure a maquininha (provedor de TEF) para cobrar no cartão pelo caixa." };
+    const { onConfirm } = renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Pagamento" });
+    await user.selectOptions(within(dialog).getByLabelText("Forma 1"), "debito");
+    expect(await within(dialog).findByText(/aguardando credencial/u)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Finalizar venda" }));
+    expect(onConfirm).toHaveBeenCalledWith([{ method: "debito", amountCents: 4990 }], 0);
+  });
+
   it("TEF incerta bloqueia nova cobrança", async () => {
     const user = userEvent.setup();
     server.tefStartStatus = "incerta";

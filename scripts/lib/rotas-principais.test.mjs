@@ -47,7 +47,7 @@ test("a F5 está nas rotas principais: telas do menu, cada aba com ?aba=, detalh
   const rotas = await carregarRotasPrincipais();
   const porUrl = new Map(rotas.map((rota) => [rota.url, rota]));
   for (const rota of rotas) assert.ok(rota.url === rota.path || rota.url.startsWith(`${rota.path}?aba=`), `url fora do padrão: ${rota.url}`);
-  assert.equal(new Set(rotas.map((rota) => rota.url)).size, rotas.length, "endereço repetido");
+  // Endereço (`url`) único: conferido no primeiro teste deste arquivo (F5-J2, triagem T6 da J1).
   for (const caminho of ["/dashboard/compras", "/dashboard/estoque", "/dashboard/caixa", "/dashboard/agenda", "/dashboard/ordens-de-servico"]) {
     assert.equal(porUrl.get(caminho)?.origin, "menu", caminho);
   }

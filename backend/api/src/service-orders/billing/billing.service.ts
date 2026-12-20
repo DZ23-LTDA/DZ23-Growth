@@ -6,6 +6,9 @@
  *       servidor e o `previewHash` (cobre a OS — id, versão, itens, total, cliente — e a condição de pagamento que a pessoa
  *       escolheu; as datas das parcelas, derivadas do dia, ficam fora e são recalculadas no faturar). OS já faturada: a prévia
  *       mostra a venda (`billedSale`).
+ *   F5-J2-FIX: OS com peça → `productFiscalOperation` (natureza da operação da nota de produto: as regras normais de NF-e
+ *       vigentes da empresa, a escolhida ou a única); a escolha entra no `previewHash` e a venda nasce com ela
+ *       (`resolveProductFiscalOperation`, `saleFiscalOperation`).
  *   bill(ctx, osId, { previewHash, idempotencyKey, paymentTerms }) (service_orders: aprovar, decidido na rota) → cria a venda
  *       pelo `SalesService` com origem `ordem_servico` e a OS em `serviceOrderId`, CONFIRMADA (a conta a receber nasce pela
  *       porta de recebíveis da F3, como toda venda; o estoque da venda ignora a origem — as peças saíram na E3) e passa a OS
@@ -46,6 +49,8 @@ const BILLING_ERRORS = {
   SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT: { status: 422, message: 'Um serviço da ordem de serviço não está ligado a um serviço do catálogo, e a venda (e a nota) precisam dele. Cadastre a OS com o serviço do catálogo.' },
   SERVICE_ORDER_BILLING_TOTAL_MISMATCH: { status: 409, message: 'O total calculado para a venda não bate com o total da ordem de serviço. Nada foi faturado; acione o suporte.' },
   SERVICE_ORDER_BILLING_TERMS_INVALID: { status: 400, message: 'Condição de pagamento inválida: de 1 a 120 parcelas, intervalo de 0 a 365 dias, forma de pagamento da lista e primeiro vencimento AAAA-MM-DD (não antes de hoje).' },
+  SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED: { status: 422, message: 'A OS tem peça e a empresa tem mais de uma natureza de operação de NF-e. Escolha a "Natureza da operação da peça" na prévia do faturamento, confira e confirme.' },
+  SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID: { status: 422, message: 'A natureza da operação escolhida não é uma regra de NF-e (venda normal) vigente hoje nesta empresa. Abra a prévia de novo e escolha uma natureza da lista.' },
 } as const satisfies Record<string, { status: number; message: string }>;
 
 export type ServiceOrderBillingErrorCode = keyof typeof BILLING_ERRORS;
@@ -106,6 +111,36 @@ export interface BilledSale {
   totalCents: number;
 }
 
+/** Regra de operação da C2 como o faturamento a lê (só o que decide a natureza da nota de produto). */
+export interface BillingOperationRule {
+  id: string;
+  name: string;
+  documentType: string;
+  purpose: string;
+}
+
+/**
+ * Porta de leitura das regras de operação (C2) da empresa, vigentes na data (AAAA-MM-DD). O app liga ao
+ * `FiscalProfileService.listOperationRules` (lido fora de transação, antes da transação do faturamento); a F5 não altera o
+ * módulo fiscal.
+ */
+export interface ServiceOrderBillingOperationRulesPort {
+  list(scope: { tenantId: string; companyId: string }, date: string): Promise<readonly BillingOperationRule[]>;
+}
+
+export type BillingFiscalOperationOption = { id: string; name: string };
+
+/**
+ * Natureza da operação da nota de produto (a NF-e da peça). `options`: as regras NORMAIS de NF-e vigentes hoje (a mesma
+ * lista que o compositor da nota considera); `required`: há mais de uma (sem escolha, a NF-e da peça não sai); `chosen`: a
+ * escolhida (ou a única, pré-escolhida). `null` na prévia = a OS não tem peça.
+ */
+export interface ProductFiscalOperation {
+  required: boolean;
+  options: BillingFiscalOperationOption[];
+  chosen: BillingFiscalOperationOption | null;
+}
+
 export interface ServiceOrderBillingPreview {
   orderId: string;
   number: string;
@@ -117,15 +152,24 @@ export interface ServiceOrderBillingPreview {
   paymentTerms: NormalizedTerms;
   /** Estimadas: datas derivadas do dia (recalculadas no faturar); valores = total dividido pela venda (sobra na 1ª). */
   installments: SalesInstallment[];
+  /** F5-J2-FIX: natureza da operação da peça (decisão da pessoa; entra no previewHash). `null`: OS sem peça. */
+  productFiscalOperation: ProductFiscalOperation | null;
   previewHash: string;
   /** OS já faturada: a venda dela (link na tela). */
   billedSale: BilledSale | null;
+}
+
+export interface ServiceOrderBillingPreviewOptions {
+  /** Regra de operação de NF-e escolhida para a peça (uuid). */
+  fiscalOperationRuleId?: string | undefined;
 }
 
 export interface ServiceOrderBillInput {
   previewHash: string;
   idempotencyKey: string;
   paymentTerms?: ServiceOrderPaymentTerms | undefined;
+  /** F5-J2-FIX: a mesma regra escolhida na prévia (obrigatória com peça e mais de uma regra de NF-e). */
+  fiscalOperationRuleId?: string | undefined;
 }
 
 export interface ServiceOrderBillResult {
@@ -144,6 +188,11 @@ export interface BillingSaleRequest {
   installments: readonly SalesInstallment[];
   /** Chave da venda derivada da OS (a mesma OS = a mesma chave). */
   idempotencyKey: string;
+  /**
+   * F5-J2-FIX: natureza da operação da nota de produto. `nature` = nome da regra (a venda guarda em
+   * `fiscalOperationNature`, como a tela de Vendas); `ruleId` só quando a venda não tem serviço (ver `saleFiscalOperation`).
+   */
+  fiscalOperation: { nature: string; ruleId: string | null } | null;
 }
 
 /**
@@ -161,6 +210,11 @@ export interface ServiceOrderBillingDependencies<Tx> {
   sales: ServiceOrderBillingSalePort<Tx>;
   /** Padrão: o relógio da OS. A data de emissão e os vencimentos são o dia de São Paulo dele. */
   clock?: ServiceOrderClock;
+  /**
+   * F5-J2-FIX: regras de operação da C2 (natureza da operação da peça). Sem a porta, nenhuma natureza é oferecida nem
+   * gravada (o comportamento anterior; a nota resolve a regra sozinha ou aponta a lacuna).
+   */
+  operationRules?: ServiceOrderBillingOperationRulesPort;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -228,14 +282,74 @@ function installmentsFor(totalCents: number, terms: NormalizedTerms, today: stri
   }
 }
 
-/** Hash da prévia: a OS como foi vista (id, versão, cliente, linhas, total) e a condição escolhida (HKDF-SHA256). */
-function previewHashOf(row: OrderRow, lines: readonly ServiceOrderBillingLine[], totalCents: number, terms: NormalizedTerms): string {
+/**
+ * Hash da prévia: a OS como foi vista (id, versão, cliente, linhas, total), a condição escolhida e a natureza da operação da
+ * peça escolhida (id e nome) — tudo o que a pessoa decide (HKDF-SHA256).
+ */
+function previewHashOf(row: OrderRow, lines: readonly ServiceOrderBillingLine[], totalCents: number, terms: NormalizedTerms,
+  fiscal: ProductFiscalOperation | null): string {
   return fingerprintText(canonicalServiceOrderJson({
     purpose: 'os-faturamento:v1', orderId: row.id, version: row.version, customerPartyId: row.customerPartyId, totalCents,
     lines: lines.map((line) => ({ id: line.serviceOrderItemId, kind: line.kind, itemId: line.itemId, qtyMilli: line.qtyMilli, unitPriceCents: line.unitPriceCents,
       discountCents: line.discountCents, totalCents: line.totalCents })),
     terms,
+    productFiscalOperation: fiscal?.chosen ? { id: fiscal.chosen.id, name: fiscal.chosen.name } : null,
   }));
+}
+
+/** Nome comparável como o compositor da nota compara (sem acento, sem caixa, espaços únicos). */
+const comparableName = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase().replace(/\s+/gu, ' ');
+
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * Natureza da operação da peça (F5-J2-FIX). Candidatas = as regras NORMAIS de NF-e vigentes hoje da empresa (a mesma lista
+ * em que o compositor da nota procura a regra da NF-e), ordenadas por nome e id. Escolha informada: tem de ser uma delas
+ * (regra de outra empresa, de NFS-e, de devolução, fora da vigência ou inexistente → o MESMO 422, sem revelar qual). Sem
+ * escolha: a única candidata vem pré-escolhida; com mais de uma, `required` (o faturar recusa sem escolha). OS sem peça:
+ * `null` (e a escolha informada é recusada).
+ */
+export function resolveProductFiscalOperation(lines: readonly ServiceOrderBillingLine[], rules: readonly BillingOperationRule[],
+  requestedId: string | undefined): ProductFiscalOperation | null {
+  const hasProduct = lines.some((line) => line.saleItemType === 'produto');
+  const requested = requestedId === undefined ? undefined : requestedId.toLowerCase();
+  if (requested !== undefined && !UUID_TEXT.test(requested)) throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID');
+  if (!hasProduct) {
+    if (requested !== undefined) {
+      throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID', undefined,
+        'A ordem de serviço não tem peça: a natureza da operação da nota de produto não se aplica. Fature sem escolher a natureza.');
+    }
+    return null;
+  }
+  const candidates = rules.filter((rule) => rule.purpose === 'normal' && rule.documentType === 'nfe')
+    .map((rule): BillingFiscalOperationOption => ({ id: rule.id.toLowerCase(), name: rule.name }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  let chosen: BillingFiscalOperationOption | null = null;
+  if (requested !== undefined) {
+    chosen = candidates.find((rule) => rule.id === requested) ?? null;
+    if (!chosen) throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID');
+  } else if (candidates.length === 1) {
+    chosen = candidates[0]!;
+  }
+  // A OS com serviço grava a natureza só pelo nome (ver `saleFiscalOperation`): o nome tem de achar UMA regra de NF-e.
+  const hasService = lines.some((line) => line.saleItemType === 'servico');
+  if (chosen && hasService && candidates.filter((rule) => comparableName(rule.name) === comparableName(chosen!.name)).length > 1) {
+    throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID', undefined,
+      `Há mais de uma regra de NF-e com o nome "${chosen.name.slice(0, 120)}". Dê nomes diferentes às regras em Configurações fiscais › Regras de operação e fature de novo.`);
+  }
+  return { required: candidates.length > 1, options: candidates, chosen };
+}
+
+/**
+ * O que a venda grava (a mesma coluna da tela de Vendas): o NOME da regra em `fiscalOperationNature` e, só quando a venda
+ * não tem serviço, também o id em `fiscalOperationRuleId`. Motivo: o compositor da nota usa a regra gravada por id para
+ * TODOS os modelos da venda; uma regra de NF-e gravada por id recusaria a NFS-e dos serviços ("é de NF-e; para NFS-e,
+ * escolha…"). Pelo nome, a NF-e acha a regra escolhida e a NFS-e segue na sua (a única de NFS-e, ou a de mesmo nome).
+ */
+export function saleFiscalOperation(lines: readonly ServiceOrderBillingLine[], fiscal: ProductFiscalOperation | null): BillingSaleRequest['fiscalOperation'] {
+  if (!fiscal?.chosen) return null;
+  const onlyProducts = lines.every((line) => line.saleItemType === 'produto');
+  return { nature: fiscal.chosen.name, ruleId: onlyProducts ? fiscal.chosen.id : null };
 }
 
 /** Chave da venda derivada da OS: a mesma OS gera sempre a mesma venda (a chave do pedido é a da OS, não da venda). */
@@ -280,16 +394,29 @@ export class ServiceOrderBillingService<Tx> {
     return (await this.core.repository.listAcceptances(tx, ctx, [row.id])).length > 0;
   }
 
-  private build(seen: SeenOrder, terms: NormalizedTerms, today: string): Omit<ServiceOrderBillingPreview, 'billedSale' | 'status'> {
-    const lines = billingLines(seen.content);
+  /**
+   * Natureza da operação da peça: as regras vigentes HOJE (a data de emissão da venda = a data do fato da nota), lidas pela
+   * porta fora de qualquer transação aberta (preparar fora, conferir dentro).
+   */
+  private async fiscalOperation(ctx: ServiceOrderContext, lines: readonly ServiceOrderBillingLine[], requestedId: string | undefined,
+    today: string): Promise<ProductFiscalOperation | null> {
+    const needsRules = lines.some((line) => line.saleItemType === 'produto') && this.deps.operationRules !== undefined;
+    const rules = needsRules ? await this.deps.operationRules!.list({ tenantId: ctx.tenantId, companyId: ctx.companyId }, today) : [];
+    return resolveProductFiscalOperation(lines, rules, requestedId);
+  }
+
+  private build(seen: SeenOrder, lines: ServiceOrderBillingLine[], terms: NormalizedTerms, today: string, fiscal: ProductFiscalOperation | null)
+    : Omit<ServiceOrderBillingPreview, 'billedSale' | 'status'> {
     return {
       orderId: seen.row.id, number: seen.row.number, version: seen.row.version, customerPartyId: seen.row.customerPartyId, lines, totalCents: seen.content.totalCents,
-      paymentTerms: terms, installments: installmentsFor(seen.content.totalCents, terms, today), previewHash: previewHashOf(seen.row, lines, seen.content.totalCents, terms),
+      paymentTerms: terms, installments: installmentsFor(seen.content.totalCents, terms, today), productFiscalOperation: fiscal,
+      previewHash: previewHashOf(seen.row, lines, seen.content.totalCents, terms, fiscal),
     };
   }
 
   /** Prévia do faturamento (sem gravar nada). OS faturada: a prévia traz a venda em `billedSale`. */
-  async preview(ctx: ServiceOrderContext, orderId: string, paymentTerms?: ServiceOrderPaymentTerms): Promise<ServiceOrderBillingPreview> {
+  async preview(ctx: ServiceOrderContext, orderId: string, paymentTerms?: ServiceOrderPaymentTerms,
+    options: ServiceOrderBillingPreviewOptions = {}): Promise<ServiceOrderBillingPreview> {
     const read = await this.core.transaction(ctx, async (tx) => {
       const row = await this.core.loadVisible(tx, ctx, orderId, false);
       const billedSale = row.status === 'faturada' ? await this.deps.sales.findByServiceOrder(tx, ctx, row.id) : null;
@@ -298,7 +425,10 @@ export class ServiceOrderBillingService<Tx> {
     const today = this.today();
     const terms = normalizeBillingTerms(paymentTerms, today);
     if (read.row.status !== 'faturada') this.assertBillable(read.row, read.hasAcceptance);
-    return { ...this.build(read, terms, today), status: read.row.status, billedSale: read.billedSale };
+    const lines = billingLines(read.content);
+    // OS já faturada: a natureza já está na venda (nada a escolher).
+    const fiscal = read.row.status === 'faturada' ? null : await this.fiscalOperation(ctx, lines, options.fiscalOperationRuleId, today);
+    return { ...this.build(read, lines, terms, today, fiscal), status: read.row.status, billedSale: read.billedSale };
   }
 
   /** Fatura a OS (service_orders: aprovar, conferido na rota antes do corpo). */
@@ -315,7 +445,11 @@ export class ServiceOrderBillingService<Tx> {
     const today = this.today();
     const terms = normalizeBillingTerms(input.paymentTerms, today);
     this.assertBillable(seen.row, seen.hasAcceptance);
-    const built = this.build(seen, terms, today);
+    const lines = billingLines(seen.content);
+    // Natureza da operação da peça: escolha inválida (422) ou ausente com mais de uma regra de NF-e (422) antes do hash.
+    const fiscal = await this.fiscalOperation(ctx, lines, input.fiscalOperationRuleId, today);
+    if (fiscal?.required && fiscal.chosen === null) throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED', { options: fiscal.options.length });
+    const built = this.build(seen, lines, terms, today, fiscal);
     if (typeof input.previewHash !== 'string' || !HASH.test(input.previewHash) || input.previewHash !== built.previewHash) {
       throw new ServiceOrderBillingError('SERVICE_ORDER_PREVIEW_STALE', { version: seen.row.version });
     }
@@ -324,7 +458,7 @@ export class ServiceOrderBillingService<Tx> {
     // 2. Leituras de Vendas sem transação aberta (pessoa, itens do catálogo, tabela de preço, configuração).
     const prepared = await this.deps.sales.prepare(ctx, {
       serviceOrderId: seen.row.id, serviceOrderNumber: seen.row.number, customerPartyId: seen.row.customerPartyId, issueDate: today, lines: built.lines,
-      installments: built.installments, idempotencyKey: serviceOrderSaleKey(seen.row.id),
+      installments: built.installments, idempotencyKey: serviceOrderSaleKey(seen.row.id), fiscalOperation: saleFiscalOperation(built.lines, fiscal),
     });
 
     // 3. Uma transação: OS (T1) → venda nova da F2 (crédito, número, recebíveis, comissão) → OS faturada → chave.
@@ -352,8 +486,10 @@ export class ServiceOrderBillingService<Tx> {
     }
   }
 
+  /** A natureza escolhida entra no corpo comparado só quando informada (a chave antiga, sem ela, continua valendo). */
   private fingerprint(input: ServiceOrderBillInput, terms: NormalizedTerms): string {
-    return fingerprintText(canonicalServiceOrderJson({ previewHash: input.previewHash, terms }));
+    const rule = typeof input.fiscalOperationRuleId === 'string' ? { fiscalOperationRuleId: input.fiscalOperationRuleId.toLowerCase() } : {};
+    return fingerprintText(canonicalServiceOrderJson({ previewHash: input.previewHash, terms, ...rule }));
   }
 
   /**

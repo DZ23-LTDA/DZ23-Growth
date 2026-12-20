@@ -93,6 +93,23 @@ export function ServiceOrderDetail({ id }: { id: string }) {
     }
   };
 
+  // F5-J2-FIX: sem exigência de aceite, concluir é em_execucao → aguardando_aceite → concluida (o servidor e o gatilho do banco não
+  // aceitam em_execucao → concluida); cada passo leva a versão que o anterior devolveu.
+  const conclude = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setFailure(null);
+    try {
+      const waiting = await transition.mutateAsync({ to: "aguardando_aceite", expectedVersion: current.version, idempotencyKey: keeper.keyFor(`aguardando_aceite|${current.version}`) });
+      await transition.mutateAsync({ to: "concluida", expectedVersion: waiting.order.version, idempotencyKey: keeper.keyFor(`concluida|${waiting.order.version}`) });
+    } catch (error) {
+      const info = serviceOrderErrorInfo(error, "Não foi possível concluir a OS. Tente de novo.");
+      setFailure(info.stale ? `${info.message} Atualize a página para ver a versão mais recente.` : info.message);
+    } finally {
+      busy.current = false;
+    }
+  };
+
   const actions = (
     <>
       {canEdit && editable ? <Button type="button" variant="outline" onClick={() => setOpen("edit")}>Editar</Button> : null}
@@ -100,7 +117,7 @@ export function ServiceOrderDetail({ id }: { id: string }) {
       {canEdit && (current.status === "aberta" || current.status === "agendada") ? <Button type="button" disabled={transition.isPending} onClick={() => void move("em_execucao")}>Iniciar execução</Button> : null}
       {canEdit && current.status === "em_execucao" && current.acceptanceRequired ? <Button type="button" variant="outline" disabled={transition.isPending} onClick={() => void move("aguardando_aceite")}>Aguardar aceite</Button> : null}
       {canEdit && (current.status === "em_execucao" || current.status === "aguardando_aceite") && needsAcceptance ? <Button type="button" onClick={() => setOpen("accept")}>Registrar aceite do cliente</Button> : null}
-      {canEdit && current.status === "em_execucao" && !current.acceptanceRequired ? <Button type="button" disabled={transition.isPending} onClick={() => void move("concluida")}>Concluir OS</Button> : null}
+      {canEdit && current.status === "em_execucao" && !current.acceptanceRequired ? <Button type="button" disabled={transition.isPending} onClick={() => void conclude()}>Concluir OS</Button> : null}
       {canEdit && current.status === "aguardando_aceite" ? <Button type="button" variant="outline" onClick={() => setOpen("return")}>Voltar para execução</Button> : null}
       {canApprove && current.status === "concluida" ? <Button type="button" onClick={() => setOpen("bill")}>Faturar</Button> : null}
       {canCancel && current.status !== "cancelada" && current.status !== "faturada" ? <Button type="button" variant="outline" onClick={() => setOpen("cancel")}>Cancelar OS</Button> : null}

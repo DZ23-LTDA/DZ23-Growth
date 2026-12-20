@@ -59,6 +59,22 @@ describe("ServiceOrderDetail — ordem de serviço (F5-E5)", () => {
     expect(screen.getByText("Maria Souza")).toBeInTheDocument();
   });
 
+  // F5-J2-FIX: na empresa que NÃO exige aceite, "Concluir OS" mandava em_execucao → concluida, que o servidor (e o gatilho do
+  // banco) recusam — a OS ficava presa em execução, com a peça reservada e sem poder faturar. A saída válida passa pelo
+  // aguardando_aceite (que, sem exigência de aceite, conclui sem assinatura): os dois passos, cada um com a versão nova.
+  it("sem exigência de aceite, \"Concluir OS\" passa por aguardando aceite e conclui (as transições que o servidor aceita)", async () => {
+    const user = userEvent.setup();
+    fake = newFake({ orders: [makeOrder({ status: "em_execucao", acceptanceRequired: false })] });
+    installFake(mockedApi, fake);
+    renderDetail();
+    await user.click(await screen.findByRole("button", { name: "Concluir OS" }));
+    await waitFor(() => expect(posts("/transition")).toHaveLength(2));
+    const [first, second] = posts("/transition").map((call) => call.body as { to: string; expectedVersion: number });
+    expect(first!.to).toBe("aguardando_aceite");
+    expect(second!.to).toBe("concluida");
+    expect(second!.expectedVersion).toBe(first!.expectedVersion + 1);
+  });
+
   it("aceite manda o hash do conteúdo mostrado", async () => {
     const user = userEvent.setup();
     renderDetail();

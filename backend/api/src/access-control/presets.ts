@@ -48,6 +48,10 @@ import {
  * - calendar: agendamentos; ownOnly = os do próprio profissional;
  * - service_orders: view; create abre OS; edit executa (checklist, fotos, apontamento, peças, aceite);
  *   delete cancela; approve fatura; ownOnly = OS em que a pessoa é o técnico OU o vendedor.
+ *
+ * F5-J2-FIX: a 20261213001300 dá products [view] ao operador de caixa, ao técnico e ao estoquista (leitor do Caixa,
+ * serviço de mão de obra da OS, nome do produto na contagem e na conferência) e recria a função de provisionamento com a
+ * matriz inteira.
  */
 export type PresetProfile = {
   readonly name: string;
@@ -201,18 +205,27 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
   operador_caixa: preset('Operador de caixa', false, [
     ['pos', VIEW_CREATE_EDIT, true],
     ['inventory', VIEW],
+    // F5-J2-FIX: vê o catálogo (só ver, como o vendedor) — o Caixa só mostra o leitor de código e a busca de produto
+    // com products.view; sem isso o operador não vendia pelo leitor. A 20261213001300 grava.
+    ['products', VIEW],
   ]),
   // Técnico executa só as OS e os agendamentos em que é o profissional (sem abrir, cancelar nem faturar).
   tecnico: preset('Técnico', false, [
     ['calendar', VIEW_EDIT, true],
     ['inventory', VIEW],
     ['service_orders', VIEW_EDIT, true],
+    // F5-J2-FIX: vê o catálogo (só ver, como o vendedor) — o serviço de mão de obra da OS vem de
+    // GET /api/catalog/items, que exige products.view; sem isso o técnico não apontava a mão de obra.
+    ['products', VIEW],
   ]),
   // Estoquista mantém o estoque (movimento, depósito, lote, contagem) e recebe compra; não aprova inventário
   // nem pedido.
   estoquista: preset('Estoquista', false, [
     ['inventory', VIEW_CREATE_EDIT],
     ['purchases', VIEW_CREATE_EDIT],
+    // F5-J2-FIX: vê o catálogo (só ver, como o vendedor) — sem isso a contagem de inventário e a conferência do
+    // recebimento mostravam todo item como "Produto", sem o nome.
+    ['products', VIEW],
   ]),
 });
 

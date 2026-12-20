@@ -114,7 +114,8 @@ describe('junção F5 onda 6: inventário de acesso e rotas no app real', () => 
     expect(returns).toContain('buildTestApp({}, { ...accessTestMemberData(), purchaseReturns: { backend: f.returnsBackend, audit, now: f.now } })');
     const billing = test('service-order-billing.test.ts');
     expect(billing).not.toContain('registerServiceOrderBillingRoutes');
-    expect(billing).toContain('serviceOrdersBilling: { backend: env.backend, port: env.port, clock: env.clock, audit },');
+    // F5-J2-FIX: a opção ganhou a porta das regras de operação (natureza da peça) em memória; continua sendo a opção do app.
+    expect(billing).toContain('serviceOrdersBilling: { backend: env.backend, port: env.port, clock: env.clock, audit, operationRules: env.operationRules },');
   });
 });
 

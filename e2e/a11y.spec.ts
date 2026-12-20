@@ -55,7 +55,7 @@ test.describe("F1-I2 acessibilidade AA (axe) nas rotas principais", () => {
             project: testInfo.project.name,
             theme,
             branch,
-            path: route.url,
+            url: route.url,
             blockedExternal: [...new Set(external)],
             violations: result.violations.map((violation) => ({
               id: violation.id,

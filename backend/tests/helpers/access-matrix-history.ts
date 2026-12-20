@@ -15,6 +15,8 @@ import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS, type AccessResource, type Preset
  * quadro de compras/estoque/caixa/agenda dos 8 perfis antigos (ADDED_IN_F5A1, CHANGED_IN_F5A1). As
  * migrações de antes da F5 comparam com presetGrantRowsBeforeF5 / PRE_F5_ACCESS_RESOURCES /
  * PRE_F5_PRESET_PROFILE_KEYS (as funções "Before*" já descontam a F5).
+ * F5-J2-FIX: a 20261213001300 dá products [view] ao operador de caixa, ao técnico e ao estoquista (ADDED_IN_F5J2FIX). Os testes da
+ * 20261213000100 comparam com presetGrantRowsAtF5A1 / presetGrantCountsAtF5A1.
  */
 export const F2_ACCESS_RESOURCES = ['suppliers', 'commissions', 'credit_checks', 'data_imports', 'privacy_requests'] as const satisfies readonly AccessResource[];
 
@@ -80,9 +82,36 @@ export const CHANGED_IN_F5A1: ReadonlyArray<{ key: PresetProfileKey; resource: A
   { key: 'comprador', resource: 'purchases', before: { actions: ['view', 'create', 'edit'], ownOnly: false }, after: { actions: ['view', 'create', 'edit', 'delete'], ownOnly: false } },
 ];
 
+/*
+ * F5-J2-FIX: a 20261213001300 acrescenta products [view] ao operador de caixa, ao técnico e ao estoquista (o Caixa só
+ * mostra o leitor com products.view; o serviço de mão de obra da OS vem de GET /api/catalog/items; a contagem e a
+ * conferência do recebimento só mostram o nome do produto com products.view). Cada uma no fim da lista
+ * do perfil. A 20261213000100 (imutável) não as tem: os testes dela comparam com presetGrantRowsAtF5A1.
+ */
+export const ADDED_IN_F5J2FIX: readonly PresetGrantRow[] = [
+  { key: 'operador_caixa', resource: 'products', actions: ['view'], ownOnly: false },
+  { key: 'tecnico', resource: 'products', actions: ['view'], ownOnly: false },
+  { key: 'estoquista', resource: 'products', actions: ['view'], ownOnly: false },
+];
+
+function addedInF5J2Fix(row: { key: string; resource: string }): boolean {
+  return ADDED_IN_F5J2FIX.some((added) => added.key === row.key && added.resource === row.resource);
+}
+
+/** Matriz como a 20261213000100 (F5-A1) gravou, dentro de um conjunto de recursos: a atual sem ADDED_IN_F5J2FIX. */
+export function presetGrantRowsAtF5A1(resources: readonly AccessResource[]): PresetGrantRow[] {
+  return presetGrantRowsWithin(resources).filter((row) => !addedInF5J2Fix(row));
+}
+
+/** Contagem por perfil (os 11) como a 20261213000100 gravou. */
+export function presetGrantCountsAtF5A1(resources: readonly AccessResource[]): Array<[PresetProfileKey, number]> {
+  const rows = presetGrantRowsAtF5A1(resources);
+  return PRESET_PROFILE_KEYS.map((key) => [key, rows.filter((row) => row.key === key).length]);
+}
+
 /** Matriz de antes da F5-A1 (a da F4) dentro de um conjunto de recursos: só os 8 perfis antigos. */
 export function presetGrantRowsBeforeF5(resources: readonly AccessResource[]): PresetGrantRow[] {
-  return presetGrantRowsWithin(resources)
+  return presetGrantRowsAtF5A1(resources)
     .filter((row) => !F5_KEYS.has(row.key) && !F5_SET.has(row.resource))
     .filter((row) => !ADDED_IN_F5A1.some((added) => added.key === row.key && added.resource === row.resource))
     .map((row) => {

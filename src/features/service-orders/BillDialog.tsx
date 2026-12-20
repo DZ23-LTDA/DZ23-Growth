@@ -28,9 +28,11 @@ interface TermsForm {
   intervalDays: string;
   method: PaymentMethod;
   firstDueDate: string;
+  /** Natureza da operação da peça escolhida ("" = nenhuma; o servidor pré-escolhe a única regra). */
+  fiscalOperationRuleId: string;
 }
 
-const DEFAULT_FORM: TermsForm = { installments: "1", intervalDays: "30", method: "a_combinar", firstDueDate: "" };
+const DEFAULT_FORM: TermsForm = { installments: "1", intervalDays: "30", method: "a_combinar", firstDueDate: "", fiscalOperationRuleId: "" };
 
 function termsOf(form: TermsForm): PaymentTerms | null {
   if (!/^\d{1,3}$/u.test(form.installments.trim()) || !/^\d{1,3}$/u.test(form.intervalDays.trim())) return null;
@@ -45,6 +47,9 @@ function termsOf(form: TermsForm): PaymentTerms | null {
  * vinculada a ela. O servidor cria a venda confirmada (a conta a receber nasce no financeiro; a nota sai pela venda). Prévia velha
  * → 409 e "Ver a prévia de novo"; serviço sem catálogo → 422 com a mensagem do servidor; OS cancelada → "Abra outra OS". A chave
  * de repetição nasce com a prévia: faturar duas vezes devolve a mesma venda.
+ * F5-J2-FIX: OS com peça mostra "Natureza da operação da peça" com as regras de NF-e que a PRÉVIA do servidor oferece (sem
+ * pedir `fiscal_setup: ver` a quem fatura); a escolha volta para a prévia (outro previewHash) e vai no faturar. Com mais de uma
+ * regra e sem escolha, "Confirmar faturamento" fica bloqueado com a próxima ação.
  */
 export function BillDialog({ open, onOpenChange, order }: BillDialogProps) {
   if (!open) return null;
@@ -65,7 +70,7 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
   const [nonce, setNonce] = useState(0);
   const [form, setForm] = useState<TermsForm>(DEFAULT_FORM);
   const [applied, setApplied] = useState<{ form: TermsForm; terms: PaymentTerms }>({ form: DEFAULT_FORM, terms: {} });
-  const preview = useBillingPreview(order.id, applied.terms, nonce);
+  const preview = useBillingPreview(order.id, applied.terms, nonce, true, applied.form.fiscalOperationRuleId);
   const bill = useBillServiceOrder(order.id);
   const [keeper] = useState(() => createIdempotencyKeeper("faturar-os"));
   const [problem, setProblem] = useState<ServiceOrderErrorInfo | null>(null);
@@ -75,6 +80,11 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
   const dirty = JSON.stringify(form) !== JSON.stringify(applied.form);
   const data = preview.data;
   const previewProblem = preview.isError ? serviceOrderErrorInfo(preview.error, "Não foi possível montar a prévia do faturamento. Tente de novo.") : null;
+  // Natureza da operação da peça: o servidor diz as opções, a escolhida e se a escolha é obrigatória.
+  const fiscal = data?.productFiscalOperation ?? null;
+  const fiscalMissing = fiscal !== null && fiscal.required && fiscal.chosen === null;
+  const appliedRule = applied.form.fiscalOperationRuleId;
+  const showFiscalHelp = fiscalMissing && !dirty;
 
   const refresh = () => {
     if (formTerms === null) return;
@@ -83,13 +93,14 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
   };
 
   const confirm = async () => {
-    if (!data || dirty || bill.isPending) return;
+    if (!data || dirty || fiscalMissing || bill.isPending) return;
     setProblem(null);
     try {
       const done = await bill.mutateAsync({
         previewHash: data.previewHash,
-        idempotencyKey: keeper.keyFor(`${data.previewHash}|${JSON.stringify(applied.terms)}`),
+        idempotencyKey: keeper.keyFor(`${data.previewHash}|${JSON.stringify(applied.terms)}|${appliedRule}`),
         ...(Object.keys(applied.terms).length > 0 ? { paymentTerms: applied.terms } : {}),
+        ...(appliedRule ? { fiscalOperationRuleId: appliedRule } : {}),
       });
       setResult(done);
     } catch (error) {
@@ -165,6 +176,33 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
           </>
         ) : null}
 
+        {fiscal !== null ? (
+          <fieldset className="space-y-2 rounded-md border border-border p-3">
+            <legend className="px-1 font-medium">Nota da peça (NF-e)</legend>
+            {fiscal.options.length === 0 ? (
+              <p className="text-xs text-muted-foreground">Não há regra de operação de NF-e vigente. O faturamento segue; a nota da peça vai pedir uma regra em Configurações fiscais › Regras de operação.</p>
+            ) : (
+              <>
+                <Field label="Natureza da operação da peça" id="os-bill-natureza">
+                  <select
+                    id="os-bill-natureza"
+                    className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    value={form.fiscalOperationRuleId || (fiscal.required ? "" : (fiscal.chosen?.id ?? ""))}
+                    aria-describedby={showFiscalHelp ? "os-bill-natureza-ajuda" : undefined}
+                    onChange={(event) => setForm({ ...form, fiscalOperationRuleId: event.target.value })}
+                  >
+                    {fiscal.required ? <option value="">Escolha a natureza da operação</option> : null}
+                    {fiscal.options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+                  </select>
+                </Field>
+                {showFiscalHelp ? (
+                  <p id="os-bill-natureza-ajuda" className="text-xs text-danger">A empresa tem mais de uma regra de NF-e: escolha a natureza da operação da peça e atualize a prévia para confirmar.</p>
+                ) : null}
+              </>
+            )}
+          </fieldset>
+        ) : null}
+
         <fieldset className="space-y-3 rounded-md border border-border p-3">
           <legend className="px-1 font-medium">Condição de pagamento</legend>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -181,7 +219,7 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
           {dirty ? (
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" size="sm" variant="outline" disabled={formTerms === null} onClick={refresh}>Atualizar a prévia</Button>
-              <span className="text-xs text-muted-foreground">Atualize a prévia para conferir as parcelas antes de confirmar.</span>
+              <span className="text-xs text-muted-foreground">Atualize a prévia para conferir as parcelas e a natureza da operação antes de confirmar.</span>
             </div>
           ) : null}
         </fieldset>
@@ -198,7 +236,7 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
       </div>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>Voltar</Button>
-        <Button type="button" disabled={!data || dirty || bill.isPending} aria-busy={bill.isPending} onClick={() => void confirm()}>
+        <Button type="button" disabled={!data || dirty || fiscalMissing || bill.isPending} aria-busy={bill.isPending} onClick={() => void confirm()}>
           {bill.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           Confirmar faturamento
         </Button>

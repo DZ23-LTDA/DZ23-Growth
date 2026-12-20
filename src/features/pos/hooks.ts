@@ -156,6 +156,9 @@ export function useLocalQueue() {
     },
     retry: false,
     refetchInterval: 15_000,
+    // F5-J2-FIX: a fila é do aparelho (IndexedDB), não da rede: sem internet a leitura tem de rodar (o padrão "online" do TanStack
+    // pausava a consulta e o selo ficava em "Sem internet" sem a contagem da fila).
+    networkMode: "always",
   });
 }
 

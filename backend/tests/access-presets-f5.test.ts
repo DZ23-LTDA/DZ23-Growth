@@ -102,11 +102,15 @@ const EXPECTED_F5: Readonly<Record<PresetProfileKey, Expected>> = {
   },
 };
 
-/** Presets novos: o quadro inteiro (nenhum recurso fora da F5, além do que o plano lista). */
+/**
+ * Presets novos: o quadro inteiro (nenhum recurso fora da F5, além do que o plano lista). F5-J2-FIX: operador de caixa,
+ * técnico e estoquista veem o catálogo (products só ver) — o leitor do Caixa, o serviço de mão de obra da OS e o nome do
+ * produto na contagem e na conferência do recebimento dependem dele.
+ */
 const EXPECTED_NEW_PRESETS: Readonly<Record<'operador_caixa' | 'tecnico' | 'estoquista', { name: string; grants: Expected }>> = {
-  operador_caixa: { name: 'Operador de caixa', grants: EXPECTED_F5.operador_caixa },
-  tecnico: { name: 'Técnico', grants: EXPECTED_F5.tecnico },
-  estoquista: { name: 'Estoquista', grants: EXPECTED_F5.estoquista },
+  operador_caixa: { name: 'Operador de caixa', grants: { ...EXPECTED_F5.operador_caixa, products: { actions: ['view'] } } },
+  tecnico: { name: 'Técnico', grants: { ...EXPECTED_F5.tecnico, products: { actions: ['view'] } } },
+  estoquista: { name: 'Estoquista', grants: { ...EXPECTED_F5.estoquista, products: { actions: ['view'] } } },
 };
 
 function grantsIn(key: PresetProfileKey, resources: readonly string[]): Expected {

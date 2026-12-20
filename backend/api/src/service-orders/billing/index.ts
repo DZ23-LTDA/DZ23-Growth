@@ -56,6 +56,9 @@ export function salesServiceBillingPort(sales: SalesService<unknown>, options: {
         origin: 'ordem_servico',
         serviceOrderId: request.serviceOrderId,
         idempotencyKey: request.idempotencyKey,
+        // F5-J2-FIX: a natureza da operação escolhida no faturamento (a mesma coluna que a tela de Vendas preenche).
+        ...(request.fiscalOperation ? { fiscalOperationNature: request.fiscalOperation.nature } : {}),
+        ...(request.fiscalOperation?.ruleId ? { fiscalOperationRuleId: request.fiscalOperation.ruleId } : {}),
       });
     },
     async confirm(tx: unknown, ctx: ServiceOrderContext, prepared: unknown) {

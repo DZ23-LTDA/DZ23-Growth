@@ -80,6 +80,18 @@ describe("ReceiptForm — conferência, divergências e entrada no estoque (F5-F
     expect(body.lines[0]).toMatchObject({ orderLineId: ORDER_LINE.id, productId: PRODUTO_FARINHA, qtyMilli: 3000, unitPriceCents: 1000, conversionFactor4: 10000 });
   });
 
+  // F5-J2-FIX: o e2e achou o estoquista (perfil pronto sem o cadastro de produtos) conferindo um recebimento em que TODO item se
+  // chamava "Produto" — com dois itens não dá para saber qual quantidade é de qual. O nome vem do próprio item do pedido.
+  it("sem ver o cadastro de produtos (estoquista), a conferência usa o nome do item do pedido", async () => {
+    mocks.access.options = { deny: ["products", "suppliers"] };
+    setup(makeReceipt({ purchaseOrderId: ORDER.id, status: "rascunho" }));
+    const table = await screen.findByRole("table", { name: "Conferência dos itens" });
+    expect(await within(table).findByLabelText("Quantidade recebida de Farinha de trigo")).toBeInTheDocument();
+    expect(within(table).getByText("Farinha de trigo")).toBeInTheDocument();
+    // "Produto" fica só no cabeçalho da coluna, nunca como nome de item.
+    expect(within(table).queryByRole("cell", { name: "Produto" })).toBeNull();
+  });
+
   it("G-03: editar depois da prévia desliga a prévia e a confirmação até salvar de novo", async () => {
     const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
     setup(receipt);

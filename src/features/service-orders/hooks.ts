@@ -93,11 +93,12 @@ export function useAcceptancePreview(id: string, nonce: number) {
   });
 }
 
-export function useBillingPreview(id: string, terms: PaymentTerms, nonce: number, enabled = true) {
+/** Prévia do faturamento; `fiscalOperationRuleId` ("" = nenhuma) é a natureza da operação da peça escolhida (entra no hash). */
+export function useBillingPreview(id: string, terms: PaymentTerms, nonce: number, enabled = true, fiscalOperationRuleId = "") {
   const companyId = useOsCompanyId();
   return useQuery({
-    queryKey: serviceOrderKeys.billingPreview(companyId, id, terms, nonce),
-    queryFn: () => getBillingPreview(id, terms),
+    queryKey: serviceOrderKeys.billingPreview(companyId, id, terms, nonce, fiscalOperationRuleId),
+    queryFn: () => getBillingPreview(id, terms, fiscalOperationRuleId || undefined),
     retry: false,
     staleTime: Infinity,
     gcTime: 0,
@@ -203,7 +204,7 @@ export const useCancelLabor = (id: string) =>
 export const useReturnPart = (id: string) => useOsMutation((input: PartReturnInput) => returnServiceOrderPart(id, input));
 
 export const useBillServiceOrder = (id: string) =>
-  useOsMutation((input: { previewHash: string; idempotencyKey: string; paymentTerms?: PaymentTerms }) => billServiceOrder(id, input));
+  useOsMutation((input: Parameters<typeof billServiceOrder>[1]) => billServiceOrder(id, input));
 
 /** Link curto (assinado) de uma foto: abre em outra aba. */
 export function useOpenAttachment(id: string) {

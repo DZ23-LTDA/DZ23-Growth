@@ -228069,11 +228069,11 @@
             }
           },
           "422": {
-            "description": "422: Item sem catálogo, OS sem itens ou cliente que não é cliente ativo em Vendas",
+            "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "422: Item sem catálogo, OS sem itens ou cliente que não é cliente ativo em Vendas",
+                  "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista",
                   "type": "object",
                   "required": [
                     "success",
@@ -228101,7 +228101,8 @@
                           "type": "string",
                           "enum": [
                             "SERVICE_ORDER_BILLING_EMPTY",
-                            "SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT"
+                            "SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT",
+                            "SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID"
                           ]
                         },
                         "message": {
@@ -228479,11 +228480,11 @@
             }
           },
           "422": {
-            "description": "422: Item sem catálogo, OS sem itens ou cliente que não é cliente ativo em Vendas",
+            "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "422: Item sem catálogo, OS sem itens ou cliente que não é cliente ativo em Vendas",
+                  "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista",
                   "type": "object",
                   "required": [
                     "success",
@@ -228512,6 +228513,8 @@
                           "enum": [
                             "SERVICE_ORDER_BILLING_EMPTY",
                             "SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT",
+                            "SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID",
+                            "SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED",
                             "SALES_PARTY_NOT_FOUND",
                             "SALES_PARTY_NOT_CUSTOMER",
                             "SALES_ITEM_NOT_FOUND",

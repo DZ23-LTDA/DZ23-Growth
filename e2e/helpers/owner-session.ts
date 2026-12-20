@@ -2,6 +2,8 @@ import type { BrowserContext, Page, Route } from "@playwright/test";
 import { ACCESS_ACTIONS, ACCESS_RESOURCES } from "../../backend/shared/src/access-control";
 import type { BusinessBranch } from "../../backend/shared/src/business-branch";
 import { missionSetFor } from "../../backend/shared/src/onboarding-missions";
+// F5-J2 (triagem T4 da J1): a mesma chave da tela do Caixa, sem cópia à mão (módulo sem importações, lido também pelos scripts).
+import { posLastShiftStorageKey } from "../../src/features/pos/storage-keys";
 import { F5_TERMINAL_ID, f5FixtureFor } from "./f5-fixtures";
 import { F5_SEED_SHIFT_ID } from "./f5-seed";
 import { fiscalFixtureFor } from "./fiscal-fixtures";
@@ -197,7 +199,7 @@ export async function prepareOwnerSession(
   // F5-J1: o Caixa lembra, neste aparelho, o último turno de cada terminal; o do seed (já fechado) aparece nas abas Vendas do turno e Turno.
   await context.addInitScript(([key, shiftId]: string[]) => {
     localStorage.setItem(key, shiftId);
-  }, [`dz23-pdv:ultimo-turno:${COMPANY_A.id}:${F5_TERMINAL_ID}`, F5_SEED_SHIFT_ID]);
+  }, [posLastShiftStorageKey(COMPANY_A.id, F5_TERMINAL_ID), F5_SEED_SHIFT_ID]);
   return external;
 }
 

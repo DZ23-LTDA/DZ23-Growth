@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { InMemoryCatalogRepository } from '../../api/src/catalog/index.js';
+import { FiscalProfileService, inMemoryFiscalProfileBackend } from '../../api/src/fiscal/profile/index.js';
 import { createInMemorySalesInventoryAdapter } from '../../api/src/inventory/sales-inventory.adapter.js';
 import { InMemoryPartiesRepository } from '../../api/src/parties/index.js';
 import { InMemoryPricingRepository } from '../../api/src/pricing/index.js';
@@ -22,6 +23,7 @@ import { RecordingCommissionsPort, RecordingReceivablesPort } from './sales-test
 
 import type { InventoryScope } from '../../api/src/inventory/ledger/index.js';
 import type { InMemorySalesTransaction } from '../../api/src/sales/in-memory-sales.repository.js';
+import type { ServiceOrderBillingOperationRulesPort } from '../../api/src/service-orders/billing/index.js';
 
 export type FaturamentoMemoria = Awaited<ReturnType<typeof createFaturamentoMemoria>>;
 
@@ -47,7 +49,11 @@ export async function createFaturamentoMemoria(scope: InventoryScope) {
     today: () => '2026-12-14',
   });
   const port = salesServiceBillingPort<unknown, InMemorySalesTransaction>(sales, { salesTx: () => SALES_TX });
-  const billing = createServiceOrderBillingService<unknown>({ module: env.module, sales: port, clock: env.clock });
+  // F5-J2-FIX (natureza da operação da peça): as regras de operação da C2 REAIS (serviço fiscal em memória), lidas pela porta
+  // do faturamento. Sem regra instalada, a OS fatura como antes (a nota resolve a regra sozinha ou aponta a lacuna).
+  const fiscalProfiles = new FiscalProfileService({ backend: inMemoryFiscalProfileBackend({ clock: env.clock }), clock: env.clock });
+  const operationRules: ServiceOrderBillingOperationRulesPort = { list: (ruleScope, date) => fiscalProfiles.listOperationRules(ruleScope, date) };
+  const billing = createServiceOrderBillingService<unknown>({ module: env.module, sales: port, clock: env.clock, operationRules });
   const location = randomUUID();
   env.addLocation({ id: location, code: 'PRINCIPAL', isDefaultForSales: true });
 
@@ -71,5 +77,13 @@ export async function createFaturamentoMemoria(scope: InventoryScope) {
     return item.id;
   }
 
-  return { ...env, parties, catalog, pricing, salesRepository, store, receivables, commissions, inventory, sales, port, billing, location, customer, catalogItem };
+  /** Instala as regras de operação padrão da C2 na empresa (duas de NF-e normal: "Venda de mercadoria" e "de produção própria"). */
+  async function installDefaultRules(ruleScope: InventoryScope = scope): Promise<void> {
+    await fiscalProfiles.installDefaultOperationRules({ scope: ruleScope, actorId: 'dono-1', audit: async () => undefined });
+  }
+
+  return {
+    ...env, parties, catalog, pricing, salesRepository, store, receivables, commissions, inventory, sales, port, billing, location, customer, catalogItem,
+    fiscalProfiles, operationRules, installDefaultRules,
+  };
 }

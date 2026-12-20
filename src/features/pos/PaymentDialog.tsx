@@ -104,8 +104,9 @@ export function PaymentDialog({ open, onOpenChange, totalCents, estimated, offli
     const payments: SalePaymentInput[] = lines.map((line, index) => {
       const amountCents = parsed[index]!.amountCents;
       if (!CARD_METHODS.has(line.method)) return { method: line.method, amountCents };
+      // F5-J2-FIX: parcela só no crédito (o servidor recusa `installments` em qualquer outra forma, FIX-F5-O4); no débito, nada.
       return {
-        method: line.method, amountCents, installments: line.method === "credito" ? line.installments : 1,
+        method: line.method, amountCents, ...(line.method === "credito" ? { installments: line.installments } : {}),
         ...(line.transaction?.status === "aprovada" ? { tefTransactionId: line.transaction.id } : {}),
       };
     });

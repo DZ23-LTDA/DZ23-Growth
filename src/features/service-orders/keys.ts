@@ -14,7 +14,8 @@ export const serviceOrderKeys = {
   templates: (companyId: string) => ["service-orders", companyId, "templates"] as const,
   billedSale: (companyId: string, id: string) => ["service-orders", companyId, "billed-sale", id] as const,
   acceptancePreview: (companyId: string, id: string, nonce: number) => ["service-orders-dialog", companyId, id, "acceptance", nonce] as const,
-  billingPreview: (companyId: string, id: string, terms: PaymentTerms, nonce: number) => ["service-orders-dialog", companyId, id, "billing", terms, nonce] as const,
+  billingPreview: (companyId: string, id: string, terms: PaymentTerms, nonce: number, fiscalOperationRuleId = "") =>
+    ["service-orders-dialog", companyId, id, "billing", terms, fiscalOperationRuleId, nonce] as const,
   catalog: (companyId: string, kind: string, term: string) => ["service-orders", companyId, "catalog", kind, term] as const,
   technicians: (companyId: string) => ["service-orders", companyId, "technicians"] as const,
   parts: (companyId: string, id: string) => ["service-orders", companyId, "parts", id] as const,

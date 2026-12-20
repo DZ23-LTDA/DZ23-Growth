@@ -51,6 +51,7 @@ import { SaleScreen, type SaleOrigin } from "@/features/pos/SaleScreen";
 import { ShiftBar } from "@/features/pos/ShiftBar";
 import { ShiftHistory } from "@/features/pos/ShiftHistory";
 import { ShiftSalesList } from "@/features/pos/ShiftSalesList";
+import { posLastShiftStorageKey, posTerminalStorageKey } from "@/features/pos/storage-keys";
 import { buildPosTabs, isPosTabId, type PosTabId } from "@/features/pos/tabs";
 import { TerminalsSettings } from "@/features/pos/TerminalsSettings";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -66,8 +67,8 @@ import { usePosAdvancedStore } from "@/stores/posAdvancedStore";
  * ---------------------------------------------------------------------------------------------- */
 
 const TAB_PARAM = "aba";
-const terminalKey = (companyId: string) => `dz23-pdv:terminal:${companyId}`;
-const lastShiftKey = (companyId: string, terminalId: string) => `dz23-pdv:ultimo-turno:${companyId}:${terminalId}`;
+const terminalKey = posTerminalStorageKey;
+const lastShiftKey = posLastShiftStorageKey;
 
 function readLocal(key: string): string | null {
   try {

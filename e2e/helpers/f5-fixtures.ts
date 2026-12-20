@@ -1,3 +1,4 @@
+import type { Appointment } from "../../src/features/appointments/api";
 import type { AbcReport, BalancesPage, LocationRow, MovementsPage, ReplenishmentReport, TurnoverReport } from "../../src/features/inventory/api";
 import type { PurchaseOrder } from "../../src/features/purchases/api";
 import type { PosTerminal, Shift } from "../../src/features/pos/api";
@@ -14,8 +15,9 @@ import {
  * F5-J1: dados fictícios da F5 na API simulada dos e2e (o "seed" das telas novas): um depósito, um produto com saldo e custo, um pedido de
  * compra, uma ordem de serviço e um turno de caixa já fechado. Tudo é dado SINTETICO de teste: nenhum valor é calculado aqui além do que
  * o servidor devolveria pronto (total, saldo, custo médio) e nada vai a um serviço de verdade. Dinheiro em centavos, quantidade em
- * milésimos. Cada resposta segue o contrato que a tela lê (o tipo vem da própria camada de API da tela, então contrato que mudar quebra
- * a compilação aqui, não o e2e).
+ * milésimos. As ENTIDADES (depósito, saldo, pedido, terminal, turno, OS, agendamento) são tipadas com os tipos da própria camada de API
+ * da tela, então mudar o formato delas quebra a compilação aqui; os envelopes (`{ items }`, `{ order }`, `{ orders, total, counts }`,
+ * `{ appointments }`, `{ shift, closing }`) são literais e só as chaves principais são conferidas por `src/test/e2e-main-routes.test.ts`.
  */
 
 export const F5_TERMINAL_ID = "11111111-0000-4000-8000-0000000000f5";
@@ -98,8 +100,11 @@ const SERVICE_ORDER_DETAIL: ServiceOrderDetail = { ...SERVICE_ORDER, technicianN
 const SERVICE_ORDER_STATUS_KEYS = ["aberta", "agendada", "em_execucao", "aguardando_aceite", "concluida", "faturada", "cancelada"] as const;
 const SERVICE_ORDER_COUNTS = Object.fromEntries(SERVICE_ORDER_STATUS_KEYS.map((status) => [status, status === "aberta" ? 1 : 0]));
 
-/** Data AAAA-MM-DD do instante `from` que a agenda manda ("início do dia" em horário de Brasília). */
-function appointmentFor(from: string | null) {
+/**
+ * Agendamento SINTETICO que cai ao meio-dia (horário de Brasília) do dia de `from`: a agenda manda `from` = início do dia em Brasília
+ * (03:00Z), e 03:00Z + 12 h = 15:00Z = 12:00 BRT, dentro do expediente; dura 1 h.
+ */
+function appointmentFor(from: string | null): Appointment {
   const start = from ? new Date(from) : new Date(STAMP);
   const startsAt = new Date(start.getTime() + 12 * 3_600_000).toISOString();
   const endsAt = new Date(start.getTime() + 13 * 3_600_000).toISOString();

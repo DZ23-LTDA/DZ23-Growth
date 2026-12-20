@@ -5,6 +5,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { FiscalProfileService, postgresFiscalProfileBackend } from '../fiscal/profile/index.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
@@ -18,16 +19,20 @@ import type { AccessAction, AccessResource, EffectiveAccess } from '../access-co
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { SalesStore } from '../sales/sales.service.js';
 import type { SalesPluginDependencies } from './sales.js';
-import type { ServiceOrderBillingErrorCode, ServiceOrderBillingSalePort } from '../service-orders/billing/index.js';
+import type { ServiceOrderBillingErrorCode, ServiceOrderBillingOperationRulesPort, ServiceOrderBillingSalePort } from '../service-orders/billing/index.js';
 import type { ServiceOrderBackend, ServiceOrderClock, ServiceOrderContext, ServiceOrderErrorCode } from '../service-orders/index.js';
 
 /**
  * F5-E4: faturamento da ordem de serviço pela venda (`/api/service-orders/:id/billing...`).
  *
- *   GET  /api/service-orders/:id/billing/preview?installments=&intervalDays=&method=&firstDueDate=   service_orders: aprovar
- *        prévia (linhas da venda, total da OS, parcelas do servidor, previewHash; OS faturada traz a venda)
- *   POST /api/service-orders/:id/billing   { previewHash, idempotencyKey, paymentTerms? }             service_orders: aprovar
- *        fatura: venda de origem ordem_servico confirmada (conta a receber da F3), OS faturada; 201 (200 na repetição)
+ *   GET  /api/service-orders/:id/billing/preview?installments=&intervalDays=&method=&firstDueDate=&fiscalOperationRuleId=
+ *        service_orders: aprovar — prévia (linhas da venda, total da OS, parcelas do servidor, natureza da operação da peça
+ *        `productFiscalOperation` com as regras de NF-e vigentes, previewHash; OS faturada traz a venda)
+ *   POST /api/service-orders/:id/billing   { previewHash, idempotencyKey, paymentTerms?, fiscalOperationRuleId? }
+ *        service_orders: aprovar — fatura: venda de origem ordem_servico confirmada (conta a receber da F3) com a natureza
+ *        da operação escolhida, OS faturada; 201 (200 na repetição)
+ *   F5-J2-FIX: as opções de natureza vêm na própria prévia (lidas no servidor pela porta das regras de operação da C2), então
+ *   quem fatura NÃO precisa de `fiscal_setup: ver` para escolher; a lista é só id e nome das regras normais de NF-e.
  *
  * Ordem (padrão da F4): sessão (401) → empresa → RBAC `workspace:data:*` → perfil `service_orders: aprovar` (403 ACCESS_*) —
  * no `preValidation`, ANTES do corpo e de qualquer leitura — → zod (400) → serviço (unidade da sessão: o dono vê todas, os
@@ -46,6 +51,11 @@ export type ServiceOrderBillingPluginDependencies = {
   clock?: ServiceOrderClock;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, a escrita é recusada (503). */
   audit?: AuditSink;
+  /**
+   * F5-J2-FIX: regras de operação da C2 (natureza da operação da peça). Padrão: o `FiscalProfileService` sobre o Postgres
+   * (`listOperationRules`, só leitura, fora da transação do faturamento).
+   */
+  operationRules?: ServiceOrderBillingOperationRulesPort;
 };
 
 class ServiceOrderBillingValidationError extends Error {
@@ -75,11 +85,15 @@ const idParams = z.object({ id: UUID }).strict();
 const termsBody = z.object({
   installments: z.number().int().min(1).max(120).optional(), intervalDays: z.number().int().min(0).max(365).optional(), method: METHOD.optional(), firstDueDate: DATE.optional(),
 }).strict();
-const termsQuery = z.object({
+const previewQuery = z.object({
   installments: z.coerce.number().int().min(1).max(120).optional(), intervalDays: z.coerce.number().int().min(0).max(365).optional(), method: METHOD.optional(),
   firstDueDate: DATE.optional(),
+  // F5-J2-FIX: natureza da operação da peça (regra de operação normal de NF-e da empresa).
+  fiscalOperationRuleId: UUID.optional(),
 }).strict();
-const billBody = z.object({ previewHash: z.string().regex(/^[0-9a-f]{64}$/u), idempotencyKey: KEY, paymentTerms: termsBody.optional() }).strict();
+const billBody = z.object({
+  previewHash: z.string().regex(/^[0-9a-f]{64}$/u), idempotencyKey: KEY, paymentTerms: termsBody.optional(), fiscalOperationRuleId: UUID.optional(),
+}).strict();
 
 /* ------------------------------------------------------------------------------------------------
  * OpenAPI: os erros de CADA operação (status pelo próprio código)
@@ -119,8 +133,8 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 
 const NOT_FOUND = 'Ordem de serviço não encontrada nesta empresa (ou fora dos seus, ou de unidade fora do seu alcance)';
 const PREVIEW_CODES: readonly AnyCode[] = ['SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_ACCEPTANCE_REQUIRED', 'SERVICE_ORDER_NOT_BILLABLE', 'SERVICE_ORDER_BILLING_EMPTY',
-  'SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT', 'SERVICE_ORDER_BILLING_TOTAL_MISMATCH', 'SERVICE_ORDER_BILLING_TERMS_INVALID'];
-const BILL_CODES: readonly AnyCode[] = [...PREVIEW_CODES, 'SERVICE_ORDER_IDEMPOTENCY_KEY_INVALID', 'SERVICE_ORDER_IDEMPOTENCY_CONFLICT', 'SERVICE_ORDER_PREVIEW_STALE',
+  'SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT', 'SERVICE_ORDER_BILLING_TOTAL_MISMATCH', 'SERVICE_ORDER_BILLING_TERMS_INVALID', 'SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID'];
+const BILL_CODES: readonly AnyCode[] = [...PREVIEW_CODES, 'SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED', 'SERVICE_ORDER_IDEMPOTENCY_KEY_INVALID', 'SERVICE_ORDER_IDEMPOTENCY_CONFLICT', 'SERVICE_ORDER_PREVIEW_STALE',
   'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_INVALID_TRANSITION', 'SALES_PARTY_NOT_FOUND', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_ITEM_NOT_FOUND', 'SALES_ITEM_INACTIVE',
   'CREDIT_LIMIT_EXCEEDED', 'SALES_SERVICE_ORDER_ALREADY_BILLED'];
 
@@ -134,7 +148,8 @@ function responsesFor(codes: readonly AnyCode[], write: boolean) {
       'O perfil de acesso não permite faturar ordens de serviço (aprovar), ou só as suas'),
     404: errorEnvelope(404, codesWith(404), NOT_FOUND),
     409: errorEnvelope(409, codesWith(409), 'OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido ou limite de crédito'),
-    422: errorEnvelope(422, codesWith(422), 'Item sem catálogo, OS sem itens ou cliente que não é cliente ativo em Vendas'),
+    422: errorEnvelope(422, codesWith(422),
+      'Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista'),
   };
   if (write) {
     response[201] = { description: 'Faturada', type: 'object', additionalProperties: true };
@@ -207,7 +222,11 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
     });
     return salesServiceBillingPort<unknown>(service);
   })();
-  const billing = createServiceOrderBillingService<unknown>({ module, sales: port, clock });
+  const operationRules = dependencies.operationRules ?? (() => {
+    const profiles = new FiscalProfileService({ backend: postgresFiscalProfileBackend(app.database), clock });
+    return { list: (scope, date) => profiles.listOperationRules(scope, date) } satisfies ServiceOrderBillingOperationRulesPort;
+  })();
+  const billing = createServiceOrderBillingService<unknown>({ module, sales: port, clock, operationRules });
   const sink = dependencies.audit ?? auditSinkOf(app);
 
   const contextOf = async (request: FastifyRequest, write: boolean): Promise<ServiceOrderContext> => {
@@ -233,9 +252,9 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
     preValidation: gate('workspace:data:read'),
   }, async (request) => {
     const { id } = parse(idParams, request.params);
-    const terms = parse(termsQuery, request.query);
+    const { fiscalOperationRuleId, ...terms } = parse(previewQuery, request.query);
     const ctx = await contextOf(request, false);
-    return successResponse(await billing.preview(ctx, id, terms), request.id);
+    return successResponse(await billing.preview(ctx, id, terms, { fiscalOperationRuleId }), request.id);
   });
 
   app.post('/api/service-orders/:id/billing', {

@@ -12,7 +12,8 @@ import {
   F5_PRESET_PROFILE_KEYS,
   PRE_F5_ACCESS_RESOURCES,
   PRE_F5_PRESET_PROFILE_KEYS,
-  presetGrantCountsWithin,
+  presetGrantCountsAtF5A1,
+  presetGrantRowsAtF5A1,
   presetGrantRowsWithin,
 } from './helpers/access-matrix-history.js';
 import { F5_DOWN_GUARD, F5_DOWN_MARKER } from './helpers/f5-down-transacao.js';
@@ -76,11 +77,14 @@ function presetNames(text: string): string[][] {
   return [...text.matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1]!, match[2]!]);
 }
 
-/** Concessões que a F5-A1 acrescenta aos perfis prontos: service_orders, ADDED_IN_F5A1 e tudo dos presets novos. */
+/**
+ * Concessões que a F5-A1 acrescenta aos perfis prontos: service_orders, ADDED_IN_F5A1 e tudo dos presets novos.
+ * F5-J2-FIX: a base é a matriz como a F5-A1 gravou (sem ADDED_IN_F5J2FIX, que a 20261213001300 acrescenta).
+ */
 function f5Backfill() {
   const f5Resources = new Set<string>(F5_ACCESS_RESOURCES);
   const f5Keys = new Set<string>(F5_PRESET_PROFILE_KEYS);
-  return presetGrantRowsWithin(ACCESS_RESOURCES).filter((row) => f5Resources.has(row.resource)
+  return presetGrantRowsAtF5A1(ACCESS_RESOURCES).filter((row) => f5Resources.has(row.resource)
     || f5Keys.has(row.key)
     || ADDED_IN_F5A1.some((added) => added.key === row.key && added.resource === row.resource));
 }
@@ -173,7 +177,8 @@ describe(`migração ${name}`, () => {
       .toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
     expect(fn).toContain("|| ' (perfil pronto)'");
     const values = block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
-    expect(grantRows(values)).toEqual(presetGrantRowsWithin(ACCESS_RESOURCES));
+    // F5-J2-FIX: a matriz como a F5-A1 gravou (a 20261213001300 recria a função com ADDED_IN_F5J2FIX).
+    expect(grantRows(values)).toEqual(presetGrantRowsAtF5A1(ACCESS_RESOURCES));
   });
 
   it('a conferência final falha fechada (CHECKs, contagens, quadro da F5, 11 perfis por empresa, função, dono de toda SECURITY DEFINER)', () => {
@@ -188,7 +193,7 @@ describe(`migração ${name}`, () => {
     }
     const counts = block(check, 'JOIN (VALUES', ') AS expected(preset_key, grant_count)');
     const rows = [...counts.matchAll(/\('(\w+)', (\d+)\)/gu)].map((match) => [match[1], Number(match[2])]);
-    expect(rows).toEqual(presetGrantCountsWithin(ACCESS_RESOURCES));
+    expect(rows).toEqual(presetGrantCountsAtF5A1(ACCESS_RESOURCES));
     expect(quotedList(block(check, 'expected_resources text[] := ARRAY[', ']::text[]'))).toEqual([...ACCESS_RESOURCES]);
     expect(quotedList(block(check, 'expected_presets text[] := ARRAY[', ']::text[]'))).toEqual([...PRESET_PROFILE_KEYS]);
     // Quadro da F5 de cada perfil pronto igual a presets.ts (perfil sem a concessão no quadro não pode tê-la).
