@@ -141,12 +141,9 @@ export async function handleGetIntegrationOutboxStatus(
 
 /*
  * FIX-F5-O0 — "só os seus" no caixa antigo (ADR-0008 §2.1/§2.2): o dono do turno é quem o abriu (`created_by` de
- * pos_cash_registers) e a venda tem dono pelo turno. Quem tem a ação só com "só os seus" lê e grava só o próprio turno:
- * caixa atual de outro → null (como sem caixa); fechar, reabrir, vender, sangria/suprimento ou cancelar em turno alheio →
- * 403 ACCESS_OWN_ONLY. Dono, administrador e qualquer concessão sem "só os seus" não leem o dono (nada muda para eles).
- * F5-D2: a leitura do dono antes da transação ficou só como recusa antecipada (preparar fora); a decisão que vale é a do
- * serviço, DENTRO da trava do turno (`ownerOnly` repassado a fechar, reabrir, sangria/suprimento e vender): entre a leitura
- * e a gravação o turno aberto do "Caixa 1" pode ter mudado de dono (fechou e outro operador abriu).
+ * pos_cash_registers). Desde a F5-L1 a escrita antiga responde 410 RESOURCE_MOVED sem ler nada; o dono só é lido no caixa
+ * atual (`handleGetCurrentRegister`): quem tem "caixa: ver" só com "só os seus" recebe o turno de outro operador como null
+ * (como sem caixa). Dono, administrador e qualquer concessão sem "só os seus" não leem o dono (nada muda para eles).
  */
 
 export type PosShiftOwner = { found: boolean; ownerId?: string };
@@ -252,11 +249,6 @@ function owns(request: FastifyRequest, access: EffectiveAccess, action: AccessAc
   return decideAccess(request.actor?.id ?? '', access, { resource: 'pos', action, record }).allowed;
 }
 
-
-/** Turno pelo id: alheio → 403; inexistente segue para o serviço (404 do domínio). */
-
-/** Turno aberto que o serviço vai usar: de outro operador → 403; nenhum aberto segue para o serviço (409 do domínio). */
-
 /** Mesma regra de unidade do repositório do PDV (`visibleUnitCondition`). */
 function visibleUnit(column: AnyPgColumn, scope: PosHandlerScope) {
   if (scope.businessUnitId) return or(isNull(column), eq(column, scope.businessUnitId));
@@ -264,8 +256,6 @@ function visibleUnit(column: AnyPgColumn, scope: PosHandlerScope) {
   if (ids.length > 0) return or(isNull(column), inArray(column, ids));
   return isNull(column);
 }
-
-/** F2-FIX13: como levar a venda do PDV para Vendas (espelho + comissão) ou cancelar o espelho. */
 
 function resolvePosScope(
   request: FastifyRequest,

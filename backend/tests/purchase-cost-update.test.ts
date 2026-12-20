@@ -1,13 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { describe, expect, it, vi } from 'vitest';
 
-import { InMemoryPurchasePayableRepository, PurchaseCostUpdateService, PurchasePayableError, costAlertMessage, costRoseMoreThanTenPercent, increaseBp, percentText, unitCostsByProduct }
-  from '../api/src/purchases/payables/index.js';
+import {
+  InMemoryPurchasePayableRepository, PostgresPurchasePayableRepository, PurchaseCostUpdateService, PurchasePayableError, costAlertMessage, costRoseMoreThanTenPercent, increaseBp,
+  percentText, unitCostsByProduct,
+} from '../api/src/purchases/payables/index.js';
+import { accessTestMemberData, sendAs } from './helpers/access-members.js';
+import { buildTestApp } from './helpers/app.js';
 import { BUYER_APPROVER, P, PURCHASE_SCOPE, accessWith } from './helpers/purchase-fixtures.js';
 import { confirmedReceipt, payableFixture } from './helpers/purchase-payable-fixtures.js';
 import { RP, lineFrom } from './helpers/purchase-receipt-fixtures.js';
 
+import type { SQL } from 'drizzle-orm';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
+import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { PurchaseActorContext } from '../api/src/purchases/purchases.types.js';
 import type { ReceiptLine } from '../api/src/purchases/receipts/receipt.types.js';
 
@@ -136,5 +143,86 @@ describe('F5-C4: último custo no fluxo do recebimento e leitura para a tela', {
       grants: [{ resource: 'inventory', actions: ['view'], ownOnly: false }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
     expect(await f.costs.productCosts(f.ctx('x', inventoryOnly), [P.productB]).catch((error: { statusCode?: number }) => error.statusCode)).toBe(403);
     expect(await f.costs.costAlerts(f.ctx('x', inventoryOnly)).catch((error: { statusCode?: number }) => error.statusCode)).toBe(403);
+  });
+
+  /*
+   * G-12 (triagem O9): o sino mostrava `items.length` (no máximo 100). O servidor passa a devolver `count`, o total dos alertas
+   * que a pessoa vê (mesmo recorte de unidade e de custo da lista), sem depender de `limit`.
+   */
+  it('G-12: count é o total dos alertas visíveis, independente do limit, no mesmo recorte de unidade da lista', async () => {
+    const f = await payableFixture();
+    const seed = async (receiptId: string, productId: string, unit: string | null) => {
+      f.repository.setReceiptUnit(receiptId, unit);
+      expect(await f.repository.insertCostAlert(undefined, PURCHASE_SCOPE, {
+        id: '', productId, receiptId, previousCostCents: 1000, newCostCents: 1500, increaseBp: 5000, createdBy: 'comprador-1',
+      })).toBe(true);
+    };
+    // Três sem unidade e dois da unidade escondida.
+    await seed('aa000000-0000-4000-8000-000000000031', P.productA, null);
+    await seed('aa000000-0000-4000-8000-000000000032', P.productB, null);
+    await seed('aa000000-0000-4000-8000-000000000033', P.productA, null);
+    await seed('aa000000-0000-4000-8000-000000000034', P.productA, RP.hiddenUnit);
+    await seed('aa000000-0000-4000-8000-000000000035', P.productB, RP.hiddenUnit);
+    const owner = { ...BUYER_APPROVER, isOwner: true };
+
+    const first = await f.costs.costAlerts(f.ctx('dono-1', owner), { limit: 1 });
+    expect(first).toMatchObject({ costVisible: true, count: 5 });
+    expect(first.items).toHaveLength(1);
+    // Membro sem unidade: só os 3 sem unidade, com 1 por página.
+    const member = await f.costs.costAlerts(f.ctx('comprador-1', BUYER_APPROVER, { businessUnitIds: [] }), { limit: 1 });
+    expect(member).toMatchObject({ costVisible: true, count: 3 });
+    expect(member.items).toHaveLength(1);
+    // Com a unidade: os 5; o limit maior que o total não muda o total.
+    const withUnit = await f.costs.costAlerts(f.ctx('comprador-1', BUYER_APPROVER, { businessUnitIds: [RP.hiddenUnit] }), { limit: 100 });
+    expect([withUnit.count, withUnit.items.length]).toEqual([5, 5]);
+    // Sem alerta nenhum: zero real do servidor.
+    expect(await (await payableFixture()).costs.costAlerts(f.ctx('comprador-1'))).toEqual({ costVisible: true, count: 0, items: [] });
+  });
+
+  it('G-12: a rota GET /api/purchases/costs/alerts devolve count no 200 (esquema fechado: nenhum campo a mais ou a menos)', async () => {
+    const f = await payableFixture();
+    for (const [receiptId, productId] of [['aa000000-0000-4000-8000-000000000041', P.productA], ['aa000000-0000-4000-8000-000000000042', P.productB],
+      ['aa000000-0000-4000-8000-000000000043', P.productA]] as const) {
+      await f.repository.insertCostAlert(undefined, PURCHASE_SCOPE, { id: '', productId, receiptId, previousCostCents: 1000, newCostCents: 1500, increaseBp: 5000, createdBy: 'comprador-1' });
+    }
+    const context = await buildTestApp({}, { ...accessTestMemberData(), purchasePayables: { receiptBackend: f.backend, payablesBackend: f.payablesBackend, entries: f.entries, now: f.now } });
+    try {
+      await context.app.ready();
+      vi.spyOn(context.app.access, 'forRequest').mockResolvedValue(BUYER_APPROVER);
+      const response = await sendAs(context.app, 'admin-1', { method: 'GET', url: '/api/purchases/costs/alerts?limit=1' });
+      expect(response.statusCode).toBe(200);
+      const body = JSON.parse(response.body) as { data: { count: number; costVisible: boolean; items: Array<Record<string, unknown>> } };
+      expect(Object.keys(body.data).sort()).toEqual(['costVisible', 'count', 'items']);
+      expect([body.data.count, body.data.costVisible, body.data.items.length]).toEqual([3, true, 1]);
+      expect(Object.keys(body.data.items[0]!).sort()).toEqual(['createdAt', 'id', 'increaseBp', 'message', 'newCostCents', 'previousCostCents', 'productId', 'productName', 'receiptId']);
+    } finally {
+      vi.restoreAllMocks();
+      await context.close();
+    }
+  });
+
+  it('G-12: no Postgres, a contagem usa o MESMO FROM/WHERE da lista (empresa, junção do catálogo e recorte de unidade), sem LIMIT', async () => {
+    const dialect = new PgDialect();
+    const statements: Array<{ sql: string; params: unknown[] }> = [];
+    const tx = {
+      execute: async (query: SQL) => {
+        const rendered = dialect.sqlToQuery(query);
+        statements.push({ sql: rendered.sql.replace(/\s+/gu, ' ').trim(), params: rendered.params });
+        return { rows: [{ total: '7' }] };
+      },
+    } as unknown as DatabaseTransaction;
+    const repository = new PostgresPurchasePayableRepository();
+    for (const visible of ['all', [RP.hiddenUnit], []] as const) {
+      statements.length = 0;
+      await repository.listCostAlerts(tx, PURCHASE_SCOPE, { visibleBusinessUnitIds: visible, limit: 3 }).catch(() => []);
+      expect(await repository.countCostAlerts(tx, PURCHASE_SCOPE, { visibleBusinessUnitIds: visible })).toBe(7);
+      const [list, count] = statements;
+      const fromWhere = (text: string) => text.slice(text.indexOf(' FROM public.purchase_cost_alerts'), text.indexOf(' ORDER BY ') >= 0 ? text.indexOf(' ORDER BY ') : undefined);
+      expect(count!.sql).toMatch(/^SELECT count\(\*\)::text AS total FROM public\.purchase_cost_alerts/u);
+      expect(fromWhere(count!.sql)).toBe(fromWhere(list!.sql));
+      expect(count!.sql).not.toMatch(/LIMIT|ORDER BY/u);
+      expect(count!.params).toEqual(list!.params.slice(0, -1)); // a lista tem o limit no fim; o resto é igual
+      expect(count!.sql.includes('business_unit_id IS NULL OR')).toBe(visible !== 'all');
+    }
   });
 });

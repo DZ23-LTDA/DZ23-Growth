@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { hojeLocal } from "@/lib/date-br";
 import { expectNoAxeViolations } from "@/test/axe";
 import type { FakeAccessOptions } from "@/test/access";
-import { apiMock, routeApi, setViewport } from "@/test/parties";
+import { apiMock, ok, routeApi, setViewport } from "@/test/parties";
 
 import { OperationsCards } from "./OperationsCards";
 import { failWith, newOperations, operationsRoutes, renderOperations, type FakeOperations } from "./operations-test-utils";
@@ -171,6 +171,34 @@ describe("Início — cartões de estoque, compras, caixa e OS (F5-H3)", () => {
     await user.click(within(estoque).getByRole("button", { name: "Tentar de novo" }));
     expect(await within(estoque).findByRole("group", { name: "Abaixo do mínimo" })).toHaveTextContent("7");
     expect(within(estoque).queryByRole("alert")).toBeNull();
+  });
+
+  it("notas para dar entrada com o total fora do formato: erro e 'Tentar de novo' na linha, nunca zero (junção FIX-O9)", async () => {
+    const user = userEvent.setup();
+    fake = newOperations({ notes: 4 });
+    const routes = operationsRoutes(fake);
+    let broken = true;
+    routeApi(mocked, {
+      get: (path, arg) => {
+        const query = (arg as { query?: Record<string, unknown> } | undefined)?.query ?? {};
+        if (broken && path === "/api/fiscal/v2/received" && query.entered === "nao" && query.to === undefined) {
+          fake.calls.push({ path, query });
+          return ok({ items: [], total: "4" });
+        }
+        return routes.get!(path, arg);
+      },
+    });
+    mount("industria");
+    const compras = await cardOf("Compras");
+    const notas = await within(compras).findByRole("group", { name: "Notas para dar entrada" });
+    expect(await within(compras).findByRole("alert")).toHaveTextContent(/Não foi possível carregar agora/u);
+    expect(within(compras).getByRole("button", { name: "Tentar de novo" })).toBeInTheDocument();
+    expect(notas).not.toHaveTextContent("0");
+    expect(within(compras).getByRole("group", { name: "A aprovar" })).toHaveTextContent("0");
+    broken = false;
+    await user.click(within(compras).getByRole("button", { name: "Tentar de novo" }));
+    expect(await within(compras).findByRole("group", { name: "Notas para dar entrada" })).toHaveTextContent("4");
+    await vi.waitFor(() => expect(within(compras).queryByRole("alert")).toBeNull());
   });
 
   it("403 do servidor: só a explicação, sem botão de tentar de novo", async () => {

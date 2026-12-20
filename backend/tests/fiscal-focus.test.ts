@@ -196,12 +196,15 @@ describe('FiscalProductImportService', () => {
     await service.importByAccessKey(companyB, { apiKey: 'token-b' }, request);
 
     // F2-I2: cada empresa tem o seu item no catálogo novo. F5-L1: sem entrada de estoque por aqui.
-    for (const company of [context, companyB]) {
-      const scope = { tenantId: company.tenantId, companyId: company.companyId };
-      const catalog = await repository.catalogRepository.list(scope, { page: 1, pageSize: 50 });
-      expect(catalog.items.map((item) => item.sku)).toEqual(['SKU-1']);
-      expect(catalog.items[0]?.id).toBeTruthy();
-    }
+    // H-15 (O9): prova de isolamento — o item de uma empresa não é alcançável pelo escopo da outra.
+    const scopeA = { tenantId: context.tenantId, companyId: context.companyId };
+    const scopeB = { tenantId: companyB.tenantId, companyId: companyB.companyId };
+    const [itemsA, itemsB] = await Promise.all([scopeA, scopeB].map(async (scope) => (await repository.catalogRepository.list(scope, { page: 1, pageSize: 50 })).items));
+    expect(itemsA!.map((item) => item.sku)).toEqual(['SKU-1']);
+    expect(itemsB!.map((item) => item.sku)).toEqual(['SKU-1']);
+    expect(itemsA![0]!.id).not.toBe(itemsB![0]!.id);
+    expect(await repository.catalogRepository.get(scopeB, itemsA![0]!.id)).toBeNull();
+    expect(await repository.catalogRepository.get(scopeA, itemsB![0]!.id)).toBeNull();
     expect('stockOf' in repository).toBe(false);
   });
 });

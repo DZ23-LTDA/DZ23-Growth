@@ -39,14 +39,14 @@ export function useOperationsAlerts(options: { enabled: boolean }): OperationsAl
   const costs = useCostAlerts(canCosts);
   const pos = usePosOverview(canPos);
 
-  const costItems = costs.data?.items ?? [];
   const oldest = pos.data?.openShifts.longOpen.items[0];
   const alerts = buildOperationsAlerts({
     belowMinimum: canInventory ? below.data ?? null : null,
     expiringLots: canInventory && expiring.data ? { count: expiring.data.count, first: expiring.data.alerts[0]?.title ?? null } : null,
     pendingApproval: canApprove ? counters.data?.aguardando_aprovacao ?? null : null,
     staleNotes: canNotes ? notes.data ?? null : null,
-    costAlerts: canCosts && costs.data ? { count: costItems.length, first: costItems[0]?.message ?? null } : null,
+    // G-12 (triagem O9): o total é o `count` do servidor; a página (`items`) só dá o texto do mais novo.
+    costAlerts: canCosts && costs.data ? { count: costs.data.count, first: costs.data.items[0]?.message ?? null } : null,
     longShifts: canPos && pos.data
       ? {
         count: pos.data.openShifts.longOpen.count,

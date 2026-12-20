@@ -221,6 +221,38 @@ describeWithDatabase('F5-L1: corte do caminho antigo no PostgreSQL', () => {
     });
   });
 
+  it('(1) FIX-O9 A-01/A-02: unidade fora do formato não vira o depósito da empresa e valor extremo não derruba a migração', async () => {
+    await asMigratorRolledBack(async () => {
+      await admin.query(DOWN);
+      const base = { status: 'Rascunho', supplierId: SUPPLIER_A, productId: PRODUCT_A, quantity: 1, unitCost: 1 };
+      const ids = {
+        // A-01: campo presente com formato estragado → não migra (antes caía no depósito sem unidade como "migrado").
+        unidadeInvalida: await legacy('purchases', { ...base, number: 'PC-101', businessUnitId: 'nao-e-uuid' }),
+        // Campo ausente ou vazio continua no depósito da empresa.
+        unidadeVazia: await legacy('purchases', { ...base, number: 'PC-102', businessUnitId: '  ' }),
+        // A-02: 999999999999 × R$ 999.999.999.999,99 passa do bigint (antes o erro abortava a migração inteira).
+        extremo: await legacy('purchases', { ...base, number: 'PC-103', quantity: 999999999999, unitCost: 999999999999.99 }),
+        normal: await legacy('purchases', { ...base, number: 'PC-104', quantity: 2, unitCost: 3.5 }),
+      };
+      await admin.query(UP);
+
+      const orders = await admin.query<{ id: string; location_id: string; total_cents: string }>(
+        'SELECT id::text, location_id::text, total_cents::text FROM public.purchase_orders WHERE tenant_id = $1', [tenantId],
+      );
+      expect(new Map(orders.rows.map((row) => [row.id, [row.location_id, row.total_cents]]))).toEqual(new Map([
+        [ids.unidadeVazia, [LOCATION_A, '100']],
+        [ids.normal, [LOCATION_A, '700']],
+      ]));
+      const report = (await admin.query<{ counts: Record<string, number>; not_migrated: Array<{ registroAntigo: string; motivo: string }> }>(
+        "SELECT counts, not_migrated FROM public.legacy_migration_reports WHERE tenant_id = $1 AND company_id = $2 AND migration = '20261213001200'", [tenantId, companyA],
+      )).rows[0]!;
+      expect(report.counts).toMatchObject({ pedidosMigrados: 2, pedidosNaoMigrados: 2 });
+      expect(new Map(report.not_migrated.map((item) => [item.registroAntigo, item.motivo]))).toEqual(new Map([
+        [ids.unidadeInvalida, 'unidade_invalida'], [ids.extremo, 'dados_invalidos'],
+      ]));
+    });
+  });
+
   it('o banco recusa gravar purchases e calendar no JSON antigo como dz23_app; demonstração e tarefas seguem; leitura continua', async () => {
     const old = await legacy('calendar', { title: 'Compromisso antigo SINTETICO', status: 'agendado' });
     const demo = await legacy('purchases', { number: 'PC-DEMO', status: 'Rascunho', __demo: true });

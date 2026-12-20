@@ -136,16 +136,45 @@ describe("sino — avisos de estoque, compras e caixa (F5-H3)", () => {
     expect(paths()).not.toContain("/api/fiscal/v2/received");
   });
 
-  it("a nota sem entrada pede só as notas esperando há 3 dias (data limite), com o total do servidor", async () => {
+  it("G-10 (triagem O9): sem ver compras, o custo de compra não é pedido nem avisado (o resto segue)", async () => {
     const user = userEvent.setup();
-    accessState.options = { deny: ["fiscal", "fiscal_setup"] };
-    serve({ staleNotes: 6, notes: 9 });
+    accessState.options = { deny: [...NO_FISCAL, "purchases"] };
+    serve(everything);
     mount();
     const menu = await openMenu(user);
-    expect(await within(menu).findByRole("menuitem", { name: /6 notas recebidas sem entrada há 3 dias ou mais/u })).toBeInTheDocument();
-    const stale = fake.calls.find((call) => call.path === "/api/fiscal/v2/received" && call.query.to !== undefined)!;
-    expect(stale.query).toMatchObject({ model: "nfe", providerStatus: "autorizada", entered: "nao", limit: 1 });
-    expect(String(stale.query.to)).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
+    expect(await within(menu).findByRole("menuitem", { name: /7 produtos abaixo do mínimo/u })).toBeInTheDocument();
+    expect(within(menu).queryByText(/custo de compra|aprovação|sem entrada/u)).toBeNull();
+    expect(paths()).not.toContain("/api/purchases/costs/alerts");
+    expect(paths()).not.toContain("/api/purchases/orders");
+    expect(paths()).not.toContain("/api/fiscal/v2/received");
+  });
+
+  it("G-12 (triagem O9): o aviso de custo mostra o total do servidor (count), não o tamanho da página", async () => {
+    const user = userEvent.setup();
+    const page = Array.from({ length: 100 }, (_, index) => ({ id: `c${index}`, productName: `Produto ${index}`, message: `Custo de Produto ${index} subiu 12%`, increaseBp: 1200 }));
+    serve({ costAlerts: page, costCount: 120 });
+    mount();
+    const menu = await openMenu(user);
+    expect(await within(menu).findByRole("menuitem", { name: /120 produtos com o custo de compra em alta/u })).toHaveTextContent("Custo de Produto 0 subiu 12%");
+    expect(within(menu).queryByText(/100 produtos/u)).toBeNull();
+  });
+
+  it("a nota sem entrada pede só as notas esperando há 3 dias (data limite exata no dia de Brasília), com o total do servidor", async () => {
+    // G-09 (triagem O9): relógio fixo às 23 h de 19/12 em Brasília (02 h de 20/12 em UTC): o limite é 16/12, não 17/12.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-20T02:00:00.000Z"));
+    try {
+      const user = userEvent.setup();
+      accessState.options = { deny: ["fiscal", "fiscal_setup"] };
+      serve({ staleNotes: 6, notes: 9 });
+      mount();
+      const menu = await openMenu(user);
+      expect(await within(menu).findByRole("menuitem", { name: /6 notas recebidas sem entrada há 3 dias ou mais/u })).toBeInTheDocument();
+      const stale = fake.calls.find((call) => call.path === "/api/fiscal/v2/received" && call.query.to !== undefined)!;
+      expect(stale.query).toMatchObject({ model: "nfe", providerStatus: "autorizada", entered: "nao", limit: 1, to: "2026-12-16" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("falha ao ler uma fonte: avisa que não conseguiu (nunca 'nenhum aviso') e as outras seguem", async () => {

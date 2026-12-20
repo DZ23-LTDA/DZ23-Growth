@@ -162,7 +162,9 @@ describe('FIX-F5-O4b B1/B2: importação de produtos da NF-e', () => {
 // que exigir do produto da nota para o estoque. Fica provado que o adaptador não existe mais (nem pode ser usado por engano).
 describe('FIX-F5-O4b B3 → F5-L1: a importação não tem mais entrada anotada de estoque', () => {
   it('o adaptador de entrada anotada (bufferedFiscalStockEntries) saiu do repositório do Postgres', async () => {
-    expect(Object.keys(drizzleFiscalImport).sort()).toEqual(['DrizzleFiscalProductImportRepository', 'PostgresFiscalImportLedger']);
+    // H-08 (O9): só a ausência do adaptador importa; um export novo no módulo não quebra este teste.
+    expect(drizzleFiscalImport).toHaveProperty('DrizzleFiscalProductImportRepository');
+    expect(drizzleFiscalImport).not.toHaveProperty('bufferedFiscalStockEntries');
   });
 
 });

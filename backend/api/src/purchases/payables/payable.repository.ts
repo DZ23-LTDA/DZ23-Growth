@@ -73,6 +73,8 @@ export interface PurchasePayableRepository<Tx> {
   insertCostAlert(tx: Tx, scope: PurchaseScope, alert: Omit<PurchaseCostAlertRow, 'createdAt' | 'productName' | 'businessUnitId'> & { createdBy: string }): Promise<boolean>;
   /** Alertas mais novos primeiro (created_at, id); unidade: null = sem unidade; 'all' = todas (dono). */
   listCostAlerts(tx: Tx, scope: PurchaseScope, query: { visibleBusinessUnitIds: readonly string[] | 'all'; limit: number }): Promise<PurchaseCostAlertRow[]>;
+  /** G-12 (triagem O9): quantos alertas a lista acima alcança no total (mesmo recorte de empresa e unidade, sem `limit`). */
+  countCostAlerts(tx: Tx, scope: PurchaseScope, query: { visibleBusinessUnitIds: readonly string[] | 'all' }): Promise<number>;
   /** Último custo gravado (leitura, sem trava). */
   lastPurchases(tx: Tx, scope: PurchaseScope, productIds: readonly string[]): Promise<Map<string, LastPurchase | null>>;
 }
@@ -184,10 +186,7 @@ export class PostgresPurchasePayableRepository implements PurchasePayableReposit
     const rows = await queryRows(tx, sql`
       SELECT a.id::text AS id, a.product_id::text AS product_id, c.name AS product_name, a.receipt_id::text AS receipt_id, a.business_unit_id::text AS business_unit_id,
              a.previous_cost_cents::text AS previous_cost_cents, a.new_cost_cents::text AS new_cost_cents, a.increase_bp, a.created_at
-        FROM public.purchase_cost_alerts AS a
-        JOIN public.catalog_items AS c ON c.tenant_id = a.tenant_id AND c.company_id = a.company_id AND c.id = a.product_id
-       WHERE a.tenant_id = ${scope.tenantId} AND a.company_id = ${scope.companyId}
-         ${query.visibleBusinessUnitIds === 'all' ? sql`` : sql`AND (a.business_unit_id IS NULL OR a.business_unit_id::text = ANY(${textArray(query.visibleBusinessUnitIds)}))`}
+        ${costAlertsFromWhere(scope, query.visibleBusinessUnitIds)}
        ORDER BY a.created_at DESC, a.id DESC
        LIMIT ${query.limit}`);
     return rows.map((row) => ({
@@ -196,6 +195,21 @@ export class PostgresPurchasePayableRepository implements PurchasePayableReposit
       increaseBp: Number(row.increase_bp), createdAt: iso(row.created_at),
     }));
   }
+
+  async countCostAlerts(tx: DatabaseTransaction, scope: PurchaseScope, query: { visibleBusinessUnitIds: readonly string[] | 'all' }): Promise<number> {
+    const rows = await queryRows(tx, sql`SELECT count(*)::text AS total ${costAlertsFromWhere(scope, query.visibleBusinessUnitIds)}`);
+    const text = String(rows[0]?.total ?? '');
+    if (!/^\d+$/u.test(text) || !Number.isSafeInteger(Number(text))) throw new Error('PURCHASE_DB_COUNT_INVALID');
+    return Number(text);
+  }
+}
+
+/** G-12 (triagem O9): o recorte dos alertas de custo, o MESMO na lista e na contagem (empresa, produto do catálogo e unidade). */
+function costAlertsFromWhere(scope: PurchaseScope, visibleBusinessUnitIds: readonly string[] | 'all') {
+  return sql`FROM public.purchase_cost_alerts AS a
+        JOIN public.catalog_items AS c ON c.tenant_id = a.tenant_id AND c.company_id = a.company_id AND c.id = a.product_id
+       WHERE a.tenant_id = ${scope.tenantId} AND a.company_id = ${scope.companyId}
+         ${visibleBusinessUnitIds === 'all' ? sql`` : sql`AND (a.business_unit_id IS NULL OR a.business_unit_id::text = ANY(${textArray(visibleBusinessUnitIds)}))`}`;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -304,10 +318,18 @@ export class InMemoryPurchasePayableRepository implements PurchasePayableReposit
     return true;
   }
 
+  /** O mesmo recorte da lista e da contagem (empresa e unidade). */
+  private visibleAlerts(scope: PurchaseScope, visibleBusinessUnitIds: readonly string[] | 'all') {
+    return [...this.alerts.values()].filter((row) => row.scope === scopeKey(scope)
+      && (visibleBusinessUnitIds === 'all' || row.businessUnitId === null || visibleBusinessUnitIds.includes(row.businessUnitId)));
+  }
+
+  async countCostAlerts(_tx: unknown, scope: PurchaseScope, query: { visibleBusinessUnitIds: readonly string[] | 'all' }): Promise<number> {
+    return this.visibleAlerts(scope, query.visibleBusinessUnitIds).length;
+  }
+
   async listCostAlerts(_tx: unknown, scope: PurchaseScope, query: { visibleBusinessUnitIds: readonly string[] | 'all'; limit: number }): Promise<PurchaseCostAlertRow[]> {
-    return [...this.alerts.values()]
-      .filter((row) => row.scope === scopeKey(scope)
-        && (query.visibleBusinessUnitIds === 'all' || row.businessUnitId === null || query.visibleBusinessUnitIds.includes(row.businessUnitId)))
+    return this.visibleAlerts(scope, query.visibleBusinessUnitIds)
       .sort((left, right) => (right.createdAt < left.createdAt ? -1 : right.createdAt > left.createdAt ? 1 : right.id < left.id ? -1 : right.id > left.id ? 1 : 0))
       .slice(0, query.limit)
       .map(({ scope: _scope, ...row }) => ({ ...row }));

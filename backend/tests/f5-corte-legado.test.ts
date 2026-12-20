@@ -48,7 +48,7 @@ const JSON_WRITES: MovedRoute[] = (['purchases', 'calendar'] as const).flatMap((
 ]);
 
 function body(raw: string): { success?: boolean; data?: unknown; error?: { code?: string; message?: string; details?: Record<string, unknown> } } {
-  return JSON.parse(raw) as never;
+  return JSON.parse(raw);
 }
 
 describe('F5-L1: rotas antigas de escrita → 410 RESOURCE_MOVED com o caminho novo (depois do perfil)', () => {
@@ -83,6 +83,8 @@ describe('F5-L1: rotas antigas de escrita → 410 RESOURCE_MOVED com o caminho n
   });
 
   it.each([...POS_AND_STOCK_WRITES, ...JSON_WRITES].map((route) => [`${route.method} ${route.url}`, route] as const))('%s', async (_label, route) => {
+    // H-05 (O9): cada caso começa do zero — uma rota que chegue ao serviço falha só ela, sem arrastar as seguintes.
+    reached.length = 0;
     for (const actor of ACCESS_TEST_MEMBER_IDS) {
       const response = await sendAs(context.app, actor, { method: route.method, url: route.url, ...(route.payload === undefined ? {} : { payload: route.payload }) });
       const label = `${actor} ${route.method} ${route.url} → ${response.statusCode} ${response.body.slice(0, 200)}`;

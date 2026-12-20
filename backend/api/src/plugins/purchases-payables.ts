@@ -46,6 +46,42 @@ const costsQuery = z.object({
 }).strict();
 const alertsQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).optional() }).strict();
 
+/** G-12 (triagem O9): o 200 dos alertas de custo tem forma fechada; `count` é o total visível (o sino mostra este número). */
+const costAlertItem = {
+  type: 'object',
+  required: ['id', 'productId', 'productName', 'receiptId', 'previousCostCents', 'newCostCents', 'increaseBp', 'message', 'createdAt'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', format: 'uuid' }, productId: { type: 'string', format: 'uuid' }, productName: { type: 'string' },
+    receiptId: { type: 'string', format: 'uuid', nullable: true, description: 'null para quem vê só os seus' },
+    previousCostCents: { type: 'integer', minimum: 1 }, newCostCents: { type: 'integer', minimum: 1 }, increaseBp: { type: 'integer', minimum: 1000 },
+    message: { type: 'string' }, createdAt: { type: 'string', format: 'date-time' },
+  },
+} as const;
+const ALERTS_200 = {
+  description: 'Alertas',
+  type: 'object',
+  required: ['success', 'data', 'error', 'meta', 'requestId', 'timestamp'],
+  additionalProperties: false,
+  properties: {
+    success: { type: 'boolean', enum: [true] },
+    data: {
+      type: 'object',
+      required: ['items', 'count', 'costVisible'],
+      additionalProperties: false,
+      properties: {
+        items: { type: 'array', items: costAlertItem },
+        count: { type: 'integer', minimum: 0, description: 'Total dos alertas visíveis para a pessoa (mesmo recorte de unidade e de custo), independente de limit' },
+        costVisible: { type: 'boolean' },
+      },
+    },
+    error: { type: 'null' },
+    meta: { type: 'object', additionalProperties: true },
+    requestId: { type: 'string' },
+    timestamp: { type: 'string', format: 'date-time' },
+  },
+} as const;
+
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR'], 'Requisição inválida (campo fora do formato ou desconhecido)');
 const E404_LINK = errorEnvelope(404, ['PURCHASE_RECEIPT_NOT_FOUND', 'PURCHASE_PAYABLE_NOTE_NOT_FOUND'],
   'Recebimento inexistente ou fora do alcance (outra empresa, unidade, "só os seus"); nota recebida inexistente nesta empresa');
@@ -64,8 +100,8 @@ const schemas = {
     description: 'Query productIds (UUIDs separados por vírgula, 1 a 100). Por produto: lastPurchaseCostCents e lastPurchaseAt (último recebimento confirmado, mais novo; só exibição) e averageUnitCost (custo médio da empresa, do razão de estoque, 4 casas). Produto de outra empresa fica de fora. Sem permissão de ver custo (R-F5-08): só os ids.',
     response: { 200: ok('Custos'), 400: E400, 401: E401, 403: E403_READ, 422: E422_COSTS } },
   alerts: { tags, security, summary: 'Alertas de alta do custo de compra (sino)',
-    description: 'Query limit (1 a 100, padrão 50). "Custo de <produto> subiu X%" (mais de 10 % sobre o último custo), um por recebimento e produto, mais novos primeiro (created_at, id). Unidade de negócio: o dono vê todas; os outros, os sem unidade e os das suas unidades. Sem permissão de ver custo: lista vazia.',
-    response: { 200: ok('Alertas'), 400: E400, 401: E401, 403: E403_READ } },
+    description: 'Query limit (1 a 100, padrão 50). "Custo de <produto> subiu X%" (mais de 10 % sobre o último custo), um por recebimento e produto, mais novos primeiro (created_at, id). Unidade de negócio: o dono vê todas; os outros, os sem unidade e os das suas unidades. count = total dos alertas visíveis (mesmo recorte), independente de limit. Sem permissão de ver custo: lista vazia e count 0.',
+    response: { 200: ALERTS_200, 400: E400, 401: E401, 403: E403_READ } },
 } as const;
 
 export async function registerPurchasePayablesRoutes(app: FastifyInstance, dependencies: PurchasePayablesPluginDependencies = {}): Promise<void> {

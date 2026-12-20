@@ -83,6 +83,9 @@ const input = (actorId: string, types?: SearchType[], query = 'jo') => ({
 });
 const ids = (results: Array<{ id: string }>) => results.map((result) => result.id).sort();
 
+/** Tipos da busca até a F4: todos, menos a ordem de serviço (F5-H3). */
+const TYPES_BEFORE_F5 = [...SEARCH_TYPES].filter((type) => type !== 'service_order');
+
 describe('tipos da F2 e "nada anunciado sem funcionar" (F2-I1)', () => {
   it('cliente e fornecedor separados; oportunidade nova; fornecedor e oportunidade só a partir da F2', () => {
     expect(SEARCH_TYPES).toContain('supplier');
@@ -92,14 +95,16 @@ describe('tipos da F2 e "nada anunciado sem funcionar" (F2-I1)', () => {
     for (const type of ['customer', 'product', 'sale', 'contract'] as const) expect(SEARCH_TYPE_AVAILABLE_FROM[type], type).toBe('F1');
     expect(availableSearchTypes('F1')).not.toContain('supplier');
     expect(availableSearchTypes('F1')).not.toContain('opportunity');
-    // F5-H3: a ordem de serviço só entra na F5; até a F4 os tipos disponíveis são os de antes.
-    expect(availableSearchTypes('F2')).toEqual(SEARCH_TYPES.filter((type) => SEARCH_TYPE_AVAILABLE_FROM[type] !== 'F5'));
+    // F5-H3: a ordem de serviço só entra na F5; até a F4 os tipos disponíveis são os de antes. H-20 (O9): o esperado é a
+    // lista fixa (não deriva do mesmo mapa que o código usa), então reclassificar um tipo antigo para F5 por engano falha aqui.
+    expect(SEARCH_TYPE_AVAILABLE_FROM.service_order).toBe('F5');
+    expect(availableSearchTypes('F2')).toEqual(TYPES_BEFORE_F5);
     expect(parseSearchTypes('supplier,opportunity')).toEqual(['supplier', 'opportunity']);
   });
 
   it('F4-J1: a fase atual da busca é F4, a mesma das missões (fornecedor e oportunidade, da F2, continuam valendo)', () => {
     expect(SEARCH_CURRENT_PHASE).toBe('F4');
-    expect(availableSearchTypes()).toEqual(SEARCH_TYPES.filter((type) => SEARCH_TYPE_AVAILABLE_FROM[type] !== 'F5'));
+    expect(availableSearchTypes()).toEqual(TYPES_BEFORE_F5);
   });
 
   it('na F1 o banco nem é consultado para fornecedor e oportunidade (nem pedindo explicitamente)', async () => {

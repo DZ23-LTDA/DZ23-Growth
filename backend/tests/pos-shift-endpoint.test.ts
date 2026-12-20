@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { posShiftRouteAccess } from '../api/src/access-control/route-inventory/f5-pdv-turno.js';
 import { ShiftService, inMemoryShiftBackend } from '../api/src/pos/shifts/index.js';
-import * as posHandlers from '../api/src/routes/pos/pos.handlers.js';
 import { membershipRoleToActorRole } from '../api/src/security/rbac/membership-actor-role.js';
 import { buildTestApp } from './helpers/app.js';
 
@@ -16,9 +15,9 @@ import type { EffectiveAccess, PresetProfileKey } from '../shared/src/access-con
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 
 /*
- * F5-D2: rotas novas do turno (`/api/pos/v2/shifts*`, plugin pos-v2) com o turno em memória, e o ajuste das rotas antigas
- * (`/api/pos/registers*`, `/api/pos/cash-movements`, `/api/pos/sales/finalize`): a conferência do "só os seus" passa a
- * ser feita pelo serviço DENTRO da trava do turno — a rota antiga diz ao serviço que a pessoa só pode o próprio turno.
+ * F5-D2: rotas novas do turno (`/api/pos/v2/shifts*`, plugin pos-v2) com o turno em memória ("só os seus" conferido pelo
+ * serviço DENTRO da trava do turno). F5-L1: as rotas antigas (`/api/pos/registers*`, `/api/pos/cash-movements`,
+ * `/api/pos/sales/finalize`) respondem 410 com o caminho novo, sem chegar ao serviço.
  * O perfil de cada pessoa é o preset de presets.ts; o app de teste registra o plugin (junção no app.ts) com o turno em memória deste teste.
  */
 const tenant = 'tenant_1';
@@ -244,18 +243,11 @@ describe('F5-D2: rotas /api/pos/v2/shifts — fluxo em centavos e "só os seus"'
   });
 });
 
-describe('F5-D2: rotas antigas — "só os seus" conferido pelo serviço sob a trava do turno', () => {
-  type Reader = { registerOwner: () => Promise<{ found: boolean; ownerId?: string }>; openRegisterOwner: () => Promise<{ found: boolean; ownerId?: string }>; saleOwner: () => Promise<{ found: boolean; ownerId?: string }> };
-  const setReader = (posHandlers as Record<string, unknown>).setPosShiftOwnerReader as (app: FastifyInstance, reader: Reader) => void;
-
-  // F5-L1: a rota ANTIGA (fechar, sangria, vender) responde 410 com o caminho novo depois do perfil e não chama o serviço; o
-  // "só os seus" passado ao serviço é o do caminho novo (/api/pos/v2/shifts*, /api/pos/v2/sales*: testes da D2/D3).
+describe('F5-L1: corte das rotas antigas do caixa (fechar, sangria e vender) → 410 sem chegar ao serviço', () => {
+  // A rota ANTIGA responde 410 com o caminho novo depois do perfil e não chama o serviço; o "só os seus" é conferido no
+  // caminho novo (/api/pos/v2/shifts*, /api/pos/v2/sales*: testes da D2/D3).
   it('F5-L1: fechar, sangria e vender pela rota antiga → 410 para o operador e para o dono, sem chegar ao serviço', async () => {
     const { app } = await appWith();
-    // Leitura antecipada (preparar fora) diz que o turno é da própria pessoa; a decisão final é do serviço, sob a trava.
-    setReader(app, {
-      registerOwner: async () => ({ found: true, ownerId: 'caixa-1' }), openRegisterOwner: async () => ({ found: true, ownerId: 'caixa-1' }), saleOwner: async () => ({ found: false }),
-    });
     const reached = Object.assign(new Error('Chegou ao serviço do PDV.'), { statusCode: 409, code: 'TEST_REACHED_SERVICE' });
     const close = vi.spyOn(app.pos, 'closeRegister').mockRejectedValue(reached);
     const movement = vi.spyOn(app.pos, 'createCashMovement').mockRejectedValue(reached);

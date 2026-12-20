@@ -97,9 +97,9 @@ describe('fixtures de demonstração por ramo (F1-F3)', () => {
     }
   });
 
-  it('cada tarefa e compromisso passa na validação de domínio do recurso (o mesmo formulário consegue editar)', () => {
+  it('cada tarefa passa na validação de domínio do recurso (o mesmo formulário consegue editar)', () => {
     for (const branch of BUSINESS_BRANCHES) {
-      // F2-I1: só tarefas e compromissos ficam nos registros genéricos; o resto vai para o domínio novo.
+      // F2-I1: só tarefas ficam nos registros genéricos (F5-L1: compromisso saiu); o resto vai para o domínio novo.
       for (const fixture of demoFixturesFor(branch, NOW).filter((f) => (DEMO_WORKSPACE_RESOURCES as readonly string[]).includes(f.resource))) {
         expect(() => validateWorkspaceDomainRecord(fixture.resource, fixture.data, 'create')).not.toThrow();
       }
@@ -116,7 +116,10 @@ describe('fixtures de demonstração por ramo (F1-F3)', () => {
 
   it('datas relativas a agora: tarefas nos próximos dias; F5-L1: nenhum compromisso no JSON antigo de agenda', () => {
     const fixtures = demoFixturesFor('servicos', NOW);
-    expect(fixtures.filter((fixture) => (fixture.resource as string) === 'calendar')).toEqual([]);
+    // H-21 (O9): sem a comparação tautológica de antes — a agenda nem é um recurso possível da demonstração, e nenhum
+    // registro gerado usa esse recurso.
+    expect(DEMO_RESOURCES as readonly string[]).not.toContain('calendar');
+    expect(fixtures.map((fixture) => String(fixture.resource))).not.toContain('calendar');
     for (const task of fixtures.filter((fixture) => fixture.resource === 'tasks')) {
       expect(Date.parse(String(task.data.dueAt))).toBeGreaterThan(NOW.getTime());
     }

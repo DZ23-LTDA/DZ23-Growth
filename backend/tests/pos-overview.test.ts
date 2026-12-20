@@ -9,7 +9,7 @@ import { buildTestApp } from './helpers/app.js';
 import type { SQL } from 'drizzle-orm';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { DatabaseService } from '../api/src/database/index.js';
-import type { PosOverviewData, PosOverviewQuery, PosOverviewReader, PosOverviewScope } from '../api/src/pos/overview/index.js';
+import type { PosOverview, PosOverviewData, PosOverviewQuery, PosOverviewReader, PosOverviewScope } from '../api/src/pos/overview/index.js';
 
 /*
  * F5-H3 (REQ-F5-110): leitura agregada do caixa para o Início e o sino — `GET /api/pos/v2/overview`: turnos abertos, os abertos há mais
@@ -18,7 +18,7 @@ import type { PosOverviewData, PosOverviewQuery, PosOverviewReader, PosOverviewS
  */
 const NOW = new Date('2026-12-19T20:00:00.000Z');
 const SHIFT_A = { id: 'turno-a', terminalId: 'term-1', terminalName: 'Caixa 1 SINTETICO', operator: 'Ana SINTETICO', openedAt: '2026-12-19T04:30:00.000Z' }; // 15 h 30 min
-const SHIFT_B = { id: 'turno-b', terminalId: 'term-2', terminalName: 'Caixa 2 SINTETICO', operator: 'Beto SINTETICO', openedAt: '2026-12-19T06:00:00.000Z' }; // 14 h exatas
+const SHIFT_B = { id: 'turno-b', terminalId: 'term-2', terminalName: 'Caixa 2 SINTETICO', operator: 'Beto SINTETICO', openedAt: '2026-12-19T05:59:59.999Z' }; // 14 h e 1 ms (MAIS de 14 h)
 
 class FakeReader implements PosOverviewReader {
   readonly calls: Array<{ scope: PosOverviewScope; query: PosOverviewQuery }> = [];
@@ -118,6 +118,15 @@ describe('F5-H3: SQL da visão do caixa', () => {
     expect(all).not.toContain('r.created_by = $');
   });
 
+  it('FIX-O9 D-02: "MAIS de 14 h" — o turno aberto há exatamente 14 h (opened_at = longOpenBefore) fica fora, na contagem e na lista', async () => {
+    const { queries } = await run({ tenantId: 't1', companyId: 'c1', businessUnitIds: [] }, base);
+    const [counts, items] = queries;
+    expect(counts!.sql).toMatch(/FILTER \(WHERE r\.opened_at < \$\d+::timestamptz\)/u);
+    expect(items!.sql).toMatch(/AND r\.opened_at < \$\d+::timestamptz/u);
+    expect(queries.map((query) => query.sql).join('\n')).not.toContain('opened_at <=');
+    expect(counts!.params).toContain('2026-12-19T06:00:00.000Z');
+  });
+
   it('a lista dos turnos longos nasce da mais antiga para a mais nova, com desempate por id', async () => {
     const { queries } = await run({ tenantId: 't1', companyId: 'c1', businessUnitIds: [] }, base);
     expect(queries.map((query) => query.sql).join('\n')).toMatch(/ORDER BY r\.opened_at, r\.id\s+LIMIT/u);
@@ -178,6 +187,30 @@ describe('F5-H3: GET /api/pos/v2/overview', () => {
       openShifts: { count: 1, longOpen: { thresholdHours: 14, count: 1, items: [{ ...SHIFT_A, hoursOpen: 15 }] } },
       offlinePending: { count: 2 },
     });
+  });
+
+  it('FIX-O9 F-02: o 200 tem forma fechada — campo a mais não sai na resposta; faltar offlinePending (obrigatório) falha na serialização', async () => {
+    const { send } = await appWith();
+    const real = PosOverviewService.prototype.overview;
+    const spy = vi.spyOn(PosOverviewService.prototype, 'overview').mockImplementation(async function (this: PosOverviewService, ...args) {
+      const overview = await real.apply(this, args);
+      const leaked = { ...overview, extra: 'vazado', openShifts: { ...overview.openShifts, extra: 1, longOpen: { ...overview.openShifts.longOpen, items: overview.openShifts.longOpen.items.map((item) => ({ ...item, extra: true })) } } };
+      return leaked;
+    });
+    const response = await send('admin-1');
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data).toEqual({
+      generatedAt: '2026-12-19T20:00:00.000Z',
+      openShifts: { count: 1, longOpen: { thresholdHours: 14, count: 1, items: [{ ...SHIFT_A, hoursOpen: 15 }] } },
+      offlinePending: { count: 2 },
+    });
+    spy.mockImplementation(async function (this: PosOverviewService, ...args) {
+      const { offlinePending: _omitted, ...rest } = await real.apply(this, args);
+      return rest as unknown as PosOverview;
+    });
+    const missing = await send('admin-1');
+    expect(missing.statusCode).toBe(500);
+    expect(missing.body).not.toContain('Ana SINTETICO');
   });
 
   it('403 antes de ler a consulta e antes de qualquer leitura: perfil sem caixa, com corpo e consulta inválidos', async () => {

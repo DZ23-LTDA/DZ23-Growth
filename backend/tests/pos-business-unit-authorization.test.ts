@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildTestApp } from './helpers/app.js';
 
+import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { PosError } from '../api/src/pos/index.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
@@ -109,7 +110,12 @@ describe('/api/pos business-unit authorization', () => {
       headers: headersA,
       payload: { operator: 'Operadora A', amount: 25, type: 'suprimento', reason: 'Caixa inicial', businessUnitId: unitA },
     });
-    expect(unitAMovement.statusCode, unitAMovement.body).toBe(410);
+    const legacyMovement = await context.app.inject({
+      method: 'POST',
+      url: '/api/pos/cash-movements',
+      headers: headersA,
+      payload: { operator: 'Operadora A', amount: 25, type: 'suprimento' },
+    });
 
     const forgedMovement = await context.app.inject({
       method: 'POST',
@@ -117,7 +123,12 @@ describe('/api/pos business-unit authorization', () => {
       headers: headersA,
       payload: { operator: 'Operadora A', amount: 25, type: 'suprimento', businessUnitId: unitB },
     });
-    expect([403, 410]).toContain(forgedMovement.statusCode);
+    // H-01 (O9): o corte vem logo depois do perfil e do módulo e não lê a unidade do corpo — permitida, sem unidade e negada
+    // respondem o mesmo 410 com o caminho novo.
+    for (const response of [unitAMovement, legacyMovement, forgedMovement]) {
+      expect(response.statusCode, response.body).toBe(410);
+      expect(response.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/pos/v2/shifts/:id/cash-movements' } });
+    }
 
     const saleA = await context.app.inject({
       method: 'POST',
@@ -240,6 +251,25 @@ describe('/api/pos business-unit authorization', () => {
       'POST /api/pos/sales/:id/cancel',
       'POST /api/pos/sales/finalize',
     ]);
+  });
+
+  it('F5-L1: perfil sem permissão de escrever no PDV → 403 antes do corte (o 410 não vaza para quem não pode gravar)', async () => {
+    const context = await unitScopedApp();
+    const preset = PRESET_PROFILES.somente_leitura;
+    vi.spyOn(context.app.access, 'forRequest').mockResolvedValue({
+      profileId: 'perfil-somente-leitura', profileName: preset.name, isOwner: preset.isOwner,
+      grants: preset.grants.map((grant) => ({ ...grant, actions: [...grant.actions] })), scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
+    });
+    const createCashMovement = vi.spyOn(context.app.pos, 'createCashMovement');
+    const response = await context.app.inject({
+      method: 'POST',
+      url: '/api/pos/cash-movements',
+      headers: { authorization: `Bearer ${await token('manager-1', [unitA])}` },
+      payload: { operator: 'Operadora A', amount: 25, type: 'suprimento', businessUnitId: unitA },
+    });
+    expect(response.statusCode, response.body).toBe(403);
+    expect(response.json().error.code).toBe('ACCESS_ACTION_DENIED');
+    expect(createCashMovement).not.toHaveBeenCalled();
   });
 
   async function unitScopedApp(enablePos = true) {

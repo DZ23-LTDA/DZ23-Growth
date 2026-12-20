@@ -25,7 +25,7 @@ import type { SearchAccessPort } from '../api/src/search/search.service.js';
 /*
  * F1-F3 no Postgres real, com o papel da aplicação (dz23_app) e RLS; F2-I1 (banco dz23_f2_i1) no domínio novo:
  *   - carregar grava 18: 5 pessoas, 5 itens, 3 oportunidades e 2 orçamentos (is_demo = true, ids em
- *     onboarding_state.demoRecords) e 3 tarefas + 2 compromissos (data.__demo + lote); nenhuma venda,
+ *     onboarding_state.demoRecords) e 3 tarefas (data.__demo + lote; F5-L1: sem compromissos); nenhuma venda,
  *     nenhum título; carregar de novo é 409; duas cargas ao mesmo tempo viram uma;
  *   - as missões ignoram a demonstração; a busca devolve isDemo: true;
  *   - remover apaga (deleted_at) SÓ o lote atual: dado real, linha de demonstração de fora do lote,

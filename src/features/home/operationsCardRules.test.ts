@@ -37,7 +37,8 @@ describe("cartões da F5 no Início (F5-H3)", () => {
       expect(idsOf(branch, {}, "F4"), branch).toEqual([]);
       expect(idsOf(branch, {}, "F5"), branch).toEqual(operationsCardsForBranch(branch));
     }
-    expect(visibleOperationsCards("misto", can())).toEqual([]);
+    // G-17 (triagem O9): a fase vai explícita; sem ela o caso dependia de CURRENT_PHASE ainda ser F4 e quebraria na virada.
+    expect(visibleOperationsCards("misto", can(), "F4")).toEqual([]);
   });
 
   it("só com permissão de ver a tela: cada cartão some sem o recurso dele", () => {

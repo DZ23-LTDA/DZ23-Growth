@@ -188979,7 +188979,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Query limit (1 a 100, padrão 50). \"Custo de <produto> subiu X%\" (mais de 10 % sobre o último custo), um por recebimento e produto, mais novos primeiro (created_at, id). Unidade de negócio: o dono vê todas; os outros, os sem unidade e os das suas unidades. Sem permissão de ver custo: lista vazia.",
+        "description": "Query limit (1 a 100, padrão 50). \"Custo de <produto> subiu X%\" (mais de 10 % sobre o último custo), um por recebimento e produto, mais novos primeiro (created_at, id). Unidade de negócio: o dono vê todas; os outros, os sem unidade e os das suas unidades. count = total dos alertas visíveis (mesmo recorte), independente de limit. Sem permissão de ver custo: lista vazia e count 0.",
         "security": [
           {
             "bearerAuth": []
@@ -188993,7 +188993,116 @@
                 "schema": {
                   "description": "Alertas",
                   "type": "object",
-                  "additionalProperties": true
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "items",
+                        "count",
+                        "costVisible"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "productId",
+                              "productName",
+                              "receiptId",
+                              "previousCostCents",
+                              "newCostCents",
+                              "increaseBp",
+                              "message",
+                              "createdAt"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "productId": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "productName": {
+                                "type": "string"
+                              },
+                              "receiptId": {
+                                "type": "string",
+                                "format": "uuid",
+                                "nullable": true,
+                                "description": "null para quem vê só os seus"
+                              },
+                              "previousCostCents": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "newCostCents": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "increaseBp": {
+                                "type": "integer",
+                                "minimum": 1000
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "createdAt": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            }
+                          }
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Total dos alertas visíveis para a pessoa (mesmo recorte de unidade e de custo), independente de limit"
+                        },
+                        "costVisible": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
                 }
               }
             }
@@ -206504,7 +206613,141 @@
                 "schema": {
                   "description": "Números do caixa",
                   "type": "object",
-                  "additionalProperties": true
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "generatedAt",
+                        "openShifts",
+                        "offlinePending"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "generatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "openShifts": {
+                          "type": "object",
+                          "required": [
+                            "count",
+                            "longOpen"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "count": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "longOpen": {
+                              "type": "object",
+                              "required": [
+                                "thresholdHours",
+                                "count",
+                                "items"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "thresholdHours": {
+                                  "type": "integer",
+                                  "minimum": 1
+                                },
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "items": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "id",
+                                      "terminalId",
+                                      "terminalName",
+                                      "operator",
+                                      "openedAt",
+                                      "hoursOpen"
+                                    ],
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "terminalId": {
+                                        "type": "string",
+                                        "nullable": true
+                                      },
+                                      "terminalName": {
+                                        "type": "string",
+                                        "nullable": true
+                                      },
+                                      "operator": {
+                                        "type": "string"
+                                      },
+                                      "openedAt": {
+                                        "type": "string",
+                                        "format": "date-time"
+                                      },
+                                      "hoursOpen": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "offlinePending": {
+                          "type": "object",
+                          "required": [
+                            "count"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "count": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
                 }
               }
             }

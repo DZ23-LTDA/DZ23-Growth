@@ -71,12 +71,17 @@ describe("posService: fila offline do caixa (D6) e leitura das vendas antigas", 
     await freshOfflineStorage();
   });
 
-  it("F5-L1: a leitura das vendas antigas vem do servidor e nada fica guardado no aparelho", async () => {
+  it("F5-L1: lê as vendas antigas direto do servidor (GET /api/pos/sales), sem POST nem cópia local; o serviço só expõe getSales, syncOffline e offline", async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ data: [{ id: "venda-antiga", total: 25 }] });
 
     await expect(posService.getSales()).resolves.toEqual([{ id: "venda-antiga", total: 25 }]);
     expect(api.get).toHaveBeenCalledWith("/api/pos/sales");
     expect(api.post).not.toHaveBeenCalled();
+    // FIX-O9 G-24: "sem cópia local" provado no próprio IndexedDB do caixa (fila, estado e catálogo continuam vazios).
+    const db = await getPosDb();
+    expect(await db.all("fila")).toEqual([]);
+    expect(await db.all("estado")).toEqual([]);
+    expect(await db.all("catalogo")).toEqual([]);
     expect(Object.keys(posService)).toEqual(["getSales", "syncOffline", "offline"]);
   });
 

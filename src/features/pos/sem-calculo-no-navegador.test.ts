@@ -84,6 +84,8 @@ describe("sem cálculo no navegador do caixa (F5-D7)", () => {
     const advanced = readFileSync(join(ROOT, "src/components/pos/PosAdvancedTab.tsx"), "utf8");
     expect(advanced).not.toMatch(/function ReportsPanel/u);
     expect(advanced).not.toMatch(/i\.unitPrice \* i\.quantity/u);
+    // FIX-O9 G-03: a retirada não ficou sem substituto — a aba leva aos relatórios do servidor (mapeamento no README da FIX-O9-D).
+    expect(advanced).toMatch(/<PosReportsShortcut \/>/u);
   });
 
   it("as exceções continuam sendo só as duas declaradas, e existem", () => {

@@ -99,6 +99,6 @@ describe('F5-C4: rotas da conta a pagar e do custo de compra', { timeout: 60_000
     expect(data(costs)).toMatchObject({ costVisible: true, items: [{ productId: P.productA, lastPurchaseCostCents: 457 }, { productId: P.productB, lastPurchaseCostCents: null }] });
     const alerts = await f.send('admin-1', 'GET', '/api/purchases/costs/alerts');
     expect(alerts.statusCode).toBe(200);
-    expect(data(alerts)).toEqual({ costVisible: true, items: [] });
+    expect(data(alerts)).toEqual({ costVisible: true, count: 0, items: [] });
   });
 });

@@ -28,6 +28,7 @@ import { useCatalogProducts } from "@/features/catalog/lookups";
 import type { Sale, SaleItem, PaymentMethod } from "@/services/pos.service";
 import type { ReturnReason, AuditEntry, Quote } from "@/types/posAdvanced";
 import { PosQuotesPanel } from "./PosQuotesPanel";
+import { PosReportsShortcut } from "./PosReportsShortcut";
 import { useAccess } from "@/features/access/useAccess";
 import { reservationsService } from "@/services/reservations.service";
 import { useReservationsStore } from "@/stores/reservationsStore";
@@ -57,6 +58,9 @@ export function PosAdvancedTab({
   const { data: products = [] } = useCatalogProducts();
 
   return (
+    <>
+    {/* FIX-O9 G-03: no lugar da antiga aba "Relatórios" (somava no navegador), o atalho para os relatórios do servidor. */}
+    <PosReportsShortcut />
     <Tabs defaultValue="suspended" className="w-full">
       <TabsList className="flex-wrap">
         <TabsTrigger value="suspended">Vendas suspensas</TabsTrigger>
@@ -278,6 +282,7 @@ export function PosAdvancedTab({
       </TabsContent>
 
     </Tabs>
+    </>
   );
 }
 

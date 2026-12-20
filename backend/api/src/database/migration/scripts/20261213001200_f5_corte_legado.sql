@@ -9,8 +9,10 @@
 --      Rascunho → rascunho; Enviado → aguardando_aprovacao (NINGUÉM aprova por migração: regra 6, a pessoa aprova com a
 --      prévia). Os fechados (Recebido, Cancelado) ficam só na leitura antiga. Não converte (com o motivo no relatório):
 --      sem fornecedor, fornecedor sem o papel de fornecedor ou de outra empresa, sem item do catálogo (ou que não é
---      produto), quantidade ou custo fora do formato (até 3 casas na quantidade, centavos exatos no custo), sem depósito
---      padrão ativo, ou qualquer outra recusa do banco (dados_invalidos). Idempotente pelo id (rodar de novo não duplica).
+--      produto), quantidade ou custo fora do formato (até 3 casas na quantidade, centavos exatos no custo), unidade de
+--      negócio preenchida fora do formato (unidade_invalida; nunca cai no depósito da empresa), sem depósito padrão ativo,
+--      ou qualquer outra recusa do banco, inclusive valor além do bigint (dados_invalidos). Idempotente pelo id (rodar de
+--      novo não duplica).
 --   2. Agendamentos do JSON antigo (recurso calendar) → appointments, pela função da E2
 --      (dz23_private.f5_appointments_backfill_legacy, idempotente; P-E6-e), ANTES de recusar escrita no recurso.
 --   3. Gatilho trg_workspace_records_f5_retired_resources: INSERT/UPDATE/DELETE de purchases ou calendar (inclusive trocar
@@ -174,11 +176,18 @@ BEGIN
       END IF;
     END IF;
 
-    -- Depósito: o padrão de venda ativo da unidade do pedido (unidade desta empresa) ou, sem unidade, o da empresa.
+    -- Depósito: o padrão de venda ativo da unidade do pedido (unidade desta empresa) ou, sem unidade (campo ausente ou vazio),
+    -- o da empresa. Unidade preenchida fora do formato NÃO cai no depósito da empresa: vai ao relatório (unidade_invalida).
     IF v_reason IS NULL THEN
-      IF COALESCE(v_record.data ->> 'businessUnitId', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+      IF NULLIF(pg_catalog.btrim(COALESCE(v_record.data ->> 'businessUnitId', '')), '') IS NULL THEN
+        v_unit := NULL;
+      ELSIF (v_record.data ->> 'businessUnitId') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
         v_unit := (v_record.data ->> 'businessUnitId')::uuid;
+      ELSE
+        v_reason := 'unidade_invalida';
       END IF;
+    END IF;
+    IF v_reason IS NULL THEN
       SELECT l.id INTO v_location FROM public.inventory_locations AS l
        WHERE l.tenant_id = v_record.tenant_id AND l.company_id = v_record.company_id AND l.is_default_for_sales AND l.active
          AND l.business_unit_id IS NOT DISTINCT FROM v_unit
@@ -189,10 +198,11 @@ BEGIN
     END IF;
 
     IF v_reason IS NULL THEN
-      v_line := dz23_private.round_half_even_cents(v_qty * v_price::numeric);
-      v_actor := pg_catalog.left(COALESCE(NULLIF(pg_catalog.btrim(v_record.created_by), ''), 'system:migracao-f5-l1'), 200);
       v_created := v_record.created_at;
       BEGIN
+        -- Dentro do bloco: valor extremo (quantidade × custo além do bigint, 22003) vira dados_invalidos, sem parar a migração.
+        v_line := dz23_private.round_half_even_cents(v_qty * v_price::numeric);
+        v_actor := pg_catalog.left(COALESCE(NULLIF(pg_catalog.btrim(v_record.created_by), ''), 'system:migracao-f5-l1'), 200);
         INSERT INTO public.purchase_sequences AS seq (tenant_id, company_id, kind, next_value)
         VALUES (v_record.tenant_id, v_record.company_id, 'pedido_compra', 2)
         ON CONFLICT (tenant_id, company_id, kind) DO UPDATE SET next_value = seq.next_value + 1, updated_at = pg_catalog.now()

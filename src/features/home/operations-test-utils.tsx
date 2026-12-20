@@ -45,6 +45,8 @@ export interface FakeOperations {
   notes: number;
   staleNotes: number;
   costAlerts: CostAlertDto[];
+  /** `count` do servidor (o total visível, independente do `limit`); sem valor, o tamanho de `costAlerts`. */
+  costCount?: number;
   costVisible: boolean;
   pos: PosOverviewDto;
   osCounts: Record<ServiceOrderStatus, number>;
@@ -98,12 +100,20 @@ export function operationsRoutes(fake: FakeOperations): ApiRoutes {
           return ok(fake.expiry);
         case "/api/purchases/orders":
           return ok({ items: [], total: 0, counters: fake.orders, partial: false });
-        case "/api/fiscal/v2/received":
+        case "/api/fiscal/v2/received": {
+          // Só os contadores do sino fiscal da F4 (sem filtro nenhum): não é a contagem das notas sem entrada.
+          const enterableFilters = ["model", "providerStatus", "entered", "to"].some((name) => query[name] !== undefined);
+          if (!enterableFilters) return ok({ items: [], total: 0, counters: { toManifest: 0, dueIn7Days: 0 } });
+          // G-13 (triagem O9): a contagem das notas sem entrada exige os TRÊS filtros; um filtro trocado ou esquecido é 400, não um total.
+          if (query.model !== "nfe" || query.providerStatus !== "autorizada" || query.entered !== "nao") {
+            throw apiError(400, "VALIDATION_ERROR", "Filtros da nota recebida sem entrada ausentes ou trocados.");
+          }
           return ok({ items: [], total: query.to === undefined ? fake.notes : fake.staleNotes, counters: { toManifest: 0, dueIn7Days: 0 } });
+        }
         case "/api/fiscal/v2/received/alerts":
           return ok({ count: 0, alerts: [] });
         case "/api/purchases/costs/alerts":
-          return ok({ items: fake.costAlerts, costVisible: fake.costVisible });
+          return ok({ items: fake.costAlerts, count: fake.costCount ?? fake.costAlerts.length, costVisible: fake.costVisible });
         case "/api/pos/v2/overview":
           return ok(fake.pos);
         case "/api/service-orders":

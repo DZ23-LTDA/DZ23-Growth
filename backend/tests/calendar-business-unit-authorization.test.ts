@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildTestApp } from './helpers/app.js';
 
+import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
+import type { EffectiveAccess } from '../shared/src/access-control.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 import type { WorkspaceRecordData } from '../api/src/workspace-records/index.js';
 
@@ -38,12 +40,23 @@ describe('/api/calendar business-unit authorization', () => {
     const legacy = await context.app.inject({ method: 'POST', url: '/api/calendar', headers, payload: eventPayload('Legacy') });
     const denied = await context.app.inject({ method: 'POST', url: '/api/calendar', headers, payload: eventPayload('Denied', deniedUnitId) });
 
+    // H-01 (O9): o corte vem logo depois do perfil e não lê a unidade — permitida, sem unidade e negada respondem o mesmo 410.
     for (const response of [allowed, legacy, denied]) {
-      expect([403, 410], response.body).toContain(response.statusCode);
-      if (response.statusCode === 410) expect(response.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/appointments' } });
+      expect(response.statusCode, response.body).toBe(410);
+      expect(response.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/appointments' } });
     }
-    expect(allowed.statusCode).toBe(410);
-    expect(legacy.statusCode).toBe(410);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('F5-L1: perfil sem permissão de criar na agenda → 403 antes do corte (o 410 não vaza para quem não pode gravar)', async () => {
+    const context = await unitScopedApp();
+    vi.spyOn(context.app.access, 'forRequest').mockResolvedValue(readOnlyAccess());
+    const create = vi.spyOn(context.app.workspaceRecords, 'create').mockImplementation(async (input) => ({ id: allowedEventId, ...input.data }));
+    const headers = { authorization: `Bearer ${await managerToken()}` };
+
+    const response = await context.app.inject({ method: 'POST', url: '/api/calendar', headers, payload: eventPayload('Sem permissão', allowedUnitId) });
+    expect(response.statusCode, response.body).toBe(403);
+    expect(response.json().error.code).toBe('ACCESS_ACTION_DENIED');
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -126,6 +139,15 @@ function eventPayload(title: string, businessUnitId?: string): WorkspaceRecordDa
     professional: `Professional ${title}`,
     status: 'confirmado',
     ...(businessUnitId ? { businessUnitId } : {}),
+  };
+}
+
+/** Perfil "Somente leitura" (presets.ts): vê a agenda, mas não cria. */
+function readOnlyAccess(): EffectiveAccess {
+  const preset = PRESET_PROFILES.somente_leitura;
+  return {
+    profileId: 'perfil-somente-leitura', profileName: preset.name, isOwner: preset.isOwner,
+    grants: preset.grants.map((grant) => ({ ...grant, actions: [...grant.actions] })), scopes: { bankAccountIds: 'all', costCenterIds: 'all' },
   };
 }
 

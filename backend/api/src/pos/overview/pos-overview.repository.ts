@@ -40,14 +40,14 @@ export class PostgresPosOverviewReader implements PosOverviewReader {
       if (query.ownerId !== null) shiftConditions.push(sql`r.created_by = ${query.ownerId}`);
       const counts = await tx.execute(sql`
         SELECT pg_catalog.count(*)::text AS open_count,
-               pg_catalog.count(*) FILTER (WHERE r.opened_at <= ${query.longOpenBefore}::timestamptz)::text AS long_open_count
+               pg_catalog.count(*) FILTER (WHERE r.opened_at < ${query.longOpenBefore}::timestamptz)::text AS long_open_count
           FROM public.pos_cash_registers AS r
          WHERE ${sql.join(shiftConditions, sql` AND `)}`);
       const items = await tx.execute(sql`
         SELECT r.id::text AS id, r.terminal_id::text AS terminal_id, t.name AS terminal_name, r.operator, r.opened_at
           FROM public.pos_cash_registers AS r
           LEFT JOIN public.pos_terminals AS t ON t.tenant_id = r.tenant_id AND t.company_id = r.company_id AND t.id = r.terminal_id
-         WHERE ${sql.join(shiftConditions, sql` AND `)} AND r.opened_at <= ${query.longOpenBefore}::timestamptz
+         WHERE ${sql.join(shiftConditions, sql` AND `)} AND r.opened_at < ${query.longOpenBefore}::timestamptz
          ORDER BY r.opened_at, r.id
          LIMIT ${query.itemLimit}`);
       const offlineConditions: SQL[] = [

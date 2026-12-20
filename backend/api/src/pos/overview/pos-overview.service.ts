@@ -26,7 +26,7 @@ export interface PosOverviewShift {
 /** O que o banco conta (o leitor já filtrou por empresa, unidade e "só os seus"). */
 export interface PosOverviewData {
   openCount: number;
-  /** Turnos abertos com `opened_at <= longOpenBefore`. */
+  /** Turnos abertos com `opened_at < longOpenBefore` (MAIS de 14 h; exatamente 14 h não conta). */
   longOpenCount: number;
   /** Os mais antigos entre os longos, em ordem (`opened_at`, `id`), até `itemLimit`. */
   longOpen: PosOverviewShift[];

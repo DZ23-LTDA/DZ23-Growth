@@ -200,9 +200,18 @@ describe('F5-H3: SQL dos dois tipos', () => {
     expect(all.sql).not.toContain('business_unit_id IS NULL');
   });
 
-  it('ordem de serviço: o cliente anonimizado só casa pelo nome atual e o nome só sai de pessoa não anonimizada', () => {
+  // H-12 (O9): as duas metades do título, cada uma com a sua asserção.
+  it('ordem de serviço: o nome fantasia só entra na busca para cliente não anonimizado', () => {
     const { sql: text } = render([{ type: 'service_order' }]);
-    expect(text).toContain('pp.anonymized_at');
+    expect(text).toContain('CASE WHEN pp.anonymized_at IS NULL THEN pp.trade_name END');
+    // Nenhuma outra leitura do nome fantasia fora dessa condição.
+    expect(text.match(/pp\.trade_name/gu)).toHaveLength(1);
+  });
+
+  it('ordem de serviço: o texto de busca usa o nome atual do cliente (pp.name, o anonimizado quando for o caso)', () => {
+    const { sql: text } = render([{ type: 'service_order' }]);
+    expect(text).toMatch(/search_normalize\(pg_catalog\.concat_ws\(' ', o\.number, pp\.name, CASE WHEN/u);
+    expect(text).not.toMatch(/THEN pp\.name END/u);
   });
 
   it('produto sem `stock`: nenhuma leitura de saldo', () => {

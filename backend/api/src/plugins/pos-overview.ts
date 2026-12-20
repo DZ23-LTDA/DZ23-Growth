@@ -56,6 +56,54 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
   } as const;
 }
 
+/** FIX-O9 F-02: forma fechada do 200 (envelope padrão + a visão); campo a mais não sai e campo obrigatório ausente é erro 500. */
+const longShiftSchema = {
+  type: 'object',
+  required: ['id', 'terminalId', 'terminalName', 'operator', 'openedAt', 'hoursOpen'],
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string' },
+    terminalId: { type: ['string', 'null'] },
+    terminalName: { type: ['string', 'null'] },
+    operator: { type: 'string' },
+    openedAt: { type: 'string', format: 'date-time' },
+    hoursOpen: { type: 'integer', minimum: 0 },
+  },
+} as const;
+
+const overviewSchema = {
+  type: 'object',
+  required: ['generatedAt', 'openShifts', 'offlinePending'],
+  additionalProperties: false,
+  properties: {
+    generatedAt: { type: 'string', format: 'date-time' },
+    openShifts: {
+      type: 'object',
+      required: ['count', 'longOpen'],
+      additionalProperties: false,
+      properties: {
+        count: { type: 'integer', minimum: 0 },
+        longOpen: {
+          type: 'object',
+          required: ['thresholdHours', 'count', 'items'],
+          additionalProperties: false,
+          properties: {
+            thresholdHours: { type: 'integer', minimum: 1 },
+            count: { type: 'integer', minimum: 0 },
+            items: { type: 'array', items: longShiftSchema },
+          },
+        },
+      },
+    },
+    offlinePending: {
+      type: 'object',
+      required: ['count'],
+      additionalProperties: false,
+      properties: { count: { type: 'integer', minimum: 0 } },
+    },
+  },
+} as const;
+
 const schema = {
   tags: ['PDV'],
   security: [{ bearerAuth: [] }],
@@ -64,7 +112,20 @@ const schema = {
     + 'terminalName, operator, openedAt, hoursOpen }] } }, offlinePending { count } }. Turno aberto = aberto ou em fechamento. Pendência offline = venda com pendência de estoque '
     + 'ou recusada, ainda sem resolver. "Só os seus": só os turnos que a pessoa abriu e as vendas offline do turno dela.',
   response: {
-    200: { description: 'Números do caixa', type: 'object', additionalProperties: true },
+    200: {
+      description: 'Números do caixa',
+      type: 'object',
+      required: ['success', 'data', 'error', 'meta', 'requestId', 'timestamp'],
+      additionalProperties: false,
+      properties: {
+        success: { type: 'boolean', enum: [true] },
+        data: overviewSchema,
+        error: { type: 'null' },
+        meta: { type: 'object', additionalProperties: true },
+        requestId: { type: 'string' },
+        timestamp: { type: 'string', format: 'date-time' },
+      },
+    },
     400: errorEnvelope(400, ['VALIDATION_ERROR'], 'Consulta com campo desconhecido'),
     401: errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão'),
     403: errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'MODULE_DISABLED'],

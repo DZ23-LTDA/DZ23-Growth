@@ -288,4 +288,16 @@ describeWithDatabase('F5-H3: início, busca e missões da F5 no PostgreSQL', () 
     const rows = await inScope(A, async (tx) => (await tx.execute(sql`SELECT pg_catalog.count(*)::text AS n FROM public.pos_cash_registers`)).rows[0] as { n: string }, [ids.u1!, ids.u2!]);
     expect(Number(rows.n)).toBe(5);
   });
+
+  it('FIX-O9 D-02: "MAIS de 14 h" no Postgres — aberto há exatamente 14 h fica fora; há 14 h e 1 ms entra', async () => {
+    const created = await createTenantWithCompanies(admin, 'f5h3-fronteira', 1);
+    const scope = created.scopes[0]!;
+    const exact = await insertShift(scope, await insertTerminal(scope, 'E14'), { owner: 'u-caixa', operator: 'Exata SINTETICO', openedAt: hoursAgo(14) });
+    const over = await insertShift(scope, await insertTerminal(scope, 'P14'), { owner: 'u-caixa', operator: 'Passou SINTETICO', openedAt: new Date(NOW.getTime() - 14 * 3_600_000 - 1).toISOString() });
+    const overview = await new PosOverviewService({ reader: new PostgresPosOverviewReader(database), now: () => NOW }).overview({ ...scope, businessUnitIds: [] }, { ownerId: null });
+    expect(overview.openShifts.count).toBe(2);
+    expect(overview.openShifts.longOpen.count).toBe(1);
+    expect(overview.openShifts.longOpen.items.map((item) => [item.id, item.hoursOpen])).toEqual([[over, 14]]);
+    expect(overview.openShifts.longOpen.items.map((item) => item.id)).not.toContain(exact);
+  });
 });

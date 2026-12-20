@@ -14,7 +14,7 @@ import type { PurchasePayableRepository } from './payable.repository.js';
  * F5-C4: leituras de custo para a tela de compras (F1) e o sino (H3):
  * - `productCosts`: por produto, o último custo de compra (catálogo, só exibição, com a data) e o custo médio da EMPRESA lido
  *   do razão (`StockLedgerPort.position`, 4 casas, só exibição) — o custo médio não é gravado no catálogo;
- * - `costAlerts`: os alertas "o custo de compra subiu mais de 10 %" mais novos primeiro (created_at, id); unidade de negócio:
+ * - `costAlerts`: os alertas "o custo de compra subiu mais de 10 %" mais novos primeiro (created_at, id) e o total `count`; unidade de negócio:
  *   o dono vê todas; os outros, os alertas sem unidade e os das unidades que alcançam (lista vazia = só os sem unidade).
  * Acesso: `purchases.view`; custo só para quem pode ver custo (R-F5-08) — quem não pode recebe os produtos sem os valores e
  * nenhum alerta.
@@ -83,18 +83,25 @@ export class PurchaseCostQueryService<Tx = unknown> {
     return { items, costVisible };
   }
 
-  async costAlerts(ctx: PurchaseReadContext, query: { limit?: number } = {}): Promise<{ items: CostAlertView[]; costVisible: boolean }> {
+  /**
+   * G-12 (triagem O9): `count` é o total dos alertas que a pessoa vê (mesmo recorte de unidade e de custo de `items`), contado
+   * aqui e independente de `limit`; o sino mostra esse número, nunca o tamanho da página.
+   */
+  async costAlerts(ctx: PurchaseReadContext, query: { limit?: number } = {}): Promise<{ items: CostAlertView[]; count: number; costVisible: boolean }> {
     this.assertView(ctx);
     const costVisible = canViewInventoryCost(ctx.access);
-    if (!costVisible) return { items: [], costVisible };
+    if (!costVisible) return { items: [], count: 0, costVisible };
     const limit = Number.isSafeInteger(query.limit) ? Math.min(Math.max(query.limit!, 1), 100) : 50;
     const scope = { tenantId: ctx.scope.tenantId, companyId: ctx.scope.companyId };
-    const rows = await this.deps.backend.transaction(scope, (tx) => this.deps.backend.repository.listCostAlerts(tx, scope, {
-      visibleBusinessUnitIds: ctx.access.isOwner === true ? 'all' : [...ctx.businessUnitIds], limit,
+    const visibleBusinessUnitIds = ctx.access.isOwner === true ? 'all' as const : [...ctx.businessUnitIds];
+    const { rows, count } = await this.deps.backend.transaction(scope, async (tx) => ({
+      rows: await this.deps.backend.repository.listCostAlerts(tx, scope, { visibleBusinessUnitIds, limit }),
+      count: await this.deps.backend.repository.countCostAlerts(tx, scope, { visibleBusinessUnitIds }),
     }));
     const ownOnly = purchaseViewIsOwnOnly(ctx);
     return {
       costVisible,
+      count,
       items: rows.map((row) => ({
         id: row.id, productId: row.productId, productName: row.productName, receiptId: ownOnly ? null : row.receiptId, previousCostCents: row.previousCostCents,
         newCostCents: row.newCostCents, increaseBp: row.increaseBp, message: costAlertMessage(row.productName, row.increaseBp), createdAt: row.createdAt,

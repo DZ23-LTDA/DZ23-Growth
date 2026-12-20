@@ -60,10 +60,9 @@ export function searchPhaseReached(phase: MissionPhase, from: MissionPhase): boo
   return Number(phase.slice(1)) >= Number(from.slice(1));
 }
 
-/** Tipos que já valem na fase (na ordem de SEARCH_TYPES). Compara pelo número: "F10" > "F9". */
+/** Tipos que já valem na fase (na ordem de SEARCH_TYPES), pela mesma regra de `searchPhaseReached`. */
 export function availableSearchTypes(phase: MissionPhase = SEARCH_CURRENT_PHASE): SearchType[] {
-  const current = Number(phase.slice(1));
-  return SEARCH_TYPES.filter((type) => Number(SEARCH_TYPE_AVAILABLE_FROM[type].slice(1)) <= current);
+  return SEARCH_TYPES.filter((type) => searchPhaseReached(phase, SEARCH_TYPE_AVAILABLE_FROM[type]));
 }
 
 export const SEARCH_QUERY_MIN_LENGTH = 2;

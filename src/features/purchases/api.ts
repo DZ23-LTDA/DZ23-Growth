@@ -666,11 +666,15 @@ export async function listLocations(): Promise<PurchaseLocation[]> {
 /**
  * Notas recebidas que ainda podem virar entrada: o SERVIDOR filtra (NF-e, autorizada, sem entrada) e pagina, com o `total`
  * (G-05). Antes a tela filtrava no navegador uma página fixa de 50 e escondia notas aptas.
+ * Junção FIX-O9 (mesmo defeito do G-01): resposta sem a lista ou sem o `total` inteiro lança erro; nunca vira "nenhuma nota" nem zero.
  */
 export async function listEnterableNotes(params: { limit?: number; offset?: number } = {}): Promise<EnterableNotesPage> {
   const query = { model: "nfe", providerStatus: "autorizada", entered: "nao", ...pageQuery(params) };
-  const data = unwrap<Partial<EnterableNotesPage>>(await api.get("/api/fiscal/v2/received", { query, ...quiet }));
-  return { items: Array.isArray(data?.items) ? data.items : [], total: typeof data?.total === "number" ? data.total : 0 };
+  const data = unwrap<{ items?: unknown; total?: unknown }>(await api.get("/api/fiscal/v2/received", { query, ...quiet }));
+  if (!Array.isArray(data?.items)) throw new Error("Resposta do servidor sem a lista de notas para dar entrada.");
+  const total = data.total;
+  if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0) throw new Error("Resposta do servidor sem o total de notas para dar entrada.");
+  return { items: data.items as EnterableNotesPage["items"], total };
 }
 
 /* ------------------------------------------------------------------------------------------------
