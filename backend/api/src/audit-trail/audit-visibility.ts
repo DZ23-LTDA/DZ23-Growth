@@ -2,7 +2,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { ACCESS_RESOURCES } from '../access-control/access.types.js';
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from '../access-control/workspace-resource-map.js';
 import { LEGACY_FINANCE_AUDIT_AREAS, isLegacyFinanceResource } from '../finance/legacy/legacy-finance-resources.js';
-import { INVENTORY_COST_FIELDS, canViewInventoryCost } from '../inventory/ledger/cost-visibility.js';
+import { INVENTORY_COST_FIELDS, canViewCatalogCost, canViewInventoryCost } from '../inventory/ledger/cost-visibility.js';
 
 import type { AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 
@@ -191,4 +191,30 @@ export function restrictedAuditSummary(resource: string, action: string): string
       ? 'excluído'
       : 'alterado';
   return `Registro de ${area} ${verb}`;
+}
+
+/**
+ * F5-J2D (triagem I2, R-F5-08): no histórico do item do catálogo (`catalog_items`), o custo CADASTRADO (`costPriceCents`,
+ * antes/depois, também dentro de objeto) só sai para quem pode ver o custo do catálogo (`canViewCatalogCost`: dono, R-F5-08
+ * ou `products.edit`). O preço de venda e o resto continuam: o corte é só da chave do custo.
+ */
+const CATALOG_COST_AUDIT_RESOURCES: ReadonlySet<string> = new Set(['catalog_items']);
+const isCatalogCostKey = (key: string) => normalizeKey(key) === 'costpricecents';
+
+function stripCatalogCost(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripCatalogCost);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => !isCatalogCostKey(key)).map(([key, inner]) => [key, stripCatalogCost(inner)]));
+}
+
+/** A pessoa pode ver o custo cadastrado do catálogo? (mesma regra das rotas do catálogo; sem acesso conhecido: não). */
+export function auditCatalogCostVisible(access: EffectiveAccess | undefined): boolean {
+  return canViewCatalogCost(access);
+}
+
+/** `changes` sem o custo cadastrado quando o evento é de item do catálogo e a pessoa não pode ver esse custo. */
+export function auditChangesForCatalogCost<T extends Record<string, [unknown, unknown]> | null>(resource: string, changes: T, catalogCostVisible: boolean): T {
+  if (catalogCostVisible || changes === null || !CATALOG_COST_AUDIT_RESOURCES.has(resource)) return changes;
+  return Object.fromEntries(Object.entries(changes).filter(([key]) => !isCatalogCostKey(key))
+    .map(([key, pair]) => [key, [stripCatalogCost(pair[0]), stripCatalogCost(pair[1])]])) as T;
 }

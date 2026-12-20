@@ -75,6 +75,51 @@ describe("ServiceOrderDetail — ordem de serviço (F5-E5)", () => {
     expect(second!.expectedVersion).toBe(first!.expectedVersion + 1);
   });
 
+  // F5-J2D (triagem I1): se o segundo passo falha (sem saldo da peça, conflito de versão, rede), a OS fica em aguardando_aceite.
+  // A tela tem de continuar oferecendo "Concluir OS" ali, e o clique manda só o passo que falta, com a versão atual.
+  it("se o segundo passo falha, a OS fica em aguardando aceite e continua concluível com uma transição só", async () => {
+    const user = userEvent.setup();
+    fake = newFake({ orders: [makeOrder({ status: "em_execucao", acceptanceRequired: false, version: 7 })] });
+    installFake(mockedApi, fake);
+    const path = `POST /api/service-orders/${ORDER_ID}/transition`;
+    fake.forced.set(path, () => {
+      const last = fake.bodies[fake.bodies.length - 1]!.body as { to: string };
+      if (last.to === "concluida") throw apiError(409, "INVENTORY_INSUFFICIENT_BALANCE", "Saldo SINTETICO insuficiente da peça.");
+      const order = fake.orders[0]!;
+      fake.orders = [{ ...order, status: "aguardando_aceite", version: order.version + 1 }];
+      return { success: true, data: { order: fake.orders[0], replayed: false } };
+    });
+    renderDetail();
+    await user.click(await screen.findByRole("button", { name: "Concluir OS" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Concluir OS/u);
+    fake.forced.delete(path);
+    const again = await screen.findByRole("button", { name: "Concluir OS" });
+    await waitFor(() => expect(screen.getByText(/Aguardando aceite/iu)).toBeInTheDocument());
+    const before = posts("/transition").length;
+    await user.click(again);
+    await waitFor(() => expect(posts("/transition")).toHaveLength(before + 1));
+    expect(posts("/transition").at(-1)!.body).toMatchObject({ to: "concluida", expectedVersion: 8 });
+  });
+
+  it("OS em aguardando aceite sem exigência de aceite mostra Concluir OS e Voltar para execução", async () => {
+    const user = userEvent.setup();
+    fake.orders = [makeOrder({ status: "aguardando_aceite", acceptanceRequired: false, acceptance: null, version: 4 })];
+    renderDetail();
+    const conclude = await screen.findByRole("button", { name: "Concluir OS" });
+    expect(screen.getByRole("button", { name: "Voltar para execução" })).toBeInTheDocument();
+    await user.click(conclude);
+    await waitFor(() => expect(posts("/transition")).toHaveLength(1));
+    expect(posts("/transition")[0]!.body).toMatchObject({ to: "concluida", expectedVersion: 4 });
+  });
+
+  it("OS em aguardando aceite COM exigência de aceite continua sem Concluir OS (o aceite é que conclui)", async () => {
+    fake.orders = [makeOrder({ status: "aguardando_aceite", acceptanceRequired: true, acceptance: null })];
+    renderDetail();
+    expect(await screen.findByRole("button", { name: "Registrar aceite do cliente" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Concluir OS" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Voltar para execução" })).toBeInTheDocument();
+  });
+
   it("aceite manda o hash do conteúdo mostrado", async () => {
     const user = userEvent.setup();
     renderDetail();

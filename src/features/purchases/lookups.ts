@@ -24,6 +24,8 @@ export function useProductNames() {
   return {
     products,
     nameOf: (id: string) => byId.get(id)?.name ?? "Produto",
+    /** F5-J2D (T3): o nome do cadastro, ou `undefined` quando o item não está no cadastro visível (sem adivinhar o texto neutro). */
+    knownNameOf: (id: string): string | undefined => byId.get(id)?.name,
     unitOf: (id: string): string | undefined => byId.get(id)?.unit,
     isLoading: query.isPending && can("products"),
   };

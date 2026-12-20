@@ -17,6 +17,8 @@ SELECT pg_catalog.set_config('search_path', '', true);
 -- e TODAS as mudanças estão no MESMO bloco DO: se a guarda recusa, nada mais roda.
 SELECT pg_catalog.set_config('dz23.f5_down_xid', pg_catalog.txid_current()::text, true);
 DO $f5j2fix_down$
+DECLARE
+  v_divergent bigint;
 BEGIN
   IF CURRENT_USER <> 'dz23_migrator'
      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = CURRENT_USER AND rolsuper) THEN
@@ -29,7 +31,26 @@ BEGIN
       USING HINT = 'Rode numa transação explícita, no psql cada comando na sua linha: BEGIN;  depois  \i down/20261213001300_f5_catalogo_caixa_tecnico.sql  depois  COMMIT;';
   END IF;
 
--- 1. A concessão products [view] sai do operador de caixa, do técnico e do estoquista PRONTOS (o dono da tabela passa no guarda).
+  -- Simetria com o up (F5-J2C, achado T1): o down só tira a concessão EXATA que o up pôs ([view], sem "só os seus"). Uma
+  -- concessão de products diferente num operador de caixa, técnico ou estoquista PRONTO não veio desta migração: para
+  -- antes de apagar qualquer coisa (quem opera decide; o down não apaga em silêncio o que não pôs).
+  SELECT pg_catalog.count(*) INTO v_divergent
+    FROM public.access_profile_grants AS grant_row
+    JOIN public.access_profiles AS profile
+      ON profile.id = grant_row.profile_id
+     AND profile.tenant_id = grant_row.tenant_id
+     AND profile.company_id = grant_row.company_id
+   WHERE profile.is_system
+     AND profile.preset_key IN ('operador_caixa', 'tecnico', 'estoquista')
+     AND grant_row.resource = 'products'
+     AND (grant_row.actions IS DISTINCT FROM ARRAY['view']::text[] OR grant_row.own_only IS DISTINCT FROM false);
+  IF v_divergent > 0 THEN
+    RAISE EXCEPTION 'DZ23_F5_CATALOGO_CAIXA_TECNICO_DOWN_GRANT_DIVERGENTE: o down parou sem mudar nada — % perfil(is) pronto(s) (operador de caixa, técnico ou estoquista) têm uma concessão de produtos diferente de "só ver", que não veio desta migração.', v_divergent
+      USING HINT = 'Perfil pronto só muda por migração. Confira de onde veio essa concessão, devolva-a a [view] sem "só os seus" (ou apague-a) como dz23_migrator e rode o down de novo.';
+  END IF;
+
+-- 1. A concessão products [view] (exatamente a que o up pôs) sai do operador de caixa, do técnico e do estoquista PRONTOS
+--    (o dono da tabela passa no guarda).
 DELETE FROM public.access_profile_grants AS grant_row
  USING public.access_profiles AS profile,
        (VALUES
@@ -42,7 +63,9 @@ DELETE FROM public.access_profile_grants AS grant_row
    AND grant_row.company_id = profile.company_id
    AND profile.is_system
    AND profile.preset_key = preset_added.preset_key
-   AND grant_row.resource = preset_added.resource;
+   AND grant_row.resource = preset_added.resource
+   AND grant_row.actions = preset_added.actions
+   AND grant_row.own_only = preset_added.own_only;
 
 -- 2. Função de provisionamento como na 20261213000100 (corpo idêntico).
 CREATE OR REPLACE FUNCTION dz23_private.provision_company_access_presets(p_tenant_id text, p_company_id text) RETURNS integer

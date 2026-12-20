@@ -34,6 +34,32 @@ export function canViewInventoryCost(access: Pick<EffectiveAccess, 'isOwner' | '
   return access.grants.some((grant) => COST_GRANTS.some(([resource, action]) => grant.resource === resource && grant.actions.some((granted) => granted === action)));
 }
 
+/**
+ * F5-J2D (triagem I2): o custo CADASTRADO do catálogo (`costPriceCents` do item e das variantes) segue a mesma R-F5-08, e
+ * quem edita produtos (`products.edit`, também "só os seus") também vê — precisa ler o custo que edita. Quem só vê produtos
+ * (vendedor, operador de caixa, técnico) não recebe o custo: o servidor omite a chave.
+ */
+export function canViewCatalogCost(access: Pick<EffectiveAccess, 'isOwner' | 'grants'> | null | undefined): boolean {
+  if (canViewInventoryCost(access)) return true;
+  return access?.grants.some((grant) => grant.resource === 'products' && grant.actions.some((granted) => granted === 'edit')) ?? false;
+}
+
+type WithCatalogCost = { costPriceCents?: number | null; variants?: ReadonlyArray<{ costPriceCents?: number | null }> };
+
+/** Tira `costPriceCents` do item e de cada variante (cópia; o original não muda) quando a pessoa não pode ver o custo. */
+export function withoutCatalogCost<T extends WithCatalogCost>(item: T, canViewCost: boolean): T {
+  if (canViewCost) return item;
+  const { costPriceCents: _cost, ...rest } = item;
+  const copy: Record<string, unknown> = { ...rest };
+  if (Array.isArray(item.variants)) {
+    copy.variants = item.variants.map((variant) => {
+      const { costPriceCents: _variantCost, ...variantRest } = variant;
+      return variantRest;
+    });
+  }
+  return copy as T;
+}
+
 /** Tira os campos de custo de um objeto (raso) quando a pessoa não pode ver custo. */
 export function withoutCostFields<T extends Record<string, unknown>>(value: T, canViewCost: boolean): T {
   if (canViewCost) return value;

@@ -3,6 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { CNPJ_CLIENTE_F2 } from "../stubs/cnpj-stub.mjs";
 import { formatCents, openRoute } from "./f4-aceite";
 import { IBGE_SAO_PAULO, IE_SP_SINTETICA } from "./f4-fiscal-setup";
+import { createLocation, manualEntry } from "./f5-cadastros";
 
 /**
  * F4-J2 — cadastros e vendas pela tela, para as notas (reaproveitável pela M9): produto com NCM, serviço com LC 116, cliente
@@ -147,6 +148,10 @@ export async function createSalesFixtures(page: Page) {
   await createProduct(page, MESA);
   await createProduct(page, CADEIRA);
   await createCompanyCustomer(page);
+  await stockProducts(page, [
+    { product: MESA.name, qty: "20", totalCost: "10.000,00" },
+    { product: CADEIRA.name, qty: "20", totalCost: "2.000,00" },
+  ]);
 }
 
 /** Venda de 1 mesa (R$ 1.000,00) ao cliente PJ, natureza "Venda de mercadoria". */
@@ -172,13 +177,17 @@ export async function createSalesperson(page: Page, person: { name: string; emai
   await expect(dialog).toBeHidden();
 }
 
-/** Estoque › Entrada: o PDV recusa vender sem estoque (POS_INSUFFICIENT_STOCK). */
-export async function addStock(page: Page, productName: string, quantity: string) {
-  await openRoute(page, "/dashboard/estoque");
-  const row = page.locator("tr, article, li").filter({ hasText: productName }).filter({ has: page.getByRole("button", { name: "Entrada" }) }).first();
-  await row.getByRole("button", { name: "Entrada" }).first().click();
-  const dialog = page.getByRole("dialog", { name: "Entrada de estoque" });
-  await dialog.getByLabel("Quantidade").fill(quantity);
-  await dialog.getByRole("button", { name: "Registrar" }).click();
-  await expect(dialog).toBeHidden();
+/** Depósito da F4 (padrão de venda): desde a F5 a venda baixa o estoque e recusa produto sem saldo (E2E-03). */
+export const F4_LOCATION = { name: "Depósito F4 SINTETICO", code: "F4", defaultForSales: true } as const;
+
+/**
+ * F5-J2B-FIX — desde a F5 a venda exige estoque ("Estoque insuficiente…"). Como a F5 faz (e2e/helpers/f5-cadastros.ts), pela
+ * tela e pela API do próprio sistema: Configurações › Estoque › "Novo depósito" (padrão de venda) e Estoque › "Lançar movimento"
+ * › Entrada (com custo) de cada produto. O produto e a regra de venda não mudam. Dados SINTÉTICOS.
+ */
+export async function stockProducts(page: Page, items: Array<{ product: string; qty: string; totalCost: string }>) {
+  await createLocation(page, F4_LOCATION);
+  for (const item of items) {
+    await manualEntry(page, { product: item.product, location: F4_LOCATION.name, qty: item.qty, totalCost: item.totalCost, reason: "Saldo inicial SINTETICO da F4" });
+  }
 }

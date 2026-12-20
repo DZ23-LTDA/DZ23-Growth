@@ -11,7 +11,12 @@
  */
 const CARD_NUMBER = /(?<![0-9A-Za-z_-])(?:[2-6]\d{14}|[2-6]\d{15}|[2-6]\d{18}|[2-6]\d{3}(?:[ -]\d{4}){3}|3\d{3}[ -]\d{6}[ -]\d{5})(?![0-9A-Za-z_-])/gu;
 /** Campos que só existem para carregar dado de cartão (o nome já basta: nem vazio deve aparecer). */
-const CARD_FIELD = /["'](?:pan|cvv|cvc|cvv2|cardNumber|card_number|numeroCartao|numero_cartao|track1|track2|trilha1|trilha2|trilha|securityCode)["']\s*:/giu;
+const CARD_FIELD = /["'](?:pan|pin|cvv|cvc|cvv2|cardNumber|card_number|numeroCartao|numero_cartao|track|track1|track2|track_1|track_2|trilha1|trilha2|trilha|securityCode|security_code)["']\s*:/giu;
+/**
+ * F5-J2D (triagem T9 d): o mesmo campo sem aspas, em log de texto ("cvv=123", "card_number: …"). Só os nomes que não aparecem
+ * dentro de palavra comum (fica de fora pan, pin e track: "spin", "pinned", "tracking").
+ */
+const CARD_FIELD_BARE = /(?<![0-9A-Za-z_"'-])(?:cvv2|cvv|cvc|cardNumber|card_number|numeroCartao|numero_cartao|track1|track2|track_1|track_2|trilha1|trilha2|securityCode|security_code)\s*[:=]/giu;
 
 function passesLuhn(digits) {
   let sum = 0;
@@ -34,5 +39,6 @@ export function cardDataFindings(text) {
     if ([15, 16, 19].includes(digits.length) && passesLuhn(digits)) findings.push({ kind: 'numero_de_cartao', index: match.index ?? 0 });
   }
   for (const match of String(text).matchAll(CARD_FIELD)) findings.push({ kind: 'campo_de_cartao', index: match.index ?? 0 });
+  for (const match of String(text).matchAll(CARD_FIELD_BARE)) findings.push({ kind: 'campo_de_cartao', index: match.index ?? 0 });
   return findings.sort((a, b) => (a.kind === b.kind ? a.index - b.index : a.kind < b.kind ? 1 : -1));
 }

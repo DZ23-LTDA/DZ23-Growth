@@ -182,6 +182,13 @@ describe(`migração ${name}`, () => {
   it('down/: tira só ADDED_IN_F5J2FIX dos perfis PRONTOS e volta a função ao corpo idêntico ao da 20261213000100', () => {
     const removal = block(down, 'DELETE FROM public.access_profile_grants AS grant_row', ';');
     expect(removal).toContain('profile.is_system');
+    // F5-J2C (T1): apaga só a concessão exata que o up pôs; uma divergente faz o down parar ANTES do DELETE.
+    expect(removal).toContain('AND grant_row.actions = preset_added.actions');
+    expect(removal).toContain('AND grant_row.own_only = preset_added.own_only');
+    const code = withoutComments(down);
+    const divergent = code.indexOf("RAISE EXCEPTION 'DZ23_F5_CATALOGO_CAIXA_TECNICO_DOWN_GRANT_DIVERGENTE");
+    expect(divergent).toBeGreaterThan(code.indexOf("RAISE EXCEPTION 'DZ23_F5_CATALOGO_CAIXA_TECNICO_DOWN_NOT_IN_TRANSACTION'"));
+    expect(divergent).toBeLessThan(code.indexOf('DELETE FROM public.'));
     expect(grantRows(removal)).toEqual(ADDED_IN_F5J2FIX.map(({ key, resource, actions, ownOnly }) => ({ key, resource, actions, ownOnly })));
     expect(withoutComments(down).match(/DELETE FROM/gu)).toHaveLength(1);
     expect(withoutComments(down)).not.toMatch(/UPDATE public\.|ALTER TABLE|DROP /u);

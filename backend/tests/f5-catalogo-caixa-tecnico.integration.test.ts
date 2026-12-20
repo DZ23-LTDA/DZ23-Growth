@@ -17,9 +17,14 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
  *   - empresa existente (perfis prontos como a F5-A1 deixou) ganha a concessão com a migração; os outros perfis e os perfis
  *     próprios não mudam; rodar de novo não duplica;
  *   - concessão de products divergente num perfil pronto → a migração para antes de mudar qualquer coisa;
- *   - ciclo up → down → up (numa transação desfeita no fim): o down tira só as duas concessões e volta a função ao corpo
- *     da 20261213000100 (o down tira as três); o up devolve; fora de transação o down recusa sem mudar nada;
- *   - a empresa B não lê as concessões da A como dz23_app.
+ *   - ciclo up → down → up (numa transação desfeita no fim): o down tira só as três concessões e volta a função ao corpo
+ *     da 20261213000100; o up devolve; fora de transação o down recusa sem mudar nada;
+ *   - F5-J2C (T1): o down só tira a concessão exata que o up pôs ([view], sem "só os seus"); diante de uma divergente para
+ *     antes de apagar qualquer coisa;
+ *   - a empresa B não lê as concessões da A como dz23_app;
+ *   - F5-J2C: a conferência final do up/down vale para o banco inteiro; perfil pronto fora do quadro em outra empresa faz
+ *     as duas pararem sem mudar nada. Por isso, nas transações desfeitas, os perfis prontos que OUTRAS suítes deixaram no
+ *     banco compartilhado ficam de lado (setAsideForeignPresets) e voltam intactos com o ROLLBACK.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -123,6 +128,28 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
     )).rows[0]!.source;
   }
 
+  /**
+   * F5-J2C: a conferência final do up e do down vale para o BANCO INTEIRO (falha fechada: qualquer perfil pronto fora do
+   * quadro faz a migração parar). No banco compartilhado da cópia limpa, outras suítes deixam perfis prontos montados à
+   * mão como fixture (ex.: audit-trail-endpoint cria "Dono"/"Contador"/"Vendedor" prontos só com customers [view]), que
+   * nenhuma migração produz. Dentro da transação deste teste (sempre desfeita no fim), esses perfis de OUTRAS empresas
+   * viram perfis próprios por um instante, para a conferência olhar só as empresas deste teste. O ROLLBACK os devolve;
+   * a parada da migração diante de um perfil pronto fora do quadro é provada à parte, num teste próprio.
+   */
+  async function setAsideForeignPresets(): Promise<void> {
+    await admin.query(
+      'UPDATE access_profiles SET is_system = false, preset_key = NULL WHERE is_system AND company_id <> ALL($1::text[])',
+      [Object.values(companies)],
+    );
+  }
+
+  async function foreignPresetCount(): Promise<number> {
+    const { rows } = await admin.query<{ total: string }>(
+      'SELECT count(*) AS total FROM access_profiles WHERE is_system AND company_id <> ALL($1::text[])', [Object.values(companies)],
+    );
+    return Number(rows[0]!.total);
+  }
+
   /** Deixa a empresa como a F5-A1 deixou: os 11 perfis prontos sem products no operador de caixa, no técnico e no estoquista. */
   async function asLeftByF5A1(companyId: string): Promise<void> {
     await admin.query(
@@ -171,8 +198,10 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
       "INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions, own_only) VALUES ($1, $2, $3, 'pos', ARRAY['view', 'create'], true)",
       [custom, tenants.a, companies.legacy],
     );
+    const foreignBefore = await foreignPresetCount();
     await admin.query('BEGIN');
     try {
+      await setAsideForeignPresets();
       await admin.query(upSql);
       await admin.query(upSql);
       const after = await matrix(companies.legacy);
@@ -189,11 +218,14 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
       await admin.query('ROLLBACK');
     }
     expect(await matrix(companies.legacy)).toEqual(f5a1Matrix());
+    // O que as outras suítes deixaram voltou intacto com o ROLLBACK.
+    expect(await foreignPresetCount()).toBe(foreignBefore);
   });
 
   it('concessão de products divergente num perfil pronto: a migração para antes de mudar qualquer coisa (mensagem clara)', async () => {
     await admin.query('BEGIN');
     try {
+      await setAsideForeignPresets();
       await asLeftByF5A1(companies.legacy);
       const caixa = (await admin.query<{ id: string }>(
         "SELECT id::text FROM access_profiles WHERE company_id = $1 AND is_system AND preset_key = 'operador_caixa'", [companies.legacy],
@@ -216,6 +248,36 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
     }
   });
 
+  it('perfil pronto fora do quadro (montado à mão, como as fixtures de outras suítes) em outra empresa: o up e o down param sem mudar nada', async () => {
+    await admin.query('BEGIN');
+    try {
+      await setAsideForeignPresets();
+      // A empresa B ganha um "Dono" pronto só com customers [view] — o que nenhuma migração nem a função produzem.
+      const dono = (await admin.query<{ id: string }>(
+        "INSERT INTO access_profiles (tenant_id, company_id, name, preset_key, is_system) VALUES ($1, $2, 'Dono', 'dono', true) RETURNING id::text",
+        [tenants.b, companies.b],
+      )).rows[0]!.id;
+      await admin.query(
+        "INSERT INTO access_profile_grants (profile_id, tenant_id, company_id, resource, actions) VALUES ($1, $2, $3, 'customers', ARRAY['view'])",
+        [dono, tenants.b, companies.b],
+      );
+      const before = { matrix: await matrix(companies.a), fn: await functionSource() };
+      await admin.query('SAVEPOINT tentativa_up');
+      const up = await errorOf(admin.query(upSql));
+      await admin.query('ROLLBACK TO SAVEPOINT tentativa_up');
+      expect(up).toMatchObject({ code: 'P0001', message: 'DZ23_F5_CATALOGO_CAIXA_TECNICO_GRANTS_MISMATCH:1' });
+      expect({ matrix: await matrix(companies.a), fn: await functionSource() }).toEqual(before);
+      await admin.query('SAVEPOINT tentativa_down');
+      const down = await errorOf(admin.query(downSql));
+      await admin.query('ROLLBACK TO SAVEPOINT tentativa_down');
+      expect(down).toMatchObject({ code: 'P0001', message: 'DZ23_F5_CATALOGO_CAIXA_TECNICO_DOWN_GRANTS_MISMATCH:1' });
+      expect({ matrix: await matrix(companies.a), fn: await functionSource() }).toEqual(before);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    expect(await matrix(companies.b)).toEqual([]);
+  });
+
   it('ciclo up → down → up: o down tira só as três concessões e volta a função ao corpo da 20261213000100; o up devolve', async () => {
     const custom = (await admin.query<{ id: string }>(
       "INSERT INTO access_profiles (tenant_id, company_id, name) VALUES ($1, $2, 'Técnico próprio F5-J2-FIX') RETURNING id::text", [tenants.a, companies.a],
@@ -225,8 +287,10 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
       [custom, tenants.a, companies.a],
     );
     const ownGrants = async () => (await admin.query<{ resource: string }>('SELECT resource FROM access_profile_grants WHERE profile_id = $1', [custom])).rows;
+    const foreignBefore = await foreignPresetCount();
     await admin.query('BEGIN');
     try {
+      await setAsideForeignPresets();
       await admin.query(downSql);
       expect(await matrix(companies.a)).toEqual(f5a1Matrix());
       const source = await functionSource();
@@ -254,6 +318,30 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
     expect(await matrix(companies.b)).toEqual([]);
     expect(await matrix(companies.a)).toEqual(currentMatrix());
     expect(await functionSource()).toContain("('operador_caixa', 'products', ARRAY['view']::text[], false)");
+    expect(await foreignPresetCount()).toBe(foreignBefore);
+  });
+
+  it('down com concessão de products divergente num perfil pronto: para antes de apagar qualquer coisa (só tira a que o up pôs)', async () => {
+    const caixa = (await admin.query<{ id: string }>(
+      "SELECT id::text FROM access_profiles WHERE company_id = $1 AND is_system AND preset_key = 'operador_caixa'", [companies.a],
+    )).rows[0]!.id;
+    await admin.query('BEGIN');
+    try {
+      await setAsideForeignPresets();
+      // Concessão alargada à mão (fora das migrações): o down não pode apagá-la em silêncio.
+      await admin.query("UPDATE access_profile_grants SET actions = ARRAY['view', 'create'] WHERE profile_id = $1 AND resource = 'products'", [caixa]);
+      const before = { matrix: await matrix(companies.a), fn: await functionSource() };
+      await admin.query('SAVEPOINT tentativa_down');
+      const error = await errorOf(admin.query(downSql));
+      await admin.query('ROLLBACK TO SAVEPOINT tentativa_down');
+      expect(error.code).toBe('P0001');
+      expect(error.message).toMatch(/^DZ23_F5_CATALOGO_CAIXA_TECNICO_DOWN_GRANT_DIVERGENTE/u);
+      expect(error.message).toContain('1 perfil(is)');
+      expect({ matrix: await matrix(companies.a), fn: await functionSource() }).toEqual(before);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    expect(await matrix(companies.a)).toEqual(currentMatrix());
   });
 
   it('down fora de transação explícita (psql sem BEGIN, comando a comando) recusa antes de mudar qualquer coisa', async () => {
@@ -279,7 +367,8 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
     const widen = await errorOf(asA("UPDATE access_profile_grants SET actions = ARRAY['view', 'create', 'edit'] WHERE profile_id = $1 AND resource = 'products'"));
     expect(widen).toMatchObject({ code: '42501', message: 'ACCESS_PROFILE_SYSTEM_GRANTS_IMMUTABLE' });
     const remove = await errorOf(asA("DELETE FROM access_profile_grants WHERE profile_id = $1 AND resource = 'products'"));
-    expect(['NO_ERROR', '42501']).toContain(remove.code);
+    // F5-J2C (T6): o guarda é BEFORE DELETE ... FOR EACH ROW e a linha é visível ao app (o UPDATE acima chegou nela): tem de recusar.
+    expect(remove).toMatchObject({ code: '42501', message: 'ACCESS_PROFILE_SYSTEM_GRANTS_IMMUTABLE' });
     expect(await matrix(companies.a)).toEqual(currentMatrix());
 
     await app.query('BEGIN');

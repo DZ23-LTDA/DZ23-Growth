@@ -34,6 +34,7 @@ export interface CatalogVariant {
   sku: string;
   gtin?: string;
   salePriceCents?: number;
+  /** F5-J2D (R-F5-08): ausente quando a pessoa não pode ver custo (o servidor omite a chave); a tela trata como "sem custo". */
   costPriceCents?: number;
   active: boolean;
 }
@@ -54,6 +55,7 @@ export interface CatalogItem {
   gtin?: string;
   unit: string;
   salePriceCents: number;
+  /** F5-J2D (R-F5-08): ausente quando a pessoa não pode ver custo (o servidor omite a chave); a tela trata como "sem custo". */
   costPriceCents?: number;
   categoryId?: string;
   description?: string;

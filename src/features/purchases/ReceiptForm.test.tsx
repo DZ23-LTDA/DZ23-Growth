@@ -92,6 +92,21 @@ describe("ReceiptForm — conferência, divergências e entrada no estoque (F5-F
     expect(within(table).queryByRole("cell", { name: "Produto" })).toBeNull();
   });
 
+  // F5-J2D (triagem T3): o atalho não pode adivinhar o texto de fallback do hook. Um produto do cadastro que se chama mesmo
+  // "Produto" fica com o nome do cadastro (não troca pela descrição da linha do pedido).
+  it("produto do cadastro chamado \"Produto\" mantém o nome do cadastro", async () => {
+    const fallback = mockedApi.get.getMockImplementation()!;
+    mockedApi.get.mockImplementation((path: string, arg?: unknown) => {
+      if (path !== "/api/catalog/items") return fallback(path, arg);
+      const item = { id: PRODUTO_FARINHA, type: "produto", format: "simples", name: "Produto", sku: "PRD", unit: "UN", salePriceCents: 0, fiscal: {}, variants: [], kit: null, active: true, ownerId: "u" };
+      return Promise.resolve({ success: true, data: { items: [item], total: 1, page: 1, pageSize: 200 } });
+    });
+    setup(makeReceipt({ purchaseOrderId: ORDER.id, status: "rascunho" }));
+    const table = await screen.findByRole("table", { name: "Conferência dos itens" });
+    expect(await within(table).findByLabelText("Quantidade recebida de Produto")).toBeInTheDocument();
+    expect(within(table).queryByText("Farinha de trigo")).toBeNull();
+  });
+
   it("G-03: editar depois da prévia desliga a prévia e a confirmação até salvar de novo", async () => {
     const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
     setup(receipt);

@@ -138,6 +138,13 @@ const BILL_CODES: readonly AnyCode[] = [...PREVIEW_CODES, 'SERVICE_ORDER_BILLING
   'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_INVALID_TRANSITION', 'SALES_PARTY_NOT_FOUND', 'SALES_PARTY_NOT_CUSTOMER', 'SALES_ITEM_NOT_FOUND', 'SALES_ITEM_INACTIVE',
   'CREDIT_LIMIT_EXCEEDED', 'SALES_SERVICE_ORDER_ALREADY_BILLED'];
 
+/**
+ * F5-J2D (triagem T2): o texto do 422 separa a prévia (a regra escolhida fora da lista) do faturar (também a regra ausente com
+ * mais de uma candidata), porque a prévia nunca devolve SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED (devolve `required: true`).
+ */
+const PREVIEW_422 = 'Item sem catálogo, OS sem itens ou natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes';
+const BILL_422 = 'Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista';
+
 function responsesFor(codes: readonly AnyCode[], write: boolean) {
   const codesWith = (status: number) => codes.filter((code) => statusOf(code) === status);
   const response: Record<string, unknown> = {
@@ -148,8 +155,7 @@ function responsesFor(codes: readonly AnyCode[], write: boolean) {
       'O perfil de acesso não permite faturar ordens de serviço (aprovar), ou só as suas'),
     404: errorEnvelope(404, codesWith(404), NOT_FOUND),
     409: errorEnvelope(409, codesWith(409), 'OS fora de concluída, sem o aceite exigido, prévia desatualizada, chave usada com outro pedido ou limite de crédito'),
-    422: errorEnvelope(422, codesWith(422),
-      'Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista'),
+    422: errorEnvelope(422, codesWith(422), write ? BILL_422 : PREVIEW_422),
   };
   if (write) {
     response[201] = { description: 'Faturada', type: 'object', additionalProperties: true };
@@ -247,7 +253,10 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
 
   app.get('/api/service-orders/:id/billing/preview', {
     schema: schema('Prévia do faturamento da ordem de serviço',
-      'Linhas da venda (peça como produto; serviço e mão de obra como serviço), total igual ao da OS, parcelas calculadas no servidor e o previewHash a mandar no faturar. OS já faturada: billedSale traz a venda.',
+      'Linhas da venda (peça como produto; serviço e mão de obra como serviço), total igual ao da OS, parcelas calculadas no servidor e o previewHash a mandar no faturar. OS já faturada: billedSale traz a venda. '
+        + 'Query (tudo opcional): installments (1–120), intervalDays (0–365), method (forma de pagamento), firstDueDate (AAAA-MM-DD), fiscalOperationRuleId (UUID da regra de operação de NF-e). '
+        + 'Resposta inclui productFiscalOperation: null quando a OS não tem peça; senão { required (true quando há mais de uma regra de NF-e vigente: sem escolha, a NF-e da peça não sai), '
+        + 'options: [{ id, name }], chosen: { id, name } | null }. Regra fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.',
       PREVIEW_CODES, false),
     preValidation: gate('workspace:data:read'),
   }, async (request) => {
@@ -259,7 +268,9 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
 
   app.post('/api/service-orders/:id/billing', {
     schema: schema('Faturar a ordem de serviço',
-      'Cria a venda de origem ordem_servico (confirmada: a conta a receber nasce no financeiro), sem baixar as peças de novo, e passa a OS para faturada. A nota sai pela venda. Prévia desatualizada → 409 SERVICE_ORDER_PREVIEW_STALE; faturar de novo devolve a mesma venda (200, replayed).',
+      'Cria a venda de origem ordem_servico (confirmada: a conta a receber nasce no financeiro), sem baixar as peças de novo, e passa a OS para faturada. A nota sai pela venda. Prévia desatualizada → 409 SERVICE_ORDER_PREVIEW_STALE; faturar de novo devolve a mesma venda (200, replayed). '
+        + 'Corpo: { previewHash (64 hex), idempotencyKey, paymentTerms? { installments?, intervalDays?, method?, firstDueDate? }, fiscalOperationRuleId? (UUID) }. '
+        + 'Natureza da operação da peça ausente com mais de uma regra de NF-e → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED; fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.',
       BILL_CODES, true),
     preValidation: gate('workspace:data:write'),
   }, async (request, reply) => {

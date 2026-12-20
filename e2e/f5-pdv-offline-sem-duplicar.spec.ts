@@ -140,7 +140,8 @@ test.describe("F5-J2 venda sem internet: fila, bloqueio do fechamento, reenvio s
       await openRoute(cashier, `${POS_PATH}?aba=venda`);
       const result = await closeShift(cashier, { Dinheiro: "120,00", Pix: "20,00" });
       expect(result).toMatch(/^Fechamento 1 gravado/u);
-      expect(result).not.toContain("divergência");
+      // F5-J2D (triagem T9 c): sem divergência em qualquer caixa ("Divergência", "divergência", sem acento).
+      expect(result).not.toMatch(/diverg[êe]ncia/iu);
       expect(await stockOf(owner, company, P2.sku)).toEqual({ qty: "2.000", value: "1000" });
     });
 

@@ -5,6 +5,7 @@ import {
   AUDIT_CSV_HEADER,
   AUDIT_CSV_LINE_END,
   AUDIT_EXPORT_PAGE_SIZE,
+  auditChangesForCatalogCost,
   auditChangesForCost,
   auditCsvLine,
   encodeAuditCursor,
@@ -122,6 +123,8 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
   const canSeeContent = await dependencies.access.contentVisibility(request);
   // Junção O3 (R-F5-08): custo do estoque na trilha só para quem pode ver custo.
   const canSeeCost = await dependencies.access.costVisibility(request);
+  // F5-J2D (I2): custo cadastrado do catálogo só para quem pode ver esse custo.
+  const canSeeCatalogCost = await dependencies.access.catalogCostVisibility(request);
   // Um a mais que o limite: diz se há próxima página sem uma consulta extra.
   const page = await dependencies.queryRepository.list(scope, query.filters, query.after, query.limit + 1);
   const listed = page.slice(0, query.limit);
@@ -131,7 +134,9 @@ export async function handleListAuditTrail(request: FastifyRequest, dependencies
   return successResponse({
     items: items.map((item) => {
       const full = toItem(item, item.cursor.occurredAt, names.get(item.actorId) ?? null);
-      return canSeeContent(item.resource) ? { ...full, changes: auditChangesForCost(full.resource, full.changes, canSeeCost) } : restrictItem(full);
+      return canSeeContent(item.resource)
+        ? { ...full, changes: auditChangesForCatalogCost(full.resource, auditChangesForCost(full.resource, full.changes, canSeeCost), canSeeCatalogCost) }
+        : restrictItem(full);
     }),
     nextCursor,
   }, request.id);
@@ -158,10 +163,12 @@ export async function handleRecordHistory(request: FastifyRequest, dependencies:
   const names = await dependencies.actorNames(events.map((event) => event.actorId));
   // Junção O3 (R-F5-08): no histórico de um registro do estoque, custo só para quem pode ver custo.
   const canSeeCost = await dependencies.access.costVisibility(request);
+  // F5-J2D (I2, R-F5-08): no histórico do item do catálogo, o custo cadastrado só para quem pode ver esse custo.
+  const canSeeCatalogCost = await dependencies.access.catalogCostVisibility(request);
   return successResponse({
     items: events.map((event) => {
       const item = toItem(event, event.occurredAt.toISOString(), names.get(event.actorId) ?? null);
-      return { ...item, changes: auditChangesForCost(item.resource, item.changes, canSeeCost) };
+      return { ...item, changes: auditChangesForCatalogCost(item.resource, auditChangesForCost(item.resource, item.changes, canSeeCost), canSeeCatalogCost) };
     }),
   }, request.id);
 }

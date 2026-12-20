@@ -40,3 +40,18 @@ test("não devolve o dado achado: só o tipo e a posição", () => {
   const [finding] = cardDataFindings("x 4111111111111111");
   assert.deepEqual(Object.keys(finding).sort(), ["index", "kind"]);
 });
+
+// F5-J2D (triagem T9 d): nomes de campo que faltavam (track, track_1, security_code, pin) e o campo sem aspas (log em texto,
+// "cvv=123" ou "card_number: ...").
+test("acha campos de trilha, código de segurança e PIN, com e sem aspas", () => {
+  for (const field of ["track", "track_1", "track_2", "security_code", "pin", "PIN"]) {
+    assert.equal(cardDataFindings(`{"${field}":"x"}`)[0]?.kind, "campo_de_cartao", field);
+  }
+  for (const text of ["cvv=123", "card_number: 1234", "security_code=999", "track_2=;123=456?", "cardNumber = x"]) {
+    assert.equal(cardDataFindings(text)[0]?.kind, "campo_de_cartao", text);
+  }
+});
+
+test("não confunde palavra comum que contém o nome do campo (spin, pinned, tracking, pending)", () => {
+  assert.deepEqual(cardDataFindings('{"spin":1,"pinned":true,"tracking":"x","pending":2,"trackId":"a"} spin: 1 tracking=2 pinned: 3'), []);
+});

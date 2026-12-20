@@ -13,7 +13,9 @@ import * as history from './helpers/access-matrix-history.js';
  *    não conseguia apontar a mão de obra (plano F5, J2 Passo 4);
  *  - (extensão) o Estoquista: na contagem de inventário e na conferência do recebimento todo item aparecia como "Produto"
  *    (sem o nome) — com mais de um produto não dava para saber o que contar.
- * Correção: products [view] (só ver, sem "só os seus") nos três, o mesmo nível do vendedor. Nada mais muda na matriz.
+ * Correção: products [view] (só ver, sem "só os seus") nos três, a mesma concessão do vendedor. Nada mais muda na matriz.
+ * F5-J2D (triagem I2): ver o catálogo não é ver custo — o servidor omite o custo cadastrado de quem não pode ver custo (R-F5-08;
+ * operador de caixa e técnico recebem o catálogo sem custo). Prova em catalog-cost-visibility.test.ts.
  * A especificação está escrita à mão aqui.
  */
 const PRODUCTS_VIEW = { resource: 'products', actions: ['view'], ownOnly: false };
@@ -48,7 +50,7 @@ describe('F5-J2-FIX: operador de caixa, técnico e estoquista veem o catálogo d
     }
   });
 
-  it('o mesmo nível de exposição do catálogo que o vendedor já tinha', () => {
+  it('a mesma concessão de catálogo do vendedor (ver o catálogo, sem custo para quem não vê custo: catalog-cost-visibility.test.ts)', () => {
     expect(grant('vendedor', 'products')).toEqual(PRODUCTS_VIEW);
     expect(grant('operador_caixa', 'products')).toEqual(grant('vendedor', 'products'));
     expect(grant('tecnico', 'products')).toEqual(grant('vendedor', 'products'));

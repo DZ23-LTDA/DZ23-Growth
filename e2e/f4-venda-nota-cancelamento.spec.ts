@@ -16,8 +16,9 @@ import {
   user,
   watchScreenErrors,
 } from "./helpers/f4-aceite";
-import { CADEIRA, CUSTOMER_NAME, addStock, createCompanyCustomer, createProduct, createSale, saleDialog } from "./helpers/f4-comercio";
+import { CADEIRA, CUSTOMER_NAME, createCompanyCustomer, createProduct, createSale, saleDialog, stockProducts } from "./helpers/f4-comercio";
 import { configureFiscal, connectSecrets, expectSetupReady } from "./helpers/f4-fiscal-setup";
+import { POS_PATH, createTerminal, openShift, payAndFinish, scan } from "./helpers/f5-caixa";
 import {
   SIMULATION_SEAL,
   accountingEvents,
@@ -71,6 +72,11 @@ test.describe("F4-J2 venda → nota → XML/PDF → cancelamento", () => {
       await createProduct(page, { name: "Mesa de madeira SINTETICO", sku: "MESA-J2", price: "1.000,00", ncm: "94036000" });
       await createProduct(page, { name: "Cadeira de madeira SINTETICO", sku: "CAD-J2", price: "250,00", ncm: "94016100" });
       await createCompanyCustomer(page);
+      // F5-J2B-FIX: a venda exige estoque desde a F5 (2 cadeiras na venda, 1 no caixa).
+      await stockProducts(page, [
+        { product: "Mesa de madeira SINTETICO", qty: "10", totalCost: "5.000,00" },
+        { product: CADEIRA.name, qty: "10", totalCost: "1.000,00" },
+      ]);
     });
 
     let saleNumber = "";
@@ -204,21 +210,16 @@ async function expectPreviewTaxes(page: Page, preview: Locator) {
 
 /** Caixa (PDV): abre o caixa, vende a cadeira a consumidor não identificado, paga em dinheiro e emite a NFC-e do comprovante. */
 async function issueNfceFromPos(page: Page): Promise<string> {
-  await addStock(page, CADEIRA.name, "5");
-  await openRoute(page, "/dashboard/caixa");
-  const operator = page.locator("#pospage-campo-1");
-  if (await operator.isVisible().catch(() => false)) {
-    await operator.fill("Dona F4");
-    // O aviso do topo também tem "Abrir caixa" (leva ao campo); o botão que abre é o do cartão.
-    await page.getByRole("button", { name: "Abrir caixa" }).last().click();
-  }
-  const sku = page.getByLabel("Código de barras ou SKU");
-  await sku.fill("CAD-J2");
-  await sku.press("Enter");
-  await page.getByRole("button", { name: "Pagamento", exact: true }).click();
-  const payment = page.getByRole("dialog", { name: "Pagamento" });
-  await payment.getByRole("button", { name: "Finalizar venda" }).click();
-  const issue = page.getByRole("button", { name: "Emitir NFC-e" });
+  // F5-J2B-FIX: o Caixa da F5 pede um terminal cadastrado e o turno aberto (e o pagamento informa a forma e o valor).
+  await createTerminal(page, { name: "Caixa F4", code: "CXF4" });
+  await openShift(page, "100,00");
+  await scan(page, "CAD-J2");
+  await payAndFinish(page, "dinheiro", "250,00");
+  // A nota da venda do caixa sai pela aba "Vendas do turno" (botão "Nota fiscal"), como na F5.
+  await openRoute(page, `${POS_PATH}?aba=vendas`);
+  const sales = page.getByRole("list", { name: /Vendas do turno/u }).or(page.getByRole("table", { name: /Vendas do turno/u })).first();
+  await sales.locator("li, tr").filter({ hasText: formatCents(25_000) }).first().getByRole("button", { name: "Nota fiscal" }).click();
+  const issue = page.getByRole("button", { name: "Emitir NFC-e" }).first();
   await expect(issue).toBeVisible();
   await issue.click();
   const preview = previewDialog(page, "NFC-e");

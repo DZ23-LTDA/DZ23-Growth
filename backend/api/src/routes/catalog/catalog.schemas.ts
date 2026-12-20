@@ -162,18 +162,22 @@ const ITEM_FIELDS_DOC = 'Corpo: type (produto | servico | kit), format (simples 
   + 'variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components '
   + '[{ componentItemId, componentVariantId?, quantity ("2"), unitPriceCents }] }, active.';
 
+/** F5-J2D (triagem I2, R-F5-08): o custo cadastrado só sai para quem pode ver custo; para os outros a chave some. */
+const COST_DOC = ' Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, '
+  + 'leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).';
+
 export const catalogRouteSchemas = {
   listItems: {
     tags, security,
     summary: 'Lista itens do catálogo (produtos, serviços e kits)',
-    description: 'Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), code (SKU sem caixa ou GTIN exato, do item ou da variação), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver.',
+    description: 'Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), code (SKU sem caixa ou GTIN exato, do item ou da variação), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver.' + COST_DOC,
     response: common,
   },
-  getItem: { tags, security, summary: 'Detalhe de um item do catálogo', response: { ...common, 404: writeErrors[404] } },
+  getItem: { tags, security, summary: 'Detalhe de um item do catálogo', description: `Exige produtos: ver.${COST_DOC}`, response: { ...common, 404: writeErrors[404] } },
   createItem: {
     tags, security,
     summary: 'Cadastra item do catálogo (idempotente)',
-    description: `${ITEM_FIELDS_DOC} idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar.`,
+    description: `${ITEM_FIELDS_DOC} idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar.${COST_DOC}`,
     response: writeErrors,
   },
   updateItem: {
@@ -186,7 +190,7 @@ export const catalogRouteSchemas = {
   duplicateItem: {
     tags, security,
     summary: 'Duplica item do catálogo',
-    description: 'Corpo opcional { idempotencyKey }. Cria cópia com nome "(cópia)", SKU livre (-COPIA, -COPIA-2…) no item e nas variações e sem GTIN. Exige produtos: criar.',
+    description: 'Corpo opcional { idempotencyKey }. Cria cópia com nome "(cópia)", SKU livre (-COPIA, -COPIA-2…) no item e nas variações e sem GTIN. Exige produtos: criar.' + COST_DOC,
     response: writeErrors,
   },
   listCategories: { tags, security, summary: 'Lista categorias do catálogo', response: common },

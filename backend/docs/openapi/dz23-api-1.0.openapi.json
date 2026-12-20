@@ -24324,7 +24324,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), code (SKU sem caixa ou GTIN exato, do item ou da variação), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver.",
+        "description": "Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), code (SKU sem caixa ou GTIN exato, do item ou da variação), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
@@ -24516,7 +24516,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 (\"01.07\"), cTribNac (só serviço: código de tributação nacional, \"01.07.01\" ou 6 dígitos, conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg (\"0.25\"), variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components [{ componentItemId, componentVariantId?, quantity (\"2\"), unitPriceCents }] }, active. idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar.",
+        "description": "Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 (\"01.07\"), cTribNac (só serviço: código de tributação nacional, \"01.07.01\" ou 6 dígitos, conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg (\"0.25\"), variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components [{ componentItemId, componentVariantId?, quantity (\"2\"), unitPriceCents }] }, active. idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
@@ -24941,6 +24941,7 @@
         "tags": [
           "Catalog"
         ],
+        "description": "Exige produtos: ver. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
@@ -26064,7 +26065,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Corpo opcional { idempotencyKey }. Cria cópia com nome \"(cópia)\", SKU livre (-COPIA, -COPIA-2…) no item e nas variações e sem GTIN. Exige produtos: criar.",
+        "description": "Corpo opcional { idempotencyKey }. Cria cópia com nome \"(cópia)\", SKU livre (-COPIA, -COPIA-2…) no item e nas variações e sem GTIN. Exige produtos: criar. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
@@ -227753,7 +227754,7 @@
         "tags": [
           "Ordens de serviço"
         ],
-        "description": "Linhas da venda (peça como produto; serviço e mão de obra como serviço), total igual ao da OS, parcelas calculadas no servidor e o previewHash a mandar no faturar. OS já faturada: billedSale traz a venda.",
+        "description": "Linhas da venda (peça como produto; serviço e mão de obra como serviço), total igual ao da OS, parcelas calculadas no servidor e o previewHash a mandar no faturar. OS já faturada: billedSale traz a venda. Query (tudo opcional): installments (1–120), intervalDays (0–365), method (forma de pagamento), firstDueDate (AAAA-MM-DD), fiscalOperationRuleId (UUID da regra de operação de NF-e). Resposta inclui productFiscalOperation: null quando a OS não tem peça; senão { required (true quando há mais de uma regra de NF-e vigente: sem escolha, a NF-e da peça não sai), options: [{ id, name }], chosen: { id, name } | null }. Regra fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.",
         "security": [
           {
             "bearerAuth": []
@@ -228069,11 +228070,11 @@
             }
           },
           "422": {
-            "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista",
+            "description": "422: Item sem catálogo, OS sem itens ou natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "422: Item sem catálogo, OS sem itens, cliente que não é cliente ativo em Vendas, ou natureza da operação da peça ausente (mais de uma regra de NF-e) ou fora da lista",
+                  "description": "422: Item sem catálogo, OS sem itens ou natureza da operação da peça (fiscalOperationRuleId) fora da lista de regras de NF-e vigentes",
                   "type": "object",
                   "required": [
                     "success",
@@ -228145,7 +228146,7 @@
         "tags": [
           "Ordens de serviço"
         ],
-        "description": "Cria a venda de origem ordem_servico (confirmada: a conta a receber nasce no financeiro), sem baixar as peças de novo, e passa a OS para faturada. A nota sai pela venda. Prévia desatualizada → 409 SERVICE_ORDER_PREVIEW_STALE; faturar de novo devolve a mesma venda (200, replayed).",
+        "description": "Cria a venda de origem ordem_servico (confirmada: a conta a receber nasce no financeiro), sem baixar as peças de novo, e passa a OS para faturada. A nota sai pela venda. Prévia desatualizada → 409 SERVICE_ORDER_PREVIEW_STALE; faturar de novo devolve a mesma venda (200, replayed). Corpo: { previewHash (64 hex), idempotencyKey, paymentTerms? { installments?, intervalDays?, method?, firstDueDate? }, fiscalOperationRuleId? (UUID) }. Natureza da operação da peça ausente com mais de uma regra de NF-e → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED; fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.",
         "security": [
           {
             "bearerAuth": []

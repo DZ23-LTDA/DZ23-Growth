@@ -177,8 +177,13 @@ test.describe("F5-J2 acesso: técnico, comprador, operador e estoquista só no q
       const ghost = await api(first, "GET", `/api/pos/v2/shifts/${NOBODY}`);
       expect(hersByMe.status, "turno de outra operadora = inexistente").toBe(404);
       expect([hersByMe.status, hersByMe.error?.code]).toEqual([ghost.status, ghost.error?.code]);
-      const herSales = await api<{ items?: unknown[]; sales?: unknown[] }>(first, "GET", `/api/pos/v2/sales?shiftId=${hers}&limit=50`);
-      expect(herSales.status === 404 || (herSales.data.items ?? herSales.data.sales ?? []).length === 0, "não vê as vendas da outra operadora").toBe(true);
+      // F5-J2D (triagem T5): "só os seus" filtra a lista (200 vazia); 403/500 ou corpo de erro não passam mais, e o id da venda
+      // da outra operadora não aparece em lugar nenhum do corpo.
+      const herSaleIds = (await dbSelect<{ id: string }>(owner, company, "SELECT id::text AS id FROM public.pos_sales WHERE register_id = $1::uuid", [hers])).map((row) => row.id);
+      expect(herSaleIds.length, "a outra operadora vendeu no turno dela").toBeGreaterThan(0);
+      const herSales = await api<{ items?: unknown[] }>(first, "GET", `/api/pos/v2/sales?shiftId=${hers}&limit=50`);
+      expect([herSales.status, herSales.data.items?.length], "não vê as vendas da outra operadora").toEqual([200, 0]);
+      for (const saleId of herSaleIds) expect(JSON.stringify(herSales.data), "id da venda alheia").not.toContain(saleId);
       await openRoute(first, `${POS_PATH}?aba=venda`);
       await closeShift(first, { Dinheiro: "60,00" });
       await expect(first.getByRole("region", { name: "Último turno deste caixa" }).getByRole("button", { name: "Reabrir o turno" })).toHaveCount(0);

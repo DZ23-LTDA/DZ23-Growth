@@ -185,7 +185,9 @@ test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento →
       await sale.getByRole("button", { name: "Emitir nota dos serviços" }).click();
       const chooser = owner.getByRole("dialog").filter({ has: owner.getByRole("heading", { name: /^Emitir NFS-e/u }) });
       const model = chooser.getByLabel("Modelo da nota");
-      if (await model.count()) await model.selectOption({ label: "NFS-e — serviços (prefeitura)" });
+      // F5-J2D (triagem T9 b): a empresa do aceite tem mais de um modelo de serviço, então o seletor SEMPRE aparece (o traço da
+      // rodada J2 mostra o selectOption); sem "if", a falta dele quebra o teste em vez de passar calada.
+      await model.selectOption({ label: "NFS-e — serviços (prefeitura)" });
       const nfse = previewDialog(owner, "NFS-e");
       await expect(nfse).toContainText(SIMULATION_SEAL);
       await confirmIssue(owner, nfse);
@@ -201,7 +203,8 @@ test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento →
       await expect(owner.getByRole("region", { name: "Faturamento" }).or(owner.locator("section").filter({ hasText: "Faturamento" })).first()
         .getByRole("link", { name: /^Ver a venda \d+ e a nota$/u })).toBeVisible();
       const notes = await dbSelect<{ type: string; status: string }>(owner, company, "SELECT type, canonical_status AS status FROM public.fiscal_documents ORDER BY type");
-      expect(notes.map((note) => note.type).sort()).toEqual(["nfe", "nfse"]);
+      // F5-J2D (triagem T9 a): o tipo E a situação gravada no banco (a tela já mostrou "Autorizada" nas duas).
+      expect(notes).toEqual([{ type: "nfe", status: "autorizada" }, { type: "nfse", status: "autorizada" }]);
     });
 
     const logs = await expectCleanLogs(owner, company);

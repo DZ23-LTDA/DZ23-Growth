@@ -171,9 +171,12 @@ export async function stopTrace(context: BrowserContext, testInfo: TestInfo, nam
   await context.tracing.stop({ path });
   const entries = zipEntries(path);
   const secrets = Object.entries(secretsOf(company));
-  const leaked = secrets.filter(([, value]) => [...entries.values()].some((content) => content.includes(Buffer.from(value, "utf8")))).map(([key]) => key);
+  // F5-J2D (triagem T8): valor vazio ou curto "casa" com tudo; o vasculhador dos logs do stub também ignora segredo com menos de 6.
+  const leaked = secrets.filter(([, value]) => value.length >= 6 && [...entries.values()].some((content) => content.includes(Buffer.from(value, "utf8")))).map(([key]) => key);
   expect(leaked, `segredo no traço ${name}`).toEqual([]);
   const bodies = apiBodiesInTrace(entries);
+  // F5-J2D (triagem T7): sem nenhuma resposta da API no traço a trava de cartão seria vazia (parser quebrado passaria calado).
+  expect(bodies.length, `respostas da API no traço ${name}`).toBeGreaterThan(0);
   const cardData = bodies.flatMap(({ url, body }) => cardDataFindings(body).map((finding) => `${new URL(url).pathname}: ${finding.kind}`));
   expect(cardData, `dado de cartão em resposta da API gravada no traço ${name}`).toEqual([]);
   return { path, apiResponses: bodies.length };
@@ -183,18 +186,21 @@ export async function stopTrace(context: BrowserContext, testInfo: TestInfo, nam
  * Grava, durante o teste, o corpo de cada resposta JSON da API (`/api/…`) e procura dado de cartão nele (o traço cobre o mesmo
  * depois; aqui vale também para o que acontece antes de o traço começar). Devolve a lista de achados (só caminho e tipo).
  */
-export function watchCardDataInApi(page: Page): { findings: string[]; responses: () => number } {
+export function watchCardDataInApi(page: Page): { findings: string[]; responses: () => number; settle: () => Promise<void> } {
   const findings: string[] = [];
+  // F5-J2D (triagem T7): cada leitura de corpo fica guardada; `settle` espera todas antes de conferir os achados.
+  const pending: Array<Promise<void>> = [];
   let count = 0;
   page.on("response", (response: Response) => {
     const url = response.url();
     if (!url.includes("/api/") || !(response.headers()["content-type"] ?? "").includes("json")) return;
-    void response.text().then((body) => {
+    // Corpo que não dá para ler (redirecionamento, página fechada) não conta como conferido; o traço confere o mesmo depois.
+    pending.push(response.text().then((body) => {
       count += 1;
       for (const finding of cardDataFindings(body)) findings.push(`${new URL(url).pathname}: ${finding.kind}`);
-    }).catch(() => undefined);
+    }, () => undefined));
   });
-  return { findings, responses: () => count };
+  return { findings, responses: () => count, settle: async () => { await Promise.allSettled(pending); } };
 }
 
 /** Passo 6: nem segredo da empresa nem dado de cartão nos logs da API, dos workers e nos pedidos à maquininha simulada. */
@@ -203,6 +209,8 @@ export async function expectCleanLogs(page: Page, company: F5Company) {
   expect(secrets.linhas).toBeGreaterThan(0);
   expect(secrets.encontrados, "segredo no log da API/workers").toEqual([]);
   const card = await control<{ linhas: number; achados: Array<{ kind: string; antes: string }> }>(page, "/cartao-no-log", {});
+  // F5-J2D (triagem T7): sem linha lida, "nenhum achado" não prova nada.
+  expect(card.linhas, "linhas de log vasculhadas atrás de dado de cartão").toBeGreaterThan(0);
   expect(card.achados.map((finding) => `${finding.kind} depois de "${finding.antes}"`), "dado de cartão no log da API/workers/maquininha").toEqual([]);
   return { secrets, card };
 }
@@ -297,6 +305,8 @@ export async function closeActors(actors: Actor[], testInfo: TestInfo, company: 
   const files: string[] = [];
   const summary: Record<string, unknown> = {};
   for (const actor of actors) {
+    // F5-J2D (triagem T7): espera as leituras de corpo pendentes antes de conferir os achados (e antes de fechar o contexto).
+    await actor.card.settle();
     const trace = await stopTrace(actor.context, testInfo, `${name}-${actor.key}`, company);
     const video = actor.page.video();
     await actor.context.close();

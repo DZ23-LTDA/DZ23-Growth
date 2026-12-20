@@ -95,16 +95,25 @@ export function ServiceOrderDetail({ id }: { id: string }) {
 
   // F5-J2-FIX: sem exigência de aceite, concluir é em_execucao → aguardando_aceite → concluida (o servidor e o gatilho do banco não
   // aceitam em_execucao → concluida); cada passo leva a versão que o anterior devolveu.
+  // F5-J2D (triagem I1): se a OS já está em aguardando_aceite (o segundo passo falhou antes), manda só o que falta; quem decide
+  // se pode concluir continua sendo o servidor.
   const conclude = async () => {
     if (busy.current) return;
     busy.current = true;
     setFailure(null);
+    let waitingReached = current.status === "aguardando_aceite";
     try {
-      const waiting = await transition.mutateAsync({ to: "aguardando_aceite", expectedVersion: current.version, idempotencyKey: keeper.keyFor(`aguardando_aceite|${current.version}`) });
-      await transition.mutateAsync({ to: "concluida", expectedVersion: waiting.order.version, idempotencyKey: keeper.keyFor(`concluida|${waiting.order.version}`) });
+      let version = current.version;
+      if (!waitingReached) {
+        const waiting = await transition.mutateAsync({ to: "aguardando_aceite", expectedVersion: version, idempotencyKey: keeper.keyFor(`aguardando_aceite|${version}`) });
+        waitingReached = true;
+        version = waiting.order.version;
+      }
+      await transition.mutateAsync({ to: "concluida", expectedVersion: version, idempotencyKey: keeper.keyFor(`concluida|${version}`) });
     } catch (error) {
       const info = serviceOrderErrorInfo(error, "Não foi possível concluir a OS. Tente de novo.");
-      setFailure(info.stale ? `${info.message} Atualize a página para ver a versão mais recente.` : info.message);
+      const base = info.stale ? `${info.message} Atualize a página para ver a versão mais recente.` : info.message;
+      setFailure(waitingReached ? `${base} A OS ficou aguardando o aceite; clique em Concluir OS para terminar.` : base);
     } finally {
       busy.current = false;
     }
@@ -117,7 +126,7 @@ export function ServiceOrderDetail({ id }: { id: string }) {
       {canEdit && (current.status === "aberta" || current.status === "agendada") ? <Button type="button" disabled={transition.isPending} onClick={() => void move("em_execucao")}>Iniciar execução</Button> : null}
       {canEdit && current.status === "em_execucao" && current.acceptanceRequired ? <Button type="button" variant="outline" disabled={transition.isPending} onClick={() => void move("aguardando_aceite")}>Aguardar aceite</Button> : null}
       {canEdit && (current.status === "em_execucao" || current.status === "aguardando_aceite") && needsAcceptance ? <Button type="button" onClick={() => setOpen("accept")}>Registrar aceite do cliente</Button> : null}
-      {canEdit && current.status === "em_execucao" && !current.acceptanceRequired ? <Button type="button" disabled={transition.isPending} onClick={() => void conclude()}>Concluir OS</Button> : null}
+      {canEdit && (current.status === "em_execucao" || current.status === "aguardando_aceite") && !current.acceptanceRequired ? <Button type="button" disabled={transition.isPending} onClick={() => void conclude()}>Concluir OS</Button> : null}
       {canEdit && current.status === "aguardando_aceite" ? <Button type="button" variant="outline" onClick={() => setOpen("return")}>Voltar para execução</Button> : null}
       {canApprove && current.status === "concluida" ? <Button type="button" onClick={() => setOpen("bill")}>Faturar</Button> : null}
       {canCancel && current.status !== "cancelada" && current.status !== "faturada" ? <Button type="button" variant="outline" onClick={() => setOpen("cancel")}>Cancelar OS</Button> : null}

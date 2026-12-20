@@ -1,6 +1,6 @@
 import { decideAccess } from '../access-control/access-policy.js';
 import { AccessContextError } from '../access-control/access.service.js';
-import { auditContentVisibility, auditInventoryCostVisible } from './audit-visibility.js';
+import { auditCatalogCostVisible, auditContentVisibility, auditInventoryCostVisible } from './audit-visibility.js';
 import type { AccessService } from '../access-control/access.service.js';
 
 import type { FastifyRequest } from 'fastify';
@@ -55,6 +55,18 @@ export class AuditViewAccess {
     } catch (error) {
       request.log?.warn?.({ event: 'audit_content_visibility_failed', errorName: error instanceof Error ? error.name : typeof error }, 'auditoria sem conteúdo: acesso não lido');
       return auditContentVisibility(actorId, undefined);
+    }
+  }
+
+  /**
+   * F5-J2D (triagem I2, R-F5-08): a pessoa pode ver o CUSTO CADASTRADO do catálogo no histórico do item (`costPriceCents`)?
+   * Dono, concessões da R-F5-08 ou `products.edit`. Erro ao ler o acesso: não (falha fechada).
+   */
+  async catalogCostVisibility(request: FastifyRequest): Promise<boolean> {
+    try {
+      return auditCatalogCostVisible(await this.access.forRequest(request));
+    } catch {
+      return false;
     }
   }
 }
