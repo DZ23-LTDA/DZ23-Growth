@@ -22,16 +22,18 @@ import { outflowValue, surplusValue } from '../../../../shared/src/inventory-mat
 import { MAX_QTY_MILLI } from '../../../../shared/src/quantity.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { InMemoryStockLedgerRepository, InventoryLedgerError, PostgresStockLedgerRepository, StockLedgerService, normalizeNewLot } from '../ledger/index.js';
+import { PostgresInventoryHoldRepository } from '../reservations/reservation.repository.js';
 import { PostgresCountRepository, countLineKey } from './count.repository.js';
 import { InMemoryCountRepository } from './in-memory-count.repository.js';
 import { COUNT_MAX_LINES, COUNT_MAX_PRODUCTS, COUNT_MAX_RECORD_ITEMS, InventoryCountError } from './count.types.js';
 
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
-import type { LedgerLotRow, LedgerProductRow, LedgerSqlClient, StockLedgerRepository, StockMovementRequest } from '../ledger/index.js';
+import type { LedgerLotRow, LedgerProductRow, LedgerSqlClient, LocationBalanceRow, StockLedgerRepository, StockMovementRequest } from '../ledger/index.js';
+import type { HoldBalanceRow, InventoryHoldRepository } from '../reservations/reservation.repository.js';
 import type { ApproverCandidate, CountItemRow, CountRepository, CountRow } from './count.repository.js';
 import type {
-  CountApproveInput, CountApproved, CountApprovedLine, CountApprovedMovement, CountLine, CountNewLot, CountOpenInput, CountRecordItem, CountReview, CountReviewLine,
+  CountApproveInput, CountApproved, CountApprovedLine, CountApprovedMovement, CountLine, CountLineHolds, CountNewLot, CountOpenInput, CountRecordItem, CountReview, CountReviewLine,
   CountService, InventoryActorContext, InventoryCount, InventoryScope,
 } from './count.types.js';
 
@@ -45,6 +47,11 @@ export interface InventoryCountBackend<Tx> {
   transaction<T>(scope: InventoryScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação do banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /**
+   * FIX-O10C (1B-M-02): reservas e bloqueios (B4) para a falta que passa do disponível — liberar o bloqueado e lançar na
+   * mesma operação; dizer quem reservou. Sem a porta (memória), a falta presa em reserva/bloqueio cai no 409 do razão.
+   */
+  holds?: InventoryHoldRepository<Tx>;
 }
 
 export interface CountAccess {
@@ -429,6 +436,8 @@ export class InventoryCountService<Tx> implements CountService {
         if (selfApproved && input.approverCount > 1) throw new InventoryCountError('INVENTORY_COUNT_SELF_APPROVAL_FORBIDDEN', undefined, { approverCount: input.approverCount });
         // T2 → T5 e T7 (movimentos) dentro do post; o valor REAL é o do razão.
         const requests = countMovementRequests(row, review.lines);
+        // FIX-O10C (1B-M-02): falta sobre bloqueado → libera e lança na mesma transação; falta sobre reservado → 409 claro.
+        await this.dischargeHolds(tx, ctx, row, review.lines, requests);
         const posted = requests.length > 0 ? await this.backend.ledger.post(tx, ctx.scope, ctx.actorId, requests) : [];
         const movements: CountApprovedMovement[] = posted.map((movement) => ({
           id: movement.id, kind: 'count_adjustment', direction: requests[movement.requestIndex]!.direction!, lineId: requests[movement.requestIndex]!.origin.lineId!,
@@ -462,6 +471,84 @@ export class InventoryCountService<Tx> implements CountService {
   }
 
   /* ---------------------------------------------------------------------------------------------- */
+
+  /**
+   * FIX-O10C (1B-M-02; ADR-0007 §2.8 "descartar mercadoria bloqueada = liberar e lançar o ajuste na mesma operação"). Para a
+   * falta maior que o disponível do depósito × lote, já com as travas na ordem do razão (depósito FOR SHARE → T3 empresa de
+   * TODOS os produtos do `post` → T5 linhas das faltas; o `post` depois retrava as mesmas linhas, sem inversão):
+   *   - a parte que cabe no BLOQUEADO: libera os bloqueios do item (mais antigos primeiro, linha nova de liberação, só-inserção)
+   *     e bloqueia de novo o que sobrar do último liberado (a mercadoria avariada que continua lá) — trilha na mesma transação;
+   *   - a parte que cai em RESERVA (venda/OS/manual): recusa 409 INVENTORY_COUNT_SHORTAGE_RESERVED com as linhas e os donos.
+   * Em mãos nunca fica menor que reservado + bloqueado (o CHECK do banco e o razão conferem de novo). Sem a porta `holds`
+   * (memória), nada muda aqui: o `post` responde o 409 de sempre.
+   */
+  private async dischargeHolds(tx: Tx, ctx: InventoryActorContext, row: CountRow, lines: readonly CountReviewLine[], requests: readonly StockMovementRequest[]): Promise<void> {
+    const holds = this.backend.holds;
+    const flagged = lines.filter((line) => line.direction === 'out' && line.holds !== null && (line.holds.releasesBlockedQtyMilli > 0 || line.holds.shortageOnReservedQtyMilli > 0));
+    if (flagged.length === 0 || !holds) return;
+    const scope = ctx.scope;
+    await this.backend.ledgerRepository.lockLocations(tx, scope, [row.locationId]);
+    const products = await this.backend.ledgerRepository.loadProducts(tx, scope, [...new Set(requests.map((request) => request.productId))]);
+    await this.backend.ledgerRepository.lockCompanyStock(tx, scope, ctx.actorId, [...products.values()]);
+    const outLines = lines.filter((line) => line.direction === 'out');
+    const locked = await holds.lockBalances(tx, scope, ctx.actorId, outLines.map((line) => ({ locationId: row.locationId, productId: line.productId, lotId: line.lotId })));
+    const reserved: Array<{ line: CountReviewLine; holds: CountLineHolds }> = [];
+    const releases: Array<{ line: CountReviewLine; balance: HoldBalanceRow; qtyMilli: number }> = [];
+    for (const line of outLines) {
+      const balance = balanceFor(locked, row.locationId, line);
+      const current = holdsOf(Math.abs(line.differenceMilli!), balance);
+      if (current.shortageOnReservedQtyMilli > 0) reserved.push({ line, holds: current });
+      else if (current.releasesBlockedQtyMilli > 0 && balance) releases.push({ line, balance, qtyMilli: current.releasesBlockedQtyMilli });
+    }
+    if (reserved.length > 0) {
+      const detail = [];
+      for (const { line, holds: current } of reserved) {
+        const active = await holds.listReservations(tx, scope, { locationIds: [row.locationId], productId: line.productId, status: 'ativa', limit: 50, offset: 0 });
+        detail.push({
+          lineId: line.lineId, productId: line.productId, lotId: line.lotId, shortageQtyMilli: Math.abs(line.differenceMilli!), availableQtyMilli: current.availableQtyMilli,
+          reservedQtyMilli: current.reservedQtyMilli, blockedQtyMilli: current.blockedQtyMilli, shortageOnReservedQtyMilli: current.shortageOnReservedQtyMilli,
+          reservations: active.rows.filter((reservation) => reservation.lotId === line.lotId)
+            .map((reservation) => ({ ownerKind: reservation.ownerKind, ownerId: reservation.ownerId, qtyMilli: reservation.qtyMilli })),
+        });
+      }
+      throw new InventoryCountError('INVENTORY_COUNT_SHORTAGE_RESERVED', undefined, { lines: detail });
+    }
+    const at = new Date().toISOString();
+    for (const { line, balance, qtyMilli } of releases) {
+      const open = (await holds.listBlocks(tx, scope, { locationIds: [row.locationId], productId: line.productId, openOnly: true, limit: 1000, offset: 0 })).rows
+        .filter((block) => block.lotId === line.lotId && block.release === null)
+        .sort((left, right) => (left.createdAt === right.createdAt ? (left.id < right.id ? -1 : 1) : left.createdAt < right.createdAt ? -1 : 1));
+      let released = 0;
+      for (const block of open) {
+        if (released >= qtyMilli) break;
+        const reason = `Inventário aprovado: mercadoria bloqueada descartada na falta contada (${row.id}).`;
+        const releaseId = await holds.insertBlock(tx, scope, ctx.actorId, {
+          locationId: block.locationId, productId: block.productId, lotId: block.lotId, qtyMilli: block.qtyMilli, reason, releasesBlockId: block.id, releasedAt: at,
+          idempotencyKey: `contagem:${row.id}:libera:${block.id}`, requestSha256: sha256Json(['inventory-block-release:v1', block.id]),
+        });
+        released += block.qtyMilli;
+        await ctx.audit({
+          action: 'inventory.block.release', resource: 'inventory_blocks', recordId: block.id, summary: 'Bloqueio liberado pelo inventário: a falta contada leva a mercadoria bloqueada.',
+          before: { released: false },
+          after: { released: true, releaseId, productId: block.productId, locationId: block.locationId, lotId: block.lotId, qtyMilli: block.qtyMilli, reason, countId: row.id },
+        }, this.backend.auditTransaction(tx));
+      }
+      if (released < qtyMilli) throw new InventoryLedgerError('INVENTORY_LEDGER_INCONSISTENT', 'O bloqueado do depósito não bate com os bloqueios abertos. Nada foi ajustado; rode a conferência do estoque.', { lineId: line.lineId });
+      const remainder = released - qtyMilli;
+      if (remainder > 0) {
+        const reason = `Restante do bloqueio liberado pelo inventário ${row.id}: mercadoria bloqueada que continua no depósito.`;
+        const blockId = await holds.insertBlock(tx, scope, ctx.actorId, {
+          locationId: row.locationId, productId: line.productId, lotId: line.lotId, qtyMilli: remainder, reason, releasesBlockId: null, releasedAt: null,
+          idempotencyKey: `contagem:${row.id}:rebloqueia:${line.lineId}`, requestSha256: sha256Json(['inventory-block:v1', line.productId, row.locationId, line.lotId, remainder]),
+        });
+        await ctx.audit({
+          action: 'inventory.block.create', resource: 'inventory_blocks', recordId: blockId, summary: 'Bloqueio refeito pelo inventário: a parte avariada que sobrou continua fora do disponível.',
+          after: { productId: line.productId, locationId: row.locationId, lotId: line.lotId, qtyMilli: remainder, reason, countId: row.id },
+        }, this.backend.auditTransaction(tx));
+      }
+      await holds.setBalanceHolds(tx, scope, ctx.actorId, balance.id, balance.reservedMilli, balance.blockedMilli - qtyMilli);
+    }
+  }
 
   private replayOpen(earlier: CountRow, fingerprint: string, visible: (locationId: string) => boolean): { count: InventoryCount; replayed: boolean } {
     if (!visible(earlier.locationId) || earlier.requestSha256 !== fingerprint) throw new InventoryCountError('INVENTORY_COUNT_IDEMPOTENCY_CONFLICT');
@@ -507,7 +594,7 @@ export class InventoryCountService<Tx> implements CountService {
       return {
         lineId: current.id, productId: base.productId, lotId: base.lotId, newLot: base.newLot ? { ...base.newLot } : null, counted, snapshotQtyMilli: base.snapshotQtyMilli,
         movementsDuringCountMilli, expectedQtyMilli, countedQtyMilli: current.countedQtyMilli, countedBy: current.countedBy, countedAt: current.countedAt, differenceMilli,
-        direction: differenceMilli === null || differenceMilli === 0 ? null : differenceMilli < 0 ? 'out' : 'in', estimatedValueCents: null, costUnknown: false,
+        direction: differenceMilli === null || differenceMilli === 0 ? null : differenceMilli < 0 ? 'out' : 'in', estimatedValueCents: null, costUnknown: false, holds: null,
       };
     });
     // Estimativa ao custo médio ATUAL, aplicando as linhas na ordem em que o razão vai aplicar (fora do previewHash).
@@ -538,9 +625,15 @@ export class InventoryCountService<Tx> implements CountService {
         line.costUnknown = surplus.costUnknown;
       }
     }
+    // FIX-O10C (1B-M-02): o que está preso (reservado/bloqueado) no depósito × lote de cada falta, lido sem trava (aviso).
+    const outLines = lines.filter((line) => line.direction === 'out');
+    const peeked = outLines.length === 0 ? [] : await this.backend.ledgerRepository.peekLocationBalances(tx, scope,
+      [...new Map(outLines.map((line) => [line.productId, { locationId: row.locationId, productId: line.productId }] as const)).values()]);
+    for (const line of outLines) line.holds = holdsOf(Math.abs(line.differenceMilli!), balanceFor(peeked, row.locationId, line));
     const count = toCount(row);
     return {
       count, lines, uncountedLines: lines.filter((line) => !line.counted).length,
+      reservedShortageLineIds: outLines.filter((line) => (line.holds?.shortageOnReservedQtyMilli ?? 0) > 0).map((line) => line.lineId),
       estimatedShortageCents: lines.filter((line) => line.direction === 'out').reduce((sum, line) => sum + (line.estimatedValueCents ?? 0), 0),
       estimatedSurplusCents: lines.filter((line) => line.direction === 'in').reduce((sum, line) => sum + (line.estimatedValueCents ?? 0), 0),
       previewHash: countPreviewHash(count, lines),
@@ -625,6 +718,31 @@ export class InventoryCountService<Tx> implements CountService {
   }
 }
 
+const sha256Json = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+/** A linha de saldo do depósito × lote da linha do inventário (ou nenhuma). */
+function balanceFor<T extends Pick<LocationBalanceRow, 'locationId' | 'productId' | 'lotId'>>(rows: readonly T[], locationId: string, line: Pick<CountReviewLine, 'productId' | 'lotId'>): T | undefined {
+  return rows.find((row) => row.locationId === locationId && row.productId === line.productId && row.lotId === line.lotId);
+}
+
+/**
+ * FIX-O10C (1B-M-02): a falta contra o que está preso. disponível = em mãos − reservado − bloqueado; o que passa do
+ * disponível sai primeiro do bloqueado (liberar e lançar, ADR-0007 §2.8) e o resto cai em reserva (recusa) — limitado ao
+ * reservado (além dele, o razão responde que não há saldo).
+ */
+function holdsOf(shortageQtyMilli: number, balance: { onHandMilli: number; reservedMilli: number; blockedMilli: number } | undefined): CountLineHolds {
+  const onHand = balance?.onHandMilli ?? 0;
+  const reserved = balance?.reservedMilli ?? 0;
+  const blocked = balance?.blockedMilli ?? 0;
+  const available = Math.max(0, onHand - reserved - blocked);
+  const beyond = Math.max(0, shortageQtyMilli - available);
+  const fromBlocked = Math.min(beyond, blocked);
+  return {
+    availableQtyMilli: available, reservedQtyMilli: reserved, blockedQtyMilli: blocked, releasesBlockedQtyMilli: fromBlocked,
+    shortageOnReservedQtyMilli: Math.min(beyond - fromBlocked, reserved),
+  };
+}
+
 function withRealValues(lines: readonly CountReviewLine[], movements: readonly CountApprovedMovement[]): CountApprovedLine[] {
   const byLine = new Map<string, number>();
   for (const movement of movements) byLine.set(movement.lineId, (byLine.get(movement.lineId) ?? 0) + movement.valueCents);
@@ -643,6 +761,7 @@ export function postgresCountBackend(database: DatabaseService): InventoryCountB
     ledger: new StockLedgerService<LedgerSqlClient>(ledgerRepository),
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx as DatabaseTransaction,
+    holds: new PostgresInventoryHoldRepository(),
   };
 }
 

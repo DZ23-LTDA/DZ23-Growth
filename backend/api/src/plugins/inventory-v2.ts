@@ -1,8 +1,11 @@
 import { createHash, hkdfSync } from 'node:crypto';
 
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { averageUnitCostDisplay } from '../../../shared/src/inventory-math.js';
+import { AccessContextError } from '../access-control/access.service.js';
+import { decideAccess } from '../access-control/access-policy.js';
 import { requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
@@ -44,6 +47,12 @@ export type InventoryV2Backend<Tx> = {
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
   reconciliation: InventoryReconciliationSource;
+  /**
+   * FIX-O10C (1B-B-04): contagens CEGAS ativas (aberta, contando, em revisão) dos depósitos — o depósito e os produtos do
+   * recorte (`null` = o depósito inteiro). Enquanto houver uma, quem não aprova inventário não lê a quantidade daquele saldo
+   * pelas rotas de saldo e extrato. Ausente (app de teste em memória): nenhuma.
+   */
+  blindCounts?(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<Array<{ locationId: string; productIds: string[] | null }>>;
 };
 
 export function postgresInventoryV2Backend(database: DatabaseService): InventoryV2Backend<LedgerSqlClient> {
@@ -54,7 +63,22 @@ export function postgresInventoryV2Backend(database: DatabaseService): Inventory
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx as DatabaseTransaction,
     reconciliation: new PostgresInventoryReconciliationSource(database),
+    blindCounts: postgresBlindCounts,
   };
+}
+
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** FIX-O10C (1B-B-04): contagens cegas ativas dos depósitos (RLS do dz23_app; só leitura). */
+export async function postgresBlindCounts(tx: LedgerSqlClient, scope: InventoryScope, locationIds: readonly string[]): Promise<Array<{ locationId: string; productIds: string[] | null }>> {
+  const ids = locationIds.filter((id) => UUID_TEXT.test(id)).map((id) => id.toLowerCase());
+  if (ids.length === 0) return [];
+  const result = await (tx as DatabaseTransaction).execute(sql`SELECT c.location_id::text AS location_id, c.product_ids::text[] AS product_ids FROM public.inventory_counts AS c
+    WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.blind AND c.status IN ('aberta', 'contando', 'em_revisao')
+      AND c.location_id = ANY(${`{${ids.join(',')}}`}::uuid[]) ORDER BY c.location_id, c.id`);
+  return (result.rows as Array<{ location_id: string; product_ids: string[] | null }>).map((row) => ({
+    locationId: String(row.location_id).toLowerCase(), productIds: row.product_ids ? row.product_ids.map((id) => String(id).toLowerCase()) : null,
+  }));
 }
 
 export type InMemoryInventoryV2Backend = InventoryV2Backend<unknown> & { memory: InMemoryStockLedgerRepository };
@@ -240,6 +264,23 @@ function movementView(movement: PostedMovement, canCost: boolean) {
 
 const MANUALLY_REVERSIBLE = new Set(['entry', 'output', 'adjustment']);
 
+/** FIX-O10C (1B-B-04): saldo em contagem cega para quem não aprova: sem quantidade (nem valor, que deixaria deduzi-la). */
+function blindBalance<T extends Record<string, unknown>>(hideLocation: boolean, hideCompany: boolean, item: T): T | (Partial<T> & { blindCount: true }) {
+  if (!hideLocation && !hideCompany) return item;
+  const hidden = new Set([
+    ...(hideLocation ? ['onHandMilli', 'reservedMilli', 'blockedMilli', 'availableMilli'] : []),
+    ...(hideCompany ? ['companyQtyMilli', 'belowMinimum', 'stockValueCents', 'averageUnitCost', 'costUnknown'] : []),
+  ]);
+  return { ...Object.fromEntries(Object.entries(item).filter(([field]) => !hidden.has(field))) as Partial<T>, blindCount: true };
+}
+
+/** FIX-O10C (1B-B-04): no extrato, o saldo da empresa depois do movimento (e o valor que deixaria deduzi-lo) some. */
+function blindMovement<T extends Record<string, unknown>>(hide: boolean, item: T): T | (Partial<T> & { blindCount: true }) {
+  if (!hide) return item;
+  const hidden = new Set(['resultingCompanyQtyMilli', 'resultingValueCents', 'averageUnitCost']);
+  return { ...Object.fromEntries(Object.entries(item).filter(([field]) => !hidden.has(field))) as Partial<T>, blindCount: true };
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Plugin
  * ---------------------------------------------------------------------------------------------- */
@@ -257,6 +298,34 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
   const visibleLocations = async (request: FastifyRequest, session: Session, permission: Permission, tx: unknown): Promise<LedgerLocationRow[]> =>
     (await backend.repository.allLocations(tx, session.scope)).filter((location) => unitAllowed(request, session, permission, location.businessUnitId));
 
+  /**
+   * FIX-O10C (1B-B-04): o recorte da contagem cega para quem NÃO aprova inventário. Devolve quem esconder: (depósito, produto)
+   * em contagem cega ativa, e se algum depósito está em contagem cega inteira (aí o saldo da EMPRESA também some, porque
+   * deixaria deduzir o do depósito). Quem aprova (e o dono) vê tudo: é quem confere a diferença.
+   */
+  const blindScopeFor = async (request: FastifyRequest, session: Session, tx: unknown, locationIds: readonly string[]) => {
+    const none = { hides: (_locationId: string | null, _productId: string) => false, hidesCompany: (_productId: string) => false, active: false };
+    if (!backend.blindCounts || locationIds.length === 0) return none;
+    let approver = false;
+    try {
+      const access = await request.server.access.forRequest(request);
+      approver = access.isOwner === true || decideAccess(request.actor?.id ?? '', access, { resource: 'inventory', action: 'approve' }).allowed;
+    } catch (error) {
+      if (!(error instanceof AccessContextError)) throw error;
+    }
+    if (approver) return none;
+    const counts = await backend.blindCounts(tx, session.scope, locationIds);
+    if (counts.length === 0) return none;
+    const wholeLocations = new Set(counts.filter((count) => count.productIds === null).map((count) => count.locationId));
+    const listed = new Set(counts.flatMap((count) => (count.productIds ?? []).map((productId) => `${count.locationId}|${productId}`)));
+    const listedProducts = new Set(counts.flatMap((count) => count.productIds ?? []));
+    return {
+      active: true,
+      hides: (locationId: string | null, productId: string) => locationId !== null && (wholeLocations.has(locationId.toLowerCase()) || listed.has(`${locationId.toLowerCase()}|${productId.toLowerCase()}`)),
+      hidesCompany: (productId: string) => wholeLocations.size > 0 || listedProducts.has(productId.toLowerCase()),
+    };
+  };
+
   app.get('/api/inventory/v2/balances', { schema: schemas.balances, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = balancesQuery.parse(request.query ?? {});
@@ -264,12 +333,15 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     const result = await backend.transaction(session.scope, async (tx) => {
       const locations = (await visibleLocations(request, session, 'workspace:data:read', tx))
         .filter((location) => (!query.locationId || location.id === query.locationId.toLowerCase()) && (!query.businessUnitId || location.businessUnitId === query.businessUnitId.toLowerCase()));
-      return backend.repository.listBalances(tx, session.scope, {
+      const blind = await blindScopeFor(request, session, tx, locations.map((location) => location.id));
+      const page = await backend.repository.listBalances(tx, session.scope, {
         locationIds: locations.map((location) => location.id), ...(query.productId ? { productId: query.productId } : {}), ...(query.lotId ? { lotId: query.lotId } : {}),
         belowMinimum: query.belowMinimum === 'true', limit: query.pageSize, offset: (query.page - 1) * query.pageSize,
       });
+      return { ...page, blind };
     });
-    const items = result.rows.map((row) => ({
+    const { blind } = result;
+    const items = result.rows.map((row) => blindBalance(blind.hides(row.locationId, row.productId), blind.hidesCompany(row.productId), {
       locationId: row.locationId, locationCode: row.locationCode, businessUnitId: row.businessUnitId, productId: row.productId, productName: row.productName,
       lotId: row.lotId, lotCode: row.lotCode, expiresOn: row.expiresOn, onHandMilli: row.onHandMilli, reservedMilli: row.reservedMilli, blockedMilli: row.blockedMilli,
       availableMilli: Math.max(0, row.onHandMilli - row.reservedMilli - row.blockedMilli), companyQtyMilli: row.companyQtyMilli,
@@ -279,7 +351,7 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
         averageUnitCost: averageUnitCostDisplay({ qtyMilli: row.companyQtyMilli, valueCents: row.companyValueCents }),
       } : {}),
     }));
-    return successResponse({ items, page: query.page, pageSize: query.pageSize, total: result.total, costVisible: canCost }, request.id);
+    return successResponse({ items, page: query.page, pageSize: query.pageSize, total: result.total, costVisible: canCost, ...(blind.active ? { blindCountActive: true } : {}) }, request.id);
   });
 
   app.get('/api/inventory/v2/movements', { schema: schemas.movements, preValidation: accessFirst('view') }, async (request) => {
@@ -289,11 +361,14 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     const canCost = await costVisible(request, 'view');
     const rows = await backend.transaction(session.scope, async (tx) => {
       const locations = (await visibleLocations(request, session, 'workspace:data:read', tx)).filter((location) => !query.locationId || location.id === query.locationId.toLowerCase());
-      return backend.repository.listMovementsPage(tx, session.scope, {
+      const blindScope = await blindScopeFor(request, session, tx, locations.map((location) => location.id));
+      const page = await backend.repository.listMovementsPage(tx, session.scope, {
         locationIds: locations.map((location) => location.id), ...(query.productId ? { productId: query.productId } : {}), ...(before ? { before } : {}), limit: query.limit,
       });
+      return Object.assign(page, { blindScope });
     });
-    const items = rows.map((row) => ({
+    const { blindScope } = rows;
+    const items = rows.map((row) => blindMovement(blindScope.hidesCompany(row.productId), {
       id: row.id, createdAt: row.createdAt, kind: row.kind, origin: { kind: row.originKind, id: row.originId, lineId: row.originLineId }, productId: row.productId,
       locationId: row.locationId, lotId: row.lotId, inQtyMilli: row.qtyMilli > 0 ? row.qtyMilli : 0, outQtyMilli: row.qtyMilli < 0 ? -row.qtyMilli : 0,
       resultingCompanyQtyMilli: row.resultingStockMilli, reversesMovementId: row.reversesMovementId, returnedMovementId: row.returnedMovementId, reason: row.reason,
@@ -303,7 +378,7 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
       } : {}),
     }));
     const last = rows[rows.length - 1];
-    return successResponse({ items, nextCursor: rows.length === query.limit && last ? encodeCursor(last) : null, costVisible: canCost }, request.id);
+    return successResponse({ items, nextCursor: rows.length === query.limit && last ? encodeCursor(last) : null, costVisible: canCost, ...(blindScope.active ? { blindCountActive: true } : {}) }, request.id);
   });
 
   app.post('/api/inventory/v2/movements', { schema: schemas.create, preValidation: accessFirst('create') }, async (request, reply) => {

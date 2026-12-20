@@ -53,7 +53,9 @@ export function CountReview({ countId }: { countId: string }) {
   }
 
   const data = review.data;
-  const blocked = !data || review.isError || review.isFetching || refreshing || approve.isPending;
+  // FIX-O10C (1B-M-02): falta sobre reserva → o servidor recusaria; a tela avisa antes e não deixa aprovar.
+  const reservedLines = data?.reservedShortageLineIds?.length ?? 0;
+  const blocked = !data || review.isError || review.isFetching || refreshing || approve.isPending || reservedLines > 0;
 
   function confirm() {
     if (!data || approve.isPending) return;
@@ -110,10 +112,23 @@ export function CountReview({ countId }: { countId: string }) {
                     <p className="tabular-nums">{`Valor estimado: ${formatMoney(line.estimatedValueCents)}`}</p>
                   ) : null}
                   {data.costVisible && line.costUnknown ? <p className="text-muted-foreground">Custo desconhecido: a sobra entra sem custo.</p> : null}
+                  {line.holds && line.holds.shortageOnReservedQtyMilli > 0 ? (
+                    <p className="font-medium text-destructive">
+                      {`A falta cai em mercadoria reservada para venda ou OS (Reservado: ${formatQty(line.holds.reservedQtyMilli, unit)}; livre: ${formatQty(line.holds.availableQtyMilli, unit)}). Libere a reserva antes de aprovar.`}
+                    </p>
+                  ) : null}
+                  {line.holds && line.holds.releasesBlockedQtyMilli > 0 && line.holds.shortageOnReservedQtyMilli === 0 ? (
+                    <p className="text-muted-foreground">{`Aprovar libera ${formatQty(line.holds.releasesBlockedQtyMilli, unit)} bloqueado e lança a falta junto (mercadoria bloqueada descartada).`}</p>
+                  ) : null}
                 </li>
               );
             })}
           </ul>
+          {reservedLines > 0 ? (
+            <p role="alert" aria-label="Reserva impede a aprovação" className="text-sm font-medium text-destructive">
+              {`${reservedLines === 1 ? "1 item tem" : `${reservedLines} itens têm`} falta sobre mercadoria reservada. Peça para liberar a reserva (ou ajustar a venda ou a OS) e abra a revisão de novo.`}
+            </p>
+          ) : null}
           {data.uncountedLines > 0 ? (
             <p role="alert" className="text-sm font-medium">{`${data.uncountedLines === 1 ? "1 item ficou" : `${data.uncountedLines} itens ficaram`} sem contagem.`}</p>
           ) : null}

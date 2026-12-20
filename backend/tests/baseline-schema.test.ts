@@ -194,6 +194,8 @@ const FORWARD_MIGRATIONS = [
   '20261213001100_f5_evento_contabil_estoque.sql', // F5-H1: f5-evento-contabil-estoque-migration.test.ts, f5-evento-contabil-estoque.integration.test.ts
   '20261213001200_f5_corte_legado.sql', // F5-L1: f5-corte-legado.test.ts, f5-corte-legado.integration.test.ts
   '20261213001300_f5_catalogo_caixa_tecnico.sql', // F5-J2-FIX: f5-catalogo-caixa-tecnico-migration.test.ts, f5-catalogo-caixa-tecnico.integration.test.ts
+  '20261213001400_f5_terminal_deposito_da_unidade.sql', // FIX-O10A (M-01): f5-o10a-terminal-deposito-unidade.test.ts, f5-o10a-terminal-deposito-unidade.integration.test.ts
+  '20261213001500_f5_nota_x_recebimento_manual.sql', // FIX-O10B (M-03): f5-nota-x-recebimento-manual-migration.test.ts, f5-nota-x-recebimento-manual.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

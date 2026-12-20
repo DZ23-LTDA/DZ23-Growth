@@ -16,7 +16,11 @@ export type { EnsuredPayable, ReceiptPayableBackend } from './receipt-payable.se
 export { PurchaseCostUpdateService, costAlertMessage } from './cost-update.service.js';
 export type { CostUpdateResult } from './cost-update.service.js';
 export { ReceiptNoteLinkService } from './receipt-note-link.service.js';
-export type { ReceiptNoteLinkBackend, ReceiptNoteLinkResult } from './receipt-note-link.service.js';
+export type { ReceiptNoteDismissResult, ReceiptNoteLinkBackend, ReceiptNoteLinkResult } from './receipt-note-link.service.js';
 export { PurchaseCostQueryService } from './purchase-costs.query.js';
 export type { CostAlertView, ProductPurchaseCostView, PurchaseCostQueryBackend } from './purchase-costs.query.js';
 export { PurchaseReceiptEffects, inMemoryPayablesBackend, postgresPayablesBackend, postgresPurchaseReceiptEffects, purchaseReceiptEffects } from './payables.backend.js';
+export {
+  InMemoryOpenManualReceiptStore, OPEN_MANUAL_RECEIPT_DB_MESSAGE, OPEN_MANUAL_RECEIPT_WINDOW_DAYS, PostgresOpenManualReceiptStore, isOpenManualReceiptDbError,
+} from './open-manual-receipts.js';
+export type { InMemoryOpenManualReceiptSources, OpenManualReceipt, OpenManualReceiptStore } from './open-manual-receipts.js';

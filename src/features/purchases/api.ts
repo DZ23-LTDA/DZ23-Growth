@@ -639,6 +639,16 @@ export async function confirmXmlEntry(body: XmlEntryConfirmBody): Promise<XmlEnt
   return unwrap(await api.post("/api/purchases/xml-entries", body, keyed(body.idempotencyKey)));
 }
 
+/** FIX-O10B (M-03): liga a nota recebida ao recebimento manual (sem nova entrada no estoque e sem outra conta). */
+export async function linkReceiptNote(body: { receiptId: string; receivedDocumentId: string; idempotencyKey: string }): Promise<{ receivedDocumentId: string; payableDocumentId: string | null; replayed: boolean }> {
+  return unwrap(await api.post("/api/purchases/receipt-note-links", body, keyed(body.idempotencyKey)));
+}
+
+/** FIX-O10B (M-03): a nota é de OUTRA compra (não é destes recebimentos manuais em aberto). Só quem aprova compras. */
+export async function dismissReceiptNote(body: { receivedDocumentId: string; receiptIds: string[]; reason: string }): Promise<{ receivedDocumentId: string; dismissedReceiptIds: string[]; remainingOpenReceiptIds: string[] }> {
+  return unwrap(await api.post("/api/purchases/receipt-note-dismissals", body, quiet));
+}
+
 export async function listReturns(params: { receiptId?: string; limit?: number; offset?: number } = {}): Promise<ReturnListPage> {
   const query: Record<string, string | number> = pageQuery(params);
   if (params.receiptId) query.receiptId = params.receiptId;
@@ -693,7 +703,12 @@ export interface PurchaseErrorInfo {
   uncertain: boolean;
   /** Divergências sem aceite que o servidor listou (`details.divergences`). */
   divergences: Array<{ id: string; kind: DivergenceKind }>;
+  /** FIX-O10B: recebimentos manuais em aberto do fornecedor da nota (`details.openReceipts`) e quantos a pessoa não vê. */
+  openReceipts: OpenManualReceiptInfo[];
+  hiddenOpenReceipts: number;
 }
+
+export interface OpenManualReceiptInfo { id: string; confirmedAt: string; purchaseOrderId: string | null; totalCostCents?: number }
 
 const NETWORK_DOWN = "Sem conexão com o servidor. Confira a internet e tente de novo.";
 
@@ -705,6 +720,7 @@ const CODE_MESSAGES: Record<string, string> = {
   PURCHASE_XML_UNAVAILABLE: "O XML completo desta nota ainda não está guardado. Baixe a nota em Notas fiscais › Recebidas e tente de novo.",
   PURCHASE_XML_SUPPLIER_NOT_FOUND: "O emitente desta nota não está no cadastro de fornecedores. Cadastre o fornecedor e tente de novo.",
   PURCHASE_XML_SUPPLIER_MISMATCH: "O emitente da nota é diferente do fornecedor do pedido escolhido. Escolha outro pedido ou dê entrada sem pedido.",
+  PURCHASE_XML_OPEN_MANUAL_RECEIPT: "A mercadoria deste fornecedor já entrou por um recebimento feito à mão, sem nota. Ligue a nota a esse recebimento (não entra de novo no estoque nem cria outra conta) ou, se for outra compra, registre isso.",
   PURCHASE_XML_ITEM_UNMATCHED: "Há item da nota sem produto. Escolha o produto de cada item antes de confirmar.",
   PURCHASE_ORDER_PREVIEW_STALE: "O pedido mudou depois que você abriu. Veja o pedido de novo antes de aprovar.",
   PURCHASE_RECEIPT_PREVIEW_STALE: "O recebimento mudou depois da prévia. Veja a prévia de novo antes de confirmar.",
@@ -737,6 +753,11 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
   const divergences = Array.isArray(rawDivergences)
     ? rawDivergences.filter((item): item is { id: string; kind: DivergenceKind } => !!item && typeof (item as { id?: unknown }).id === "string")
     : [];
+  const rawOpen = failure.details?.openReceipts;
+  const openReceipts = Array.isArray(rawOpen)
+    ? rawOpen.filter((item): item is OpenManualReceiptInfo => !!item && typeof (item as { id?: unknown }).id === "string" && typeof (item as { confirmedAt?: unknown }).confirmedAt === "string")
+    : [];
+  const hidden = failure.details?.hiddenCount;
   return {
     message: network ? NETWORK_DOWN : known ?? (failure.message?.trim() || fallback),
     serverCode,
@@ -746,5 +767,7 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
     previewStale: serverCode !== null && /_PREVIEW_STALE$/u.test(serverCode),
     uncertain: network || (status !== null && status >= 500),
     divergences,
+    openReceipts,
+    hiddenOpenReceipts: typeof hidden === "number" && Number.isSafeInteger(hidden) && hidden > 0 ? hidden : 0,
   };
 }

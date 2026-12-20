@@ -31,6 +31,8 @@ interface ServiceOrderRef {
   id: string;
   technicianMemberId: string | null;
   vendorMemberId: string | null;
+  /** FIX-O10C: estado da OS (padrão `aberta`). */
+  status?: string;
 }
 
 interface CompanyState {
@@ -160,6 +162,11 @@ export class InMemoryAppointmentRepository implements AppointmentRepository<InMe
     const order = this.serviceOrders.get(`${keyOf(scope)}\u0000${orderId}`);
     if (!order) return false;
     return ownerId === null || order.technicianMemberId === ownerId || order.vendorMemberId === ownerId;
+  }
+
+  async serviceOrderStatus(_tx: InMemoryAppointmentTx, scope: AppointmentScope, orderId: string): Promise<string | null> {
+    const order = this.serviceOrders.get(`${keyOf(scope)}\u0000${orderId}`);
+    return order ? order.status ?? 'aberta' : null;
   }
 
   async companyTimeZone(_tx: InMemoryAppointmentTx, scope: AppointmentScope): Promise<string> {

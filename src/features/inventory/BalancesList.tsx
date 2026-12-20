@@ -67,7 +67,7 @@ export function BalancesList() {
   const data = query.data;
   if (!data) return <QueryProblem query={query} loading="Carregando os saldos…" />;
   const costVisible = data.costVisible;
-  const qty = (row: BalanceRow, milli: number) => formatQty(milli, row.unit ?? unitOf(row.productId));
+  const qty = (row: BalanceRow, milli: number | undefined) => blindQty(milli, row.unit ?? unitOf(row.productId));
 
   const columns: Array<DataTableColumn<BalanceRow>> = [
     {
@@ -185,17 +185,23 @@ function whereOf(row: BalanceRow): string {
   return ` — ${row.locationCode}${row.lotCode ? ` · lote ${row.lotCode}` : ""}`;
 }
 
+/** FIX-O10C (1B-B-04): durante a contagem cega, o servidor não manda a quantidade para quem conta. */
+const BLIND_COUNT_LABEL = "Oculto (contagem cega)";
+function blindQty(milli: number | undefined, unit: string | undefined): string {
+  return milli === undefined ? BLIND_COUNT_LABEL : formatQty(milli, unit);
+}
+
 function BalanceDetail({ row, costVisible, unit }: { row: BalanceRow; costVisible: boolean; unit: string | undefined }) {
   const entries: Array<[string, string]> = [
     ["Produto", row.productName],
     ["Depósito", row.locationCode],
     ["Lote", row.lotCode ?? "Sem lote"],
     ...(row.expiresOn ? [["Validade", formatDay(row.expiresOn)] as [string, string]] : []),
-    ["Em mãos", formatQty(row.onHandMilli, unit)],
-    ["Reservado", formatQty(row.reservedMilli, unit)],
-    ["Bloqueado", formatQty(row.blockedMilli, unit)],
-    ["Disponível", formatQty(row.availableMilli, unit)],
-    ["Quantidade na empresa (todos os depósitos)", formatQty(row.companyQtyMilli, unit)],
+    ["Em mãos", blindQty(row.onHandMilli, unit)],
+    ["Reservado", blindQty(row.reservedMilli, unit)],
+    ["Bloqueado", blindQty(row.blockedMilli, unit)],
+    ["Disponível", blindQty(row.availableMilli, unit)],
+    ["Quantidade na empresa (todos os depósitos)", blindQty(row.companyQtyMilli, unit)],
   ];
   return (
     <dl className="space-y-3 text-sm">

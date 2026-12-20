@@ -343,6 +343,11 @@ export class InMemoryReceiptRepository implements ReceiptRepository<unknown> {
     this.rows = clone(snapshot);
   }
 
+  /** FIX-O10B: todos os recebimentos da empresa (o recebimento manual em aberto da nota, em memória). */
+  allOf(scope: PurchaseScope): ReceiptRecord[] {
+    return [...this.rows.values()].filter((row) => row.scope === scopeKey(scope)).map(strip);
+  }
+
   async find(_tx: unknown, scope: PurchaseScope, id: string): Promise<ReceiptRecord | null> {
     const row = this.rows.get(id);
     return row && row.scope === scopeKey(scope) ? strip(row) : null;

@@ -80,6 +80,12 @@ export interface OfflineQueue {
   mark(clientSaleId: string, state: QueueState, reason?: string | null, extra?: { offlineSaleId?: string | null; saleId?: string | null }): Promise<void>;
   /** `pending` = ainda não enviadas (na_fila + enviando); `problems` = pendência de estoque ou recusada (visíveis até o servidor resolver). */
   count(): Promise<{ pending: number; oldestSoldAt: string | null; problems: number }>;
+  /**
+   * FIX-O10B (B-03): vendas recusadas AQUI sem linha no servidor (erro de negócio antes de o servidor guardar a recusa:
+   * `offlineSaleId` vazio) e a venda mais antiga delas. Elas só existem neste aparelho: o heartbeat as leva como pendência para a
+   * guarda do fechamento (o turno não fecha calado com dinheiro de venda que o servidor não conhece; forçar exige `pos.approve`).
+   */
+  unsyncedRejected(): Promise<{ count: number; oldestSoldAt: string | null }>;
   limits(): Promise<QueueLimits>;
   /** Ao reabrir: `enviando` volta a `na_fila` (o servidor responde `replayed`). */
   resetSending(): Promise<number>;
@@ -186,6 +192,10 @@ export function createOfflineQueue(db: PosDb, scope: { tenantId: string; company
         ...(extra.offlineSaleId !== undefined ? { offlineSaleId: extra.offlineSaleId } : {}),
         ...(extra.saleId !== undefined ? { saleId: extra.saleId } : {}),
       });
+    },
+    async unsyncedRejected() {
+      const local = (await mine()).filter((item) => item.state === "recusada" && !item.offlineSaleId);
+      return { count: local.length, oldestSoldAt: local.reduce<string | null>((min, item) => (min === null || item.soldAt < min ? item.soldAt : min), null) };
     },
     async count() {
       const all = await mine();

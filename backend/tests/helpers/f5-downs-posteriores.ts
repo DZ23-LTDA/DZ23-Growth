@@ -31,6 +31,10 @@ import type { Client } from 'pg';
  *                                    antiga e põe terminal_id NOT NULL sem o gatilho de preenchimento). É a mais nova: sai primeiro.
  *                                    O down/ do corte não recusa por dado. Os downs da B1 (000200) e da C1 (000250) rodam com o
  *                                    corte aplicado (sem dependência de estrutura; f5-razao-de-estoque-v2 e f5-compras provam).
+ *   000500 (recebimentos, C2)      ← 001500 (FIX-O10B, M-03: a decisão "é outra compra" aponta FK para o recebimento); 000200 e 000250
+ *                                    também (pela 000500). É a mais nova: sai primeiro.
+ *   000200 e 000300                ← 001400 (FIX-O10A, M-01: gatilho do depósito padrão do terminal em pos_terminals e gatilho da
+ *                                    unidade do depósito em inventory_locations). É a mais nova das duas listas: sai primeiro.
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -202,14 +206,23 @@ const OS_BILLING: LaterDown = {
 };
 // F5-L1 (junção O9): o corte do legado (001200) mexe na D1 (gatilhos de dinheiro e terminal_id NOT NULL).
 const CUT: LaterDown = { migration: '20261213001200_f5_corte_legado.sql', table: 'public.pos_cash_registers', prepare: [] };
+// FIX-O10A (M-01): a 001400 põe gatilho em pos_terminals (000300) e em inventory_locations (000200); o down/ não recusa por dado.
+const TERMINAL_LOCATION_UNIT: LaterDown = { migration: '20261213001400_f5_terminal_deposito_da_unidade.sql', table: 'public.pos_terminals', prepare: [] };
+// FIX-O10B (M-03): a 001500 aponta FK para o recebimento (000500) e para a nota recebida, e põe gatilhos em purchase_xml_entries e
+// fiscal_received_documents. O down/ recusa com decisão gravada; o gatilho de só-inserção recusa apagar: o dado sai antes.
+const NOTE_RECEIPT_DISMISSALS: LaterDown = {
+  migration: '20261213001500_f5_nota_x_recebimento_manual.sql',
+  table: 'public.purchase_note_receipt_dismissals',
+  prepare: ['ALTER TABLE public.purchase_note_receipt_dismissals DISABLE TRIGGER USER', 'DELETE FROM public.purchase_note_receipt_dismissals'],
+};
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
-  '000200': [RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
-  '000250': [RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
-  '000300': [CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
+  '000200': [NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
+  '000250': [NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
+  '000300': [TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
   '000350': [OS_BILLING, OS_EXECUTION, AGENDA],
   '000450': [POS_OFFLINE],
-  '000500': [RETURNS, PAYABLES, XML_ENTRY],
+  '000500': [NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
   '000850': [OS_BILLING],
 };
 
@@ -235,6 +248,12 @@ async function applied(admin: Client, later: LaterDown): Promise<boolean> {
     // pos_cash_registers existe desde a baseline: o que diz se a 001200 está aplicada é o gatilho que deixa a coluna antiga só leitura.
     return (await admin.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM pg_catalog.pg_trigger WHERE tgname = 'trg_pos_cash_registers_money_readonly' AND NOT tgisinternal",
+    )).rows[0]!.n === 1;
+  }
+  if (later === TERMINAL_LOCATION_UNIT) {
+    // pos_terminals existe desde a 000300: o que diz se a 001400 está aplicada é o gatilho do depósito padrão.
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM pg_catalog.pg_trigger WHERE tgname = 'trg_pos_terminals_location_unit' AND NOT tgisinternal",
     )).rows[0]!.n === 1;
   }
   if (later === LEDGER_SUBTRANSACTION) {

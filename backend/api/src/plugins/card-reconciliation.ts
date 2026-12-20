@@ -231,10 +231,13 @@ export async function registerCardReconciliationRoutes(app: FastifyInstance, dep
 
   app.post('/api/card-reconciliation/confirm', {
     schema: doc('Dá baixa no financeiro das liquidações casadas',
-      'Corpo { matchIds (1–50), previewHash, acceptDivergence? }. Uma vez por casamento (repetir devolve replayed); prévia mudou → 409. Exige conciliação: criar.', write),
+      'Corpo { matchIds (1–50), previewHash, acceptDivergence? }. Uma vez por casamento (repetir devolve replayed); prévia mudou → 409. Exige conciliação: criar; '
+        + 'com acceptDivergence = true (taxa acima da contratada vai para despesa), exige também conciliação: aprovar (403 antes de ler qualquer casamento).', write),
     preValidation: accessFirst('create'),
   }, async (request) => {
     const body = confirmBody.parse(request.body);
+    // FIX-O10C (1B-B-05): aceitar a divergência é decisão de quem aprova (como em Compras e no inventário), não de quem importa.
+    if (body.acceptDivergence === true) await requireCompanyWideAccess(request, { resource: 'reconciliation', action: 'approve' });
     return successResponse(await service.confirm(contextOf(request, 'create'), body), request.id);
   });
 

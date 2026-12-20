@@ -11,8 +11,8 @@ import { describe, expect, it } from 'vitest';
  * pode ser mexido pela B2) e fica listado aqui com o motivo; qualquer escritor NOVO faz o teste falhar.
  *   - F5-C3 (junção O4): a importação de produtos da NF-e da F2-I2 (fiscal-focus/*) passa pelo razão desde a C3 (R-F5-01)
  *     e saiu desta lista.
- *   - workspace-records/workspace-records.repository.ts — estoque inicial do cadastro antigo de produtos (workspace_records,
- *     recurso legado; só a L1 mexe em workspace-records/*): grava só o movimento legado, sem saldo.
+ *   - FIX-O10B (B-01): o estoque inicial do cadastro antigo de produtos (workspace-records.repository.ts) era caminho morto (o
+ *     gatilho trg_workspace_records_moved_resources recusa o INSERT de "products" antes) e saiu; a lista ficou vazia.
  * Venda e estorno do PDV antigo, movimento manual e kit passam pelo razão desde a B2 (prova: f5-razao-concorrencia).
  * Exceção NOMEADA (R-F5-12, junção da onda 3): o repositório de reservas e bloqueios da B4 escreve na linha do depósito × lote
  * SÓ `reserved`/`blocked` (ADR-0007 §2.8), nunca `on_hand` nem valor — conferido aqui coluna a coluna e em
@@ -24,9 +24,7 @@ const LEDGER = 'inventory/ledger/stock-ledger.repository.ts';
 /** R-F5-12: escritor permitido de `reserved`/`blocked` (B4). */
 const HOLDS = 'inventory/reservations/reservation.repository.ts';
 const HOLD_COLUMNS = new Set(['reserved', 'blocked', 'updated_by', 'updated_at']);
-const KNOWN_LEGACY: Record<string, string> = {
-  'workspace-records/workspace-records.repository.ts': 'estoque inicial do cadastro antigo de produtos — L1',
-};
+const KNOWN_LEGACY: Record<string, string> = {};
 
 function files(directory: string): string[] {
   return readdirSync(directory).flatMap((name) => {

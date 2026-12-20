@@ -59,6 +59,14 @@ describe("Saldos do estoque (F5-F2)", () => {
     expect(within(second).getAllByRole("cell")[6]).toHaveTextContent("4,5");
   });
 
+  it("FIX-O10C 1B-B-04: contagem cega em andamento — o servidor não manda a quantidade e a tela diz que está oculta", async () => {
+    const { onHandMilli: _a, reservedMilli: _b, blockedMilli: _c, availableMilli: _d, companyQtyMilli: _e, ...rest } = balanceRow();
+    setup({ balances: [{ ...rest, blindCount: true }] });
+    const row = await screen.findByRole("row", { name: /Café torrado/u });
+    expect(within(row).getAllByText("Oculto (contagem cega)")).toHaveLength(4);
+    expect(within(row).queryByText(/NaN|undefined/u)).toBeNull();
+  });
+
   it("mostra valor em estoque em reais e esconde o custo de quem não pode ver", async () => {
     setup();
     const row = await screen.findByRole("row", { name: /Café torrado/u });

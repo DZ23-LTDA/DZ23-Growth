@@ -114,6 +114,25 @@ describe("ClosingDialog — fechamento por forma de pagamento (F5-D7, ADR-0008 �
     expect(server.last("GET", /\/api\/pos\/v2\/tef\/transactions$/u)?.arg).toMatchObject({ query: { shiftId: SHIFT, status: "aprovada" } });
   });
 
+  it("FIX-O10B: cobrança de cartão sem solução segura o fechamento: o aviso diz quantas e só quem aprova força", async () => {
+    server.closingPreview = makeClosingPreview(makeShift({ status: "fechando" }), {
+      guard: { allowed: false, devices: [], cards: { approvedWithoutSale: 1, pendente: 0, incerta: 2 } },
+    });
+    const first = renderClosing(false);
+    const dialog = await screen.findByRole("dialog", { name: "Fechar o turno" });
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(/1 aprovada sem venda/u);
+    expect(alert).toHaveTextContent(/2 incertas/u);
+    expect(within(dialog).queryByText(/aparelho/u)).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Fechar o turno" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Forçar fechamento" })).toBeNull();
+    first.unmount();
+    renderClosing(true);
+    const again = await screen.findByRole("dialog", { name: "Fechar o turno" });
+    await within(again).findByRole("alert");
+    expect(within(again).getByRole("button", { name: "Forçar fechamento" })).toBeInTheDocument();
+  });
+
   it("guarda de pendência offline: mostra aparelhos, quantidade e a venda mais antiga; só quem aprova força", async () => {
     server.closingPreview = makeClosingPreview(makeShift({ status: "fechando" }), {
       guard: { allowed: false, devices: [{ deviceId: "d4d4d4d4-0000-4000-8000-000000000005", pendingCount: 3, lastHeartbeatAt: "2026-12-19T13:00:00.000Z", oldestSoldAt: "2026-12-19T12:40:00.000Z" }] },

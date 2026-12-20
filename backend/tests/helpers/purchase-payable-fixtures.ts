@@ -57,7 +57,8 @@ export async function payableFixture(options: { now?: () => Date } = {}) {
   note(XP.docThree, KEY_3_ITENS, NOTE_THREE_TOTAL_CENTS);
   note(XP.docCx, KEY_CX12, NOTE_CX_TOTAL_CENTS);
   note(XP.docOther, KEY_3_ITENS, NOTE_THREE_TOTAL_CENTS, PURCHASE_OTHER_SCOPE);
-  const link = new ReceiptNoteLinkService({ backend: { receipts: f.receipts, entries: f.entries, payables: effects.payables } });
+  // FIX-O10B: o MESMO recebimento manual em aberto da entrada por XML (memória do cenário).
+  const link = new ReceiptNoteLinkService({ backend: { receipts: f.receipts, entries: f.entries, payables: effects.payables, openReceipts: f.xmlBackend.openReceipts } });
   const costs = new PurchaseCostQueryService({ backend: { repository, ledger: f.ledger, transaction: (scope, work) => f.backend.transaction(scope, work) } });
 
   /** Títulos de uma origem com a referência (as contas que existem para aquele recebimento ou nota). */

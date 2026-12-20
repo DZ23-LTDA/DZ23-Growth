@@ -114,7 +114,9 @@ describe('junção F5 onda 4: ninguém além do razão escreve movimento ou sald
     const guard = test('f5-razao-escritores.test.ts');
     expect(guard).not.toContain("'fiscal-focus/drizzle-fiscal-product-import.repository.ts':");
     expect(guard).toContain("const HOLDS = 'inventory/reservations/reservation.repository.ts';");
-    expect(guard).toContain("'workspace-records/workspace-records.repository.ts': 'estoque inicial do cadastro antigo de produtos — L1'");
+    // FIX-O10B (B-01): o escritor legado (estoque inicial do cadastro antigo de produtos) era caminho morto e saiu: lista vazia.
+    expect(guard).not.toContain("'workspace-records/workspace-records.repository.ts':");
+    expect(guard).toContain('const KNOWN_LEGACY: Record<string, string> = {};');
   });
 });
 
@@ -155,17 +157,18 @@ describe('junção F5 onda 4: migrações e integrações', () => {
   it('downs posteriores: a ordem inversa nas listas da 000200, 000250, 000300 e 000500, e os ciclos das ondas anteriores conferem a lista', () => {
     const helper = test('helpers/f5-downs-posteriores.ts');
     // Junção O5: a conta a pagar (C4, PAYABLES) entrou na frente das listas da 000200, 000250 e 000500 (conferido no f5-juncao-o5).
-    expect(helper).toContain("'000200': [RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
-    expect(helper).toContain("'000250': [RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
+    expect(helper).toContain("'000200': [NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
+    expect(helper).toContain("'000250': [NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
     // Junção O9: o corte do legado (001200, CUT) é o mais novo e sai primeiro na lista da 000300.
-    expect(helper).toContain("'000300': [CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
-    expect(helper).toContain("'000500': [RETURNS, PAYABLES, XML_ENTRY],");
+    // FIX-O10A (M-01): a 001400 (gatilho do depósito padrão do terminal) é a mais nova da lista da 000300: sai antes do corte.
+    expect(helper).toContain("'000300': [TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
+    expect(helper).toContain("'000500': [NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],");
     expect(test('f5-razao-de-estoque-v2.integration.test.ts')).toContain(
       "'20261213000700_f5_entrada_por_xml.sql', '20261213000650_f5_ficha_tecnica_producao.sql', '20261213000600_f5_inventario.sql',\n        '20261213000550_f5_transferencias.sql',");
-    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
-    expect(test('f5-recebimentos.integration.test.ts')).toContain("expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);");
+    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
+    expect(test('f5-recebimentos.integration.test.ts')).toContain("expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);");
     expect(test('f5-pdv-centavos-terminais.integration.test.ts')).toContain(
-      "toEqual(['20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql'])");
+      "toEqual(['20261213001400_f5_terminal_deposito_da_unidade.sql', '20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql'])");
   });
 });
 

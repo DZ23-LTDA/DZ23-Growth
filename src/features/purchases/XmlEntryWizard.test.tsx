@@ -218,3 +218,49 @@ describe("XmlEntryWizard — entrada de compra pela nota do fornecedor (F5-F1)",
     await expectNoAxeViolations(document.body);
   });
 });
+
+describe("XmlEntryWizard — FIX-O10B (M-03): recebimento manual sem nota do mesmo fornecedor", () => {
+  const OPEN = { id: "abababab-0000-4000-8000-000000000001", confirmedAt: "2026-12-10T12:00:00.000Z", purchaseOrderId: null, totalCostCents: 12000 };
+  const refusal = () => apiError(409, "PURCHASE_XML_OPEN_MANUAL_RECEIPT", "Este fornecedor tem recebimento manual confirmado sem nota ligada.", { openReceipts: [OPEN], hiddenCount: 0 });
+
+  beforeEach(() => {
+    server = newFake({ receipts: [makeReceipt()] });
+    server.xmlPreview = preview();
+    for (const fn of Object.values(mockedApi)) fn.mockReset();
+    installFake(mockedApi, server);
+    mocks.access.options = {};
+    setViewport(1280);
+  });
+
+  it("a prévia recusada mostra o recebimento em aberto e leva ao vínculo (sem entrada nova)", async () => {
+    server.failNext("POST", /xml-entries\/preview$/u, refusal());
+    const onOpenChange = vi.fn();
+    renderWizard(NOTE, { onOpenChange });
+    const panel = await goToItems();
+    const section = await within(panel).findByRole("region", { name: "Recebimento manual em aberto" });
+    expect(within(section).getByText(/já entrou por um recebimento feito à mão/u)).toBeInTheDocument();
+    expect(within(section).getByText(/R\$\s?120,00/u)).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Ver o efeito no estoque" })).not.toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "Ligar a nota a este recebimento" }));
+    await waitFor(() => expect(server.count("POST", /receipt-note-links$/u)).toBe(1));
+    expect(server.last("POST", /receipt-note-links$/u)?.arg).toMatchObject({ receiptId: OPEN.id, receivedDocumentId: NOTE.id });
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(server.count("POST", /xml-entries$/u)).toBe(0);
+    await expectNoAxeViolations(document.body);
+  });
+
+  it("\"é outra compra\" pede o motivo, grava e refaz a prévia", async () => {
+    server.failNext("POST", /xml-entries\/preview$/u, refusal());
+    renderWizard();
+    const panel = await goToItems();
+    const section = await within(panel).findByRole("region", { name: "Recebimento manual em aberto" });
+    await userEvent.click(within(section).getByRole("button", { name: "É outra compra" }));
+    const dialog = await screen.findByRole("dialog", { name: "Registrar que a nota é de outra compra" });
+    await userEvent.type(within(dialog).getByLabelText("Motivo"), "Nota da reposição de janeiro.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Registrar e continuar" }));
+    await waitFor(() => expect(server.count("POST", /receipt-note-dismissals$/u)).toBe(1));
+    expect(server.last("POST", /receipt-note-dismissals$/u)?.arg).toMatchObject({ receivedDocumentId: NOTE.id, receiptIds: [OPEN.id], reason: "Nota da reposição de janeiro." });
+    await waitFor(() => expect(server.count("POST", /xml-entries\/preview$/u)).toBe(2));
+    expect(await within(panel).findByRole("list", { name: "Itens da nota" })).toBeInTheDocument();
+  });
+});

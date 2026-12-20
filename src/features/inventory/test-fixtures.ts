@@ -240,6 +240,8 @@ export interface FakeInventory {
   calls: FakeCall[];
   /** FIX-O8 G-24: próximo número para os ids que o servidor falso cria (sequenciais, nunca repetidos). */
   seq: number;
+  /** FIX-O10C: o que está preso (reservado/bloqueado) na falta de cada produto, como a revisão do servidor devolve. */
+  countHolds?: Record<string, { availableQtyMilli: number; reservedQtyMilli: number; blockedQtyMilli: number; releasesBlockedQtyMilli: number; shortageOnReservedQtyMilli: number }>;
 }
 
 export function newFake(partial: Partial<FakeInventory> = {}): FakeInventory {
@@ -533,6 +535,7 @@ function reviewLines(server: FakeInventory, count: InventoryCount) {
       movementsDuringCountMilli: line.counted ? 0 : null, expectedQtyMilli: expected, countedQtyMilli: line.countedQtyMilli, countedBy: line.countedBy,
       countedAt: line.countedAt, differenceMilli: difference, direction: difference === null || difference === 0 ? null : difference < 0 ? "out" : "in",
       ...(server.costVisible ? { estimatedValueCents: estimated, costUnknown: false } : {}),
+      holds: difference !== null && difference < 0 ? server.countHolds?.[line.productId] ?? null : null,
     };
   });
 }
@@ -585,6 +588,7 @@ function f3Get(server: FakeInventory, path: string, query: Record<string, unknow
     const lines = reviewLines(server, count);
     return ok({
       count: countOut(server, count), previewHash: server.hash, uncountedLines: lines.filter((line) => !line.counted).length, lines, costVisible: server.costVisible,
+      reservedShortageLineIds: lines.filter((line) => (line.holds?.shortageOnReservedQtyMilli ?? 0) > 0).map((line) => line.lineId),
       ...(server.costVisible ? { estimatedShortageCents: server.estimatedCents, estimatedSurplusCents: 0, estimated: true } : { cost: "custo: sem permissão" }),
     });
   }

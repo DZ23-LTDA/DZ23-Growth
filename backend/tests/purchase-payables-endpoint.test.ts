@@ -57,10 +57,13 @@ describe('F5-C4: rotas da conta a pagar e do custo de compra', { timeout: 60_000
     const { app } = await buildFixture();
     const declared = Object.keys(purchasePayablesRouteAccess.routes).sort();
     const registered = [...new Set(app.routePolicyInventory
-      .filter((route) => route.method !== 'HEAD' && ['/api/purchases/receipt-note-links', '/api/purchases/products/purchase-costs', '/api/purchases/costs/alerts'].includes(route.path))
+      .filter((route) => route.method !== 'HEAD' && ['/api/purchases/receipt-note-links', '/api/purchases/receipt-note-dismissals', '/api/purchases/products/purchase-costs', '/api/purchases/costs/alerts'].includes(route.path))
       .map((route) => `${route.method} ${route.path}`))].sort();
     expect(registered).toEqual(declared);
-    expect(declared).toEqual(['GET /api/purchases/costs/alerts', 'GET /api/purchases/products/purchase-costs', 'POST /api/purchases/receipt-note-links']);
+    // FIX-O10B: + a decisão "é outra compra" (purchases.approve).
+    expect(declared).toEqual(['GET /api/purchases/costs/alerts', 'GET /api/purchases/products/purchase-costs', 'POST /api/purchases/receipt-note-dismissals',
+      'POST /api/purchases/receipt-note-links']);
+    expect(purchasePayablesRouteAccess.routes['POST /api/purchases/receipt-note-dismissals']).toMatchObject({ checks: [['purchases', 'approve']] });
     expect(purchasePayablesRouteAccess.routes['POST /api/purchases/receipt-note-links']).toMatchObject({ checks: [['purchases', 'edit']] });
     expect(purchasePayablesRouteAccess.routes['GET /api/purchases/costs/alerts']).toMatchObject({ checks: [['purchases', 'view']] });
   });

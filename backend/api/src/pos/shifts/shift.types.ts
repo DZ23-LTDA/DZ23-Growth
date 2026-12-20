@@ -167,7 +167,14 @@ export interface CashMovement {
 export interface ShiftGuardReport {
   allowed: boolean;
   devices: Array<{ deviceId: string; pendingCount: number; lastHeartbeatAt: string | null; oldestSoldAt: string | null }>;
+  /**
+   * FIX-O10B (1B-B-02): cobranças de cartão do turno que seguram o fechamento — aprovada sem venda ligada (o cliente pagou e a
+   * venda não foi gravada), pendente ou incerta. Ausente = nada a acusar. Forçar (`pos.approve`, com motivo) grava a lista.
+   */
+  cards?: OpenCardCharges;
 }
+
+export interface OpenCardCharges { approvedWithoutSale: number; pendente: number; incerta: number }
 
 /* ------------------------------------------------------------------------------------------------
  * Contexto de quem age
@@ -208,6 +215,7 @@ export type ShiftErrorCode =
   | 'POS_SHIFT_PREVIEW_STALE'
   | 'POS_SHIFT_REOPEN_NOT_LATEST'
   | 'POS_SHIFT_HAS_PENDING_SYNC'
+  | 'POS_SHIFT_HAS_OPEN_CARD_CHARGES'
   | 'POS_SHIFT_IDEMPOTENCY_CONFLICT'
   | 'POS_SHIFT_CONCURRENT_UPDATE'
   | 'POS_CASH_INSUFFICIENT'
@@ -231,6 +239,10 @@ const ERRORS: Record<ShiftErrorCode, { status: number; message: string }> = {
   POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED: { status: 409, message: 'A divergência deste fechamento já foi aceita. Confira o histórico do turno.' },
   POS_SHIFT_PREVIEW_STALE: { status: 409, message: 'O caixa mudou depois da prévia (venda, movimento ou outra ação). Confira a prévia de novo.' },
   POS_SHIFT_REOPEN_NOT_LATEST: { status: 409, message: 'Só o último turno do terminal pode ser reaberto: já houve turno depois deste. Confira o turno mais recente.' },
+  POS_SHIFT_HAS_OPEN_CARD_CHARGES: {
+    status: 409,
+    message: 'Há cobrança de cartão deste turno aprovada sem venda, ainda pendente ou incerta: o cliente pode ter pago sem a venda gravada. Conclua a venda, desfaça a cobrança ou confira com a maquininha em Caixa → Cartões; para fechar mesmo assim, peça a um gerente para forçar o fechamento.',
+  },
   POS_SHIFT_HAS_PENDING_SYNC: {
     status: 409,
     message: 'Há aparelhos deste caixa com vendas sem enviar ou que pararam de dar sinal. Sincronize os aparelhos ou peça a um gerente para forçar o fechamento.',

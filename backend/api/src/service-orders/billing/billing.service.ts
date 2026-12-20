@@ -28,9 +28,11 @@
  */
 import { canonicalServiceOrderJson } from '../acceptance/content-hash.js';
 import { fingerprintText } from '../orders/order.service.js';
+import { itemTotalCents } from '../orders/order-totals.js';
 import { ServiceOrderError } from '../service-order.errors.js';
 import { saoPauloToday } from '../../inventory/ledger/index.js';
 import { addDays, computeTotals, defaultInstallments, isIsoDate } from '../../sales/sales-totals.js';
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { PAYMENT_METHODS } from '../../../../shared/src/sales.js';
 
 import type { PaymentMethod, SalesInstallment } from '../../../../shared/src/sales.js';
@@ -98,7 +100,10 @@ export interface ServiceOrderBillingLine {
   description: string;
   /** Quantidade em texto de máquina (ponto, até 3 casas), como a venda guarda. */
   quantity: string;
+  /** FIX-O10C (1B-M-01): quantidade COBRADA = a do item da OS − a devolvida ao estoque depois da conclusão (só peça). */
   qtyMilli: number;
+  /** Quanto da peça voltou ao estoque (devolução parcial com a OS concluída); 0 nos demais itens. */
+  returnedQtyMilli: number;
   unitPriceCents: number;
   discountCents: number;
   totalCents: number;
@@ -148,7 +153,10 @@ export interface ServiceOrderBillingPreview {
   status: ServiceOrder['status'];
   customerPartyId: string;
   lines: ServiceOrderBillingLine[];
+  /** Total FATURADO (o da venda): o da OS menos as peças devolvidas depois da conclusão (FIX-O10C, 1B-M-01). */
   totalCents: number;
+  /** Total da OS como está (soma dos itens da OS); igual a `totalCents` quando nada foi devolvido. */
+  serviceOrderTotalCents: number;
   paymentTerms: NormalizedTerms;
   /** Estimadas: datas derivadas do dia (recalculadas no faturar); valores = total dividido pela venda (sobra na 1ª). */
   installments: SalesInstallment[];
@@ -249,29 +257,60 @@ export function qtyMilliToSaleQuantity(qtyMilli: number): string {
   return fraction === '' ? String(whole) : `${whole}.${fraction}`;
 }
 
-/** Itens da OS → linhas da venda, na ordem da OS; o total pela conta da venda tem que dar o total da OS. */
-export function billingLines(content: ServiceOrderContent): ServiceOrderBillingLine[] {
+/**
+ * FIX-O10C (1B-M-01, Ruling R-O10C-01): a peça devolvida ao estoque depois da conclusão NÃO é cobrada. A linha da peça vai
+ * para a venda (e para a nota, que sai da venda) com a quantidade LÍQUIDA = quantidade do item − devolvida; o desconto do
+ * item é proporcional à quantidade líquida (desconto × líquida ÷ quantidade, NBR 5891 meio-par), nunca maior que o bruto
+ * líquido. Peça devolvida inteira sai da venda. Sem devolução, a linha é a do item da OS (como antes).
+ */
+function netLine(item: ServiceOrderContent['items'][number], returnedQtyMilli: number): { qtyMilli: number; discountCents: number; totalCents: number } | null {
+  if (item.kind !== 'peca' || returnedQtyMilli <= 0) return { qtyMilli: item.qtyMilli, discountCents: item.discountCents, totalCents: item.totalCents };
+  const qtyMilli = item.qtyMilli - Math.min(returnedQtyMilli, item.qtyMilli);
+  if (qtyMilli <= 0) return null;
+  const grossCents = Number(divideRoundHalfEven(BigInt(qtyMilli) * BigInt(item.unitPriceCents), 1000n));
+  const proportional = Number(divideRoundHalfEven(BigInt(item.discountCents) * BigInt(qtyMilli), BigInt(item.qtyMilli)));
+  const discountCents = Math.min(proportional, grossCents);
+  return { qtyMilli, discountCents, totalCents: itemTotalCents({ qtyMilli, unitPriceCents: item.unitPriceCents, discountCents }) };
+}
+
+/**
+ * Itens da OS → linhas da venda, na ordem da OS, já com a devolução descontada (`returned`: item → milésimos devolvidos).
+ * O total pela conta da venda tem que dar o total faturado (sem devolução: o total da OS).
+ */
+export function billingLines(content: ServiceOrderContent, returned: ReadonlyMap<string, number> = new Map()): ServiceOrderBillingLine[] {
   if (content.items.length === 0) throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_EMPTY');
-  const lines = content.items.map((item): ServiceOrderBillingLine => {
+  const lines = content.items.flatMap((item): ServiceOrderBillingLine[] => {
     if (item.productId === null) {
       throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_ITEM_WITHOUT_PRODUCT', { itemId: item.id, kind: item.kind },
         `O item "${item.description.slice(0, 80)}" da ordem de serviço não está ligado a um item do catálogo; a venda e a nota precisam dele.`);
     }
-    return {
+    const returnedQtyMilli = item.kind === 'peca' ? Math.min(returned.get(item.id.toLowerCase()) ?? 0, item.qtyMilli) : 0;
+    const net = netLine(item, returnedQtyMilli);
+    if (net === null) return [];
+    return [{
       serviceOrderItemId: item.id, kind: item.kind, saleItemType: item.kind === 'peca' ? 'produto' : 'servico', itemId: item.productId,
-      description: item.description, quantity: qtyMilliToSaleQuantity(item.qtyMilli), qtyMilli: item.qtyMilli, unitPriceCents: item.unitPriceCents,
-      discountCents: item.discountCents, totalCents: item.totalCents,
-    };
+      description: item.description, quantity: qtyMilliToSaleQuantity(net.qtyMilli), qtyMilli: net.qtyMilli, returnedQtyMilli, unitPriceCents: item.unitPriceCents,
+      discountCents: net.discountCents, totalCents: net.totalCents,
+    }];
   });
+  if (lines.length === 0) {
+    throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_EMPTY', { returned: true },
+      'Todas as peças da ordem de serviço voltaram ao estoque e ela não tem serviço nem mão de obra: não há o que faturar.');
+  }
+  const expectedCents = lines.reduce((sum, line) => sum + line.totalCents, 0);
+  const anyReturned = lines.length !== content.items.length || lines.some((line) => line.returnedQtyMilli > 0);
   const computed = computeTotals({
     items: lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity, unitPriceCents: line.unitPriceCents, discountCents: line.discountCents })),
   });
   const mismatch = computed.items.findIndex((line, index) => line.lineTotalCents !== lines[index]!.totalCents);
-  if (mismatch >= 0 || computed.totals.totalCents !== content.totalCents) {
+  if (mismatch >= 0 || computed.totals.totalCents !== expectedCents || (!anyReturned && expectedCents !== content.totalCents)) {
     throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TOTAL_MISMATCH', { serviceOrderTotalCents: content.totalCents, saleTotalCents: computed.totals.totalCents });
   }
   return lines;
 }
+
+/** Total faturado das linhas (a conta da venda já conferiu cada linha em `billingLines`). */
+const billedTotalOf = (lines: readonly ServiceOrderBillingLine[]): number => lines.reduce((sum, line) => sum + line.totalCents, 0);
 
 function installmentsFor(totalCents: number, terms: NormalizedTerms, today: string): SalesInstallment[] {
   const firstDue = terms.firstDueDate ?? addDays(today, terms.intervalDays);
@@ -291,7 +330,9 @@ function previewHashOf(row: OrderRow, lines: readonly ServiceOrderBillingLine[],
   return fingerprintText(canonicalServiceOrderJson({
     purpose: 'os-faturamento:v1', orderId: row.id, version: row.version, customerPartyId: row.customerPartyId, totalCents,
     lines: lines.map((line) => ({ id: line.serviceOrderItemId, kind: line.kind, itemId: line.itemId, qtyMilli: line.qtyMilli, unitPriceCents: line.unitPriceCents,
-      discountCents: line.discountCents, totalCents: line.totalCents })),
+      discountCents: line.discountCents, totalCents: line.totalCents,
+      // FIX-O10C: a devolução entra no hash só quando existe (a prévia antiga, sem devolução, continua com o mesmo hash).
+      ...(line.returnedQtyMilli > 0 ? { returnedQtyMilli: line.returnedQtyMilli } : {}) })),
     terms,
     productFiscalOperation: fiscal?.chosen ? { id: fiscal.chosen.id, name: fiscal.chosen.name } : null,
   }));
@@ -359,7 +400,10 @@ export const serviceOrderSaleKey = (orderId: string): string => `os-faturamento:
  * Serviço
  * ---------------------------------------------------------------------------------------------- */
 
-type SeenOrder = { row: OrderRow; content: ServiceOrderContent; hasAcceptance: boolean };
+type SeenOrder = { row: OrderRow; content: ServiceOrderContent; hasAcceptance: boolean; returned: Map<string, number> };
+
+/** Comparação estável do devolvido (item → milésimos) entre a leitura curta e a transação do faturar. */
+const returnedSignature = (returned: ReadonlyMap<string, number>): string => JSON.stringify([...returned.entries()].filter(([, qty]) => qty > 0).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
 export class ServiceOrderBillingService<Tx> {
   private readonly clock: ServiceOrderClock;
@@ -390,6 +434,12 @@ export class ServiceOrderBillingService<Tx> {
     }
   }
 
+  /** FIX-O10C (1B-M-01): peças devolvidas ao estoque depois da conclusão (sem a execução do estoque, nada foi devolvido). */
+  private async returned(tx: Tx, ctx: ServiceOrderContext, row: OrderRow): Promise<Map<string, number>> {
+    const execution = this.core.deps.backend.execution;
+    return execution ? execution.returnedPartQuantities(tx, ctx, row.id) : new Map();
+  }
+
   private async hasAcceptance(tx: Tx, ctx: ServiceOrderContext, row: OrderRow): Promise<boolean> {
     return (await this.core.repository.listAcceptances(tx, ctx, [row.id])).length > 0;
   }
@@ -408,9 +458,9 @@ export class ServiceOrderBillingService<Tx> {
   private build(seen: SeenOrder, lines: ServiceOrderBillingLine[], terms: NormalizedTerms, today: string, fiscal: ProductFiscalOperation | null)
     : Omit<ServiceOrderBillingPreview, 'billedSale' | 'status'> {
     return {
-      orderId: seen.row.id, number: seen.row.number, version: seen.row.version, customerPartyId: seen.row.customerPartyId, lines, totalCents: seen.content.totalCents,
-      paymentTerms: terms, installments: installmentsFor(seen.content.totalCents, terms, today), productFiscalOperation: fiscal,
-      previewHash: previewHashOf(seen.row, lines, seen.content.totalCents, terms, fiscal),
+      orderId: seen.row.id, number: seen.row.number, version: seen.row.version, customerPartyId: seen.row.customerPartyId, lines, totalCents: billedTotalOf(lines),
+      serviceOrderTotalCents: seen.content.totalCents, paymentTerms: terms, installments: installmentsFor(billedTotalOf(lines), terms, today), productFiscalOperation: fiscal,
+      previewHash: previewHashOf(seen.row, lines, billedTotalOf(lines), terms, fiscal),
     };
   }
 
@@ -420,12 +470,12 @@ export class ServiceOrderBillingService<Tx> {
     const read = await this.core.transaction(ctx, async (tx) => {
       const row = await this.core.loadVisible(tx, ctx, orderId, false);
       const billedSale = row.status === 'faturada' ? await this.deps.sales.findByServiceOrder(tx, ctx, row.id) : null;
-      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row), billedSale };
+      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row), returned: await this.returned(tx, ctx, row), billedSale };
     });
     const today = this.today();
     const terms = normalizeBillingTerms(paymentTerms, today);
     if (read.row.status !== 'faturada') this.assertBillable(read.row, read.hasAcceptance);
-    const lines = billingLines(read.content);
+    const lines = billingLines(read.content, read.returned);
     // OS já faturada: a natureza já está na venda (nada a escolher).
     const fiscal = read.row.status === 'faturada' ? null : await this.fiscalOperation(ctx, lines, options.fiscalOperationRuleId, today);
     return { ...this.build(read, lines, terms, today, fiscal), status: read.row.status, billedSale: read.billedSale };
@@ -438,14 +488,14 @@ export class ServiceOrderBillingService<Tx> {
       const row = await this.core.loadVisible(tx, ctx, orderId, false);
       const replayed = await this.replay(tx, ctx, row, input);
       if (replayed) return replayed;
-      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row) };
+      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row), returned: await this.returned(tx, ctx, row) };
     });
     if ('replayed' in seen) return seen;
     const keyHash = this.core.keyHash(input.idempotencyKey);
     const today = this.today();
     const terms = normalizeBillingTerms(input.paymentTerms, today);
     this.assertBillable(seen.row, seen.hasAcceptance);
-    const lines = billingLines(seen.content);
+    const lines = billingLines(seen.content, seen.returned);
     // Natureza da operação da peça: escolha inválida (422) ou ausente com mais de uma regra de NF-e (422) antes do hash.
     const fiscal = await this.fiscalOperation(ctx, lines, input.fiscalOperationRuleId, today);
     if (fiscal?.required && fiscal.chosen === null) throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_FISCAL_RULE_REQUIRED', { options: fiscal.options.length });
@@ -468,8 +518,12 @@ export class ServiceOrderBillingService<Tx> {
       if (replayed) return replayed;
       if (row.version !== seen.row.version) throw new ServiceOrderBillingError('SERVICE_ORDER_PREVIEW_STALE', { version: row.version });
       this.assertBillable(row, await this.hasAcceptance(tx, ctx, row));
+      // FIX-O10C: devolução gravada entre a leitura e esta transação (a devolução trava a OS antes) = prévia velha.
+      if (returnedSignature(await this.returned(tx, ctx, row)) !== returnedSignature(seen.returned)) {
+        throw new ServiceOrderBillingError('SERVICE_ORDER_PREVIEW_STALE', { version: row.version, returned: true });
+      }
       const sale = await this.deps.sales.confirm(tx, ctx, prepared);
-      if (sale.totalCents !== row.totalCents) {
+      if (sale.totalCents !== built.totalCents) {
         throw new ServiceOrderBillingError('SERVICE_ORDER_BILLING_TOTAL_MISMATCH', { serviceOrderTotalCents: row.totalCents, saleTotalCents: sale.totalCents });
       }
       const updated = await this.deps.module.orders.transitionInTransaction(tx, ctx, row, 'faturada', {

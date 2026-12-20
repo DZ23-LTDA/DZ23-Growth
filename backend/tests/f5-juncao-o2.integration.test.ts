@@ -152,6 +152,7 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
     const sold = { company: 0, unit: 0 };
     const manual = { company: 0, unit: 0 };
     let approvedCards = 0;
+    const heldByCard: Partial<Record<RaceMode, number>> = {};
     const tolerated = new Map<string, number>();
     const modes = new Map<string, number>();
 
@@ -184,9 +185,28 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
           ...scope, ...(unit ? { businessUnitId: unitId } : {}), productId, type, quantity: 1, actorId: 'estoquista-1', idempotencyKey: `juncao-o2-estoque-${round}-${k}-${randomUUID()}`,
         });
       });
+      // FIX-O10B (1B-B-02) na junção O10: o turno não fecha com cobrança de cartão aprovada sem venda (nem pendente/incerta) —
+      // 409 POS_SHIFT_HAS_OPEN_CARD_CHARGES. As cobranças desta corrida são AVULSAS de propósito: quando a guarda segura o
+      // fechamento, a pessoa do caixa desfaz cada uma na maquininha (simulador) e fecha de novo (até 5 vezes: na rodada
+      // simultânea outra cobrança pode entrar entre o desfazer e o fechar).
+      const undoLooseCharges = async () => {
+        for (const charge of await tef.list(ctx.scope, { shiftId: register.id, ownerId: null, limit: 200 })) {
+          if (charge.saleId !== null || (charge.status !== 'aprovada' && charge.status !== 'pendente')) continue;
+          await tef.cancel(ctx, charge.id, { reason: 'Cobrança avulsa da corrida SINTETICO', idempotencyKey: `juncao-o2-desfazer-${charge.id}-${randomUUID()}` });
+        }
+      };
       const close = () => settle('fechamento', async () => {
         if (mode === 'simultaneo') await jitter();
-        await pos.closeRegister(shiftScope, { registerId: register.id, informedAmount: INITIAL_CASH, notes: 'Fechamento SINTETICO no meio da corrida', actorId: 'caixa-1' });
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            await pos.closeRegister(shiftScope, { registerId: register.id, informedAmount: INITIAL_CASH, notes: 'Fechamento SINTETICO no meio da corrida', actorId: 'caixa-1' });
+            return;
+          } catch (error) {
+            if ((error as { code?: unknown }).code !== 'POS_SHIFT_HAS_OPEN_CARD_CHARGES' || attempt >= 5) throw error;
+            heldByCard[mode] = (heldByCard[mode] ?? 0) + 1;
+            await undoLooseCharges();
+          }
+        }
       });
       // Relê o turno logo depois de cada recusa de venda/cobrança (o estado daquele instante).
       const withStatus = async (pending: Promise<Outcome>): Promise<Outcome> => {
@@ -239,12 +259,14 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
                 (SELECT count(*)::int FROM public.pos_sales s WHERE s.register_id = r.id AND s.status = 'concluida') AS sales,
                 (SELECT count(*)::int FROM public.pos_sales s WHERE s.register_id = r.id AND s.created_at > r.closed_at) AS late_sales,
                 (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id) AS cards,
-                (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id AND c.status = 'aprovada') AS approved,
+                (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id AND c.status IN ('aprovada', 'cancelada')) AS approved,
                 (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id AND c.created_at > r.closed_at) AS late_cards
            FROM public.pos_cash_registers r WHERE r.id = $1`, [register.id]);
       expect(['fechado', 'divergente'], `rodada ${round}`).toContain(shift!.status);
       expect({ sales: shift!.sales, lateSales: shift!.late_sales, cards: shift!.cards, lateCards: shift!.late_cards }, `rodada ${round}`)
         .toEqual({ sales: salesOk, lateSales: 0, cards: cardsOk, lateCards: 0 });
+      // `approved` conta as aprovadas e as desfeitas antes do fechamento (cancelada = aprovada e depois desfeita: tef.cancel só
+      // desfaz aprovada/pendente com referência da maquininha).
       approvedCards += shift!.approved;
       // Dinheiro esperado do fechamento = inicial + dinheiro das vendas gravadas no turno (sem troco nem sangria aqui).
       const [cash] = await adminRows<{ expected: string; informed: string }>(
@@ -261,6 +283,9 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
     if (FLAW !== 'so-fechamento-antes') expect(sold.unit, 'vendas no caixa da unidade').toBe(3);
     expect(failures, `impasses ou falhas inesperadas:\n${failures.join('\n')}`).toEqual([]);
     if (FLAW !== 'so-fechamento-antes') expect([...modes.keys()].sort()).toEqual(['fechamento-antes', 'simultaneo', 'venda-antes']);
+    // FIX-O10B (1B-B-02): nas rodadas "venda antes" as 2 cobranças avulsas entram antes do fechamento — a guarda tem de segurá-lo.
+    if (FLAW !== 'so-fechamento-antes') expect(heldByCard['venda-antes'] ?? 0, 'fechamentos segurados pela cobrança avulsa').toBeGreaterThan(0);
+    expect(heldByCard['fechamento-antes'] ?? 0, 'fechamento antes de qualquer cobrança nunca é segurado').toBe(0);
 
     // Estoque: empresa = abertura (empresa + unidade) − vendidos + manuais; o razão e os depósitos somam o mesmo; a UNIDADE
     // (inventory_stock_balances) = abertura dela − vendidos no caixa dela + manuais dela; nunca negativo.
@@ -291,7 +316,7 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
     const report = process.env.F5_JUNCAO_O2_REPORT;
     if (report) {
       writeFileSync(report, `${JSON.stringify({
-        rounds: ROUNDS, unitRound: 1, modes: Object.fromEntries(modes), sold, manual, approvedCards, finalStock: { company: expectedCompany, unit: expectedUnit },
+        rounds: ROUNDS, unitRound: 1, modes: Object.fromEntries(modes), sold, manual, approvedCards, heldByCard, finalStock: { company: expectedCompany, unit: expectedUnit },
         expectedRefusals: Object.fromEntries(tolerated),
       }, null, 1)}\n`);
     }

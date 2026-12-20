@@ -456,6 +456,11 @@ function route(fake: FakePurchases, method: string, path: string, arg: unknown):
       if (!fake.xmlConfirm) throw new Error("confirmação da entrada por XML não definida no servidor falso");
       return ok(fake.xmlConfirm);
     }
+    // FIX-O10B: ligar a nota ao recebimento manual e "é outra compra".
+    if (path === "/api/purchases/receipt-note-links") return ok({ receivedDocumentId: body.receivedDocumentId, payableDocumentId: null, replayed: false });
+    if (path === "/api/purchases/receipt-note-dismissals") {
+      return ok({ receivedDocumentId: body.receivedDocumentId, dismissedReceiptIds: body.receiptIds, remainingOpenReceiptIds: [] });
+    }
     if (path === "/api/purchases/returns/preview") {
       if (!fake.returnPreview) throw new Error("prévia da devolução não definida no servidor falso");
       return ok(fake.returnPreview);

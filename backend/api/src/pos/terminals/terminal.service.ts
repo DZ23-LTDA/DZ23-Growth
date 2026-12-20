@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { InMemoryTerminalRepository, PostgresTerminalRepository, translateTerminalError } from './terminal.repository.js';
-import { RESERVED_TERMINAL_CODE, TERMINAL_CODE, TerminalError } from './terminal.types.js';
+import { RESERVED_TERMINAL_CODE, TERMINAL_CODE, TERMINAL_LOCATION_MESSAGES, TerminalError } from './terminal.types.js';
 
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -130,6 +130,7 @@ export class TerminalService<Tx = unknown> {
         if (values.establishmentId && !(await this.backend.repository.establishmentActive(tx, ctx.scope, values.establishmentId))) {
           throw new TerminalError('POS_TERMINAL_ESTABLISHMENT_INVALID');
         }
+        if (values.defaultLocationId) await this.assertLocation(tx, ctx.scope, values.defaultLocationId, values.businessUnitId, true);
         const created = await this.backend.repository.insert(tx, ctx.scope, id, { ...values, createRequestSha256: requestHash }, ctx.actorId);
         await ctx.audit({
           action: 'pos.terminal.created', resource: 'pos_terminals', recordId: created.id, scope: ctx.scope,
@@ -157,6 +158,9 @@ export class TerminalService<Tx = unknown> {
       if (changes.establishmentId && changes.establishmentId !== before.establishmentId
           && !(await this.backend.repository.establishmentActive(tx, ctx.scope, changes.establishmentId))) {
         throw new TerminalError('POS_TERMINAL_ESTABLISHMENT_INVALID');
+      }
+      if (changes.defaultLocationId) {
+        await this.assertLocation(tx, ctx.scope, changes.defaultLocationId, before.businessUnitId, changes.defaultLocationId !== before.defaultLocationId);
       }
       // Junção F5 onda 2 (FIX-F5-O1): o "Caixa 1" do caminho antigo não é desativado (o banco também recusa).
       if (changes.active === false && before.active && before.isLegacyDefault) throw new TerminalError('POS_LEGACY_TERMINAL_DEACTIVATION_FORBIDDEN');
@@ -199,6 +203,21 @@ export class TerminalService<Tx = unknown> {
       changes.active = patch.active;
     }
     return changes;
+  }
+
+  /**
+   * FIX-O10A (M-01, decisão 20 do plano F5): a venda do caixa baixa o estoque do depósito padrão do terminal; ele só pode ser
+   * da MESMA unidade do terminal (terminal sem unidade: depósito sem unidade). Inexistente nesta empresa → 422; desativado →
+   * 422 só ao escolher (`chosen`: criar ou trocar), para mudar o nome de um terminal antigo sem trocar o depósito. O banco
+   * recusa de novo (gatilho da 20261213001400).
+   */
+  private async assertLocation(tx: Tx, scope: TerminalScope, locationId: string, terminalUnitId: string | null, chosen: boolean): Promise<void> {
+    const location = await this.backend.repository.location(tx, scope, locationId);
+    if (!location) throw new TerminalError('POS_TERMINAL_LOCATION_INVALID');
+    if (location.businessUnitId !== terminalUnitId) {
+      throw new TerminalError('POS_TERMINAL_LOCATION_INVALID', TERMINAL_LOCATION_MESSAGES.otherUnit, { terminalBusinessUnitId: terminalUnitId, locationBusinessUnitId: location.businessUnitId });
+    }
+    if (chosen && !location.active) throw new TerminalError('POS_TERMINAL_LOCATION_INVALID', TERMINAL_LOCATION_MESSAGES.inactive);
   }
 
   private async findRow(tx: Tx, scope: TerminalScope, id: string): Promise<TerminalRow> {

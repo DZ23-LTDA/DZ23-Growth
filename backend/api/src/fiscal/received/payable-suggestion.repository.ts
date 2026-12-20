@@ -4,6 +4,7 @@ import { PostgresAccountingEventRepository } from '../../accounting-events/index
 import { DrizzleFinanceLedgerRepository } from '../../finance/ledger/index.js';
 import { PostgresFinancePartyReader } from '../../finance/ledger/ledger.service.js';
 import { DrizzleFinanceSetupRepository } from '../../finance/setup/index.js';
+import { PostgresOpenManualReceiptStore } from '../../purchases/payables/open-manual-receipts.js';
 import { centsFromDb } from '../db-cents.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -36,7 +37,10 @@ function documentKind(document: string): 'cpf' | 'cnpj' {
 }
 
 export function postgresReceivedPayableBackend(database: DatabaseService, storage?: ReceivedPayableStorage): ReceivedPayableBackend<DatabaseTransaction> {
+  const openReceipts = new PostgresOpenManualReceiptStore();
   return {
+    // FIX-O10B (M-03): a mesma regra da entrada por XML (e do gatilho do banco), só os recebimentos que já têm conta.
+    openManualReceiptsWithPayable: async (tx, scope, receivedId) => (await openReceipts.openFor(tx, scope, receivedId, { payableOnly: true })).length,
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
     received: {

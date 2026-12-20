@@ -715,7 +715,11 @@ citados em cada item da §2. Esta ADR não tem código: o estado dela na RTM (RE
     único `post`, cancelar depois de concluída estorna pelo valor exato; valor hora fixado no início do apontamento; item de
     mão de obra = 1 × total; devolução parcial só com OS concluída e não muda o total (a E4 decide se cobra). **R-F5-19:**
     agendar a OS exige `service_orders.edit` + `calendar.create` — pelos presets só dono e administrador agendam; atendente e
-    técnico não (pendência para a dona decidir os presets).
+    técnico não (pendência para a dona decidir os presets). **FIX-O10C (decisão da E4 sobre a devolução, Ruling R-O10C-01):**
+    o faturamento NÃO cobra a peça devolvida — a venda (e a nota que sai dela) leva a quantidade líquida consumida (consumo −
+    devolução), com o desconto do item proporcional e a peça devolvida inteira fora da venda; o total da OS continua o mesmo
+    e a prévia mostra os dois (`serviceOrderTotalCents` e o total faturado), e devolução depois da prévia invalida o
+    `previewHash`.
   - **Junção.** Os indicadores contam o consumo da OS e as saídas do PDV v2 pela origem (provado no Postgres em
     `f5-juncao-o5.integration`, numa corrida no mesmo produto e depósito com recebimento + conta, OS reservada e concluída, venda
     v2 no cartão conciliada e leituras dos indicadores no meio; no fim empresa = razão = depósitos e a conferência sem divergência).

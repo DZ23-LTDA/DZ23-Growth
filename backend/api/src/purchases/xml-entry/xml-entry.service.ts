@@ -6,6 +6,7 @@ import { generatesFinancialEffect } from '../../fiscal/issuance/financial-effect
 import { canViewInventoryCost } from '../../inventory/ledger/index.js';
 import { computeDivergences, estimateStockEffects } from '../receipts/receipt-math.js';
 import { purchaseFingerprint } from '../purchase-fingerprint.js';
+import { isOpenManualReceiptDbError } from '../payables/open-manual-receipts.js';
 import { isConcurrencyFailure } from '../purchases.errors.js';
 import { DEFAULT_FACTOR4, orderLineFor, suggestMatch } from './item-matching.js';
 import { readNfeItems } from './xml-items.js';
@@ -14,6 +15,7 @@ import { PurchaseXmlError } from './xml-entry.errors.js';
 import { XmlEntryConflict } from './xml-entry.repository.js';
 
 import type { AccessAction } from '../../access-control/access.types.js';
+import type { OpenManualReceiptStore } from '../payables/open-manual-receipts.js';
 import type { PurchaseOrderRecord } from '../orders/order.types.js';
 import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { PurchaseReceiptService } from '../receipts/receipt.service.js';
@@ -158,6 +160,8 @@ export interface XmlEntryBackend<Tx> {
   readonly documents: ReceivedDocumentReader<Tx>;
   readonly xml: ReceivedXmlStore;
   readonly entries: XmlEntryRepository<Tx>;
+  /** FIX-O10B (M-03): recebimento manual em aberto do mesmo fornecedor (a mercadoria já entrou sem nota). */
+  readonly openReceipts: OpenManualReceiptStore<Tx>;
   transaction<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
@@ -274,8 +278,28 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       return await this.backend.transaction(scopeOf(scope), work);
     } catch (error) {
       if (isConcurrencyFailure(error)) throw new PurchaseXmlError('PURCHASE_XML_CONCURRENT_UPDATE');
+      if (isOpenManualReceiptDbError(error)) throw new PurchaseXmlError('PURCHASE_XML_OPEN_MANUAL_RECEIPT');
       throw error;
     }
+  }
+
+  /**
+   * FIX-O10B (M-03): a nota cujo fornecedor tem recebimento manual em aberto não entra (409). A lista só traz os recebimentos que a
+   * pessoa vê (empresa, unidade, "só os seus"); valores só para quem vê custo. O caminho: ligar a nota ao recebimento.
+   */
+  private async assertNoOpenManualReceipt(tx: Tx, ctx: PurchaseReadContext, noteId: string): Promise<void> {
+    const open = await this.backend.openReceipts.openFor(tx, scopeOf(ctx.scope), noteId);
+    if (open.length === 0) return;
+    const costVisible = canViewInventoryCost(ctx.access);
+    const visible: Array<{ id: string; confirmedAt: string; purchaseOrderId: string | null; totalCostCents?: number }> = [];
+    for (const item of open) {
+      const receipt = await this.backend.receipts.backend.receipts.find(tx, ctx.scope, item.id);
+      if (receipt && this.backend.receipts.isVisible(ctx, receipt)) {
+        visible.push({ id: item.id, confirmedAt: item.confirmedAt, purchaseOrderId: item.purchaseOrderId, ...(costVisible ? { totalCostCents: item.totalCostCents } : {}) });
+      }
+    }
+    throw new PurchaseXmlError('PURCHASE_XML_OPEN_MANUAL_RECEIPT', undefined, { receivedDocumentId: noteId, openReceipts: visible, hiddenCount: open.length - visible.length,
+      linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals' });
   }
 
   private async readDocument(tx: Tx, scope: PurchaseScope, id: string, lock = false): Promise<ReceivedDocumentSnapshot> {
@@ -402,6 +426,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     /* leitura 2: pedido, fornecedor, depósito, vínculos, catálogo, regras de lote e posição do estoque */
     const receipts = this.backend.receipts;
     return this.run(ctx.scope, async (tx) => {
+      if (mode === 'preview') await this.assertNoOpenManualReceipt(tx, ctx, document.id);
       const location = await receipts.usableLocation(tx, ctx, locationId);
       const order = purchaseOrderId ? await receipts.visibleOrder(tx, ctx, purchaseOrderId) : null;
       const emitter = document.emitterCnpj.toUpperCase();
@@ -526,6 +551,8 @@ export class PurchaseXmlEntryService<Tx = unknown> {
         if (document.xmlFile?.sha256 !== prepared.xmlSha256 || document.accessKey !== prepared.document.accessKey) throw new PurchaseXmlError('PURCHASE_XML_CONCURRENT_UPDATE');
         const entry = await this.backend.entries.findByAccessKey(tx, ctx.scope, document.accessKey);
         if (entry) return this.resolveExisting(tx, ctx, entry, key, fingerprint);
+        // FIX-O10B (M-03): conferido de novo com a nota travada (o banco recusa também, gatilho da 20261213001500).
+        await this.assertNoOpenManualReceipt(tx, ctx, document.id);
 
         /* T1 (o recebimento nasce aqui) → T2–T5 razão → T6 pedido → T7: pelo serviço do recebimento, em modo XML */
         const confirmed = await this.backend.receipts.enterFromXml(tx, ctx, {

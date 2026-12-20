@@ -478,6 +478,22 @@ describe('F5-D5: rotas da conciliação de cartões', () => {
     expect(listed).toHaveLength(2);
   });
 
+  it('FIX-O10C 1B-B-05: aceitar a divergência exige conciliação: aprovar (só criar → 403 antes do serviço); sem aceitar, criar basta', async () => {
+    const grants = (actions: Array<'view' | 'create' | 'approve'>): EffectiveAccess => ({ profileId: 'test:conc', profileName: 'Concilia', isOwner: false,
+      grants: [{ resource: 'reconciliation', actions }], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
+    const body = { matchIds: [UNKNOWN], previewHash: 'a'.repeat(64) };
+    const creator = await buildFixture(grants(['view', 'create']));
+    const refused = await creator.send('POST', '/api/card-reconciliation/confirm', { ...body, acceptDivergence: true });
+    expect([refused.statusCode, errorCode(refused.body)?.startsWith('ACCESS_')]).toEqual([403, true]);
+    // Sem aceitar divergência, a mesma pessoa chega ao serviço (o casamento inexistente responde como inexistente, não 403).
+    const plain = await creator.send('POST', '/api/card-reconciliation/confirm', body);
+    expect(plain.statusCode).not.toBe(403);
+    const approver = await buildFixture(grants(['view', 'create', 'approve']));
+    const allowed = await approver.send('POST', '/api/card-reconciliation/confirm', { ...body, acceptDivergence: true });
+    expect(allowed.statusCode).not.toBe(403);
+    expect(creator.events).toEqual([]);
+  });
+
   it('FIX-O5 F-02: perfil que não é dono e vem SEM escopos não enxerga conta nenhuma (falha fechado): prévia → 404 como inexistente', async () => {
     const malformed = { profileId: 'test:sem-escopo', profileName: 'Sem escopo', isOwner: false,
       grants: [{ resource: 'reconciliation', actions: ['view', 'create'] }] } as unknown as EffectiveAccess;

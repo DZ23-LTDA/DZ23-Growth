@@ -217,6 +217,11 @@ export interface ServiceOrderExecutionHooks<Tx> {
   beforeItemsChanged(tx: Tx, ctx: ServiceOrderContext, row: OrderRow, current: readonly ItemRow[], next: readonly ItemRow[], repository: ServiceOrderRepository<Tx>): Promise<void>;
   /** Depois dos itens gravados (OS em execução: reserva a peça nova e libera a que saiu ou mudou). */
   afterItemsChanged(tx: Tx, ctx: ServiceOrderContext, row: OrderRow, items: readonly ItemRow[], repository: ServiceOrderRepository<Tx>): Promise<void>;
+  /**
+   * FIX-O10C (1B-M-01): quanto de cada peça voltou ao estoque por devolução parcial depois da conclusão (item → milésimos).
+   * O faturamento cobra a quantidade líquida (consumo − devolução). Leitura na transação de quem chama, sem trava.
+   */
+  returnedPartQuantities(tx: Tx, ctx: ServiceOrderContext, orderId: string): Promise<Map<string, number>>;
 }
 
 export interface ServiceOrderBackend<Tx> {

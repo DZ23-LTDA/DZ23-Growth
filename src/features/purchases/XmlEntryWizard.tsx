@@ -25,6 +25,7 @@ import { formatAverageCost, formatCents, formatCentsOrDash, formatDateBR, format
 import { useConfirmXmlEntry, useOrders, useXmlEntryPreview, useXmlEntryStatus } from "./hooks";
 import { ItemMatchRow, type XmlChoiceDraft } from "./ItemMatchRow";
 import { useLocationNames, useProductNames } from "./lookups";
+import { OpenManualReceiptPanel } from "./OpenManualReceiptPanel";
 import { ActionError, EstimatedTag } from "./parts";
 
 export interface XmlEntryWizardProps {
@@ -145,7 +146,12 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
       {!result && !blockedMessage && step >= 1 ? (
         <>
           {preview.isPending ? <ScreenState kind="loading" headingLevel="h2" title="Lendo a nota e montando a prévia…" /> : null}
-          {previewInfo ? (
+          {previewInfo?.serverCode === "PURCHASE_XML_OPEN_MANUAL_RECEIPT" ? (
+            <div className="space-y-2">
+              <OpenManualReceiptPanel receivedDocumentId={note.id} info={previewInfo} onLinked={onClose} onDismissed={() => setNonce((value) => value + 1)} />
+              <Button type="button" variant="outline" onClick={() => setStep(0)}>Voltar</Button>
+            </div>
+          ) : previewInfo ? (
             <div className="space-y-2">
               <ActionError info={previewInfo} onRetry={previewInfo.previewStale || previewInfo.uncertain ? () => setNonce((value) => value + 1) : undefined} retryLabel="Ver a prévia de novo" />
               <Button type="button" variant="outline" onClick={() => setStep(0)}>Voltar</Button>

@@ -16,6 +16,7 @@ import {
   confirmXmlEntry,
   createOrder,
   createQuotation,
+  dismissReceiptNote,
   getApprovalRule,
   getOrder,
   getOrderPreview,
@@ -26,6 +27,7 @@ import {
   getReceiptPreview,
   getReturn,
   getXmlEntryStatus,
+  linkReceiptNote,
   listEnterableNotes,
   listLocations,
   listOrders,
@@ -242,6 +244,9 @@ export const useConfirmReceipt = () => usePurchaseAction((input: { id: string; p
 export const useCancelReceipt = () => usePurchaseAction((input: { id: string; reason: string }) => cancelReceipt(input.id, input.reason));
 
 export const useConfirmXmlEntry = () => usePurchaseAction(confirmXmlEntry);
+/** FIX-O10B (M-03): ligar a nota ao recebimento manual e "é outra compra". */
+export const useLinkReceiptNote = () => usePurchaseAction(linkReceiptNote);
+export const useDismissReceiptNote = () => usePurchaseAction(dismissReceiptNote);
 
 /** A prévia da devolução é um POST (leva as linhas): vira ação, não consulta. Não grava nada. */
 export function usePreviewReturn() {

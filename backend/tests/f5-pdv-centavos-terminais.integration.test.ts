@@ -582,11 +582,13 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
   });
 
   it('junção F5 onda 1: depósito padrão só da MESMA empresa (FK composta para inventory_locations); inexistente ou de outra empresa é recusado', async () => {
-    const location = async (company: string, code: string): Promise<string> => (await admin.query(
-      "INSERT INTO public.inventory_locations (tenant_id, company_id, code, name, created_by) VALUES ($1, $2, $3, $4, 'teste:f5d1') RETURNING id::text AS id",
-      [tenantId, company, code, `Depósito ${code} SINTETICO`],
+    // FIX-O10A (M-01): o depósito padrão é da MESMA unidade do terminal (gatilho da 20261213001400) — o depósito da A é da
+    // unidade u1, a dos terminais deste teste; o da B (outra empresa) segue recusado pela FK.
+    const location = async (company: string, code: string, unit: string | null = null): Promise<string> => (await admin.query(
+      "INSERT INTO public.inventory_locations (tenant_id, company_id, business_unit_id, code, name, created_by) VALUES ($1, $2, $3, $4, $5, 'teste:f5d1') RETURNING id::text AS id",
+      [tenantId, company, unit, code, `Depósito ${code} SINTETICO`],
     )).rows[0].id as string;
-    const locationA = await location(companies.a, `DEPA-${suffix}`);
+    const locationA = await location(companies.a, `DEPA-${suffix}`, units.u1.id);
     const locationB = await location(companies.b, `DEPB-${suffix}`);
     const insertWithLocation = (code: string, defaultLocationId: string) => app.query(
       `INSERT INTO public.pos_terminals (id, tenant_id, company_id, business_unit_id, name, code, default_location_id, created_by, updated_by)
@@ -798,7 +800,7 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
     // ajudante dos downs posteriores o desce primeiro, nesta mesma transação desfeita (sem ele, o "terminal_id = NULL" abaixo
     // esbarra no NOT NULL).
     expect(await cutApplied()).toBe(true);
-    expect(await undoLaterF5Migrations(admin, '000300')).toEqual(['20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql']);
+    expect(await undoLaterF5Migrations(admin, '000300')).toEqual(['20261213001400_f5_terminal_deposito_da_unidade.sql', '20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql']);
     expect(await cutApplied()).toBe(false);
     for (const table of OLD_TABLES) await admin.query(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`);
     for (const table of ['pos_shift_events', 'pos_shift_closing_lines']) {

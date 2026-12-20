@@ -17,7 +17,7 @@ export interface ForceCloseDialogProps {
   onStale: () => void;
 }
 
-const STALE_CODES: ReadonlySet<string> = new Set(["POS_SHIFT_PREVIEW_STALE", "POS_SHIFT_HAS_PENDING_SYNC"]);
+const STALE_CODES: ReadonlySet<string> = new Set(["POS_SHIFT_PREVIEW_STALE", "POS_SHIFT_HAS_PENDING_SYNC", "POS_SHIFT_HAS_OPEN_CARD_CHARGES"]);
 
 /**
  * F5-D7 (ADR-0008 §2.9) — forçar o fechamento quando a guarda de pendência offline recusa: só `pos.approve`, motivo e a prévia
@@ -58,7 +58,10 @@ export function ForceCloseDialog({ open, onOpenChange, preview, informed, onDone
         );
       }}
     >
-      <GuardSummary devices={preview.guard.devices} />
+      {preview.guard.devices.length > 0 ? <GuardSummary devices={preview.guard.devices} /> : null}
+      {preview.guard.cards ? (
+        <p className="text-sm">{`Cobranças de cartão sem solução: ${preview.guard.cards.approvedWithoutSale} aprovada(s) sem venda, ${preview.guard.cards.pendente} pendente(s), ${preview.guard.cards.incerta} incerta(s). Elas ficam registradas no fechamento forçado.`}</p>
+      ) : null}
       <p className="text-xs text-muted-foreground">
         A venda que chegar depois entra no turno como venda após o fechamento, sem mudar os números deste fechamento. Para corrigir,
         quem aprova reabre o turno e fecha de novo.

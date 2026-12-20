@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
-import { queryRows, textOrNull } from '../purchase-db.js';
+import { isoOrNull, queryRows, textOrNull } from '../purchase-db.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -40,6 +40,8 @@ export interface ReceivedDocumentSnapshot {
   recipientRefused: boolean;
   /** Conta a pagar já lançada a partir da nota (tela da F4). */
   payableDocumentId: string | null;
+  /** FIX-O10B: emissão da nota (ISO), para a janela do recebimento manual em aberto; ausente/null = sem data. */
+  issuedAt?: string | null;
   /** O XML completo guardado (o mais recente), ou null se ainda não foi baixado. */
   xmlFile: ReceivedXmlFile | null;
 }
@@ -81,7 +83,7 @@ export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<Da
     if (!UUID.test(receivedDocumentId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return null;
     const rows = await queryRows(tx, sql`
       SELECT r.id::text AS id, r.access_key, r.model, r.environment, r.issuer_cnpj, r.issuer_name, r.provider_status, r.manifestation_status,
-             r.payable_document_id::text AS payable_document_id, f.object_key, f.sha256, f.size_bytes
+             r.payable_document_id::text AS payable_document_id, r.issued_at, f.object_key, f.sha256, f.size_bytes
         FROM public.fiscal_received_documents AS r
         LEFT JOIN LATERAL (
           SELECT file.object_key, file.sha256, file.size_bytes FROM public.fiscal_document_files AS file
@@ -96,7 +98,7 @@ export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<Da
       id: String(row.id), accessKey: String(row.access_key), model: String(row.model), environment: String(row.environment) as ReceivedEnvironment,
       emitterCnpj: String(row.issuer_cnpj), emitterName: textOrNull(row.issuer_name), status: String(row.provider_status),
       manifestationStatus: String(row.manifestation_status), recipientRefused: REFUSED.has(String(row.manifestation_status)),
-      payableDocumentId: textOrNull(row.payable_document_id),
+      payableDocumentId: textOrNull(row.payable_document_id), issuedAt: isoOrNull(row.issued_at),
       xmlFile: objectKey === null ? null : { objectKey, sha256: String(row.sha256), sizeBytes: Number(row.size_bytes) },
     };
   }

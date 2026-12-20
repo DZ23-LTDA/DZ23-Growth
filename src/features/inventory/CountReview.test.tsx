@@ -9,7 +9,7 @@ import { expectNoAxeViolations } from "@/test/axe";
 import { apiError, apiMock, routeApi, setViewport } from "@/test/parties";
 
 import { CountReview } from "./CountReview";
-import { COUNT_IN_REVIEW, HASH, inventoryRoutes, NEW_HASH, newFake, type FakeInventory } from "./test-fixtures";
+import { COUNT_IN_REVIEW, HASH, inventoryRoutes, NEW_HASH, newFake, PROD_CAFE, type FakeInventory } from "./test-fixtures";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
@@ -49,6 +49,22 @@ describe("Inventário — revisão e aprovação (F5-F3)", () => {
     expect(within(coffee).getByText(/R\$\s*43,21/u)).toBeInTheDocument();
     const milk = screen.getByRole("listitem", { name: /Leite integral/u });
     expect(within(milk).getByText(/Sem diferença/u)).toBeInTheDocument();
+  });
+
+  it("FIX-O10C 1B-M-02: falta sobre mercadoria reservada é avisada na linha ANTES de aprovar e o botão fica travado", async () => {
+    setup({ countHolds: { [PROD_CAFE.id]: { availableQtyMilli: 0, reservedQtyMilli: 8_000, blockedQtyMilli: 0, releasesBlockedQtyMilli: 0, shortageOnReservedQtyMilli: 1_000 } } });
+    const coffee = await screen.findByRole("listitem", { name: /Café torrado/u });
+    expect(within(coffee).getByText(/cai em mercadoria reservada/u)).toBeInTheDocument();
+    expect(within(coffee).getByText(/Reservado: 8 PCT/u)).toBeInTheDocument();
+    expect(await screen.findByRole("alert", { name: /Reserva impede a aprovação/u })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Aprovar ajuste" })).toBeDisabled());
+  });
+
+  it("FIX-O10C 1B-M-02: falta sobre mercadoria bloqueada avisa que a aprovação libera o bloqueio e lança junto", async () => {
+    setup({ countHolds: { [PROD_CAFE.id]: { availableQtyMilli: 0, reservedQtyMilli: 0, blockedQtyMilli: 1_000, releasesBlockedQtyMilli: 1_000, shortageOnReservedQtyMilli: 0 } } });
+    const coffee = await screen.findByRole("listitem", { name: /Café torrado/u });
+    expect(within(coffee).getByText(/Aprovar libera 1 PCT bloqueado/u)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Aprovar ajuste" })).toBeEnabled());
   });
 
   it("FIX-O8 G-23: a sobra também diz que é estimada ao custo médio", async () => {

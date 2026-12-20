@@ -469,7 +469,7 @@ export class AppointmentService<Tx> {
     const keyHash = input.idempotencyKey === undefined ? null : this.keyHash(input.idempotencyKey);
     const fingerprint = sha256Text(canonicalJson({ id, startsAt: slot.startsAt, durationMin: slot.durationMin, allowOutsideHours, expectedVersion }));
     let professionalMemberId = '';
-    const attempt = () => this.attemptTransaction(ctx, (tx) => this.rescheduleIn(tx, ctx, id, slot, allowOutsideHours, keyHash, fingerprint, expectedVersion, (who) => { professionalMemberId = who; }));
+    const attempt = () => this.attemptTransaction(ctx, (tx) => this.rescheduleIn(tx, ctx, id, slot, allowOutsideHours, keyHash, fingerprint, expectedVersion, (who) => { professionalMemberId = who; }, true));
     return this.withRaces(attempt, ctx, () => professionalMemberId || null, slot, id);
   }
 
@@ -486,7 +486,7 @@ export class AppointmentService<Tx> {
   }
 
   private async rescheduleIn(tx: Tx, ctx: AppointmentContext, id: string, slot: { startsAt: string; endsAt: string; durationMin: number }, allowOutsideHours: boolean,
-    keyHash: string | null, fingerprint: string, expectedVersion: number, seen: (professionalMemberId: string) => void): Promise<AppointmentResult> {
+    keyHash: string | null, fingerprint: string, expectedVersion: number, seen: (professionalMemberId: string) => void, fromAgenda = false): Promise<AppointmentResult> {
     const row = await this.loadVisible(tx, ctx, id, true);
     seen(row.professionalMemberId);
     if (keyHash !== null) {
@@ -498,6 +498,7 @@ export class AppointmentService<Tx> {
     }
     if (!Number.isInteger(expectedVersion) || row.version !== expectedVersion) throw new AppointmentError('APPOINTMENT_CONCURRENT_UPDATE');
     if (!isBlockingStatus(row.status)) throw new AppointmentError('APPOINTMENT_NOT_RESCHEDULABLE');
+    if (fromAgenda) await this.assertNotManagedByServiceOrder(tx, ctx, row);
     const hours = await this.checkWorkingHours(tx, ctx, row.professionalMemberId, slot, allowOutsideHours);
     const busy = await this.repository.findBlockingOverlap(tx, ctx, row.professionalMemberId, slot.startsAt, slot.endsAt, row.id);
     if (busy) throw conflictError(busy, hours.timeZone);
@@ -514,7 +515,7 @@ export class AppointmentService<Tx> {
     if (!(APPOINTMENT_STATUSES as readonly string[]).includes(status)) throw new AppointmentError('APPOINTMENT_INVALID', { field: 'status' });
     const keyHash = options.idempotencyKey === undefined ? null : this.keyHash(options.idempotencyKey);
     const fingerprint = sha256Text(canonicalJson({ id, status, expectedVersion: options.expectedVersion ?? null }));
-    const attempt = () => this.attemptTransaction(ctx, (tx) => this.setStatusIn(tx, ctx, id, status, options, keyHash, fingerprint));
+    const attempt = () => this.attemptTransaction(ctx, (tx) => this.setStatusIn(tx, ctx, id, status, options, keyHash, fingerprint, true));
     // Mudar o estado nunca passa para um estado que ocupa horário: não há conflito de horário a traduzir aqui.
     return this.withRaces(attempt, ctx, () => null, null, id);
   }
@@ -528,7 +529,7 @@ export class AppointmentService<Tx> {
   }
 
   private async setStatusIn(tx: Tx, ctx: AppointmentContext, id: string, status: AppointmentStatus, options: SetAppointmentStatusOptions, keyHash: string | null,
-    fingerprint: string): Promise<AppointmentResult> {
+    fingerprint: string, fromAgenda = false): Promise<AppointmentResult> {
     const row = await this.loadVisible(tx, ctx, id, true);
     if (keyHash !== null) {
       const existing = await this.repository.findRequest(tx, ctx, keyHash);
@@ -540,12 +541,25 @@ export class AppointmentService<Tx> {
     if (options.expectedVersion !== undefined && row.version !== options.expectedVersion) throw new AppointmentError('APPOINTMENT_CONCURRENT_UPDATE');
     if (row.status === status) return { appointment: appointmentView(row), replayed: true };
     if (!canChangeStatus(row.status, status)) throw new AppointmentError('APPOINTMENT_INVALID_STATUS_TRANSITION', { from: row.status, to: status });
+    if (fromAgenda && (status === 'cancelado' || status === 'faltou')) await this.assertNotManagedByServiceOrder(tx, ctx, row);
     const at = this.now();
     const next: AppointmentRow = { ...row, status, version: row.version + 1, updatedAt: at, updatedBy: ctx.actorId };
     if (!(await this.repository.updateAppointment(tx, ctx, updateOf(next), row.version))) throw new AppointmentError('APPOINTMENT_CONCURRENT_UPDATE');
     if (keyHash !== null) await this.repository.insertRequest(tx, ctx, { keyHash, operation: 'status', fingerprint, appointmentId: row.id, timeOffId: null, actorId: ctx.actorId, createdAt: at });
     await this.audit(tx, ctx, 'appointments.status_changed', row.id, `Agendamento passou de ${row.status} para ${status}.`, { ...auditAfter(next), previousStatus: row.status });
     return { appointment: appointmentView(next), replayed: false };
+  }
+
+  /**
+   * FIX-O10C (1B-B-03, Ruling R-O10C-03): o agendamento ATIVO de uma OS `agendada` é a visita da OS. Desmarcar (cancelar,
+   * falta) ou remarcar pela Agenda deixaria a OS agendada sem visita (a OS não volta para aberta), então a Agenda recusa e
+   * manda fazer pela OS: agendar de novo remarca (`rescheduleWithin`) e cancelar a OS cancela o agendamento
+   * (`setStatusWithin`) — os caminhos `*Within` da OS não passam por aqui. OS em outro estado não trava a Agenda.
+   */
+  private async assertNotManagedByServiceOrder(tx: Tx, ctx: AppointmentContext, row: AppointmentRow): Promise<void> {
+    if (row.serviceOrderId === null || !isBlockingStatus(row.status)) return;
+    if ((await this.repository.serviceOrderStatus(tx, ctx, row.serviceOrderId)) !== 'agendada') return;
+    throw new AppointmentError('APPOINTMENT_MANAGED_BY_SERVICE_ORDER', { serviceOrderId: row.serviceOrderId });
   }
 
   async get(ctx: AppointmentContext, id: string): Promise<Appointment> {

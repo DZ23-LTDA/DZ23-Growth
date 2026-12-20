@@ -228,6 +228,8 @@ export interface BillingLine {
   saleItemType: "produto" | "servico";
   description: string;
   qtyMilli: number;
+  /** Quanto da peça voltou ao estoque depois da conclusão (não é cobrado; o servidor já descontou). Ausente/0: nada. */
+  returnedQtyMilli?: number;
   unitPriceCents: number;
   discountCents: number;
   totalCents: number;
@@ -246,7 +248,10 @@ export interface BillingPreview {
   version: number;
   status: ServiceOrderStatus;
   lines: BillingLine[];
+  /** Total faturado (o da venda), calculado no servidor. */
   totalCents: number;
+  /** Total da OS; difere do faturado quando peça voltou ao estoque depois da conclusão. */
+  serviceOrderTotalCents?: number;
   paymentTerms: { installments: number; intervalDays: number; method: PaymentMethod; firstDueDate: string | null };
   /** Estimadas: as datas são recalculadas no faturar. */
   installments: Array<{ number: number | string; dueDate: string; amountCents: number }>;

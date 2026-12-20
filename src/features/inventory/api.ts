@@ -41,13 +41,16 @@ export interface BalanceRow {
   lotId: string | null;
   lotCode: string | null;
   expiresOn: string | null;
-  onHandMilli: number;
-  reservedMilli: number;
-  blockedMilli: number;
+  /** FIX-O10C: ausentes (com `blindCount`) enquanto há contagem cega do item e a pessoa não aprova inventário. */
+  onHandMilli?: number;
+  reservedMilli?: number;
+  blockedMilli?: number;
   /** Já calculado pelo servidor: a tela nunca refaz a conta. */
-  availableMilli: number;
-  companyQtyMilli: number;
-  belowMinimum: boolean;
+  availableMilli?: number;
+  companyQtyMilli?: number;
+  belowMinimum?: boolean;
+  /** FIX-O10C: contagem cega em andamento; a quantidade não vem. */
+  blindCount?: boolean;
   /** Só para quem pode ver custo. */
   stockValueCents?: number;
   costUnknown?: boolean;
@@ -83,7 +86,9 @@ export interface MovementRow {
   lotId: string | null;
   inQtyMilli: number;
   outQtyMilli: number;
-  resultingCompanyQtyMilli: number;
+  /** FIX-O10C: ausente (com `blindCount`) durante contagem cega do item para quem não aprova inventário. */
+  resultingCompanyQtyMilli?: number;
+  blindCount?: boolean;
   reversesMovementId: string | null;
   returnedMovementId: string | null;
   reason: string | null;
@@ -628,6 +633,11 @@ export interface CountReviewLine {
   /** Valor ESTIMADO ao custo médio (fora do hash); só para quem vê custo. */
   estimatedValueCents?: number | null;
   costUnknown?: boolean;
+  /**
+   * FIX-O10C: na falta, o que está preso no depósito agora (calculado no servidor). `releasesBlockedQtyMilli` > 0: a aprovação
+   * libera o bloqueio e lança junto; `shortageOnReservedQtyMilli` > 0: a falta cai em reserva e a aprovação é recusada.
+   */
+  holds?: { availableQtyMilli: number; reservedQtyMilli: number; blockedQtyMilli: number; releasesBlockedQtyMilli: number; shortageOnReservedQtyMilli: number } | null;
 }
 
 export interface CountReview {
@@ -635,6 +645,8 @@ export interface CountReview {
   previewHash: string;
   uncountedLines: number;
   lines: CountReviewLine[];
+  /** FIX-O10C: linhas cuja falta cai em reserva (o servidor recusa a aprovação até liberar). */
+  reservedShortageLineIds?: string[];
   costVisible: boolean;
   estimatedShortageCents?: number;
   estimatedSurplusCents?: number;

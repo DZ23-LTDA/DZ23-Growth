@@ -85,6 +85,8 @@ export const F5_OWN_SCOPE: Readonly<Record<string, F5OwnScope>> = Object.freeze(
   'POST /api/purchases/xml-entries': 'empresa',
   'GET /api/purchases/xml-entries/:receivedDocumentId': 'empresa',
   'POST /api/purchases/receipt-note-links': 'dono',
+  // FIX-O10B: "a nota é de outra compra" é decisão da empresa (aprovar compras), sem dono por registro.
+  'POST /api/purchases/receipt-note-dismissals': 'empresa',
   'GET /api/purchases/products/purchase-costs': 'empresa',
   'GET /api/purchases/costs/alerts': 'empresa',
   // Estoque (f5-depositos, f5-estoque, f5-lotes, f5-reservas-transferencias, f5-inventario, f5-producao, f5-indicadores):

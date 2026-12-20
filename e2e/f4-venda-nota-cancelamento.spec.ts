@@ -30,6 +30,7 @@ import {
   previewDialog,
   receiveSaleInstallment,
   recordedFileSha,
+  runSettlementCheckUntil,
   waitNoteStatus,
 } from "./helpers/f4-notas";
 
@@ -150,10 +151,12 @@ test.describe("F4-J2 venda → nota → XML/PDF → cancelamento", () => {
       await sale.getByRole("button", { name: "Fechar" }).first().click();
     });
 
+    let settlementRounds = 0;
     await test.step("recebimento da parcela no Financeiro (F3) → vínculo Conferido", async () => {
       await receiveSaleInstallment(page, isMobile, saleNumber);
-      // A conferência nota × recebimento é a rotina do worker fiscal.
-      await runFiscalWorker(page, company, "conferencia-liquidacao");
+      // A conferência nota × recebimento é a rotina do worker fiscal. FIX-O10D: uma rodada pode não passar do recebimento quando
+      // há transação de escrita aberta no Postgres (limite seguro do cursor, FIX-O17); roda até o vínculo gravado ficar conferido.
+      settlementRounds = await runSettlementCheckUntil(page, company, documentId);
       await openNote(page, documentId);
       const settlement = page.getByRole("region", { name: "Recebimento" });
       await expect(settlement).toContainText("Conferido");
@@ -182,7 +185,7 @@ test.describe("F4-J2 venda → nota → XML/PDF → cancelamento", () => {
     const trace = await stopTrace(context, testInfo, "traco", company);
     const summary = {
       projeto: testInfo.project.name, venda: saleNumber, totalCentavos: TOTAL_CENTS, nfe: documentId, chave: accessKey, xmlSha256: xmlSha,
-      travaDaVenda: saleLock, cancelamento: cancelResult, nfce: nfceId, errosDeTela: screenErrors, hostsDeForaBloqueados: [...new Set(blocked)],
+      travaDaVenda: saleLock, rodadasDaConferencia: settlementRounds, cancelamento: cancelResult, nfce: nfceId, errosDeTela: screenErrors, hostsDeForaBloqueados: [...new Set(blocked)],
     };
     const video = page.video();
     await page.close();

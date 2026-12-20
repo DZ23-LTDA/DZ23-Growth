@@ -61,7 +61,7 @@ export function MovementsKardex() {
     },
     { id: "entrada", header: "Entrada", className: "text-right tabular-nums", cell: (row) => (row.inQtyMilli > 0 ? formatQty(row.inQtyMilli, unitOf(row.productId)) : "—") },
     { id: "saida", header: "Saída", className: "text-right tabular-nums", cell: (row) => (row.outQtyMilli > 0 ? formatQty(row.outQtyMilli, unitOf(row.productId)) : "—") },
-    { id: "saldo", header: "Saldo da empresa", className: "text-right tabular-nums", cell: (row) => formatQty(row.resultingCompanyQtyMilli, unitOf(row.productId)) },
+    { id: "saldo", header: "Saldo da empresa", className: "text-right tabular-nums", cell: (row) => (row.resultingCompanyQtyMilli === undefined ? "Oculto (contagem cega)" : formatQty(row.resultingCompanyQtyMilli, unitOf(row.productId))) },
     ...(costVisible ? [{
       id: "valor", header: "Valor", className: "text-right tabular-nums",
       cell: (row: MovementRow) => (row.valueCents === undefined ? "—" : formatMoney(row.valueCents)),
@@ -124,7 +124,7 @@ function MovementDetail({ row, costVisible, productName, locationName, unitOf }:
     ["Depósito", locationName],
     ["Origem", origin.to ? <Link to={origin.to} className="text-primary underline underline-offset-4">{origin.label}</Link> : origin.label],
     ["Quantidade", row.inQtyMilli > 0 ? `Entrada de ${formatQty(row.inQtyMilli, unitOf(row.productId))}` : `Saída de ${formatQty(row.outQtyMilli, unitOf(row.productId))}`],
-    ["Saldo da empresa depois", formatQty(row.resultingCompanyQtyMilli, unitOf(row.productId))],
+    ["Saldo da empresa depois", row.resultingCompanyQtyMilli === undefined ? "Oculto (contagem cega)" : formatQty(row.resultingCompanyQtyMilli, unitOf(row.productId))],
     ...(row.reason ? [["Motivo", row.reason] as [string, ReactNode]] : []),
     ...(row.reversesMovementId ? [["Estorno de", "Este movimento desfaz outro lançamento."] as [string, ReactNode]] : []),
     ...(costVisible ? [

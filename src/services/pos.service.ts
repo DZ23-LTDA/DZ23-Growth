@@ -150,9 +150,13 @@ const offline = {
     const shift = await readShiftContext(db, scope);
     if (!shift) return null;
     const deviceId = await ensureDeviceId(db);
-    const { pending, oldestSoldAt } = await createOfflineQueue(db, scope).count();
+    const queue = createOfflineQueue(db, scope);
+    const { pending, oldestSoldAt: oldestUnsent } = await queue.count();
+    // FIX-O10B (B-03): a venda recusada só aqui (o servidor não guardou) também segura o fechamento do turno.
+    const local = await queue.unsyncedRejected();
+    const oldestSoldAt = [oldestUnsent, local.oldestSoldAt].filter((value): value is string => value !== null).sort()[0] ?? null;
     const response = unwrap<{ offlineSalesEnabled: boolean }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(deviceId)}/heartbeat`, {
-      terminalId: shift.terminalId, pendingCount: pending, oldestSoldAt,
+      terminalId: shift.terminalId, pendingCount: pending + local.count, oldestSoldAt,
     }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false }));
     connection.markUp();
     await saveOfflineEnabled(db, scope, response.offlineSalesEnabled === true);

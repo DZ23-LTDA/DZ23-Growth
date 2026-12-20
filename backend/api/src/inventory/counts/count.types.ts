@@ -118,6 +118,22 @@ export interface CountReviewLine {
   estimatedValueCents: number | null;
   /** Sobra de produto que nunca teve posição: entra por 0 e marca custo desconhecido. */
   costUnknown: boolean;
+  /**
+   * FIX-O10C (1B-M-02): na linha de FALTA, o que está preso no depósito × lote AGORA (fora do previewHash: muda sem mudar a
+   * contagem). `releasesBlockedQtyMilli`: quanto do bloqueado a aprovação libera e lança junto (ADR-0007 §2.8: descartar
+   * bloqueado = liberar e lançar na mesma operação); `shortageOnReservedQtyMilli` > 0: a falta passa do disponível +
+   * bloqueado e cai em reserva de venda/OS — a aprovação recusa (409 INVENTORY_COUNT_SHORTAGE_RESERVED) até o dono da
+   * reserva liberá-la. `null` nas linhas sem falta.
+   */
+  holds: CountLineHolds | null;
+}
+
+export interface CountLineHolds {
+  availableQtyMilli: number;
+  reservedQtyMilli: number;
+  blockedQtyMilli: number;
+  releasesBlockedQtyMilli: number;
+  shortageOnReservedQtyMilli: number;
 }
 
 export interface CountReview {
@@ -127,6 +143,8 @@ export interface CountReview {
   estimatedShortageCents: number;
   estimatedSurplusCents: number;
   previewHash: string;
+  /** FIX-O10C (1B-M-02): linhas cuja falta cai em reserva (a aprovação recusa até liberar). Vazio = aprova. */
+  reservedShortageLineIds: string[];
 }
 
 export interface CountApprovedMovement {
@@ -187,7 +205,8 @@ export type InventoryCountErrorCode =
   | 'INVENTORY_COUNT_LOT_EXISTS'
   | 'INVENTORY_COUNT_EMPTY'
   | 'INVENTORY_COUNT_TOO_LARGE'
-  | 'INVENTORY_COUNT_SELF_APPROVAL_FORBIDDEN';
+  | 'INVENTORY_COUNT_SELF_APPROVAL_FORBIDDEN'
+  | 'INVENTORY_COUNT_SHORTAGE_RESERVED';
 
 const ERRORS: Record<InventoryCountErrorCode, { status: number; message: string }> = {
   INVENTORY_COUNT_INVALID: {
@@ -225,6 +244,10 @@ const ERRORS: Record<InventoryCountErrorCode, { status: number; message: string 
   INVENTORY_COUNT_SELF_APPROVAL_FORBIDDEN: {
     status: 403,
     message: 'Quem contou itens deste inventário não pode aprovar o ajuste: a empresa tem outra pessoa que aprova inventário. Peça a ela.',
+  },
+  INVENTORY_COUNT_SHORTAGE_RESERVED: {
+    status: 409,
+    message: 'A falta contada passa do que está livre no depósito e cai em mercadoria reservada para venda ou ordem de serviço. Nada foi ajustado. Peça para liberar a reserva (ou ajustar a venda/OS) e aprove de novo.',
   },
 };
 

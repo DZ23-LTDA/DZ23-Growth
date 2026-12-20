@@ -117,6 +117,15 @@ const ERRORS: Record<TerminalErrorCode, { status: number; message: string }> = {
   POS_TERMINAL_PATCH_EMPTY: { status: 400, message: 'Nada para alterar: envie ao menos um campo.' },
 };
 
+/**
+ * FIX-O10A (M-01): mensagens do POS_TERMINAL_LOCATION_INVALID por motivo (mesmo código e status 422). O depósito padrão é de
+ * onde a venda do caixa baixa o estoque: só da MESMA unidade do terminal (terminal sem unidade: depósito sem unidade) e ativo.
+ */
+export const TERMINAL_LOCATION_MESSAGES = {
+  otherUnit: 'O depósito padrão precisa ser da mesma unidade do terminal (terminal sem unidade: depósito sem unidade), porque a venda deste caixa baixa o estoque desse depósito. Escolha um depósito da unidade do terminal em Estoque → Depósitos.',
+  inactive: 'O depósito padrão está desativado. Escolha um depósito ativo da unidade do terminal em Estoque → Depósitos.',
+} as const;
+
 export class TerminalError extends Error {
   readonly expose = true;
   readonly statusCode: number;

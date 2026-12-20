@@ -73,5 +73,15 @@ export function createServiceOrderExecutionHooks<Tx>(deps: ServiceOrderExecution
     async afterItemsChanged(tx: Tx, ctx: ServiceOrderContext, row: OrderRow, items: readonly ItemRow[]): Promise<void> {
       if (row.status === 'em_execucao') await parts.reconcile(tx, ctx, row, items);
     },
+
+    async returnedPartQuantities(tx: Tx, ctx: ServiceOrderContext, orderId: string): Promise<Map<string, number>> {
+      const returned = new Map<string, number>();
+      for (const movement of await deps.repository.listPartMovements(tx, scopeOf(ctx), orderId)) {
+        if (movement.kind !== 'devolucao') continue;
+        const itemId = movement.itemId.toLowerCase();
+        returned.set(itemId, (returned.get(itemId) ?? 0) + Math.abs(movement.qtyMilli));
+      }
+      return returned;
+    },
   };
 }

@@ -10,6 +10,7 @@ export {
   RESERVED_TERMINAL_CODE,
   TERMINAL_CODE,
   TERMINAL_ERROR_CODES,
+  TERMINAL_LOCATION_MESSAGES,
   TerminalError,
   terminalErrorStatus,
 } from './terminal.types.js';
@@ -21,7 +22,7 @@ export type {
   TerminalBackend,
   TerminalCreated,
 } from './terminal.service.js';
-export type { InMemoryTerminalOptions, TerminalRepository, TerminalSeed } from './terminal.repository.js';
+export type { InMemoryTerminalOptions, TerminalLocation, TerminalRepository, TerminalSeed } from './terminal.repository.js';
 export type {
   PosTerminal,
   TerminalEditable,

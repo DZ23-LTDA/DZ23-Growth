@@ -157,7 +157,7 @@ function BillBody({ order, onClose }: { order: BillDialogProps["order"]; onClose
               <ul className="divide-y divide-border">
                 {data.lines.map((line) => (
                   <li key={line.serviceOrderItemId} className="flex items-start justify-between gap-3 py-1.5">
-                    <span className="min-w-0 break-words">{`${line.description} × ${qtyText(line.qtyMilli)}`}<span className="block text-xs text-muted-foreground">{line.saleItemType === "produto" ? "Produto (nota de produto)" : "Serviço (nota de serviço)"}</span></span>
+                    <span className="min-w-0 break-words">{`${line.description} × ${qtyText(line.qtyMilli)}`}<span className="block text-xs text-muted-foreground">{line.saleItemType === "produto" ? "Produto (nota de produto)" : "Serviço (nota de serviço)"}</span>{line.returnedQtyMilli ? <span className="block text-xs text-muted-foreground">{`Devolvida ao estoque: ${qtyText(line.returnedQtyMilli)} (não cobrada)`}</span> : null}</span>
                     <span className="shrink-0 tabular-nums">{brl(line.totalCents)}</span>
                   </li>
                 ))}

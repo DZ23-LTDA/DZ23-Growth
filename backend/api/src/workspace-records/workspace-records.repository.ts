@@ -206,21 +206,10 @@ export class WorkspaceRecordsRepository {
         data: input.data, createdBy: input.actorId, updatedBy: input.actorId, createdAt: now, updatedAt: now,
       }).returning();
       const row = requiredRow(rows);
-      const openingStock = input.resource === 'products' && input.data.catalogType !== 'service'
-        ? finiteStock(input.data.stock)
-        : 0;
-      if (openingStock > 0) {
-        await tx.execute(sql`
-          INSERT INTO inventory_stock_movements (
-            id, tenant_id, company_id, product_id, movement_type, quantity,
-            previous_stock, resulting_stock, reason, effect_key, created_by, created_at
-          ) VALUES (
-            ${randomUUID()}::uuid, ${input.tenantId}, ${input.companyId}, ${row.id}::uuid,
-            'entry', ${openingStock}, 0, ${openingStock}, 'Estoque inicial do cadastro do produto',
-            ${`product-opening:${row.id}`}, ${input.actorId}, ${now}
-          )
-        `);
-      }
+      // FIX-O10B (B-01): o estoque inicial de `products` saiu daqui. `products` foi para o catálogo na F2
+      // (410 nas rotas e o gatilho trg_workspace_records_moved_resources recusa o INSERT acima), e
+      // movimento de estoque só nasce pelo razão (inventory/ledger) — varredura em
+      // backend/tests/stock-ledger-single-writer-sweep.test.ts.
       const record = toFrontendRecord(row);
       // F1-D3: auditoria na mesma transação; erro aqui desfaz o cadastro.
       await input.afterWrite?.(record, tx);
@@ -378,10 +367,6 @@ function businessUnitCondition(ids: string[] | undefined): SQL | undefined {
 
 function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
-}
-
-function finiteStock(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 function toFrontendRecord(row: WorkspaceRecordRow): WorkspaceRecordData {

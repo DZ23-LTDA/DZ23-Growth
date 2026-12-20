@@ -82,7 +82,7 @@ export function ClosingDialog({ open, onOpenChange, shift, canApprove, onDone }:
           if (info.serverCode === "POS_CLOSING_JUSTIFICATION_REQUIRED" && Array.isArray(info.details.methods)) {
             setServerNeeds(info.details.methods.filter((method): method is PaymentMethod => typeof method === "string") as PaymentMethod[]);
           }
-          if (info.serverCode === "POS_SHIFT_PREVIEW_STALE" || info.serverCode === "POS_SHIFT_HAS_PENDING_SYNC") setNonce((value) => value + 1);
+          if (info.serverCode === "POS_SHIFT_PREVIEW_STALE" || info.serverCode === "POS_SHIFT_HAS_PENDING_SYNC" || info.serverCode === "POS_SHIFT_HAS_OPEN_CARD_CHARGES") setNonce((value) => value + 1);
         },
       },
     );
@@ -123,7 +123,13 @@ export function ClosingDialog({ open, onOpenChange, shift, canApprove, onDone }:
               </div>
             ) : (
               <>
-                {guardBlocks ? <GuardSummary devices={data.guard.devices} asAlert /> : null}
+                {guardBlocks && data.guard.devices.length > 0 ? <GuardSummary devices={data.guard.devices} asAlert /> : null}
+                {data.guard.cards ? (
+                  <div role="alert" className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+                    <p className="font-medium">{`O turno não fecha com cobrança de cartão sem solução: ${plural(data.guard.cards.approvedWithoutSale, "aprovada sem venda", "aprovadas sem venda")}, ${plural(data.guard.cards.pendente, "pendente", "pendentes")} e ${plural(data.guard.cards.incerta, "incerta", "incertas")}.`}</p>
+                    <p className="text-xs">Conclua a venda, desfaça a cobrança ou confira com a maquininha. Para fechar mesmo assim, um gerente força o fechamento (fica registrado).</p>
+                  </div>
+                ) : null}
                 {tefSummary.data && (tefOpen > 0 || tefSummary.data.approvedWithoutSale > 0) ? (
                   <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs">
                     {`Na maquininha: ${plural(tefOpen, "cobrança em aberto", "cobranças em aberto")} e ${plural(tefSummary.data.approvedWithoutSale, "aprovada sem venda", "aprovadas sem venda")}. Consulte antes de fechar.`}

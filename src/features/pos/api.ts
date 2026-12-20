@@ -78,6 +78,7 @@ export interface ClosingLine {
 
 export interface Closing { closingSeq: number; lines: ClosingLine[] }
 
+export interface GuardCards { approvedWithoutSale: number; pendente: number; incerta: number }
 export interface GuardDevice { deviceId: string; pendingCount: number; lastHeartbeatAt: string | null; oldestSoldAt: string | null }
 
 export interface ClosingPreview {
@@ -86,7 +87,8 @@ export interface ClosingPreview {
   blind: boolean;
   lines: Array<{ method: PaymentMethod; expectedCents: number | null }>;
   previewHash: string;
-  guard: { allowed: boolean; devices: GuardDevice[] };
+  /** FIX-O10B: `cards` = cobranças de cartão do turno que seguram o fechamento (aprovada sem venda, pendente, incerta). */
+  guard: { allowed: boolean; devices: GuardDevice[]; cards?: GuardCards };
   forceClosePreviewHash: string;
 }
 

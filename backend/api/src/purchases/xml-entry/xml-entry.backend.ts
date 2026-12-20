@@ -1,3 +1,4 @@
+import { InMemoryOpenManualReceiptStore, PostgresOpenManualReceiptStore } from '../payables/open-manual-receipts.js';
 import { PurchaseReceiptService } from '../receipts/receipt.service.js';
 import { postgresReceiptBackend } from '../receipts/receipt.backend.js';
 import { PostgresReceivedDocumentReader, storageXmlStore } from './received-document.reader.js';
@@ -29,6 +30,7 @@ export function postgresXmlEntryBackend(database: DatabaseService, options: {
     documents: new PostgresReceivedDocumentReader(),
     xml: storageXmlStore(options.storage),
     entries: new PostgresXmlEntryRepository(),
+    openReceipts: new PostgresOpenManualReceiptStore(),
     transaction: (scope: PurchaseScope, work) => receiptBackend.transaction(scope, work),
   };
 }
@@ -45,6 +47,17 @@ export function inMemoryXmlEntryBackend(options: {
     documents: options.documents,
     xml: options.documents,
     entries: options.entries,
+    // FIX-O10B: o recebimento manual em aberto sobre os recebimentos, o cadastro e as notas desta mesma memória.
+    openReceipts: new InMemoryOpenManualReceiptStore({
+      receipts: (scope) => options.receiptBackend.receipts.allOf(scope),
+      partyDocument: (scope, partyId) => options.entries.partyDocument(undefined, scope, partyId),
+      note: async (scope, noteId) => {
+        const note = await options.documents.read(undefined, scope, noteId);
+        if (!note) return null;
+        return { emitterCnpj: note.emitterCnpj, issuedAt: note.issuedAt ?? null, entered: (await options.entries.findByAccessKey(undefined, scope, note.accessKey)) !== null };
+      },
+      ...(options.now ? { now: options.now } : {}),
+    }),
     transaction: <T>(scope: PurchaseScope, work: (tx: unknown) => Promise<T>): Promise<T> => options.receiptBackend.transaction(scope, async (tx) => {
       const snapshot = options.entries.snapshot();
       try {

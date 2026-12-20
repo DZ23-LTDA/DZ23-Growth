@@ -4,76 +4,12 @@ import {
   buildPosOutboxEffectKey,
   buildPosOutboxDiagnostic,
   buildPosInventoryOutboxProcessingPlan,
-  computeExpectedCashAmount,
 } from '../api/src/pos/index.js';
 import { finalizeSaleBodySchema } from '../api/src/routes/pos/index.js';
 
-import type {
-  PosCashMovement,
-  PosCashRegister,
-  PosSale,
-} from '../api/src/pos/index.js';
-
+// FIX-O10A (B-02): o teste da conta antiga do caixa esperado em reais (computeExpectedCashAmount) saiu junto com a função;
+// o mesmo cenário (100 + 50 em dinheiro + 30 − 10 = 170) está provado em centavos em f5-o10a-pos-sem-reais.test.ts.
 describe('POS core', () => {
-  it('computes expected cash from initial amount, cash payments and manual cash movements', () => {
-    const register: PosCashRegister = {
-      id: 'register-1',
-      operator: 'Maria',
-      openedAt: '2026-07-14T10:00:00.000Z',
-      initialAmount: 100,
-      status: 'aberto',
-    };
-    const sales: PosSale[] = [
-      {
-        id: 'sale-1',
-        registerId: 'register-1',
-        items: [],
-        discount: 0,
-        subtotal: 75,
-        total: 75,
-        payments: [
-          { method: 'dinheiro', amount: 50 },
-          { method: 'pix', amount: 25 },
-        ],
-        createdAt: '2026-07-14T10:10:00.000Z',
-        status: 'concluida',
-        synced: true,
-      },
-      {
-        id: 'sale-2',
-        registerId: 'register-1',
-        items: [],
-        discount: 0,
-        subtotal: 20,
-        total: 20,
-        payments: [{ method: 'dinheiro', amount: 20 }],
-        createdAt: '2026-07-14T10:20:00.000Z',
-        status: 'cancelada',
-        synced: true,
-      },
-    ];
-    const movements: PosCashMovement[] = [
-      {
-        id: 'movement-1',
-        registerId: 'register-1',
-        type: 'suprimento',
-        amount: 30,
-        operator: 'Maria',
-        createdAt: '2026-07-14T10:30:00.000Z',
-      },
-      {
-        id: 'movement-2',
-        registerId: 'register-1',
-        type: 'sangria',
-        amount: 10,
-        operator: 'Maria',
-        createdAt: '2026-07-14T10:40:00.000Z',
-      },
-    ];
-
-    expect(computeExpectedCashAmount(register, sales, movements)).toBe(170);
-  });
-
   it('rejects finalize payloads when totals or payments do not match the items', () => {
     const result = finalizeSaleBodySchema.safeParse({
       items: [

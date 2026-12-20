@@ -176,6 +176,23 @@ describe("posService: fila offline do caixa (D6) e leitura das vendas antigas", 
     await expect(posService.offline.summary()).rejects.toMatchObject({ code: "POS_OFFLINE_SCOPE_UNKNOWN" });
   });
 
+  it("FIX-O10B (B-03): recusa local sem linha no servidor conta como pendência no heartbeat (o turno não fecha calado)", async () => {
+    await prepareOfflineCashier();
+    const local = await posService.offline.enqueue(queuedSale());
+    const deviceId = await posService.offline.deviceId();
+    vi.mocked(api.post).mockImplementation(async (url: string) => {
+      if (url === "/api/pos/v2/devices") return { data: { device: { deviceId, terminalId }, replayed: true } };
+      if (url.endsWith("/heartbeat")) return { data: { offlineSalesEnabled: true } };
+      // 400 de formato ANTES de o servidor guardar a recusa: nenhuma linha `recusada` no servidor (sem offlineSaleId).
+      throw new ApiError({ code: "validation", httpStatus: 400, message: "Corpo fora do formato.", details: { serverCode: "VALIDATION_ERROR" } });
+    });
+
+    await expect(posService.syncOffline()).resolves.toMatchObject({ rejected: 1 });
+    const beat = vi.mocked(api.post).mock.calls.filter(([url]) => String(url).endsWith("/heartbeat")).at(-1)!;
+    expect(beat[1]).toMatchObject({ terminalId, pendingCount: 1 });
+    expect((beat[1] as { oldestSoldAt: string | null }).oldestSoldAt).toBe(local.soldAt);
+  });
+
   it("F5-D6: rede caída na sincronização deixa a venda na fila; o contador sai da fila real", async () => {
     await prepareOfflineCashier();
     await posService.offline.enqueue(queuedSale());

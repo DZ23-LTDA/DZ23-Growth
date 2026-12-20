@@ -145,6 +145,22 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
     return (await shifts.open(shiftCtx(scope, actorId), { terminalId, initialAmountCents, operator: `Operador ${actorId}` }, key('abrir'))).shift.id;
   }
 
+  /**
+   * FIX-O10B (1B-B-02) na junção O10: o turno não fecha com cobrança de cartão aprovada sem venda (nem pendente/incerta). A
+   * corrida cria cobranças AVULSAS de propósito (sem venda): antes de fechar, desfaz cada uma na maquininha (simulador), como a
+   * pessoa do caixa faria. Devolve quantas desfez.
+   */
+  async function undoLooseCharges(scope: EstoqueScope, shiftId: string): Promise<number> {
+    const charges = await tef.list(tefCtx(scope).scope, { shiftId, ownerId: null, limit: 200 });
+    let undone = 0;
+    for (const charge of charges) {
+      if (charge.saleId !== null || (charge.status !== 'aprovada' && charge.status !== 'pendente')) continue;
+      await tef.cancel(tefCtx(scope), charge.id, { reason: 'Cobrança avulsa da corrida SINTETICO', idempotencyKey: key(`desfazer-${charge.id}`) });
+      undone += 1;
+    }
+    return undone;
+  }
+
   async function closeShift(scope: EstoqueScope, shiftId: string, actorId = 'caixa-1'): Promise<void> {
     const preview = await shifts.closingPreview(shiftCtx(scope, actorId), shiftId);
     await shifts.close(shiftCtx(scope, actorId), shiftId, {
@@ -683,6 +699,7 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
     const problems: string[] = [];
     let soldInRace = 0;
     let refused = 0;
+    let heldByCard = 0;
     for (let round = 0; round < ROUNDS; round += 1) {
       const shiftId = await openShift(A, terminals.a);
       const toCancel = await sales.finalize(ctx(A), input(terminals.a, shiftId, { items: [{ productId: products.caneta, qtyMilli: 1000, unitPriceCents: 3333, discountCents: 0 }],
@@ -714,6 +731,13 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
       } else {
         ops = [...others(), close()];
       }      const outcomes = await Promise.all(ops);
+      // FIX-O10B (1B-B-02): a cobrança avulsa gravada ANTES do fechamento segura o fechamento (409 POS_SHIFT_HAS_OPEN_CARD_CHARGES).
+      // Só vale como recusa esperada se a cobrança desta rodada foi mesmo gravada; o turno é fechado depois de desfazê-la (abaixo).
+      const cardRecorded = outcomes.some((outcome) => outcome.op === 'cartao' && outcome.ok);
+      if (outcomes.some((outcome) => outcome.op === 'fechamento' && outcome.code === 'POS_SHIFT_HAS_OPEN_CARD_CHARGES')) {
+        if (cardRecorded) heldByCard += 1;
+        else problems.push(`rodada ${round}: fechamento segurado por cartão sem cobrança gravada na rodada`);
+      }
       for (const outcome of outcomes) {
         if (!outcome.ok && DEADLOCK.has(outcome.code ?? '')) problems.push(`rodada ${round}: ${outcome.op} ${outcome.code} ${outcome.message ?? ''}`);
         if (outcome.op === 'venda') {
@@ -721,12 +745,17 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
           else if (['POS_SHIFT_CLOSED', 'POS_SHIFT_CLOSING'].includes(outcome.code ?? '')) refused += 1;
           else problems.push(`rodada ${round}: venda recusada com ${outcome.code} ${outcome.message ?? ''}`);
         }
-        if (outcome.op === 'fechamento' && !outcome.ok && outcome.code !== 'POS_SHIFT_PREVIEW_STALE') problems.push(`rodada ${round}: fechamento ${outcome.code}`);
+        if (outcome.op === 'fechamento' && !outcome.ok && !['POS_SHIFT_PREVIEW_STALE', 'POS_SHIFT_HAS_OPEN_CARD_CHARGES'].includes(outcome.code ?? '')) {
+          problems.push(`rodada ${round}: fechamento ${outcome.code}`);
+        }
         if (outcome.op === 'cancelamento' && !outcome.ok && !['POS_SHIFT_REQUIRED', 'POS_SHIFT_CLOSING', 'POS_SALE_PREVIEW_STALE'].includes(outcome.code ?? '')) problems.push(`rodada ${round}: cancelamento ${outcome.code}`);
       }
       // O fechamento confirmado é a fotografia do turno: nenhuma venda depois dele (o esperado do dinheiro bate com o que entrou).
       const [state] = await rows<{ status: string }>(A, 'SELECT status FROM public.pos_cash_registers WHERE id = $1', [shiftId]);
-      if (state!.status === 'aberto') await closeShift(A, shiftId);
+      if (state!.status === 'aberto') {
+        await undoLooseCharges(A, shiftId);
+        await closeShift(A, shiftId);
+      }
       const [closingRow] = await rows<{ expected: number }>(A, `SELECT expected_cents::int AS expected FROM public.pos_shift_closing_lines WHERE register_id = $1 AND method = 'dinheiro'
         ORDER BY closing_seq DESC LIMIT 1`, [shiftId]);
       const [cash] = await rows<{ net: number }>(A, `SELECT (10000 + COALESCE(SUM(CASE WHEN type = 'venda' THEN amount_cents WHEN type = 'cancelamento' THEN -amount_cents ELSE 0 END), 0))::int AS net
@@ -736,6 +765,8 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
     expect(problems).toEqual([]);
     expect(soldInRace).toBeGreaterThan(0);
     expect(soldInRace + refused).toBe(ROUNDS * 3);
+    // As rodadas "venda antes" gravam a cobrança avulsa antes de fechar: a guarda do cartão (1B-B-02) tem de ter segurado alguma.
+    expect(heldByCard).toBeGreaterThan(0);
     // Os três saldos batem com o razão (empresa = Σ depósitos × lotes = Σ movimentos do caminho novo).
     const [check] = await rows<{ company: string; locations: string; ledger: string }>(A, `SELECT
         (SELECT stock::text FROM public.inventory_item_stock WHERE product_id = $1) AS company,

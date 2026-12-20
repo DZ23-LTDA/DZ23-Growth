@@ -87,6 +87,12 @@ export class ServiceOrderParts<Tx> {
       if (!location || (ctx.unitIds !== null && location.businessUnitId !== null && !ctx.unitIds.includes(location.businessUnitId))) {
         throw new ServiceOrderError('SERVICE_ORDER_LOCATION_NOT_FOUND', { itemId: item.id });
       }
+      // FIX-O10C (1B-B-01): o depósito escolhido na peça tem de ser da unidade da OS (ou da empresa, sem unidade). Depósito de
+      // OUTRA unidade recusa — também para o dono e para quem alcança as duas unidades —, com o mesmo 422 do inexistente
+      // (a peça baixaria o saldo de uma unidade para um serviço faturado em outra).
+      if (item.locationId !== null && location.businessUnitId !== null && lower(location.businessUnitId) !== lower(order.businessUnitId ?? '')) {
+        throw new ServiceOrderError('SERVICE_ORDER_LOCATION_NOT_FOUND', { itemId: item.id });
+      }
       result.push({ item, product, location, prefix: pieceReservationLine(item.id, pieceSignature(product.productId, location.id, item.qtyMilli)) });
     }
     return result;

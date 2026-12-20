@@ -11,7 +11,7 @@ import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/
 import { ReceivedPayableService, postgresReceivedPayableBackend } from '../api/src/fiscal/received/index.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { PurchaseOrderService } from '../api/src/purchases/orders/order.service.js';
-import { ReceiptNoteLinkService, postgresPurchaseReceiptEffects } from '../api/src/purchases/payables/index.js';
+import { PostgresOpenManualReceiptStore, ReceiptNoteLinkService, postgresPurchaseReceiptEffects } from '../api/src/purchases/payables/index.js';
 import { postgresPurchaseBackend } from '../api/src/purchases/purchases.backend.js';
 import { PurchaseReceiptService } from '../api/src/purchases/receipts/receipt.service.js';
 import { postgresReceiptBackend } from '../api/src/purchases/receipts/receipt.backend.js';
@@ -108,7 +108,8 @@ describeWithDatabase('F5-C4: conta a pagar do recebimento e último custo no Pos
   const effects = postgresPurchaseReceiptEffects({ now });
   const receiptsOn = (db: DatabaseService) => new PurchaseReceiptService<DatabaseTransaction>({ backend: postgresReceiptBackend(db, ledger), now, payable: effects });
   const xmlOn = (db: DatabaseService) => new PurchaseXmlEntryService({ backend: postgresXmlEntryBackend(db, { storage, ledger, now, payable: effects }) });
-  const linkOn = (db: DatabaseService) => new ReceiptNoteLinkService<DatabaseTransaction>({ backend: { receipts: receiptsOn(db), entries: new PostgresXmlEntryRepository(), payables: effects.payables } });
+  const linkOn = (db: DatabaseService) => new ReceiptNoteLinkService<DatabaseTransaction>({ backend: { receipts: receiptsOn(db), entries: new PostgresXmlEntryRepository(), payables: effects.payables,
+    openReceipts: new PostgresOpenManualReceiptStore() } });
   const f4On = (db: DatabaseService) => new ReceivedPayableService({ backend: postgresReceivedPayableBackend(db) });
   const ctx = (scope: PurchaseScope, actorId: string, access: EffectiveAccess = BUYER_APPROVER, businessUnitIds: string[] = []): PurchaseActorContext => ({
     scope, actorId, access, businessUnitIds,

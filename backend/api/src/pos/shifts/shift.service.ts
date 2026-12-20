@@ -110,6 +110,12 @@ export interface ShiftCloseGuard<Tx = unknown> {
 
 export const allowAllShiftCloseGuard: ShiftCloseGuard<unknown> = { check: async () => ({ allowed: true, devices: [] }) };
 
+/** FIX-O10B (1B-B-02): cobrança de cartão em aberto tem o seu próprio 409 (a lista vai junto); senão, a pendência offline. */
+function guardRefusal(guard: ShiftGuardReport): ShiftError {
+  if (guard.cards) return new ShiftError('POS_SHIFT_HAS_OPEN_CARD_CHARGES', undefined, { cards: guard.cards, devices: guard.devices });
+  return new ShiftError('POS_SHIFT_HAS_PENDING_SYNC', undefined, { devices: guard.devices });
+}
+
 export type ShiftServiceOptions<Tx> = { guard?: ShiftCloseGuard<Tx>; now?: () => Date };
 
 export type ShiftResult = { shift: Shift; replayed: boolean };
@@ -372,9 +378,7 @@ export class ShiftService<Tx = unknown> {
       const expected = expectedByMethod(facts);
       this.requireFreshPreview(input.previewHash, closingPreviewHash({ shiftId: shift.id, version: shift.version, status: shift.status, lines: expected, facts }));
       const guard = await this.guard.check(tx, ctx.scope, shift);
-      if (!guard.allowed) {
-        throw new ShiftError('POS_SHIFT_HAS_PENDING_SYNC', undefined, { devices: guard.devices });
-      }
+      if (!guard.allowed) throw guardRefusal(guard);
       return this.writeClosing(tx, ctx, shift, expected, input.informed, { key, fingerprint, eventType: 'fechamento', guard, reason: null });
     });
   }
@@ -417,7 +421,7 @@ export class ShiftService<Tx = unknown> {
       payload: {
         estado: status, deAberto: shift.status === 'aberto',
         linhas: lines.map((line) => ({ forma: line.method, esperado: line.expectedCents, informado: line.informedCents, diferenca: line.differenceCents })),
-        ...(forced ? { aparelhos: options.guard.devices } : {}),
+        ...(forced ? { aparelhos: options.guard.devices, ...(options.guard.cards ? { cartoes: options.guard.cards } : {}) } : {}),
         ...(options.payload ?? {}),
       },
       idempotencyKey: options.key, requestFingerprint: options.key ? options.fingerprint : null, createdBy: ctx.actorId,
@@ -607,7 +611,7 @@ export class ShiftService<Tx = unknown> {
         : notes && notes.length >= 10 && notes.length <= 500 ? notes
           : `Caixa antigo: diferença registrada sem justificativa informada${notes ? ` (observação: ${notes})` : ''}.`.slice(0, 500);
       const guard = await this.guard.check(tx, ctx.scope, shift);
-      if (!guard.allowed) throw new ShiftError('POS_SHIFT_HAS_PENDING_SYNC', undefined, { devices: guard.devices });
+      if (!guard.allowed) throw guardRefusal(guard);
       const result = await this.writeClosing(tx, ctx, shift, [cash], [{ method: 'dinheiro', informedCents: informedCashCents, justification }], {
         key: null, fingerprint: null, eventType: 'fechamento', guard, reason: null,
         payload: { origem: 'caminho_antigo', formasNaoConferidas: expected.slice(1).map((line) => ({ forma: line.method, esperado: line.expectedCents })) },

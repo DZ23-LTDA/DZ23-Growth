@@ -233,6 +233,7 @@ const ERRORS = {
   APPOINTMENT_CONCURRENT_UPDATE: { status: 409, message: 'Outra pessoa alterou este agendamento agora há pouco. Atualize a agenda e refaça a alteração.' },
   APPOINTMENT_INVALID_STATUS_TRANSITION: { status: 409, message: 'O agendamento não pode passar para este estado agora. Concluído, cancelado e falta são finais.' },
   APPOINTMENT_NOT_RESCHEDULABLE: { status: 409, message: 'Só dá para remarcar um agendamento agendado ou confirmado. Crie um agendamento novo.' },
+  APPOINTMENT_MANAGED_BY_SERVICE_ORDER: { status: 409, message: 'Este agendamento é da visita de uma ordem de serviço agendada. Para remarcar, agende de novo pela ordem de serviço; para desmarcar, cancele a ordem de serviço.' },
   APPOINTMENT_IDEMPOTENCY_CONFLICT: { status: 409, message: 'Esta chave de repetição já foi usada com outro pedido. Gere uma chave nova para um pedido diferente.' },
   APPOINTMENT_IDEMPOTENCY_KEY_INVALID: { status: 400, message: 'Chave de repetição fora do formato: use de 16 a 128 caracteres (letras, números, ponto, dois-pontos, hífen ou sublinhado).' },
   APPOINTMENT_OUTSIDE_WORKING_HOURS: { status: 422, message: 'O horário fica fora do expediente do profissional. Confirme para agendar mesmo assim ou escolha um horário livre.' },

@@ -40050,11 +40050,11 @@
         ],
         "responses": {
           "200": {
-            "description": "{ items, total, page, pageSize }",
+            "description": "{ items, total, page, pageSize }. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "{ items, total, page, pageSize }",
+                  "description": "{ items, total, page, pageSize }. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -40382,11 +40382,11 @@
         ],
         "responses": {
           "201": {
-            "description": "O documento criado",
+            "description": "O documento criado. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O documento criado",
+                  "description": "O documento criado. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -40780,11 +40780,11 @@
         ],
         "responses": {
           "200": {
-            "description": "O documento com `receivables`",
+            "description": "O documento com `receivables`. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O documento com `receivables`",
+                  "description": "O documento com `receivables`. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -41120,11 +41120,11 @@
         ],
         "responses": {
           "200": {
-            "description": "O documento alterado",
+            "description": "O documento alterado. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O documento alterado",
+                  "description": "O documento alterado. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -41608,11 +41608,11 @@
         ],
         "responses": {
           "200": {
-            "description": "A venda (ou o pedido) gerada",
+            "description": "A venda (ou o pedido) gerada. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "A venda (ou o pedido) gerada",
+                  "description": "A venda (ou o pedido) gerada. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -42088,11 +42088,11 @@
         ],
         "responses": {
           "200": {
-            "description": "A venda gerada",
+            "description": "A venda gerada. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "A venda gerada",
+                  "description": "A venda gerada. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -42562,11 +42562,11 @@
         ],
         "responses": {
           "200": {
-            "description": "O orçamento",
+            "description": "O orçamento. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O orçamento",
+                  "description": "O orçamento. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -42959,11 +42959,11 @@
         ],
         "responses": {
           "200": {
-            "description": "O documento cancelado",
+            "description": "O documento cancelado. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O documento cancelado",
+                  "description": "O documento cancelado. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -43358,11 +43358,11 @@
         ],
         "responses": {
           "201": {
-            "description": "O documento novo",
+            "description": "O documento novo. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "O documento novo",
+                  "description": "O documento novo. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -48658,11 +48658,11 @@
         ],
         "responses": {
           "200": {
-            "description": "{ opportunity, quote }",
+            "description": "{ opportunity, quote }. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "{ opportunity, quote }",
+                  "description": "{ opportunity, quote }. Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem \"só os seus\" ou produtos: editar); para os outros a chave não vem.",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -158288,7 +158288,8 @@
                           "enum": [
                             "PAYABLE_ALREADY_CREATED",
                             "FISCAL_RECEIVED_PAYABLE_NOT_ALLOWED",
-                            "FISCAL_RECEIVED_PAYABLE_HOMOLOGATION"
+                            "FISCAL_RECEIVED_PAYABLE_HOMOLOGATION",
+                            "FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT"
                           ]
                         },
                         "message": {
@@ -169703,7 +169704,8 @@
                             "INVENTORY_COUNT_LINE_ALREADY_COUNTED",
                             "INVENTORY_COUNT_RECOUNT_STALE",
                             "INVENTORY_COUNT_LOT_EXISTS",
-                            "INVENTORY_COUNT_EMPTY"
+                            "INVENTORY_COUNT_EMPTY",
+                            "INVENTORY_COUNT_SHORTAGE_RESERVED"
                           ]
                         },
                         "message": {
@@ -170476,7 +170478,8 @@
                             "INVENTORY_COUNT_LINE_ALREADY_COUNTED",
                             "INVENTORY_COUNT_RECOUNT_STALE",
                             "INVENTORY_COUNT_LOT_EXISTS",
-                            "INVENTORY_COUNT_EMPTY"
+                            "INVENTORY_COUNT_EMPTY",
+                            "INVENTORY_COUNT_SHORTAGE_RESERVED"
                           ]
                         },
                         "message": {
@@ -170969,7 +170972,8 @@
                             "INVENTORY_COUNT_LINE_ALREADY_COUNTED",
                             "INVENTORY_COUNT_RECOUNT_STALE",
                             "INVENTORY_COUNT_LOT_EXISTS",
-                            "INVENTORY_COUNT_EMPTY"
+                            "INVENTORY_COUNT_EMPTY",
+                            "INVENTORY_COUNT_SHORTAGE_RESERVED"
                           ]
                         },
                         "message": {
@@ -171450,7 +171454,8 @@
                             "INVENTORY_COUNT_LINE_ALREADY_COUNTED",
                             "INVENTORY_COUNT_RECOUNT_STALE",
                             "INVENTORY_COUNT_LOT_EXISTS",
-                            "INVENTORY_COUNT_EMPTY"
+                            "INVENTORY_COUNT_EMPTY",
+                            "INVENTORY_COUNT_SHORTAGE_RESERVED"
                           ]
                         },
                         "message": {
@@ -171820,7 +171825,8 @@
                             "INVENTORY_COUNT_LINE_ALREADY_COUNTED",
                             "INVENTORY_COUNT_RECOUNT_STALE",
                             "INVENTORY_COUNT_LOT_EXISTS",
-                            "INVENTORY_COUNT_EMPTY"
+                            "INVENTORY_COUNT_EMPTY",
+                            "INVENTORY_COUNT_SHORTAGE_RESERVED"
                           ]
                         },
                         "message": {
@@ -172313,7 +172319,8 @@
                             "INVENTORY_COUNT_LINE_ALREADY_COUNTED",
                             "INVENTORY_COUNT_RECOUNT_STALE",
                             "INVENTORY_COUNT_LOT_EXISTS",
-                            "INVENTORY_COUNT_EMPTY"
+                            "INVENTORY_COUNT_EMPTY",
+                            "INVENTORY_COUNT_SHORTAGE_RESERVED"
                           ]
                         },
                         "message": {
@@ -187392,7 +187399,8 @@
                             "INVENTORY_LOCATION_INACTIVE",
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
-                            "INVENTORY_LEDGER_INCONSISTENT"
+                            "INVENTORY_LEDGER_INCONSISTENT",
+                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT"
                           ]
                         },
                         "message": {
@@ -187813,7 +187821,8 @@
                             "INVENTORY_LOCATION_INACTIVE",
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
-                            "INVENTORY_LEDGER_INCONSISTENT"
+                            "INVENTORY_LEDGER_INCONSISTENT",
+                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT"
                           ]
                         },
                         "message": {
@@ -188617,6 +188626,440 @@
                           "enum": [
                             "PURCHASE_PAYABLE_INVALID",
                             "PURCHASE_XML_SUPPLIER_MISMATCH"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/purchases/receipt-note-dismissals": {
+      "post": {
+        "summary": "Marca a nota recebida como outra compra (não é dos recebimentos manuais em aberto)",
+        "tags": [
+          "Purchases"
+        ],
+        "description": "FIX-O10B (M-03). Corpo { receivedDocumentId, receiptIds (1 a 50), reason (10 a 500) }. Só purchases.approve. A nota cujo fornecedor tem recebimento manual confirmado sem nota (até 90 dias antes ou depois da emissão) não entra por XML (409 PURCHASE_XML_OPEN_MANUAL_RECEIPT) nem vira conta pela F4 (409 FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT): o caminho certo é ligar a nota ao recebimento (receipt-note-links). Se a nota é de OUTRA compra, esta rota grava a decisão por par nota × recebimento (repetir não duplica) e a trilha purchases.receipt_note.dismiss. Resposta: dismissedReceiptIds (gravados agora) e remainingOpenReceiptIds (os que ainda seguram a nota, só os visíveis).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Decisão gravada (ou já existia)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Decisão gravada (ou já existia)",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Requisição inválida (campo fora do formato ou desconhecido)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Requisição inválida (campo fora do formato ou desconhecido)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED) ou permite só nos registros que a pessoa criou (ACCESS_OWN_ONLY)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação (ACCESS_ACTION_DENIED) ou permite só nos registros que a pessoa criou (ACCESS_OWN_ONLY)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "ACCESS_OWN_ONLY"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Recebimento inexistente ou fora do alcance (outra empresa, unidade, \"só os seus\"); nota recebida inexistente nesta empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Recebimento inexistente ou fora do alcance (outra empresa, unidade, \"só os seus\"); nota recebida inexistente nesta empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PURCHASE_RECEIPT_NOT_FOUND",
+                            "PURCHASE_PAYABLE_NOTE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Corrida com outra operação na mesma nota",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Corrida com outra operação na mesma nota",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PURCHASE_PAYABLE_CONCURRENT_UPDATE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Recebimento que não é manual em aberto do fornecedor da nota, ou motivo/lista fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Recebimento que não é manual em aberto do fornecedor da nota, ou motivo/lista fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "PURCHASE_PAYABLE_INVALID"
                           ]
                         },
                         "message": {
@@ -192576,6 +193019,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -193028,6 +193472,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -193376,6 +193821,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -193724,6 +194170,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -194072,6 +194519,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -194432,6 +194880,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -194907,6 +195356,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -195382,6 +195832,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -195857,6 +196308,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -196332,6 +196784,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -196807,6 +197260,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -197282,6 +197736,7 @@
                             "POS_SHIFT_DIVERGENCE_ALREADY_ACCEPTED",
                             "POS_SHIFT_PREVIEW_STALE",
                             "POS_SHIFT_REOPEN_NOT_LATEST",
+                            "POS_SHIFT_HAS_OPEN_CARD_CHARGES",
                             "POS_SHIFT_HAS_PENDING_SYNC",
                             "POS_SHIFT_IDEMPOTENCY_CONFLICT",
                             "POS_SHIFT_CONCURRENT_UPDATE",
@@ -210644,7 +211099,7 @@
         "tags": [
           "Conciliação de cartões"
         ],
-        "description": "Corpo { matchIds (1–50), previewHash, acceptDivergence? }. Uma vez por casamento (repetir devolve replayed); prévia mudou → 409. Exige conciliação: criar.",
+        "description": "Corpo { matchIds (1–50), previewHash, acceptDivergence? }. Uma vez por casamento (repetir devolve replayed); prévia mudou → 409. Exige conciliação: criar; com acceptDivergence = true (taxa acima da contratada vai para despesa), exige também conciliação: aprovar (403 antes de ler qualquer casamento).",
         "security": [
           {
             "bearerAuth": []
@@ -218580,6 +219035,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -219041,6 +219497,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -219504,6 +219961,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -219967,6 +220425,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -220440,6 +220899,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -220913,6 +221373,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -221386,6 +221847,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -221859,6 +222321,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -222332,6 +222795,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -222803,6 +223267,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -223276,6 +223741,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -223747,6 +224213,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]
@@ -224220,6 +224687,7 @@
                             "APPOINTMENT_CONCURRENT_UPDATE",
                             "APPOINTMENT_INVALID_STATUS_TRANSITION",
                             "APPOINTMENT_NOT_RESCHEDULABLE",
+                            "APPOINTMENT_MANAGED_BY_SERVICE_ORDER",
                             "APPOINTMENT_IDEMPOTENCY_CONFLICT",
                             "APPOINTMENT_OPPORTUNITY_LINKED"
                           ]

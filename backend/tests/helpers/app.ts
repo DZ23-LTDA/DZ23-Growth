@@ -219,7 +219,7 @@ import { fakeSaleV2Backend } from './pos-sale-v2-fake.js';
 import type { PosV2SalesPluginDependencies } from '../../api/src/plugins/pos-v2-sales.js';
 import { InMemoryInventoryAnalyticsRepository, inMemoryInventoryAnalyticsBackend } from '../../api/src/inventory/analytics/index.js';
 import type { InventoryAnalyticsPluginDependencies } from '../../api/src/plugins/inventory-analytics.js';
-import { inMemoryPayablesBackend } from '../../api/src/purchases/payables/index.js';
+import { InMemoryOpenManualReceiptStore, inMemoryPayablesBackend } from '../../api/src/purchases/payables/index.js';
 import type { PurchasePayablesPluginDependencies } from '../../api/src/plugins/purchases-payables.js';
 import type { ServiceOrderExecutionPluginDependencies } from '../../api/src/plugins/service-orders-execution.js';
 import { inMemoryCardReconBackend } from '../../api/src/card-reconciliation/index.js';
@@ -806,9 +806,22 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     // F5-C4: vínculo nota × recebimento e custo de compra em memória (o teste do fluxo inteiro passa os backends do cenário dele).
     (() => {
       const ledgerRepository = new InMemoryStockLedgerRepository();
+      const receiptBackend = inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) });
+      const payablesBackend = inMemoryPayablesBackend();
+      const entries = new InMemoryXmlEntryRepository();
       return {
-        receiptBackend: inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) }), payablesBackend: inMemoryPayablesBackend(),
-        entries: new InMemoryXmlEntryRepository(), ...(options.purchasePayables ?? {}),
+        receiptBackend, payablesBackend, entries,
+        // FIX-O10B: recebimento manual em aberto sobre os recebimentos, o cadastro e as notas desta mesma memória.
+        openReceipts: new InMemoryOpenManualReceiptStore({
+          receipts: (scope) => receiptBackend.receipts.allOf(scope),
+          partyDocument: (scope, partyId) => entries.partyDocument(undefined, scope, partyId),
+          note: async (scope, noteId) => {
+            const note = await payablesBackend.notes.find(undefined, scope, noteId);
+            return note ? { emitterCnpj: note.emitterCnpj, issuedAt: note.issuedOn ? `T12:00:00.000Z` : null,
+              entered: (await entries.findByAccessKey(undefined, scope, note.accessKey)) !== null } : null;
+          },
+        }),
+        ...(options.purchasePayables ?? {}),
       };
     })(),
     // F5-E3: execução da OS sobre o MESMO backend em memória das OS.

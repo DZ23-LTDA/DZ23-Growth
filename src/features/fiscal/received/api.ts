@@ -290,7 +290,12 @@ export interface ReceivedErrorInfo extends DetailErrorInfo {
   totalMismatch: { noteTotalCents: number; payableTotalCents: number } | null;
   /** `FISCAL_RECEIVED_PAYABLE_HOMOLOGATION` (409): nota de homologação não vira conta a pagar; repetir não adianta. */
   homologation: boolean;
+  /** FIX-O10B (M-03) `FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT` (409): o recebimento feito à mão, sem nota, já tem conta; o caminho é ligar a nota em Compras. */
+  openManualReceipt: boolean;
 }
+
+/** FIX-O10B: onde a nota se liga ao recebimento feito à mão (Compras → Notas para dar entrada). */
+export const PURCHASE_NOTES_LINK = "/dashboard/compras?aba=notas";
 
 /** A manifestação mudou depois da prévia, ou o XML/catálogo mudou depois da prévia dos produtos: pedir a prévia de novo. */
 const STALE_PREVIEW_CODES = new Set(["FISCAL_MANIFEST_PREVIEW_STALE", "FISCAL_MANIFEST_CONCURRENT", "FISCAL_PREVIEW_STALE"]);
@@ -309,5 +314,6 @@ export function receivedErrorInfo(error: unknown, fallback?: string): ReceivedEr
       ? { noteTotalCents: details.noteTotalCents, payableTotalCents: details.payableTotalCents }
       : null,
     homologation: info.serverCode === "FISCAL_RECEIVED_PAYABLE_HOMOLOGATION",
+    openManualReceipt: info.serverCode === "FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT",
   };
 }

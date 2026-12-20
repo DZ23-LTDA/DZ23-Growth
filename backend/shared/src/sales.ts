@@ -114,7 +114,10 @@ export interface SalesInstallment { number: number; dueDate: string; amountCents
 export interface SalesDocumentItem extends SalesItemInput {
   id: string;
   description: string;
-  /** Custo unitário do item na hora da venda (para margem e comissão sobre lucro). */
+  /**
+   * Custo unitário do item na hora da venda (para margem e comissão sobre lucro). FIX-O10A (M-02): nas respostas da API só vem
+   * para quem vê o custo do catálogo (dono, R-F5-08 ou products.edit); para os outros a chave não vem — a tela não depende dela.
+   */
   costCents?: number;
   /** Quantidade × preço − desconto da linha. */
   lineTotalCents: number;

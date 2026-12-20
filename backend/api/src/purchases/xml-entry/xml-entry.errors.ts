@@ -17,7 +17,8 @@ export type PurchaseXmlErrorCode =
   | 'PURCHASE_XML_CHOICE_INVALID'
   | 'PURCHASE_XML_PREVIEW_STALE'
   | 'PURCHASE_XML_IDEMPOTENCY_CONFLICT'
-  | 'PURCHASE_XML_CONCURRENT_UPDATE';
+  | 'PURCHASE_XML_CONCURRENT_UPDATE'
+  | 'PURCHASE_XML_OPEN_MANUAL_RECEIPT';
 
 export const PURCHASE_XML_ERRORS: Readonly<Record<PurchaseXmlErrorCode, { status: number; message: string }>> = {
   PURCHASE_XML_DOCUMENT_NOT_FOUND: { status: 404, message: 'Nota recebida não encontrada nesta empresa. Confira a lista de notas recebidas.' },
@@ -69,6 +70,11 @@ export const PURCHASE_XML_ERRORS: Readonly<Record<PurchaseXmlErrorCode, { status
   PURCHASE_XML_CONCURRENT_UPDATE: {
     status: 409,
     message: 'A nota ou o estoque mudou ao mesmo tempo por outra operação. Abra a prévia de novo e confirme.',
+  },
+  // FIX-O10B (M-03): a mercadoria deste fornecedor já entrou por um recebimento manual sem nota; entrar pela nota dobraria o estoque e a conta.
+  PURCHASE_XML_OPEN_MANUAL_RECEIPT: {
+    status: 409,
+    message: 'Este fornecedor tem recebimento manual confirmado sem nota ligada: a mercadoria desta nota pode já ter entrado no estoque. Ligue a nota ao recebimento (não entra de novo no estoque nem cria outra conta) ou, se for outra compra, peça a quem aprova compras para registrar isso.',
   },
 };
 

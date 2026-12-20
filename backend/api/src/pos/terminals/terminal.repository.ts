@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
-import { TerminalError } from './terminal.types.js';
+import { TERMINAL_LOCATION_MESSAGES, TerminalError } from './terminal.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -25,7 +25,12 @@ export interface TerminalRepository<Tx> {
   hasOpenShift(tx: Tx, scope: TerminalScope, terminalId: string): Promise<boolean>;
   businessUnitExists(tx: Tx, scope: TerminalScope, businessUnitId: string): Promise<boolean>;
   establishmentActive(tx: Tx, scope: TerminalScope, establishmentId: string): Promise<boolean>;
+  /** FIX-O10A (M-01): unidade e situação do depósito da empresa (`null`: não existe nesta empresa). */
+  location(tx: Tx, scope: TerminalScope, locationId: string): Promise<TerminalLocation | null>;
 }
+
+/** O que o terminal precisa saber do depósito padrão (FIX-O10A, M-01). */
+export type TerminalLocation = { businessUnitId: string | null; active: boolean };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 export const isTerminalId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
@@ -130,6 +135,15 @@ export class PostgresTerminalRepository implements TerminalRepository<DatabaseTr
     return result.rows.length > 0;
   }
 
+  async location(tx: DatabaseTransaction, scope: TerminalScope, locationId: string): Promise<TerminalLocation | null> {
+    if (!isTerminalId(locationId)) return null;
+    const result = await tx.execute(sql`
+      SELECT business_unit_id::text AS business_unit_id, active FROM public.inventory_locations
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${locationId.toLowerCase()}::uuid`);
+    const row = result.rows[0] as { business_unit_id: string | null; active: boolean } | undefined;
+    return row ? { businessUnitId: row.business_unit_id, active: row.active } : null;
+  }
+
   private async read(tx: DatabaseTransaction, scope: TerminalScope, id: string, suffix: SQL): Promise<TerminalRow | null> {
     if (!isTerminalId(id)) return null;
     const result = await tx.execute(sql`${SELECT}
@@ -155,6 +169,7 @@ export class InMemoryTerminalRepository implements TerminalRepository<unknown> {
   private readonly openShifts = new Set<string>();
   private readonly units = new Set<string>();
   private readonly establishments = new Map<string, boolean>();
+  private readonly locations = new Map<string, TerminalLocation>();
   private readonly now: () => Date;
 
   constructor(options: InMemoryTerminalOptions = {}) {
@@ -216,7 +231,17 @@ export class InMemoryTerminalRepository implements TerminalRepository<unknown> {
     return this.establishments.get(`${key(scope)}\u0000${establishmentId.toLowerCase()}`) === true;
   }
 
+  async location(_tx: unknown, scope: TerminalScope, locationId: string): Promise<TerminalLocation | null> {
+    const found = this.locations.get(`${key(scope)}\u0000${locationId.toLowerCase()}`);
+    return found ? { ...found } : null;
+  }
+
   /* ---------------------------------------- preparo de teste --------------------------------- */
+
+  /** FIX-O10A (M-01): depósito da empresa (unidade e situação), como inventory_locations. */
+  addLocation(scope: TerminalScope, id: string, location: TerminalLocation): void {
+    this.locations.set(`${key(scope)}\u0000${id.toLowerCase()}`, { ...location });
+  }
 
   addBusinessUnit(scope: TerminalScope, id: string): void {
     this.units.add(`${key(scope)}\u0000${id.toLowerCase()}`);
@@ -286,6 +311,9 @@ export function translateTerminalError(error: unknown): unknown {
   if (!failure) return error;
   if (failure.constraint && CONSTRAINT_ERRORS[failure.constraint]) return new TerminalError(CONSTRAINT_ERRORS[failure.constraint]!);
   if (failure.hint === 'DZ23_POS_TERMINAL_KEY_IMMUTABLE') return new TerminalError('POS_TERMINAL_KEY_IMMUTABLE');
+  // FIX-O10A (M-01): o gatilho da 20261213001400 recusa depósito padrão de outra unidade (ou desativado ao escolher).
+  if (failure.hint === 'DZ23_POS_TERMINAL_LOCATION_OTHER_UNIT') return new TerminalError('POS_TERMINAL_LOCATION_INVALID', TERMINAL_LOCATION_MESSAGES.otherUnit);
+  if (failure.hint === 'DZ23_POS_TERMINAL_LOCATION_INACTIVE') return new TerminalError('POS_TERMINAL_LOCATION_INVALID', TERMINAL_LOCATION_MESSAGES.inactive);
   // Junção F5 onda 2 (FIX-F5-O1): desativar o "Caixa 1" do caminho antigo → 409 do domínio (o gatilho recusa com 23514).
   if (failure.hint === 'DZ23_POS_LEGACY_TERMINAL_DEACTIVATION_FORBIDDEN'
       || (failure.code === '23514' && failure.message === 'POS_LEGACY_TERMINAL_DEACTIVATION_FORBIDDEN')) {

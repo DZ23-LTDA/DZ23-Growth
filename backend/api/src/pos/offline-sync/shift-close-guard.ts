@@ -1,9 +1,11 @@
+import { PostgresTefRepository } from '../tef/tef.repository.js';
 import { PostgresOfflineSyncRepository } from './offline-sync.repository.js';
 import { GUARD_STALE_MS } from './offline-sync.types.js';
 
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { ShiftCloseGuard } from '../shifts/shift.service.js';
-import type { ShiftGuardReport, ShiftRow, ShiftScope } from '../shifts/shift.types.js';
+import type { OpenCardCharges, ShiftGuardReport, ShiftRow, ShiftScope } from '../shifts/shift.types.js';
+import type { ShiftCardSummary } from '../tef/tef.types.js';
 import type { OfflineSyncRepository, PosDeviceRow } from './offline-sync.types.js';
 
 /**
@@ -29,16 +31,30 @@ export function decideShiftGuard(input: { offlineSalesEnabled: boolean; devices:
 
 type GuardReader<Tx> = Pick<OfflineSyncRepository<Tx>, 'settings' | 'devicesOfTerminal'>;
 
-export function createShiftCloseGuard<Tx>(reader: GuardReader<Tx>, now: () => Date = () => new Date()): ShiftCloseGuard<Tx> {
+/** FIX-O10B (1B-B-02): o resumo das cobranças de cartão do turno (o mesmo da tela de TEF), lido na transação do fechamento. */
+export interface CardChargeReader<Tx> {
+  shiftSummary(tx: Tx, scope: { tenantId: string; companyId: string }, shiftId: string): Promise<ShiftCardSummary>;
+}
+
+/** Aprovada sem venda, pendente ou incerta seguram o fechamento; `desfazendo` (cancelamento em curso) não. */
+export function openCardCharges(summary: ShiftCardSummary): OpenCardCharges | null {
+  const open = { approvedWithoutSale: summary.approvedWithoutSale, pendente: summary.open.pendente, incerta: summary.open.incerta };
+  return open.approvedWithoutSale + open.pendente + open.incerta > 0 ? open : null;
+}
+
+export function createShiftCloseGuard<Tx>(reader: GuardReader<Tx>, now: () => Date = () => new Date(), cards?: CardChargeReader<Tx>): ShiftCloseGuard<Tx> {
   return {
     check: async (tx: Tx, scope: ShiftScope, shift: ShiftRow): Promise<ShiftGuardReport> => {
       const { offlineSalesEnabled } = await reader.settings(tx, scope);
-      if (!offlineSalesEnabled || !shift.terminalId) return { allowed: true, devices: [] };
-      const devices = await reader.devicesOfTerminal(tx, scope, shift.terminalId);
-      return decideShiftGuard({ offlineSalesEnabled, devices, now: now() });
+      const offline = !offlineSalesEnabled || !shift.terminalId
+        ? { allowed: true, devices: [] }
+        : decideShiftGuard({ offlineSalesEnabled, devices: await reader.devicesOfTerminal(tx, scope, shift.terminalId), now: now() });
+      const open = cards ? openCardCharges(await cards.shiftSummary(tx, { tenantId: scope.tenantId, companyId: scope.companyId }, shift.id)) : null;
+      return open ? { allowed: false, devices: offline.devices, cards: open } : offline;
     },
   };
 }
 
-/** A guarda do Postgres (ligada em `postgresShiftBackend`): lê na transação do fechamento. */
-export const postgresShiftCloseGuard: ShiftCloseGuard<DatabaseTransaction> = createShiftCloseGuard<DatabaseTransaction>(new PostgresOfflineSyncRepository());
+/** A guarda do Postgres (ligada em `postgresShiftBackend`): lê na transação do fechamento (aparelhos offline e cobranças de cartão). */
+export const postgresShiftCloseGuard: ShiftCloseGuard<DatabaseTransaction> = createShiftCloseGuard<DatabaseTransaction>(new PostgresOfflineSyncRepository(), undefined,
+  new PostgresTefRepository());

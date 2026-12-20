@@ -107,6 +107,8 @@ export interface AppointmentRepository<Tx> {
   businessUnitExists(tx: Tx, scope: AppointmentScope, unitId: string): Promise<boolean>;
   /** OS da empresa; com `ownerId`, só a OS em que a pessoa é o técnico OU o vendedor (o "só os seus" da E1). */
   serviceOrderVisible(tx: Tx, scope: AppointmentScope, orderId: string, ownerId: string | null): Promise<boolean>;
+  /** FIX-O10C (1B-B-03): o estado da OS ligada ao agendamento (`null` = não existe nesta empresa). Sem trava. */
+  serviceOrderStatus(tx: Tx, scope: AppointmentScope, orderId: string): Promise<string | null>;
   companyTimeZone(tx: Tx, scope: AppointmentScope): Promise<string>;
   insertAppointment(tx: Tx, scope: AppointmentScope, row: AppointmentRow): Promise<void>;
   findAppointment(tx: Tx, scope: AppointmentScope, id: string, visibility: AppointmentVisibility, lock: boolean): Promise<AppointmentRow | null>;
@@ -275,6 +277,12 @@ export class PostgresAppointmentRepository implements AppointmentRepository<Data
     const owner = ownerId === null ? sql`true` : sql`(o.technician_member_id = ${ownerId} OR o.vendor_member_id = ${ownerId})`;
     return (await rows(tx, sql`
       SELECT 1 AS found FROM public.service_orders AS o WHERE ${scoped('o', scope)} AND o.id = ${orderId}::uuid AND ${owner}`)).length === 1;
+  }
+
+  async serviceOrderStatus(tx: DatabaseTransaction, scope: AppointmentScope, orderId: string): Promise<string | null> {
+    if (!UUID.test(orderId)) return null;
+    const [row] = await rows(tx, sql`SELECT o.status FROM public.service_orders AS o WHERE ${scoped('o', scope)} AND o.id = ${orderId}::uuid`);
+    return row ? text(row.status) : null;
   }
 
   async companyTimeZone(tx: DatabaseTransaction, scope: AppointmentScope): Promise<string> {
