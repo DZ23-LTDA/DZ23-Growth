@@ -1,4 +1,5 @@
 import type { SaleItemInput } from "./api";
+import type { PosSalesReportParams } from "./reports-api";
 
 /**
  * F5-D7 — chaves do TanStack Query do Caixa. Tudo leva o id da empresa na 2ª posição: trocar de empresa nunca mostra o cache
@@ -18,6 +19,8 @@ export const posKeys = {
   settings: (companyId: string) => ["pos", companyId, "settings"] as const,
   offlineSales: (companyId: string) => ["pos", companyId, "offline-sales"] as const,
   queue: (companyId: string) => ["pos", companyId, "queue"] as const,
+  // F5-R1: relatório de vendas do caixa (servidor), por filtros.
+  salesReport: (companyId: string, params: PosSalesReportParams) => ["pos", companyId, "reports", "sales", params] as const,
   // Prévias: fora do prefixo `pos`.
   salePreview: (companyId: string, input: { terminalId: string; shiftId: string; items: SaleItemInput[]; discountCents: number }) =>
     ["pos-preview", companyId, "sale", input] as const,

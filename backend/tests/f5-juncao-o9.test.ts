@@ -26,9 +26,10 @@ afterEach(async () => {
 });
 
 describe('junção F5 onda 9: visão do caixa (H3) no app real', () => {
-  it('o fragmento f5-pdv-visao fecha a lista, com 1 rota negada pelo perfil antes do corpo; a da onda 6 logo antes', () => {
+  it('o fragmento f5-pdv-visao vem logo depois do da onda 6, com 1 rota negada pelo perfil antes do corpo', () => {
+    // F5-R1: o fragmento f5-pdv-relatorio passou a fechar a lista; aqui vale a posição relativa da onda 9.
     const names = ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name);
-    expect(names.slice(-2)).toEqual(['f5-os-faturamento', 'f5-pdv-visao']);
+    expect(names.indexOf('f5-pdv-visao')).toBe(names.indexOf('f5-os-faturamento') + 1);
     const fragment = ROUTE_ACCESS_FRAGMENTS.find((entry) => entry.name === 'f5-pdv-visao')!;
     expect(Object.keys(fragment.routes)).toEqual(['GET /api/pos/v2/overview']);
     const decision = fragment.routes['GET /api/pos/v2/overview']!;
@@ -43,11 +44,13 @@ describe('junção F5 onda 9: visão do caixa (H3) no app real', () => {
     expect(context.app.hasRoute({ method: 'HEAD', url: '/api/pos/v2/overview' })).toBe(true);
   });
 
-  it('app.ts: posOverview é o ÚLTIMO parâmetro de buildApp e o registro vem logo depois da venda offline (D6)', () => {
+  it('app.ts: posOverview vem logo depois de serviceOrdersBilling em buildApp e o registro vem logo depois da venda offline (D6)', () => {
     const app = src('app.ts');
     const signature = app.slice(app.indexOf('export async function buildApp('), app.indexOf('): Promise<FastifyInstance> {'));
     const params = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
-    expect(params.slice(-2)).toEqual(['serviceOrdersBilling', 'posOverview']);
+    // F5-R1: posReports passou a ser o último parâmetro; aqui vale a posição relativa da onda 9.
+    expect(params.indexOf('posOverview')).toBe(params.indexOf('serviceOrdersBilling') + 1);
+    expect(params.indexOf('serviceOrdersBilling')).toBeGreaterThan(-1);
     const at = (text: string) => {
       const index = app.indexOf(text);
       expect(index, text).toBeGreaterThan(-1);

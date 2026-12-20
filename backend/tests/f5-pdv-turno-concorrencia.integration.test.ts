@@ -694,8 +694,9 @@ describeWithDatabase('F5-D2: turno do PDV — histórico numerado, trava do turn
     const regC = await pos.openRegister({ tenantId, companyId: companies.c, businessUnitIds: [unitC.id] }, { operator: 'Loja 1', initialAmount: 0, actorId: 'caixa-c', businessUnitId: unitC.id });
     const regD = await pos.openRegister({ tenantId, companyId: companies.c, businessUnitIds: [unitD.id] }, { operator: 'Loja 2', initialAmount: 0, actorId: 'caixa-d', businessUnitId: unitD.id });
     const reader = new DatabasePosShiftOwnerReader(database);
-    expect(await reader.openRegisterOwner(scopeC)).toEqual({ found: true, ownerId: 'caixa-c' });
-    expect(await reader.openRegisterOwner(scopeD)).toEqual({ found: true, ownerId: 'caixa-d' });
+    // F5-R1: o leitor só tem o dono do turno pelo id (o "turno aberto do Caixa 1" saiu com o corte, sem uso).
+    expect(await reader.registerOwner(scopeC, regC.id)).toEqual({ found: true, ownerId: 'caixa-c' });
+    expect(await reader.registerOwner(scopeD, regD.id)).toEqual({ found: true, ownerId: 'caixa-d' });
     // Sessão só da loja 2: o turno da loja 1 é invisível (igual ao inexistente).
     const onlyD = { tenantId, companyId: companies.c, businessUnitIds: [unitD.id] };
     expect(await reader.registerOwner(onlyD, regC.id)).toEqual({ found: false });

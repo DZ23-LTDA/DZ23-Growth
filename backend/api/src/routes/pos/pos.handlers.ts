@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
 import { decideAccess } from '../../access-control/access-policy.js';
 import { canViewAllOf, requireAccess, requireCompanyWideAccess } from '../../access-control/require-access.js';
@@ -6,7 +6,7 @@ import { successResponse } from '../../core/responses.js';
 import { RouteMovedError, movedPathWithId } from '../../core/route-moved.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
-import { posCashRegisters, posSales } from '../../pos/index.js';
+import { posCashRegisters } from '../../pos/index.js';
 import { posCompanyQuerySchema } from './pos.schemas.js';
 import { requirePosModule } from './pos-module.js';
 
@@ -150,10 +150,9 @@ export type PosShiftOwner = { found: boolean; ownerId?: string };
 
 export type PosHandlerScope = ReturnType<typeof resolvePosScope>;
 
+/** F5-R1: desde o corte (F5-L1) só o caixa atual lê o dono, pelo id do turno; o turno aberto e o dono da venda saíram (sem uso). */
 export interface PosShiftOwnerReader {
   registerOwner(scope: PosHandlerScope, registerId: string): Promise<PosShiftOwner>;
-  openRegisterOwner(scope: PosHandlerScope): Promise<PosShiftOwner>;
-  saleOwner(scope: PosHandlerScope, saleId: string): Promise<PosShiftOwner>;
 }
 
 /** Leitor do dono do turno no Postgres, com o mesmo filtro de unidade do repositório do PDV. */
@@ -169,48 +168,6 @@ export class DatabasePosShiftOwnerReader implements PosShiftOwnerReader {
         eq(posCashRegisters.companyId, scope.companyId),
         visibleUnit(posCashRegisters.businessUnitId, scope),
         isNull(posCashRegisters.deletedAt),
-      ))
-      .limit(1)
-      .execute());
-    return ownerOf(rows[0]);
-  }
-
-  async openRegisterOwner(scope: PosHandlerScope): Promise<PosShiftOwner> {
-    // O mesmo turno que o serviço usa para vender e lançar sangria/suprimento: o aberto mais recente do "Caixa 1" visível
-    // (F5-D2: com vários terminais, o caminho antigo fica no "Caixa 1").
-    const rows = await this.database.withTenantScope(scope, async (db) => db.select({ ownerId: posCashRegisters.createdBy })
-      .from(posCashRegisters)
-      .where(and(
-        eq(posCashRegisters.tenantId, scope.tenantId),
-        eq(posCashRegisters.companyId, scope.companyId),
-        visibleUnit(posCashRegisters.businessUnitId, scope),
-        inArray(posCashRegisters.status, ['aberto', 'fechando']),
-        isNull(posCashRegisters.closedAt),
-        isNull(posCashRegisters.deletedAt),
-        sql`EXISTS (SELECT 1 FROM public.pos_terminals AS legacy_terminal
-          WHERE legacy_terminal.tenant_id = ${posCashRegisters.tenantId} AND legacy_terminal.company_id = ${posCashRegisters.companyId}
-            AND legacy_terminal.id = ${posCashRegisters.terminalId} AND legacy_terminal.is_legacy_default)`,
-      ))
-      .orderBy(desc(posCashRegisters.openedAt), desc(posCashRegisters.id))
-      .limit(1)
-      .execute());
-    return ownerOf(rows[0]);
-  }
-
-  async saleOwner(scope: PosHandlerScope, saleId: string): Promise<PosShiftOwner> {
-    const rows = await this.database.withTenantScope(scope, async (db) => db.select({ ownerId: posCashRegisters.createdBy })
-      .from(posSales)
-      .innerJoin(posCashRegisters, and(
-        eq(posCashRegisters.id, posSales.registerId),
-        eq(posCashRegisters.tenantId, posSales.tenantId),
-        eq(posCashRegisters.companyId, posSales.companyId),
-      ))
-      .where(and(
-        eq(posSales.id, saleId),
-        eq(posSales.tenantId, scope.tenantId),
-        eq(posSales.companyId, scope.companyId),
-        visibleUnit(posSales.businessUnitId, scope),
-        isNull(posSales.deletedAt),
       ))
       .limit(1)
       .execute());

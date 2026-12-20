@@ -86,6 +86,18 @@ describe("sem cálculo no navegador do caixa (F5-D7)", () => {
     expect(advanced).not.toMatch(/i\.unitPrice \* i\.quantity/u);
     // FIX-O9 G-03: a retirada não ficou sem substituto — a aba leva aos relatórios do servidor (mapeamento no README da FIX-O9-D).
     expect(advanced).toMatch(/<PosReportsShortcut \/>/u);
+    // F5-R1: e o relatório de vendas do caixa vindo do servidor (totais, cancelamentos, forma de pagamento, vendedor, produto, CSV).
+    // FIX-R1 G-09: tolerante à formatação (quebra de linha, outra prop), mas exige o turno atual passado ao painel.
+    expect(advanced).toMatch(/<PosSalesReportPanel\b[^>]*\bcurrentShiftId=\{currentShiftId\}[^>]*\/>/su);
+  });
+
+  it("F5-R1: o painel do relatório do caixa está na varredura e lê do servidor (nenhuma soma local)", () => {
+    const names = sourceFiles().map((file) => relative(ROOT, file).replace(/\\/gu, "/"));
+    expect(names).toContain("src/features/pos/PosSalesReportPanel.tsx");
+    expect(names).toContain("src/features/pos/reports-api.ts");
+    const panel = readFileSync(join(ROOT, "src/features/pos/PosSalesReportPanel.tsx"), "utf8");
+    expect(panel).toMatch(/getPosSalesReport/u);
+    expect(panel).not.toMatch(/\.reduce\(/u);
   });
 
   it("as exceções continuam sendo só as duas declaradas, e existem", () => {

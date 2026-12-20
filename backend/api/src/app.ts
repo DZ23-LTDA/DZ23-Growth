@@ -166,6 +166,7 @@ import { registerPurchaseReturnsRoutes, type PurchaseReturnsPluginDependencies }
 import { postgresPurchaseReturnFinance } from './purchases/returns/index.js';
 import { registerPosSyncRoutes, type PosSyncPluginDependencies } from './plugins/pos-sync.js';
 import { registerPosOverviewRoutes, type PosOverviewPluginDependencies } from './plugins/pos-overview.js';
+import { registerPosReportsRoutes, type PosReportsPluginDependencies } from './plugins/pos-reports.js';
 import { registerServiceOrderBillingRoutes, type ServiceOrderBillingPluginDependencies } from './plugins/service-orders-billing.js';
 import { createSalesInventoryWithReservations } from './inventory/sales-inventory.wiring.js';
 import { postgresServiceOrderBackend } from './service-orders/index.js';
@@ -478,6 +479,8 @@ export async function buildApp(
   serviceOrdersBilling: ServiceOrderBillingPluginDependencies = {},
   // F5-H3: visão do caixa para o Início e o sino (turnos abertos, longos e vendas offline pendentes). App de teste: leitor falso neutro. Padrão: Postgres.
   posOverview: PosOverviewPluginDependencies = {},
+  // F5-R1: relatório de vendas do caixa calculado no servidor (totais, cancelamentos, forma de pagamento, vendedor, produto e CSV). App de teste: leitor falso neutro. Padrão: Postgres.
+  posReports: PosReportsPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -944,6 +947,8 @@ export async function buildApp(
   await registerPosSyncRoutes(app, posSync);
   // F5 onda 9 (junção): visão do caixa (H3) para o Início e o sino — só leitura; usa app.access e app.database.
   await registerPosOverviewRoutes(app, posOverview);
+  // F5-R1: relatório de vendas do caixa (só leitura; usa app.access e app.database), logo depois da visão do caixa.
+  await registerPosReportsRoutes(app, posReports);
   // F5 onda 5 (junção): conciliação de cartões (D5); usa app.access e app.auditTrail; o financeiro da F3 pela porta (mesma tx).
   await registerCardReconciliationRoutes(app, cardReconciliation);
   await registerServiceOrderRoutes(app, serviceOrders);

@@ -206937,6 +206937,987 @@
         }
       }
     },
+    "/api/pos/v2/reports/sales": {
+      "get": {
+        "summary": "Relatório de vendas do caixa (totais, cancelamentos, por forma de pagamento, vendedor e produto)",
+        "tags": [
+          "PDV"
+        ],
+        "description": "Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia da venda, fuso de Brasília). totals: salesCount e totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: { count, limit, items [{ productId, name, qtyMilli, totalCents }] } com o desconto da venda rateado: count é o total de produtos diferentes e items traz só os limit mais vendidos; a soma de TODOS os produtos é totalCents (a de items só fecha quando count <= limit). \"Só os seus\" (decidido pelo perfil, não é parâmetro; a resposta traz ownOnly: true): só as vendas dos turnos que a pessoa abriu; outro vendedor ou turno alheio = 404. Tudo em centavos e milésimos inteiros.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "description": "AAAA-MM-DD (dia em Brasília), obrigatório"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "description": "AAAA-MM-DD (dia em Brasília), obrigatório; até 366 dias depois de from"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "shiftId",
+            "required": false,
+            "description": "UUID do turno"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "terminalId",
+            "required": false,
+            "description": "UUID do terminal"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "sellerId",
+            "required": false,
+            "description": "Dono do turno (quem abriu). \"Só os seus\": só a própria pessoa"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Relatório calculado no servidor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Relatório calculado no servidor",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "error",
+                    "meta",
+                    "requestId",
+                    "timestamp"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "from",
+                        "to",
+                        "timeZone",
+                        "generatedAt",
+                        "ownOnly",
+                        "filters",
+                        "totals",
+                        "byPayment",
+                        "bySeller",
+                        "byProduct"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        },
+                        "timeZone": {
+                          "type": "string"
+                        },
+                        "generatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "ownOnly": {
+                          "type": "boolean"
+                        },
+                        "filters": {
+                          "type": "object",
+                          "required": [
+                            "shiftId",
+                            "terminalId",
+                            "sellerId"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "shiftId": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "terminalId": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "sellerId": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          }
+                        },
+                        "totals": {
+                          "type": "object",
+                          "required": [
+                            "salesCount",
+                            "totalCents",
+                            "discountCents",
+                            "averageTicketCents",
+                            "canceledCount",
+                            "canceledTotalCents"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "salesCount": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "totalCents": {
+                              "type": "integer"
+                            },
+                            "discountCents": {
+                              "type": "integer"
+                            },
+                            "averageTicketCents": {
+                              "type": "integer"
+                            },
+                            "canceledCount": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "canceledTotalCents": {
+                              "type": "integer"
+                            }
+                          }
+                        },
+                        "byPayment": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "method",
+                              "salesCount",
+                              "amountCents"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "method": {
+                                "type": "string",
+                                "enum": [
+                                  "dinheiro",
+                                  "pix",
+                                  "debito",
+                                  "credito",
+                                  "vale",
+                                  "voucher",
+                                  "fiado",
+                                  "crediario",
+                                  "link"
+                                ]
+                              },
+                              "salesCount": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "amountCents": {
+                                "type": "integer"
+                              }
+                            }
+                          }
+                        },
+                        "bySeller": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "sellerId",
+                              "sellerName",
+                              "salesCount",
+                              "totalCents",
+                              "discountCents"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "sellerId": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "sellerName": {
+                                "type": "string"
+                              },
+                              "salesCount": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "totalCents": {
+                                "type": "integer"
+                              },
+                              "discountCents": {
+                                "type": "integer"
+                              }
+                            }
+                          }
+                        },
+                        "byProduct": {
+                          "type": "object",
+                          "required": [
+                            "count",
+                            "limit",
+                            "items"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "count": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "limit": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "items": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "productId",
+                                  "name",
+                                  "qtyMilli",
+                                  "totalCents"
+                                ],
+                                "additionalProperties": false,
+                                "properties": {
+                                  "productId": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "qtyMilli": {
+                                    "type": "integer"
+                                  },
+                                  "totalCents": {
+                                    "type": "integer"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Consulta inválida: período ausente ou fora do formato, id fora do formato UUID ou campo desconhecido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Consulta inválida: período ausente ou fora do formato, id fora do formato UUID ou campo desconhecido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite ver o caixa (ACCESS_ACTION_DENIED), a empresa não é a da sessão ou o módulo PDV está desligado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite ver o caixa (ACCESS_ACTION_DENIED), a empresa não é a da sessão ou o módulo PDV está desligado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "MODULE_DISABLED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Vendedor, turno ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Vendedor, turno ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_REPORT_SELLER_NOT_FOUND",
+                            "POS_REPORT_SHIFT_NOT_FOUND",
+                            "POS_REPORT_TERMINAL_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Período invertido, maior que 366 dias ou com vendas demais (escolha um período menor)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Período invertido, maior que 366 dias ou com vendas demais (escolha um período menor)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_REPORT_PERIOD_INVALID",
+                            "POS_REPORT_PERIOD_TOO_LONG",
+                            "POS_REPORT_TOO_LARGE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pos/v2/reports/sales.csv": {
+      "get": {
+        "summary": "Relatório de vendas do caixa em CSV, venda a venda (BOM, \";\", cabeçalho fixo)",
+        "tags": [
+          "PDV"
+        ],
+        "description": "Mesma consulta e mesmo acesso de /api/pos/v2/reports/sales. Uma linha por venda do período (válidas e canceladas), em ordem de data: Data;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação. Texto seguro para planilha.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "description": "AAAA-MM-DD (dia em Brasília), obrigatório"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "description": "AAAA-MM-DD (dia em Brasília), obrigatório; até 366 dias depois de from"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "shiftId",
+            "required": false,
+            "description": "UUID do turno"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "terminalId",
+            "required": false,
+            "description": "UUID do terminal"
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "sellerId",
+            "required": false,
+            "description": "Dono do turno (quem abriu). \"Só os seus\": só a própria pessoa"
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Arquivo CSV (text/csv; charset=utf-8)",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Consulta inválida: período ausente ou fora do formato, id fora do formato UUID ou campo desconhecido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Consulta inválida: período ausente ou fora do formato, id fora do formato UUID ou campo desconhecido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite ver o caixa (ACCESS_ACTION_DENIED), a empresa não é a da sessão ou o módulo PDV está desligado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite ver o caixa (ACCESS_ACTION_DENIED), a empresa não é a da sessão ou o módulo PDV está desligado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED",
+                            "MODULE_DISABLED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Vendedor, turno ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Vendedor, turno ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_REPORT_SELLER_NOT_FOUND",
+                            "POS_REPORT_SHIFT_NOT_FOUND",
+                            "POS_REPORT_TERMINAL_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Período invertido, maior que 366 dias ou com vendas demais (escolha um período menor)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Período invertido, maior que 366 dias ou com vendas demais (escolha um período menor)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "POS_REPORT_PERIOD_INVALID",
+                            "POS_REPORT_PERIOD_TOO_LONG",
+                            "POS_REPORT_TOO_LARGE"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/card-reconciliation/files": {
       "get": {
         "summary": "Lista os arquivos do adquirente",

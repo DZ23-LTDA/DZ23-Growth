@@ -230,6 +230,7 @@ import type { PosSyncPluginDependencies } from '../../api/src/plugins/pos-sync.j
 import { fakeOfflineSync } from './pos-offline-sync-fake.js';
 import type { ServiceOrderBillingPluginDependencies } from '../../api/src/plugins/service-orders-billing.js';
 import type { PosOverviewPluginDependencies } from '../../api/src/plugins/pos-overview.js';
+import type { PosReportsPluginDependencies } from '../../api/src/plugins/pos-reports.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -384,6 +385,8 @@ export type BuildTestAppOptions = {
   serviceOrdersBilling?: ServiceOrderBillingPluginDependencies;
   /** F5-H3: visão do caixa (padrão: leitor falso neutro — nenhum turno, nenhuma pendência — e nenhuma unidade da empresa). */
   posOverview?: PosOverviewPluginDependencies;
+  /** F5-R1: relatório de vendas do caixa (padrão: leitor falso neutro — nenhuma venda — e nenhuma unidade da empresa). */
+  posReports?: PosReportsPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -827,6 +830,12 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       reader: { read: async () => ({ openCount: 0, longOpenCount: 0, longOpen: [], offlinePendingCount: 0 }) },
       ownerBusinessUnitIds: async () => [],
       ...(options.posOverview ?? {}),
+    },
+    // F5-R1: relatório de vendas do caixa com leitor falso neutro (nenhuma venda); o teste da rota passa o leitor do cenário dele.
+    {
+      reader: { read: async () => ({ kind: 'ok' as const, sales: [], items: [], payments: [] }) },
+      ownerBusinessUnitIds: async () => [],
+      ...(options.posReports ?? {}),
     },
   );
 

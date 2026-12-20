@@ -147,7 +147,7 @@ async function appWithMembers(options: { billing?: BillingService; moduleAccess?
   };
   // FIX-F5-O0: o "só os seus" do caixa lê o dono do turno; sem banco, nenhum turno é conhecido (o serviço decide).
   const noShift = async () => ({ found: false });
-  setPosShiftOwnerReader(context.app, { registerOwner: noShift, openRegisterOwner: noShift, saleOwner: noShift });
+  setPosShiftOwnerReader(context.app, { registerOwner: noShift });
   // O armazenamento de arquivos não existe no app de teste: o pedido de envio para no serviço.
   vi.spyOn(context.app.documents, 'requestUpload').mockRejectedValue(reached());
   const records = {

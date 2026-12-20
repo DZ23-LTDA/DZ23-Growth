@@ -12,8 +12,10 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 /*
  * FIX-F5-O0 item 1 no Postgres real: o leitor do dono do turno das rotas antigas do PDV (pos.handlers.ts) lê, como
  * dz23_app e com o escopo da empresa, quem abriu o turno (`created_by` de pos_cash_registers):
- *   - turno pelo id (o próprio e o de outro operador), o turno aberto que o serviço usaria e a venda pelo turno dela;
- *   - turno ou venda de OUTRA empresa e id inexistente → "não encontrado" (nunca o dono de outra empresa).
+ *   - turno pelo id (o próprio, o de outro operador e o aberto num terminal comum);
+ *   - turno de OUTRA empresa e id inexistente → "não encontrado" (nunca o dono de outra empresa).
+ * F5-R1: o "turno aberto do Caixa 1" e o dono da venda saíram do leitor (sem uso desde o corte F5-L1); as vendas do cenário ficam
+ * gravadas para o turno ter movimento como na vida real.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -125,25 +127,18 @@ describeWithDatabase('FIX-F5-O0: dono do turno do PDV antigo (leitor das rotas)'
     expect(await reader.registerOwner(scopeA, registers.fechadoVendedor)).toEqual({ found: true, ownerId: people.vendedor });
   });
 
-  it('turno aberto que o serviço usaria: o aberto mais recente do "Caixa 1" da empresa (o fechado e o de outro terminal não contam)', async () => {
-    // F5-L1: o turno aberto às 14h num terminal comum é mais recente, mas o caminho antigo só usa o "Caixa 1" (F5-D2).
-    expect(await reader.openRegisterOwner(scopeA)).toEqual({ found: true, ownerId: people.caixa });
+  it('turno aberto num terminal comum: o dono também é quem o abriu', async () => {
+    // F5-R1: o leitor só tem o dono do turno pelo id (o "turno aberto do Caixa 1" e o dono da venda saíram com o corte, sem uso).
     expect(await reader.registerOwner(scopeA, registers.abertoComum)).toEqual({ found: true, ownerId: people.outro });
   });
 
-  it('venda: o dono é quem abriu o turno da venda', async () => {
-    expect(await reader.saleOwner(scopeA, sales.doVendedor)).toEqual({ found: true, ownerId: people.vendedor });
-  });
-
-  it('turno e venda de outra empresa, ou id inexistente: não encontrado (nunca o dono de outra empresa)', async () => {
+  it('turno de outra empresa, ou id inexistente: não encontrado (nunca o dono de outra empresa)', async () => {
     expect(await reader.registerOwner(scopeA, registers.daB)).toEqual({ found: false });
-    expect(await reader.saleOwner(scopeA, sales.daB)).toEqual({ found: false });
     expect(await reader.registerOwner(scopeA, randomUUID())).toEqual({ found: false });
-    expect(await reader.saleOwner(scopeA, randomUUID())).toEqual({ found: false });
   });
 
-  it('empresa sem turno aberto: não encontrado', async () => {
+  it('empresa trocada (companyId que não é a do turno): não encontrado', async () => {
     const empty = { tenantId: tenants.b, companyId: randomUUID(), businessUnitIds: [] as string[] };
-    expect(await reader.openRegisterOwner(empty)).toEqual({ found: false });
+    expect(await reader.registerOwner(empty, registers.abertoCaixa)).toEqual({ found: false });
   });
 });

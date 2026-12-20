@@ -29,6 +29,7 @@ import type { Sale, SaleItem, PaymentMethod } from "@/services/pos.service";
 import type { ReturnReason, AuditEntry, Quote } from "@/types/posAdvanced";
 import { PosQuotesPanel } from "./PosQuotesPanel";
 import { PosReportsShortcut } from "./PosReportsShortcut";
+import { PosSalesReportPanel } from "@/features/pos/PosSalesReportPanel";
 import { useAccess } from "@/features/access/useAccess";
 import { reservationsService } from "@/services/reservations.service";
 import { useReservationsStore } from "@/stores/reservationsStore";
@@ -41,10 +42,13 @@ const dt = (s: string) => new Date(s).toLocaleString();
 export function PosAdvancedTab({
   onResumeSale,
   onConvertQuote,
+  currentShiftId = null,
 }: {
   onResumeSale?: (items: SaleItem[], discount: number, vendor?: string) => void;
   /** F2-F2: leva o orçamento ao carrinho para a venda ser finalizada pelo caixa. */
   onConvertQuote?: (quote: Quote) => void;
+  /** F5-R1: turno aberto no terminal (filtro "Só o turno aberto agora" do relatório do caixa). */
+  currentShiftId?: string | null;
 }) {
   const audit = useAuditLog();
   const suspended = useSuspended();
@@ -61,6 +65,8 @@ export function PosAdvancedTab({
     <>
     {/* FIX-O9 G-03: no lugar da antiga aba "Relatórios" (somava no navegador), o atalho para os relatórios do servidor. */}
     <PosReportsShortcut />
+    {/* F5-R1: o relatório de vendas do caixa vindo do servidor (o que a antiga aba mostrava, sem conta no navegador). */}
+    <PosSalesReportPanel currentShiftId={currentShiftId} />
     <Tabs defaultValue="suspended" className="w-full">
       <TabsList className="flex-wrap">
         <TabsTrigger value="suspended">Vendas suspensas</TabsTrigger>

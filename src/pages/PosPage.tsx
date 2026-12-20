@@ -367,6 +367,7 @@ function PosWorkspace() {
 
         <TabsContent value="avancado" className="mt-4">
           <PosAdvancedTab
+            currentShiftId={shift?.id ?? null}
             onResumeSale={(items, discount, vendor) => {
               const cart = legacyItemsToCart(items);
               setIncoming((current) => ({

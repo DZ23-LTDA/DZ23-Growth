@@ -44,7 +44,6 @@ type Person = keyof typeof people;
 const registers = { caixa1: randomUUID(), vendedor1: randomUUID() };
 const sales = { doCaixa1: randomUUID(), doVendedor1: randomUUID() };
 const owners: Record<string, Person> = { [registers.caixa1]: 'caixa-1', [registers.vendedor1]: 'vendedor-1' };
-const saleRegister: Record<string, string> = { [sales.doCaixa1]: registers.caixa1, [sales.doVendedor1]: registers.vendedor1 };
 const current = { id: registers.caixa1, operator: 'Caixa 1', openedAt: '2026-12-13T10:00:00.000Z', initialAmount: 100, status: 'aberto' as const };
 
 function accessOf(person: Person): EffectiveAccess {
@@ -73,8 +72,6 @@ function reached() {
 
 type Reader = {
   registerOwner(scope: unknown, registerId: string): Promise<{ found: boolean; ownerId?: string }>;
-  openRegisterOwner(scope: unknown): Promise<{ found: boolean; ownerId?: string }>;
-  saleOwner(scope: unknown, saleId: string): Promise<{ found: boolean; ownerId?: string }>;
 };
 
 const setReader = (posHandlers as Record<string, unknown>).setPosShiftOwnerReader as ((app: FastifyInstance, reader: Reader) => void) | undefined;
@@ -86,7 +83,7 @@ afterEach(async () => {
   context = undefined;
 });
 
-async function appWith(options: { openRegister?: string | null } = {}) {
+async function appWith() {
   const ids = Object.keys(people) as Person[];
   context = await buildTestApp({}, {
     usersFallbackData: {
@@ -103,17 +100,12 @@ async function appWith(options: { openRegister?: string | null } = {}) {
   vi.spyOn(app.pos, 'getCurrentRegister').mockResolvedValue(current);
   const service = ['openRegister', 'closeRegister', 'reopenRegister', 'finalizeSale', 'cancelSale', 'createCashMovement', 'getIntegrationOutboxStatus'] as const;
   const calls = service.map((name) => vi.spyOn(app.pos, name).mockRejectedValue(reached()));
-  const open = options.openRegister === undefined ? registers.caixa1 : options.openRegister;
+  // F5-R1: o leitor só tem o dono do turno pelo id (o turno aberto e o dono da venda saíram com o corte, sem uso).
   const reader = {
     registerOwner: vi.fn(async (_scope: unknown, registerId: string) => (owners[registerId] ? { found: true, ownerId: owners[registerId] } : { found: false })),
-    openRegisterOwner: vi.fn(async () => (open ? { found: true, ownerId: owners[open] } : { found: false })),
-    saleOwner: vi.fn(async (_scope: unknown, saleId: string) => {
-      const register = saleRegister[saleId];
-      return register ? { found: true, ownerId: owners[register] } : { found: false };
-    }),
   };
   setReader?.(app, reader);
-  const reads = () => reader.registerOwner.mock.calls.length + reader.openRegisterOwner.mock.calls.length + reader.saleOwner.mock.calls.length;
+  const reads = () => reader.registerOwner.mock.calls.length;
   const serviceCalls = () => calls.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
   return { app, reads, serviceCalls };
 }
@@ -191,6 +183,10 @@ describe('FIX-F5-O0: PDV antigo — ações da ADR-0008 §2.2 e "só os seus" pe
     }
   });
 
+  it('F5-R1: o leitor do dono do turno só tem o que o caixa atual usa (o dono do turno pelo id); turno aberto e dono da venda saíram com o corte', () => {
+    expect(Object.getOwnPropertyNames(posHandlers.DatabasePosShiftOwnerReader.prototype).sort()).toEqual(['constructor', 'registerOwner']);
+  });
+
   it('caixa atual: quem via antes da F5 (dono, administrador, financeiro, contador, somente leitura) continua vendo, sem ler o dono do turno', async () => {
     const { app, reads } = await appWith();
     for (const person of ['dono-1', 'admin-1', 'financeiro-1', 'contador-1', 'leitura-1'] as const) {
@@ -212,7 +208,7 @@ describe('FIX-F5-O0: PDV antigo — ações da ADR-0008 §2.2 e "só os seus" pe
   });
 
   it('R-F5-06 (F5-L1): o vendedor continua com pos.create/pos.edit (passa do perfil) e recebe 410 nas rotas antigas', async () => {
-    const { app, serviceCalls } = await appWith({ openRegister: null });
+    const { app, serviceCalls } = await appWith();
     expect(await outcome(app, 'vendedor-1', route.open)).toBe('cortada');
     expect(await outcome(app, 'vendedor-1', route.close(registers.vendedor1))).toBe('cortada');
     expect(await outcome(app, 'vendedor-2', route.close(registers.vendedor1))).toBe('cortada');
@@ -232,7 +228,7 @@ describe('FIX-F5-O0: PDV antigo — ações da ADR-0008 §2.2 e "só os seus" pe
   });
 
   it('sem turno aberto (F5-L1): abrir, vender e sangria pela rota antiga → 410 (nunca 403 de domínio)', async () => {
-    const { app } = await appWith({ openRegister: null });
+    const { app } = await appWith();
     expect(await outcome(app, 'caixa-2', route.open)).toBe('cortada');
     expect(await outcome(app, 'caixa-2', route.finalize)).toBe('cortada');
     expect(await outcome(app, 'caixa-2', route.sangria)).toBe('cortada');
