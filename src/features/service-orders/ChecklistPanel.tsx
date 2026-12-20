@@ -72,7 +72,7 @@ export function ChecklistPanel({ order }: { order: ServiceOrderDetail }) {
           <p className="text-sm text-danger">Não foi possível carregar os modelos de checklist. Tente de novo em instantes.</p>
         ) : templates.isSuccess && active.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Nenhum modelo de checklist cadastrado.{" "}
+            {(templates.data ?? []).length > 0 ? "Nenhum modelo de checklist ativo." : "Nenhum modelo de checklist cadastrado."}{" "}
             {canManage
               ? <Link to={CHECKLIST_TEMPLATES_PATH} className="text-primary underline underline-offset-4 focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Crie ou reative um modelo</Link>
               : "Peça a quem administra a empresa para criar o modelo."}
@@ -81,7 +81,7 @@ export function ChecklistPanel({ order }: { order: ServiceOrderDetail }) {
           <div className="space-y-3">
             <Field label="Modelo de checklist" id="os-checklist-modelo">
               <select id="os-checklist-modelo" className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm" value={chosenId} onChange={(event) => { setTemplateId(event.target.value); setAnswers({}); }}>
-                <option value="">Escolha um modelo</option>
+                {active.length === 1 ? null : <option value="">Escolha um modelo</option>}
                 {active.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
             </Field>

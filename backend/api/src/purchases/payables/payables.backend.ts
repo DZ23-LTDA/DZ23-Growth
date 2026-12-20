@@ -20,9 +20,26 @@ import type { EnsuredPayable, ReceiptPayableBackend } from './receipt-payable.se
  *   `afterConfirm`  → o último custo de compra e o alerta de alta (todo recebimento confirmado);
  *   `openNotePayables` → FIX-O11A: as notas com conta da F4 em aberto para o recebimento manual (o confirm recusa).
  * Junção (`app.ts`): a MESMA porta vai para `purchaseReceipts.payable` e `purchaseXmlEntry.payable`.
+ * FIX-O12C (T-O11-09): a loja `openReceipts` é OBRIGATÓRIA — sem ela a guarda "uma conta por compra" do caminho inverso
+ * ficava desligada em silêncio (`[]`). Montar a porta sem a loja é erro de configuração (falha fechada, na montagem).
  */
+export const PURCHASE_RECEIPT_EFFECTS_CONFIG_ERROR = 'PURCHASE_RECEIPT_EFFECTS_CONFIG';
+
+/** A loja do caminho inverso, conferida em tempo de execução (JS solto ou composição futura também falham fechado). */
+function requireOpenReceipts<Tx>(store: unknown): OpenManualReceiptStore<Tx> {
+  if (!store || typeof (store as { openNotesFor?: unknown }).openNotesFor !== 'function') {
+    throw new Error(`${PURCHASE_RECEIPT_EFFECTS_CONFIG_ERROR}: a porta da conta a pagar do recebimento exige openReceipts (a loja do recebimento manual em `
+      + 'aberto); sem ela o confirm criaria a segunda conta da mesma compra.');
+  }
+  return store as OpenManualReceiptStore<Tx>;
+}
+
 export class PurchaseReceiptEffects<Tx = unknown> implements ReceiptPayablePort<Tx> {
-  constructor(readonly payables: ReceiptPayableService<Tx>, readonly costs: PurchaseCostUpdateService<Tx>, readonly openReceipts?: OpenManualReceiptStore<Tx>) {}
+  readonly openReceipts: OpenManualReceiptStore<Tx>;
+
+  constructor(readonly payables: ReceiptPayableService<Tx>, readonly costs: PurchaseCostUpdateService<Tx>, openReceipts: OpenManualReceiptStore<Tx>) {
+    this.openReceipts = requireOpenReceipts<Tx>(openReceipts);
+  }
 
   ensurePayable(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<EnsuredPayable> {
     return this.payables.ensurePayable(tx, ctx, receipt);
@@ -33,15 +50,17 @@ export class PurchaseReceiptEffects<Tx = unknown> implements ReceiptPayablePort<
   }
 
   async openNotePayables(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; at: string }): Promise<ReceiptOpenNotePayable[]> {
-    return this.openReceipts ? this.openReceipts.openNotesFor(tx, scope, input, { lock: true }) : [];
+    return this.openReceipts.openNotesFor(tx, scope, input, { lock: true });
   }
 }
 
-export function purchaseReceiptEffects<Tx>(backend: ReceiptPayableBackend<Tx>, options: { now?: () => Date; newId?: () => string; openReceipts?: OpenManualReceiptStore<Tx> } = {}): PurchaseReceiptEffects<Tx> {
+export function purchaseReceiptEffects<Tx>(backend: ReceiptPayableBackend<Tx>, options: { now?: () => Date; newId?: () => string; openReceipts: OpenManualReceiptStore<Tx> }): PurchaseReceiptEffects<Tx> {
+  // FIX-O12C (T-O11-09): sem `openReceipts` (nem as opções) → erro de configuração ANTES de montar qualquer serviço.
+  const openReceipts = requireOpenReceipts<Tx>((options as Partial<typeof options> | undefined)?.openReceipts);
   return new PurchaseReceiptEffects<Tx>(
     new ReceiptPayableService<Tx>({ backend, ...(options.now ? { now: options.now } : {}) }),
     new PurchaseCostUpdateService<Tx>({ repository: backend.repository, auditTransaction: (tx) => backend.auditTransaction(tx), ...(options.newId ? { newId: options.newId } : {}) }),
-    options.openReceipts,
+    openReceipts,
   );
 }
 

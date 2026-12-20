@@ -160,6 +160,11 @@ async function moverPeloTeclado(page: Page, titulo: string, etapas: string[]) {
   await page.keyboard.press("Space");
   // Pegou: o anúncio diz "selecionada" e logo em seguida a etapa de origem.
   await expect(anuncio).toContainText(new RegExp(`${titulo} (selecionada|sobre a etapa)`, "u"));
+  // O @dnd-kit só passa a ouvir as setas num `setTimeout(0)` agendado ao pegar o cartão, ANTES de o
+  // anúncio aparecer. Uma seta apertada no vão entre o anúncio e esse timer se perde (a pessoa nunca
+  // aperta em menos de 1 ms, mas o Playwright sim, sobretudo com a máquina carregada). Esperar um
+  // ciclo do navegador garante que o timer do sensor já rodou (timers de mesmo atraso rodam na ordem).
+  await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
   for (const etapa of etapas) {
     await page.keyboard.press("ArrowRight");
     await expect(anuncio).toContainText(`${titulo} sobre a etapa ${etapa}.`);

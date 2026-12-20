@@ -6,6 +6,8 @@ const ERRORS = {
   SERVICE_ORDER_NOT_FOUND: { status: 404, message: 'Ordem de serviço não encontrada nesta empresa. Confira o número na lista de ordens de serviço.' },
   SERVICE_ORDER_ATTACHMENT_NOT_FOUND: { status: 404, message: 'Anexo não encontrado nesta ordem de serviço. Atualize a tela e tente de novo.' },
   SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND: { status: 422, message: 'Modelo de checklist não encontrado nesta empresa. Escolha um modelo da lista.' },
+  // FIX-O12D (T-O11-07): modelo do CAMINHO do PATCH (id inexistente ou de outra empresa); o 422 acima é para o modelo do CORPO do checklist da OS.
+  SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN: { status: 404, message: 'Modelo de checklist não encontrado nesta empresa. Atualize a lista de modelos.' },
   SERVICE_ORDER_INVALID_TRANSITION: { status: 409, message: 'A ordem de serviço não pode passar para este estado agora. Veja as próximas etapas permitidas.' },
   SERVICE_ORDER_ACCEPTANCE_REQUIRED: { status: 409, message: 'A empresa exige o aceite do cliente para concluir a ordem de serviço. Colete o aceite e tente de novo.' },
   // JUNCAO-O11 (REQ-F5-081): item obrigatório do checklist em branco impede sair da execução e concluir.

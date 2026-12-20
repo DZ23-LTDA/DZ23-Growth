@@ -213,8 +213,9 @@ const ERRORS = {
   listTechnicians: { codes: [] },
   createTemplate: { codes: ['SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID'], rule: 'Modelo de checklist fora das regras', write: true },
   updateTemplate: {
-    codes: ['SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID', 'SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND'],
-    rule: 'Modelo de checklist fora das regras, sem nada para mudar ou de outra empresa', write: true,
+    codes: ['SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID', 'SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN'],
+    notFound: 'Modelo de checklist não encontrado nesta empresa (id inexistente ou de outra empresa)',
+    rule: 'Modelo de checklist fora das regras ou sem nada para mudar', write: true,
   },
   get: { codes: ['SERVICE_ORDER_NOT_FOUND'], notFound: ORDER_NOT_FOUND },
   update: {
@@ -241,7 +242,7 @@ const ERRORS = {
     codes: ['SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_NOT_EDITABLE', 'SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND',
       'SERVICE_ORDER_CHECKLIST_ANSWER_INVALID'],
     notFound: ORDER_NOT_FOUND, conflict: 'Versão velha ou ordem de serviço fora da edição (o checklist só muda até a execução)',
-    rule: 'Modelo de checklist de outra empresa ou resposta fora do tipo do item', write: true,
+    rule: 'Modelo de checklist de outra empresa, resposta fora do tipo do item ou item obrigatório sem resposta (a mensagem lista até 5 itens)', write: true,
   },
   addPhoto: {
     codes: ['SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_NOT_EDITABLE', 'SERVICE_ORDER_PHOTO_LIMIT', 'SERVICE_ORDER_CONCURRENT_UPDATE',
@@ -419,7 +420,7 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     return successResponse({ template }, request.id);
   });
 
-  app.patch('/api/service-orders/checklist-templates/:id', { schema: schema('Editar modelo de checklist', 'Nome, itens (a ordem do vetor é a da tela; required marca o item obrigatório) e/ou ativo (false desativa: some da escolha na OS, mas as respostas já dadas ficam). Cadastro da empresa: "só os seus" recebe 403.', ERRORS.updateTemplate), preValidation: gate('service_orders', 'edit', { companyWide: true }) }, async (request) => {
+  app.patch('/api/service-orders/checklist-templates/:id', { schema: schema('Editar modelo de checklist', 'Nome, itens (a ordem do vetor é a da tela; required marca o item obrigatório) e/ou ativo (false desativa: some da escolha na OS, mas as respostas já dadas ficam). Cadastro da empresa: "só os seus" recebe 403; modelo inexistente ou de outra empresa recebe 404.', ERRORS.updateTemplate), preValidation: gate('service_orders', 'edit', { companyWide: true }) }, async (request) => {
     const { id } = parse(idParams, request.params);
     const body = parse(templateUpdateBody, request.body);
     return successResponse({ template: await module.checklist.updateTemplate(await contextOf(request, 'edit'), id, body) }, request.id);

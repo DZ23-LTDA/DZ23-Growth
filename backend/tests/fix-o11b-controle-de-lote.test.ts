@@ -120,6 +120,13 @@ describe('FIX-O11B: regra do cadastro (422)', () => {
     expect(expiryOnly.find((issue) => issue.code === 'EXPIRY_REQUIRES_LOT_CONTROL')?.message).toMatch(/lote/u);
     expect(validateCatalogItem({ ...base, type: 'produto', tracksLots: true, tracksExpiry: true }).filter((issue) => issue.severity === 'error')).toEqual([]);
   });
+
+  it('JUNCAO-O12 (T-O11-13): serviço com lote E validade recebe os dois erros de uma vez (uma rodada só)', () => {
+    const base = { format: 'simples' as const, name: 'X', sku: 'X', unit: 'UN', salePriceCents: 100 };
+    const both = validateCatalogItem({ ...base, type: 'servico', tracksLots: true, tracksExpiry: true, fiscal: { serviceCodeLc116: '01.07' } });
+    const fields = both.filter((issue) => issue.code === 'LOT_CONTROL_PRODUCT_ONLY').map((issue) => issue.field);
+    expect(fields).toEqual(['tracksLots', 'tracksExpiry']);
+  });
 });
 
 describe('FIX-O11B: conferência do estoque (função pura)', () => {
@@ -183,6 +190,13 @@ describe('FIX-O11B: API do cadastro (criar e editar)', () => {
     const service = await call(app, 'dono', 'POST', '/api/catalog/items', product({ type: 'servico', tracksLots: true, fiscal: { serviceCodeLc116: '01.07' } }));
     expect(service.status).toBe(422);
     expect(service.body.error?.details?.issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'LOT_CONTROL_PRODUCT_ONLY', field: 'tracksLots' })]));
+    // JUNCAO-O12 (T-O11-13): com os dois ligados, o 422 traz os dois campos.
+    const both = await call(app, 'dono', 'POST', '/api/catalog/items', product({ type: 'servico', tracksLots: true, tracksExpiry: true, fiscal: { serviceCodeLc116: '01.07' } }));
+    expect(both.status).toBe(422);
+    expect(both.body.error?.details?.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'LOT_CONTROL_PRODUCT_ONLY', field: 'tracksLots' }),
+      expect.objectContaining({ code: 'LOT_CONTROL_PRODUCT_ONLY', field: 'tracksExpiry' }),
+    ]));
   });
 
   it('ligar o lote com saldo sem lote → 409 com mensagem em português, nada gravado e sem trilha', async () => {

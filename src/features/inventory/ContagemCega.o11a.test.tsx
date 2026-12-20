@@ -6,9 +6,12 @@ import { api } from "@/lib/api";
 import type { FakeAccessOptions } from "@/test/access";
 import { apiMock, routeApi, setViewport } from "@/test/parties";
 
+import { HoldDialog } from "./HoldDialog";
 import { LotsList } from "./LotsList";
+import { ManualMovementDialog } from "./ManualMovementDialog";
 import { ReplenishmentList } from "./ReplenishmentList";
-import { PROD_CAFE, REPLENISHMENT_ITEMS, TURNOVER_ITEMS, id, inventoryRoutes, lotRow, newFake, type FakeInventory } from "./test-fixtures";
+import { LOC_PRINCIPAL, PROD_CAFE, REPLENISHMENT_ITEMS, TURNOVER_ITEMS, id, inventoryRoutes, lotRow, newFake, type FakeInventory } from "./test-fixtures";
+import { TransferDialog } from "./TransferDialog";
 import { TurnoverTable } from "./TurnoverTable";
 
 import type { LotRow, ReplenishmentItem, TurnoverItem } from "./api";
@@ -73,5 +76,43 @@ describe("FIX-O11A: contagem cega nas telas de lotes e indicadores", () => {
     const coffee = within(table).getByRole("row", { name: new RegExp(PROD_CAFE.name, "u") });
     expect(within(coffee).getAllByText(HIDDEN).length).toBeGreaterThanOrEqual(3);
     expect(within(coffee).queryByText("Comprar")).toBeNull();
+  });
+});
+
+/*
+ * FIX-O12E (T-O11-11): no seletor de lotes dos diálogos o lote em contagem cega mostra só o código e "Oculto (contagem cega)" —
+ * nunca "Oculto (contagem cega) disponível". O lote visível segue com "N disponível".
+ */
+describe("FIX-O12E: seletor de lotes dos diálogos com contagem cega", () => {
+  function blindLots() {
+    const { onHandMilli: _a, reservedMilli: _b, blockedMilli: _c, availableMilli: _d, ...rest } = lotRow({ id: id(901), productId: PROD_CAFE.id, code: "L-CEGO", locationId: LOC_PRINCIPAL.id });
+    const blind: LotRow = { ...rest, blindCount: true };
+    return [blind, lotRow({ id: id(902), productId: PROD_CAFE.id, code: "L-VISIVEL", locationId: LOC_PRINCIPAL.id, availableMilli: 4_000 })];
+  }
+  const INITIAL = { productId: PROD_CAFE.id, productName: PROD_CAFE.name, locationId: LOC_PRINCIPAL.id };
+
+  async function expectOptions(dialog: HTMLElement) {
+    const blind = await within(dialog).findByRole("option", { name: /L-CEGO/u });
+    expect(blind).toHaveTextContent("L-CEGO — Oculto (contagem cega)");
+    expect(blind.textContent ?? "").not.toMatch(/disponível/u);
+    expect(within(dialog).getByRole("option", { name: /L-VISIVEL/u })).toHaveTextContent(/L-VISIVEL — .*disponível/u);
+  }
+
+  it("reserva/bloqueio", async () => {
+    serve({ lots: blindLots() });
+    renderWithClient(<HoldDialog mode="reservation" open onOpenChange={vi.fn()} initial={INITIAL} />);
+    await expectOptions(await screen.findByRole("dialog", { name: "Nova reserva" }));
+  });
+
+  it("movimento manual", async () => {
+    serve({ lots: blindLots() });
+    renderWithClient(<ManualMovementDialog open onOpenChange={vi.fn()} initial={INITIAL} />);
+    await expectOptions(await screen.findByRole("dialog", { name: "Lançar movimento" }));
+  });
+
+  it("transferência", async () => {
+    serve({ lots: blindLots() });
+    renderWithClient(<TransferDialog open onOpenChange={vi.fn()} initial={{ fromLocationId: LOC_PRINCIPAL.id, productId: PROD_CAFE.id, productName: PROD_CAFE.name }} />);
+    await expectOptions(await screen.findByRole("dialog", { name: "Nova transferência" }));
   });
 });

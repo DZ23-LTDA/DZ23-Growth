@@ -29,6 +29,11 @@ function templateView(row: TemplateRow): ChecklistTemplate {
   return { id: row.id, name: row.name, active: row.active, items: row.items.map((item) => ({ ...item })), createdAt: row.createdAt };
 }
 
+/** T-O11-06 (a): o que a trilha guarda do modelo — nome, ativo e cada item (chave, tipo, obrigatório), sem o rótulo longo. */
+function templateTrail(row: TemplateRow) {
+  return { name: row.name, active: row.active, itemCount: row.items.length, items: row.items.map((item) => ({ key: item.key, type: item.type, required: item.required })) };
+}
+
 const invalidTemplate = () => new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
 
 function prepareName(value: unknown): string {
@@ -99,14 +104,16 @@ export class ServiceOrderChecklistService<Tx> {
     const name = input.name === undefined ? undefined : prepareName(input.name);
     const items = input.items === undefined ? undefined : prepareItems(input.items);
     return this.core.transaction(ctx, async (tx) => {
-      const current = await this.core.repository.findTemplate(tx, ctx, templateId);
-      if (!current) throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
+      // FIX-O12D (T-O11-05): lê com trava (`FOR UPDATE`) — duas edições simultâneas (uma muda o nome, outra desativa) não perdem uma à outra.
+      const current = await this.core.repository.findTemplate(tx, ctx, templateId, { lock: true });
+      // T-O11-07: o id do CAMINHO inexistente (ou de outra empresa) é 404; o 422 é só do modelo no corpo do checklist da OS.
+      if (!current) throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN');
       const next: TemplateRow = { ...current, name: name ?? current.name, items: items ?? current.items, active: input.active ?? current.active };
       await this.core.repository.updateTemplate(tx, ctx, next, ctx.actorId, this.core.now());
       await ctx.audit({
         action: 'service_orders.checklist_template_updated', resource: 'service_orders', recordId: next.id,
         summary: 'Modelo de checklist de ordem de serviço alterado.',
-        before: { active: current.active, itemCount: current.items.length }, after: { active: next.active, itemCount: next.items.length },
+        before: templateTrail(current), after: templateTrail(next),
       }, tx);
       return templateView(next);
     });
@@ -132,10 +139,19 @@ export class ServiceOrderChecklistService<Tx> {
       const template = await this.core.repository.findTemplate(tx, ctx, input.templateId);
       if (!template || !template.active) throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
       // Item obrigatório: o que já foi respondido neste modelo somado ao que chega agora precisa cobrir todos.
-      const answered = new Set((await this.core.repository.listAnswers(tx, ctx, row.id)).filter((existing) => existing.templateId === template.id).map((existing) => existing.itemKey));
+      // FIX-O12D (T-O11-04): a resposta já dada só vale se o TIPO guardado for o do item no modelo de hoje (o modelo pode ter trocado o tipo).
+      const typeOf = new Map(template.items.map((item) => [item.key, item.type]));
+      const answered = new Set((await this.core.repository.listAnswers(tx, ctx, row.id))
+        .filter((existing) => existing.templateId === template.id && typeOf.get(existing.itemKey) === existing.type).map((existing) => existing.itemKey));
       for (const answer of input.answers) answered.add(answer.itemKey);
-      const missing = template.items.find((item) => item.required && !answered.has(item.key));
-      if (missing) throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_ANSWER_INVALID', { itemKey: missing.key, required: true });
+      // T-O11-06 (b): devolve TODOS os obrigatórios que faltam (a mensagem lista até 5), não só o primeiro.
+      const missing = template.items.filter((item) => item.required && !answered.has(item.key));
+      if (missing.length > 0) {
+        const labels = missing.slice(0, 5).map((item) => `"${item.label}"`).join(', ');
+        throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_ANSWER_INVALID', {
+          itemKey: missing[0]!.key, required: true, missingKeys: missing.slice(0, 20).map((item) => item.key), missingCount: missing.length,
+        }, `Responda ${missing.length === 1 ? 'o item obrigatório' : 'os itens obrigatórios'} ${labels}${missing.length > 5 ? ' e outros' : ''} para salvar o checklist.`);
+      }
       const at = this.core.now();
       const rows = input.answers.map((answer): AnswerRow => {
         const item = template.items.find((candidate) => candidate.key === answer.itemKey);

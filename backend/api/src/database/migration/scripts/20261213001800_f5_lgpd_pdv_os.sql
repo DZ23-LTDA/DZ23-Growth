@@ -243,6 +243,16 @@ BEGIN
                      OR NOT ('search_path=pg_catalog' = ANY (proconfig)))) THEN
     RAISE EXCEPTION 'DZ23_F5_LGPD_PDV_OS_CHECK:funcao';
   END IF;
+  -- JUNCAO-O12 (T-O11-15): as três funções da LGPD do PDV rodam como o dono (SECURITY DEFINER); sem isso a anonimização correria
+  -- sob a RLS por unidade do app e deixaria de redigir, sem erro, as vendas de outras unidades. A guarda do gatilho segue INVOKER.
+  IF (SELECT pg_catalog.count(*) FROM pg_catalog.pg_proc
+       WHERE prosecdef
+         AND oid = ANY (ARRAY['dz23_private.f5_privacy_pos_consumer_texts(text, text, uuid, text)'::pg_catalog.regprocedure,
+                              'dz23_private.f5_anonymize_party_pos(text, text, uuid, text, jsonb)'::pg_catalog.regprocedure,
+                              'dz23_private.f5_privacy_pos_assert(text, text, uuid, text)'::pg_catalog.regprocedure])) <> 3
+     OR (SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid = 'dz23_private.f5_pos_offline_sales_guard()'::pg_catalog.regprocedure) THEN
+    RAISE EXCEPTION 'DZ23_F5_LGPD_PDV_OS_CHECK:funcao';
+  END IF;
   IF pg_catalog.has_function_privilege('public', 'dz23_private.f5_anonymize_party_pos(text, text, uuid, text, jsonb)', 'EXECUTE')
      OR pg_catalog.has_function_privilege('public', 'dz23_private.f5_privacy_pos_consumer_texts(text, text, uuid, text)', 'EXECUTE')
      OR pg_catalog.has_function_privilege('public', 'dz23_private.f5_privacy_pos_assert(text, text, uuid, text)', 'EXECUTE')

@@ -28,6 +28,7 @@ import type {
 import type {
   Acceptance,
   ChecklistAnswer,
+  ChecklistItemType,
   ServiceOrder,
   ServiceOrderClock,
   ServiceOrderContent,
@@ -539,15 +540,16 @@ export class ServiceOrderService<Tx> {
   private async assertRequiredChecklistAnswered(tx: Tx, ctx: ServiceOrderContext, row: OrderRow): Promise<void> {
     const answers = await this.repository.listAnswers(tx, ctx, row.id);
     if (answers.length === 0) return;
-    const answeredByTemplate = new Map<string, Set<string>>();
-    for (const answer of answers) answeredByTemplate.set(answer.templateId, (answeredByTemplate.get(answer.templateId) ?? new Set()).add(answer.itemKey));
+    // FIX-O12D (T-O11-04): a resposta guarda o TIPO do momento; se o modelo trocou o tipo do item, ela não cobre o obrigatório de hoje.
+    const answeredByTemplate = new Map<string, Map<string, ChecklistItemType>>();
+    for (const answer of answers) answeredByTemplate.set(answer.templateId, (answeredByTemplate.get(answer.templateId) ?? new Map()).set(answer.itemKey, answer.type));
     const pending: Array<{ templateId: string; templateName: string; itemKey: string; label: string }> = [];
     for (const templateId of [...answeredByTemplate.keys()].sort()) {
       const template = await this.repository.findTemplate(tx, ctx, templateId);
       if (!template || !template.active) continue;
       const answered = answeredByTemplate.get(templateId)!;
       for (const item of template.items) {
-        if (item.required && !answered.has(item.key)) pending.push({ templateId, templateName: template.name, itemKey: item.key, label: item.label });
+        if (item.required && answered.get(item.key) !== item.type) pending.push({ templateId, templateName: template.name, itemKey: item.key, label: item.label });
       }
     }
     if (pending.length === 0) return;

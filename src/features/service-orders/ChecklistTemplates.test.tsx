@@ -76,7 +76,7 @@ describe("ChecklistTemplates — modelos de checklist da OS (REQ-F5-081, FIX-O11
     expect(screen.queryByRole("form")).toBeNull();
   });
 
-  it("edita: troca o texto, reordena e remove itens mantendo as chaves; salva só o que mudou no modelo", async () => {
+  it("edita: reordena os itens e troca o texto de um deles; as chaves não mudam e o corpo leva o modelo inteiro na ordem da tela", async () => {
     const user = userEvent.setup();
     renderOs(<ChecklistTemplates />);
     await user.click(await screen.findByRole("button", { name: "Editar Entrada do equipamento" }));
@@ -153,6 +153,35 @@ describe("ChecklistTemplates — modelos de checklist da OS (REQ-F5-081, FIX-O11
     expect(await screen.findByRole("alert")).toHaveTextContent("Seu acesso só vale para as suas ordens de serviço");
   });
 
+  // FIX-O12D (T-O11-07): o PATCH de um modelo que sumiu (outra pessoa mexeu, ou é de outra empresa) volta 404.
+  const MISSING_MESSAGE = "Modelo de checklist não encontrado nesta empresa. Atualize a lista de modelos.";
+  const listCalls = () => mockedApi.get.mock.calls.filter((call) => call[0] === "/api/service-orders/checklist-templates").length;
+
+  it("404 ao desativar: avisa que o modelo sumiu e recarrega a lista", async () => {
+    const user = userEvent.setup();
+    fake.forced.set(`PATCH /api/service-orders/checklist-templates/${TEMPLATE_ID}`, () => {
+      throw apiError(404, "SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN", MISSING_MESSAGE);
+    });
+    renderOs(<ChecklistTemplates />);
+    await user.click(await screen.findByRole("button", { name: "Desativar Entrada do equipamento" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Este modelo não existe mais nesta empresa. A lista foi atualizada.");
+    await waitFor(() => expect(listCalls()).toBe(2));
+  });
+
+  it("404 ao salvar a edição: fecha o formulário, avisa que o modelo sumiu e recarrega a lista", async () => {
+    const user = userEvent.setup();
+    fake.forced.set(`PATCH /api/service-orders/checklist-templates/${TEMPLATE_ID}`, () => {
+      throw apiError(404, "SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN", MISSING_MESSAGE);
+    });
+    renderOs(<ChecklistTemplates />);
+    await user.click(await screen.findByRole("button", { name: "Editar Entrada do equipamento" }));
+    const form = await screen.findByRole("form", { name: "Editar modelo de checklist" });
+    await user.click(within(form).getByRole("button", { name: "Salvar modelo" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Este modelo não existe mais nesta empresa. A lista foi atualizada.");
+    await waitFor(() => expect(screen.queryByRole("form")).toBeNull());
+    await waitFor(() => expect(listCalls()).toBe(2));
+  });
+
   it("não envia nada quando falta o nome ou o texto de um item (avisa na tela)", async () => {
     const user = userEvent.setup();
     renderOs(<ChecklistTemplates />);
@@ -194,7 +223,7 @@ describe("ChecklistTemplates — modelos de checklist da OS (REQ-F5-081, FIX-O11
     expect(await screen.findByText(/Não foi possível carregar os modelos de checklist/u)).toBeInTheDocument();
   });
 
-  it("em 390 px o formulário continua em uma coluna, sem violações de acessibilidade", async () => {
+  it("em 390 px o formulário abre e não tem violações de acessibilidade (o teste não mede rolagem horizontal)", async () => {
     setViewport(390);
     const user = userEvent.setup();
     const view = renderOs(<ChecklistTemplates />);

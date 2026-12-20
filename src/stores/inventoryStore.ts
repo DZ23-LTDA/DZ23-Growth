@@ -10,12 +10,18 @@ export interface InventoryMovement {
   productId: string;
   businessUnitId?: string;
   type: MovementType;
-  quantity: number;
+  /**
+   * JUNCAO-O12 (FIX-O12B, T-O11-01): ausente na linha do produto em contagem cega para quem não aprova inventário (o servidor
+   * tira `quantity`, `previousStock` e `resultingStock` e marca `blindCount`); as telas mostram "—" e o saldo derivado ignora a linha.
+   */
+  quantity?: number;
   reason?: string;
   reference?: string;
   /** Saldo do item depois da movimentação (o servidor grava; F2-I4 usa como saldo atual). */
   resultingStock?: number;
   createdAt: string;
+  /** JUNCAO-O12 (FIX-O12B): a linha veio sem as quantidades por causa de uma contagem cega ativa. */
+  blindCount?: true;
 }
 
 export interface InventoryMeta {

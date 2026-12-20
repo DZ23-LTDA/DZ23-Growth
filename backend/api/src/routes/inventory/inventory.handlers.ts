@@ -9,6 +9,9 @@ import { inventoryCompanyQuerySchema } from './inventory.schemas.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
+/** FIX-O12B (T-O11-01): o que some da linha do movimento em contagem cega (tudo que é número de estoque). */
+const BLIND_MOVEMENT_FIELDS = ['quantity', 'previousStock', 'resultingStock'] as const;
+
 export async function handleListInventoryMovements(request: FastifyRequest, app: FastifyInstance) {
   const query = inventoryCompanyQuerySchema.parse(request.query);
   const scope = resolveScope(request, query.companyId, 'workspace:data:read');
@@ -26,10 +29,12 @@ export async function handleListInventoryMovements(request: FastifyRequest, app:
   // FIX-O11A (REQ-F5-025): a rota antiga ainda responde o saldo antes/depois de cada movimento. Com contagem CEGA ativa, quem não
   // aprova inventário recebe o movimento SEM esses saldos (`blindCount: true`) para o produto em contagem (depósito inteiro em
   // contagem: todos). O dono e quem aprova veem tudo.
+  // FIX-O12B (T-O11-01): sem a QUANTIDADE também — com o tipo (entrada/saída) e a quantidade, somar as linhas do produto
+  // reconstruiria o saldo escondido (o mesmo furo do I1 da O10 no extrato v2). Ficam tipo, motivo, referência e data.
   if (movements.length === 0 || await seesBlindCounts(request)) return successResponse(movements, request.id);
   const blind = blindScopeOf(await app.database.withTenantScope(scope, (tx) => postgresCompanyBlindCounts(tx, scope)));
   return successResponse(blind.active
-    ? movements.map((movement) => (blind.hidesCompany(movement.productId) ? withoutFields(movement, ['previousStock', 'resultingStock']) : movement))
+    ? movements.map((movement) => (blind.hidesCompany(movement.productId) ? withoutFields(movement, BLIND_MOVEMENT_FIELDS) : movement))
     : movements, request.id);
 }
 

@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { parseQuantity } from "../../../backend/shared/src/quantity";
 
 import { inventoryErrorInfo, type TransferBody, type TransferCompleted, type TransferRow } from "./api";
-import { blindQty, formatMoney, formatQty, qtyInputText } from "./format";
+import { BLIND_COUNT_LABEL, blindQty, formatMoney, formatQty, qtyInputText } from "./format";
 import { useCompleteTransfer, useCreateTransfer, useLocationLabel, useLocationOptions, useLots, useProductNames, useProductUnits, useTransferPreview } from "./hooks";
 import { useAttemptKey } from "./idempotency";
 import { InlineError, NativeSelect, ProductPicker, type ProductChoice } from "./parts";
@@ -50,7 +50,7 @@ function LineFields({ line, index, count, fromLocationId, onChange, onRemove }: 
       <Field label="Lote">
         <NativeSelect value={line.lotId} onChange={(event) => onChange({ lotId: event.target.value })}>
           <option value="">Automático (o que vence primeiro)</option>
-          {(lots.data?.items ?? []).map((lot) => <option key={`${lot.id}:${lot.locationId}`} value={lot.id}>{`${lot.code} — ${blindQty(lot.availableMilli)} disponível`}</option>)}
+          {(lots.data?.items ?? []).map((lot) => <option key={`${lot.id}:${lot.locationId}`} value={lot.id}>{lot.availableMilli === undefined ? `${lot.code} — ${BLIND_COUNT_LABEL}` : `${lot.code} — ${blindQty(lot.availableMilli)} disponível`}</option>)}
         </NativeSelect>
       </Field>
       <Field label="Quantidade">

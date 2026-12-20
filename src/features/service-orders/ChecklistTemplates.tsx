@@ -28,6 +28,9 @@ const TYPE_LABELS: Record<ChecklistItemType, string> = { sim_nao: "Sim ou não",
 
 const itemsLabel = (count: number): string => `${count} ${count === 1 ? "item" : "itens"}`;
 
+/** FIX-O12D (T-O11-07): o servidor responde 404 quando o modelo do PATCH já não existe (outra pessoa mexeu, ou é de outra empresa). */
+const MODEL_GONE = "Este modelo não existe mais nesta empresa. A lista foi atualizada.";
+
 const draftOf = (template: ChecklistTemplate | null): Draft =>
   template
     ? { id: template.id, name: template.name, items: template.items.map((item) => ({ key: item.key, label: item.label, type: item.type, required: item.required === true })) }
@@ -69,8 +72,17 @@ export function ChecklistTemplates() {
     try {
       await update.mutateAsync({ id: template.id, patch: { active: !template.active } });
     } catch (error) {
-      setListFailure(serviceOrderErrorInfo(error, "Não foi possível mudar o modelo. Tente de novo.").message);
+      const info = serviceOrderErrorInfo(error, "Não foi possível mudar o modelo. Tente de novo.");
+      if (info.notFound) void templates.refetch();
+      setListFailure(info.notFound ? MODEL_GONE : info.message);
     }
+  };
+
+  /** O formulário de edição recebeu 404: fecha, avisa e recarrega a lista (o modelo pode ter sumido ou mudado). */
+  const modelGone = () => {
+    setDraft(null);
+    setListFailure(MODEL_GONE);
+    void templates.refetch();
   };
 
   if (templates.isPending) return <p role="status" className="text-sm text-muted-foreground">Carregando os modelos de checklist…</p>;
@@ -89,7 +101,7 @@ export function ChecklistTemplates() {
 
       {listFailure ? <ErrorNote key={listFailure}>{listFailure}</ErrorNote> : null}
 
-      {draft ? <TemplateForm key={draft.id ?? "novo"} initial={draft} onClose={() => setDraft(null)} /> : null}
+      {draft ? <TemplateForm key={draft.id ?? "novo"} initial={draft} onClose={() => setDraft(null)} onModelGone={modelGone} /> : null}
 
       {rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">
@@ -124,7 +136,7 @@ export function ChecklistTemplates() {
   );
 }
 
-function TemplateForm({ initial, onClose }: { initial: Draft; onClose: () => void }) {
+function TemplateForm({ initial, onClose, onModelGone }: { initial: Draft; onClose: () => void; onModelGone: () => void }) {
   const create = useCreateChecklistTemplate();
   const update = useUpdateChecklistTemplate();
   const [draft, setDraft] = useState<Draft>(initial);
@@ -159,7 +171,9 @@ function TemplateForm({ initial, onClose }: { initial: Draft; onClose: () => voi
       else await create.mutateAsync(body);
       onClose();
     } catch (error) {
-      setFailure(serviceOrderErrorInfo(error, "Não foi possível salvar o modelo. Tente de novo.").message);
+      const info = serviceOrderErrorInfo(error, "Não foi possível salvar o modelo. Tente de novo.");
+      if (editing && info.notFound) return onModelGone();
+      setFailure(info.message);
     }
   };
 

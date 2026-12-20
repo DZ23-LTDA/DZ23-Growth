@@ -16,6 +16,7 @@ import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli } from '../../../../shared/src/quantity.js';
 import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
+import { postgresBlindCounts } from '../counts/blind-counts.repository.js';
 import { numericToFactor4 } from '../ledger/index.js';
 import { uuidList } from '../ledger/sql-lists.js';
 import { InventoryAnalyticsError } from './analytics.types.js';
@@ -169,6 +170,8 @@ export class PostgresInventoryAnalyticsRepository implements InventoryAnalyticsR
 export function postgresInventoryAnalyticsBackend(database: Pick<DatabaseService, 'getClient'>): InventoryAnalyticsBackend<LedgerSqlClient> {
   return {
     repository: new PostgresInventoryAnalyticsRepository(),
+    // JUNCAO-O12 (FIX-O12B, T-O11-08): a porta da contagem cega é obrigatória; no mesmo retrato da leitura.
+    blindCounts: postgresBlindCounts,
     readTransaction: (scope, work) => database.getClient().transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('dz23.tenant_id', ${scope.tenantId}, true), set_config('dz23.company_id', ${scope.companyId}, true), set_config('dz23.business_unit_ids', '', true)`);
       return work(tx);
@@ -298,5 +301,6 @@ export class InMemoryInventoryAnalyticsRepository implements InventoryAnalyticsR
 }
 
 export function inMemoryInventoryAnalyticsBackend(repository: InMemoryInventoryAnalyticsRepository): InventoryAnalyticsBackend<unknown> {
-  return { repository, readTransaction: (_scope, work) => work(undefined) };
+  // JUNCAO-O12 (FIX-O12B, T-O11-08): a memória não tem contagem cega (quem precisa de uma injeta a sua, como nos testes).
+  return { repository, readTransaction: (_scope, work) => work(undefined), blindCounts: async () => [] };
 }

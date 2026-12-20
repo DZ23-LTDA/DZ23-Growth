@@ -203,7 +203,7 @@ import { inMemoryTefBackend } from '../../api/src/pos/tef/index.js';
 import type { PosTefPluginDependencies } from '../../api/src/plugins/pos-tef.js';
 import { InMemoryStockLedgerRepository, StockLedgerService } from '../../api/src/inventory/ledger/index.js';
 import { inMemoryReceiptBackend } from '../../api/src/purchases/receipts/receipt.backend.js';
-import { InMemoryReceiptRepository } from '../../api/src/purchases/receipts/receipt.repository.js';
+import type { InMemoryReceiptRepository } from '../../api/src/purchases/receipts/receipt.repository.js';
 import type { PurchaseReceiptsPluginDependencies } from '../../api/src/plugins/purchases-receipts.js';
 import { inMemoryInventoryLotsBackend, type InventoryLotsPluginDependencies } from '../../api/src/plugins/inventory-lots.js';
 import { inMemoryHoldBackend } from '../../api/src/inventory/reservations/index.js';
@@ -914,10 +914,18 @@ export function memoryOpenManualReceipts(
   entries: NonNullable<PurchasePayablesPluginDependencies['entries']>,
 ): InMemoryOpenManualReceiptStore {
   return new InMemoryOpenManualReceiptStore({
-    receipts: (scope) => (receiptBackend.receipts instanceof InMemoryReceiptRepository ? receiptBackend.receipts.allOf(scope) : []),
+    receipts: (scope) => (listsAllReceipts(receiptBackend.receipts) ? receiptBackend.receipts.allOf(scope) : []),
     partyDocument: (scope, partyId) => entries.partyDocument(undefined, scope, partyId),
     note: memoryOpenReceiptNote(payablesBackend, entries),
   });
+}
+
+/**
+ * JUNCAO-O12 (T-O11-14 c): qualquer loja de recebimentos que saiba listar tudo (`allOf`) serve — não só a classe da memória —, para
+ * um dublê personalizado não sumir em silêncio com `[]`.
+ */
+function listsAllReceipts(store: object): store is Pick<InMemoryReceiptRepository, 'allOf'> {
+  return typeof (store as { allOf?: unknown }).allOf === 'function';
 }
 
 /** A nota vista pelo recebimento manual em aberto (memória): emitente, emissão ISO (meio-dia UTC) e se já tem entrada. */

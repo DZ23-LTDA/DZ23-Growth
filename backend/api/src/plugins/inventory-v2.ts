@@ -48,9 +48,10 @@ export type InventoryV2Backend<Tx> = {
   /**
    * FIX-O10C (1B-B-04): contagens CEGAS ativas (aberta, contando, em revisão) dos depósitos — o depósito e os produtos do
    * recorte (`null` = o depósito inteiro). Enquanto houver uma, quem não aprova inventário não lê a quantidade daquele saldo
-   * pelas rotas de saldo e extrato. Ausente (app de teste em memória): nenhuma.
+   * pelas rotas de saldo e extrato. FIX-O12B (T-O11-08): obrigatória — a memória declara "nenhuma"; se faltar mesmo assim
+   * (composição que burle o tipo), o recorte compartilhado esconde tudo de quem não aprova (falha fechada).
    */
-  blindCounts?(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<Array<{ locationId: string; productIds: string[] | null }>>;
+  blindCounts(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<Array<{ locationId: string; productIds: string[] | null }>>;
 };
 
 export function postgresInventoryV2Backend(database: DatabaseService): InventoryV2Backend<LedgerSqlClient> {
@@ -77,6 +78,8 @@ export function inMemoryInventoryV2Backend(repository = new InMemoryStockLedgerR
     transaction: (_scope, work) => repository.transaction(work),
     auditTransaction: () => undefined,
     reconciliation: new InMemoryInventoryReconciliationSource(repository),
+    // Em memória não há contagem cega (o teste que precisa dela injeta a sua): declarado, não omitido (FIX-O12B, T-O11-08).
+    blindCounts: async () => [],
     memory: repository,
   };
 }

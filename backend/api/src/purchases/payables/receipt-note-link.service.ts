@@ -26,7 +26,8 @@ import type { ReceiptPayableService } from './receipt-payable.service.js';
  * de acesso: a entrada por XML e a importação F2-I2 da mesma nota passam a recusar).
  *
  * Numa transação: a nota `FOR UPDATE` (a MESMA trava da F4 e da entrada por XML — a nota é sempre travada antes do
- * recebimento) → o recebimento `FOR UPDATE` → conferências → a conta:
+ * recebimento; FIX-O12C: no "confirmar e ligar" também as notas candidatas do fornecedor, antes dela, e o confirm normal
+ * trava as notas antes do recebimento) → o recebimento `FOR UPDATE` → conferências → a conta:
  *   recebimento com conta e nota sem → a nota passa a apontar a conta do recebimento (`compra`): a F4 vê "já virou conta";
  *   nota com conta e recebimento sem → o recebimento passa a apontar a conta da nota;
  *   nenhum dos dois com conta → nasce a conta da NOTA (`nota_recebida`, pela porta da C4) e os dois apontam para ela;
@@ -121,11 +122,29 @@ export class ReceiptNoteLinkService<Tx = unknown> {
     }
     const id = receiptId.toLowerCase();
     const noteId = input.receivedDocumentId.toLowerCase();
-    const fingerprint = purchaseFingerprint({ kind: 'purchase-receipt-note-link:v1', receiptId: id, receivedDocumentId: noteId });
+    // FIX-O12C (T-O11-03): "mesma chave e mesmo corpo → mesmo resultado; outro corpo → 409". Com `confirm`, a prévia e as
+    // divergências aceitas (sem repetição, em ordem, minúsculas) entram na impressão digital; sem `confirm`, a impressão é a de
+    // antes (as chaves já gravadas continuam repetindo).
+    const fingerprint = purchaseFingerprint(confirm === undefined
+      ? { kind: 'purchase-receipt-note-link:v1', receiptId: id, receivedDocumentId: noteId }
+      : { kind: 'purchase-receipt-note-link:v1', receiptId: id, receivedDocumentId: noteId, confirm: { previewHash: confirm.previewHash,
+        acceptedDivergenceIds: [...new Set(confirm.acceptedDivergenceIds.map((value) => (typeof value === 'string' ? value.toLowerCase() : String(value))))].sort() } });
     const receipts = this.deps.backend.receipts;
     const scope: PurchaseScope = { tenantId: ctx.scope.tenantId, companyId: ctx.scope.companyId };
     try {
       return await receipts.backend.transaction(scope, async (tx) => {
+        // FIX-O12C (T-O11-02): no "confirmar e ligar", o confirm de dentro confere as notas candidatas do fornecedor (caminho
+        // inverso). Elas são travadas AQUI, antes da nota do vínculo e do recebimento: todas as notas antes de qualquer
+        // recebimento e as notas do fornecedor na ordem de id — a mesma ordem do confirm normal (notas → recebimento). Leitura
+        // do recebimento sem trava e sem recusa: as recusas seguem na ordem de antes (nota, depois recebimento).
+        if (confirm) {
+          const peek = await receipts.backend.receipts.find(tx, scope, id, { lock: false });
+          if (peek && receipts.isVisible(ctx, peek) && peek.source === 'manual' && peek.status === 'em_conferencia' && peek.receivedFiscalDocumentId === null
+            && peek.totalCostCents > 0) {
+            await this.deps.backend.openReceipts.openNotesFor(tx, scope, { receiptId: peek.id, supplierPartyId: peek.supplierPartyId, at: this.now().toISOString() },
+              { lock: true });
+          }
+        }
         /* a nota (a mesma trava da F4 e da entrada por XML), depois o recebimento */
         const note = await this.deps.backend.payables.lockNote(tx, scope, noteId);
         let receipt = await receipts.backend.receipts.find(tx, scope, id, { lock: true });

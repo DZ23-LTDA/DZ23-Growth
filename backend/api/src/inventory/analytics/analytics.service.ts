@@ -141,6 +141,8 @@ interface Prepared {
 }
 
 const NO_BLIND: Prepared['blind'] = Object.freeze({ active: false, hides: () => false });
+/** FIX-O12B (T-O11-08): sem a porta das contagens cegas, quem não aprova não recebe saldo de nenhum produto do recorte. */
+const HIDE_ALL_BLIND: Prepared['blind'] = Object.freeze({ active: true, hides: () => true });
 const TURNOVER_BLIND_FIELDS = ['openingQtyMilli', 'closingQtyMilli', 'averageQtyMilli', 'turnsByQuantity', 'coverageDaysByQuantity', 'value', 'costUnknown', 'ledgerConsistent'] as const;
 const REPLENISHMENT_BLIND_FIELDS = ['onHandMilli', 'reservedMilli', 'blockedMilli', 'expiredMilli', 'availableMilli', 'suggestedMilli', 'status', 'coverageDaysByQuantity'] as const;
 
@@ -306,9 +308,12 @@ export class InventoryAnalyticsService<Tx> {
   /**
    * FIX-O11A (REQ-F5-025): contagem cega ativa num depósito do recorte → para quem não aprova inventário o produto sai do giro e
    * da reposição sem o saldo (depósito inteiro em contagem: todos os produtos). No MESMO retrato da leitura.
+   * FIX-O12B (T-O11-08): falha FECHADA — sem a porta `blindCounts` não dá para saber o que está em contagem, então, para quem
+   * não aprova, todo produto do recorte sai sem saldo (nunca o saldo entregue por omissão da porta).
    */
   private async blindOf(tx: Tx, ctx: AnalyticsContext, locationIds: readonly string[]): Promise<Prepared['blind']> {
-    if (!ctx.hideBlindCounts || !this.deps.backend.blindCounts || locationIds.length === 0) return NO_BLIND;
+    if (!ctx.hideBlindCounts || locationIds.length === 0) return NO_BLIND;
+    if (!this.deps.backend.blindCounts) return HIDE_ALL_BLIND;
     const counts = await this.deps.backend.blindCounts(tx, ctx.scope, locationIds);
     if (counts.length === 0) return NO_BLIND;
     const whole = counts.some((count) => count.productIds === null);

@@ -23,3 +23,21 @@ describe("purchaseErrorInfo — recebimentos manuais em aberto (JUNCAO-O11, T11)
     expect(info.openReceipts.map((item) => ("totalCostCents" in item ? item.totalCostCents : "sem total"))).toEqual([12_345, "sem total", "sem total", "sem total", "sem total"]);
   });
 });
+
+/* FIX-O12E (T-O11-10 b): o mesmo filtro nas notas com conta a pagar (`details.openNotes` do confirm). */
+describe("purchaseErrorInfo — notas com conta a pagar (FIX-O12E, T-O11-10)", () => {
+  it("total que não é centavos inteiros sai da nota (a nota fica); total inteiro fica", () => {
+    const base = { accessKey: "35261211222333000181550010000000011000000011", issuedAt: null, payableDocumentId: "p1" };
+    const info = purchaseErrorInfo(apiError(409, "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE", "Nota com conta SINTETICA.", {
+      openNotes: [
+        { id: "n1", ...base, totalCents: 12_000 },
+        { id: "n2", ...base, totalCents: null },
+        { id: "n3", ...base, totalCents: "100" },
+        { id: "n4", ...base, totalCents: 1.5 },
+        { id: "n5", ...base },
+      ],
+    }));
+    expect(info.openNotes.map((item) => item.id)).toEqual(["n1", "n2", "n3", "n4", "n5"]);
+    expect(info.openNotes.map((item) => ("totalCents" in item ? item.totalCents : "sem total"))).toEqual([12_000, "sem total", "sem total", "sem total", "sem total"]);
+  });
+});

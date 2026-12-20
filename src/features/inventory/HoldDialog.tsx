@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { parseQuantity } from "../../../backend/shared/src/quantity";
 
 import { inventoryErrorInfo } from "./api";
-import { blindQty, formatQty } from "./format";
+import { BLIND_COUNT_LABEL, blindQty, formatQty } from "./format";
 import { useCreateBlock, useCreateReservation, useLocationOptions, useLots } from "./hooks";
 import { useAttemptKey } from "./idempotency";
 import { InlineError, NativeSelect, ProductPicker, type ProductChoice } from "./parts";
@@ -116,7 +116,7 @@ export function HoldDialog({ mode, open, onOpenChange, initial }: HoldDialogProp
         <Field label="Lote">
           <NativeSelect value={lotId} onChange={(event) => setLotId(event.target.value)}>
             <option value="">Sem lote</option>
-            {(lots.data?.items ?? []).map((lot) => <option key={`${lot.id}:${lot.locationId}`} value={lot.id}>{`${lot.code} — ${blindQty(lot.availableMilli)} disponível`}</option>)}
+            {(lots.data?.items ?? []).map((lot) => <option key={`${lot.id}:${lot.locationId}`} value={lot.id}>{lot.availableMilli === undefined ? `${lot.code} — ${BLIND_COUNT_LABEL}` : `${lot.code} — ${blindQty(lot.availableMilli)} disponível`}</option>)}
           </NativeSelect>
         </Field>
         <Field label="Quantidade">

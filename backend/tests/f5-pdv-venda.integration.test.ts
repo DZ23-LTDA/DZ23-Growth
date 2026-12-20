@@ -22,6 +22,7 @@ import { ShiftService, postgresShiftBackend } from '../api/src/pos/shifts/index.
 import { TefService, TefSimulatorAdapter, postgresTefBackend } from '../api/src/pos/tef/index.js';
 import { startTefSimulator, type TefSimulator } from '../scripts/simuladores/tef-simulador.js';
 import { validEnv } from './helpers/env.js';
+import { undoLooseCardCharges } from './helpers/f5-cartao-avulso.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createKitComponent, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { runDownAutocommitEachStatement, runDownStatementByStatement } from './helpers/f5-down-transacao.js';
 import { operationFor } from './helpers/fiscal-cenarios.js';
@@ -150,15 +151,10 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
    * corrida cria cobranças AVULSAS de propósito (sem venda): antes de fechar, desfaz cada uma na maquininha (simulador), como a
    * pessoa do caixa faria. Devolve quantas desfez.
    */
+  // FIX-O12F: o ajudante compartilhado também reconsulta a INCERTA e espera a cobrança ainda na maquininha (desfazer em voo é
+  // recusado com 409 POS_TEF_UNCERTAIN) — antes, uma incerta ou pendente em voo deixava o fechamento seguinte recusado.
   async function undoLooseCharges(scope: EstoqueScope, shiftId: string): Promise<number> {
-    const charges = await tef.list(tefCtx(scope).scope, { shiftId, ownerId: null, limit: 200 });
-    let undone = 0;
-    for (const charge of charges) {
-      if (charge.saleId !== null || (charge.status !== 'aprovada' && charge.status !== 'pendente')) continue;
-      await tef.cancel(tefCtx(scope), charge.id, { reason: 'Cobrança avulsa da corrida SINTETICO', idempotencyKey: key(`desfazer-${charge.id}`) });
-      undone += 1;
-    }
-    return undone;
+    return (await undoLooseCardCharges(tef, tefCtx(scope), shiftId, { keyPrefix: key('desfazer') })).undone;
   }
 
   async function closeShift(scope: EstoqueScope, shiftId: string, actorId = 'caixa-1'): Promise<void> {

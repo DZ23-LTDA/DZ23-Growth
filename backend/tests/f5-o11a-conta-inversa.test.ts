@@ -9,6 +9,7 @@ import { STOCKKEEPER, newKey } from './helpers/purchase-receipt-fixtures.js';
 import { XP } from './helpers/purchase-xml-entry-fixtures.js';
 
 import type { AuditSink } from '../api/src/audit-trail/index.js';
+import type { PurchaseScope } from '../api/src/purchases/purchases.types.js';
 
 /*
  * FIX-O11A (REQ-F5-011, caminho INVERSO do M-03 da revisão F5-J3): a conta a pagar da nota foi lançada pela tela da F4 ANTES
@@ -132,6 +133,109 @@ describe('FIX-O11A (REQ-F5-011): conta da nota lançada pela F4 ANTES do recebim
   it('a recusa do gatilho do banco (20261213001600) é reconhecida em qualquer nível da causa', () => {
     expect(isOpenNotePayableDbError({ message: 'Failed query', cause: { code: '23514', message: 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE' } })).toBe(true);
     expect(isOpenNotePayableDbError({ code: '23514', message: 'PURCHASE_NOTE_OPEN_MANUAL_RECEIPT' })).toBe(false);
+  });
+});
+
+/**
+ * FIX-O12C (T-O11-02): espião da ORDEM das travas (memória; a corrida real está no teste de integração). Registra, na ordem em
+ * que acontecem: `nota` (a nota do vínculo, `lockNote`), `notas` (as notas candidatas do fornecedor, `openNotesFor` com trava)
+ * e `recebimento` (`find` do recebimento com trava).
+ */
+function lockOrderSpy(f: Awaited<ReturnType<typeof fixtureWithF4Payable>>) {
+  const log: string[] = [];
+  const receipts = f.backend.receipts;
+  const find = receipts.find.bind(receipts);
+  // O serviço chama `find(tx, escopo, id, { lock })`; a memória ignora a trava — o espião só registra.
+  vi.spyOn(receipts, 'find').mockImplementation(async (tx: unknown, scope: PurchaseScope, id: string, ...rest: unknown[]) => {
+    if ((rest[0] as { lock?: boolean } | undefined)?.lock) log.push('recebimento');
+    return find(tx, scope, id);
+  });
+  const store = f.xmlBackend.openReceipts;
+  const openNotesFor = store.openNotesFor.bind(store);
+  vi.spyOn(store, 'openNotesFor').mockImplementation(async (tx, scope, input, options) => {
+    if (options?.lock) log.push('notas');
+    return openNotesFor(tx, scope, input, options);
+  });
+  const payables = f.effects.payables;
+  const lockNote = payables.lockNote.bind(payables);
+  vi.spyOn(payables, 'lockNote').mockImplementation(async (tx, scope, noteId) => {
+    log.push('nota');
+    return lockNote(tx, scope, noteId);
+  });
+  /**
+   * A PRIMEIRA trava de cada tipo de nota (`nota`, `notas`) acontece ANTES da primeira trava do recebimento. Depois disso, travar
+   * de novo as mesmas linhas (o confirm dentro do vínculo confere as notas candidatas que o vínculo já travou) não espera ninguém.
+   */
+  const notesFirst = () => {
+    const firstReceipt = log.indexOf('recebimento');
+    const noteLocks = ['nota', 'notas'].map((kind) => log.indexOf(kind)).filter((index) => index >= 0);
+    return { firstReceipt, noteLocks, ok: firstReceipt >= 0 && noteLocks.length > 0 && noteLocks.every((index) => index < firstReceipt) };
+  };
+  return { log, notesFirst };
+}
+
+describe('FIX-O12C (T-O11-02, T-O11-03): ordem das travas e idempotência do "confirmar e ligar"', { timeout: 30_000 }, () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('T-O11-02: o confirm normal trava as notas candidatas do fornecedor ANTES do recebimento (mesma ordem do vínculo: nota → recebimento)', async () => {
+    const f = await fixtureWithF4Payable();
+    const draft = await f.inReview();
+    const spy = lockOrderSpy(f);
+    expect(await errorOf(f.confirm(draft))).toMatchObject({ code: 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE' });
+    expect(spy.notesFirst(), spy.log.join(' → ')).toMatchObject({ ok: true });
+  });
+
+  it('T-O11-02: o "confirmar e ligar" trava a nota e as notas candidatas ANTES do recebimento', async () => {
+    const f = await fixtureWithF4Payable();
+    // Sem a conta da F4 na nota: o confirm do vínculo confere o caminho inverso (as OUTRAS notas candidatas do fornecedor).
+    f.documents.update(XP.docCx, { payableDocumentId: null });
+    const draft = await f.inReview();
+    const spy = lockOrderSpy(f);
+    const linked = await f.link.link(f.ctx('comprador-1'), draft.id, { receivedDocumentId: XP.docCx, idempotencyKey: newKey('confirma-e-liga'),
+      confirm: { previewHash: draft.preview.previewHash, acceptedDivergenceIds: draft.preview.pendingDivergenceIds } });
+    expect(linked).toMatchObject({ confirmed: true });
+    expect(spy.log).toContain('nota');
+    expect(spy.log).toContain('notas');
+    expect(spy.notesFirst(), spy.log.join(' → ')).toMatchObject({ ok: true });
+  });
+
+  it('T-O11-03: a mesma chave com OUTRO confirm (ou sem ele) → 409 PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT; o mesmo confirm → replayed', async () => {
+    const f = await fixtureWithF4Payable();
+    const draft = await f.inReview();
+    const key = newKey('confirma-e-liga');
+    const confirmA = { previewHash: draft.preview.previewHash, acceptedDivergenceIds: draft.preview.pendingDivergenceIds };
+    const send = (confirm?: { previewHash: string; acceptedDivergenceIds: string[] }) => f.link.link(f.ctx('comprador-1'), draft.id, {
+      receivedDocumentId: XP.docCx, idempotencyKey: key, ...(confirm ? { confirm } : {}) });
+    expect(await send(confirmA)).toMatchObject({ confirmed: true, replayed: false });
+    expect(await errorOf(send({ previewHash: 'f'.repeat(64), acceptedDivergenceIds: [] })))
+      .toMatchObject({ code: 'PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT', statusCode: 409 });
+    expect(await errorOf(send())).toMatchObject({ code: 'PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT', statusCode: 409 });
+    expect(await send(confirmA)).toMatchObject({ replayed: true, payableDocumentId: F4_PAYABLE });
+    expect(f.entries.entriesOf(PURCHASE_SCOPE)).toHaveLength(1);
+  });
+
+  it('T-O11-03: outra lista de divergências aceitas com a mesma chave também é outro corpo (409)', async () => {
+    const f = await fixtureWithF4Payable();
+    const draft = await f.inReview();
+    const key = newKey('confirma-e-liga');
+    const hash = draft.preview.previewHash;
+    expect(await f.link.link(f.ctx('comprador-1'), draft.id, { receivedDocumentId: XP.docCx, idempotencyKey: key,
+      confirm: { previewHash: hash, acceptedDivergenceIds: draft.preview.pendingDivergenceIds } })).toMatchObject({ confirmed: true });
+    expect(await errorOf(f.link.link(f.ctx('comprador-1'), draft.id, { receivedDocumentId: XP.docCx, idempotencyKey: key,
+      confirm: { previewHash: hash, acceptedDivergenceIds: ['d1000000-0000-4000-8000-000000000001'] } }))).toMatchObject({ code: 'PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT' });
+  });
+
+  it('T-O11-03: sem confirm nas duas chamadas → o mesmo de antes (repete com replayed)', async () => {
+    const f = await payableFixture();
+    const confirmed = await f.manualReceipt({ lines: [copoLine] });
+    const key = newKey('liga');
+    const first = await f.link.link(f.ctx('comprador-1'), confirmed.receipt.id, { receivedDocumentId: XP.docCx, idempotencyKey: key });
+    expect(first).toMatchObject({ replayed: false });
+    expect(await f.link.link(f.ctx('comprador-1'), confirmed.receipt.id, { receivedDocumentId: XP.docCx, idempotencyKey: key })).toMatchObject({ replayed: true });
+    expect(await errorOf(f.link.link(f.ctx('comprador-1'), confirmed.receipt.id, { receivedDocumentId: XP.docCx, idempotencyKey: key,
+      confirm: { previewHash: 'a'.repeat(64), acceptedDivergenceIds: [] } }))).toMatchObject({ code: 'PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT' });
   });
 });
 

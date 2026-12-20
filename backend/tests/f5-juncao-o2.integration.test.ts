@@ -14,6 +14,7 @@ import { TefService, TefSimulatorAdapter, postgresTefBackend } from '../api/src/
 import { TerminalError, TerminalService, postgresTerminalBackend, translateTerminalError } from '../api/src/pos/terminals/index.js';
 import { startTefSimulator, type TefSimulator } from '../scripts/simuladores/tef-simulador.js';
 import { validEnv } from './helpers/env.js';
+import { undoLooseCardCharges } from './helpers/f5-cartao-avulso.js';
 import { assertRaceProvedSomething, parseFlaw, parseRounds, refusalTolerated, roundMode } from './helpers/f5-corrida.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { runDownInSingleMessage, runDownStatementByStatement } from './helpers/f5-down-transacao.js';
@@ -21,6 +22,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { ShiftScope, ShiftTerminalRow } from '../api/src/pos/shifts/index.js';
+import type { CardAuthorizeInput } from '../api/src/pos/tef/index.js';
 import type { RaceMode } from './helpers/f5-corrida.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
 
@@ -153,6 +155,7 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
     const manual = { company: 0, unit: 0 };
     let approvedOrUndoneCards = 0;
     const heldByCard: Partial<Record<RaceMode, number>> = {};
+    const waitedInFlight: Partial<Record<RaceMode, number>> = {};
     const tolerated = new Map<string, number>();
     const modes = new Map<string, number>();
 
@@ -191,14 +194,12 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
       // simultânea outra cobrança pode entrar entre o desfazer e o fechar).
       // JUNCAO-O11 (triagem O10, T10-3): a guarda também segura a INCERTA — ela é reconsultada na maquininha (vira aprovada ou
       // negada) e, aprovada, desfeita; sem isso a corrida podia gastar as 5 tentativas com uma incerta parada.
+      // FIX-O12F (CI #50675961653, rodada 2 = simultânea): a guarda também segura a PENDENTE cuja autorização ainda está na
+      // maquininha; desfazê-la é recusado de propósito (409 POS_TEF_UNCERTAIN) e o ajudante antigo derrubava o fechamento. O
+      // ajudante compartilhado espera a maquininha responder e só então desfaz (sem forçar: a trava continua inteira).
       const undoLooseCharges = async () => {
-        for (const listed of await tef.list(ctx.scope, { shiftId: register.id, ownerId: null, limit: 200 })) {
-          if (listed.saleId !== null || (listed.status !== 'aprovada' && listed.status !== 'pendente' && listed.status !== 'incerta')) continue;
-          if (listed.status === 'incerta') await tef.check(ctx, listed.id).catch(() => undefined);
-          const charge = listed.status === 'incerta' ? await tef.get(ctx.scope, listed.id, null) : listed;
-          if (charge.saleId !== null || (charge.status !== 'aprovada' && charge.status !== 'pendente')) continue;
-          await tef.cancel(ctx, charge.id, { reason: 'Cobrança avulsa da corrida SINTETICO', idempotencyKey: `juncao-o2-desfazer-${charge.id}-${randomUUID()}` });
-        }
+        const report = await undoLooseCardCharges(tef, ctx, register.id, { keyPrefix: 'juncao-o2-desfazer' });
+        waitedInFlight[mode] = (waitedInFlight[mode] ?? 0) + report.waitedInFlight;
       };
       const close = () => settle('fechamento', async () => {
         if (mode === 'simultaneo') await jitter();
@@ -246,7 +247,8 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
           } else tolerated.set(`${outcome.op}:${outcome.code}`, (tolerated.get(`${outcome.op}:${outcome.code}`) ?? 0) + 1);
         }
       }
-      expect(outcomes.find((outcome) => outcome.op === 'fechamento')?.ok, `rodada ${round}: o fechamento tem de concluir`).toBe(true);
+      const closing = outcomes.find((outcome) => outcome.op === 'fechamento');
+      expect(closing?.ok, `rodada ${round} (${mode}): o fechamento tem de concluir — ${JSON.stringify(closing)}`).toBe(true);
       const salesOk = outcomes.filter((outcome) => outcome.op === 'venda' && outcome.ok).length;
       const cardsOk = outcomes.filter((outcome) => outcome.op === 'cartao' && outcome.ok).length;
       if (mode === 'venda-antes') expect([salesOk, cardsOk], `rodada ${round}: venda antes do fechamento grava tudo`).toEqual([3, 2]);
@@ -321,11 +323,69 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
     const report = process.env.F5_JUNCAO_O2_REPORT;
     if (report) {
       writeFileSync(report, `${JSON.stringify({
-        rounds: ROUNDS, unitRound: 1, modes: Object.fromEntries(modes), sold, manual, approvedOrUndoneCards, heldByCard, finalStock: { company: expectedCompany, unit: expectedUnit },
+        rounds: ROUNDS, unitRound: 1, modes: Object.fromEntries(modes), sold, manual, approvedOrUndoneCards, heldByCard, waitedInFlight, finalStock: { company: expectedCompany, unit: expectedUnit },
         expectedRefusals: Object.fromEntries(tolerated),
       }, null, 1)}\n`);
     }
   }, 600_000);
+
+  /*
+   * FIX-O12F: a janela da rodada simultânea que derrubou o CI #50675961653, sem depender da sorte. A maquininha é segurada
+   * (barreira) com a cobrança já gravada `pendente`: o fechamento recusa com 409 POS_SHIFT_HAS_OPEN_CARD_CHARGES (a trava da
+   * O10B vale também para a cobrança em voo), desfazer a cobrança em voo recusa com 409 POS_TEF_UNCERTAIN (sem a referência da
+   * maquininha não há o que desfazer) — recusas do domínio, nenhum impasse nem 500. A pessoa do caixa espera a maquininha
+   * responder, desfaz a aprovada e o turno fecha sem nenhuma cobrança depois do fechamento e com o dinheiro esperado intacto.
+   */
+  it('FIX-O12F: cobrança ainda na maquininha segura o fechamento; desfazer espera a resposta e o turno fecha (sem forçar)', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    class HeldCardTerminal extends TefSimulatorAdapter {
+      override async authorize(input: CardAuthorizeInput) {
+        await held;
+        return super.authorize(input);
+      }
+    }
+    const heldTef = new TefService<DatabaseTransaction>({ backend: postgresTefBackend(database), provider: new HeldCardTerminal({ baseUrl: simulator.url, timeoutMs: 5_000 }) });
+    const shiftScope = posScope();
+    const register = await pos.openRegister(shiftScope, { operator: 'Operadora SINTETICO da janela', initialAmount: INITIAL_CASH, actorId: 'caixa-1' });
+    const [terminal] = await adminRows<{ terminal_id: string }>('SELECT terminal_id::text FROM public.pos_cash_registers WHERE id = $1', [register.id]);
+    const ctx = { scope: shiftScope, actorId: 'caixa-1', ownOnly: false, audit: async () => undefined };
+    const started = heldTef.start(ctx, {
+      terminalId: terminal!.terminal_id, shiftId: register.id, cartRef: 'carrinho-fix-o12f', method: 'debito', installments: 1, amountCents: 1_000,
+    }, `fix-o12f-cartao-${randomUUID()}`);
+    started.catch(() => undefined);
+    const pendingCharge = async () => (await adminRows<{ id: string }>(
+      "SELECT id::text FROM public.pos_card_transactions WHERE register_id = $1 AND status = 'pendente'", [register.id]))[0]?.id;
+    let chargeId: string | undefined;
+    for (let poll = 0; poll < 400 && !chargeId; poll += 1) {
+      chargeId = await pendingCharge();
+      if (!chargeId) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(chargeId, 'a cobrança foi gravada pendente antes da maquininha responder').toBeDefined();
+
+    const close = () => pos.closeRegister(shiftScope, { registerId: register.id, informedAmount: INITIAL_CASH, notes: 'Fechamento SINTETICO da janela', actorId: 'caixa-1' });
+    await expect(close()).rejects.toMatchObject({ code: 'POS_SHIFT_HAS_OPEN_CARD_CHARGES', statusCode: 409 });
+    await expect(heldTef.cancel(ctx, chargeId!, { reason: 'Cobrança avulsa SINTETICO', idempotencyKey: `fix-o12f-desfazer-${randomUUID()}` }))
+      .rejects.toMatchObject({ code: 'POS_TEF_UNCERTAIN', statusCode: 409 });
+
+    // A pessoa do caixa espera: a maquininha responde enquanto o ajudante aguarda, e só então a aprovada é desfeita.
+    const undoing = undoLooseCardCharges(heldTef, ctx, register.id, { keyPrefix: 'fix-o12f-desfazer' });
+    setTimeout(release, 150);
+    const report = await undoing;
+    expect((await started).transaction).toMatchObject({ id: chargeId, status: 'aprovada' });
+    expect(report.undone).toBe(1);
+    expect(report.waitedInFlight).toBeGreaterThan(0);
+
+    await expect(close()).resolves.toMatchObject({ id: register.id });
+    const [shift] = await adminRows<{ status: string; card: string; late_cards: number }>(
+      `SELECT r.status, (SELECT c.status FROM public.pos_card_transactions c WHERE c.id = $2) AS card,
+              (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id AND c.created_at > r.closed_at) AS late_cards
+         FROM public.pos_cash_registers r WHERE r.id = $1`, [register.id, chargeId]);
+    expect(shift).toEqual({ status: 'fechado', card: 'cancelada', late_cards: 0 });
+    const [cash] = await adminRows<{ expected: string }>(
+      `SELECT expected_cents::text AS expected FROM public.pos_shift_closing_lines WHERE register_id = $1 AND method = 'dinheiro' ORDER BY closing_seq DESC LIMIT 1`, [register.id]);
+    expect(Number(cash!.expected)).toBe(INITIAL_CASH * 100);
+  }, 60_000);
 
   /* ------------------------------------------------------------------------------------------------
    * 2. FIX-F5-O1 × D2: recusas do banco no terminal e no turno → 409 do domínio

@@ -331,6 +331,10 @@ describe('F5-E1: rotas da ordem de serviço', () => {
     expect(codes('POST /api/service-orders', 422)).toContain('SERVICE_ORDER_MEMBER_NOT_FOUND');
     expect(codes('POST /api/service-orders', 422)).not.toContain('SERVICE_ORDER_PHOTO_INVALID');
     expect(codes('PUT /api/service-orders/:id/checklist', 422)).toEqual(['SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND', 'SERVICE_ORDER_CHECKLIST_ANSWER_INVALID']);
+    // FIX-O12D (T-O11-07): o PATCH do modelo tem 404 próprio (id do caminho) e o 422 só de regra, sem "de outra empresa".
+    expect(codes('PATCH /api/service-orders/checklist-templates/:id', 404)).toEqual(['SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN']);
+    expect(codes('PATCH /api/service-orders/checklist-templates/:id', 422)).toEqual(['SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID']);
+    expect(responses.get('PATCH /api/service-orders/checklist-templates/:id')?.['422']?.description).not.toMatch(/outra empresa/u);
     expect(codes('POST /api/service-orders/:id/photos', 503)).toContain('SERVICE_ORDER_STORAGE_UNAVAILABLE');
     expect(codes('PATCH /api/service-orders/:id', 503)).not.toContain('SERVICE_ORDER_STORAGE_UNAVAILABLE');
     // As descrições dizem o que a operação faz de errado, não um texto genérico de todas.
@@ -363,7 +367,25 @@ describe('F5-E1: rotas da ordem de serviço', () => {
     expect((await fixture.send('tecnico-1', 'PATCH', `/api/service-orders/checklist-templates/${created.id}`, { active: true })).statusCode).toBe(403);
     expect((await fixture.send('admin-1', 'PATCH', `/api/service-orders/checklist-templates/${created.id}`, { extra: 1 })).statusCode).toBe(400);
     expect((await fixture.send('admin-1', 'PATCH', `/api/service-orders/checklist-templates/${created.id}`, {})).statusCode).toBe(422);
-    expect((await fixture.send('admin-1', 'PATCH', '/api/service-orders/checklist-templates/00000000-0000-4000-8000-000000000000', { active: true })).statusCode).toBe(422);
+    // FIX-O12D (T-O11-07): modelo do caminho inexistente → 404 com código e mensagem próprios.
+    const unknown = await fixture.send('admin-1', 'PATCH', '/api/service-orders/checklist-templates/00000000-0000-4000-8000-000000000000', { active: true });
+    expect(unknown.statusCode).toBe(404);
+    expect(JSON.parse(unknown.body).error).toMatchObject({ code: 'SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN', message: 'Modelo de checklist não encontrado nesta empresa. Atualize a lista de modelos.' });
+  });
+
+  it('FIX-O12D (T-O11-07): modelo de OUTRA empresa no caminho do PATCH responde 404 igual ao inexistente; o PUT do checklist com modelo alheio segue 422', async () => {
+    const fixture = await buildFixture();
+    const foreign = await fixture.module.checklist.createTemplate(serviceOrderContext(OTHER_COMPANY, 'dono-1'), { name: 'Alheio SINTETICO', items: [{ key: 'liga', label: 'Liga?', type: 'sim_nao' }] });
+    const other = await fixture.send('admin-1', 'PATCH', `/api/service-orders/checklist-templates/${foreign.id}`, { active: false });
+    const unknown = await fixture.send('admin-1', 'PATCH', '/api/service-orders/checklist-templates/00000000-0000-4000-8000-000000000000', { active: false });
+    expect(other.statusCode).toBe(404);
+    expect(JSON.parse(other.body).error).toEqual(JSON.parse(unknown.body).error);
+    expect(JSON.parse(other.body).error.code).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN');
+    // O modelo do CORPO do checklist da OS (de outra empresa) continua 422.
+    const order = await fixture.openDirect({ technicianMemberId: 'tecnico-1' }, 'chave-rota-checklist-alheio-sintetico');
+    const put = await fixture.send('admin-1', 'PUT', `/api/service-orders/${order.id}/checklist`, { templateId: foreign.id, answers: [{ itemKey: 'liga', value: true }] });
+    expect(put.statusCode).toBe(422);
+    expect(JSON.parse(put.body).error.code).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
   });
 });
 

@@ -34,12 +34,15 @@ describe('FIX-O10A (B-02): o PDV não soma dinheiro em reais', () => {
 
   // JUNCAO-O11 (triagem O10, T10-6): qualquer variável (não só `total`) com Number(x.toFixed(2)), e Math.round(... * 100).
   it('nenhum arquivo do PDV arredonda reais com Number(<valor>.toFixed(2)) nem com Math.round(<valor> * 100)', () => {
-    const reais = [/Number\(\s*[\w$.[\]]+\.toFixed\(\s*2\s*\)\s*\)/u, /Math\.round\([^()]*\*\s*100\s*\)/u];
-    const offenders = filesUnder(posDir).filter((file) => reais.some((pattern) => pattern.test(readFileSync(file, 'utf8'))));
+    // JUNCAO-O12 (T-O11-14 b): Math.round com parênteses internos — `Math.round((a + b) * 100)` — também conta; varredura por linha.
+    const reais = [/Number\(\s*[\w$.[\]]+\.toFixed\(\s*2\s*\)\s*\)/u, /Math\.round\(.*\*\s*100\s*\)/u];
+    const offenders = filesUnder(posDir).filter((file) =>
+      readFileSync(file, 'utf8').split(/\r?\n/u).some((line) => reais.some((pattern) => pattern.test(line))));
     expect(offenders).toEqual([]);
-    // O padrão pega os dois jeitos (prova de que a varredura não é vácua).
+    // O padrão pega os jeitos conhecidos (prova de que a varredura não é vácua).
     expect(reais[0]!.test('const x = Number(subtotal.toFixed(2));')).toBe(true);
     expect(reais[1]!.test('const c = Math.round(valor * 100);')).toBe(true);
+    expect(reais[1]!.test('const c = Math.round((a + b) * 100);')).toBe(true);
   });
 
   it('o caixa esperado do turno sai em centavos inteiros: troco + dinheiro das vendas concluídas + suprimento − sangria', () => {

@@ -145,8 +145,9 @@ function checkInventoryControl(item: CatalogItemInput, add: Add): void {
   const lots = item.tracksLots === true;
   const expiry = item.tracksExpiry === true;
   if (item.type !== 'produto') {
+    // JUNCAO-O12 (T-O11-13): os dois erros de uma vez, para não pedir duas rodadas de 422.
     if (lots) add('LOT_CONTROL_PRODUCT_ONLY', 'tracksLots');
-    else if (expiry) add('LOT_CONTROL_PRODUCT_ONLY', 'tracksExpiry');
+    if (expiry) add('LOT_CONTROL_PRODUCT_ONLY', 'tracksExpiry');
     return;
   }
   if (expiry && !lots) add('EXPIRY_REQUIRES_LOT_CONTROL', 'tracksExpiry');

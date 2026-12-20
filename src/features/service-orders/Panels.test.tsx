@@ -86,12 +86,23 @@ describe("ChecklistPanel — checklist da OS (F5-E5)", () => {
     expect(await screen.findByRole("group", { name: "O equipamento liga?" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "Modelo antigo" })).toBeNull();
     expect(screen.getByRole("option", { name: "Entrada do equipamento" })).toBeInTheDocument();
+    // FIX-O12E (T-O11-12 a): com um só modelo ativo a opção vazia seria inerte (o select volta ao único modelo): não é oferecida.
+    expect(screen.queryByRole("option", { name: "Escolha um modelo" })).toBeNull();
+  });
+
+  it("FIX-O12E: com dois modelos ativos, a opção \"Escolha um modelo\" continua e nenhuma pergunta abre antes da escolha", async () => {
+    fake.templates = [makeTemplate(), { ...makeTemplate(), id: "ffffffff-0000-4000-8000-000000000008", name: "Saída do equipamento" }];
+    renderOs(<ChecklistPanel order={makeOrder()} />);
+    expect(await screen.findByRole("option", { name: "Escolha um modelo" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "O equipamento liga?" })).toBeNull();
   });
 
   it("FIX-O11C: só modelos desativados = nenhum a escolher; quem edita vê o caminho para reativar", async () => {
     fake.templates = [{ ...makeTemplate(), active: false }];
     renderOs(<ChecklistPanel order={makeOrder()} />);
-    expect(await screen.findByText(/Nenhum modelo de checklist cadastrado/u)).toBeInTheDocument();
+    // FIX-O12E (T-O11-12 c): há modelo (desativado): o texto não diz "cadastrado".
+    expect(await screen.findByText(/Nenhum modelo de checklist ativo/u)).toBeInTheDocument();
+    expect(screen.queryByText(/Nenhum modelo de checklist cadastrado/u)).toBeNull();
     expect(screen.getByRole("link", { name: "Crie ou reative um modelo" })).toHaveAttribute("href", "/dashboard/ordens-de-servico/modelos-de-checklist");
   });
 
@@ -99,7 +110,13 @@ describe("ChecklistPanel — checklist da OS (F5-E5)", () => {
     mocks.access.options = { denyActions: [["service_orders", "edit"]] };
     fake.templates = [];
     renderOs(<ChecklistPanel order={makeOrder()} />);
+    // FIX-O12E (T-O11-12 b): sem permissão o painel não busca modelos e já está no estado estável (sem "Carregando"); só então
+    // afirma a ausência do link e do seletor (antes passava ainda no carregamento, pelo motivo errado).
+    expect(await screen.findByText("Nenhum checklist foi respondido nesta OS.")).toBeInTheDocument();
+    expect(screen.queryByText(/Carregando os modelos de checklist/u)).toBeNull();
     expect(screen.queryByRole("link", { name: "Crie ou reative um modelo" })).toBeNull();
+    expect(screen.queryByLabelText("Modelo de checklist")).toBeNull();
+    expect(mockedApi.get).not.toHaveBeenCalledWith("/api/service-orders/checklist-templates", expect.anything());
   });
 
   it("FIX-O11C: item obrigatório vem marcado e a recusa do servidor aparece em português", async () => {

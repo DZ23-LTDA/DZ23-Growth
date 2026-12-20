@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createServiceOrderModule, inMemoryServiceOrderBackend, ServiceOrderError } from '../api/src/service-orders/index.js';
 import { MemoryServiceOrderStorage, serviceOrderContext } from './helpers/service-order-sintetico.js';
+
+import type { CapturedAudit } from './helpers/service-order-sintetico.js';
 
 /*
  * F5-E1: checklist da OS — modelos por empresa (itens `sim_nao | texto | numero`) e respostas por OS com quem e quando.
@@ -22,7 +24,7 @@ function fixture() {
   const module = createServiceOrderModule({ backend, storage: new MemoryServiceOrderStorage(), clock });
   const ctx = (actor = 'dono-1', options: { ownOnly?: boolean; scope?: typeof SCOPE } = {}) =>
     serviceOrderContext(options.scope ?? SCOPE, actor, { ownOnly: options.ownOnly ?? false });
-  return { clock, module, ctx };
+  return { clock, module, ctx, backend };
 }
 
 const template = {
@@ -138,7 +140,7 @@ describe('FIX-O11C: editar, reordenar, desativar o modelo e item obrigatório', 
     expect((await module.checklist.updateTemplate(ctx(), created.id, { active: true })).active).toBe(true);
   });
 
-  it('edição inválida (vazia, sem itens, chave repetida, active não booleano) → 422; modelo alheio ou inexistente → 422 NOT_FOUND; "só os seus" → 403', async () => {
+  it('edição inválida (vazia, sem itens, chave repetida, active não booleano) → 422; modelo alheio ou inexistente → 404 UNKNOWN; "só os seus" → 403', async () => {
     const { module, ctx } = fixture();
     const created = await module.checklist.createTemplate(ctx(), template);
     const foreign = await module.checklist.createTemplate(ctx('dono-1', { scope: OTHER }), template);
@@ -148,8 +150,9 @@ describe('FIX-O11C: editar, reordenar, desativar o modelo e item obrigatório', 
     expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, { name: ' ' }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
     expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, { active: 'nao' as unknown as boolean }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
     expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, { items: [{ key: 'a', label: 'A', type: 'texto', required: 'sim' as unknown as boolean }] }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
-    expect(await codeOf(module.checklist.updateTemplate(ctx(), foreign.id, { active: false }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
-    expect(await codeOf(module.checklist.updateTemplate(ctx(), 'nao-e-uuid', { active: false }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
+    // FIX-O12D (T-O11-07): o modelo do CAMINHO que não existe vira 404 (código próprio); o 422 fica para o modelo do corpo do checklist da OS.
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), foreign.id, { active: false }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN');
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), 'nao-e-uuid', { active: false }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN');
     expect(await codeOf(module.checklist.updateTemplate(ctx('tecnico-1', { ownOnly: true }), created.id, { active: false }))).toBe('ACCESS_OWN_ONLY');
   });
 
@@ -172,5 +175,65 @@ describe('FIX-O11C: editar, reordenar, desativar o modelo e item obrigatório', 
     // Já respondido antes: responder só a observação depois vale.
     const later = await module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'obs', value: 'riscado' }] });
     expect(later.checklist.map((row) => row.itemKey)).toEqual(['liga', 'obs']);
+  });
+});
+
+/*
+ * FIX-O12D (triagem O11, lote 3): trava de leitura na edição do modelo (T-O11-05), trilha com os dois lados (T-O11-06 a)
+ * e recusa que lista TODOS os obrigatórios que faltam (T-O11-06 b).
+ */
+describe('FIX-O12D: edição do modelo travada, trilha completa e obrigatórios faltantes de uma vez', () => {
+  it('T-O11-05: só a edição do modelo lê com trava (lock: true); responder o checklist não trava o modelo', async () => {
+    const { module, ctx, backend } = fixture();
+    const created = await module.checklist.createTemplate(ctx(), template);
+    const spy = vi.spyOn(backend.repository, 'findTemplate');
+    await module.checklist.updateTemplate(ctx(), created.id, { name: 'Outro nome SINTETICO' });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]![3]).toEqual({ lock: true });
+    spy.mockClear();
+    const { order } = await module.orders.open(ctx(), { customerPartyId: CUSTOMER, reportedIssue: 'Defeito SINTETICO' }, 'chave-checklist-0020-sintetico');
+    await module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'liga', value: true }] });
+    expect(spy).toHaveBeenCalled();
+    for (const call of spy.mock.calls) expect(call[3]?.lock ?? false).toBe(false);
+  });
+
+  it('T-O11-06 (a): a trilha da edição grava nome, ativo e itens (chave, tipo, obrigatório) nos dois lados', async () => {
+    const { module, ctx: plain } = fixture();
+    const audits: CapturedAudit[] = [];
+    const ctx = serviceOrderContext(SCOPE, 'dono-1', { ownOnly: false, audits });
+    const created = await module.checklist.createTemplate(plain(), { name: 'Trilha SINTETICO', items: [{ key: 'a', label: 'Texto muito longo A', type: 'texto' }, { key: 'b', label: 'B', type: 'sim_nao' }] });
+    await module.checklist.updateTemplate(ctx, created.id, {
+      name: 'Trilha nova SINTETICO', items: [{ key: 'a', label: 'Texto muito longo A', type: 'texto', required: true }, { key: 'b', label: 'B', type: 'numero' }],
+    });
+    const event = audits.map((audit) => audit.event).find((candidate) => candidate.action === 'service_orders.checklist_template_updated');
+    expect(event?.before).toEqual({
+      name: 'Trilha SINTETICO', active: true, itemCount: 2,
+      items: [{ key: 'a', type: 'texto', required: false }, { key: 'b', type: 'sim_nao', required: false }],
+    });
+    expect(event?.after).toEqual({
+      name: 'Trilha nova SINTETICO', active: true, itemCount: 2,
+      items: [{ key: 'a', type: 'texto', required: true }, { key: 'b', type: 'numero', required: false }],
+    });
+  });
+
+  it('T-O11-06 (b): salvar com três obrigatórios faltando → 422 lista as três chaves e os rótulos (até 5), não só a primeira', async () => {
+    const { module, ctx } = fixture();
+    const created = await module.checklist.createTemplate(ctx(), {
+      name: 'Três SINTETICO',
+      items: [{ key: 'a', label: 'Item A', type: 'texto', required: true }, { key: 'b', label: 'Item B', type: 'sim_nao', required: true }, { key: 'c', label: 'Item C', type: 'numero', required: true }, { key: 'd', label: 'Item D', type: 'texto' }],
+    });
+    const { order } = await module.orders.open(ctx(), { customerPartyId: CUSTOMER, reportedIssue: 'Defeito SINTETICO' }, 'chave-checklist-0021-sintetico');
+    let error: unknown;
+    try {
+      await module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'd', value: 'x' }] });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ServiceOrderError);
+    const failure = error as ServiceOrderError;
+    expect(failure.code).toBe('SERVICE_ORDER_CHECKLIST_ANSWER_INVALID');
+    expect(failure.statusCode).toBe(422);
+    expect(failure.details).toMatchObject({ itemKey: 'a', required: true, missingKeys: ['a', 'b', 'c'] });
+    expect(failure.message).toContain('"Item A", "Item B", "Item C"');
   });
 });

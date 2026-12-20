@@ -247,7 +247,7 @@ describe("ReceiptForm — conferência, divergências e entrada no estoque (F5-F
     expect(server.count("POST", /\/confirm$/u)).toBe(1);
   });
 
-  it("FIX-O11A: \"é outra compra\" registra a decisão (motivo) para a nota e este recebimento; depois confirma de novo", async () => {
+  it("FIX-O11A: \"é outra compra\" registra a decisão (motivo) para a nota e este recebimento; depois confirma de novo (segundo POST de confirm)", async () => {
     const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
     setup(receipt);
     server.failNext("POST", /\/confirm$/u, openNoteError());
@@ -263,6 +263,28 @@ describe("ReceiptForm — conferência, divergências e entrada no estoque (F5-F
     await waitFor(() => expect(server.count("POST", /receipt-note-dismissals$/u)).toBe(1));
     expect(server.last("POST", /receipt-note-dismissals$/u)?.arg).toMatchObject({ receivedDocumentId: NOTE, receiptIds: [receipt.id] });
     await waitFor(() => expect(within(dialog).queryByRole("region", { name: "Nota com conta a pagar já lançada" })).toBeNull());
+    // FIX-O12E (T-O11-10 c): depois do registro, confirmar de novo vai ao POST de confirm (sem erro desta vez).
+    expect(server.count("POST", /\/confirm$/u)).toBe(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    await waitFor(() => expect(server.count("POST", /\/confirm$/u)).toBe(2));
+    expect(within(dialog).queryByRole("region", { name: "Nota com conta a pagar já lançada" })).toBeNull();
+  });
+
+  it("FIX-O12E: nota sem total (perfil sem custo ou total inválido) não mostra valor na lista", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt);
+    server.failNext("POST", /\/confirm$/u, apiError(409, "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE", "nota com conta", {
+      receiptId: "x", openNotes: [{ id: NOTE, accessKey: "35261211222333000181550010000000011000000011", issuedAt: "2026-12-08T12:00:00.000Z",
+        payableDocumentId: "ffffffff-0000-4000-8000-0000000000f4", totalCents: null }],
+    }));
+    const preview = await openPreview();
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    const panel = await within(dialog).findByRole("region", { name: "Nota com conta a pagar já lançada" });
+    const notes = within(panel).getByRole("list", { name: "Notas deste fornecedor com conta a pagar" });
+    expect(within(notes).getByText(/emitida em 08\/12\/2026/u)).toBeInTheDocument();
+    expect(within(notes).queryByText(/R\$/u)).toBeNull();
   });
 
   it("perfil sem custo: a prévia não mostra custo nem custo médio", async () => {

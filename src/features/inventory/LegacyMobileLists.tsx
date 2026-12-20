@@ -66,7 +66,7 @@ export function InventoryMovementMobileList({ movements, productName }: {
             <div><p className="font-medium">{productName(movement.productId)}</p><p className="text-xs text-muted-foreground">{new Date(movement.createdAt).toLocaleString("pt-BR")}</p></div>
             <Badge variant="outline">{movement.type}</Badge>
           </div>
-          <p className="mt-3 text-sm"><span className="text-muted-foreground">Quantidade:</span> <strong>{movement.quantity}</strong></p>
+          <p className="mt-3 text-sm"><span className="text-muted-foreground">Quantidade:</span> <strong>{movement.quantity ?? "—"}</strong></p>
           {movement.reason && <p className="mt-1 text-sm text-muted-foreground">{movement.reason}</p>}
         </article>
       ))}

@@ -188,7 +188,8 @@ export interface ServiceOrderRepository<Tx> {
   listEvents(tx: Tx, scope: ServiceOrderScope, orderId: string): Promise<EventRow[]>;
   insertTemplate(tx: Tx, scope: ServiceOrderScope, row: TemplateRow): Promise<void>;
   listTemplates(tx: Tx, scope: ServiceOrderScope): Promise<TemplateRow[]>;
-  findTemplate(tx: Tx, scope: ServiceOrderScope, id: string): Promise<TemplateRow | null>;
+  /** FIX-O12D (T-O11-05): `lock: true` lê com `FOR UPDATE` — só a edição do modelo usa (duas edições simultâneas não perdem uma à outra). */
+  findTemplate(tx: Tx, scope: ServiceOrderScope, id: string, options?: { lock?: boolean }): Promise<TemplateRow | null>;
   /** FIX-O11C: grava nome, itens e ativo do modelo (a linha já vem mesclada pelo serviço). */
   updateTemplate(tx: Tx, scope: ServiceOrderScope, row: TemplateRow, updatedBy: string, updatedAt: string): Promise<void>;
   upsertAnswers(tx: Tx, scope: ServiceOrderScope, rows: readonly AnswerRow[]): Promise<void>;
@@ -604,11 +605,12 @@ export class PostgresServiceOrderRepository implements ServiceOrderRepository<Da
     return rows.map((row) => this.templateFrom(row));
   }
 
-  async findTemplate(tx: DatabaseTransaction, scope: ServiceOrderScope, id: string): Promise<TemplateRow | null> {
+  async findTemplate(tx: DatabaseTransaction, scope: ServiceOrderScope, id: string, options: { lock?: boolean } = {}): Promise<TemplateRow | null> {
     if (!UUID.test(id)) return null;
+    const lock = options.lock === true ? sql` FOR UPDATE OF t` : sql``;
     const [row] = await this.rows<{ id: string; name: string; active: boolean; items: unknown; created_by: string; created_at: string }>(tx, sql`
       SELECT t.id::text AS id, t.name, t.active, t.items, t.created_by, ${iso('t.created_at')} AS created_at
-        FROM public.service_order_checklist_templates AS t WHERE ${scoped('t', scope)} AND t.id = ${id}::uuid`);
+        FROM public.service_order_checklist_templates AS t WHERE ${scoped('t', scope)} AND t.id = ${id}::uuid${lock}`);
     return row ? this.templateFrom(row) : null;
   }
 

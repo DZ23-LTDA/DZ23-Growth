@@ -38,8 +38,11 @@ export type InventoryLotsBackend<Tx> = {
   transaction<T>(scope: InventoryScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
-  /** FIX-O11A (REQ-F5-025): contagens cegas ativas dos depósitos. Ausente (memória): nenhuma. */
-  blindCounts?: BlindCountsReader<Tx>;
+  /**
+   * FIX-O11A (REQ-F5-025): contagens cegas ativas dos depósitos. FIX-O12B (T-O11-08): obrigatória — a memória declara "nenhuma"
+   * de propósito; se faltar mesmo assim (composição que burle o tipo), o recorte esconde tudo de quem não aprova.
+   */
+  blindCounts: BlindCountsReader<Tx>;
 };
 
 export function postgresInventoryLotsBackend(database: DatabaseService): InventoryLotsBackend<LedgerSqlClient> {
@@ -61,6 +64,8 @@ export function inMemoryInventoryLotsBackend(repository = new InMemoryLotReposit
     allLocations: (tx, scope) => repository.ledger.allLocations(tx, scope),
     transaction: (_scope, work) => repository.transaction(work),
     auditTransaction: () => undefined,
+    // Em memória não há contagem cega (o teste que precisa dela injeta a sua): declarado, não omitido (FIX-O12B, T-O11-08).
+    blindCounts: async () => [],
     memory: repository,
   };
 }
@@ -192,8 +197,9 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
 
   /** FIX-O11A (REQ-F5-025): o recorte da contagem cega dos depósitos que a pessoa vê (quem aprova e o dono: nada some). */
   // As contagens de TODOS os depósitos da empresa (triagem O10, I1-b): a linha só aparece se o depósito for visível.
-  const blindOf = (request: FastifyRequest, session: Session, visibleLocationIds: readonly string[]) => backend.transaction(session.scope, async (tx) => (
-    visibleLocationIds.length === 0 ? blindScopeFor(request, backend.blindCounts, tx, session.scope, [])
+  // FIX-O12B (T-O11-08): o parâmetro só diz SE a pessoa vê algum depósito (a lista lida é sempre a da empresa inteira).
+  const blindOf = (request: FastifyRequest, session: Session, hasVisibleLocations: boolean) => backend.transaction(session.scope, async (tx) => (
+    !hasVisibleLocations ? blindScopeFor(request, backend.blindCounts, tx, session.scope, [])
       : blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.allLocations(tx, session.scope)).map((location) => location.id))));
 
   app.get('/api/inventory/v2/lots', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
@@ -205,7 +211,7 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
       ...(query.productId ? { productId: query.productId.toLowerCase() } : {}), ...(query.locationId ? { locationId: query.locationId.toLowerCase() } : {}),
       ...(query.expiringBefore ? { expiringBefore: query.expiringBefore } : {}),
     });
-    const blind = await blindOf(request, session, locationIds);
+    const blind = await blindOf(request, session, locationIds.length > 0);
     const items = result.items.map((item) => (blind.hides(item.locationId, item.productId)
       ? withoutFields(item, ['onHandMilli', 'reservedMilli', 'blockedMilli', 'availableMilli']) : item));
     return successResponse({ items, page: query.page, pageSize: query.pageSize, total: result.total, ...(blind.active ? { blindCountActive: true } : {}) }, request.id);
@@ -216,7 +222,7 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
     const query = alertsQuery.parse(request.query ?? {});
     const locationIds = await visibleLocationIds(request, session);
     const result = await service.expiryAlerts(session.scope, { locationIds, limit: query.limit });
-    const blind = await blindOf(request, session, locationIds);
+    const blind = await blindOf(request, session, locationIds.length > 0);
     if (!blind.active) return successResponse(result, request.id);
     // O saldo do alerta soma os depósitos que a pessoa vê: some quando o produto está em contagem cega em algum deles.
     return successResponse({ ...result, alerts: result.alerts.map((alert) => (blind.hidesCompany(alert.productId) ? withoutFields(alert, ['onHandMilli']) : alert)),

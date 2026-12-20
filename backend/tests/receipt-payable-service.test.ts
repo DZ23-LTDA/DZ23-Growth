@@ -4,7 +4,8 @@ import { InMemoryFinanceLedgerRepository } from '../api/src/finance/ledger/index
 import { InMemoryFinancePartyReader } from '../api/src/finance/ledger/ledger.service.js';
 import { InMemoryFinanceSetupRepository } from '../api/src/finance/setup/index.js';
 import {
-  InMemoryPayableNoteStore, InMemoryPurchasePayableRepository, PURCHASE_PAYABLE_ERRORS, PurchasePayableError, ReceiptPayableService, noteNumberOf, payableInstallments, termsFor,
+  InMemoryPayableNoteStore, InMemoryPurchasePayableRepository, PURCHASE_PAYABLE_ERRORS, PurchasePayableError, ReceiptPayableService, inMemoryPayablesBackend, noteNumberOf,
+  payableInstallments, purchaseReceiptEffects, termsFor,
 } from '../api/src/purchases/payables/index.js';
 import { P, PURCHASE_OTHER_SCOPE, PURCHASE_SCOPE } from './helpers/purchase-fixtures.js';
 import { NOTE_CX_TOTAL_CENTS, NOTE_THREE_TOTAL_CENTS, confirmedReceipt, payableFixture } from './helpers/purchase-payable-fixtures.js';
@@ -258,5 +259,27 @@ describe('F5-C4: categoria e auditoria', () => {
     expect(error).toBeInstanceOf(PurchasePayableError);
     expect(error).toMatchObject({ code: 'PURCHASE_PAYABLE_RECEIPT_NOT_CONFIRMED', statusCode: 409, details: { status: 'rascunho' } });
     expect(await ledger.findDocumentsByOrigin(undefined, PURCHASE_SCOPE, ['compra'], confirmedReceipt().id)).toEqual([]);
+  });
+});
+
+describe('FIX-O12C (T-O11-09): a porta do confirm não liga sem a loja do caminho inverso', { timeout: 30_000 }, () => {
+  it('montar purchaseReceiptEffects SEM openReceipts → erro de configuração (a guarda "uma conta por compra" não fica desligada em silêncio)', () => {
+    // @ts-expect-error -- o tipo já exige `openReceipts`; a prova é que JS solto ou uma composição futura também falha ao montar.
+    expect(() => purchaseReceiptEffects(inMemoryPayablesBackend())).toThrow(/openReceipts/u);
+    // @ts-expect-error -- idem: `openReceipts` presente mas indefinido.
+    expect(() => purchaseReceiptEffects(inMemoryPayablesBackend(), { openReceipts: undefined })).toThrow(/openReceipts/u);
+  });
+
+  it('com a loja em memória: a nota do fornecedor com conta da F4 aparece na guarda e o confirm recusa (409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE)', async () => {
+    const f = await payableFixture();
+    expect(f.effects.openReceipts).toBeDefined();
+    const notePayable = 'f0000000-0000-4000-8000-0000000000f9';
+    expect(await f.notes.setPayable(undefined, PURCHASE_SCOPE, XP.docCx, notePayable)).toBe(true);
+    const open = await f.effects.openNotePayables(undefined, PURCHASE_SCOPE, { receiptId: 'aa000000-0000-4000-8000-000000000009', supplierPartyId: P.supplierA,
+      at: '2027-03-10T12:00:00.000Z' });
+    expect(open).toEqual([expect.objectContaining({ id: XP.docCx, payableDocumentId: notePayable })]);
+    const line = { orderLineId: null, productId: XP.productCopo, qtyMilli: 1000, purchaseUnit: 'UN', conversionFactor4: 10_000, unitPriceCents: 500, discountCents: 0,
+      ipiCents: 0, icmsStCents: 0 };
+    expect(await errorOf(f.manualReceipt({ lines: [line] }))).toMatchObject({ code: 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE', statusCode: 409 });
   });
 });

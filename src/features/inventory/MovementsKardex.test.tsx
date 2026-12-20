@@ -81,6 +81,30 @@ describe("Movimentos do estoque — kardex com custo (F5-F2)", () => {
     expect(cells[6]).toHaveTextContent("Oculto (contagem cega)");
     expect(cells[7]).toHaveTextContent("Oculto (contagem cega)");
   });
+  // FIX-O12E (T-O11-11): o valor ausente por contagem cega não pode parecer "zero" ("—"); sem contagem cega e sem custo visível segue "—".
+  it("contagem cega: a coluna Valor e o detalhe dizem \"Oculto (contagem cega)\", não \"—\"", async () => {
+    const { inQtyMilli: _a, outQtyMilli: _b, resultingCompanyQtyMilli: _c, valueCents: _d, resultingValueCents: _e, averageUnitCost: _f, ...rest } = movementRow();
+    setup({ movements: [{ ...rest, blindCount: true }] });
+    const user = userEvent.setup();
+    const row = await screen.findByRole("row", { name: /Café torrado/u });
+    expect(within(row).getAllByRole("cell")[8]).toHaveTextContent("Oculto (contagem cega)");
+    await user.click(within(row).getByRole("button", { name: /Detalhes do movimento de Café torrado/u }));
+    const panel = await screen.findByRole("dialog", { name: "Detalhe do movimento" });
+    expect(within(panel).getByText("Valor do movimento").nextElementSibling).toHaveTextContent("Oculto (contagem cega)");
+    expect(within(panel).getByText("Valor em estoque depois (empresa)").nextElementSibling).toHaveTextContent("Oculto (contagem cega)");
+  });
+
+  it("sem contagem cega e sem valor no movimento (custo não informado) a coluna Valor e o detalhe seguem com \"—\"", async () => {
+    setup({ movements: [movementRow({ valueCents: undefined, resultingValueCents: undefined, averageUnitCost: undefined })] });
+    const user = userEvent.setup();
+    const row = await screen.findByRole("row", { name: /Café torrado/u });
+    expect(within(row).getAllByRole("cell")[8]).toHaveTextContent("—");
+    await user.click(within(row).getByRole("button", { name: /Detalhes do movimento de Café torrado/u }));
+    const panel = await screen.findByRole("dialog", { name: "Detalhe do movimento" });
+    expect(within(panel).getByText("Valor do movimento").nextElementSibling).toHaveTextContent("—");
+    expect(panel.textContent ?? "").not.toMatch(/Oculto/u);
+  });
+
   it("o custo médio depois do movimento só aparece no detalhe, com 4 casas", async () => {
     setup();
     const user = userEvent.setup();

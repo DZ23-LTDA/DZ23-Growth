@@ -64,7 +64,7 @@ export function MovementsKardex() {
     { id: "saldo", header: "Saldo da empresa", className: "text-right tabular-nums", cell: (row) => (row.resultingCompanyQtyMilli === undefined ? "Oculto (contagem cega)" : formatQty(row.resultingCompanyQtyMilli, unitOf(row.productId))) },
     ...(costVisible ? [{
       id: "valor", header: "Valor", className: "text-right tabular-nums",
-      cell: (row: MovementRow) => (row.valueCents === undefined ? "—" : formatMoney(row.valueCents)),
+      cell: (row: MovementRow) => (row.valueCents === undefined ? (row.blindCount ? BLIND_COUNT_LABEL : "—") : formatMoney(row.valueCents)),
     } satisfies DataTableColumn<MovementRow>] : []),
     {
       id: "acoes", header: "Ações",
@@ -128,9 +128,9 @@ function MovementDetail({ row, costVisible, productName, locationName, unitOf }:
     ...(row.reason ? [["Motivo", row.reason] as [string, ReactNode]] : []),
     ...(row.reversesMovementId ? [["Estorno de", "Este movimento desfaz outro lançamento."] as [string, ReactNode]] : []),
     ...(costVisible ? [
-      ["Valor do movimento", row.valueCents === undefined ? "—" : formatMoney(row.valueCents)] as [string, ReactNode],
-      ["Valor em estoque depois (empresa)", row.resultingValueCents === undefined ? "—" : formatMoney(row.resultingValueCents)] as [string, ReactNode],
-      ["Custo médio depois do movimento", row.averageUnitCost === undefined ? "—" : formatUnitCost(row.averageUnitCost)] as [string, ReactNode],
+      ["Valor do movimento", row.valueCents === undefined ? (row.blindCount ? BLIND_COUNT_LABEL : "—") : formatMoney(row.valueCents)] as [string, ReactNode],
+      ["Valor em estoque depois (empresa)", row.resultingValueCents === undefined ? (row.blindCount ? BLIND_COUNT_LABEL : "—") : formatMoney(row.resultingValueCents)] as [string, ReactNode],
+      ["Custo médio depois do movimento", row.averageUnitCost === undefined ? (row.blindCount ? BLIND_COUNT_LABEL : "—") : formatUnitCost(row.averageUnitCost)] as [string, ReactNode],
     ] : []),
   ];
   return (

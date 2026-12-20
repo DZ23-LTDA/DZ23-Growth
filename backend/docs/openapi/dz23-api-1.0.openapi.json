@@ -188297,7 +188297,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128) }. Numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed). FIX-O11A (caminho inverso): com confirm { previewHash, acceptedDivergenceIds } o recebimento manual EM CONFERÊNCIA é confirmado (a mercadoria entra no estoque, regras do confirm: prévia, aceite com purchases.approve) e ligado à nota na mesma transação; nota que já virou conta pela F4 → o recebimento usa a conta da nota (nenhuma conta nova); confirmed: true na resposta. É o caminho que o 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE do confirm aponta.",
+        "description": "Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128), confirm? { previewHash (64 hex), acceptedDivergenceIds } }. Sem confirm, numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed). FIX-O11A (caminho inverso): com confirm { previewHash, acceptedDivergenceIds } o recebimento manual EM CONFERÊNCIA é confirmado (a mercadoria entra no estoque, regras do confirm: prévia, aceite com purchases.approve) e ligado à nota na mesma transação; nota que já virou conta pela F4 → o recebimento usa a conta da nota (nenhuma conta nova); confirmed: true na resposta. É o caminho que o 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE do confirm aponta.",
         "security": [
           {
             "bearerAuth": []
@@ -188557,11 +188557,11 @@
             }
           },
           "409": {
-            "description": "409: Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida; com confirm, as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4)",
+            "description": "409: Sem confirm: recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida. Com confirm (o recebimento em conferência é o caso esperado, não erro): as mesmas recusas da nota e da chave, mais as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4, recebimento que não está em conferência)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida; com confirm, as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4)",
+                  "description": "409: Sem confirm: recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida. Com confirm (o recebimento em conferência é o caso esperado, não erro): as mesmas recusas da nota e da chave, mais as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4, recebimento que não está em conferência)",
                   "type": "object",
                   "required": [
                     "success",
@@ -214338,7 +214338,7 @@
         "tags": [
           "Ordens de serviço"
         ],
-        "description": "Nome, itens (a ordem do vetor é a da tela; required marca o item obrigatório) e/ou ativo (false desativa: some da escolha na OS, mas as respostas já dadas ficam). Cadastro da empresa: \"só os seus\" recebe 403.",
+        "description": "Nome, itens (a ordem do vetor é a da tela; required marca o item obrigatório) e/ou ativo (false desativa: some da escolha na OS, mas as respostas já dadas ficam). Cadastro da empresa: \"só os seus\" recebe 403; modelo inexistente ou de outra empresa recebe 404.",
         "security": [
           {
             "bearerAuth": []
@@ -214550,12 +214550,12 @@
               }
             }
           },
-          "422": {
-            "description": "422: Modelo de checklist fora das regras, sem nada para mudar ou de outra empresa",
+          "404": {
+            "description": "404: Modelo de checklist não encontrado nesta empresa (id inexistente ou de outra empresa)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "422: Modelo de checklist fora das regras, sem nada para mudar ou de outra empresa",
+                  "description": "404: Modelo de checklist não encontrado nesta empresa (id inexistente ou de outra empresa)",
                   "type": "object",
                   "required": [
                     "success",
@@ -214582,8 +214582,63 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID",
-                            "SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND"
+                            "SERVICE_ORDER_CHECKLIST_TEMPLATE_UNKNOWN"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Modelo de checklist fora das regras ou sem nada para mudar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Modelo de checklist fora das regras ou sem nada para mudar",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID"
                           ]
                         },
                         "message": {
@@ -216964,11 +217019,11 @@
             }
           },
           "422": {
-            "description": "422: Modelo de checklist de outra empresa ou resposta fora do tipo do item",
+            "description": "422: Modelo de checklist de outra empresa, resposta fora do tipo do item ou item obrigatório sem resposta (a mensagem lista até 5 itens)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "422: Modelo de checklist de outra empresa ou resposta fora do tipo do item",
+                  "description": "422: Modelo de checklist de outra empresa, resposta fora do tipo do item ou item obrigatório sem resposta (a mensagem lista até 5 itens)",
                   "type": "object",
                   "required": [
                     "success",

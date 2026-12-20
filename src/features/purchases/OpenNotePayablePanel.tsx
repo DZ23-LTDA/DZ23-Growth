@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -37,7 +37,7 @@ function shortKey(accessKey: string): string {
 export function OpenNotePayablePanel({ receiptId, previewHash, acceptedDivergenceIds, info, onLinked, onDismissed }: OpenNotePayablePanelProps) {
   const link = useLinkReceiptNote();
   const dismiss = useDismissReceiptNote();
-  const keeper = useRef(createIdempotencyKeeper("compra-confirma-e-liga"));
+  const [keeper] = useState(() => createIdempotencyKeeper("compra-confirma-e-liga"));
   const [error, setError] = useState<PurchaseErrorInfo | null>(null);
   const [asking, setAsking] = useState(false);
   const busy = link.isPending || dismiss.isPending;
@@ -46,10 +46,10 @@ export function OpenNotePayablePanel({ receiptId, previewHash, acceptedDivergenc
     setError(null);
     try {
       await link.mutateAsync({
-        receiptId, receivedDocumentId: noteId, idempotencyKey: keeper.current.keyFor(`${receiptId}|${noteId}|${previewHash}|${acceptedDivergenceIds.join(",")}`),
+        receiptId, receivedDocumentId: noteId, idempotencyKey: keeper.keyFor(`${receiptId}|${noteId}|${previewHash}|${acceptedDivergenceIds.join(",")}`),
         confirm: { previewHash, acceptedDivergenceIds },
       });
-      keeper.current.reset();
+      keeper.reset();
       toast.success("Entrada confirmada e ligada à nota. A conta a pagar é a da nota: nenhuma conta nova.");
       onLinked();
     } catch (failure) {

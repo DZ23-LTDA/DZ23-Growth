@@ -216,7 +216,8 @@ export class InMemoryServiceOrderRepository implements ServiceOrderRepository<In
     return this.state.templates.filter(inScope(scope)).sort((left, right) => byText(left.name, right.name) || byText(left.id, right.id)).map(strip);
   }
 
-  async findTemplate(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, id: string): Promise<TemplateRow | null> {
+  // `options.lock` (FIX-O12D): a memória não tem trava de linha; o parâmetro só mantém a mesma assinatura do repositório real.
+  async findTemplate(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, id: string, _options?: { lock?: boolean }): Promise<TemplateRow | null> {
     const row = this.state.templates.find((template) => inScope(scope)(template) && template.id === id);
     return row ? strip(row) : null;
   }

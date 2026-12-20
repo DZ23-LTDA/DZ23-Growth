@@ -85,6 +85,44 @@ describe('JUNCAO-O11: item obrigatório do checklist em branco impede concluir a
     expect((await module.orders.transition(ctx(), order.id, 'concluida')).order.status).toBe('concluida');
   });
 
+  // FIX-O12D (T-O11-04): a resposta só vale para o item se o TIPO guardado for o do modelo atual.
+  it('FIX-O12D: modelo editado trocando o TIPO do item obrigatório (sim_nao → numero): a resposta antiga não vale; responder de novo no tipo novo libera', async () => {
+    const { module, ctx, ready } = fixture();
+    await ready;
+    const template = await module.checklist.createTemplate(ctx(), { name: 'Tipo SINTETICO', items: [{ key: 'liga', label: 'O equipamento liga?', type: 'sim_nao' }] });
+    const { order } = await module.orders.open(ctx(), { customerPartyId: CUSTOMER, reportedIssue: 'Defeito SINTETICO' }, 'chave-jo11-0005-sintetico');
+    await module.checklist.answer(ctx(), order.id, { templateId: template.id, answers: [{ itemKey: 'liga', value: true }] });
+    await module.checklist.updateTemplate(ctx(), template.id, { items: [{ key: 'liga', label: 'Quantos volts?', type: 'numero', required: true }] });
+    await module.orders.transition(ctx(), order.id, 'em_execucao');
+    const refused = await failure(module.orders.transition(ctx(), order.id, 'aguardando_aceite'));
+    expect(refused).toBeInstanceOf(ServiceOrderError);
+    expect((refused as ServiceOrderError).code).toBe('SERVICE_ORDER_CHECKLIST_REQUIRED_PENDING');
+    expect((refused as ServiceOrderError).statusCode).toBe(409);
+    expect((refused as ServiceOrderError).message).toBe('Responda no checklist o item obrigatório "Quantos volts?" antes de concluir a ordem de serviço.');
+    expect((refused as ServiceOrderError).details).toEqual({ pending: [{ templateId: template.id, templateName: 'Tipo SINTETICO', itemKey: 'liga', label: 'Quantos volts?' }], pendingCount: 1 });
+    expect((await module.orders.get(ctx(), order.id)).status).toBe('em_execucao');
+
+    await module.checklist.answer(ctx(), order.id, { templateId: template.id, answers: [{ itemKey: 'liga', value: '127' }] });
+    await module.orders.transition(ctx(), order.id, 'aguardando_aceite');
+    expect((await module.orders.transition(ctx(), order.id, 'concluida')).order.status).toBe('concluida');
+  });
+
+  it('FIX-O12D: ao salvar o checklist, a resposta de tipo antigo também não cobre o obrigatório (422 com a chave pendente)', async () => {
+    const { module, ctx, ready } = fixture();
+    await ready;
+    const template = await module.checklist.createTemplate(ctx(), {
+      name: 'Tipo salvar SINTETICO', items: [{ key: 'liga', label: 'O equipamento liga?', type: 'sim_nao' }, { key: 'obs', label: 'Observação', type: 'texto' }],
+    });
+    const { order } = await module.orders.open(ctx(), { customerPartyId: CUSTOMER, reportedIssue: 'Defeito SINTETICO' }, 'chave-jo11-0006-sintetico');
+    await module.checklist.answer(ctx(), order.id, { templateId: template.id, answers: [{ itemKey: 'liga', value: true }] });
+    await module.checklist.updateTemplate(ctx(), template.id, {
+      items: [{ key: 'liga', label: 'Quantos volts?', type: 'numero', required: true }, { key: 'obs', label: 'Observação', type: 'texto' }],
+    });
+    const refused = await failure(module.checklist.answer(ctx(), order.id, { templateId: template.id, answers: [{ itemKey: 'obs', value: 'riscado' }] }));
+    expect((refused as ServiceOrderError).code).toBe('SERVICE_ORDER_CHECKLIST_ANSWER_INVALID');
+    expect((refused as ServiceOrderError).details).toMatchObject({ itemKey: 'liga', missingKeys: ['liga'] });
+  });
+
   it('modelo desativado não trava; OS sem checklist começado não trava (a OS não guarda modelo na abertura)', async () => {
     const { module, ctx, ready } = fixture();
     await ready;

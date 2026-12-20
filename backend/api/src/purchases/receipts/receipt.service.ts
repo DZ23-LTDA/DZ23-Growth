@@ -24,7 +24,7 @@ import type { PurchaseActorContext, PurchaseOrderStatus, PurchaseReadContext, Pu
 import type { ReceiptBackend } from './receipt.backend.js';
 import type {
   ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
-  ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
+  ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
 } from './receipt.types.js';
 
 /**
@@ -34,6 +34,8 @@ import type {
  * aceitar divergência = `approve` (no confirm); cancelar rascunho/em conferência = `delete`.
  *
  * `confirm` — uma transação, travas na ordem T1–T7 da ADR-0007 §2.9:
+ *   T0 (FIX-O12C, só com a guarda do caminho inverso ligada) as notas recebidas candidatas do fornecedor `FOR UPDATE` (ordem de
+ *      id), lidas a partir do recebimento SEM trava — nota antes de recebimento, a mesma ordem do vínculo, da F4 e do XML;
  *   T1 `purchase_receipts FOR UPDATE` (o portão): reconfere versão/`previewHash`, aceite e divergências;
  *   T2–T5 UMA chamada a `StockLedgerPort.post` com um `purchase_receipt` por linha (lote novo por `newLot`, valor = custo de
  *      aquisição rateado, `effectKey = purchase-receipt:<recebimento>:<linha>`);
@@ -341,6 +343,12 @@ export class PurchaseReceiptService<Tx = unknown> {
    * travada). `linkNote`: a nota a que o recebimento vai ser ligado NA MESMA transação — com conta (a da F4), o recebimento usa a
    * conta da nota (nenhuma conta nova) e o caminho inverso não recusa; sem conta, a conta nasce como no confirm normal e só as
    * OUTRAS notas com conta seguram.
+   *
+   * FIX-O12C (T-O11-02) — ordem das travas: NOTAS antes do RECEBIMENTO, a mesma do vínculo (nota → recebimento), da F4 e da
+   * entrada por XML. Quando a guarda do caminho inverso pode rodar (porta com `openNotePayables`, conta nova possível), o
+   * recebimento é lido SEM trava, as notas candidatas do fornecedor são travadas (`FOR UPDATE`, ordem de id) e só então o
+   * recebimento é travado (T1) e reconferido: situação, fornecedor e total. Antes era recebimento → notas, e o confirm de R em
+   * corrida com o vínculo R × N (nota → recebimento) dava impasse (40P01 → 409 CONCURRENT_UPDATE).
    */
   async confirmWithin(tx: Tx, ctx: PurchaseActorContext, id: string, input: ReceiptConfirmInput,
     options: { linkNote?: { id: string; payableDocumentId: string | null } } = {}): Promise<ReceiptConfirmResult> {
@@ -350,50 +358,65 @@ export class PurchaseReceiptService<Tx = unknown> {
     if (!Array.isArray(input.acceptedDivergenceIds) || input.acceptedDivergenceIds.length > MAX_LINES * 4) throw invalid('acceptedDivergenceIds: lista de ids das divergências aceitas.');
     const accepted = [...new Set(input.acceptedDivergenceIds.map((value) => uuidOf(value, 'Divergência aceita')))].sort();
     const confirmFingerprint = purchaseFingerprint({ kind: 'purchase-receipt-confirm-request:v1', previewHash: input.previewHash, accepted });
-    {
-      /* T1 — o recebimento (portão) */
-      const before = await this.load(tx, ctx, id, true);
-      this.assertAction(ctx, 'edit', before);
-      // FIX-F5-O3 (B1): aceitar divergência exige purchases.approve — o 403 vem LOGO depois de carregar, antes de qualquer erro
-      // de estado ou de prévia (quem não pode aprovar não fica sabendo do estado do documento pelo aceite).
-      if (accepted.length > 0) this.assertAction(ctx, 'approve', before);
-      if (before.status === 'confirmado') {
-        if (before.confirmIdempotencyKey !== key) throw new PurchaseReceiptError('PURCHASE_RECEIPT_STATUS_INVALID', undefined, { status: before.status });
-        if (before.confirmFingerprint !== confirmFingerprint) throw new PurchaseReceiptError('PURCHASE_RECEIPT_IDEMPOTENCY_CONFLICT');
-        return this.replayConfirm(tx, ctx, before);
-      }
-      if (before.status !== 'em_conferencia') {
-        if (before.status === 'rascunho') throw new PurchaseReceiptError('PURCHASE_RECEIPT_EMPTY');
-        throw new PurchaseReceiptError('PURCHASE_RECEIPT_STATUS_INVALID', undefined, { status: before.status });
-      }
-      if (before.lines.length === 0) throw new PurchaseReceiptError('PURCHASE_RECEIPT_EMPTY');
-      if (receiptPreviewHash(toView(before)) !== input.previewHash) throw new PurchaseReceiptError('PURCHASE_RECEIPT_PREVIEW_STALE');
-      const byId = new Map(before.divergences.map((item) => [item.id, item]));
-      for (const divergenceId of accepted) {
-        const divergence = byId.get(divergenceId);
-        if (!divergence || !divergence.blocking) throw new PurchaseReceiptError('PURCHASE_RECEIPT_DIVERGENCE_INVALID', undefined, { divergenceId });
-      }
-      const missing = before.divergences.filter((item) => item.blocking && !accepted.includes(item.id));
-      if (missing.length > 0) throw new PurchaseReceiptError('PURCHASE_DIVERGENCE_NOT_ACCEPTED', undefined, { divergences: missing.map(publicDivergence) });
-      const linkNote = options.linkNote ?? null;
-      // FIX-O11A (caminho inverso do M-03): a conta nova do recebimento seria a segunda da compra se o fornecedor já tem nota com
-      // conta da F4 sem recebimento ligado. Só quando uma conta NOVA nasceria (ligando a uma nota com conta, nada nasce; total
-      // zero — bonificação — não gera conta).
-      if (this.payable?.openNotePayables && before.totalCostCents > 0 && !(linkNote && linkNote.payableDocumentId !== null)) {
-        const open = (await this.payable.openNotePayables(tx, scopeOf(ctx.scope), { receiptId: before.id, supplierPartyId: before.supplierPartyId, at: this.now().toISOString() }))
-          .filter((note) => note.id !== linkNote?.id);
-        if (open.length > 0) {
-          const costVisible = canViewInventoryCost(ctx.access);
-          throw new PurchaseReceiptError('PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE', undefined, {
-            receiptId: before.id,
-            openNotes: open.map((note) => ({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, payableDocumentId: note.payableDocumentId,
-              ...(costVisible && note.totalCents !== null ? { totalCents: note.totalCents } : {}) })),
-            linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals',
-          });
-        }
-      }
-      return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, linkNote?.payableDocumentId ?? null);
+    const linkNote = options.linkNote ?? null;
+    const openNotePayables = this.payable?.openNotePayables?.bind(this.payable);
+    // FIX-O11A (caminho inverso do M-03): a conta nova do recebimento seria a segunda da compra se o fornecedor já tem nota com
+    // conta da F4 sem recebimento ligado. Só quando uma conta NOVA nasceria (ligando a uma nota com conta, nada nasce; total
+    // zero — bonificação — não gera conta; só o recebimento em conferência chega ao estoque).
+    const guarded = (record: ReceiptRecord) => openNotePayables !== undefined && record.status === 'em_conferencia' && record.totalCostCents > 0
+      && !(linkNote && linkNote.payableDocumentId !== null);
+    const at = this.now().toISOString();
+
+    /* T0 (FIX-O12C) — as notas candidatas do fornecedor, travadas ANTES do recebimento */
+    let preLocked: { supplierPartyId: string; open: ReceiptOpenNotePayable[] } | null = null;
+    const peek = await this.load(tx, ctx, id, false);
+    if (openNotePayables && guarded(peek)) {
+      preLocked = { supplierPartyId: peek.supplierPartyId, open: await openNotePayables(tx, scopeOf(ctx.scope), { receiptId: peek.id, supplierPartyId: peek.supplierPartyId, at }) };
     }
+
+    /* T1 — o recebimento (portão) */
+    const before = await this.load(tx, ctx, id, true);
+    this.assertAction(ctx, 'edit', before);
+    // FIX-F5-O3 (B1): aceitar divergência exige purchases.approve — o 403 vem LOGO depois de carregar, antes de qualquer erro
+    // de estado ou de prévia (quem não pode aprovar não fica sabendo do estado do documento pelo aceite).
+    if (accepted.length > 0) this.assertAction(ctx, 'approve', before);
+    if (before.status === 'confirmado') {
+      if (before.confirmIdempotencyKey !== key) throw new PurchaseReceiptError('PURCHASE_RECEIPT_STATUS_INVALID', undefined, { status: before.status });
+      if (before.confirmFingerprint !== confirmFingerprint) throw new PurchaseReceiptError('PURCHASE_RECEIPT_IDEMPOTENCY_CONFLICT');
+      return this.replayConfirm(tx, ctx, before);
+    }
+    if (before.status !== 'em_conferencia') {
+      if (before.status === 'rascunho') throw new PurchaseReceiptError('PURCHASE_RECEIPT_EMPTY');
+      throw new PurchaseReceiptError('PURCHASE_RECEIPT_STATUS_INVALID', undefined, { status: before.status });
+    }
+    if (before.lines.length === 0) throw new PurchaseReceiptError('PURCHASE_RECEIPT_EMPTY');
+    if (receiptPreviewHash(toView(before)) !== input.previewHash) throw new PurchaseReceiptError('PURCHASE_RECEIPT_PREVIEW_STALE');
+    const byId = new Map(before.divergences.map((item) => [item.id, item]));
+    for (const divergenceId of accepted) {
+      const divergence = byId.get(divergenceId);
+      if (!divergence || !divergence.blocking) throw new PurchaseReceiptError('PURCHASE_RECEIPT_DIVERGENCE_INVALID', undefined, { divergenceId });
+    }
+    const missing = before.divergences.filter((item) => item.blocking && !accepted.includes(item.id));
+    if (missing.length > 0) throw new PurchaseReceiptError('PURCHASE_DIVERGENCE_NOT_ACCEPTED', undefined, { divergences: missing.map(publicDivergence) });
+    if (guarded(before)) {
+      // Reconferência depois da trava: a leitura sem trava (T0) precisa valer para o recebimento travado. Se a situação, o
+      // fornecedor ou o total mudaram no meio (outra conferência gravou), as notas travadas podem não ser as certas — 409 e a
+      // pessoa repete (travar notas agora, com o recebimento já travado, reabriria a ordem invertida).
+      if (!preLocked || preLocked.supplierPartyId !== before.supplierPartyId) throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+      // As notas travadas no T0 não mudam de conta nem de entrada sem a trava delas (F4, XML, vínculo e "outra compra" travam a
+      // nota antes): a leitura do T0 continua valendo.
+      const open = preLocked.open.filter((note) => note.id !== linkNote?.id);
+      if (open.length > 0) {
+        const costVisible = canViewInventoryCost(ctx.access);
+        throw new PurchaseReceiptError('PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE', undefined, {
+          receiptId: before.id,
+          openNotes: open.map((note) => ({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, payableDocumentId: note.payableDocumentId,
+            ...(costVisible && note.totalCents !== null ? { totalCents: note.totalCents } : {}) })),
+          linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals',
+        });
+      }
+    }
+    return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, linkNote?.payableDocumentId ?? null);
   }
 
   /**
@@ -404,99 +427,97 @@ export class PurchaseReceiptService<Tx = unknown> {
    */
   private async finishConfirm(tx: Tx, ctx: PurchaseActorContext, before: ReceiptRecord, accepted: string[], key: string, confirmFingerprint: string,
     notePayableDocumentId: string | null): Promise<ReceiptConfirmResult> {
-    {
-      /* T2–T5 — o razão (uma chamada; lote novo e saldos travados pelo próprio post) */
-      const requests: StockMovementRequest[] = before.lines.map((line) => ({
-        kind: 'purchase_receipt', productId: line.productId, locationId: before.locationId, lotId: null,
-        ...(line.lot ? { newLot: { code: line.lot.code, ...(line.lot.expiresOn ? { expiresOn: line.lot.expiresOn } : {}),
-          ...(line.lot.manufacturedOn ? { manufacturedOn: line.lot.manufacturedOn } : {}), supplierPartyId: before.supplierPartyId } } : {}),
-        qtyMilli: line.stockQtyMilli, valueCents: line.costCents, origin: { kind: 'purchase_receipt', id: before.id, lineId: line.id },
-        effectKey: `purchase-receipt:${before.id}:${line.id}`, reason: 'Recebimento de compra',
-      }));
-      const posted = await this.backend.ledger.post(tx, scopeOf(ctx.scope), ctx.actorId, requests);
-      if (posted.length !== before.lines.length || posted.some((movement) => movement.replayed)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+    /* T2–T5 — o razão (uma chamada; lote novo e saldos travados pelo próprio post) */
+    const requests: StockMovementRequest[] = before.lines.map((line) => ({
+      kind: 'purchase_receipt', productId: line.productId, locationId: before.locationId, lotId: null,
+      ...(line.lot ? { newLot: { code: line.lot.code, ...(line.lot.expiresOn ? { expiresOn: line.lot.expiresOn } : {}),
+        ...(line.lot.manufacturedOn ? { manufacturedOn: line.lot.manufacturedOn } : {}), supplierPartyId: before.supplierPartyId } } : {}),
+      qtyMilli: line.stockQtyMilli, valueCents: line.costCents, origin: { kind: 'purchase_receipt', id: before.id, lineId: line.id },
+      effectKey: `purchase-receipt:${before.id}:${line.id}`, reason: 'Recebimento de compra',
+    }));
+    const posted = await this.backend.ledger.post(tx, scopeOf(ctx.scope), ctx.actorId, requests);
+    if (posted.length !== before.lines.length || posted.some((movement) => movement.replayed)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
 
-      /* T6 — o pedido (cabeçalho, depois linhas por id) */
-      const at = this.now().toISOString();
-      const acceptedNow: Divergence[] = before.divergences.map((item) => (accepted.includes(item.id) ? { ...item, acceptedAt: at, acceptedBy: ctx.actorId } : item));
-      let orderStatus: PurchaseOrderStatus | null = null;
-      let order: PurchaseOrderRecord | null = null;
-      if (before.purchaseOrderId !== null) {
-        order = await this.backend.purchases.orders.lockForReceiving(tx, ctx.scope, before.purchaseOrderId);
-        if (!order || !RECEIVABLE.has(order.status)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_ORDER_NOT_RECEIVABLE', undefined, { status: order?.status ?? null });
-        const check = checkOrderReceiving(before.lines, acceptedNow, order.lines.map((line) => ({
-          id: line.id, productId: line.productId, qtyMilli: line.qtyMilli, receivedQtyMilli: line.receivedQtyMilli, unitPriceCents: line.unitPriceCents,
-        })));
-        if (!check.ok) {
-          throw new PurchaseReceiptError('PURCHASE_RECEIPT_ORDER_CHANGED', undefined, { orderLineId: check.orderLineId, remaining: check.remaining, receiving: check.receiving });
-        }
-        await this.backend.purchases.orders.addReceivedQty(tx, ctx.scope, order.id, check.increments, ctx.actorId);
-        orderStatus = nextPurchaseOrderStatus(order.status, check.allReceived ? 'receive_total' : 'receive_partial');
-        const change = { status: orderStatus, version: order.version + 1, updatedBy: ctx.actorId };
-        if (!await this.backend.purchases.orders.updateStatus(tx, ctx.scope, order.id, change, order.version)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+    /* T6 — o pedido (cabeçalho, depois linhas por id) */
+    const at = this.now().toISOString();
+    const acceptedNow: Divergence[] = before.divergences.map((item) => (accepted.includes(item.id) ? { ...item, acceptedAt: at, acceptedBy: ctx.actorId } : item));
+    let orderStatus: PurchaseOrderStatus | null = null;
+    let order: PurchaseOrderRecord | null = null;
+    if (before.purchaseOrderId !== null) {
+      order = await this.backend.purchases.orders.lockForReceiving(tx, ctx.scope, before.purchaseOrderId);
+      if (!order || !RECEIVABLE.has(order.status)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_ORDER_NOT_RECEIVABLE', undefined, { status: order?.status ?? null });
+      const check = checkOrderReceiving(before.lines, acceptedNow, order.lines.map((line) => ({
+        id: line.id, productId: line.productId, qtyMilli: line.qtyMilli, receivedQtyMilli: line.receivedQtyMilli, unitPriceCents: line.unitPriceCents,
+      })));
+      if (!check.ok) {
+        throw new PurchaseReceiptError('PURCHASE_RECEIPT_ORDER_CHANGED', undefined, { orderLineId: check.orderLineId, remaining: check.remaining, receiving: check.receiving });
       }
+      await this.backend.purchases.orders.addReceivedQty(tx, ctx.scope, order.id, check.increments, ctx.actorId);
+      orderStatus = nextPurchaseOrderStatus(order.status, check.allReceived ? 'receive_total' : 'receive_partial');
+      const change = { status: orderStatus, version: order.version + 1, updatedBy: ctx.actorId };
+      if (!await this.backend.purchases.orders.updateStatus(tx, ctx.scope, order.id, change, order.version)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+    }
 
-      /* T7 — inserções e o fechamento do recebimento */
-      await this.backend.receipts.markLinesPosted(tx, ctx.scope, before.id,
-        before.lines.map((line, index) => ({ lineId: line.id, movementId: posted[index]!.id, lotId: posted[index]!.lotId })), ctx.actorId);
-      await this.backend.receipts.acceptDivergences(tx, ctx.scope, before.id, accepted, at, ctx.actorId);
-      const version = before.version + 1;
-      if (!await this.backend.receipts.confirm(tx, ctx.scope, before.id, { version, key, fingerprint: confirmFingerprint, at, by: ctx.actorId }, before.version)) {
+    /* T7 — inserções e o fechamento do recebimento */
+    await this.backend.receipts.markLinesPosted(tx, ctx.scope, before.id,
+      before.lines.map((line, index) => ({ lineId: line.id, movementId: posted[index]!.id, lotId: posted[index]!.lotId })), ctx.actorId);
+    await this.backend.receipts.acceptDivergences(tx, ctx.scope, before.id, accepted, at, ctx.actorId);
+    const version = before.version + 1;
+    if (!await this.backend.receipts.confirm(tx, ctx.scope, before.id, { version, key, fingerprint: confirmFingerprint, at, by: ctx.actorId }, before.version)) {
+      throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+    }
+    let confirmed: ReceiptRecord = {
+      ...before, status: 'confirmado', version, confirmIdempotencyKey: key, confirmFingerprint, confirmedAt: at, confirmedBy: ctx.actorId, updatedAt: at,
+      updatedBy: ctx.actorId, divergences: acceptedNow,
+      lines: before.lines.map((line, index) => ({ ...line, stockMovementId: posted[index]!.id, lotId: posted[index]!.lotId })),
+    };
+    if (order) {
+      await this.backend.purchases.orders.insertEvent(tx, ctx.scope, {
+        id: timeOrderedUuid(new Date(at)), orderId: order.id, kind: 'recebimento', fromStatus: order.status, toStatus: orderStatus, occurredAt: at, createdBy: ctx.actorId,
+        details: { receiptId: before.id, totalCostCents: before.totalCostCents, lines: before.lines.map((line) => ({ orderLineId: line.orderLineId, qtyMilli: line.qtyMilli })) },
+      });
+    }
+    const auditTx = this.backend.purchases.auditTransaction(tx);
+    if (accepted.length > 0) {
+      await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.divergence.accept', resource: 'purchase_receipts', recordId: before.id,
+        summary: `Divergência(s) da conferência aceita(s): ${acceptedNow.filter((item) => accepted.includes(item.id)).map((item) => item.kind).join(', ')}`,
+        after: { accepted: acceptedNow.filter((item) => accepted.includes(item.id)).map(publicDivergence) } }, auditTx);
+    }
+    await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.confirm', resource: 'purchase_receipts', recordId: before.id,
+      summary: `Recebimento confirmado: ${before.lines.length} item(ns) entraram no estoque por ${before.totalCostCents} centavos${orderStatus ? `; pedido ${orderStatus}` : ''}`,
+      before: auditState(before), after: { ...auditState(confirmed), orderStatus, movements: posted.map((movement) => movement.id) } }, auditTx);
+    const confirmedFor = (): ConfirmedReceipt => ({
+      ...toView(confirmed), purchaseOrderNumber: order?.number ?? null,
+      paymentTerms: order ? order.paymentTerms.installments.map((item) => ({ days: item.days, percentPpm: item.percentPpm })) : null,
+    });
+    if (notePayableDocumentId !== null) {
+      // F5-C3 (decisão 7): a nota recebida já virou conta (tela da F4) — o recebimento reaproveita a conta; nada é criado.
+      if (!await this.backend.receipts.setPayable(tx, ctx.scope, before.id, notePayableDocumentId, version + 1, version, ctx.actorId)) {
         throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
       }
-      let confirmed: ReceiptRecord = {
-        ...before, status: 'confirmado', version, confirmIdempotencyKey: key, confirmFingerprint, confirmedAt: at, confirmedBy: ctx.actorId, updatedAt: at,
-        updatedBy: ctx.actorId, divergences: acceptedNow,
-        lines: before.lines.map((line, index) => ({ ...line, stockMovementId: posted[index]!.id, lotId: posted[index]!.lotId })),
-      };
-      if (order) {
-        await this.backend.purchases.orders.insertEvent(tx, ctx.scope, {
-          id: timeOrderedUuid(new Date(at)), orderId: order.id, kind: 'recebimento', fromStatus: order.status, toStatus: orderStatus, occurredAt: at, createdBy: ctx.actorId,
-          details: { receiptId: before.id, totalCostCents: before.totalCostCents, lines: before.lines.map((line) => ({ orderLineId: line.orderLineId, qtyMilli: line.qtyMilli })) },
-        });
-      }
-      const auditTx = this.backend.purchases.auditTransaction(tx);
-      if (accepted.length > 0) {
-        await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.divergence.accept', resource: 'purchase_receipts', recordId: before.id,
-          summary: `Divergência(s) da conferência aceita(s): ${acceptedNow.filter((item) => accepted.includes(item.id)).map((item) => item.kind).join(', ')}`,
-          after: { accepted: acceptedNow.filter((item) => accepted.includes(item.id)).map(publicDivergence) } }, auditTx);
-      }
-      await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.confirm', resource: 'purchase_receipts', recordId: before.id,
-        summary: `Recebimento confirmado: ${before.lines.length} item(ns) entraram no estoque por ${before.totalCostCents} centavos${orderStatus ? `; pedido ${orderStatus}` : ''}`,
-        before: auditState(before), after: { ...auditState(confirmed), orderStatus, movements: posted.map((movement) => movement.id) } }, auditTx);
-      const confirmedFor = (): ConfirmedReceipt => ({
-        ...toView(confirmed), purchaseOrderNumber: order?.number ?? null,
-        paymentTerms: order ? order.paymentTerms.installments.map((item) => ({ days: item.days, percentPpm: item.percentPpm })) : null,
-      });
-      if (notePayableDocumentId !== null) {
-        // F5-C3 (decisão 7): a nota recebida já virou conta (tela da F4) — o recebimento reaproveita a conta; nada é criado.
-        if (!await this.backend.receipts.setPayable(tx, ctx.scope, before.id, notePayableDocumentId, version + 1, version, ctx.actorId)) {
+      confirmed = { ...confirmed, payableDocumentId: notePayableDocumentId, version: version + 1 };
+    } else if (this.payable) {
+      const payable = await this.payable.ensurePayable(tx, ctx, confirmedFor());
+      // F5-C4: `null` = nenhuma conta (recebimento de total zero).
+      if (payable.payableDocumentId !== null) {
+        if (!await this.backend.receipts.setPayable(tx, ctx.scope, before.id, payable.payableDocumentId, version + 1, version, ctx.actorId)) {
           throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
         }
-        confirmed = { ...confirmed, payableDocumentId: notePayableDocumentId, version: version + 1 };
-      } else if (this.payable) {
-        const payable = await this.payable.ensurePayable(tx, ctx, confirmedFor());
-        // F5-C4: `null` = nenhuma conta (recebimento de total zero).
-        if (payable.payableDocumentId !== null) {
-          if (!await this.backend.receipts.setPayable(tx, ctx.scope, before.id, payable.payableDocumentId, version + 1, version, ctx.actorId)) {
-            throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
-          }
-          confirmed = { ...confirmed, payableDocumentId: payable.payableDocumentId, version: version + 1 };
-        }
+        confirmed = { ...confirmed, payableDocumentId: payable.payableDocumentId, version: version + 1 };
       }
-      // F5-C4: depois da conta, o último custo de compra (todo recebimento confirmado, com ou sem conta nova).
-      if (this.payable?.afterConfirm) await this.payable.afterConfirm(tx, ctx, confirmedFor());
-      return {
-        receipt: toView(confirmed),
-        orderStatus,
-        replayed: false,
-        movements: shapeConfirmedMovements(posted.map((movement, index): ConfirmedMovement => ({
-          lineId: before.lines[index]!.id, movementId: movement.id, productId: movement.productId, lotId: movement.lotId, qtyMilli: movement.qtyMilli,
-          valueCents: movement.valueCents, companyQtyMilli: movement.resulting.companyQtyMilli, companyValueCents: movement.resulting.companyValueCents,
-          averageUnitCost: averageUnitCostDisplay({ qtyMilli: movement.resulting.companyQtyMilli, valueCents: movement.resulting.companyValueCents }),
-        })), canViewInventoryCost(ctx.access)),
-      };
     }
+    // F5-C4: depois da conta, o último custo de compra (todo recebimento confirmado, com ou sem conta nova).
+    if (this.payable?.afterConfirm) await this.payable.afterConfirm(tx, ctx, confirmedFor());
+    return {
+      receipt: toView(confirmed),
+      orderStatus,
+      replayed: false,
+      movements: shapeConfirmedMovements(posted.map((movement, index): ConfirmedMovement => ({
+        lineId: before.lines[index]!.id, movementId: movement.id, productId: movement.productId, lotId: movement.lotId, qtyMilli: movement.qtyMilli,
+        valueCents: movement.valueCents, companyQtyMilli: movement.resulting.companyQtyMilli, companyValueCents: movement.resulting.companyValueCents,
+        averageUnitCost: averageUnitCostDisplay({ qtyMilli: movement.resulting.companyQtyMilli, valueCents: movement.resulting.companyValueCents }),
+      })), canViewInventoryCost(ctx.access)),
+    };
   }
 
   /**

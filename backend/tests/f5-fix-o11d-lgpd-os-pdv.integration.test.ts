@@ -319,4 +319,37 @@ describeWithDatabase('FIX-O11D: LGPD na F5 — exportação com as OS e anonimiz
     }
     expect(await objects()).toBe(4);
   });
+
+  // JUNCAO-O12 (T-O11-15): a conferência final da 001800 também exige SECURITY DEFINER nas três funções da LGPD do PDV; a guarda
+  // da venda offline (gatilho) segue SECURITY INVOKER. Mutante: a up com uma delas INVOKER falha fechada.
+  it('as três funções da LGPD do PDV são SECURITY DEFINER e a guarda é INVOKER; a up com uma INVOKER falha em DZ23_F5_LGPD_PDV_OS_CHECK:funcao', async () => {
+    const rows = (await admin.query<{ proname: string; prosecdef: boolean }>(`SELECT p.proname, p.prosecdef FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'dz23_private'
+         AND p.proname IN ('f5_privacy_pos_assert', 'f5_privacy_pos_consumer_texts', 'f5_anonymize_party_pos', 'f5_pos_offline_sales_guard')
+       ORDER BY p.proname`)).rows;
+    expect(rows).toEqual([
+      { proname: 'f5_anonymize_party_pos', prosecdef: true },
+      { proname: 'f5_pos_offline_sales_guard', prosecdef: false },
+      { proname: 'f5_privacy_pos_assert', prosecdef: true },
+      { proname: 'f5_privacy_pos_consumer_texts', prosecdef: true },
+    ]);
+    const UP = readSql(new URL(UP_NAME, scriptsDir));
+    const DOWN = readSql(new URL(`down/${UP_NAME}`, scriptsDir));
+    const definer = 'LANGUAGE plpgsql SECURITY DEFINER';
+    expect(UP.split(definer)).toHaveLength(4);
+    const mutant = UP.replace(definer, 'LANGUAGE plpgsql SECURITY INVOKER');
+    await admin.query('BEGIN');
+    try {
+      await admin.query(DOWN);
+      await expect(admin.query(mutant)).rejects.toThrow('DZ23_F5_LGPD_PDV_OS_CHECK:funcao');
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    const after = (await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'dz23_private' AND p.prosecdef
+         AND p.proname IN ('f5_privacy_pos_assert', 'f5_privacy_pos_consumer_texts', 'f5_anonymize_party_pos')`)).rows[0]!.n;
+    expect(after).toBe(3);
+  });
 });

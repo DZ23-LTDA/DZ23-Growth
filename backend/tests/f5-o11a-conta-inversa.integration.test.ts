@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
 import { Client } from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit-trail/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
@@ -314,6 +314,105 @@ describeWithDatabase('FIX-O11A: conta da nota pela F4 ANTES do recebimento manua
     }
   });
 
+  /**
+   * FIX-O12C (T-O11-02): porta de passagem — a transação pausa logo DEPOIS de pegar a trava indicada e só segue quando a porta
+   * abre; a outra transação começa enquanto a primeira segura a trava. Esperamos a segunda ficar parada numa trava (pg_locks)
+   * antes de abrir a porta: assim a ordem de chegada é a pedida, não a do agendador.
+   */
+  function passGate() {
+    let reach!: () => void;
+    let open!: () => void;
+    const reached = new Promise<void>((resolve) => { reach = resolve; });
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    return { reach, reached, open, opened };
+  }
+  async function someoneWaitsOnALock(timeoutMs = 5_000): Promise<boolean> {
+    const until = Date.now() + timeoutMs;
+    while (Date.now() < until) {
+      // pg_locks é legível por todos (pg_stat_activity esconde a espera de outro usuário); só as conexões deste banco.
+      const rows = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks AS l
+        WHERE NOT l.granted AND l.pid IN (SELECT a.pid FROM pg_stat_activity AS a WHERE a.datname = current_database()) AND l.pid <> pg_backend_pid()`);
+      if (rows.rows[0]!.n > 0) return true;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return false;
+  }
+  /** O confirm cuja transação pausa logo depois de travar o RECEBIMENTO. */
+  function confirmHoldingReceipt(draft: Awaited<ReturnType<typeof inReview>>, gate: ReturnType<typeof passGate>) {
+    const backend = postgresReceiptBackend(database, ledger);
+    const find = backend.receipts.find.bind(backend.receipts);
+    let paused = false;
+    vi.spyOn(backend.receipts, 'find').mockImplementation(async (tx, scope, id, options) => {
+      const found = await find(tx, scope, id, options);
+      if (options?.lock && !paused) {
+        paused = true;
+        gate.reach();
+        await gate.opened;
+      }
+      return found;
+    });
+    const service = new PurchaseReceiptService<DatabaseTransaction>({ backend, now, payable: effects });
+    return service.confirm(ctx(A, 'comprador-o11a'), draft.id, { previewHash: draft.preview.previewHash, idempotencyKey: key('confirma'),
+      acceptedDivergenceIds: draft.preview.pendingDivergenceIds });
+  }
+  /** O "confirmar e ligar" cuja transação pausa logo depois de travar a NOTA. */
+  function linkHoldingNote(draft: Awaited<ReturnType<typeof inReview>>, doc: string, gate: ReturnType<typeof passGate>) {
+    const own = postgresPurchaseReceiptEffects({ now });
+    const lockNote = own.payables.lockNote.bind(own.payables);
+    vi.spyOn(own.payables, 'lockNote').mockImplementation(async (tx, scope, noteId) => {
+      const locked = await lockNote(tx, scope, noteId);
+      gate.reach();
+      await gate.opened;
+      return locked;
+    });
+    const service = new ReceiptNoteLinkService<DatabaseTransaction>({ backend: { receipts: receipts(), entries: new PostgresXmlEntryRepository(), payables: own.payables,
+      openReceipts: new PostgresOpenManualReceiptStore() }, now });
+    return service.link(ctx(A, 'comprador-o11a'), draft.id, { receivedDocumentId: doc, idempotencyKey: key('confirma-e-liga'),
+      confirm: { previewHash: draft.preview.previewHash, acceptedDivergenceIds: draft.preview.pendingDivergenceIds } });
+  }
+
+  it('T-O11-02: confirm(R) × "confirmar e ligar"(R, N) nas duas ordens de chegada, 3 vezes → nenhum impasse (40P01): um vence, o outro recebe a recusa da regra', async () => {
+    const RULE = ['PURCHASE_RECEIPT_STATUS_INVALID', 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE'];
+    for (const first of ['vinculo', 'confirm'] as const) {
+      for (let round = 1; round <= 3; round += 1) {
+        const label = `${first} primeiro, rodada ${round}`;
+        const vendor = await supplier();
+        const doc = await note(vendor.cnpj);
+        const notePayableId = await f4Payable(doc);
+        const draft = await inReview(vendor.id);
+        const stockBefore = await stockMovements();
+        const gate = passGate();
+        let linkRun: Promise<unknown>;
+        let confirmRun: Promise<unknown>;
+        if (first === 'vinculo') {
+          linkRun = linkHoldingNote(draft, doc, gate);
+          await gate.reached;
+          confirmRun = confirm(draft);
+        } else {
+          confirmRun = confirmHoldingReceipt(draft, gate);
+          await gate.reached;
+          linkRun = link().link(ctx(A, 'comprador-o11a'), draft.id, { receivedDocumentId: doc, idempotencyKey: key('confirma-e-liga'),
+            confirm: { previewHash: draft.preview.previewHash, acceptedDivergenceIds: draft.preview.pendingDivergenceIds } });
+        }
+        // A porta abre sempre (mesmo se a espera falhar), para nenhuma transação ficar presa segurando trava.
+        const waited = await someoneWaitsOnALock().finally(() => gate.open());
+        const [linked, confirmed] = await Promise.allSettled([linkRun, confirmRun]);
+        vi.restoreAllMocks();
+        expect(waited, `${label}: a segunda transação espera a trava da primeira`).toBe(true);
+        const codes = [linked, confirmed].filter((result) => result.status === 'rejected')
+          .map((result) => ((result as PromiseRejectedResult).reason as { code?: string }).code ?? String((result as PromiseRejectedResult).reason));
+        expect(codes.some((code) => /CONCURRENT_UPDATE|40P01/u.test(code)), `${label}: ${codes.join(', ')}`).toBe(false);
+        expect(codes, label).toHaveLength(1);
+        expect(RULE, `${label}: ${codes[0]}`).toContain(codes[0]);
+        // O vínculo vence nas duas ordens (com a conta da F4 na nota, o confirm sozinho recusa ou chega depois): uma entrada, uma conta.
+        expect(linked.status, label).toBe('fulfilled');
+        expect(await stockMovements(), label).toBe(stockBefore + 1);
+        expect(await receiptRow(draft.id), label).toEqual({ status: 'confirmado', p: notePayableId, d: doc });
+        expect(await payablesOf(draft.id), label).toEqual([]);
+      }
+    }
+  });
+
   it('banco: o gatilho recusa por SQL direto do app a conta NOVA (compra) do recebimento manual com nota da F4 em aberto; a conta da nota e o vínculo passam', async () => {
     const vendor = await supplier();
     // Recebimento manual de total zero (bonificação): confirma sem conta; depois a F4 lança a conta da nota (nada em aberto com conta).
@@ -322,8 +421,12 @@ describeWithDatabase('FIX-O11A: conta da nota pela F4 ANTES do recebimento manua
     expect(confirmed.receipt.payableDocumentId).toBeNull();
     const doc = await note(vendor.cnpj);
     const notePayableId = await f4Payable(doc);
-    const compra = (await sql<{ id: string }>(A, "SELECT id::text AS id FROM public.fin_documents WHERE tenant_id = $1 AND company_id = $2 AND origin = 'compra' LIMIT 1",
-      [A.tenantId, A.companyId]))[0]!.id;
+    // FIX-O12C (T-O11-14 a): a conta `compra` nasce NESTE caso (recebimento manual de outro fornecedor, sem nota): o caso roda
+    // sozinho (`-t`) ou fora de ordem, sem depender de conta criada por outro teste do arquivo.
+    const otherVendor = await supplier();
+    const compra = (await confirm(await inReview(otherVendor.id))).receipt.payableDocumentId!;
+    expect(compra).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(await sql(A, 'SELECT origin FROM public.fin_documents WHERE id = $1', [compra])).toEqual([{ origin: 'compra' }]);
     expect(await asApp(A, () => failure(app.query('UPDATE public.purchase_receipts SET version = version + 1, payable_document_id = $2 WHERE id = $1', [free.id, compra]))))
       .toMatchObject({ code: '23514', message: 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE' });
     // A conta da própria nota (o "confirmar e ligar") passa; ligar à nota na mesma gravação (o vínculo) também.

@@ -771,6 +771,8 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
   const rawNotes = failure.details?.openNotes;
   const openNotes = Array.isArray(rawNotes)
     ? rawNotes.filter((item): item is OpenNotePayableInfo => !!item && typeof (item as { id?: unknown }).id === "string" && typeof (item as { accessKey?: unknown }).accessKey === "string")
+      // FIX-O12E (T-O11-10): total só como centavos inteiros, como nos recebimentos em aberto (o item fica sem total).
+      .map(({ totalCents, ...item }): OpenNotePayableInfo => (typeof totalCents === "number" && Number.isSafeInteger(totalCents) ? { ...item, totalCents } : item))
     : [];
   return {
     message: network ? NETWORK_DOWN : known ?? (failure.message?.trim() || fallback),

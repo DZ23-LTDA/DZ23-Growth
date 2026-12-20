@@ -11,7 +11,7 @@ import { parseMoneyInput } from "@/features/banking/format";
 import { parseQuantity } from "../../../backend/shared/src/quantity";
 
 import { inventoryErrorInfo, type MovementBody, type MovementResult } from "./api";
-import { blindQty, formatMoney, formatQty, movementKindLabel } from "./format";
+import { BLIND_COUNT_LABEL, blindQty, formatMoney, formatQty, movementKindLabel } from "./format";
 import { useCreateMovement, useLocationOptions, useLots, useProductUnits } from "./hooks";
 import { useAttemptKey } from "./idempotency";
 import { InlineError, NativeSelect, ProductPicker, type ProductChoice } from "./parts";
@@ -164,7 +164,7 @@ export function ManualMovementDialog({ open, onOpenChange, initial }: ManualMove
           <Field label="Lote existente">
             <NativeSelect value={lotId} onChange={(event) => setLotId(event.target.value)}>
               <option value="">{kind === "output" ? "Sem lote (o servidor usa o que vence primeiro)" : "Sem lote"}</option>
-              {(lots.data?.items ?? []).map((lot) => <option key={`${lot.id}:${lot.locationId}`} value={lot.id}>{`${lot.code} — ${blindQty(lot.availableMilli, unitOf(lot.productId))} disponível`}</option>)}
+              {(lots.data?.items ?? []).map((lot) => <option key={`${lot.id}:${lot.locationId}`} value={lot.id}>{lot.availableMilli === undefined ? `${lot.code} — ${BLIND_COUNT_LABEL}` : `${lot.code} — ${blindQty(lot.availableMilli, unitOf(lot.productId))} disponível`}</option>)}
             </NativeSelect>
           </Field>
           {kind === "entry" ? (
