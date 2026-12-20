@@ -11,7 +11,7 @@ import type { RouteAccessFragment } from './index.js';
  * para quem pode ver custo (R-F5-08).
  */
 const UNIT = 'F5-B4: só depósitos da empresa e das unidades do usuário; de outra empresa ou unidade → 404.';
-const COST = 'Valor só com inventory.edit, purchases.view ou leitura do financeiro (R-F5-08).';
+const COST = 'Valor só com inventory.edit, purchases.view ou leitura do financeiro sem "só os seus" (R-F5-08, R-F5-20).';
 
 export const inventoryHoldsTransfersRouteAccess: RouteAccessFragment = {
   name: 'f5-reservas-transferencias',

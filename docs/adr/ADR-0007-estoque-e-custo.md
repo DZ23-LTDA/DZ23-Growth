@@ -143,7 +143,10 @@ Cada item traz **decisão**, **motivo**, **alternativa rejeitada**, **custo se e
     `purchases.view` ou leitura do financeiro (`finance_payables.view`, `finance_receivables.view` ou
     `bank_accounts.view`). Quem tem só `inventory.view` (vendedor, técnico, operador de caixa) vê **quantidade**
     (saldo, disponível, reservado, lote, validade), nunca custo: o servidor omite os campos de valor na resposta (não é a
-    tela que esconde) e a prévia mostra "custo: sem permissão" no lugar.
+    tela que esconde) e a prévia mostra "custo: sem permissão" no lugar. **R-F5-20 (F5-J2E):** concessão "só os seus"
+    (`own_only`) da leitura do financeiro não conta — `finance_payables.view`, `finance_receivables.view` e
+    `bank_accounts.view` só dão custo sem "só os seus"; por isso o vendedor pronto (`finance_receivables.view` "só os seus")
+    não vê custo no estoque nem no catálogo.
   - **Valor de uma linha de compra** = custo de aquisição da linha (`allocatePurchaseCosts`, A5; composição na decisão 6
     do plano, PEND-78) calculado sobre `vProd` (total da linha), **nunca** `vUnCom × qCom` (o unitário do XML pode ter 10
     casas).

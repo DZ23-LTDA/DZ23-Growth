@@ -164,7 +164,7 @@ const ITEM_FIELDS_DOC = 'Corpo: type (produto | servico | kit), format (simples 
 
 /** F5-J2D (triagem I2, R-F5-08): o custo cadastrado só sai para quem pode ver custo; para os outros a chave some. */
 const COST_DOC = ' Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, '
-  + 'leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).';
+  + 'leitura do financeiro sem "só os seus" ou products.edit); para os outros a chave é omitida (nem null).';
 
 export const catalogRouteSchemas = {
   listItems: {

@@ -1,7 +1,8 @@
 /**
  * F5-B2 — R-F5-08 (ADR-0007 §2.3 "Quem vê custo"): custo médio, valor do estoque, valor de movimento e último custo de
  * compra aparecem SÓ para quem tem `inventory.edit`, `purchases.view` ou leitura do financeiro (`finance_payables.view`,
- * `finance_receivables.view` ou `bank_accounts.view`). Quem tem só `inventory.view` (vendedor, técnico, operador de caixa)
+ * `finance_receivables.view` ou `bank_accounts.view`, só sem "só os seus" — R-F5-20). Quem tem só `inventory.view` (vendedor,
+ * técnico, operador de caixa; o `finance_receivables.view` "só os seus" do vendedor não conta)
  * vê quantidade (saldo, disponível, reservado, lote, validade), nunca custo: o SERVIDOR omite os campos de valor (não é a
  * tela que esconde) e a prévia mostra "custo: sem permissão".
  *
@@ -10,12 +11,17 @@
  */
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 
-const COST_GRANTS: ReadonlyArray<readonly [string, string]> = [
-  ['inventory', 'edit'],
-  ['purchases', 'view'],
-  ['finance_payables', 'view'],
-  ['finance_receivables', 'view'],
-  ['bank_accounts', 'view'],
+/**
+ * Concessões da R-F5-08. `companyWideOnly`: F5-J2E (Ruling R-F5-20) — a leitura do financeiro só dá custo quando a concessão
+ * NÃO é "só os seus" (o vendedor pronto tem `finance_receivables.view` "só os seus" e por isso não vê custo). As outras
+ * concessões continuam valendo também "só os seus" (o custo não é do registro).
+ */
+const COST_GRANTS: ReadonlyArray<{ readonly resource: string; readonly action: string; readonly companyWideOnly: boolean }> = [
+  { resource: 'inventory', action: 'edit', companyWideOnly: false },
+  { resource: 'purchases', action: 'view', companyWideOnly: false },
+  { resource: 'finance_payables', action: 'view', companyWideOnly: true },
+  { resource: 'finance_receivables', action: 'view', companyWideOnly: true },
+  { resource: 'bank_accounts', action: 'view', companyWideOnly: true },
 ];
 
 /** Texto da prévia/tela no lugar do custo para quem não pode ver. */
@@ -27,11 +33,15 @@ export const INVENTORY_COST_FIELDS = [
   'estimatedValueCents', 'resultingValueCents', 'previousValueCents', 'costUnknown',
 ] as const;
 
-/** Pode ver custo? Dono sempre; senão, alguma das concessões da R-F5-08 ("só os seus" também conta: o custo não é do registro). */
+/**
+ * Pode ver custo? Dono sempre; senão, alguma das concessões da R-F5-08. `inventory.edit` e `purchases.view` contam também
+ * "só os seus"; a leitura do financeiro só conta sem "só os seus" (R-F5-20).
+ */
 export function canViewInventoryCost(access: Pick<EffectiveAccess, 'isOwner' | 'grants'> | null | undefined): boolean {
   if (!access) return false;
   if (access.isOwner === true) return true;
-  return access.grants.some((grant) => COST_GRANTS.some(([resource, action]) => grant.resource === resource && grant.actions.some((granted) => granted === action)));
+  return access.grants.some((grant) => COST_GRANTS.some(({ resource, action, companyWideOnly }) =>
+    grant.resource === resource && grant.actions.some((granted) => granted === action) && !(companyWideOnly && grant.ownOnly === true)));
 }
 
 /**

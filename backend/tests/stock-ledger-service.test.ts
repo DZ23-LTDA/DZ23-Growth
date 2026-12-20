@@ -580,6 +580,13 @@ describe('quem vê custo (R-F5-08) e mensagens', () => {
     for (const [resource, action] of allowed) {
       expect(canViewInventoryCost({ isOwner: false, grants: [grant(resource, [action])] })).toBe(true);
     }
+    // F5-J2E (R-F5-20): leitura do financeiro "só os seus" não dá custo; estoque editar e compras ver continuam valendo "só os seus".
+    const own = (resource: AccessResource, actions: AccessAction[]): AccessGrant => ({ resource, actions, ownOnly: true });
+    for (const resource of ['finance_payables', 'finance_receivables', 'bank_accounts'] as const) {
+      expect(canViewInventoryCost({ isOwner: false, grants: [grant('inventory', ['view']), own(resource, ['view'])] }), resource).toBe(false);
+    }
+    expect(canViewInventoryCost({ isOwner: false, grants: [own('inventory', ['view', 'edit'])] })).toBe(true);
+    expect(canViewInventoryCost({ isOwner: false, grants: [own('purchases', ['view'])] })).toBe(true);
     expect(canViewInventoryCost(null)).toBe(false);
     expect(withoutCostFields({ qtyMilli: 1, valueCents: 2, stockValueCents: 3 }, false)).toEqual({ qtyMilli: 1 });
     expect(withoutCostFields({ qtyMilli: 1, valueCents: 2 }, true)).toEqual({ qtyMilli: 1, valueCents: 2 });

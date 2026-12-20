@@ -25,9 +25,10 @@ import '../api/src/plugins/auth.js';
  *   - podem ver: dono, quem tem alguma concessão da R-F5-08 (`inventory.edit`, `purchases.view`, leitura do financeiro) e quem
  *     edita produtos (`products.edit`, também "só os seus": quem edita o custo precisa ler o que edita);
  *   - não podem: quem só vê produtos — operador de caixa e técnico (ganharam `products.view` na J2-FIX) ou só cria produtos;
- *   - o vendedor segue a MESMA regra única: `finance_receivables.view` "só os seus" conta na R-F5-08 como está no código
- *     (`canViewInventoryCost`), então ele vê custo no estoque e no catálogo. O texto da ADR-0007 §2.3 diz que o vendedor nunca
- *     vê custo: a divergência é da regra (todas as leituras do estoque), fica registrada na entrega da F5-J2D para decisão;
+ *   - o vendedor segue a MESMA regra única. F5-J2E (Ruling R-F5-20): a leitura do financeiro só conta na R-F5-08 quando NÃO é
+ *     "só os seus"; o `finance_receivables.view` "só os seus" do vendedor não conta, então ele NÃO vê custo no estoque nem no
+ *     catálogo (como diz a ADR-0007 §2.3). Perfil próprio com o financeiro todo "só os seus" também não vê; leitura do financeiro
+ *     sem "só os seus" continua vendo;
  *   - rotas: lista e item do catálogo, duplicar (devolve a cópia) e o histórico do item (`/api/audit/records/catalog_items/:id`,
  *     que mostra o retrato do item com o custo antes/depois);
  *   - o corte não abre nem fecha escopo: "só os seus" continua vendo só os seus, e o item de outro dono continua 403.
@@ -37,7 +38,7 @@ const companyA = 'company-a';
 const scopeA = { tenantId: tenant, companyId: companyA };
 const config = ConfigService.fromEnv(validEnv());
 
-type Preset = PresetProfileKey | 'editor-produtos' | 'criador-produtos' | 'produtos-proprios';
+type Preset = PresetProfileKey | 'editor-produtos' | 'criador-produtos' | 'produtos-proprios' | 'financeiro-proprio' | 'leitor-financeiro';
 const actors: Record<string, { id: string; tenantRole: string; companyRole: string; preset: Preset }> = {
   dono: { id: 'user-dono', tenantRole: 'tenant_owner', companyRole: 'company_owner', preset: 'dono' },
   comprador: { id: 'user-comprador', tenantRole: 'operator', companyRole: 'operator', preset: 'comprador' },
@@ -47,16 +48,31 @@ const actors: Record<string, { id: string; tenantRole: string; companyRole: stri
   editor: { id: 'user-editor', tenantRole: 'operator', companyRole: 'operator', preset: 'editor-produtos' },
   criador: { id: 'user-criador', tenantRole: 'operator', companyRole: 'operator', preset: 'criador-produtos' },
   proprio: { id: 'user-proprio', tenantRole: 'operator', companyRole: 'operator', preset: 'produtos-proprios' },
+  // F5-J2E (R-F5-20)
+  vendedor: { id: 'user-vendedor', tenantRole: 'operator', companyRole: 'operator', preset: 'vendedor' },
+  'financeiro-proprio': { id: 'user-fin-proprio', tenantRole: 'operator', companyRole: 'operator', preset: 'financeiro-proprio' },
+  'leitor-financeiro': { id: 'user-leitor-fin', tenantRole: 'operator', companyRole: 'operator', preset: 'leitor-financeiro' },
 };
 
-const CUSTOM: Record<'editor-produtos' | 'criador-produtos' | 'produtos-proprios', AccessGrant[]> = {
+const CUSTOM: Record<Exclude<Preset, PresetProfileKey>, AccessGrant[]> = {
   'editor-produtos': [{ resource: 'products', actions: ['view', 'edit'], ownOnly: false }],
   'criador-produtos': [{ resource: 'products', actions: ['view', 'create'], ownOnly: false }],
   'produtos-proprios': [{ resource: 'products', actions: ['view', 'create', 'edit'], ownOnly: true }],
+  // F5-J2E (R-F5-20): leitura do financeiro toda "só os seus" não dá custo; sem "só os seus" dá.
+  'financeiro-proprio': [
+    { resource: 'products', actions: ['view'], ownOnly: false },
+    { resource: 'finance_receivables', actions: ['view'], ownOnly: true },
+    { resource: 'finance_payables', actions: ['view'], ownOnly: true },
+    { resource: 'bank_accounts', actions: ['view'], ownOnly: true },
+  ],
+  'leitor-financeiro': [
+    { resource: 'products', actions: ['view'], ownOnly: false },
+    { resource: 'finance_receivables', actions: ['view'], ownOnly: false },
+  ],
 };
 
-const SEES_COST = ['dono', 'comprador', 'estoquista', 'editor'] as const;
-const NO_COST = ['caixa', 'tecnico', 'criador'] as const;
+const SEES_COST = ['dono', 'comprador', 'estoquista', 'editor', 'leitor-financeiro'] as const;
+const NO_COST = ['caixa', 'tecnico', 'criador', 'vendedor', 'financeiro-proprio'] as const;
 
 const apps: FastifyInstance[] = [];
 afterEach(async () => {
@@ -189,8 +205,9 @@ describe('F5-J2D (I2): o catálogo devolve o custo cadastrado só a quem pode ve
     expect(canViewCatalogCost(preset('operador_caixa'))).toBe(false);
     expect(canViewCatalogCost(preset('tecnico'))).toBe(false);
     expect(canViewCatalogCost(preset('estoquista'))).toBe(true);
-    // Vendedor: `finance_receivables.view` "só os seus" conta na R-F5-08 do código (divergência com a ADR registrada na entrega).
-    expect(canViewCatalogCost(preset('vendedor'))).toBe(canViewInventoryCost(preset('vendedor')));
+    // F5-J2E (R-F5-20): o `finance_receivables.view` "só os seus" do vendedor não conta; ele não vê custo (nem no estoque).
+    expect(canViewInventoryCost(preset('vendedor'))).toBe(false);
+    expect(canViewCatalogCost(preset('vendedor'))).toBe(false);
   });
 
   it('regra única: canViewCatalogCost e withoutCatalogCost (raso no item, também em cada variante; não muda o original)', () => {
@@ -219,7 +236,7 @@ describe('F5-J2D (I2): histórico do item do catálogo sem custo para quem não 
     };
   }
 
-  it.each(['caixa', 'tecnico', 'criador'] as const)('"%s": vê o histórico (preço de venda e nome), sem o custo antes/depois', async (actor) => {
+  it.each(['caixa', 'tecnico', 'criador', 'vendedor', 'financeiro-proprio'] as const)('"%s": vê o histórico (preço de venda e nome), sem o custo antes/depois', async (actor) => {
     const f = await buildFixture();
     await f.store.insert(event(f.item.id));
     const response = await call(f.app, actor, 'GET', `/api/audit/records/catalog_items/${f.item.id}`);
@@ -230,7 +247,7 @@ describe('F5-J2D (I2): histórico do item do catálogo sem custo para quem não 
     expect(changes.name).toEqual(['Camiseta', 'Camiseta SINTETICA']);
   });
 
-  it.each(['dono', 'comprador', 'editor'] as const)('"%s": vê o custo antes/depois no histórico', async (actor) => {
+  it.each(['dono', 'comprador', 'editor', 'leitor-financeiro'] as const)('"%s": vê o custo antes/depois no histórico', async (actor) => {
     const f = await buildFixture();
     await f.store.insert(event(f.item.id));
     const response = await call(f.app, actor, 'GET', `/api/audit/records/catalog_items/${f.item.id}`);

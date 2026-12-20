@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   F5_ENABLED,
   F5_SKIP_REASON,
+  api,
   asF4,
   brl,
   closeActors,
@@ -35,6 +36,7 @@ import { SIMULATION_SEAL, confirmIssue, previewDialog } from "./helpers/f4-notas
  * P2 1 un em dinheiro com troco; a dona emite a NFC-e da 1ª venda ("Autorizada", selo "Simulação"). Cartão pelo TEF simulado: P2
  * aprovada; P3 de R$ 10,03 (final 03) fica "Situação incerta — consultando" e não deixa cobrar de novo até a rotina `reconsulta-tef`
  * resolver. O vendedor confirma em Vendas uma venda de P1 1 un (conta a receber + baixa) e a cancela (estorno pelo valor exato).
+ * F5-J2E (R-F5-20): o vendedor vê a quantidade do estoque e o catálogo, mas o servidor não lhe devolve custo (a dona recebe).
  * O operador fecha com o dinheiro R$ 1,00 a menos → justificativa → "Fechado com divergência"; só a dona reabre (no mesmo aparelho)
  * e fecha de novo; o histórico mostra os dois fechamentos.
  *
@@ -194,6 +196,30 @@ test.describe("F5-J2 venda no caixa → estoque → financeiro → NFC-e; venda 
       const receivable = await dbSelect<{ total: string }>(owner, company,
         "SELECT total_cents::text AS total FROM public.fin_documents WHERE origin = 'sales' OR origin_ref IS NOT NULL ORDER BY created_at DESC LIMIT 1");
       expect(receivable[0]?.total).toBe("15000");
+    });
+
+    await test.step("R-F5-20: o vendedor (contas a receber só as suas) não recebe custo do estoque nem do catálogo; a dona recebe", async () => {
+      type Balances = { costVisible: boolean; items: Array<Record<string, unknown>> };
+      const sellerBalances = await api<Balances>(seller, "GET", "/api/inventory/v2/balances");
+      expect(sellerBalances.status).toBe(200);
+      expect(sellerBalances.data.costVisible).toBe(false);
+      expect(sellerBalances.data.items.length, "o vendedor vê a quantidade").toBeGreaterThan(0);
+      for (const item of sellerBalances.data.items) {
+        expect(item).not.toHaveProperty("stockValueCents");
+        expect(item).not.toHaveProperty("averageUnitCost");
+      }
+      const sellerKardex = await api<Balances>(seller, "GET", "/api/inventory/v2/movements");
+      expect(sellerKardex.status).toBe(200);
+      expect(sellerKardex.data.costVisible).toBe(false);
+      expect(sellerKardex.data.items.length).toBeGreaterThan(0);
+      for (const item of sellerKardex.data.items) expect(item).not.toHaveProperty("valueCents");
+      const sellerCatalog = await api<{ items: Array<Record<string, unknown>> }>(seller, "GET", "/api/catalog/items");
+      expect(sellerCatalog.status).toBe(200);
+      expect(sellerCatalog.data.items.length).toBeGreaterThan(0);
+      for (const item of sellerCatalog.data.items) expect(item).not.toHaveProperty("costPriceCents");
+      const ownerBalances = await api<Balances>(owner, "GET", "/api/inventory/v2/balances");
+      expect(ownerBalances.data.costVisible).toBe(true);
+      expect(ownerBalances.data.items.map((item) => item.stockValueCents), "a dona vê o valor do P1 (7 un / R$ 700,00)").toContain(70_000);
     });
 
     await test.step("cancelar a venda estorna pelo valor exato da saída", async () => {

@@ -9,7 +9,7 @@ import type { RouteAccessFragment } from './index.js';
  * (R-F5-08: inventory.edit, purchases.view ou leitura do financeiro); os outros recebem só quantidade.
  */
 const UNIT = 'F5-B2: só depósitos da empresa e das unidades do usuário; depósito/movimento de outra empresa ou unidade → 404.';
-const COST = 'Custo só com inventory.edit, purchases.view ou leitura do financeiro (R-F5-08).';
+const COST = 'Custo só com inventory.edit, purchases.view ou leitura do financeiro sem "só os seus" (R-F5-08, R-F5-20).';
 
 export const inventoryLedgerRouteAccess: RouteAccessFragment = {
   name: 'f5-estoque',

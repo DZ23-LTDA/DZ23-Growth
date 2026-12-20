@@ -24324,7 +24324,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), code (SKU sem caixa ou GTIN exato, do item ou da variação), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).",
+        "description": "Query: type (produto,servico,kit), q (nome, SKU, GTIN, NCM; sem acento), code (SKU sem caixa ou GTIN exato, do item ou da variação), categoryId, active (true|false), page (1…), pageSize (1–200, padrão 50). Exige produtos: ver. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro sem \"só os seus\" ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
@@ -24516,7 +24516,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 (\"01.07\"), cTribNac (só serviço: código de tributação nacional, \"01.07.01\" ou 6 dígitos, conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg (\"0.25\"), variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components [{ componentItemId, componentVariantId?, quantity (\"2\"), unitPriceCents }] }, active. idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).",
+        "description": "Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 (\"01.07\"), cTribNac (só serviço: código de tributação nacional, \"01.07.01\" ou 6 dígitos, conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg (\"0.25\"), variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components [{ componentItemId, componentVariantId?, quantity (\"2\"), unitPriceCents }] }, active. idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro sem \"só os seus\" ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
@@ -24941,7 +24941,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Exige produtos: ver. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).",
+        "description": "Exige produtos: ver. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro sem \"só os seus\" ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
@@ -26065,7 +26065,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Corpo opcional { idempotencyKey }. Cria cópia com nome \"(cópia)\", SKU livre (-COPIA, -COPIA-2…) no item e nas variações e sem GTIN. Exige produtos: criar. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro ou products.edit); para os outros a chave é omitida (nem null).",
+        "description": "Corpo opcional { idempotencyKey }. Cria cópia com nome \"(cópia)\", SKU livre (-COPIA, -COPIA-2…) no item e nas variações e sem GTIN. Exige produtos: criar. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro sem \"só os seus\" ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
