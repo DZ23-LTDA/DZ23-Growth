@@ -324,7 +324,8 @@ export const salesReportCsvRouteSchema = {
   summary: 'Relatório de vendas em CSV (BOM, ";", cabeçalho "Grupo;Vendas;Valor líquido (R$)", linha Total)',
   description: `Mesma consulta e mesmo acesso de /api/sales/reports/summary. ${reportDescription}`,
   querystring: reportQueryDoc,
-  response: { 200: { description: 'Arquivo CSV (text/csv; charset=utf-8)', type: 'string' }, 400: E400, 401: E401, 403: E403Sales, 422: E422 },
+  // F5-J1: o 200 é um arquivo (text/csv), não JSON; o mesmo corte da FIX-R1 F-07 em /api/pos/v2/reports/sales.csv.
+  response: { 200: { description: 'Arquivo CSV (text/csv; charset=utf-8)', content: { 'text/csv': { schema: { type: 'string' } } } }, 400: E400, 401: E401, 403: E403Sales, 422: E422 },
 } as const;
 
 export const partySummaryRouteSchema = {

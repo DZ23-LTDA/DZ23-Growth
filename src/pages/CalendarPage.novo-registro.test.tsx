@@ -98,7 +98,7 @@ describe("Agenda abre o que a paleta e o menu Novo pedem (F1-G3, F5-E6)", () => 
     const user = userEvent.setup();
     const first = renderAgenda(<CalendarPage />, "/dashboard/agenda");
     await screen.findByRole("region", { name: `Agenda de ${ANA_NAME}` });
-    await user.click(screen.getByRole("button", { name: `Novo agendamento para ${ANA_NAME}` }));
+    await user.click(screen.getByRole("button", { name: `Agendar para ${ANA_NAME}` }));
     let dialog = await screen.findByRole("dialog", { name: "Novo agendamento" });
     expect(within(dialog).getByLabelText("Profissional")).toHaveValue(ANA);
     await user.type(within(dialog).getByLabelText("Título"), "Rascunho da Ana (SINTETICO)");
@@ -107,7 +107,7 @@ describe("Agenda abre o que a paleta e o menu Novo pedem (F1-G3, F5-E6)", () => 
 
     renderAgenda(<CalendarPage />, "/dashboard/agenda");
     await screen.findByRole("region", { name: `Agenda de ${LUCAS_NAME}` });
-    await user.click(screen.getByRole("button", { name: `Novo agendamento para ${LUCAS_NAME}` }));
+    await user.click(screen.getByRole("button", { name: `Agendar para ${LUCAS_NAME}` }));
     dialog = await screen.findByRole("dialog", { name: "Novo agendamento" });
     expect(within(dialog).getByLabelText("Profissional")).toHaveValue(LUCAS);
     expect(within(dialog).getByLabelText("Título")).toHaveValue("");
@@ -115,7 +115,7 @@ describe("Agenda abre o que a paleta e o menu Novo pedem (F1-G3, F5-E6)", () => 
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Novo agendamento" })).toBeNull());
 
     // O rascunho da Ana continua para a Ana.
-    await user.click(screen.getByRole("button", { name: `Novo agendamento para ${ANA_NAME}` }));
+    await user.click(screen.getByRole("button", { name: `Agendar para ${ANA_NAME}` }));
     dialog = await screen.findByRole("dialog", { name: "Novo agendamento" });
     expect(within(dialog).getByLabelText("Profissional")).toHaveValue(ANA);
     expect(within(dialog).getByLabelText("Título")).toHaveValue("Rascunho da Ana (SINTETICO)");

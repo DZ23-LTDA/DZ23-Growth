@@ -40,7 +40,7 @@ import { preparePersonaSession, type Persona } from "./helpers/seller-session";
 const enabled = process.env.E2E_MENU_LINKS === "1";
 const apiUrl = process.env.E2E_MENU_LINKS_API_URL ?? "";
 const reportFile = process.env.E2E_MENU_LINKS_REPORT;
-const PERSONAS: readonly Persona[] = ["dono", "vendedor", "contador", "financeiro", "comprador"];
+const PERSONAS: readonly Persona[] = ["dono", "vendedor", "contador", "financeiro", "comprador", "operador_caixa", "tecnico", "estoquista"];
 const BRANCHES: readonly OwnerBranch[] = BUSINESS_BRANCHES;
 const FORBIDDEN_TITLE = "Sem permissão para ver esta tela";
 

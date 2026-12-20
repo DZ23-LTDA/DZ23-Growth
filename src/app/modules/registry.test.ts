@@ -102,13 +102,14 @@ describe("registro único de módulos", () => {
   });
 
   it("compara fases pelo número, não pela string", () => {
-    // F4-J1: virada de fase — o fiscal (Notas fiscais já está no menu desde a F1) ganha destaque por ramo, o atalho N N e a missão da emissão.
-    expect(CURRENT_PHASE).toBe("F4");
+    // F5-J1: virada de fase — compras, estoque, caixa, OS e agenda ganham destaque por ramo, os atalhos "Novo pedido de compra" e "Nova OS" e as quatro missões da F5.
+    expect(CURRENT_PHASE).toBe("F5");
     expect(isAvailable("F1")).toBe(true);
     expect(isAvailable("F2")).toBe(true);
     expect(isAvailable("F3")).toBe(true);
     expect(isAvailable("F4")).toBe(true);
-    expect(isAvailable("F5")).toBe(false);
+    expect(isAvailable("F5")).toBe(true);
+    expect(isAvailable("F6")).toBe(false);
     expect(isAvailable("F10")).toBe(false);
   });
 

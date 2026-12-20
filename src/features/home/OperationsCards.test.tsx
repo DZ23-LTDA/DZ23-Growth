@@ -82,6 +82,21 @@ describe("Início — cartões de estoque, compras, caixa e OS (F5-H3)", () => {
     expect(within(os).getByRole("link", { name: "Abrir Ordens de serviço" })).toHaveAttribute("href", "/dashboard/ordens-de-servico");
   });
 
+  it("F5-J1 (achado do e2e de acessibilidade, WCAG 2.5.3): o nome acessível de cada link de linha contém o texto que se vê", async () => {
+    serve({ belowMinimum: 1, expiry: { count: 1, alerts: [] }, notes: 1, osToday: 1 });
+    mount();
+    await cardOf("Ordens de serviço");
+    await screen.findAllByRole("group", { name: "Abertas hoje" });
+    const norm = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/gu, " ").trim().toLowerCase();
+    const rows = screen.getAllByRole("group");
+    expect(rows.length).toBeGreaterThan(5);
+    for (const row of rows) {
+      const link = within(row).queryByRole("link");
+      if (!link?.getAttribute("aria-label")) continue;
+      expect(norm(link.getAttribute("aria-label") ?? ""), `${link.textContent} → ${link.getAttribute("aria-label")}`).toContain(norm(link.textContent ?? ""));
+    }
+  });
+
   it("o navegador só pede contadores: uma linha por pedido, o filtro de estoque e o dia de hoje para as OS", async () => {
     serve({ osToday: 2 });
     mount();

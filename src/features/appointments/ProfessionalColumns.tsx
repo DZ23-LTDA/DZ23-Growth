@@ -46,7 +46,7 @@ function Column({ professional, appointments, onOpen, onCreate, onDropOnProfessi
         {appointments.map((item) => <li key={item.id}><AppointmentCard appointment={item} onOpen={onOpen} draggable={onDropOnProfessional !== null} /></li>)}
       </ul>
       {onCreate ? (
-        <Button type="button" size="sm" variant="ghost" className="w-full" aria-label={`Novo agendamento para ${professional.name}`} onClick={() => onCreate(professional.id)}>+ Agendar</Button>
+        <Button type="button" size="sm" variant="ghost" className="w-full" aria-label={`Agendar para ${professional.name}`} onClick={() => onCreate(professional.id)}>+ Agendar</Button>
       ) : null}
     </section>
   );

@@ -6,7 +6,7 @@ import { MODULE_REGISTRY } from "./registry";
 
 /*
  * F5-H3 (REQ-F5-110): atalhos "Novo pedido de compra" (permissão purchases.create) e "Nova OS" (service_orders.create). Valem a
- * partir da F5 ("nada anunciado sem funcionar"); a virada de fase é da J1. Enquanto a fase atual é F4 nenhum dos dois aparece, e na
+ * partir da F5 ("nada anunciado sem funcionar"). F5-J1: com a virada de fase (CURRENT_PHASE = F5) os dois aparecem na fase atual; antes dela (F4) nenhum dos dois aparece, e na
  * F5 o "Novo pedido de compra" substitui a "Nova compra" antiga (não há dois itens para a mesma coisa no menu "Novo").
  */
 const everything: CanAccess = () => true;
@@ -35,12 +35,13 @@ describe("atalhos da F5 (F5-H3)", () => {
     expect(newRecordTypeByKey(os.keys[1])?.id).toBe("os");
   });
 
-  it("nada anunciado sem funcionar: na fase atual (F4) nenhum dos dois aparece; na F5 aparecem", () => {
+  it("nada anunciado sem funcionar: na F4 nenhum dos dois aparece; na F5 (fase atual, depois da virada da J1) aparecem", () => {
     expect(idsAt("F4")).not.toContain("pedido_compra");
     expect(idsAt("F4")).not.toContain("os");
     expect(idsAt("F5")).toContain("pedido_compra");
     expect(idsAt("F5")).toContain("os");
-    expect(availableNewRecordTypes(BRANCH_PROFILES.misto.newRecordOrder, everything).map((type) => type.id)).not.toContain("os");
+    expect(availableNewRecordTypes(BRANCH_PROFILES.misto.newRecordOrder, everything).map((type) => type.id)).toEqual(expect.arrayContaining(["pedido_compra", "os"]));
+    expect(availableNewRecordTypes(BRANCH_PROFILES.misto.newRecordOrder, only(["customers", "create"])).map((type) => type.id)).not.toContain("os");
   });
 
   it("na F5 o 'Novo pedido de compra' substitui a 'Nova compra' (um item só para a mesma coisa); na F4 a 'Nova compra' continua", () => {

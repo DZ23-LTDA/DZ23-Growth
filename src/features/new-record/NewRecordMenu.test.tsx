@@ -45,7 +45,7 @@ describe("Menu Novo (F1-G3)", () => {
     state.branch = "nao_definido";
   });
 
-  it("lista só os tipos com formulário funcionando na F4, com o atalho ao lado", async () => {
+  it("lista só os tipos com formulário funcionando na F5, com o atalho ao lado", async () => {
     renderMenu();
     const { menu } = await openMenu();
     const nomes = within(menu).getAllByRole("menuitem").map((item) => item.textContent);
@@ -60,7 +60,6 @@ describe("Menu Novo (F1-G3)", () => {
       "Nova oportunidadeN L",
       "Nova receitaN R",
       "Nova despesaN D",
-      "Nova compraN M",
       "Novo contratoN K",
       "Nova vendaN V",
       "Novo orçamentoN O",
@@ -70,6 +69,9 @@ describe("Menu Novo (F1-G3)", () => {
       "Importar extratoN I",
       // F4-J1: a nota fiscal entra com a virada da F4 (para quem pode criar nota).
       "Nova nota fiscalN N",
+      // F5-J1: com a virada entram o pedido de compra (que substitui a "Nova compra") e a OS.
+      "Novo pedido de compraN G",
+      "Nova OSN W",
     ]);
   });
 
@@ -89,12 +91,13 @@ describe("Menu Novo (F1-G3)", () => {
     expect(within(menu).getByRole("menuitem", { name: /Novo cliente/u })).toBeInTheDocument();
   });
 
-  it("segue a ordem do ramo (serviços: compromisso, cliente, serviço…)", async () => {
+  it("segue a ordem do ramo (serviços: compromisso, OS, cliente…)", async () => {
     state.branch = "servicos";
     renderMenu();
     const { menu } = await openMenu();
     const primeiros = within(menu).getAllByRole("menuitem").slice(0, 3).map((item) => item.textContent);
-    expect(primeiros).toEqual(["Novo compromissoN E", "Novo clienteN C", "Novo serviçoN S"]);
+    // F5-J1: a Nova OS vem logo depois do compromisso em serviços.
+    expect(primeiros).toEqual(["Novo compromissoN E", "Nova OSN W", "Novo clienteN C"]);
   });
 
   it("vendedor sem products.create não vê Novo produto nem Novo serviço", async () => {

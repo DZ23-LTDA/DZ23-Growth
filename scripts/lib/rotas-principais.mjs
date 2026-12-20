@@ -36,7 +36,7 @@ function registrarGanchoTs() {
   });
 }
 
-/** `[{ id, label, path, origin }]` — a mesma lista que os testes e2e de acessibilidade e de 390 px usam. */
+/** `[{ id, label, path, url, origin }]` (`url` = `path` mais a consulta `?aba=` das abas da F5) — a mesma lista que os testes e2e de acessibilidade e de 390 px usam. */
 export async function carregarRotasPrincipais() {
   registrarGanchoTs();
   const modulo = await import(pathToFileURL(ROTAS).href);

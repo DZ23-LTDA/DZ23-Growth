@@ -29,8 +29,8 @@ describe("catálogo de missões (F1-F2)", () => {
 
   it("a fase das missões é a mesma do registro de módulos", () => {
     expect(MISSIONS_CURRENT_PHASE).toBe(CURRENT_PHASE);
-    // F2-J1, F3-J1 e F4-J1: as duas viram juntas.
-    expect(MISSIONS_CURRENT_PHASE).toBe("F4");
+    // F2-J1, F3-J1, F4-J1 e F5-J1: as duas viram juntas.
+    expect(MISSIONS_CURRENT_PHASE).toBe("F5");
   });
 
   it("F2-J1: orçamento e venda já valem", () => {

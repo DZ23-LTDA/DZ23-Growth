@@ -13,7 +13,7 @@ import { OWNER_SESSION_ID, prepareOwnerSession, type OwnerBranch, type PageTheme
  * O Playwright atende a rota registrada por último primeiro: este `/me` vale; o resto da API cai
  * na simulação do dono.
  */
-export type Persona = "dono" | "vendedor" | "contador" | "financeiro" | "comprador";
+export type Persona = "dono" | "vendedor" | "contador" | "financeiro" | "comprador" | "operador_caixa" | "tecnico" | "estoquista";
 
 const COMPANY_A = { id: "empresa-a", name: "Empresa A Teste" };
 
@@ -25,6 +25,10 @@ const NON_OWNER: Record<Exclude<Persona, "dono">, { preset: PresetProfileKey; co
   financeiro: { preset: "financeiro", companyRole: "financial", userId: "financeiro-a", name: "Financeiro A" },
   // F4-J1: o Comprador (perfil pronto de compras e notas recebidas) entra na verificação do fiscal; não há papel de empresa próprio para ele, então usa o operador.
   comprador: { preset: "comprador", companyRole: "operator", userId: "comprador-a", name: "Comprador A" },
+  // F5-J1: os três perfis novos da F5 (caixa, técnico e estoquista). Também não têm papel de empresa próprio: usam o operador.
+  operador_caixa: { preset: "operador_caixa", companyRole: "operator", userId: "caixa-a", name: "Operador de caixa A" },
+  tecnico: { preset: "tecnico", companyRole: "operator", userId: "tecnico-a", name: "Técnico A" },
+  estoquista: { preset: "estoquista", companyRole: "operator", userId: "estoquista-a", name: "Estoquista A" },
 };
 
 function personaMeBody(persona: Exclude<Persona, "dono">, branch: OwnerBranch) {

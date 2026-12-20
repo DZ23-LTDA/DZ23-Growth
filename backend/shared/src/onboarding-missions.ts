@@ -45,7 +45,7 @@ export type MissionsResponse = { missions: MissionView[]; done: number; total: n
 export type MissionPhase = 'F1' | 'F2' | 'F3' | 'F4' | 'F5' | 'F6' | 'F7' | 'F8' | 'F9' | 'F10' | 'F11';
 
 /** Fase atual para as missões. Um teste do front confere que é a mesma `CURRENT_PHASE` do registro. */
-export const MISSIONS_CURRENT_PHASE: MissionPhase = 'F4';
+export const MISSIONS_CURRENT_PHASE: MissionPhase = 'F5';
 
 /**
  * "Nada anunciado sem funcionar": uma missão só aparece a partir da fase em que a tela ou o

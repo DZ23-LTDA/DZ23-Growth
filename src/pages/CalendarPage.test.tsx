@@ -555,7 +555,7 @@ describe("Agenda por profissional (F5-E6)", () => {
     renderPage({ denyActions: [["calendar", "create"]] });
     await screen.findByRole("region", { name: `Agenda de ${LUCAS_NAME}` });
     expect(screen.queryByRole("button", { name: "Novo agendamento" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Novo agendamento para/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Agendar para/u })).toBeNull();
   });
 
   it("sem violações de acessibilidade (dia, semana, lista, diálogo com horários e conflito)", async () => {

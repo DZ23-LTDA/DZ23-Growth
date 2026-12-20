@@ -11,7 +11,7 @@ import {
   resolveBranchProfile,
   type BranchProfileKey,
 } from "./branch-profiles";
-import { NEW_RECORD_IDS } from "./shortcuts";
+import { NEW_RECORD_IDS, availableNewRecordTypes } from "./shortcuts";
 import { MISSION_IDS } from "./missions";
 
 const ALL_KEYS: readonly BranchProfileKey[] = [...BUSINESS_BRANCHES, "nao_definido"];
@@ -23,6 +23,13 @@ const ALL_KEYS: readonly BranchProfileKey[] = [...BUSINESS_BRANCHES, "nao_defini
  */
 const COMUM = ["empresa", "equipe", "primeiro_cliente", "whatsapp"];
 const F3_FINANCEIRO = ["conta_bancaria", "extrato_importado", "primeiras_conciliadas", "primeira_cobranca"];
+/** F5-J1: as missões da F5 só entram no ramo que usa a tela (comércio: depósito, entrada, turno; serviços: OS; indústria: depósito e entrada). */
+const F5_MISSIONS_POR_RAMO: Record<Exclude<BranchProfileKey, "nao_definido">, string[]> = {
+  comercio: ["primeiro_deposito", "primeira_entrada_compra", "primeiro_turno_caixa"],
+  servicos: ["primeira_os"],
+  industria: ["primeiro_deposito", "primeira_entrada_compra"],
+  misto: ["primeiro_deposito", "primeira_entrada_compra", "primeiro_turno_caixa", "primeira_os"],
+};
 const F2_MISSION_SETS: Record<BranchProfileKey, string[]> = {
   comercio: [...COMUM, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", ...F3_FINANCEIRO],
   servicos: [...COMUM, "primeiro_servico", "primeiro_compromisso", "primeiro_orcamento", "primeira_venda", ...F3_FINANCEIRO],
@@ -38,17 +45,19 @@ const F2_MISSION_SETS: Record<BranchProfileKey, string[]> = {
  */
 const MENU_START: Record<BusinessBranchOnly, string[]> = {
   comercio: ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "cobrancas", "bancos", "notas"],
-  servicos: ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas"],
+  // F5-J1: "Ordens de serviço" entra logo depois da Agenda em serviços e no misto (DEC-63: é o único item de menu novo da F5).
+  servicos: ["inicio", "agenda", "ordens-servico", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas"],
   industria: ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "bancos", "pagamentos", "fluxo-dre", "notas"],
-  misto: ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas"],
+  misto: ["inicio", "vendas", "caixa", "agenda", "ordens-servico", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas"],
 };
 
 /** Destaques ("Para o seu ramo") combinados no plano F2, tarefa J1. */
 const HIGHLIGHTS: Record<BusinessBranchOnly, string[]> = {
-  // F4-J1: comércio destaca Caixa/Vendas/Financeiro + Notas fiscais; serviços, Agenda/Vendas/Cobranças + Notas fiscais.
-  // O limite é de quatro destaques (A5): a nota fiscal toma o lugar de Cobranças (comércio) e de Clientes (serviços).
-  comercio: ["caixa", "vendas", "financeiro", "notas"],
-  servicos: ["agenda", "vendas", "cobrancas", "notas"],
+  // F5-J1: comércio destaca Caixa, Estoque e Compras (mais Vendas); serviços destaca Ordens de serviço e Agenda (mais Vendas e
+  // Cobranças); indústria já destacava Estoque e Compras. O limite é de quatro destaques (A5): Caixa, Estoque e Compras tomam o
+  // lugar de Financeiro e Notas fiscais (comércio); Ordens de serviço toma o de Notas fiscais (serviços).
+  comercio: ["caixa", "vendas", "estoque", "compras"],
+  servicos: ["ordens-servico", "agenda", "vendas", "cobrancas"],
   industria: ["produtos", "estoque", "compras", "vendas"],
   misto: ["vendas", "caixa", "agenda", "produtos"],
 };
@@ -118,9 +127,9 @@ describe("perfil do ramo (DEC-63 revista em 08/12/2026: o ramo separa menu princ
     );
   });
 
-  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto de F4 (F2 + financeiro + emissão de notas, que só vale em ramo definido)", (key) => {
+  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto de F5 (F2 + financeiro + emissão de notas + as da F5 do ramo; sem ramo só as comuns)", (key) => {
     const { missionSet } = BRANCH_PROFILES[key];
-    const expected = key === "nao_definido" ? F2_MISSION_SETS[key] : [...F2_MISSION_SETS[key], "emissao_notas"];
+    const expected = key === "nao_definido" ? F2_MISSION_SETS[key] : [...F2_MISSION_SETS[key], "emissao_notas", ...F5_MISSIONS_POR_RAMO[key]];
     expect(new Set(missionSet)).toEqual(new Set(expected));
     expect(missionSet).toHaveLength(expected.length);
     for (const id of missionSet) expect(MISSION_IDS).toContain(id);
@@ -189,6 +198,26 @@ describe("F3-J1: as cinco telas do financeiro por ramo (principal x 'Mais')", ()
 
   it("Conciliação não está no principal de nenhum ramo (entra por Contas bancárias, pelo atalho N I e por 'Mais')", () => {
     for (const key of ALL_KEYS) expect(BRANCH_PROFILES[key].mainMenu).not.toContain("conciliacao");
+  });
+});
+
+describe("F5-J1: o menu \"Novo\" de cada ramo (Nova OS só com service_orders.create)", () => {
+  const novos = (key: BranchProfileKey, can: (resource: string, action: string) => boolean) =>
+    availableNewRecordTypes(BRANCH_PROFILES[key].newRecordOrder, can).map((type) => type.id);
+
+  it.each(["servicos", "misto"] as const)("ramo %s: Nova OS vem logo nas primeiras posições do menu Novo", (key) => {
+    expect(novos(key, () => true).indexOf("os")).toBeLessThan(4);
+  });
+
+  it.each(["comercio", "industria"] as const)("ramo %s: Novo pedido de compra vem logo nas primeiras posições do menu Novo", (key) => {
+    expect(novos(key, () => true).indexOf("pedido_compra")).toBeLessThan(4);
+  });
+
+  it.each(ALL_KEYS)("ramo %s: Nova OS só aparece com service_orders.create e o pedido de compra só com purchases.create", (key) => {
+    expect(novos(key, () => true)).toEqual(expect.arrayContaining(["os", "pedido_compra"]));
+    expect(novos(key, (resource, action) => !(resource === "service_orders" && action === "create"))).not.toContain("os");
+    expect(novos(key, (resource, action) => !(resource === "purchases" && action === "create"))).not.toContain("pedido_compra");
+    expect(novos(key, (resource, action) => resource === "service_orders" && action === "view")).not.toContain("os");
   });
 });
 

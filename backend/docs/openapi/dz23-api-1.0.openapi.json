@@ -50254,9 +50254,8 @@
           "200": {
             "description": "Arquivo CSV (text/csv; charset=utf-8)",
             "content": {
-              "application/json": {
+              "text/csv": {
                 "schema": {
-                  "description": "Arquivo CSV (text/csv; charset=utf-8)",
                   "type": "string"
                 }
               }

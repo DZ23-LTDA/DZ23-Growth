@@ -44,11 +44,17 @@ describe("seção Criar da paleta na F5 (F5-H3)", () => {
   const visible = MODULE_REGISTRY;
   const can = (...allowed: Array<[string, string]>): CanAccess => (resource, action) => allowed.some(([r, a]) => r === resource && a === action);
 
-  it("na fase atual (F4) nenhum dos dois novos aparece e a 'Nova compra' continua", () => {
-    const labels = buildCreateItems(visible, "", () => true).map((item) => item.label);
+  it("na F4 nenhum dos dois novos aparece e a 'Nova compra' continua (F5-J1: a virada tornou a F5 a fase atual)", () => {
+    const labels = buildCreateItems(visible, "", () => true, "F4").map((item) => item.label);
     expect(labels).toContain("Nova compra");
     expect(labels).not.toContain("Novo pedido de compra");
     expect(labels).not.toContain("Nova OS");
+  });
+
+  it("na fase atual (F5, depois da virada da J1) os dois novos aparecem sem pedir a fase e a 'Nova compra' sai", () => {
+    const labels = buildCreateItems(visible, "", () => true).map((item) => item.label);
+    expect(labels).toEqual(expect.arrayContaining(["Novo pedido de compra", "Nova OS"]));
+    expect(labels).not.toContain("Nova compra");
   });
 
   it("na F5 aparecem os dois novos, com o destino certo, e a 'Nova compra' sai", () => {

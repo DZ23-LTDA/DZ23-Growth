@@ -55,7 +55,7 @@ function PurchasesCard() {
   return (
     <CardShell card={OPERATIONS_CARDS.compras}>
       <HomeCountRow label="A aprovar" query={counters} value={counters.data?.aguardando_aprovacao ?? null} to="/dashboard/compras?aba=pedidos" toLabel="Ver os pedidos a aprovar" alert />
-      <HomeCountRow label="Aprovados, a receber" query={counters} value={counters.data?.aprovado ?? null} to="/dashboard/compras?aba=recebimentos" toLabel="Ver o que falta receber" />
+      <HomeCountRow label="Aprovados, a receber" query={counters} value={counters.data?.aprovado ?? null} to="/dashboard/compras?aba=recebimentos" toLabel="Ver os pedidos aprovados, a receber" />
       <HomeCountRow label="Recebidos em parte" query={counters} value={counters.data?.parcialmente_recebido ?? null} to="/dashboard/compras?aba=recebimentos" toLabel="Ver os pedidos recebidos em parte" />
       {showsNotes ? (
         <HomeCountRow label="Notas para dar entrada" query={notes} value={notes.data ?? null} to="/dashboard/compras?aba=notas" toLabel="Ver as notas para dar entrada" />
@@ -71,13 +71,13 @@ function PosCard() {
   const oldest = data?.openShifts.longOpen.items[0];
   return (
     <CardShell card={OPERATIONS_CARDS.caixa}>
-      <HomeCountRow label="Turnos abertos" query={overview} value={data?.openShifts.count ?? null} to="/dashboard/caixa" toLabel="Abrir o caixa" />
+      <HomeCountRow label="Turnos abertos" query={overview} value={data?.openShifts.count ?? null} to="/dashboard/caixa" toLabel="Ver os turnos abertos" />
       <HomeCountRow
         label={`Abertos há mais de ${data?.openShifts.longOpen.thresholdHours ?? 14} h`}
         query={overview}
         value={data?.openShifts.longOpen.count ?? null}
         to="/dashboard/caixa"
-        toLabel="Ver os turnos abertos há muito tempo"
+        toLabel={`Ver os turnos abertos há mais de ${data?.openShifts.longOpen.thresholdHours ?? 14} h`}
         alert
         note={oldest ? `O mais antigo: ${oldest.terminalName ?? "Caixa"}, de ${oldest.operator}, aberto há ${oldest.hoursOpen} h` : null}
       />
@@ -92,7 +92,7 @@ function ServiceOrdersCard() {
   const counts = useServiceOrderCounts(true);
   return (
     <CardShell card={OPERATIONS_CARDS.ordens_servico}>
-      <HomeCountRow label="Abertas hoje" query={today} value={today.data ?? null} to="/dashboard/ordens-de-servico" toLabel="Ver as ordens de serviço" />
+      <HomeCountRow label="Abertas hoje" query={today} value={today.data ?? null} to="/dashboard/ordens-de-servico" toLabel="Ver as ordens de serviço abertas hoje" />
       <HomeCountRow label="Aguardando aceite" query={counts} value={counts.data?.aguardando_aceite ?? null} to="/dashboard/ordens-de-servico" toLabel="Ver as ordens aguardando aceite" alert />
     </CardShell>
   );

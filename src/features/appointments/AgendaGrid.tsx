@@ -107,7 +107,7 @@ function DayColumn({ date, today, appointments, onOpen, onCreate, onDropOnDay }:
       <ul className="space-y-2">
         {appointments.map((item) => <li key={item.id}><AppointmentCard appointment={item} onOpen={onOpen} draggable={onDropOnDay !== null} /></li>)}
       </ul>
-      {onCreate ? <Button type="button" size="sm" variant="ghost" className="w-full" aria-label={`Novo agendamento em ${longDayLabel(date)}`} onClick={() => onCreate(date)}>+ Agendar</Button> : null}
+      {onCreate ? <Button type="button" size="sm" variant="ghost" className="w-full" aria-label={`Agendar em ${longDayLabel(date)}`} onClick={() => onCreate(date)}>+ Agendar</Button> : null}
     </section>
   );
 }

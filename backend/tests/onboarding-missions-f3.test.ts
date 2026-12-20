@@ -58,8 +58,8 @@ describe('missões do financeiro (F3-I8)', () => {
     expect(MISSION_AVAILABLE_FROM.empresa).toBe('F1');
   });
 
-  it('F4-J1: a fase atual das missões é F4 (as do financeiro, da F3, continuam valendo)', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F4');
+  it('F5-J1: a fase atual das missões é F5 (as do financeiro, da F3, continuam valendo)', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F5');
   });
 
   it('na fase F2 (antes da virada) nenhuma das quatro aparece, em nenhum ramo; na fase atual (F3) todas aparecem', () => {

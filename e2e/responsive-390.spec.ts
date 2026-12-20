@@ -31,7 +31,8 @@ const shotsDir = process.env.E2E_RESPONSIVE_SHOTS;
 const WIDTH = 390;
 const MIN_TARGET = 44;
 const BRANCHES: readonly OwnerBranch[] = ["comercio", "servicos"];
-const PERSONAS: readonly Persona[] = ["dono", "vendedor"];
+// F5-J1: operador de caixa, técnico e estoquista entram (o menu e as telas da F5 mudam com o perfil).
+const PERSONAS: readonly Persona[] = ["dono", "vendedor", "operador_caixa", "tecnico", "estoquista"];
 
 interface Overflow {
   selector: string;
@@ -140,13 +141,13 @@ test.describe("F1-I3 390 px sem rolagem horizontal nas rotas principais", () => 
   for (const persona of PERSONAS) {
     for (const branch of BRANCHES) {
       for (const route of mainRoutes()) {
-        test(`${persona} · ${branch} · ${route.label} (${route.path}) cabe em 390 px`, async ({ context, page }, testInfo) => {
+        test(`${persona} · ${branch} · ${route.label} (${route.url}) cabe em 390 px`, async ({ context, page }, testInfo) => {
           const external = await preparePersonaSession(context, apiUrl, persona, branch);
           await routeSampleData(context, apiUrl);
-          await openRoute(page, route.path);
+          await openRoute(page, route.url);
           expect(new URL(page.url()).pathname, "a rota não pode cair em login nem em outra tela").toBe(route.path);
           const crash = await page.locator("details pre").first().textContent({ timeout: 500 }).catch(() => null);
-          expect(crash, `a tela ${route.path} quebrou`).toBeNull();
+          expect(crash, `a tela ${route.url} quebrou`).toBeNull();
 
           const result = await measure(page, MIN_TARGET);
           if (shotsDir) {
@@ -158,19 +159,19 @@ test.describe("F1-I3 390 px sem rolagem horizontal nas rotas principais", () => 
             mkdirSync(dirname(reportFile), { recursive: true });
             appendFileSync(
               reportFile,
-              `${JSON.stringify({ project: testInfo.project.name, persona, branch, path: route.path, ...result, blockedExternal: [...new Set(external)] })}\n`,
+              `${JSON.stringify({ project: testInfo.project.name, persona, branch, path: route.url, ...result, blockedExternal: [...new Set(external)] })}\n`,
             );
           }
 
           expect(result.viewport, "o viewport é o de 390 px").toBe(WIDTH);
-          expect(result.scrollWidth, `documento mais largo que a tela em ${route.path}`).toBeLessThanOrEqual(WIDTH);
-          expect(result.overflowing, `elementos visíveis passando de ${WIDTH} px em ${route.path}`).toEqual([]);
-          expect(result.sideScrollers, `conteúdo que só aparece rolando para o lado em ${route.path}`).toEqual([]);
+          expect(result.scrollWidth, `documento mais largo que a tela em ${route.url}`).toBeLessThanOrEqual(WIDTH);
+          expect(result.overflowing, `elementos visíveis passando de ${WIDTH} px em ${route.url}`).toEqual([]);
+          expect(result.sideScrollers, `conteúdo que só aparece rolando para o lado em ${route.url}`).toEqual([]);
           if (route.path.startsWith("/dashboard")) {
             expect(result.mobileNavTargets, "a barra de atalhos aparece em 390 px").toBeGreaterThan(0);
           }
           expect(result.smallTargets, `alvos de toque da barra de atalhos abaixo de ${MIN_TARGET}×${MIN_TARGET} px`).toEqual([]);
-          if (external.length > 0) console.log(`[externo bloqueado] ${route.path}: ${[...new Set(external)].join(", ")}`);
+          if (external.length > 0) console.log(`[externo bloqueado] ${route.url}: ${[...new Set(external)].join(", ")}`);
         });
       }
     }

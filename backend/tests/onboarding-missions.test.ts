@@ -102,24 +102,24 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
 });
 
 describe('cálculo das missões (F1-F2)', () => {
-  it('empresa comércio sem nada: 13 missões a fazer (F4-J1: com a emissão de notas)', () => {
+  it('empresa comércio sem nada: 16 missões a fazer (F5-J1: com a emissão de notas e as 3 da F5 do comércio)', () => {
     const response = computeMissions(context());
     expect(response.missions.map((mission) => mission.id)).toEqual(missionSetFor('comercio'));
     expect(response.missions.every((mission) => mission.status === 'a_fazer')).toBe(true);
-    expect(response).toMatchObject({ done: 0, total: 13 });
+    expect(response).toMatchObject({ done: 0, total: 16 });
   });
 
   it('com um contato real: primeiro_cliente feita', () => {
     const response = computeMissions(context({ facts: facts({ hasContact: true }) }));
     expect(statusOf(response, 'primeiro_cliente')).toBe('feita');
-    expect(response).toMatchObject({ done: 1, total: 13 });
+    expect(response).toMatchObject({ done: 1, total: 16 });
   });
 
-  it('dispensar whatsapp: total 12; sem a dispensa volta a 13', () => {
+  it('dispensar whatsapp: total 15; sem a dispensa volta a 16', () => {
     const dismissed = computeMissions(context({ dismissed: ['whatsapp'] }));
     expect(statusOf(dismissed, 'whatsapp')).toBe('dispensada');
-    expect(dismissed).toMatchObject({ done: 0, total: 12 });
-    expect(computeMissions(context())).toMatchObject({ total: 13 });
+    expect(dismissed).toMatchObject({ done: 0, total: 15 });
+    expect(computeMissions(context())).toMatchObject({ total: 16 });
   });
 
   it('comércio e serviços têm missões diferentes', () => {
@@ -142,8 +142,8 @@ describe('cálculo das missões (F1-F2)', () => {
         hasPosSale: true, hasCalendarEvent: true, hasPurchase: true, hasWhatsapp: true, hasQuote: true, hasSale: true,
       }),
     }));
-    // F4-J1: misto na F4 = 4 comuns + produto, serviço, caixa + orçamento e venda (9, todas feitas) + as 4 do financeiro (ainda a fazer) + a emissão de notas (F4, a fazer).
-    expect(all).toMatchObject({ done: 9, total: 14 });
+    // F5-J1: misto na F5 = 4 comuns + produto, serviço, caixa + orçamento e venda (9, todas feitas) + as 4 do financeiro, a emissão de notas e as 4 da F5 (depósito, entrada, turno, OS; ainda a fazer).
+    expect(all).toMatchObject({ done: 9, total: 18 });
     const industria = computeMissions(context({ branch: 'industria', facts: facts({ hasPurchase: true }) }));
     expect(statusOf(industria, 'primeira_compra')).toBe('feita');
     const servicos = computeMissions(context({ branch: 'servicos', facts: facts({ hasCalendarEvent: true, hasService: true, hasProduct: true }) }));
@@ -158,7 +158,7 @@ describe('cálculo das missões (F1-F2)', () => {
   it('feita vale mais que dispensada (progresso real não some)', () => {
     const response = computeMissions(context({ facts: facts({ hasContact: true }), dismissed: ['primeiro_cliente'] }));
     expect(statusOf(response, 'primeiro_cliente')).toBe('feita');
-    expect(response).toMatchObject({ done: 1, total: 13 });
+    expect(response).toMatchObject({ done: 1, total: 16 });
   });
 
   it('sem ramo: só as comuns; dispensa de missão fora do conjunto não muda nada', () => {
@@ -170,7 +170,7 @@ describe('cálculo das missões (F1-F2)', () => {
   it('tudo dispensado: total 0 (o painel some)', () => {
     const response = computeMissions(context({ dismissed: missionSetFor('comercio') }));
     expect(response).toMatchObject({ done: 0, total: 0 });
-    expect(response.missions).toHaveLength(13);
+    expect(response.missions).toHaveLength(16);
   });
 });
 
@@ -204,15 +204,15 @@ describe('serviço de missões (F1-F2)', () => {
   it('dispensar e restaurar mexem só na lista de dispensadas', async () => {
     const repository = new MemoryMissionsRepository({ branch: 'comercio', facts: facts() });
     const service = new OnboardingMissionsService({ repository });
-    expect(await service.list(SCOPE)).toMatchObject({ total: 13 });
+    expect(await service.list(SCOPE)).toMatchObject({ total: 16 });
     const afterDismiss = await service.dismiss({ ...SCOPE, actorId: 'u-dono' }, 'whatsapp');
-    expect(afterDismiss).toMatchObject({ total: 12 });
+    expect(afterDismiss).toMatchObject({ total: 15 });
     expect(repository.dismissed.get(`${TENANT}/${COMPANY_A}`)).toEqual(['whatsapp']);
     // Dispensar de novo não duplica.
     await service.dismiss({ ...SCOPE, actorId: 'u-dono' }, 'whatsapp');
     expect(repository.dismissed.get(`${TENANT}/${COMPANY_A}`)).toEqual(['whatsapp']);
     const afterRestore = await service.restore({ ...SCOPE, actorId: 'u-dono' }, 'whatsapp');
-    expect(afterRestore).toMatchObject({ total: 13 });
+    expect(afterRestore).toMatchObject({ total: 16 });
     expect(statusOf(afterRestore, 'whatsapp')).toBe('a_fazer');
   });
 
@@ -226,7 +226,7 @@ describe('serviço de missões (F1-F2)', () => {
 
   it('missão de fase futura: 404 também (nada anunciado sem funcionar)', async () => {
     const repository = new MemoryMissionsRepository({ branch: 'comercio', facts: facts() });
-    const service = new OnboardingMissionsService({ repository, availableFrom: { ...MISSION_AVAILABLE_FROM, whatsapp: 'F5' } });
+    const service = new OnboardingMissionsService({ repository, availableFrom: { ...MISSION_AVAILABLE_FROM, whatsapp: 'F6' } });
     expect((await service.list(SCOPE)).missions.map((mission) => mission.id)).not.toContain('whatsapp');
     await expect(service.dismiss({ ...SCOPE, actorId: 'u-dono' }, 'whatsapp')).rejects.toBeInstanceOf(MissionNotFoundError);
   });
@@ -308,8 +308,8 @@ describe('rotas /api/onboarding/missions (F1-F2)', () => {
     const app = await buildApp(service);
     const response = await call(app, 'GET', '/api/onboarding/missions', 'leitura');
     expect(response.status).toBe(200);
-    expect(response.body?.data).toMatchObject({ done: 1, total: 13 });
-    expect(response.body?.data?.missions).toHaveLength(13);
+    expect(response.body?.data).toMatchObject({ done: 1, total: 16 });
+    expect(response.body?.data?.missions).toHaveLength(16);
     expect(repository.calls).toEqual([`load:${TENANT}/${COMPANY_A}`]);
     expect((await call(app, 'HEAD', '/api/onboarding/missions', 'leitura')).status).toBe(200);
     await app.close();
@@ -329,10 +329,10 @@ describe('rotas /api/onboarding/missions (F1-F2)', () => {
     const app = await buildApp(service, audit);
     const dismissed = await call(app, 'POST', '/api/onboarding/missions/whatsapp/dismiss', 'dono');
     expect(dismissed.status).toBe(200);
-    expect(dismissed.body?.data).toMatchObject({ total: 12 });
+    expect(dismissed.body?.data).toMatchObject({ total: 15 });
     expect(repository.calls).toContain('dismiss:whatsapp:u-dono');
     const restored = await call(app, 'POST', '/api/onboarding/missions/whatsapp/restore', 'dono');
-    expect(restored.body?.data).toMatchObject({ total: 13 });
+    expect(restored.body?.data).toMatchObject({ total: 16 });
     expect(audit.events).toEqual([
       expect.objectContaining({ action: 'mission.dismiss', resource: 'onboarding', recordId: 'whatsapp' }),
       expect.objectContaining({ action: 'mission.restore', resource: 'onboarding', recordId: 'whatsapp' }),

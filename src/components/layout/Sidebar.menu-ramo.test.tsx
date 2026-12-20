@@ -79,9 +79,9 @@ const pathsOf = (list: string[]) => list.map((id) => PATH_OF.get(id as never));
 
 const PRINCIPAL = {
   comercio: ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "cobrancas", "bancos", "notas", "atendimento", "clientes", "comissoes", "relatorios", "sofia", "configuracoes"],
-  servicos: ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas", "tarefas", "documentos", "relatorios", "sofia", "configuracoes"],
+  servicos: ["inicio", "agenda", "ordens-servico", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas", "tarefas", "documentos", "relatorios", "sofia", "configuracoes"],
   industria: ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "bancos", "pagamentos", "fluxo-dre", "notas", "clientes", "relatorios", "sofia", "configuracoes"],
-  misto: ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas", "atendimento", "clientes", "estoque", "compras", "fornecedores", "relatorios", "sofia", "configuracoes"],
+  misto: ["inicio", "vendas", "caixa", "agenda", "ordens-servico", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas", "atendimento", "clientes", "estoque", "compras", "fornecedores", "relatorios", "sofia", "configuracoes"],
   nao_definido: ["inicio", "clientes", "vendas", "financeiro", "notas", "relatorios", "sofia", "configuracoes"],
 } as const;
 
@@ -192,8 +192,8 @@ describe("Sidebar com menu por ramo (decisão da dona, 08/12/2026)", () => {
   it("o selo 'Para o seu ramo' continua só nos destaques", () => {
     renderMenu("comercio");
     const comSelo = within(nav()).getAllByRole("link").filter((link) => within(link).queryByText("Para o seu ramo")).map((link) => link.getAttribute("href"));
-    // F4-J1: Notas fiscais entra nos destaques do comércio (no lugar de Cobranças).
-    expect(comSelo.sort()).toEqual(["/dashboard/caixa", "/dashboard/fiscal", "/dashboard/financeiro", "/dashboard/vendas"].sort());
+    // F5-J1: Estoque e Compras entram nos destaques do comércio (no lugar de Financeiro e Notas fiscais, da F4).
+    expect(comSelo.sort()).toEqual(["/dashboard/caixa", "/dashboard/compras", "/dashboard/estoque", "/dashboard/vendas"].sort());
   });
 
   it("sem violações de acessibilidade (axe) com 'Mais' recolhido e aberto, em cada ramo", async () => {
@@ -221,7 +221,8 @@ describe("menu móvel (390 px)", () => {
     );
     const barra = screen.getByRole("navigation", { name: "Atalhos" });
     expect(within(barra).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(
-      pathsOf(["inicio", "agenda", "atendimento", "clientes"]),
+      // F5-J1: Ordens de serviço vem logo depois da Agenda em serviços.
+      pathsOf(["inicio", "agenda", "ordens-servico", "atendimento"]),
     );
     expect(within(barra).getByRole("button", { name: "Mais" })).toBeInTheDocument();
   });
