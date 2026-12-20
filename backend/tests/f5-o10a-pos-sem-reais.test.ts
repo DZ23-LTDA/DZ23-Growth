@@ -32,9 +32,14 @@ describe('FIX-O10A (B-02): o PDV não soma dinheiro em reais', () => {
     expect(existsSync(join(posDir, 'pos.domain.ts'))).toBe(false);
   });
 
-  it('nenhum arquivo do PDV soma um total em reais e arredonda com Number(total.toFixed(2))', () => {
-    const offenders = filesUnder(posDir).filter((file) => /Number\(\s*total\.toFixed\(\s*2\s*\)\s*\)/u.test(readFileSync(file, 'utf8')));
+  // JUNCAO-O11 (triagem O10, T10-6): qualquer variável (não só `total`) com Number(x.toFixed(2)), e Math.round(... * 100).
+  it('nenhum arquivo do PDV arredonda reais com Number(<valor>.toFixed(2)) nem com Math.round(<valor> * 100)', () => {
+    const reais = [/Number\(\s*[\w$.[\]]+\.toFixed\(\s*2\s*\)\s*\)/u, /Math\.round\([^()]*\*\s*100\s*\)/u];
+    const offenders = filesUnder(posDir).filter((file) => reais.some((pattern) => pattern.test(readFileSync(file, 'utf8'))));
     expect(offenders).toEqual([]);
+    // O padrão pega os dois jeitos (prova de que a varredura não é vácua).
+    expect(reais[0]!.test('const x = Number(subtotal.toFixed(2));')).toBe(true);
+    expect(reais[1]!.test('const c = Math.round(valor * 100);')).toBe(true);
   });
 
   it('o caixa esperado do turno sai em centavos inteiros: troco + dinheiro das vendas concluídas + suprimento − sangria', () => {

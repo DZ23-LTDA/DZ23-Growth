@@ -1,5 +1,6 @@
 import type { Page, Route } from "@playwright/test";
 
+import { divideRoundHalfEven } from "../../backend/shared/src/rounding";
 import type { PosSale, SalePreview, Shift } from "../../src/features/pos/api";
 import { F5_TERMINAL_ID } from "./f5-fixtures";
 
@@ -46,9 +47,9 @@ function itemsOf(body: Body): Array<{ productId: string; name: string; qtyMilli:
   }));
 }
 
-/** Prévia do "servidor" simulado: preço × quantidade em centavos, menos o desconto. */
+/** Prévia do "servidor" simulado: preço × quantidade em centavos (meio-par, NBR 5891 — JUNCAO-O11, triagem O10 T10-7), menos o desconto. */
 function previewOf(body: Body): SalePreview {
-  const lines = itemsOf(body).map((item) => ({ productId: item.productId, totalCents: Math.round((item.unitPriceCents * item.qtyMilli) / 1000), available: true }));
+  const lines = itemsOf(body).map((item) => ({ productId: item.productId, totalCents: Number(divideRoundHalfEven(BigInt(item.unitPriceCents) * BigInt(item.qtyMilli), 1000n)), available: true }));
   const subtotalCents = lines.reduce((sum, line) => sum + line.totalCents, 0);
   const discountCents = intOf(body, "discountCents");
   return { subtotalCents, discountCents, totalCents: subtotalCents - discountCents, lines };

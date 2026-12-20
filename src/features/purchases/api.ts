@@ -639,8 +639,12 @@ export async function confirmXmlEntry(body: XmlEntryConfirmBody): Promise<XmlEnt
   return unwrap(await api.post("/api/purchases/xml-entries", body, keyed(body.idempotencyKey)));
 }
 
-/** FIX-O10B (M-03): liga a nota recebida ao recebimento manual (sem nova entrada no estoque e sem outra conta). */
-export async function linkReceiptNote(body: { receiptId: string; receivedDocumentId: string; idempotencyKey: string }): Promise<{ receivedDocumentId: string; payableDocumentId: string | null; replayed: boolean }> {
+/**
+ * FIX-O10B (M-03): liga a nota recebida ao recebimento manual (sem nova entrada no estoque e sem outra conta).
+ * FIX-O11A (caminho inverso): com `confirm`, o recebimento ainda em conferência é confirmado e ligado à nota numa operação só
+ * (a nota que já virou conta pela F4 empresta a conta dela: nenhuma segunda conta).
+ */
+export async function linkReceiptNote(body: { receiptId: string; receivedDocumentId: string; idempotencyKey: string; confirm?: { previewHash: string; acceptedDivergenceIds: string[] } }): Promise<{ receivedDocumentId: string; payableDocumentId: string | null; replayed: boolean; confirmed?: boolean }> {
   return unwrap(await api.post("/api/purchases/receipt-note-links", body, keyed(body.idempotencyKey)));
 }
 
@@ -706,9 +710,12 @@ export interface PurchaseErrorInfo {
   /** FIX-O10B: recebimentos manuais em aberto do fornecedor da nota (`details.openReceipts`) e quantos a pessoa não vê. */
   openReceipts: OpenManualReceiptInfo[];
   hiddenOpenReceipts: number;
+  /** FIX-O11A: notas do fornecedor que já viraram conta pela F4 sem recebimento ligado (`details.openNotes` do confirm). */
+  openNotes: OpenNotePayableInfo[];
 }
 
 export interface OpenManualReceiptInfo { id: string; confirmedAt: string; purchaseOrderId: string | null; totalCostCents?: number }
+export interface OpenNotePayableInfo { id: string; accessKey: string; issuedAt: string | null; payableDocumentId: string; totalCents?: number }
 
 const NETWORK_DOWN = "Sem conexão com o servidor. Confira a internet e tente de novo.";
 
@@ -721,6 +728,7 @@ const CODE_MESSAGES: Record<string, string> = {
   PURCHASE_XML_SUPPLIER_NOT_FOUND: "O emitente desta nota não está no cadastro de fornecedores. Cadastre o fornecedor e tente de novo.",
   PURCHASE_XML_SUPPLIER_MISMATCH: "O emitente da nota é diferente do fornecedor do pedido escolhido. Escolha outro pedido ou dê entrada sem pedido.",
   PURCHASE_XML_OPEN_MANUAL_RECEIPT: "A mercadoria deste fornecedor já entrou por um recebimento feito à mão, sem nota. Ligue a nota a esse recebimento (não entra de novo no estoque nem cria outra conta) ou, se for outra compra, registre isso.",
+  PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE: "A nota deste fornecedor já virou conta a pagar (pela tela de notas recebidas) e ainda não tem recebimento ligado: confirmar este recebimento criaria uma segunda conta para a mesma compra. Confirme e ligue o recebimento à nota (a mercadoria entra e a conta é a da nota) ou, se for outra compra, registre isso.",
   PURCHASE_XML_ITEM_UNMATCHED: "Há item da nota sem produto. Escolha o produto de cada item antes de confirmar.",
   PURCHASE_ORDER_PREVIEW_STALE: "O pedido mudou depois que você abriu. Veja o pedido de novo antes de aprovar.",
   PURCHASE_RECEIPT_PREVIEW_STALE: "O recebimento mudou depois da prévia. Veja a prévia de novo antes de confirmar.",
@@ -756,8 +764,14 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
   const rawOpen = failure.details?.openReceipts;
   const openReceipts = Array.isArray(rawOpen)
     ? rawOpen.filter((item): item is OpenManualReceiptInfo => !!item && typeof (item as { id?: unknown }).id === "string" && typeof (item as { confirmedAt?: unknown }).confirmedAt === "string")
+      // JUNCAO-O11 (triagem O10, T11): total só como centavos inteiros (o servidor omite quando a pessoa não vê custo).
+      .map(({ totalCostCents, ...item }): OpenManualReceiptInfo => (typeof totalCostCents === "number" && Number.isSafeInteger(totalCostCents) ? { ...item, totalCostCents } : item))
     : [];
   const hidden = failure.details?.hiddenCount;
+  const rawNotes = failure.details?.openNotes;
+  const openNotes = Array.isArray(rawNotes)
+    ? rawNotes.filter((item): item is OpenNotePayableInfo => !!item && typeof (item as { id?: unknown }).id === "string" && typeof (item as { accessKey?: unknown }).accessKey === "string")
+    : [];
   return {
     message: network ? NETWORK_DOWN : known ?? (failure.message?.trim() || fallback),
     serverCode,
@@ -769,5 +783,6 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
     divergences,
     openReceipts,
     hiddenOpenReceipts: typeof hidden === "number" && Number.isSafeInteger(hidden) && hidden > 0 ? hidden : 0,
+    openNotes,
   };
 }

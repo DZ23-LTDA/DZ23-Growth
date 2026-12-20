@@ -110,9 +110,7 @@ async function mockNewDomains(page: Page, calls: Calls) {
     if (path === "/api/sales/contracts") return fulfill(route, 200, { items: [] });
     // FIX-O10D: o Estoque da F5 lê o saldo por depósito do estoque novo (`/api/inventory/v2/balances`); o item é o do catálogo novo.
     if (path === "/api/inventory/v2/balances") return fulfill(route, 200, BALANCES);
-    if (path === "/api/pos/register/current") {
-      return fulfill(route, 200, { id: "reg-1", operator: "Caixa A", openedAt: NOW, initialAmount: 100, status: "aberto" });
-    }
+    // JUNCAO-O11 (triagem O10, T10-8): o mock de `/api/pos/register/current` (caixa antigo) saiu — a tela do Caixa da F5 não o chama.
     // A Sofia abre com o cérebro "sem dados" (o padrão da simulação responde 503 e derruba a tela).
     if (path === "/api/observability/sofia") return fulfill(route, 200, { runtime: {} });
     if (path === "/api/pos/advanced") {

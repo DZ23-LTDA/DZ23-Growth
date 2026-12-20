@@ -235,6 +235,8 @@ export interface BalanceListFilter {
   productId?: string;
   lotId?: string;
   belowMinimum?: boolean;
+  /** FIX-O11A (triagem O10, I1-c): produtos em contagem cega para quem conta — o filtro `belowMinimum` não vale para eles (`'all'`: para nenhum). */
+  belowMinimumExempt?: 'all' | readonly string[];
   limit: number;
   offset: number;
 }
@@ -757,7 +759,10 @@ export class PostgresStockLedgerRepository implements StockLedgerRepository<Ledg
     if (locations.length === 0) return { rows: [], total: 0 };
     const product = filter.productId && isUuid(filter.productId) ? sql`AND b.product_id = ${filter.productId}::uuid` : filter.productId ? sql`AND FALSE` : sql``;
     const lot = filter.lotId && isUuid(filter.lotId) ? sql`AND b.lot_id = ${filter.lotId}::uuid` : filter.lotId ? sql`AND FALSE` : sql``;
-    const below = filter.belowMinimum ? sql`AND s.min_stock IS NOT NULL AND s.min_stock > 0 AND s.stock <= s.min_stock` : sql``;
+    const exempt = filter.belowMinimumExempt === 'all' ? null : (filter.belowMinimumExempt ?? []).filter(isUuid);
+    const below = !filter.belowMinimum || exempt === null ? sql`` : exempt.length > 0
+      ? sql`AND ((s.min_stock IS NOT NULL AND s.min_stock > 0 AND s.stock <= s.min_stock) OR b.product_id = ANY(${uuidList(exempt)}))`
+      : sql`AND s.min_stock IS NOT NULL AND s.min_stock > 0 AND s.stock <= s.min_stock`;
     const fromWhere = sql`FROM public.inventory_location_balances AS b
         JOIN public.inventory_locations AS loc ON loc.tenant_id = b.tenant_id AND loc.company_id = b.company_id AND loc.id = b.location_id
         JOIN public.inventory_item_stock AS s ON s.tenant_id = b.tenant_id AND s.company_id = b.company_id AND s.product_id = b.product_id

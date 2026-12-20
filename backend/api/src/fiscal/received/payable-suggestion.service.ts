@@ -75,9 +75,9 @@ export interface ReceivedPayableBackend<Tx = unknown> {
   /**
    * FIX-O10B (M-03): quantos recebimentos manuais em aberto (confirmados, sem nota, do fornecedor emitente) JÁ têm conta a pagar
    * ("compra"). Com algum, a conta da nota seria a segunda conta da mesma compra: a nota se liga ao recebimento em Compras.
-   * Ausente = não confere (memória antiga).
+   * JUNCAO-O11 (triagem O10, T6): obrigatório no contrato (antes opcional, e um dublê sem o método passava sem a regra).
    */
-  openManualReceiptsWithPayable?(tx: Tx, scope: PayableScope, receivedId: string): Promise<number>;
+  openManualReceiptsWithPayable(tx: Tx, scope: PayableScope, receivedId: string): Promise<number>;
 }
 
 export type PayableScope = { tenantId: string; companyId: string };
@@ -260,7 +260,7 @@ export class ReceivedPayableService<Tx = unknown> {
       }
       if (!generatesFinancialEffect(received.environment)) throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_HOMOLOGATION', { environment: received.environment });
       // FIX-O10B (M-03): recebimento manual em aberto com conta → a conta da nota seria a segunda da mesma compra.
-      const openWithPayable = await backend.openManualReceiptsWithPayable?.(tx, scope, received.id) ?? 0;
+      const openWithPayable = await backend.openManualReceiptsWithPayable(tx, scope, received.id);
       if (openWithPayable > 0 && !received.payableDocumentId) {
         throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT', { openManualReceipts: openWithPayable, linkScreen: '/dashboard/compras?aba=notas' });
       }
@@ -331,7 +331,7 @@ export class ReceivedPayableService<Tx = unknown> {
     if (!xml) warnings.push('O XML completo ainda não foi guardado: a sugestão usa uma parcela pelo valor da nota.');
     if (!parsed.valid) warnings.push('As duplicatas do XML estão fora do leiaute: a sugestão usa uma parcela pelo valor da nota.');
     if (!generatesFinancialEffect(received.environment)) warnings.push('Nota de homologação (teste, sem valor fiscal): ela não vira conta a pagar.');
-    if (!received.payableDocumentId && (await this.deps.backend.openManualReceiptsWithPayable?.(tx, scope, received.id) ?? 0) > 0) {
+    if (!received.payableDocumentId && (await this.deps.backend.openManualReceiptsWithPayable(tx, scope, received.id)) > 0) {
       warnings.push('Este fornecedor tem recebimento lançado à mão, sem nota, que já gerou conta a pagar: ligue a nota a ele em Compras → Notas para dar entrada em vez de lançar outra conta.');
     }
     const fromXml = parsed.valid && parsed.installments.length > 0;

@@ -32,6 +32,7 @@ import type {
  *   PUT    /api/service-orders/settings                           settings: editar         muda a regra
  *   GET    /api/service-orders/checklist-templates                service_orders: ver      modelos de checklist
  *   POST   /api/service-orders/checklist-templates                service_orders: editar   cria modelo (empresa inteira)
+ *   PATCH  /api/service-orders/checklist-templates/:id            service_orders: editar   edita, reordena, desativa ou reativa (empresa inteira)
  *   GET    /api/service-orders/technicians                        service_orders: ver      FIX-O7: técnicos (id e nome) para o formulário
  *   GET    /api/service-orders/:id                                service_orders: ver      detalhe (itens, checklist, fotos, aceite)
  *   PATCH  /api/service-orders/:id                                service_orders: editar   edita (expectedVersion), só até a execução
@@ -135,10 +136,11 @@ const cancelBody = z.object({
   idempotencyKey: KEY.optional(),
 }).strict();
 const settingsBody = z.object({ acceptanceRequired: z.boolean() }).strict();
-const templateBody = z.object({
-  name: z.string().min(1).max(120),
-  items: z.array(z.object({ key: z.string().min(1).max(40), label: z.string().min(1).max(200), type: z.string().min(1).max(20) }).strict()).min(1).max(100),
-}).strict();
+const templateItems = z.array(z.object({
+  key: z.string().min(1).max(40), label: z.string().min(1).max(200), type: z.string().min(1).max(20), required: z.boolean().optional(),
+}).strict()).min(1).max(100);
+const templateBody = z.object({ name: z.string().min(1).max(120), items: templateItems }).strict();
+const templateUpdateBody = z.object({ name: z.string().min(1).max(120).optional(), items: templateItems.optional(), active: z.boolean().optional() }).strict();
 const checklistBody = z.object({
   templateId: UUID,
   answers: z.array(z.object({ itemKey: z.string().min(1).max(40), value: z.union([z.boolean(), z.string().max(1000)]) }).strict()).min(1).max(100),
@@ -210,6 +212,10 @@ const ERRORS = {
   listTemplates: { codes: [] },
   listTechnicians: { codes: [] },
   createTemplate: { codes: ['SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID'], rule: 'Modelo de checklist fora das regras', write: true },
+  updateTemplate: {
+    codes: ['SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID', 'SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND'],
+    rule: 'Modelo de checklist fora das regras, sem nada para mudar ou de outra empresa', write: true,
+  },
   get: { codes: ['SERVICE_ORDER_NOT_FOUND'], notFound: ORDER_NOT_FOUND },
   update: {
     codes: ['SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_BUSINESS_UNIT_DENIED', 'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_NOT_EDITABLE',
@@ -220,8 +226,9 @@ const ERRORS = {
   events: { codes: ['SERVICE_ORDER_NOT_FOUND'], notFound: ORDER_NOT_FOUND },
   transition: {
     codes: ['SERVICE_ORDER_IDEMPOTENCY_KEY_INVALID', 'SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_INVALID_TRANSITION', 'SERVICE_ORDER_ACCEPTANCE_REQUIRED',
-      'SERVICE_ORDER_BILLING_REQUIRED', 'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_IDEMPOTENCY_CONFLICT', 'SERVICE_ORDER_REASON_REQUIRED'],
-    notFound: ORDER_NOT_FOUND, conflict: 'Mudança de estado não permitida agora, aceite exigido, versão velha ou chave de repetição usada com outro pedido',
+      'SERVICE_ORDER_BILLING_REQUIRED', 'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_IDEMPOTENCY_CONFLICT', 'SERVICE_ORDER_REASON_REQUIRED',
+      'SERVICE_ORDER_CHECKLIST_REQUIRED_PENDING'],
+    notFound: ORDER_NOT_FOUND, conflict: 'Mudança de estado não permitida agora, aceite exigido, item obrigatório do checklist em branco (ao sair da execução ou concluir), versão velha ou chave de repetição usada com outro pedido',
     rule: 'Falta o motivo da mudança de estado', write: true,
   },
   cancel: {
@@ -255,9 +262,9 @@ const ERRORS = {
   accept: {
     codes: ['SERVICE_ORDER_IDEMPOTENCY_KEY_INVALID', 'SERVICE_ORDER_NOT_FOUND', 'SERVICE_ORDER_CONTENT_CHANGED', 'SERVICE_ORDER_ALREADY_ACCEPTED',
       'SERVICE_ORDER_INVALID_TRANSITION', 'SERVICE_ORDER_CONCURRENT_UPDATE', 'SERVICE_ORDER_IDEMPOTENCY_CONFLICT', 'SERVICE_ORDER_SIGNER_INVALID',
-      'SERVICE_ORDER_SIGNATURE_INVALID', 'SERVICE_ORDER_CONTENT_HASH_INVALID', 'SERVICE_ORDER_STORAGE_UNAVAILABLE'],
+      'SERVICE_ORDER_SIGNATURE_INVALID', 'SERVICE_ORDER_CONTENT_HASH_INVALID', 'SERVICE_ORDER_STORAGE_UNAVAILABLE', 'SERVICE_ORDER_CHECKLIST_REQUIRED_PENDING'],
     notFound: ORDER_NOT_FOUND,
-    conflict: 'O resumo mudou depois de mostrado, a ordem de serviço já tem outro aceite, não está aguardando o aceite ou a chave foi usada com outro aceite',
+    conflict: 'O resumo mudou depois de mostrado, a ordem de serviço já tem outro aceite, não está aguardando o aceite, tem item obrigatório do checklist em branco ou a chave foi usada com outro aceite',
     rule: 'Nome, CPF/CNPJ (com dígito verificador), traço ou resumo do aceite fora das regras', write: true, storage: true,
   },
 } as const satisfies Record<string, OperationErrors>;
@@ -410,6 +417,12 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     const template = await module.checklist.createTemplate(await contextOf(request, 'edit'), body);
     reply.code(201);
     return successResponse({ template }, request.id);
+  });
+
+  app.patch('/api/service-orders/checklist-templates/:id', { schema: schema('Editar modelo de checklist', 'Nome, itens (a ordem do vetor é a da tela; required marca o item obrigatório) e/ou ativo (false desativa: some da escolha na OS, mas as respostas já dadas ficam). Cadastro da empresa: "só os seus" recebe 403.', ERRORS.updateTemplate), preValidation: gate('service_orders', 'edit', { companyWide: true }) }, async (request) => {
+    const { id } = parse(idParams, request.params);
+    const body = parse(templateUpdateBody, request.body);
+    return successResponse({ template: await module.checklist.updateTemplate(await contextOf(request, 'edit'), id, body) }, request.id);
   });
 
   app.get('/api/service-orders/:id', { schema: schema('Ordem de serviço', 'Itens (totais do servidor), checklist, fotos e aceite.', ERRORS.get), preValidation: gate('service_orders', 'view') }, async (request) => {

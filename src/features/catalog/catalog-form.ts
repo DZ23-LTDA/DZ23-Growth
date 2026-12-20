@@ -96,6 +96,10 @@ export interface CatalogFormValues {
   variants: VariantRow[];
   kitPricing: KitPricing;
   kitComponents: KitRow[];
+  /** FIX-O11B: controla lote (só produto). */
+  tracksLots: boolean;
+  /** FIX-O11B: o lote exige validade (só com lote). */
+  tracksExpiry: boolean;
 }
 
 export function emptyCatalogForm(type: CatalogItemType): CatalogFormValues {
@@ -122,6 +126,8 @@ export function emptyCatalogForm(type: CatalogItemType): CatalogFormValues {
     variants: [],
     kitPricing: "soma",
     kitComponents: [],
+    tracksLots: false,
+    tracksExpiry: false,
   };
 }
 
@@ -355,6 +361,8 @@ export function toCatalogPayload(values: CatalogFormValues): CatalogItemBody {
       : [],
     kit,
     active: values.active,
+    // FIX-O11B: só produto controla lote/validade; os outros tipos não mandam as marcas (o servidor mantém falso).
+    ...(values.type === "produto" ? { tracksLots: values.tracksLots, tracksExpiry: values.tracksLots && values.tracksExpiry } : {}),
   };
 }
 
@@ -411,6 +419,8 @@ export function formFromItem(item: CatalogItem): CatalogFormValues {
       quantity: component.quantity.replace(".", ","),
       unitPrice: centsToInput(component.unitPriceCents),
     })),
+    tracksLots: item.tracksLots === true,
+    tracksExpiry: item.tracksExpiry === true,
   };
 }
 

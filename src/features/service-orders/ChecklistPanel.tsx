@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
@@ -8,6 +9,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { EDITABLE_STATUSES, serviceOrderErrorInfo, type ServiceOrderDetail } from "./api";
 import { useAnswerChecklist, useChecklistTemplates } from "./hooks";
 import { ErrorNote } from "./ErrorNote";
+import { CHECKLIST_TEMPLATES_PATH } from "./labels";
 
 type Answers = Record<string, boolean | string>;
 
@@ -16,6 +18,8 @@ const valueText = (value: boolean | string): string => (value === true ? "Sim" :
 /**
  * F5-E5 — checklist da OS: o modelo da empresa (sim/não, texto, número) respondido na entrada do equipamento. As respostas já dadas
  * aparecem sempre; escolher o modelo e responder só até a execução. A versão da OS vai junto (`expectedVersion`).
+ * FIX-O11C: só os modelos ativos são oferecidos (com um só, as perguntas já abrem); item obrigatório vem marcado e quem recusa
+ * salvar sem ele é o servidor (a mensagem aparece abaixo).
  */
 export function ChecklistPanel({ order }: { order: ServiceOrderDetail }) {
   const { can } = useAccess();
@@ -26,7 +30,11 @@ export function ChecklistPanel({ order }: { order: ServiceOrderDetail }) {
   const [answers, setAnswers] = useState<Answers>({});
   const [failure, setFailure] = useState<string | null>(null);
 
-  const template = (templates.data ?? []).find((item) => item.id === templateId);
+  // Modelo desativado não é oferecido (as respostas já dadas continuam na lista acima). Com um só modelo ativo, as perguntas já abrem.
+  const active = (templates.data ?? []).filter((item) => item.active);
+  const chosenId = templateId || (active.length === 1 ? active[0]!.id : "");
+  const template = active.find((item) => item.id === chosenId);
+  const canManage = can("service_orders", "edit");
   const filled = Object.entries(answers).filter(([, value]) => value !== "");
 
   const save = async () => {
@@ -62,14 +70,19 @@ export function ChecklistPanel({ order }: { order: ServiceOrderDetail }) {
           <p role="status" className="text-sm text-muted-foreground">Carregando os modelos de checklist…</p>
         ) : templates.isError ? (
           <p className="text-sm text-danger">Não foi possível carregar os modelos de checklist. Tente de novo em instantes.</p>
-        ) : templates.isSuccess && templates.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nenhum modelo de checklist cadastrado. Quem administra a empresa cria o modelo em Configurações.</p>
+        ) : templates.isSuccess && active.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Nenhum modelo de checklist cadastrado.{" "}
+            {canManage
+              ? <Link to={CHECKLIST_TEMPLATES_PATH} className="text-primary underline underline-offset-4 focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Crie ou reative um modelo</Link>
+              : "Peça a quem administra a empresa para criar o modelo."}
+          </p>
         ) : (
           <div className="space-y-3">
             <Field label="Modelo de checklist" id="os-checklist-modelo">
-              <select id="os-checklist-modelo" className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm" value={templateId} onChange={(event) => { setTemplateId(event.target.value); setAnswers({}); }}>
+              <select id="os-checklist-modelo" className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm" value={chosenId} onChange={(event) => { setTemplateId(event.target.value); setAnswers({}); }}>
                 <option value="">Escolha um modelo</option>
-                {(templates.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                {active.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
             </Field>
             {template ? (
@@ -77,7 +90,7 @@ export function ChecklistPanel({ order }: { order: ServiceOrderDetail }) {
                 {template.items.map((item) =>
                   item.type === "sim_nao" ? (
                     <fieldset key={item.key} className="space-y-1">
-                      <legend className="text-sm font-medium">{item.label}</legend>
+                      <legend className="text-sm font-medium">{item.label}{item.required ? " (obrigatório)" : ""}</legend>
                       <div className="flex gap-4">
                         {([["Sim", true], ["Não", false]] as const).map(([label, value]) => (
                           <label key={label} className="flex min-h-9 items-center gap-2 text-sm">
@@ -88,8 +101,8 @@ export function ChecklistPanel({ order }: { order: ServiceOrderDetail }) {
                       </div>
                     </fieldset>
                   ) : (
-                    <Field key={item.key} label={item.label}>
-                      <Input inputMode={item.type === "numero" ? "decimal" : "text"} maxLength={1000} value={typeof answers[item.key] === "string" ? (answers[item.key] as string) : ""} onChange={(event) => setAnswers((current) => ({ ...current, [item.key]: event.target.value }))} />
+                    <Field key={item.key} label={item.required ? `${item.label} (obrigatório)` : item.label}>
+                      <Input aria-required={item.required === true} inputMode={item.type === "numero" ? "decimal" : "text"} maxLength={1000} value={typeof answers[item.key] === "string" ? (answers[item.key] as string) : ""} onChange={(event) => setAnswers((current) => ({ ...current, [item.key]: event.target.value }))} />
                     </Field>
                   ),
                 )}

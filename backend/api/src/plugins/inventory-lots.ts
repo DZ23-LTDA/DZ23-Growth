@@ -4,6 +4,7 @@ import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-wr
 import { successResponse } from '../core/responses.js';
 import { InMemoryStockLedgerRepository, PostgresStockLedgerRepository, saoPauloToday } from '../inventory/ledger/index.js';
 import { EXPIRY_ALERTS_BELL_LIMIT, INVENTORY_LOT_ERROR_CODES, InMemoryLotRepository, LotService, PostgresLotRepository, inventoryLotErrorStatus } from '../inventory/lots/index.js';
+import { blindScopeFor, postgresBlindCounts, withoutFields } from './inventory-blind-count.js';
 import {
   inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed, isInventoryOwnerRequest,
 } from './inventory-route-access.js';
@@ -13,6 +14,7 @@ import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { LedgerLocationRow, LedgerSqlClient } from '../inventory/ledger/index.js';
 import type { InventoryScope, LotRepository } from '../inventory/lots/index.js';
+import type { BlindCountsReader } from './inventory-blind-count.js';
 
 /**
  * F5-B3: lotes e validade (ADR-0007 §2.7). Lote não se cria aqui: nasce pelo razão (`newLot` na entrada, B2).
@@ -25,6 +27,8 @@ import type { InventoryScope, LotRepository } from '../inventory/lots/index.js';
  * Ordem (padrão de rota da F4): sessão (401) → empresa da sessão → RBAC → perfil (403 ACCESS_*, antes do corpo, no
  * `preValidation`) → zod (400) → unidade do usuário (depósito de unidade fora do acesso some da lista e do sino) → serviço
  * numa transação da empresa, com a trilha na MESMA transação. Lote não tem custo: nenhum valor nestas respostas.
+ * FIX-O11A (REQ-F5-025): contagem cega ativa do depósito → quem não aprova inventário recebe a linha do lote SEM as quantidades
+ * (em mãos, reservado, bloqueado, disponível; `blindCount: true`) e o alerta sem `onHandMilli` (recorte de inventory-blind-count.ts).
  * Junção: `app.ts` chama `registerInventoryLotsRoutes(app, …)` depois de `registerAccessControl` e de `registerAuditTrailRoutes`.
  */
 export type InventoryLotsBackend<Tx> = {
@@ -34,6 +38,8 @@ export type InventoryLotsBackend<Tx> = {
   transaction<T>(scope: InventoryScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** FIX-O11A (REQ-F5-025): contagens cegas ativas dos depósitos. Ausente (memória): nenhuma. */
+  blindCounts?: BlindCountsReader<Tx>;
 };
 
 export function postgresInventoryLotsBackend(database: DatabaseService): InventoryLotsBackend<LedgerSqlClient> {
@@ -43,6 +49,7 @@ export function postgresInventoryLotsBackend(database: DatabaseService): Invento
     allLocations: (tx, scope) => ledger.allLocations(tx, scope),
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx as DatabaseTransaction,
+    blindCounts: postgresBlindCounts,
   };
 }
 
@@ -183,6 +190,12 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
     return locations.filter((location) => unitAllowed(request, session, 'workspace:data:read', location.businessUnitId)).map((location) => location.id);
   };
 
+  /** FIX-O11A (REQ-F5-025): o recorte da contagem cega dos depósitos que a pessoa vê (quem aprova e o dono: nada some). */
+  // As contagens de TODOS os depósitos da empresa (triagem O10, I1-b): a linha só aparece se o depósito for visível.
+  const blindOf = (request: FastifyRequest, session: Session, visibleLocationIds: readonly string[]) => backend.transaction(session.scope, async (tx) => (
+    visibleLocationIds.length === 0 ? blindScopeFor(request, backend.blindCounts, tx, session.scope, [])
+      : blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.allLocations(tx, session.scope)).map((location) => location.id))));
+
   app.get('/api/inventory/v2/lots', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
@@ -192,14 +205,22 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
       ...(query.productId ? { productId: query.productId.toLowerCase() } : {}), ...(query.locationId ? { locationId: query.locationId.toLowerCase() } : {}),
       ...(query.expiringBefore ? { expiringBefore: query.expiringBefore } : {}),
     });
-    return successResponse({ items: result.items, page: query.page, pageSize: query.pageSize, total: result.total }, request.id);
+    const blind = await blindOf(request, session, locationIds);
+    const items = result.items.map((item) => (blind.hides(item.locationId, item.productId)
+      ? withoutFields(item, ['onHandMilli', 'reservedMilli', 'blockedMilli', 'availableMilli']) : item));
+    return successResponse({ items, page: query.page, pageSize: query.pageSize, total: result.total, ...(blind.active ? { blindCountActive: true } : {}) }, request.id);
   });
 
   app.get('/api/inventory/v2/lots/expiry-alerts', { schema: schemas.alerts, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = alertsQuery.parse(request.query ?? {});
     const locationIds = await visibleLocationIds(request, session);
-    return successResponse(await service.expiryAlerts(session.scope, { locationIds, limit: query.limit }), request.id);
+    const result = await service.expiryAlerts(session.scope, { locationIds, limit: query.limit });
+    const blind = await blindOf(request, session, locationIds);
+    if (!blind.active) return successResponse(result, request.id);
+    // O saldo do alerta soma os depósitos que a pessoa vê: some quando o produto está em contagem cega em algum deles.
+    return successResponse({ ...result, alerts: result.alerts.map((alert) => (blind.hidesCompany(alert.productId) ? withoutFields(alert, ['onHandMilli']) : alert)),
+      blindCountActive: true }, request.id);
   });
 
   app.patch('/api/inventory/v2/lots/:id', { schema: schemas.patch, preValidation: accessFirst('edit') }, async (request) => {

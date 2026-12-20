@@ -135,6 +135,12 @@ export function ClosingDialog({ open, onOpenChange, shift, canApprove, onDone }:
                     {`Na maquininha: ${plural(tefOpen, "cobrança em aberto", "cobranças em aberto")} e ${plural(tefSummary.data.approvedWithoutSale, "aprovada sem venda", "aprovadas sem venda")}. Consulte antes de fechar.`}
                   </p>
                 ) : null}
+                {/* JUNCAO-O11 (triagem O10, T8 b): desfazimento em curso não segura o fechamento, mas pode virar aprovada sem venda. */}
+                {tefSummary.data && tefSummary.data.open.desfazendo > 0 ? (
+                  <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs">
+                    {`${plural(tefSummary.data.open.desfazendo, "cobrança de cartão com desfazimento em curso", "cobranças de cartão com desfazimento em curso")}. Se o desfazimento falhar, a cobrança vira aprovada sem venda depois do fechamento: confira na maquininha antes de fechar.`}
+                  </p>
+                ) : null}
                 <ul aria-label="Contagem por forma" className="space-y-2">
                   {lines.map((line, index) => {
                     const label = METHOD_LABEL[line.method];

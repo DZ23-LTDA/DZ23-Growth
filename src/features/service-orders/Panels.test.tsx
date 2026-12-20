@@ -15,7 +15,7 @@ import { SignaturePad } from "./SignaturePad";
 import { AcceptanceDialog } from "./AcceptanceDialog";
 import { ServiceOrderTimeline } from "./ServiceOrderTimeline";
 import {
-  ORDER_ID, TEMPLATE_ID, TECHNICIAN, TECHNICIAN_2, TECHNICIAN_2_NAME, TECHNICIAN_NAME, installFake, makeEvent, makeOrder, newFake, renderOs,
+  ORDER_ID, TEMPLATE_ID, TECHNICIAN, TECHNICIAN_2, TECHNICIAN_2_NAME, TECHNICIAN_NAME, installFake, makeEvent, makeOrder, makeTemplate, newFake, renderOs,
   type FakeServiceOrders, type OsApiMock,
 } from "./test-utils";
 
@@ -78,6 +78,41 @@ describe("ChecklistPanel — checklist da OS (F5-E5)", () => {
     renderOs(<ChecklistPanel order={makeOrder()} />);
     expect(await screen.findByText("Carregando os modelos de checklist…")).toBeInTheDocument();
     expect(screen.queryByLabelText("Modelo de checklist")).toBeNull();
+  });
+
+  it("FIX-O11C: modelo desativado não é oferecido; com um só modelo ativo, as perguntas já abrem", async () => {
+    fake.templates = [{ ...makeTemplate(), id: "ffffffff-0000-4000-8000-000000000009", name: "Modelo antigo", active: false }, makeTemplate()];
+    renderOs(<ChecklistPanel order={makeOrder()} />);
+    expect(await screen.findByRole("group", { name: "O equipamento liga?" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Modelo antigo" })).toBeNull();
+    expect(screen.getByRole("option", { name: "Entrada do equipamento" })).toBeInTheDocument();
+  });
+
+  it("FIX-O11C: só modelos desativados = nenhum a escolher; quem edita vê o caminho para reativar", async () => {
+    fake.templates = [{ ...makeTemplate(), active: false }];
+    renderOs(<ChecklistPanel order={makeOrder()} />);
+    expect(await screen.findByText(/Nenhum modelo de checklist cadastrado/u)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Crie ou reative um modelo" })).toHaveAttribute("href", "/dashboard/ordens-de-servico/modelos-de-checklist");
+  });
+
+  it("FIX-O11C: sem permissão de editar, o painel não oferece modelos nem o caminho deles", async () => {
+    mocks.access.options = { denyActions: [["service_orders", "edit"]] };
+    fake.templates = [];
+    renderOs(<ChecklistPanel order={makeOrder()} />);
+    expect(screen.queryByRole("link", { name: "Crie ou reative um modelo" })).toBeNull();
+  });
+
+  it("FIX-O11C: item obrigatório vem marcado e a recusa do servidor aparece em português", async () => {
+    const user = userEvent.setup();
+    fake.templates = [{ ...makeTemplate(), items: [{ key: "liga", label: "O equipamento liga?", type: "sim_nao", required: true }, { key: "acessorios", label: "Acessórios entregues", type: "texto", required: true }, { key: "obs", label: "Observação", type: "texto" }] }];
+    fake.forced.set(`PUT /api/service-orders/${ORDER_ID}/checklist`, () => { throw apiError(422, "SERVICE_ORDER_CHECKLIST_ANSWER_INVALID", "Resposta do checklist fora das regras: o item marcado como obrigatório precisa de resposta."); });
+    renderOs(<ChecklistPanel order={makeOrder()} />);
+    expect(await screen.findByRole("group", { name: "O equipamento liga? (obrigatório)" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Acessórios entregues (obrigatório)")).toHaveAttribute("aria-required", "true");
+    expect(screen.getByLabelText("Observação")).not.toHaveAttribute("aria-required", "true");
+    await user.type(screen.getByLabelText("Observação"), "Riscado");
+    await user.click(screen.getByRole("button", { name: "Salvar checklist" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("o item marcado como obrigatório precisa de resposta");
   });
 
   it("sem violações de acessibilidade", async () => {

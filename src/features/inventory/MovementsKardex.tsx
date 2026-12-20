@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
 import { inventoryErrorInfo, type MovementResult, type MovementRow } from "./api";
-import { formatDateTimeBR, formatMoney, formatQty, formatUnitCost, movementKindLabel, originInfo } from "./format";
+import { BLIND_COUNT_LABEL, formatDateTimeBR, formatMoney, formatQty, formatUnitCost, movementKindLabel, originInfo } from "./format";
 import { useLocationLabel, useLocations, useMovements, useProductNames, useProductUnits, useReverseMovement, useReversePreview } from "./hooks";
 import { useAttemptKey } from "./idempotency";
 import { InlineError, NativeSelect, ProductPicker, QueryProblem, type ProductChoice } from "./parts";
@@ -59,8 +59,8 @@ export function MovementsKardex() {
         return origin.to ? <Link to={origin.to} className="font-medium text-primary underline underline-offset-4">{origin.label}</Link> : origin.label;
       },
     },
-    { id: "entrada", header: "Entrada", className: "text-right tabular-nums", cell: (row) => (row.inQtyMilli > 0 ? formatQty(row.inQtyMilli, unitOf(row.productId)) : "—") },
-    { id: "saida", header: "Saída", className: "text-right tabular-nums", cell: (row) => (row.outQtyMilli > 0 ? formatQty(row.outQtyMilli, unitOf(row.productId)) : "—") },
+    { id: "entrada", header: "Entrada", className: "text-right tabular-nums", cell: (row) => (row.inQtyMilli === undefined ? BLIND_COUNT_LABEL : row.inQtyMilli > 0 ? formatQty(row.inQtyMilli, unitOf(row.productId)) : "—") },
+    { id: "saida", header: "Saída", className: "text-right tabular-nums", cell: (row) => (row.outQtyMilli === undefined ? BLIND_COUNT_LABEL : row.outQtyMilli > 0 ? formatQty(row.outQtyMilli, unitOf(row.productId)) : "—") },
     { id: "saldo", header: "Saldo da empresa", className: "text-right tabular-nums", cell: (row) => (row.resultingCompanyQtyMilli === undefined ? "Oculto (contagem cega)" : formatQty(row.resultingCompanyQtyMilli, unitOf(row.productId))) },
     ...(costVisible ? [{
       id: "valor", header: "Valor", className: "text-right tabular-nums",
@@ -123,7 +123,7 @@ function MovementDetail({ row, costVisible, productName, locationName, unitOf }:
     ["Tipo", movementKindLabel(row.kind)],
     ["Depósito", locationName],
     ["Origem", origin.to ? <Link to={origin.to} className="text-primary underline underline-offset-4">{origin.label}</Link> : origin.label],
-    ["Quantidade", row.inQtyMilli > 0 ? `Entrada de ${formatQty(row.inQtyMilli, unitOf(row.productId))}` : `Saída de ${formatQty(row.outQtyMilli, unitOf(row.productId))}`],
+    ["Quantidade", row.inQtyMilli === undefined || row.outQtyMilli === undefined ? BLIND_COUNT_LABEL : row.inQtyMilli > 0 ? `Entrada de ${formatQty(row.inQtyMilli, unitOf(row.productId))}` : `Saída de ${formatQty(row.outQtyMilli, unitOf(row.productId))}`],
     ["Saldo da empresa depois", row.resultingCompanyQtyMilli === undefined ? "Oculto (contagem cega)" : formatQty(row.resultingCompanyQtyMilli, unitOf(row.productId))],
     ...(row.reason ? [["Motivo", row.reason] as [string, ReactNode]] : []),
     ...(row.reversesMovementId ? [["Estorno de", "Este movimento desfaz outro lançamento."] as [string, ReactNode]] : []),
@@ -197,7 +197,7 @@ function ReverseDialog({ row, productName, unitOf, onClose }: { row: MovementRow
         </div>
       ) : (
         <form id={formId} onSubmit={submit} noValidate className="space-y-4">
-          <p className="text-sm">{`${movementKindLabel(row.kind)} de ${productName}: ${row.inQtyMilli > 0 ? formatQty(row.inQtyMilli, unitOf(row.productId)) : formatQty(row.outQtyMilli, unitOf(row.productId))}`}</p>
+          <p className="text-sm">{`${movementKindLabel(row.kind)} de ${productName}: ${row.inQtyMilli === undefined || row.outQtyMilli === undefined ? BLIND_COUNT_LABEL : row.inQtyMilli > 0 ? formatQty(row.inQtyMilli, unitOf(row.productId)) : formatQty(row.outQtyMilli, unitOf(row.productId))}`}</p>
           {preview.isPending ? <p role="status" className="text-sm text-muted-foreground">Carregando a prévia do estorno…</p> : null}
           {preview.isError ? <InlineError>{inventoryErrorInfo(preview.error).message}</InlineError> : null}
           {data ? (

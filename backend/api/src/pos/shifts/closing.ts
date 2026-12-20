@@ -135,7 +135,8 @@ export function forceClosePreviewHash(closingHash: string, guard: ShiftGuardRepo
     .sort((a, b) => (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0))
     .map((device) => [device.deviceId, device.pendingCount, device.lastHeartbeatAt, device.oldestSoldAt]);
   // FIX-O10B (1B-B-02): as cobranças de cartão em aberto entram no hash só quando existem (o hash de antes não muda).
-  const cards = guard.cards ? { cartoes: [guard.cards.approvedWithoutSale, guard.cards.pendente, guard.cards.incerta] } : {};
+  // JUNCAO-O11 (triagem O10, T8 a): e QUAIS cobranças (ids ordenados) — trocar uma por outra de mesma contagem muda o hash.
+  const cards = guard.cards ? { cartoes: [guard.cards.approvedWithoutSale, guard.cards.pendente, guard.cards.incerta], cobrancas: [...guard.cards.ids].sort() } : {};
   return sha256(canonicalJson({ acao: 'forcar_fechamento', fechamento: closingHash, aparelhos: devices, ...cards }));
 }
 

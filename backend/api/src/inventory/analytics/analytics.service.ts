@@ -93,10 +93,18 @@ export interface TurnoverItem {
 
 export type TurnoverValueBasis = 'empresa' | 'indisponivel_por_deposito' | 'sem_permissao';
 
+/**
+ * FIX-O11A (REQ-F5-025): linha de produto em contagem cega para quem não aprova inventário — sem o saldo e sem o que deixaria
+ * deduzi-lo (abertura, fechamento, médio, giro, cobertura, valor; na reposição: em mãos, reservado, bloqueado, vencido, disponível,
+ * sugestão e situação). O resto da linha (produto, consumo, mínimo/máximo, a receber) segue.
+ */
+export type BlindAnalyticsItem<T> = Partial<T> & { productId: string; productName: string; blindCount: true };
+
 export interface TurnoverReport extends ReportHeader {
   valueBasis: TurnoverValueBasis;
   totals?: TurnoverValueBlock | null;
-  items: TurnoverItem[];
+  items: Array<TurnoverItem | BlindAnalyticsItem<TurnoverItem>>;
+  blindCountActive?: true;
 }
 
 export interface ReplenishmentItem {
@@ -119,7 +127,8 @@ export interface ReplenishmentItem {
 
 export interface ReplenishmentReport extends ReportHeader {
   limitsScope: 'empresa';
-  items: ReplenishmentItem[];
+  items: Array<ReplenishmentItem | BlindAnalyticsItem<ReplenishmentItem>>;
+  blindCountActive?: true;
 }
 
 interface Prepared {
@@ -127,6 +136,17 @@ interface Prepared {
   locationIds: string[];
   wholeCompany: boolean;
   rows: ProductAggregateRow[];
+  /** FIX-O11A: produto em contagem cega num depósito do recorte (para quem não aprova inventário). */
+  blind: { active: boolean; hides(productId: string): boolean };
+}
+
+const NO_BLIND: Prepared['blind'] = Object.freeze({ active: false, hides: () => false });
+const TURNOVER_BLIND_FIELDS = ['openingQtyMilli', 'closingQtyMilli', 'averageQtyMilli', 'turnsByQuantity', 'coverageDaysByQuantity', 'value', 'costUnknown', 'ledgerConsistent'] as const;
+const REPLENISHMENT_BLIND_FIELDS = ['onHandMilli', 'reservedMilli', 'blockedMilli', 'expiredMilli', 'availableMilli', 'suggestedMilli', 'status', 'coverageDaysByQuantity'] as const;
+
+function blinded<T extends { productId: string; productName: string }>(item: T, fields: readonly string[]): BlindAnalyticsItem<T> {
+  const hidden = new Set(fields);
+  return { ...Object.fromEntries(Object.entries(item).filter(([field]) => !hidden.has(field))) as Partial<T>, productId: item.productId, productName: item.productName, blindCount: true };
 }
 
 export interface InventoryAnalyticsDeps<Tx> {
@@ -209,7 +229,11 @@ export class InventoryAnalyticsService<Tx> {
       const result = turnover({ cogsCents: totals.cogs, openingValueCents: totals.opening, closingValueCents: totals.closing, days });
       totalsBlock = { cogsCents: totals.cogs, openingValueCents: totals.opening, closingValueCents: totals.closing, averageValueCents: result.averageCents, turns: result.turns, coverageDays: result.coverageDays };
     }
-    return { ...this.header(now, ctx, prepared, query, items.length), valueBasis, ...(ctx.canViewCost ? { totals: totalsBlock } : {}), items: this.page(items, query) };
+    // FIX-O11A: com produto em contagem cega no recorte, o total da empresa deixaria deduzir o valor dele — some (null).
+    const anyBlind = prepared.blind.active && prepared.rows.some((row) => prepared.blind.hides(row.productId));
+    const shown = items.map((item) => (prepared.blind.hides(item.productId) ? blinded(item, TURNOVER_BLIND_FIELDS) : item));
+    return { ...this.header(now, ctx, prepared, query, items.length), valueBasis, ...(ctx.canViewCost ? { totals: anyBlind ? null : totalsBlock } : {}), items: this.page(shown, query),
+      ...(prepared.blind.active ? { blindCountActive: true as const } : {}) };
   }
 
   async replenishment(ctx: AnalyticsContext, query: ReplenishmentQuery): Promise<ReplenishmentReport> {
@@ -228,7 +252,8 @@ export class InventoryAnalyticsService<Tx> {
         const input = { availableMilli, minMilli: row.minStockMilli, maxMilli: row.maxStockMilli, openPurchaseMilli: openByProduct.get(row.productId) ?? 0 };
         return { row, input, status: replenishmentStatus(input) };
       });
-      const chosen = query.onlySuggested ? lines.filter((line) => line.status === 'comprar') : lines;
+      // FIX-O11A: em "só sugeridos" o produto em contagem cega nunca entra (entrar ou não revelaria a situação do saldo).
+      const chosen = query.onlySuggested ? lines.filter((line) => line.status === 'comprar' && !base.blind.hides(line.row.productId)) : lines;
       const onPage = this.page(chosen, query);
       const toBuy = onPage.filter((line) => line.status === 'comprar').map((line) => line.row.productId);
       const factors = toBuy.length === 0 ? new Map<string, number>() : await repository.purchaseMultiples(tx, ctx.scope, { locationIds: base.locationIds, productIds: toBuy });
@@ -247,7 +272,8 @@ export class InventoryAnalyticsService<Tx> {
         consumedQtyMilli: row.consumedQtyMilli, coverageDaysByQuantity: byQuantity.coverageDays,
       };
     });
-    return { ...this.header(now, ctx, prepared, query, selected.length), limitsScope: 'empresa', items };
+    const shown = items.map((item) => (prepared.blind.hides(item.productId) ? blinded(item, REPLENISHMENT_BLIND_FIELDS) : item));
+    return { ...this.header(now, ctx, prepared, query, selected.length), limitsScope: 'empresa', items: shown, ...(prepared.blind.active ? { blindCountActive: true as const } : {}) };
   }
 
   private async prepare(tx: Tx, ctx: AnalyticsContext, query: AnalyticsBaseQuery, now: Date): Promise<Prepared> {
@@ -265,7 +291,7 @@ export class InventoryAnalyticsService<Tx> {
       await repository.businessTimeZone(tx, ctx.scope), now);
     const locationIds = chosen.map((location) => location.id);
     const wholeCompany = query.locationId === undefined && all.length > 0 && visible.length === all.length;
-    if (locationIds.length === 0) return { period, locationIds, wholeCompany, rows: [] };
+    if (locationIds.length === 0) return { period, locationIds, wholeCompany, rows: [], blind: NO_BLIND };
     const rows = await repository.productAggregates(tx, ctx.scope, {
       locationIds, ...(query.productId ? { productId: query.productId.toLowerCase() } : {}), fromInstant: period.fromInstant,
       toInstantExclusive: period.toInstantExclusive, today: period.today, limit: this.maxProducts + 1,
@@ -274,7 +300,20 @@ export class InventoryAnalyticsService<Tx> {
       throw new InventoryAnalyticsError('INVENTORY_ANALYTICS_TOO_MANY_PRODUCTS',
         `Mais de ${this.maxProducts.toLocaleString('pt-BR')} produtos neste recorte. Filtre por depósito ou por produto e consulte de novo.`, { maxProducts: this.maxProducts });
     }
-    return { period, locationIds, wholeCompany, rows };
+    return { period, locationIds, wholeCompany, rows, blind: await this.blindOf(tx, ctx, locationIds) };
+  }
+
+  /**
+   * FIX-O11A (REQ-F5-025): contagem cega ativa num depósito do recorte → para quem não aprova inventário o produto sai do giro e
+   * da reposição sem o saldo (depósito inteiro em contagem: todos os produtos). No MESMO retrato da leitura.
+   */
+  private async blindOf(tx: Tx, ctx: AnalyticsContext, locationIds: readonly string[]): Promise<Prepared['blind']> {
+    if (!ctx.hideBlindCounts || !this.deps.backend.blindCounts || locationIds.length === 0) return NO_BLIND;
+    const counts = await this.deps.backend.blindCounts(tx, ctx.scope, locationIds);
+    if (counts.length === 0) return NO_BLIND;
+    const whole = counts.some((count) => count.productIds === null);
+    const listed = new Set(counts.flatMap((count) => (count.productIds ?? []).map((productId) => productId.toLowerCase())));
+    return { active: true, hides: (productId) => whole || listed.has(productId.toLowerCase()) };
   }
 
   private header(now: Date, ctx: AnalyticsContext, prepared: Prepared, query: AnalyticsBaseQuery, total: number): ReportHeader {

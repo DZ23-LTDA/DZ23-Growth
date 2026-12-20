@@ -341,7 +341,7 @@ export function inventoryRoutes(server: FakeInventory): ApiRoutes {
         const movement = found(server.movements, match[1]!);
         const base = {
           movementId: movement.id, kind: movement.kind, productId: movement.productId, locationId: movement.locationId, lotId: movement.lotId,
-          qtyMilli: movement.inQtyMilli || movement.outQtyMilli, direction: movement.inQtyMilli > 0 ? "out" : "in", previewHash: server.hash,
+          qtyMilli: movement.inQtyMilli || movement.outQtyMilli, direction: (movement.inQtyMilli ?? 0) > 0 ? "out" : "in", previewHash: server.hash,
         };
         return ok(server.costVisible
           ? { ...base, estimatedValueCents: server.estimatedCents, estimated: true, originalValueCents: movement.valueCents ?? 0 }

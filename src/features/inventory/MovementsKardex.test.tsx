@@ -70,6 +70,17 @@ describe("Movimentos do estoque — kardex com custo (F5-F2)", () => {
     expect(cells[8]).toHaveTextContent(/R\$\s*12,00/u);
   });
 
+  // FIX-O11A (triagem O10, I1-a): com contagem cega o servidor não manda entrada, saída nem valor do movimento (somá-los daria o
+  // saldo). A tela mostra "Oculto (contagem cega)" e não quebra.
+  it("contagem cega: entrada, saída e saldo aparecem como 'Oculto (contagem cega)', sem quebrar", async () => {
+    const { inQtyMilli: _a, outQtyMilli: _b, resultingCompanyQtyMilli: _c, valueCents: _d, resultingValueCents: _e, averageUnitCost: _f, ...rest } = movementRow();
+    setup({ movements: [{ ...rest, blindCount: true }] });
+    const row = await screen.findByRole("row", { name: /Café torrado/u });
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[5]).toHaveTextContent("Oculto (contagem cega)");
+    expect(cells[6]).toHaveTextContent("Oculto (contagem cega)");
+    expect(cells[7]).toHaveTextContent("Oculto (contagem cega)");
+  });
   it("o custo médio depois do movimento só aparece no detalhe, com 4 casas", async () => {
     setup();
     const user = userEvent.setup();

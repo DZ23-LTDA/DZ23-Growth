@@ -11,6 +11,7 @@ import type {
   ExportPrivacyRequest,
   ExportReceivable,
   ExportSale,
+  ExportServiceOrder,
   ExportSubject,
   PartyPersonalDataSource,
 } from './subject-requests.types.js';
@@ -29,6 +30,10 @@ import type {
  * F4-H5: seção `fiscal` — notas em que a pessoa é destinatária (lista, chave, número, valor, data, situação e os arquivos
  * XML/PDF, entregues sob pedido), notas que ela emitiu contra a empresa (recebidas, pelo documento dela) e os envios da nota a
  * ela (e-mail só mascarado). O NIF do estrangeiro sai no cadastro.
+ *
+ * FIX-O11D (REQ-F5-121): seção `serviceOrders` — as ordens de serviço em que a pessoa é a cliente (dados, itens, checklist, aceite
+ * e a referência das fotos e do traço da assinatura; nunca o caminho do arquivo). Depois da anonimização a OS continua (guarda),
+ * com o aceite anonimizado; fotos e traço continuam guardados até a decisão da PEND-88.
  */
 export const PERSONAL_DATA_EXPORT_FORMAT = 'dz23.lgpd.titular.v1';
 
@@ -51,6 +56,8 @@ export interface PartyPersonalDataExport {
   finance: ExportFinance;
   /** F4-H5: o fiscal da pessoa (listas vazias quando não há nada). */
   fiscal: ExportFiscal;
+  /** FIX-O11D: as ordens de serviço da pessoa (lista vazia quando não há). */
+  serviceOrders: { count: number; items: ExportServiceOrder[] };
 }
 
 /** F4-H5: sem nada fiscal da pessoa. */
@@ -70,6 +77,9 @@ export const PERSONAL_DATA_EXPORT_NOTICE = 'Dados pessoais do titular guardados 
   + 'Cada nota fiscal em que a pessoa é destinatária (e cada uma que ela emitiu contra a empresa) e o XML dela são documentos fiscais: '
   + 'ficam sem nenhuma alteração pelo prazo da guarda fiscal (até 31/12 do 5º ano depois da autorização; LGPD art. 16, I). '
   + 'O XML e o PDF de cada nota saem sob pedido, pelo arquivo fiscal (a lista traz o identificador de cada arquivo). '
+  // FIX-O11D: as ordens de serviço.
+  + 'Ordens de serviço: os dados da OS, o aceite e a lista das fotos e do traço da assinatura (só a referência de cada arquivo, que sai sob pedido) '
+  + 'ficam guardados pelo prazo da classe ordem de serviço (prazo ainda em validação); depois da anonimização o aceite fica com o rótulo no lugar do nome. '
   + 'A trilha de auditoria aparece só como contagem.';
 
 export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, now: Date): PartyPersonalDataExport {
@@ -106,5 +116,6 @@ export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, no
     auditEvents: { count: source.auditEvents },
     finance: structuredClone(source.finance ?? EMPTY_FINANCE_EXPORT) as ExportFinance,
     fiscal: structuredClone(source.fiscal ?? EMPTY_FISCAL_EXPORT) as ExportFiscal,
+    serviceOrders: { count: (source.serviceOrders ?? []).length, items: structuredClone(source.serviceOrders ?? []) },
   };
 }

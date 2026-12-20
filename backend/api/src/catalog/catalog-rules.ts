@@ -72,6 +72,8 @@ const messages: Record<CatalogIssueCode, string> = {
   SERVICE_CODE_MISSING: 'Sem código de serviço (LC 116 ou NBS): a nota de serviço vai pedir. Preencha quando puder.',
   CTRIBNAC_NOT_SERVICE: 'O código de tributação nacional (cTribNac) é só de serviço. Tire o código ou mude o tipo para serviço.',
   CTRIBNAC_LC116_MISMATCH: 'O código de tributação nacional não é do item da LC 116 deste serviço: os 4 primeiros dígitos têm de ser o item e o subitem (ex.: 01.07 → 01.07.01). Escolha um código do mesmo item.',
+  LOT_CONTROL_PRODUCT_ONLY: 'Só produto controla lote e validade. Desmarque o controle de lote e de validade deste item.',
+  EXPIRY_REQUIRES_LOT_CONTROL: 'Para controlar validade, ligue também o controle de lote (a validade é de cada lote).',
 };
 
 const WARNINGS = new Set<CatalogIssueCode>(['NCM_MISSING', 'SERVICE_CODE_MISSING']);
@@ -131,7 +133,23 @@ export function validateCatalogItem(item: CatalogItemInput, context: CatalogRule
   checkVariants(item, add);
   checkKit(item, context, add);
   checkFiscal(item, add);
+  checkInventoryControl(item, add);
   return issues;
+}
+
+/**
+ * FIX-O11B (ADR-0007 §2.7): só produto controla lote/validade, e validade exige lote (o mesmo CHECK
+ * catalog_items_tracks_expiry_check do banco). A conferência do estoque ao mudar é do serviço (inventory-control.ts).
+ */
+function checkInventoryControl(item: CatalogItemInput, add: Add): void {
+  const lots = item.tracksLots === true;
+  const expiry = item.tracksExpiry === true;
+  if (item.type !== 'produto') {
+    if (lots) add('LOT_CONTROL_PRODUCT_ONLY', 'tracksLots');
+    else if (expiry) add('LOT_CONTROL_PRODUCT_ONLY', 'tracksExpiry');
+    return;
+  }
+  if (expiry && !lots) add('EXPIRY_REQUIRES_LOT_CONTROL', 'tracksExpiry');
 }
 
 export function hasCatalogErrors(issues: readonly CatalogIssue[]): boolean {

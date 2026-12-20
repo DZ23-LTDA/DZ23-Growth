@@ -26,11 +26,11 @@ function summary(over: { approvedWithoutSale?: number; pendente?: number; incert
   };
 }
 
-function setup(cards: { current: ShiftCardSummary }) {
+function setup(cards: { current: ShiftCardSummary; ids?: string[] }) {
   const now = () => NOW;
   const backend = inMemoryShiftBackend({ now });
   const guard = createShiftCloseGuard<unknown>({ settings: async () => ({ offlineSalesEnabled: false }), devicesOfTerminal: async () => [] }, now,
-    { shiftSummary: async () => cards.current });
+    { shiftSummary: async () => cards.current, openChargeIds: async () => cards.ids ?? [] });
   const service = new ShiftService(backend, { now, guard });
   const ctx = (actorId: string): PosActorContext => ({ scope, actorId, ownerOnly: false, foreignShift: 'not_found' });
   const terminal = backend.memory.seedTerminal(scope, { businessUnitId: 'loja-1' });
@@ -47,8 +47,8 @@ describe('FIX-O10B (1B-B-02): cobrança de cartão em aberto segura o fechamento
   it('pura: aprovada sem venda, pendente ou incerta seguram; desfazendo e nada aberto liberam', () => {
     expect(openCardCharges(summary())).toBeNull();
     expect(openCardCharges(summary({ desfazendo: 2 }))).toBeNull();
-    expect(openCardCharges(summary({ approvedWithoutSale: 1 }))).toEqual({ approvedWithoutSale: 1, pendente: 0, incerta: 0 });
-    expect(openCardCharges(summary({ pendente: 1, incerta: 2 }))).toEqual({ approvedWithoutSale: 0, pendente: 1, incerta: 2 });
+    expect(openCardCharges(summary({ approvedWithoutSale: 1 }))).toEqual({ approvedWithoutSale: 1, pendente: 0, incerta: 0, ids: [] });
+    expect(openCardCharges(summary({ pendente: 1, incerta: 2 }), ['c', 'a', 'b'])).toEqual({ approvedWithoutSale: 0, pendente: 1, incerta: 2, ids: ['a', 'b', 'c'] });
   });
 
   it('fechar turno com cobrança aprovada sem venda → 409 com a contagem e nada gravado; forçar exige a prévia com as cobranças e grava a lista', async () => {
@@ -56,7 +56,7 @@ describe('FIX-O10B (1B-B-02): cobrança de cartão em aberto segura o fechamento
     const env = setup(cards);
     const shift = (await env.service.open(env.ctx('caixa-1'), { terminalId: env.terminal.id, initialAmountCents: 10000, operator: 'Caixa 1' }, `abrir-${randomUUID()}`)).shift;
     const preview = await env.service.closingPreview(env.ctx('caixa-1'), shift.id);
-    expect(preview.guard).toEqual({ allowed: false, devices: [], cards: { approvedWithoutSale: 1, pendente: 0, incerta: 0 } });
+    expect(preview.guard).toEqual({ allowed: false, devices: [], cards: { approvedWithoutSale: 1, pendente: 0, incerta: 0, ids: [] } });
     const refused = await failure(env.service.close(env.ctx('caixa-1'), shift.id, { informed, previewHash: preview.previewHash, idempotencyKey: `fechar-${randomUUID()}` }));
     expect(refused).toMatchObject({ code: 'POS_SHIFT_HAS_OPEN_CARD_CHARGES', statusCode: 409, details: { cards: { approvedWithoutSale: 1 } } });
     expect(refused.message).toMatch(/cobrança de cartão/u);
@@ -80,5 +80,29 @@ describe('FIX-O10B (1B-B-02): cobrança de cartão em aberto segura o fechamento
     expect(fresh.guard).toEqual({ allowed: true, devices: [] });
     await expect(env.service.close(env.ctx('caixa-1'), shift.id, { informed, previewHash: fresh.previewHash, idempotencyKey: `fechar-${randomUUID()}` }))
       .resolves.toMatchObject({ shift: { status: 'fechado' } });
+  });
+});
+
+/*
+ * JUNCAO-O11 (triagem O10, T8 a): a prévia de forçar o fechamento inclui QUAIS cobranças estão em aberto (ids ordenados), não só
+ * as contagens: uma resolvida e outra nova entre a prévia e a confirmação, com as mesmas contagens, deixa a prévia velha.
+ */
+describe('JUNCAO-O11 (T8 a): a prévia de forçar muda quando a cobrança em aberto é outra', () => {
+  it('prévia → troca uma cobrança por outra de mesma contagem → confirmar → 409 POS_SHIFT_PREVIEW_STALE', async () => {
+    const cards = { current: summary({ approvedWithoutSale: 1 }), ids: ['11111111-1111-4111-8111-111111111111'] };
+    const env = setup(cards);
+    const shift = (await env.service.open(env.ctx('caixa-1'), { terminalId: env.terminal.id, initialAmountCents: 10000, operator: 'Caixa 1' }, `abrir-${randomUUID()}`)).shift;
+    const preview = await env.service.closingPreview(env.ctx('caixa-1'), shift.id);
+    cards.ids = ['22222222-2222-4222-8222-222222222222'];
+    const refused = await failure(env.service.forceClose(env.ctx('gerente-1'), shift.id, {
+      reason: 'Cliente pagou no cartão e a venda caiu; estorno pedido na maquininha', previewHash: preview.forceClosePreviewHash, idempotencyKey: `forcar-${randomUUID()}`, informed,
+    }));
+    expect(refused).toMatchObject({ code: 'POS_SHIFT_PREVIEW_STALE' });
+    const fresh = await env.service.closingPreview(env.ctx('caixa-1'), shift.id);
+    expect(fresh.forceClosePreviewHash).not.toBe(preview.forceClosePreviewHash);
+    const forced = await env.service.forceClose(env.ctx('gerente-1'), shift.id, {
+      reason: 'Cliente pagou no cartão e a venda caiu; estorno pedido na maquininha', previewHash: fresh.forceClosePreviewHash, idempotencyKey: `forcar-${randomUUID()}`, informed,
+    });
+    expect(forced.shift.status).toBe('fechado');
   });
 });

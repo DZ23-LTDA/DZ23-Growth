@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 import type { LotRow } from "./api";
-import { LOT_URGENCY_LABELS, addDays, formatDay, formatQty, lotUrgency, todayInSaoPaulo, type LotUrgency } from "./format";
+import { LOT_URGENCY_LABELS, addDays, blindQty, formatDay, lotUrgency, todayInSaoPaulo, type LotUrgency } from "./format";
 import { HoldDialog, type HoldInitial } from "./HoldDialog";
 import { useLocations, useLots, useProductUnits } from "./hooks";
 import { NativeSelect, Pager, ProductPicker, QueryProblem, type ProductChoice } from "./parts";
@@ -78,10 +78,10 @@ export function LotsList({ today }: { today?: string }) {
         );
       },
     },
-    { id: "emMaos", header: "Em mãos", className: "text-right tabular-nums", cell: (row) => formatQty(row.onHandMilli, unitOf(row.productId)) },
-    { id: "reservado", header: "Reservado", className: "text-right tabular-nums", cell: (row) => formatQty(row.reservedMilli, unitOf(row.productId)) },
-    { id: "bloqueado", header: "Bloqueado", className: "text-right tabular-nums", cell: (row) => formatQty(row.blockedMilli, unitOf(row.productId)) },
-    { id: "disponivel", header: "Disponível", className: "text-right tabular-nums font-medium", cell: (row) => formatQty(row.availableMilli, unitOf(row.productId)) },
+    { id: "emMaos", header: "Em mãos", className: "text-right tabular-nums", cell: (row) => blindQty(row.onHandMilli, unitOf(row.productId)) },
+    { id: "reservado", header: "Reservado", className: "text-right tabular-nums", cell: (row) => blindQty(row.reservedMilli, unitOf(row.productId)) },
+    { id: "bloqueado", header: "Bloqueado", className: "text-right tabular-nums", cell: (row) => blindQty(row.blockedMilli, unitOf(row.productId)) },
+    { id: "disponivel", header: "Disponível", className: "text-right tabular-nums font-medium", cell: (row) => blindQty(row.availableMilli, unitOf(row.productId)) },
     {
       id: "acoes", header: "Ações",
       cell: (row) => (canBlock ? (

@@ -47,6 +47,11 @@ export interface TefRepository<Tx> {
   /** Unidades de negócio da empresa (a rotina enxerga todas). */
   businessUnitIds(tx: Tx, scope: TefScope): Promise<string[]>;
   shiftSummary(tx: Tx, scope: TefScope, shiftId: string): Promise<ShiftCardSummary>;
+  /**
+   * JUNCAO-O11 (triagem O10, T8 a): ids (ordem de id) das cobranças do turno que o resumo conta como aprovada sem venda, pendente
+   * ou incerta (o desfazimento em curso fica de fora, como no resumo).
+   */
+  openChargeIds(tx: Tx, scope: TefScope, shiftId: string): Promise<string[]>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -243,6 +248,16 @@ export class PostgresTefRepository implements TefRepository<DatabaseTransaction>
     return summary;
   }
 
+  async openChargeIds(tx: DatabaseTransaction, scope: TefScope, shiftId: string): Promise<string[]> {
+    if (!isTefId(shiftId)) return [];
+    const result = await tx.execute(sql`SELECT t.id::text AS id FROM public.pos_card_transactions AS t
+       WHERE ${scopeWhere(scope)} AND t.register_id = ${shiftId.toLowerCase()}::uuid
+         AND (t.status = 'pendente'
+              OR (t.status IN ('aprovada', 'incerta') AND t.pending_operation IS DISTINCT FROM 'cancelamento' AND (t.status = 'incerta' OR t.sale_id IS NULL)))
+       ORDER BY t.id`);
+    return (result.rows as Array<{ id: string }>).map((row) => row.id);
+  }
+
   private async read(tx: DatabaseTransaction, scope: TefScope, id: string, suffix: SQL): Promise<CardTransactionRow | null> {
     if (!isTefId(id)) return null;
     const result = await tx.execute(sql`${SELECT} WHERE ${scopeWhere(scope)} AND t.id = ${id.toLowerCase()}::uuid${suffix}`);
@@ -400,6 +415,13 @@ export class InMemoryTefRepository implements TefRepository<unknown> {
       addToSummary(summary, row.status, row.method, row.saleId !== null, row.pendingOperation === 'cancelamento', 1, row.amountCents, row.feeCents ?? 0);
     }
     return summary;
+  }
+
+  async openChargeIds(_tx: unknown, scope: TefScope, shiftId: string): Promise<string[]> {
+    return [...this.rows.values()]
+      .filter((row) => key(row) === key(scope) && row.shiftId === shiftId)
+      .filter((row) => row.status === 'pendente' || ((row.status === 'aprovada' || row.status === 'incerta') && row.pendingOperation !== 'cancelamento' && (row.status === 'incerta' || row.saleId === null)))
+      .map((row) => row.id).sort();
   }
 
   /* ---------------------------------------- preparo de teste --------------------------------- */

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import { TerminalError, TerminalService, inMemoryTerminalBackend, translateTerminalError } from '../api/src/pos/terminals/index.js';
@@ -92,5 +94,19 @@ describe('FIX-O10A (M-01): depósito padrão do terminal só da MESMA unidade', 
     expect((translated as TerminalError).message).toMatch(/mesma unidade do terminal/u);
     const inactive = translateTerminalError({ code: '23514', hint: 'DZ23_POS_TERMINAL_LOCATION_INACTIVE', message: 'POS_TERMINAL_LOCATION_INACTIVE' });
     expect((inactive as TerminalError).message).toMatch(/desativado/u);
+  });
+});
+
+/*
+ * JUNCAO-O11 (triagem O10, T1): a 001400 era a única migração F5 sem o bloco de papel. Agora, logo depois dos dois SET LOCAL
+ * e antes de travar ou ler qualquer tabela, papel diferente de dz23_migrator (e não superusuário) para com mensagem clara.
+ */
+describe('FIX-O10A: migração 20261213001400 (estática)', () => {
+  const sql = readFileSync(new URL('../api/src/database/migration/scripts/20261213001400_f5_terminal_deposito_da_unidade.sql', import.meta.url), 'utf8');
+  it('confere o papel (dz23_migrator ou superusuário) antes de travar as tabelas, como as outras migrações F5', () => {
+    const role = sql.indexOf("RAISE EXCEPTION 'DZ23_F5_TERMINAL_DEPOSITO_DA_UNIDADE_MIGRATION_ROLE:%', CURRENT_USER");
+    expect(role).toBeGreaterThan(sql.indexOf("SET LOCAL client_min_messages = warning;"));
+    expect(role).toBeLessThan(sql.indexOf('LOCK TABLE public.pos_terminals'));
+    expect(sql).toMatch(/IF CURRENT_USER <> 'dz23_migrator'\s+AND NOT EXISTS \(SELECT 1 FROM pg_catalog\.pg_roles WHERE rolname = CURRENT_USER AND rolsuper\) THEN/u);
   });
 });

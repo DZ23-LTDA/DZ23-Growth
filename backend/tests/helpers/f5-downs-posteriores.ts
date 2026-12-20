@@ -35,6 +35,11 @@ import type { Client } from 'pg';
  *                                    também (pela 000500). É a mais nova: sai primeiro.
  *   000200 e 000300                ← 001400 (FIX-O10A, M-01: gatilho do depósito padrão do terminal em pos_terminals e gatilho da
  *                                    unidade do depósito em inventory_locations). É a mais nova das duas listas: sai primeiro.
+ *   000500 (recebimentos, C2)      ← 001600 (FIX-O11A, REQ-F5-011: gatilho do caminho inverso em purchase_receipts e leitura da
+ *                                    001500 em tempo de execução). Sai ANTES da 001500 (runbook); 000200 e 000250 também (pela 000500).
+ *                                    O down/ não recusa por dado.
+ *   000300 e 000450 (pela 001000)  ← 001800 (FIX-O11D, REQ-F5-121: troca o gatilho de guarda da venda offline da 001000 e põe
+ *                                    política em pos_sales). É a mais nova: sai primeiro. O down/ não recusa por dado.
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -215,14 +220,19 @@ const NOTE_RECEIPT_DISMISSALS: LaterDown = {
   table: 'public.purchase_note_receipt_dismissals',
   prepare: ['ALTER TABLE public.purchase_note_receipt_dismissals DISABLE TRIGGER USER', 'DELETE FROM public.purchase_note_receipt_dismissals'],
 };
+// FIX-O11A (REQ-F5-011): a 001600 põe o gatilho do caminho inverso em purchase_receipts (000500); o down/ não recusa por dado.
+const OPEN_NOTE_PAYABLE_GUARD: LaterDown = { migration: '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', table: 'public.purchase_receipts', prepare: [] };
+// FIX-O11D (REQ-F5-121): a 001800 troca o gatilho de guarda da venda offline (001000) e põe política em pos_sales (000300); o down/
+// volta o gatilho ao texto da 001000 e não recusa por dado.
+const LGPD_POS: LaterDown = { migration: '20261213001800_f5_lgpd_pdv_os.sql', table: 'public.pos_offline_sales', prepare: [] };
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
-  '000200': [NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
-  '000250': [NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
-  '000300': [TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
+  '000200': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
+  '000250': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
+  '000300': [LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
   '000350': [OS_BILLING, OS_EXECUTION, AGENDA],
-  '000450': [POS_OFFLINE],
-  '000500': [NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
+  '000450': [LGPD_POS, POS_OFFLINE],
+  '000500': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
   '000850': [OS_BILLING],
 };
 
@@ -254,6 +264,18 @@ async function applied(admin: Client, later: LaterDown): Promise<boolean> {
     // pos_terminals existe desde a 000300: o que diz se a 001400 está aplicada é o gatilho do depósito padrão.
     return (await admin.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM pg_catalog.pg_trigger WHERE tgname = 'trg_pos_terminals_location_unit' AND NOT tgisinternal",
+    )).rows[0]!.n === 1;
+  }
+  if (later === OPEN_NOTE_PAYABLE_GUARD) {
+    // purchase_receipts existe desde a 000500: o que diz se a 001600 está aplicada é o gatilho do caminho inverso.
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM pg_catalog.pg_trigger WHERE tgname = 'trg_purchase_receipts_a_open_note_payable' AND NOT tgisinternal",
+    )).rows[0]!.n === 1;
+  }
+  if (later === LGPD_POS) {
+    // pos_offline_sales existe desde a 001000: o que diz se a 001800 está aplicada é a função de anonimização do PDV.
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = 'dz23_private' AND p.proname = 'f5_anonymize_party_pos'",
     )).rows[0]!.n === 1;
   }
   if (later === LEDGER_SUBTRANSACTION) {

@@ -125,12 +125,19 @@ export interface InventoryAnalyticsBackend<Tx> {
   repository: InventoryAnalyticsRepository<Tx>;
   /** UMA transação de leitura (Postgres: REPEATABLE READ READ ONLY): todas as somas do mesmo retrato. */
   readTransaction<T>(scope: InventoryScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /**
+   * FIX-O11A (REQ-F5-025): contagens CEGAS ativas (aberta, contando, em revisão) dos depósitos do recorte — o depósito e os
+   * produtos (`null` = o depósito inteiro). Lidas no MESMO retrato. Ausente (memória): nenhuma.
+   */
+  blindCounts?(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<Array<{ locationId: string; productIds: string[] | null }>>;
 }
 
 /** Quem pede e o que pode ver. `visible` = depósito no alcance (dono: todos; outros: sem unidade + as suas unidades). */
 export interface AnalyticsContext {
   scope: InventoryScope;
   canViewCost: boolean;
+  /** FIX-O11A (REQ-F5-025): quem pede NÃO aprova inventário — os saldos em contagem cega saem do giro e da reposição. */
+  hideBlindCounts?: boolean;
   visible(location: { id: string; businessUnitId: string | null }): boolean;
 }
 

@@ -22,7 +22,8 @@ export type PurchaseReceiptErrorCode =
   | 'PURCHASE_RECEIPT_COST_INVALID'
   | 'PURCHASE_RECEIPT_EMPTY'
   | 'PURCHASE_DIVERGENCE_NOT_ACCEPTED'
-  | 'PURCHASE_RECEIPT_DIVERGENCE_INVALID';
+  | 'PURCHASE_RECEIPT_DIVERGENCE_INVALID'
+  | 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE';
 
 export const PURCHASE_RECEIPT_ERRORS: Readonly<Record<PurchaseReceiptErrorCode, { status: number; message: string }>> = {
   PURCHASE_RECEIPT_NOT_FOUND: { status: 404, message: 'Recebimento não encontrado nesta empresa. Atualize a lista e tente de novo.' },
@@ -89,6 +90,11 @@ export const PURCHASE_RECEIPT_ERRORS: Readonly<Record<PurchaseReceiptErrorCode, 
   PURCHASE_RECEIPT_DIVERGENCE_INVALID: {
     status: 422,
     message: 'Aceite inválido: só se aceitam as divergências que pedem aceite, deste recebimento e da conferência atual. Abra a prévia de novo.',
+  },
+  // FIX-O11A (REQ-F5-011, caminho inverso): a nota deste fornecedor já virou conta a pagar pela tela da F4; confirmar criaria a segunda conta.
+  PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE: {
+    status: 409,
+    message: 'Este fornecedor tem nota recebida que já virou conta a pagar (pela tela de notas recebidas) e ainda não tem recebimento ligado: confirmar este recebimento criaria uma segunda conta para a mesma compra. Ligue este recebimento à nota (a mercadoria entra no estoque e a conta é a da nota) ou, se for outra compra, peça a quem aprova compras para registrar isso.',
   },
 };
 

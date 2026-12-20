@@ -4,7 +4,7 @@ import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 
 import type { AnalyticsFilters, TurnoverItem } from "./api";
-import { formatMoney, formatQty } from "./format";
+import { BLIND_COUNT_LABEL, blindQty, formatMoney, formatQty } from "./format";
 import { useProductUnits, useTurnover } from "./hooks";
 import { PeriodNote, ReportProblem } from "./indicator-parts";
 import { formatRatio } from "./indicators-format";
@@ -30,14 +30,15 @@ export function TurnoverTable({ filters }: { filters: AnalyticsFilters }) {
   const columns: Array<DataTableColumn<TurnoverItem>> = [
     { id: "produto", header: "Produto", cell: (row) => row.productName },
     { id: "saida", header: "Saída no período", className: "text-right tabular-nums", cell: (row) => formatQty(row.consumedQtyMilli, unitOf(row.productId)) },
-    { id: "medio", header: "Estoque médio", className: "text-right tabular-nums", cell: (row) => formatQty(row.averageQtyMilli, unitOf(row.productId)) },
+    { id: "medio", header: "Estoque médio", className: "text-right tabular-nums", cell: (row) => blindQty(row.averageQtyMilli, unitOf(row.productId)) },
     {
       id: "giro", header: "Giro", className: "text-right tabular-nums",
-      cell: (row) => (row.ledgerConsistent ? formatRatio(row.turnsByQuantity) : "Não calculado: saldo fora do estoque do sistema"),
+      // FIX-O11A: em contagem cega o servidor não manda giro nem a consistência — "Oculto", nunca "saldo fora do estoque".
+      cell: (row) => (row.blindCount ? BLIND_COUNT_LABEL : row.ledgerConsistent ? formatRatio(row.turnsByQuantity ?? null) : "Não calculado: saldo fora do estoque do sistema"),
     },
     {
       id: "cobertura", header: "Cobertura", className: "text-right tabular-nums",
-      cell: (row) => (row.coverageDaysByQuantity ? days(row.coverageDaysByQuantity) : row.consumedQtyMilli === 0 ? "Sem saída no período" : "—"),
+      cell: (row) => (row.blindCount ? BLIND_COUNT_LABEL : row.coverageDaysByQuantity ? days(row.coverageDaysByQuantity) : row.consumedQtyMilli === 0 ? "Sem saída no período" : "—"),
     },
     ...(byValue ? [
       { id: "cmv", header: "Custo das saídas", className: "text-right tabular-nums", cell: (row: TurnoverItem) => (row.value ? formatMoney(row.value.cogsCents) : "—") },

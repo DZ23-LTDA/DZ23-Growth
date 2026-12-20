@@ -27,6 +27,15 @@ export function formatQty(qtyMilli: number, unit?: string | null): string {
 }
 
 /** Milésimos → texto do campo de quantidade ("1234,5"), sem separador de milhar: volta ao formulário como a pessoa digitaria. */
+/**
+ * FIX-O11A (REQ-F5-025): durante a contagem cega o servidor não manda a quantidade para quem conta (lotes, giro, reposição).
+ * A tela não inventa número: mostra este texto onde o saldo não veio.
+ */
+export const BLIND_COUNT_LABEL = "Oculto (contagem cega)";
+export function blindQty(qtyMilli: number | undefined, unit?: string | null): string {
+  return qtyMilli === undefined ? BLIND_COUNT_LABEL : formatQty(qtyMilli, unit);
+}
+
 export function qtyInputText(qtyMilli: number): string {
   const abs = Math.abs(Math.trunc(qtyMilli));
   const fraction = String(abs % 1000).padStart(3, "0").replace(/0+$/u, "");

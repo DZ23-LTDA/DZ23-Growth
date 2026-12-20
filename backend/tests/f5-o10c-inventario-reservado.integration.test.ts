@@ -185,6 +185,63 @@ describeWithDatabase('FIX-O10C 1B-M-02: inventário com falta sobre reservado ou
     expect(await inTx((tx) => postgresBlindCounts(tx, A, [main]))).toEqual([]);
   });
 
+  // JUNCAO-O11 (triagem O10, T2): a aprovação com falta sobre bloqueado cria os lotes novos das sobras (T2) ANTES de travar as
+  // linhas de saldo das faltas (T5), na ordem da ADR-0007 §2.9 (T2 → T3 → T4 → T5). Antes o T2 vinha depois do T5.
+  it('falta sobre bloqueado + sobra com lote novo: o lote novo (T2) é gravado antes da trava das linhas de saldo (T5)', async () => {
+    const order: string[] = [];
+    class SpyLedgerRepository extends PostgresStockLedgerRepository {
+      override async insertLots(...args: Parameters<PostgresStockLedgerRepository['insertLots']>) { order.push('T2:insertLots'); return super.insertLots(...args); }
+    }
+    class SpyHoldRepository extends PostgresInventoryHoldRepository {
+      override async lockBalances(...args: Parameters<PostgresInventoryHoldRepository['lockBalances']>) { order.push('T5:lockBalances'); return super.lockBalances(...args); }
+    }
+    const spied = new InventoryCountService<LedgerSqlClient>({ ...postgresCountBackend(database), ledgerRepository: new SpyLedgerRepository(), holds: new SpyHoldRepository() });
+    const damaged = await stocked('Peça SINTETICO avariada T2', 10_000);
+    await inTx((tx) => blocks.block(tx, A, 'gerente-o10c', { productId: damaged, locationId: main, lotId: null, qtyMilli: 10_000, reason: 'Avaria SINTETICO' }, KEY('bloqueia-t2'), () => true));
+    const lotted = await createCatalogProduct(admin, A, { name: 'Peça SINTETICO com lote T2', tracksLots: true });
+    const { count } = await counts.open(ctx(COUNTER), { locationId: main, blind: true, productIds: [damaged, lotted] }, KEY('abre-t2'), TODA_A_EMPRESA);
+    await counts.recordCount(ctx(COUNTER), count.id, [{ productId: damaged, lotId: null, qtyMilli: 0 }, { productId: lotted, newLot: { code: 'NOVO-T2' }, qtyMilli: 1000 }], TODA_A_EMPRESA);
+    await counts.close(ctx(COUNTER), count.id, TODA_A_EMPRESA);
+    const review = await spied.review(A, count.id, TODA_A_EMPRESA);
+    const approved = await spied.approve(ctx(APPROVER), count.id, { previewHash: review.previewHash, idempotencyKey: KEY('aprova-t2'), approverCount: 2 }, TODA_A_EMPRESA);
+    expect(approved.movements.map((movement) => [movement.direction, movement.qtyMilli]).sort()).toEqual([['in', 1000], ['out', 10_000]]);
+    expect(order[0]).toBe('T2:insertLots');
+    expect(order.indexOf('T2:insertLots')).toBeLessThan(order.indexOf('T5:lockBalances'));
+    expect(await balance(damaged)).toEqual({ onHand: 0, reserved: 0, blocked: 0 });
+  });
+
+  // JUNCAO-O11 (triagem O10, T3): bloqueios e reservas lidos até esgotar (página forçada em 2 por injeção), e o 409 diz o total.
+  it('3 bloqueios com página de 2: a aprovação libera os 3; 3 reservas com página de 2: o 409 lista as 3 e diz o total', async () => {
+    const paged = new InventoryCountService<LedgerSqlClient>({ ...postgresCountBackend(database), holdsPageSize: 2 });
+    const damaged = await stocked('Peça SINTETICO três bloqueios', 10_000);
+    for (const label of ['b1', 'b2', 'b3']) {
+      await inTx((tx) => blocks.block(tx, A, 'gerente-o10c', { productId: damaged, locationId: main, lotId: null, qtyMilli: 2000, reason: 'Avaria SINTETICO' }, KEY(label), () => true));
+    }
+    const blockedCount = await countAndClose(damaged, 0);
+    const blockedReview = await paged.review(A, blockedCount, TODA_A_EMPRESA);
+    await paged.approve(ctx(APPROVER), blockedCount, { previewHash: blockedReview.previewHash, idempotencyKey: KEY('aprova-t3a'), approverCount: 2 }, TODA_A_EMPRESA);
+    expect(await balance(damaged)).toEqual({ onHand: 0, reserved: 0, blocked: 0 });
+
+    // Outro depósito para o segundo cenário (um inventário ativo por depósito).
+    await adminCompanyScope(admin, A);
+    main = (await admin.query<{ id: string }>(
+      "INSERT INTO public.inventory_locations (tenant_id, company_id, code, name, created_by) VALUES ($1, $2, $3, 'Depósito SINTETICO O10C T3', 'teste:o10c') RETURNING id::text AS id",
+      [A.tenantId, A.companyId, `INV-${randomUUID().slice(0, 6).toUpperCase()}`])).rows[0]!.id;
+    const reservedProduct = await stocked('Peça SINTETICO três reservas', 9000);
+    const owners = [randomUUID(), randomUUID(), randomUUID()];
+    for (const owner of owners) {
+      await inTx((tx) => reservations.reserveMany(tx, A, 'tecnico-1', [{
+        owner: { kind: 'ordem_servico', id: owner, lineId: 'item-1' }, productId: reservedProduct, locationId: main, lotId: null, qtyMilli: 3000, expiresAt: null, reason: 'OS SINTETICO',
+      }]));
+    }
+    const reservedCount = await countAndClose(reservedProduct, 0);
+    const reservedReview = await paged.review(A, reservedCount, TODA_A_EMPRESA);
+    const refused = await errorOf(paged.approve(ctx(APPROVER), reservedCount, { previewHash: reservedReview.previewHash, idempotencyKey: KEY('aprova-t3b'), approverCount: 2 }, TODA_A_EMPRESA));
+    expect(refused).toMatchObject({ code: 'INVENTORY_COUNT_SHORTAGE_RESERVED', statusCode: 409 });
+    const line = (refused!.details as { lines: Array<{ reservations: Array<{ ownerId: string }>; reservationsTotal: number }> }).lines[0]!;
+    expect(line.reservationsTotal).toBe(3);
+    expect(line.reservations.map((reservation) => reservation.ownerId).sort()).toEqual([...owners].sort());
+  });
   it('no fim, a conferência dos saldos não acha divergência', async () => {    expect(findDivergences(await new PostgresInventoryReconciliationSource(database).snapshot(A))).toEqual([]);
   });
 });

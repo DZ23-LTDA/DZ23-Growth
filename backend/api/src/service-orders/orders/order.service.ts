@@ -510,6 +510,7 @@ export class ServiceOrderService<Tx> {
     assertServiceOrderTransition(row.status, to);
     const reason = options.reason ?? null;
     if (transitionNeedsReason(row.status, to) && (reason === null || reason.trim().length < 3)) throw new ServiceOrderError('SERVICE_ORDER_REASON_REQUIRED');
+    if (to === 'aguardando_aceite' || to === 'concluida') await this.assertRequiredChecklistAnswered(tx, ctx, row);
     if (to === 'concluida' && row.acceptanceRequired && options.hasAcceptance !== true) {
       const [acceptance] = await this.repository.listAcceptances(tx, ctx, [row.id]);
       if (!acceptance) throw new ServiceOrderError('SERVICE_ORDER_ACCEPTANCE_REQUIRED');
@@ -526,6 +527,33 @@ export class ServiceOrderService<Tx> {
     await this.core.audit(tx, ctx, options.hasAcceptance ? 'service_orders.accepted' : 'service_orders.status_changed', row.id,
       `Ordem de serviço ${row.number}: ${row.status} → ${to}.`, { from: row.status, to, version: updated.version, ...options.auditAfter });
     return updated;
+  }
+
+  /**
+   * JUNCAO-O11 (REQ-F5-081, Ruling R-JO11-2): item OBRIGATÓRIO do checklist em branco impede sair da execução (→ aguardando_aceite)
+   * e concluir (→ concluida, também pelo aceite). Vale para cada modelo ATIVO que a OS começou a responder (a OS não guarda modelo
+   * na abertura: o modelo "em uso" é o que tem resposta nela) — o caso real é o modelo que ganhou um obrigatório depois das
+   * respostas (salvar o checklist já exige os obrigatórios, FIX-O11C). Modelo desativado não trava (não recebe resposta nova).
+   * Recusa 409 SERVICE_ORDER_CHECKLIST_REQUIRED_PENDING (pt-BR, com os itens) antes de gravar.
+   */
+  private async assertRequiredChecklistAnswered(tx: Tx, ctx: ServiceOrderContext, row: OrderRow): Promise<void> {
+    const answers = await this.repository.listAnswers(tx, ctx, row.id);
+    if (answers.length === 0) return;
+    const answeredByTemplate = new Map<string, Set<string>>();
+    for (const answer of answers) answeredByTemplate.set(answer.templateId, (answeredByTemplate.get(answer.templateId) ?? new Set()).add(answer.itemKey));
+    const pending: Array<{ templateId: string; templateName: string; itemKey: string; label: string }> = [];
+    for (const templateId of [...answeredByTemplate.keys()].sort()) {
+      const template = await this.repository.findTemplate(tx, ctx, templateId);
+      if (!template || !template.active) continue;
+      const answered = answeredByTemplate.get(templateId)!;
+      for (const item of template.items) {
+        if (item.required && !answered.has(item.key)) pending.push({ templateId, templateName: template.name, itemKey: item.key, label: item.label });
+      }
+    }
+    if (pending.length === 0) return;
+    const labels = pending.slice(0, 5).map((item) => `"${item.label}"`).join(', ');
+    throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_REQUIRED_PENDING', { pending: pending.slice(0, 20), pendingCount: pending.length },
+      `Responda no checklist ${pending.length === 1 ? 'o item obrigatório' : 'os itens obrigatórios'} ${labels}${pending.length > 5 ? ' e outros' : ''} antes de concluir a ordem de serviço.`);
   }
 
   /** Porta para E3/E4: trava a OS visível (T1) na transação de quem chama. */

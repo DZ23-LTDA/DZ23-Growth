@@ -203,6 +203,7 @@ import { inMemoryTefBackend } from '../../api/src/pos/tef/index.js';
 import type { PosTefPluginDependencies } from '../../api/src/plugins/pos-tef.js';
 import { InMemoryStockLedgerRepository, StockLedgerService } from '../../api/src/inventory/ledger/index.js';
 import { inMemoryReceiptBackend } from '../../api/src/purchases/receipts/receipt.backend.js';
+import { InMemoryReceiptRepository } from '../../api/src/purchases/receipts/receipt.repository.js';
 import type { PurchaseReceiptsPluginDependencies } from '../../api/src/plugins/purchases-receipts.js';
 import { inMemoryInventoryLotsBackend, type InventoryLotsPluginDependencies } from '../../api/src/plugins/inventory-lots.js';
 import { inMemoryHoldBackend } from '../../api/src/inventory/reservations/index.js';
@@ -805,23 +806,17 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     { backend: inMemoryInventoryAnalyticsBackend(new InMemoryInventoryAnalyticsRepository(new InMemoryStockLedgerRepository())), ...(options.inventoryAnalytics ?? {}) },
     // F5-C4: vínculo nota × recebimento e custo de compra em memória (o teste do fluxo inteiro passa os backends do cenário dele).
     (() => {
+      // JUNCAO-O11 (triagem O10, T9): os backends trocados pelo teste valem também para o recebimento manual em aberto.
+      const overrides = options.purchasePayables ?? {};
       const ledgerRepository = new InMemoryStockLedgerRepository();
-      const receiptBackend = inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) });
-      const payablesBackend = inMemoryPayablesBackend();
-      const entries = new InMemoryXmlEntryRepository();
+      const receiptBackend = overrides.receiptBackend ?? inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) });
+      const payablesBackend = overrides.payablesBackend ?? inMemoryPayablesBackend();
+      const entries = overrides.entries ?? new InMemoryXmlEntryRepository();
       return {
         receiptBackend, payablesBackend, entries,
         // FIX-O10B: recebimento manual em aberto sobre os recebimentos, o cadastro e as notas desta mesma memória.
-        openReceipts: new InMemoryOpenManualReceiptStore({
-          receipts: (scope) => receiptBackend.receipts.allOf(scope),
-          partyDocument: (scope, partyId) => entries.partyDocument(undefined, scope, partyId),
-          note: async (scope, noteId) => {
-            const note = await payablesBackend.notes.find(undefined, scope, noteId);
-            return note ? { emitterCnpj: note.emitterCnpj, issuedAt: note.issuedOn ? `T12:00:00.000Z` : null,
-              entered: (await entries.findByAccessKey(undefined, scope, note.accessKey)) !== null } : null;
-          },
-        }),
-        ...(options.purchasePayables ?? {}),
+        openReceipts: memoryOpenManualReceipts(receiptBackend, payablesBackend, entries),
+        ...overrides,
       };
     })(),
     // F5-E3: execução da OS sobre o MESMO backend em memória das OS.
@@ -906,4 +901,34 @@ function inMemoryIntegrationHealthRegistry(config: ConfigService): ProviderHealt
     workerRows: async (scope) => (await store.list(scope)).filter((row) => row.providerId.startsWith(FINANCE_WORKER_HEALTH_PREFIX)),
   });
   return new ProviderHealthRegistry({ entries, store });
+}
+
+/**
+ * FIX-O10B / JUNCAO-O11 (triagem O10, T9): o recebimento manual em aberto da memória sobre os recebimentos, o cadastro e as notas
+ * dos backends dados. A emissão da nota vira `AAAA-MM-DDT12:00:00.000Z` (antes a data se perdia e a janela de 90 dias não valia);
+ * nota sem chave de acesso não tem entrada.
+ */
+export function memoryOpenManualReceipts(
+  receiptBackend: NonNullable<PurchasePayablesPluginDependencies['receiptBackend']>,
+  payablesBackend: NonNullable<PurchasePayablesPluginDependencies['payablesBackend']>,
+  entries: NonNullable<PurchasePayablesPluginDependencies['entries']>,
+): InMemoryOpenManualReceiptStore {
+  return new InMemoryOpenManualReceiptStore({
+    receipts: (scope) => (receiptBackend.receipts instanceof InMemoryReceiptRepository ? receiptBackend.receipts.allOf(scope) : []),
+    partyDocument: (scope, partyId) => entries.partyDocument(undefined, scope, partyId),
+    note: memoryOpenReceiptNote(payablesBackend, entries),
+  });
+}
+
+/** A nota vista pelo recebimento manual em aberto (memória): emitente, emissão ISO (meio-dia UTC) e se já tem entrada. */
+export function memoryOpenReceiptNote(
+  payablesBackend: NonNullable<PurchasePayablesPluginDependencies['payablesBackend']>,
+  entries: NonNullable<PurchasePayablesPluginDependencies['entries']>,
+): (scope: { tenantId: string; companyId: string }, noteId: string) => Promise<{ emitterCnpj: string; issuedAt: string | null; entered: boolean } | null> {
+  return async (scope, noteId) => {
+    const note = await payablesBackend.notes.find(undefined, scope, noteId);
+    if (!note) return null;
+    const entered = typeof note.accessKey === 'string' && note.accessKey !== '' ? (await entries.findByAccessKey(undefined, scope, note.accessKey)) !== null : false;
+    return { emitterCnpj: note.emitterCnpj, issuedAt: note.issuedOn ? `${note.issuedOn}T12:00:00.000Z` : null, entered };
+  };
 }

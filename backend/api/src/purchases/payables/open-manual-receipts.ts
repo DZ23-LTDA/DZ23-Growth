@@ -23,6 +23,23 @@ import type { ReceiptRecord } from '../receipts/receipt.types.js';
 export const OPEN_MANUAL_RECEIPT_WINDOW_DAYS = 90;
 /** Mensagem da recusa do banco (23514). */
 export const OPEN_MANUAL_RECEIPT_DB_MESSAGE = 'PURCHASE_NOTE_OPEN_MANUAL_RECEIPT';
+/** FIX-O11A (caminho inverso): mensagem da recusa do banco (23514) da migração 20261213001600. */
+export const OPEN_NOTE_PAYABLE_DB_MESSAGE = 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE';
+
+/**
+ * FIX-O11A (REQ-F5-011, caminho INVERSO do M-03): nota recebida do fornecedor do recebimento manual que JÁ virou conta a pagar
+ * pela tela da F4 (conta de origem `nota_recebida`) e ainda não tem entrada nenhuma (XML, vínculo com recebimento, importação),
+ * emitida até 90 dias antes ou depois da confirmação do recebimento (sem data: de agora), e que ninguém marcou como "outra
+ * compra" para ESTE recebimento. Confirmar o recebimento manual geraria a segunda conta (`compra`) da mesma compra.
+ * A mesma regra no banco: dz23_private.purchase_receipt_open_note_payable_guard (migração 20261213001600).
+ */
+export interface OpenNotePayable {
+  id: string;
+  accessKey: string;
+  issuedAt: string | null;
+  totalCents: number | null;
+  payableDocumentId: string;
+}
 
 export interface OpenManualReceipt {
   id: string;
@@ -42,18 +59,33 @@ export interface OpenManualReceiptStore<Tx> {
   dismissedFor(tx: Tx, scope: PurchaseScope, noteId: string): Promise<string[]>;
   /** "Esta nota não é deste recebimento" (é outra compra). `false` se o par já estava dispensado. */
   dismiss(tx: Tx, scope: PurchaseScope, input: { noteId: string; receiptId: string; reason: string; createdBy: string }): Promise<boolean>;
+  /**
+   * FIX-O11A (caminho inverso): as notas com conta da F4 em aberto para o recebimento manual (mais antigas primeiro).
+   * `lock`: trava as notas candidatas do fornecedor (`FOR UPDATE`, ordem de id) ANTES de conferir a conta — a conta da F4 que
+   * chega em corrida espera esta transação e, depois dela, vê o recebimento com conta (recusa da regra direta).
+   */
+  openNotesFor(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; at: string }, options?: { lock?: boolean }): Promise<OpenNotePayable[]>;
 }
 
 type ErrorLike = { code?: unknown; message?: unknown; cause?: unknown };
 
-/** A recusa do gatilho do banco (corrida que escapou da conferência do app). */
-export function isOpenManualReceiptDbError(error: unknown): boolean {
+function isDbRefusal(error: unknown, message: string): boolean {
   let current = error as ErrorLike | undefined;
   for (let depth = 0; current && typeof current === 'object' && depth < 6; depth += 1) {
-    if (current.code === '23514' && current.message === OPEN_MANUAL_RECEIPT_DB_MESSAGE) return true;
+    if (current.code === '23514' && current.message === message) return true;
     current = current.cause as ErrorLike | undefined;
   }
   return false;
+}
+
+/** A recusa do gatilho do banco (corrida que escapou da conferência do app). */
+export function isOpenManualReceiptDbError(error: unknown): boolean {
+  return isDbRefusal(error, OPEN_MANUAL_RECEIPT_DB_MESSAGE);
+}
+
+/** FIX-O11A: a recusa do gatilho do banco do caminho inverso (recebimento manual ganhando a conta `compra`). */
+export function isOpenNotePayableDbError(error: unknown): boolean {
+  return isDbRefusal(error, OPEN_NOTE_PAYABLE_DB_MESSAGE);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -104,6 +136,36 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
       RETURNING id::text AS id`);
     return rows.length > 0;
   }
+
+  async openNotesFor(tx: DatabaseTransaction, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; at: string },
+    options: { lock?: boolean } = {}): Promise<OpenNotePayable[]> {
+    if (!UUID.test(input.receiptId) || !UUID.test(input.supplierPartyId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return [];
+    const candidates = sql`
+        FROM public.parties AS p
+        JOIN public.fiscal_received_documents AS d
+          ON d.tenant_key = p.tenant_id AND d.company_key = p.company_id AND pg_catalog.upper(d.issuer_cnpj) = pg_catalog.upper(p.document_value)
+       WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id = ${input.supplierPartyId}::uuid
+         AND d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid
+         AND ${input.at}::timestamptz >= COALESCE(d.issued_at, pg_catalog.now()) - interval '90 days'
+         AND ${input.at}::timestamptz <= COALESCE(d.issued_at, pg_catalog.now()) + interval '90 days'
+         AND NOT EXISTS (SELECT 1 FROM public.purchase_xml_entries AS e
+                          WHERE e.tenant_id = d.tenant_key AND e.company_id = d.company_key AND e.received_fiscal_document_id = d.id)`;
+    // Trava as notas candidatas (com ou sem conta) antes de ler a conta: a conta da F4 em corrida trava a nota primeiro.
+    if (options.lock) await queryRows(tx, sql`SELECT d.id::text AS id ${candidates} ORDER BY d.id FOR UPDATE OF d`);
+    const rows = await queryRows(tx, sql`
+      SELECT d.id::text AS id, d.access_key, d.issued_at, d.total_cents::text AS total_cents, d.payable_document_id::text AS payable_document_id
+        ${candidates}
+         AND EXISTS (SELECT 1 FROM public.fin_documents AS f
+                      WHERE f.tenant_id = d.tenant_key AND f.company_id = d.company_key AND f.id = d.payable_document_id AND f.origin = 'nota_recebida')
+         AND NOT EXISTS (SELECT 1 FROM public.purchase_note_receipt_dismissals AS x
+                          WHERE x.tenant_id = ${scope.tenantId} AND x.company_id = ${scope.companyId} AND x.received_fiscal_document_id = d.id
+                            AND x.receipt_id = ${input.receiptId}::uuid)
+       ORDER BY d.issued_at NULLS LAST, d.id`);
+    return rows.map((row) => ({
+      id: String(row.id), accessKey: String(row.access_key), issuedAt: row.issued_at === null || row.issued_at === undefined ? null : iso(row.issued_at),
+      totalCents: row.total_cents === null || row.total_cents === undefined ? null : centsOf(row.total_cents), payableDocumentId: String(row.payable_document_id),
+    }));
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -116,6 +178,12 @@ export interface InMemoryOpenManualReceiptSources {
   partyDocument(scope: PurchaseScope, partyId: string): Promise<string | null>;
   /** A nota: emitente, emissão (ISO ou null) e se já tem entrada (XML, vínculo, importação). */
   note(scope: PurchaseScope, noteId: string): Promise<{ emitterCnpj: string; issuedAt: string | null; entered: boolean } | null>;
+  /**
+   * FIX-O11A: todas as notas da empresa com a conta já lançada (em memória a conta da nota sem entrada é a da F4: a do XML e a
+   * do vínculo vêm com a entrada). Ausente: nenhuma (o caminho inverso não segura nada).
+   */
+  notes?(scope: PurchaseScope): Promise<Array<{ id: string; accessKey: string; emitterCnpj: string; issuedAt: string | null; totalCents: number | null;
+    payableDocumentId: string | null; entered: boolean }>>;
   now?: () => Date;
 }
 
@@ -162,5 +230,22 @@ export class InMemoryOpenManualReceiptStore implements OpenManualReceiptStore<un
     if (this.dismissals.has(key)) return false;
     this.dismissals.set(key, { reason: input.reason, createdBy: input.createdBy });
     return true;
+  }
+
+  async openNotesFor(_tx: unknown, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; at: string }): Promise<OpenNotePayable[]> {
+    if (!this.sources.notes) return [];
+    const supplier = ((await this.sources.partyDocument(scope, input.supplierPartyId)) ?? '').toUpperCase();
+    if (supplier === '') return [];
+    const at = Date.parse(input.at);
+    const now = (this.sources.now?.() ?? new Date()).getTime();
+    const result: OpenNotePayable[] = [];
+    for (const note of await this.sources.notes(scope)) {
+      if (note.entered || note.payableDocumentId === null || note.emitterCnpj.toUpperCase() !== supplier) continue;
+      const reference = note.issuedAt ? Date.parse(note.issuedAt) : now;
+      if (at < reference - WINDOW_MS || at > reference + WINDOW_MS) continue;
+      if (this.dismissals.has(`${scopeKey(scope)}\u0000${note.id}\u0000${input.receiptId}`)) continue;
+      result.push({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, totalCents: note.totalCents, payableDocumentId: note.payableDocumentId });
+    }
+    return result.sort((left, right) => (left.issuedAt ?? '\uffff').localeCompare(right.issuedAt ?? '\uffff') || left.id.localeCompare(right.id));
   }
 }

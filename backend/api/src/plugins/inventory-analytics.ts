@@ -4,6 +4,7 @@ import { requireCompanyWideAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { INVENTORY_ANALYTICS_ERROR_CODES, InventoryAnalyticsService, inventoryAnalyticsErrorStatus, postgresInventoryAnalyticsBackend } from '../inventory/analytics/index.js';
 import { canViewInventoryCost } from '../inventory/ledger/index.js';
+import { postgresBlindCounts, seesBlindCounts } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -22,6 +23,9 @@ import type { AnalyticsBaseQuery, AnalyticsContext, InventoryAnalyticsBackend } 
  * consulta e antes de qualquer leitura) → zod (400) → unidade do usuário (o dono vê todas; os outros, depósitos sem unidade e os
  * das suas unidades; `locationId` fora disso → 404 igual ao inexistente) → uma transação de leitura (Postgres: REPEATABLE READ
  * READ ONLY). Valores só para quem pode ver custo (R-F5-08), cortados no servidor.
+ * FIX-O11A (REQ-F5-025): contagem cega ativa num depósito do recorte → para quem não aprova inventário o produto vem no giro e na
+ * reposição SEM o saldo e o que o deduziria (`blindCount: true`; total de valor do giro nulo; fora do "só sugeridos"). A ABC
+ * (consumo do período, sem saldo) não muda.
  * Junção: `app.ts` chama `registerInventoryAnalyticsRoutes(app, inventoryAnalytics)` depois de `registerAccessControl`.
  */
 export type InventoryAnalyticsPluginDependencies = {
@@ -125,7 +129,8 @@ function baseOf(query: z.infer<typeof turnoverQuery>): AnalyticsBaseQuery {
  * ---------------------------------------------------------------------------------------------- */
 
 export async function registerInventoryAnalyticsRoutes(app: FastifyInstance, dependencies: InventoryAnalyticsPluginDependencies = {}): Promise<void> {
-  const backend = dependencies.backend ?? (postgresInventoryAnalyticsBackend(app.database) as InventoryAnalyticsBackend<unknown>);
+  // FIX-O11A: o Postgres lê as contagens cegas no MESMO retrato da análise.
+  const backend = dependencies.backend ?? ({ ...postgresInventoryAnalyticsBackend(app.database), blindCounts: postgresBlindCounts } as InventoryAnalyticsBackend<unknown>);
   const service = new InventoryAnalyticsService<unknown>({
     backend, ...(dependencies.now ? { now: dependencies.now } : {}), ...(dependencies.maxProducts ? { maxProducts: dependencies.maxProducts } : {}),
   });
@@ -134,7 +139,8 @@ export async function registerInventoryAnalyticsRoutes(app: FastifyInstance, dep
   const contextOf = async (request: FastifyRequest): Promise<AnalyticsContext> => {
     const session = sessionOf(request, 'workspace:data:read');
     const canViewCost = canViewInventoryCost(await requireCompanyWideAccess(request, { resource: 'inventory', action: 'view' }));
-    return { scope: session.scope, canViewCost, visible: (location) => unitAllowed(request, session, 'workspace:data:read', location.businessUnitId) };
+    const hideBlindCounts = !(await seesBlindCounts(request));
+    return { scope: session.scope, canViewCost, hideBlindCounts, visible: (location) => unitAllowed(request, session, 'workspace:data:read', location.businessUnitId) };
   };
 
   app.get('/api/inventory/v2/analytics/abc', { schema: schemas.abc, preValidation: accessFirst('view') }, async (request) => {

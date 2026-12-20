@@ -205,6 +205,14 @@ describe("ClosingDialog — fechamento por forma de pagamento (F5-D7, ADR-0008 �
     expect(server.last("GET", /\/api\/pos\/v2\/tef\/shifts\/[^/]+\/summary$/u)?.path).toBe(`/api/pos/v2/tef/shifts/${SHIFT}/summary`);
   });
 
+  // JUNCAO-O11 (triagem O10, T8 b): cobrança com desfazimento em curso não segura o fechamento (decisão FIX-F5-O2), mas se o
+  // desfazimento falhar ela vira "aprovada sem venda" num turno já fechado: a tela avisa à parte, com a próxima ação.
+  it("cobrança com desfazimento em curso: aviso próprio antes de fechar", async () => {
+    server.tefSummary = { approved: {}, open: { pendente: 0, incerta: 0, desfazendo: 2 }, approvedWithoutSale: 0 };
+    renderClosing();
+    const dialog = await screen.findByRole("dialog", { name: "Fechar o turno" });
+    expect(await within(dialog).findByText("2 cobranças de cartão com desfazimento em curso. Se o desfazimento falhar, a cobrança vira aprovada sem venda depois do fechamento: confira na maquininha antes de fechar.")).toBeInTheDocument();
+  });
   it("acessibilidade: sem violação", async () => {
     renderClosing();
     const dialog = await screen.findByRole("dialog", { name: "Fechar o turno" });

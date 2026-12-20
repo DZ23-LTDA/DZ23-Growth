@@ -56,6 +56,11 @@ export function inMemoryXmlEntryBackend(options: {
         if (!note) return null;
         return { emitterCnpj: note.emitterCnpj, issuedAt: note.issuedAt ?? null, entered: (await options.entries.findByAccessKey(undefined, scope, note.accessKey)) !== null };
       },
+      // FIX-O11A: as notas da memória para o caminho inverso (conta da F4 antes do recebimento manual).
+      notes: async (scope) => Promise.all(options.documents.allOf(scope).map(async (note) => ({
+        id: note.id, accessKey: note.accessKey, emitterCnpj: note.emitterCnpj, issuedAt: note.issuedAt ?? null, totalCents: null, payableDocumentId: note.payableDocumentId,
+        entered: (await options.entries.findByAccessKey(undefined, scope, note.accessKey)) !== null,
+      }))),
       ...(options.now ? { now: options.now } : {}),
     }),
     transaction: <T>(scope: PurchaseScope, work: (tx: unknown) => Promise<T>): Promise<T> => options.receiptBackend.transaction(scope, async (tx) => {

@@ -400,17 +400,6 @@ function startControlServer({ env, simulators, storage, logLines, fiscalPool }) 
       if (!row) throw Object.assign(new Error('a empresa não tem estabelecimento fiscal: cadastre pela tela antes'), { status: 409 });
       return { id };
     },
-    /**
-     * Liga o controle de lote e validade do produto. A F5 não tem tela nem API para isso (só o banco: `catalog_items.tracks_lots`
-     * e `tracks_expiry`, F5-A2) — lacuna registrada no README da J2.
-     */
-    'POST /produto-com-lote': async (body) => {
-      const company = companyOf(body.company);
-      const [rows] = await scoped(env, company, [[`UPDATE public.catalog_items SET tracks_lots = true, tracks_expiry = true
-          WHERE tenant_id = $1 AND company_id = $2 AND lower(sku) = lower($3) RETURNING id`, [company.tenantId, company.companyId, String(body.sku)]]], { readOnly: false });
-      if (rows.length !== 1) throw Object.assign(new Error(`produto ${body.sku} não encontrado`), { status: 404 });
-      return { id: rows[0].id };
-    },
     /** Pedidos que chegaram à maquininha simulada para esta empresa (o corpo só tem valor, forma e parcelas). */
     'POST /tef/pedidos': async () => ({ requests: simulators.tef.requests.map((request) => ({ method: request.method, path: request.path, body: request.body })) }),
     /** Passo 6: segredos da empresa nos logs da API e dos workers? Só os NOMES. */

@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 
+import { uuidList } from '../../inventory/ledger/sql-lists.js';
+
 import { centsOf, factor4Of, factor4Text, iso, isoOrNull, qtyOf, qtyText, queryRows, textOrNull } from '../purchase-db.js';
 import { databaseErrorCode } from '../purchases.errors.js';
 import { PurchaseRepositoryConflict } from '../orders/order.types.js';
@@ -20,6 +22,8 @@ import type {
  */
 export interface ReceiptRepository<Tx> {
   find(tx: Tx, scope: PurchaseScope, id: string, options?: { lock?: boolean }): Promise<ReceiptRecord | null>;
+  /** JUNCAO-O11 (triagem O10, T5): unidade e autor de vários recebimentos numa leitura só (a regra de alcance do serviço). */
+  visibilityOf(tx: Tx, scope: PurchaseScope, ids: readonly string[]): Promise<Array<{ id: string; businessUnitId: string | null; createdBy: string }>>;
   /** A chave é de quem envia (índice único por empresa, autor e chave). */
   findByIdempotencyKey(tx: Tx, scope: PurchaseScope, key: string, createdBy: string): Promise<ReceiptRecord | null>;
   /** Grava o cabeçalho (rascunho, sem itens). Chave repetida → `PurchaseRepositoryConflict('idempotency')`. */
@@ -137,6 +141,13 @@ function textArray(values: readonly string[]) {
 }
 
 export class PostgresReceiptRepository implements ReceiptRepository<DatabaseTransaction> {
+  async visibilityOf(tx: DatabaseTransaction, scope: PurchaseScope, ids: readonly string[]): Promise<Array<{ id: string; businessUnitId: string | null; createdBy: string }>> {
+    if (ids.length === 0) return [];
+    const rows = await queryRows(tx, sql`SELECT r.id::text AS id, r.business_unit_id::text AS business_unit_id, r.created_by FROM public.purchase_receipts AS r
+      WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.id = ANY(${uuidList(ids)}) ORDER BY r.id`);
+    return rows.map((row) => ({ id: String(row.id), businessUnitId: textOrNull(row.business_unit_id), createdBy: String(row.created_by) }));
+  }
+
   async find(tx: DatabaseTransaction, scope: PurchaseScope, id: string, options: { lock?: boolean } = {}): Promise<ReceiptRecord | null> {
     const rows = await queryRows(tx, options.lock
       ? sql`SELECT ${RECEIPT_COLUMNS} FROM public.purchase_receipts AS r
@@ -346,6 +357,11 @@ export class InMemoryReceiptRepository implements ReceiptRepository<unknown> {
   /** FIX-O10B: todos os recebimentos da empresa (o recebimento manual em aberto da nota, em memória). */
   allOf(scope: PurchaseScope): ReceiptRecord[] {
     return [...this.rows.values()].filter((row) => row.scope === scopeKey(scope)).map(strip);
+  }
+
+  async visibilityOf(_tx: unknown, scope: PurchaseScope, ids: readonly string[]): Promise<Array<{ id: string; businessUnitId: string | null; createdBy: string }>> {
+    return [...this.rows.values()].filter((row) => row.scope === scopeKey(scope) && ids.includes(row.id))
+      .map((row) => ({ id: row.id, businessUnitId: row.businessUnitId, createdBy: row.createdBy })).sort((left, right) => (left.id < right.id ? -1 : 1));
   }
 
   async find(_tx: unknown, scope: PurchaseScope, id: string): Promise<ReceiptRecord | null> {

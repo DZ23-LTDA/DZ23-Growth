@@ -222,6 +222,8 @@ export interface ChecklistTemplateItem {
   key: string;
   label: string;
   type: ChecklistItemType;
+  /** FIX-O11C: item obrigatório — a OS não guarda o modelo sem uma resposta para ele. */
+  required: boolean;
 }
 
 export interface ChecklistTemplate {
@@ -235,7 +237,14 @@ export interface ChecklistTemplate {
 /** Entrada vinda de fora (o tipo do item é conferido pelo serviço). */
 export interface ChecklistTemplateInput {
   name: string;
-  items: ReadonlyArray<{ key: string; label: string; type: string }>;
+  items: ReadonlyArray<{ key: string; label: string; type: string; required?: boolean | undefined }>;
+}
+
+/** FIX-O11C: edição do modelo — nome, itens (a ordem do vetor é a ordem da tela) e/ou ativo; ao menos um. */
+export interface ChecklistTemplateUpdate {
+  name?: string | undefined;
+  items?: ChecklistTemplateInput['items'] | undefined;
+  active?: boolean | undefined;
 }
 
 export interface ChecklistAnswerInput {

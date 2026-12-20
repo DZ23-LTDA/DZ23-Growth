@@ -33,6 +33,8 @@ export async function payableFixture(options: { now?: () => Date } = {}) {
   const port: ReceiptPayablePort<unknown> = {
     ensurePayable: (tx, ctx, receipt) => { calls.ensurePayable += 1; return holder.effects!.ensurePayable(tx, ctx, receipt); },
     afterConfirm: (tx, ctx, receipt) => { calls.afterConfirm += 1; return holder.effects!.afterConfirm(tx, ctx, receipt); },
+    // FIX-O11A: o caminho inverso (nota com conta da F4 antes do recebimento manual) pela MESMA porta.
+    openNotePayables: (tx, scope, input) => holder.effects!.openNotePayables(tx, scope, input),
   };
   const f = xmlEntryFixture({ payable: port });
   const notes = new InMemoryPayableNoteStore(f.documents);
@@ -43,7 +45,8 @@ export async function payableFixture(options: { now?: () => Date } = {}) {
     auditTransaction: () => undefined,
     provision: async (_tx, scope) => setup.provisionDefaults(scope),
   };
-  const effects = purchaseReceiptEffects(backend, { now });
+  // FIX-O11A: a porta confere o caminho inverso (nota com conta da F4 antes do recebimento manual) na memória do cenário.
+  const effects = purchaseReceiptEffects(backend, { now, openReceipts: f.xmlBackend.openReceipts });
   holder.effects = effects;
   for (const scope of [PURCHASE_SCOPE, PURCHASE_OTHER_SCOPE]) await setup.provisionDefaults(scope);
   parties.add(PURCHASE_SCOPE, { id: P.supplierA, kind: 'pj', documentKind: 'cnpj' }, 'Fornecedor A SINTETICO');

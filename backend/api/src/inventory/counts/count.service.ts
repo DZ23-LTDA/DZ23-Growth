@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { outflowValue, surplusValue } from '../../../../shared/src/inventory-math.js';
 import { MAX_QTY_MILLI } from '../../../../shared/src/quantity.js';
 import { decideAccess } from '../../access-control/access-policy.js';
-import { InMemoryStockLedgerRepository, InventoryLedgerError, PostgresStockLedgerRepository, StockLedgerService, normalizeNewLot } from '../ledger/index.js';
+import { InMemoryStockLedgerRepository, InventoryLedgerError, PostgresStockLedgerRepository, StockLedgerService, normalizeNewLot, upsertNewLots } from '../ledger/index.js';
 import { PostgresInventoryHoldRepository } from '../reservations/reservation.repository.js';
 import { PostgresCountRepository, countLineKey } from './count.repository.js';
 import { InMemoryCountRepository } from './in-memory-count.repository.js';
@@ -52,6 +52,21 @@ export interface InventoryCountBackend<Tx> {
    * mesma operação; dizer quem reservou. Sem a porta (memória), a falta presa em reserva/bloqueio cai no 409 do razão.
    */
   holds?: InventoryHoldRepository<Tx>;
+  /**
+   * JUNCAO-O11 (triagem O10, T3): tamanho da página ao ler bloqueios e reservas na aprovação (padrão 1000). A leitura vai até
+   * esgotar; o teste força uma página pequena para provar a paginação.
+   */
+  holdsPageSize?: number;
+}
+
+/** Lê todas as páginas (até uma página vir incompleta). */
+async function allPages<T>(read: (limit: number, offset: number) => Promise<{ rows: T[] }>, pageSize: number): Promise<T[]> {
+  const all: T[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { rows } = await read(pageSize, offset);
+    all.push(...rows);
+    if (rows.length < pageSize) return all;
+  }
 }
 
 export interface CountAccess {
@@ -474,8 +489,9 @@ export class InventoryCountService<Tx> implements CountService {
 
   /**
    * FIX-O10C (1B-M-02; ADR-0007 §2.8 "descartar mercadoria bloqueada = liberar e lançar o ajuste na mesma operação"). Para a
-   * falta maior que o disponível do depósito × lote, já com as travas na ordem do razão (depósito FOR SHARE → T3 empresa de
-   * TODOS os produtos do `post` → T5 linhas das faltas; o `post` depois retrava as mesmas linhas, sem inversão):
+   * falta maior que o disponível do depósito × lote, já com as travas na ordem do razão (T2 lotes novos das sobras → depósito
+   * FOR SHARE → T3 empresa de TODOS os produtos do `post` → T5 linhas das faltas; o `post` depois refaz o T2 (ON CONFLICT, o
+   * mesmo lote) e retrava as mesmas linhas, sem inversão — JUNCAO-O11, triagem O10 T2: antes o T2 vinha depois do T5):
    *   - a parte que cabe no BLOQUEADO: libera os bloqueios do item (mais antigos primeiro, linha nova de liberação, só-inserção)
    *     e bloqueia de novo o que sobrar do último liberado (a mercadoria avariada que continua lá) — trilha na mesma transação;
    *   - a parte que cai em RESERVA (venda/OS/manual): recusa 409 INVENTORY_COUNT_SHORTAGE_RESERVED com as linhas e os donos.
@@ -484,9 +500,12 @@ export class InventoryCountService<Tx> implements CountService {
    */
   private async dischargeHolds(tx: Tx, ctx: InventoryActorContext, row: CountRow, lines: readonly CountReviewLine[], requests: readonly StockMovementRequest[]): Promise<void> {
     const holds = this.backend.holds;
+    const pageSize = this.backend.holdsPageSize ?? 1000;
     const flagged = lines.filter((line) => line.direction === 'out' && line.holds !== null && (line.holds.releasesBlockedQtyMilli > 0 || line.holds.shortageOnReservedQtyMilli > 0));
     if (flagged.length === 0 || !holds) return;
     const scope = ctx.scope;
+    // T2 antes de tudo (ADR-0007 §2.9: T2 → T3 → T4 → T5): os lotes novos das linhas de sobra.
+    await upsertNewLots(this.backend.ledgerRepository, tx, scope, ctx.actorId, requests.flatMap((request) => (request.newLot ? [normalizeNewLot(request.productId, request.newLot)] : [])));
     await this.backend.ledgerRepository.lockLocations(tx, scope, [row.locationId]);
     const products = await this.backend.ledgerRepository.loadProducts(tx, scope, [...new Set(requests.map((request) => request.productId))]);
     await this.backend.ledgerRepository.lockCompanyStock(tx, scope, ctx.actorId, [...products.values()]);
@@ -503,19 +522,22 @@ export class InventoryCountService<Tx> implements CountService {
     if (reserved.length > 0) {
       const detail = [];
       for (const { line, holds: current } of reserved) {
-        const active = await holds.listReservations(tx, scope, { locationIds: [row.locationId], productId: line.productId, status: 'ativa', limit: 50, offset: 0 });
+        // JUNCAO-O11 (triagem O10, T3): todas as reservas ativas (página a página); o 409 lista até 50 donos e diz o total.
+        const active = await allPages((limit, offset) => holds.listReservations(tx, scope, { locationIds: [row.locationId], productId: line.productId, status: 'ativa', limit, offset }), pageSize);
+        const ofLot = active.filter((reservation) => reservation.lotId === line.lotId);
         detail.push({
           lineId: line.lineId, productId: line.productId, lotId: line.lotId, shortageQtyMilli: Math.abs(line.differenceMilli!), availableQtyMilli: current.availableQtyMilli,
           reservedQtyMilli: current.reservedQtyMilli, blockedQtyMilli: current.blockedQtyMilli, shortageOnReservedQtyMilli: current.shortageOnReservedQtyMilli,
-          reservations: active.rows.filter((reservation) => reservation.lotId === line.lotId)
-            .map((reservation) => ({ ownerKind: reservation.ownerKind, ownerId: reservation.ownerId, qtyMilli: reservation.qtyMilli })),
+          reservations: ofLot.slice(0, 50).map((reservation) => ({ ownerKind: reservation.ownerKind, ownerId: reservation.ownerId, qtyMilli: reservation.qtyMilli })),
+          reservationsTotal: ofLot.length,
         });
       }
       throw new InventoryCountError('INVENTORY_COUNT_SHORTAGE_RESERVED', undefined, { lines: detail });
     }
     const at = new Date().toISOString();
     for (const { line, balance, qtyMilli } of releases) {
-      const open = (await holds.listBlocks(tx, scope, { locationIds: [row.locationId], productId: line.productId, openOnly: true, limit: 1000, offset: 0 })).rows
+      // JUNCAO-O11 (triagem O10, T3): todos os bloqueios abertos (página a página), não só os 1000 primeiros.
+      const open = (await allPages((limit, offset) => holds.listBlocks(tx, scope, { locationIds: [row.locationId], productId: line.productId, openOnly: true, limit, offset }), pageSize))
         .filter((block) => block.lotId === line.lotId && block.release === null)
         .sort((left, right) => (left.createdAt === right.createdAt ? (left.id < right.id ? -1 : 1) : left.createdAt < right.createdAt ? -1 : 1));
       let released = 0;

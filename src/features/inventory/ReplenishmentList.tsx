@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
 
 import { purchaseOrderLink, type AnalyticsFilters, type ReplenishmentItem, type ReplenishmentStatus } from "./api";
-import { formatQty } from "./format";
+import { BLIND_COUNT_LABEL, blindQty, formatQty } from "./format";
 import { useProductUnits, useReplenishment } from "./hooks";
 import { PeriodNote, ReportProblem } from "./indicator-parts";
 import { formatRatio } from "./indicators-format";
@@ -40,7 +40,8 @@ export function ReplenishmentList({ filters }: { filters: AnalyticsFilters }) {
 
   if (query.isPending || (query.isError && !query.data) || !query.data) return <ReportProblem query={query} loading="Calculando a reposição…" />;
   const report = query.data;
-  const toBuy = report.items.filter((item) => item.status === "comprar" && item.suggestedMilli > 0);
+  // FIX-O11A: o item em contagem cega vem sem sugestão nem situação (nunca entra no pedido).
+  const toBuy = report.items.filter((item): item is ReplenishmentItem & { suggestedMilli: number } => item.status === "comprar" && (item.suggestedMilli ?? 0) > 0);
   const chosen = toBuy.filter((item) => !left.has(item.productId));
   // FIX-O8 G-20: o pedido leva só o que está nesta página; com mais páginas, a tela diz isso e quantos produtos ficam de fora.
   const otherPages = Math.max(0, report.total - report.items.length);
@@ -55,26 +56,26 @@ export function ReplenishmentList({ filters }: { filters: AnalyticsFilters }) {
   const columns: Array<DataTableColumn<ReplenishmentItem>> = [
     ...(canBuy ? [{
       id: "incluir", header: "No pedido",
-      cell: (row: ReplenishmentItem) => (row.status === "comprar" && row.suggestedMilli > 0 ? (
+      cell: (row: ReplenishmentItem) => (row.status === "comprar" && (row.suggestedMilli ?? 0) > 0 ? (
         <input type="checkbox" className="h-4 w-4" aria-label={`Incluir ${row.productName} no pedido`} checked={!left.has(row.productId)} onChange={() => toggle(row.productId)} />
       ) : null),
     } satisfies DataTableColumn<ReplenishmentItem>] : []),
     { id: "produto", header: "Produto", cell: (row) => row.productName },
-    { id: "disponivel", header: "Disponível", className: "text-right tabular-nums", cell: (row) => formatQty(row.availableMilli, unitOf(row.productId)) },
+    { id: "disponivel", header: "Disponível", className: "text-right tabular-nums", cell: (row) => blindQty(row.availableMilli, unitOf(row.productId)) },
     { id: "receber", header: "A receber", className: "text-right tabular-nums", cell: (row) => formatQty(row.openPurchaseMilli, unitOf(row.productId)) },
     { id: "minimo", header: "Mínimo", className: "text-right tabular-nums", cell: (row) => (row.minMilli === null ? "—" : formatQty(row.minMilli, unitOf(row.productId))) },
     { id: "maximo", header: "Máximo", className: "text-right tabular-nums", cell: (row) => (row.maxMilli === null ? "—" : formatQty(row.maxMilli, unitOf(row.productId))) },
     {
       id: "sugestao", header: "Sugestão de compra", className: "text-right tabular-nums",
-      cell: (row) => (row.suggestedMilli > 0 ? (
+      cell: (row) => (row.blindCount ? BLIND_COUNT_LABEL : row.suggestedMilli !== undefined && row.suggestedMilli > 0 ? (
         <span className="flex flex-col items-end">
           <span>{formatQty(row.suggestedMilli, unitOf(row.productId))}</span>
           {row.multipleMilli ? <span className="text-xs text-muted-foreground">{`múltiplo de ${formatQty(row.multipleMilli, unitOf(row.productId))}`}</span> : null}
         </span>
       ) : "—"),
     },
-    { id: "cobertura", header: "Cobertura", className: "text-right tabular-nums", cell: (row) => (row.coverageDaysByQuantity ? `${formatRatio(row.coverageDaysByQuantity)} dias` : "—") },
-    { id: "situacao", header: "Situação", cell: (row) => <Badge variant={row.status === "comprar" ? "default" : "outline"}>{STATUS_LABELS[row.status]}</Badge> },
+    { id: "cobertura", header: "Cobertura", className: "text-right tabular-nums", cell: (row) => (row.blindCount ? BLIND_COUNT_LABEL : row.coverageDaysByQuantity ? `${formatRatio(row.coverageDaysByQuantity)} dias` : "—") },
+    { id: "situacao", header: "Situação", cell: (row) => (row.status ? <Badge variant={row.status === "comprar" ? "default" : "outline"}>{STATUS_LABELS[row.status]}</Badge> : BLIND_COUNT_LABEL) },
   ];
 
   return (

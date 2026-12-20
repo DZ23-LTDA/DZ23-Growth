@@ -16,6 +16,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { OpenManualReceiptStore, ReceiptPayableBackend } from '../purchases/payables/index.js';
 import type { ReceiptBackend } from '../purchases/receipts/receipt.backend.js';
+import type { ReceiptPayablePort } from '../purchases/receipts/receipt.types.js';
 import type { XmlEntryRepository } from '../purchases/xml-entry/xml-entry.repository.js';
 
 /**
@@ -23,7 +24,9 @@ import type { XmlEntryRepository } from '../purchases/xml-entry/xml-entry.reposi
  *
  *   POST /api/purchases/receipt-note-links                edit  liga a nota recebida (XML que chega depois) ao recebimento
  *                                                              manual confirmado: sem nova entrada no estoque e sem outra conta
- *                                                              (idempotente pela idempotencyKey; 201, repetição 200)
+ *                                                              (idempotente pela idempotencyKey; 201, repetição 200). FIX-O11A:
+ *                                                              com `confirm`, confirma o recebimento em conferência e liga à nota
+ *                                                              numa transação (caminho inverso: nota com conta da F4 antes)
  *   POST /api/purchases/receipt-note-dismissals           approve FIX-O10B: a nota NÃO é destes recebimentos manuais em aberto (outra
  *                                                              compra), com motivo; depois ela entra por XML ou vira conta normalmente
  *   GET  /api/purchases/products/purchase-costs           view  último custo de compra (catálogo) e custo médio (razão) por produto
@@ -44,9 +47,12 @@ export type PurchasePayablesPluginDependencies = {
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, toda escrita é recusada (503). */
   audit?: AuditSink;
   now?: () => Date;
+  /** FIX-O11A: a porta da C4 no confirm de "confirmar e ligar" (último custo; conta da nota sem conta; caminho inverso). Sem porta: só o estoque. */
+  payable?: ReceiptPayablePort<unknown>;
 };
 
-const linkBody = z.object({ receiptId: UUID, receivedDocumentId: UUID, idempotencyKey: IDEMPOTENCY_KEY }).strict();
+const linkConfirmBody = z.object({ previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'previewHash: 64 caracteres hexadecimais da prévia.'), acceptedDivergenceIds: z.array(UUID).max(2000) }).strict();
+const linkBody = z.object({ receiptId: UUID, receivedDocumentId: UUID, idempotencyKey: IDEMPOTENCY_KEY, confirm: linkConfirmBody.optional() }).strict();
 const dismissBody = z.object({ receivedDocumentId: UUID, receiptIds: z.array(UUID).min(1).max(50), reason: z.string().trim().min(10).max(500) }).strict();
 const costsQuery = z.object({
   productIds: z.string().trim().min(1).max(3800).transform((value) => value.split(',').map((item) => item.trim())).pipe(z.array(UUID).min(1).max(100)),
@@ -94,21 +100,23 @@ const E404_LINK = errorEnvelope(404, ['PURCHASE_RECEIPT_NOT_FOUND', 'PURCHASE_PA
   'Recebimento inexistente ou fora do alcance (outra empresa, unidade, "só os seus"); nota recebida inexistente nesta empresa');
 const E409_LINK = errorEnvelope(409, ['PURCHASE_PAYABLE_RECEIPT_NOT_CONFIRMED', 'PURCHASE_PAYABLE_RECEIPT_ALREADY_LINKED', 'PURCHASE_PAYABLE_DUPLICATE',
   'PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT', 'PURCHASE_PAYABLE_CONCURRENT_UPDATE', 'PURCHASE_PAYABLE_CATEGORY_MISSING', 'PURCHASE_XML_ALREADY_ENTERED', 'PURCHASE_XML_NOT_ENTERABLE',
-  'PURCHASE_XML_HOMOLOGATION'],
-'Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida');
-const E422_LINK = errorEnvelope(422, ['PURCHASE_PAYABLE_INVALID', 'PURCHASE_XML_SUPPLIER_MISMATCH'], 'Emitente da nota diferente do fornecedor do recebimento, ou pedido fora do formato');
+  'PURCHASE_XML_HOMOLOGATION', 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE', 'PURCHASE_RECEIPT_PREVIEW_STALE', 'PURCHASE_RECEIPT_EMPTY', 'PURCHASE_RECEIPT_STATUS_INVALID',
+  'PURCHASE_DIVERGENCE_NOT_ACCEPTED', 'PURCHASE_RECEIPT_ORDER_NOT_RECEIVABLE', 'PURCHASE_RECEIPT_ORDER_CHANGED', 'PURCHASE_RECEIPT_CONCURRENT_UPDATE', 'PURCHASE_RECEIPT_IDEMPOTENCY_CONFLICT'],
+'Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida; com confirm, as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4)');
+const E422_LINK = errorEnvelope(422, ['PURCHASE_PAYABLE_INVALID', 'PURCHASE_XML_SUPPLIER_MISMATCH', 'PURCHASE_RECEIPT_INVALID', 'PURCHASE_RECEIPT_DIVERGENCE_INVALID'],
+  'Emitente da nota diferente do fornecedor do recebimento, pedido fora do formato ou aceite de divergência que não pede aceite');
 const E404_DISMISS = errorEnvelope(404, ['PURCHASE_RECEIPT_NOT_FOUND', 'PURCHASE_PAYABLE_NOTE_NOT_FOUND'],
-  'Recebimento inexistente ou fora do alcance (outra empresa, unidade, "só os seus"); nota recebida inexistente nesta empresa');
+  'Recebimento inexistente ou fora do alcance (outra empresa ou unidade fora das suas; "só os seus" recebe 403 ACCESS_OWN_ONLY antes); nota recebida inexistente nesta empresa');
 const E409_DISMISS = errorEnvelope(409, ['PURCHASE_PAYABLE_CONCURRENT_UPDATE'], 'Corrida com outra operação na mesma nota');
 const E422_DISMISS = errorEnvelope(422, ['PURCHASE_PAYABLE_INVALID'], 'Recebimento que não é manual em aberto do fornecedor da nota, ou motivo/lista fora do formato');
 const E422_COSTS = errorEnvelope(422, ['PURCHASE_PAYABLE_INVALID'], 'Lista de produtos fora do formato (1 a 100 UUIDs)');
 
 const schemas = {
   link: { tags, security, summary: 'Liga a nota recebida ao recebimento manual (XML que chega depois)',
-    description: 'Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128) }. Numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed).',
+    description: 'Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128) }. Numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed). FIX-O11A (caminho inverso): com confirm { previewHash, acceptedDivergenceIds } o recebimento manual EM CONFERÊNCIA é confirmado (a mercadoria entra no estoque, regras do confirm: prévia, aceite com purchases.approve) e ligado à nota na mesma transação; nota que já virou conta pela F4 → o recebimento usa a conta da nota (nenhuma conta nova); confirmed: true na resposta. É o caminho que o 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE do confirm aponta.',
     response: { 200: ok('Vínculo (repetição)'), 201: ok('Nota ligada ao recebimento'), 400: E400, 401: E401, 403: E403_RECORD, 404: E404_LINK, 409: E409_LINK, 422: E422_LINK, 503: E503 } },
   dismiss: { tags, security, summary: 'Marca a nota recebida como outra compra (não é dos recebimentos manuais em aberto)',
-    description: 'FIX-O10B (M-03). Corpo { receivedDocumentId, receiptIds (1 a 50), reason (10 a 500) }. Só purchases.approve. A nota cujo fornecedor tem recebimento manual confirmado sem nota (até 90 dias antes ou depois da emissão) não entra por XML (409 PURCHASE_XML_OPEN_MANUAL_RECEIPT) nem vira conta pela F4 (409 FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT): o caminho certo é ligar a nota ao recebimento (receipt-note-links). Se a nota é de OUTRA compra, esta rota grava a decisão por par nota × recebimento (repetir não duplica) e a trilha purchases.receipt_note.dismiss. Resposta: dismissedReceiptIds (gravados agora) e remainingOpenReceiptIds (os que ainda seguram a nota, só os visíveis).',
+    description: 'FIX-O10B (M-03). Corpo { receivedDocumentId, receiptIds (1 a 50), reason (10 a 500) }. Só purchases.approve. FIX-O11A: também vale no caminho inverso — o recebimento manual (em conferência) que a nota com conta da F4 segura (409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE no confirm) pode ser marcado; depois ele confirma com a conta dele. A nota cujo fornecedor tem recebimento manual confirmado sem nota (até 90 dias antes ou depois da emissão) não entra por XML (409 PURCHASE_XML_OPEN_MANUAL_RECEIPT) nem vira conta pela F4 (409 FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT): o caminho certo é ligar a nota ao recebimento (receipt-note-links). Se a nota é de OUTRA compra, esta rota grava a decisão por par nota × recebimento (repetir não duplica) e a trilha purchases.receipt_note.dismiss. Resposta: dismissedReceiptIds (gravados agora) e remainingOpenReceiptIds (os que ainda seguram a nota, só os visíveis).',
     response: { 200: ok('Decisão gravada (ou já existia)'), 400: E400, 401: E401, 403: E403_RECORD, 404: E404_DISMISS, 409: E409_DISMISS, 422: E422_DISMISS, 503: E503 } },
   costs: { tags, security, summary: 'Custo de compra dos produtos',
     description: 'Query productIds (UUIDs separados por vírgula, 1 a 100). Por produto: lastPurchaseCostCents e lastPurchaseAt (último recebimento confirmado, mais novo; só exibição) e averageUnitCost (custo médio da empresa, do razão de estoque, 4 casas). Produto de outra empresa fica de fora. Sem permissão de ver custo (R-F5-08): só os ids.',
@@ -125,11 +133,12 @@ export async function registerPurchasePayablesRoutes(app: FastifyInstance, depen
     if (services) return services;
     const receiptBackend = dependencies.receiptBackend ?? (postgresReceiptBackend(app.database) as ReceiptBackend<unknown>);
     const payablesBackend = dependencies.payablesBackend ?? (postgresPayablesBackend() as ReceiptPayableBackend<unknown>);
-    const receipts = new PurchaseReceiptService<unknown>({ backend: receiptBackend, ...(dependencies.now ? { now: dependencies.now } : {}) });
+    const receipts = new PurchaseReceiptService<unknown>({ backend: receiptBackend, ...(dependencies.now ? { now: dependencies.now } : {}),
+      ...(dependencies.payable ? { payable: dependencies.payable } : {}) });
     const payables = new ReceiptPayableService<unknown>({ backend: payablesBackend, ...(dependencies.now ? { now: dependencies.now } : {}) });
     services = {
       link: new ReceiptNoteLinkService<unknown>({ backend: { receipts, entries: dependencies.entries ?? (new PostgresXmlEntryRepository() as XmlEntryRepository<unknown>), payables,
-        openReceipts: dependencies.openReceipts ?? (new PostgresOpenManualReceiptStore() as OpenManualReceiptStore<unknown>) } }),
+        openReceipts: dependencies.openReceipts ?? (new PostgresOpenManualReceiptStore() as OpenManualReceiptStore<unknown>) }, ...(dependencies.now ? { now: dependencies.now } : {}) }),
       costs: new PurchaseCostQueryService<unknown>({ backend: { repository: payablesBackend.repository, ledger: receiptBackend.ledger, transaction: (scope, work) => receiptBackend.transaction(scope, work) } }),
     };
     return services;
@@ -140,7 +149,8 @@ export async function registerPurchasePayablesRoutes(app: FastifyInstance, depen
 
   app.post('/api/purchases/receipt-note-links', { schema: schemas.link, preValidation: purchaseAccessFirst('purchases', 'edit') }, async (request, reply) => {
     const body = linkBody.parse(request.body ?? {});
-    const result = await servicesOf().link.link(await write(request), body.receiptId, { receivedDocumentId: body.receivedDocumentId, idempotencyKey: body.idempotencyKey });
+    const result = await servicesOf().link.link(await write(request), body.receiptId, { receivedDocumentId: body.receivedDocumentId, idempotencyKey: body.idempotencyKey,
+      ...(body.confirm ? { confirm: { previewHash: body.confirm.previewHash, acceptedDivergenceIds: body.confirm.acceptedDivergenceIds } } : {}) });
     return reply.status(result.replayed ? 200 : 201).send(successResponse(result, request.id));
   });
 

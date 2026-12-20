@@ -227,7 +227,7 @@ describe("Página pública de pagamento (F3-I4)", () => {
     await screen.findByRole("heading", { name: /Olá, Maria/u });
     expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
     expect(screen.getByText(/Este link é só seu/u)).toBeInTheDocument();
-    expect(document.title).toBe("Pagamento — Padaria Sol Ltda");
+    await waitFor(() => expect(document.title).toBe("Pagamento — Padaria Sol Ltda"));
   });
 
   it("sem violação de acessibilidade (axe) em desktop, em 390 px e quando paga", async () => {

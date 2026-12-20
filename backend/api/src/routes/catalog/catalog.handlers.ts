@@ -78,7 +78,9 @@ async function requireItemAccess(request: FastifyRequest, item: CatalogItem, act
 async function catalogCostVisible(request: FastifyRequest): Promise<boolean> {
   try {
     return canViewCatalogCost(await request.server.access.forRequest(request));
-  } catch {
+  } catch (error) {
+    // JUNCAO-O11 (TRIAGEM-J2BE T2): continua fechado (sem custo), mas deixa rastro — sem custo nem dado no log.
+    request.log?.warn?.({ event: 'catalog_cost_visibility_failed', errorName: error instanceof Error ? error.name : typeof error }, 'custo oculto: acesso não lido');
     return false;
   }
 }
@@ -155,7 +157,9 @@ export async function handleUpdateCatalogItem(request: FastifyRequest, dependenc
   const patch = updateCatalogItemBodySchema.parse(request.body ?? {});
   // F2-FIX2: o dono é reconferido com o item travado, dentro da transação (dono trocado no meio → 403).
   const result = await run(() => dependencies.service.update(contextOf(request, dependencies, session), id, patch as CatalogItemPatch, (locked) => requireItemAccess(request, locked, 'edit')), 'item');
-  return successResponse(result, request.id);
+  // JUNCAO-O11 (TRIAGEM-J2BE T1): o mesmo corte de custo das outras respostas do item (defesa em profundidade: hoje quem edita vê
+  // custo, mas a resposta não pode depender de as duas regras ficarem iguais para sempre).
+  return successResponse({ ...result, item: withoutCatalogCost(result.item, await catalogCostVisible(request)) }, request.id);
 }
 
 export async function handleDeleteCatalogItem(request: FastifyRequest, reply: FastifyReply, dependencies: CatalogRouteDependencies) {
@@ -261,6 +265,9 @@ const STATUS: Readonly<Record<CatalogErrorCode, number>> = {
   CATEGORY_CYCLE: 409,
   CATALOG_QUERY_INVALID: 400,
   CATALOG_SCOPE_REQUIRED: 403,
+  LOT_CONTROL_STOCK_WITHOUT_LOT: 409,
+  LOT_CONTROL_LOTS_WITH_STOCK: 409,
+  EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY: 409,
 };
 
 /**

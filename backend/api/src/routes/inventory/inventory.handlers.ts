@@ -1,4 +1,5 @@
 import { canViewAllOf, requireAccess } from '../../access-control/require-access.js';
+import { blindScopeOf, postgresCompanyBlindCounts, seesBlindCounts, withoutFields } from '../../plugins/inventory-blind-count.js';
 import { successResponse } from '../../core/responses.js';
 import { RouteMovedError } from '../../core/route-moved.js';
 import { PosError } from '../../pos/index.js';
@@ -17,11 +18,19 @@ export async function handleListInventoryMovements(request: FastifyRequest, app:
   // Movimento não tem dono: com "só os seus" no estoque, nenhum (falha fechada, como no PDV).
   if (!(await canViewAllOf(request, 'inventory'))) return successResponse([], request.id);
   const unitScope = await resolveInventoryUnitScope(request, app, scope, query.businessUnitId, 'workspace:data:read', access.isOwner === true);
-  return successResponse(await app.inventoryStock.listMovements({
+  const movements = await app.inventoryStock.listMovements({
     ...scope,
     ...(query.productId ? { productId: query.productId } : {}),
     ...unitScope,
-  }), request.id);
+  });
+  // FIX-O11A (REQ-F5-025): a rota antiga ainda responde o saldo antes/depois de cada movimento. Com contagem CEGA ativa, quem não
+  // aprova inventário recebe o movimento SEM esses saldos (`blindCount: true`) para o produto em contagem (depósito inteiro em
+  // contagem: todos). O dono e quem aprova veem tudo.
+  if (movements.length === 0 || await seesBlindCounts(request)) return successResponse(movements, request.id);
+  const blind = blindScopeOf(await app.database.withTenantScope(scope, (tx) => postgresCompanyBlindCounts(tx, scope)));
+  return successResponse(blind.active
+    ? movements.map((movement) => (blind.hidesCompany(movement.productId) ? withoutFields(movement, ['previousStock', 'resultingStock']) : movement))
+    : movements, request.id);
 }
 
 /**

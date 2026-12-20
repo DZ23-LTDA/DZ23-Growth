@@ -39,7 +39,9 @@ export class AuditViewAccess {
   async costVisibility(request: FastifyRequest): Promise<boolean> {
     try {
       return auditInventoryCostVisible(await this.access.forRequest(request));
-    } catch {
+    } catch (error) {
+      // JUNCAO-O11 (TRIAGEM-J2BE T2): falha fechada com rastro (sem custo no log).
+      request.log?.warn?.({ event: 'audit_cost_visibility_failed', errorName: error instanceof Error ? error.name : typeof error }, 'custo oculto: acesso não lido');
       return false;
     }
   }
@@ -65,7 +67,9 @@ export class AuditViewAccess {
   async catalogCostVisibility(request: FastifyRequest): Promise<boolean> {
     try {
       return auditCatalogCostVisible(await this.access.forRequest(request));
-    } catch {
+    } catch (error) {
+      // JUNCAO-O11 (TRIAGEM-J2BE T2): falha fechada com rastro (sem custo no log).
+      request.log?.warn?.({ event: 'audit_catalog_cost_visibility_failed', errorName: error instanceof Error ? error.name : typeof error }, 'custo oculto: acesso não lido');
       return false;
     }
   }

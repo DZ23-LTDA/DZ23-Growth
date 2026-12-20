@@ -74,6 +74,13 @@ export interface CatalogItem {
   variants: CatalogVariant[];
   kit: CatalogKit | null;
   active: boolean;
+  /**
+   * FIX-O11B (ADR-0007 §2.7, `catalog_items.tracks_lots`): o produto (e as variações) controla lote — entrada exige lote,
+   * saída sem lote sai por FEFO. Só produto.
+   */
+  tracksLots: boolean;
+  /** FIX-O11B (`catalog_items.tracks_expiry`): o lote do produto exige validade. Só com `tracksLots`. */
+  tracksExpiry: boolean;
   ownerId: string;
   importBatchId?: string;
   isDemo: boolean;
@@ -109,6 +116,10 @@ export interface CatalogItemInput {
   variants?: CatalogVariantInput[];
   kit?: CatalogKit | null;
   active?: boolean;
+  /** FIX-O11B: controla lote (só produto; padrão falso). Na edição, mudar passa pela conferência do estoque. */
+  tracksLots?: boolean;
+  /** FIX-O11B: lote exige validade (só com `tracksLots`; padrão falso). */
+  tracksExpiry?: boolean;
   importBatchId?: string;
   isDemo?: boolean;
   /** Origem dos dados copiados de outro lugar (E3: 'workspace'); só gravação, não volta na leitura. */
@@ -151,7 +162,9 @@ export type CatalogIssueCode =
   | 'NCM_MISSING'
   | 'SERVICE_CODE_MISSING'
   | 'CTRIBNAC_NOT_SERVICE'
-  | 'CTRIBNAC_LC116_MISMATCH';
+  | 'CTRIBNAC_LC116_MISMATCH'
+  | 'LOT_CONTROL_PRODUCT_ONLY'
+  | 'EXPIRY_REQUIRES_LOT_CONTROL';
 
 export interface CatalogIssue {
   code: CatalogIssueCode;

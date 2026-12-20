@@ -13,6 +13,7 @@ import {
   answerChecklist,
   billServiceOrder,
   cancelLabor,
+  createChecklistTemplate,
   cancelServiceOrder,
   getAcceptancePreview,
   getAttachmentLink,
@@ -33,8 +34,11 @@ import {
   startLabor,
   stopLabor,
   transitionServiceOrder,
+  updateChecklistTemplate,
   updateServiceOrder,
   type AcceptanceInput,
+  type ChecklistTemplateBody,
+  type ChecklistTemplatePatch,
   type PartReturnInput,
   type PaymentTerms,
   type ScheduleInput,
@@ -181,6 +185,12 @@ export const useCancelServiceOrder = (id: string) =>
 
 export const useAnswerChecklist = (id: string) =>
   useOsMutation((input: { templateId: string; answers: Array<{ itemKey: string; value: boolean | string }>; expectedVersion: number }) => answerChecklist(id, input));
+
+/** FIX-O11C: modelos de checklist (criar, editar, reordenar, desativar). Só o servidor decide; a lista de modelos é refeita ao gravar. */
+export const useCreateChecklistTemplate = () => useOsMutation((body: ChecklistTemplateBody) => createChecklistTemplate(body));
+
+export const useUpdateChecklistTemplate = () =>
+  useOsMutation((input: { id: string; patch: ChecklistTemplatePatch }) => updateChecklistTemplate(input.id, input.patch));
 
 export const useAddPhoto = (id: string) => useOsMutation((photo: UploadablePhoto) => addServiceOrderPhoto(id, photo));
 

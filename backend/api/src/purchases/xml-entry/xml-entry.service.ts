@@ -292,9 +292,10 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     if (open.length === 0) return;
     const costVisible = canViewInventoryCost(ctx.access);
     const visible: Array<{ id: string; confirmedAt: string; purchaseOrderId: string | null; totalCostCents?: number }> = [];
+    // JUNCAO-O11 (triagem O10, T5): pela porta pública do serviço de recebimentos, numa leitura só.
+    const reachable = await this.backend.receipts.visibleByIds(tx, ctx, open.map((item) => item.id));
     for (const item of open) {
-      const receipt = await this.backend.receipts.backend.receipts.find(tx, ctx.scope, item.id);
-      if (receipt && this.backend.receipts.isVisible(ctx, receipt)) {
+      if (reachable.has(item.id)) {
         visible.push({ id: item.id, confirmedAt: item.confirmedAt, purchaseOrderId: item.purchaseOrderId, ...(costVisible ? { totalCostCents: item.totalCostCents } : {}) });
       }
     }

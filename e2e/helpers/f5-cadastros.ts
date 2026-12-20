@@ -41,7 +41,7 @@ export async function createLocation(page: Page, input: LocationInput) {
   await expect(grid(page, "Depósitos").root).toContainText(input.name);
 }
 
-export type F5ProductInput = { name: string; sku: string; price: string; ncm: string; gtin?: string; unit?: string; service?: false };
+export type F5ProductInput = { name: string; sku: string; price: string; ncm: string; gtin?: string; unit?: string; service?: false; lots?: { expiry: boolean } };
 
 /** Produtos › "Novo produto" (produto simples), com NCM e, se pedido, o código de barras (GTIN). */
 export async function createProduct(page: Page, input: F5ProductInput) {
@@ -53,6 +53,11 @@ export async function createProduct(page: Page, input: F5ProductInput) {
   await dialog.getByLabel(/^Preço de venda/u).first().fill(input.price);
   if (input.gtin) await dialog.getByLabel("Código de barras (GTIN)").fill(input.gtin);
   await dialog.getByLabel("NCM", { exact: true }).fill(input.ncm);
+  // FIX-O11B / JUNCAO-O11: lote e validade pela seção Estoque do cadastro (a validade só habilita com o lote marcado).
+  if (input.lots) {
+    await dialog.getByRole("checkbox", { name: "Controla lote" }).check();
+    if (input.lots.expiry) await dialog.getByRole("checkbox", { name: "Controla validade" }).check();
+  }
   await dialog.getByRole("button", { name: "Salvar", exact: true }).click();
   await expect(dialog).toBeHidden();
 }

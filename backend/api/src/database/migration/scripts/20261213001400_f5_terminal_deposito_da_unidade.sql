@@ -27,6 +27,17 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;
 SELECT pg_catalog.set_config('search_path', '', true);
 
+-- Papel: só dz23_migrator (ou superusuário) aplica; outro papel para aqui com mensagem clara (JUNCAO-O11, triagem O10 T1).
+DO $o10a_role$
+BEGIN
+  IF CURRENT_USER <> 'dz23_migrator'
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = CURRENT_USER AND rolsuper) THEN
+    RAISE EXCEPTION 'DZ23_F5_TERMINAL_DEPOSITO_DA_UNIDADE_MIGRATION_ROLE:%', CURRENT_USER
+      USING HINT = 'Rode as migrações como dz23_migrator.';
+  END IF;
+END
+$o10a_role$;
+
 -- 0. Dado existente -----------------------------------------------------------------------------------------------------
 -- Trava as duas tabelas (só leitura concorrente) até o fim da transação: nada muda entre a conferência e os gatilhos.
 LOCK TABLE public.pos_terminals, public.inventory_locations IN SHARE ROW EXCLUSIVE MODE;

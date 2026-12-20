@@ -221,6 +221,11 @@ export class InMemoryServiceOrderRepository implements ServiceOrderRepository<In
     return row ? strip(row) : null;
   }
 
+  async updateTemplate(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, row: TemplateRow): Promise<void> {
+    const index = this.state.templates.findIndex((template) => inScope(scope)(template) && template.id === row.id);
+    if (index >= 0) this.state.templates[index] = { ...clone(row), ...only(scope) };
+  }
+
   async upsertAnswers(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, rows: readonly AnswerRow[]): Promise<void> {
     for (const row of rows) {
       const stored = { ...clone(row), value: row.type === 'numero' ? normalizeDecimal(String(row.value)) : row.value, ...only(scope) };

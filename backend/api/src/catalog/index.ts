@@ -7,3 +7,4 @@ export * from './catalog.repository.js';
 export * from './in-memory-catalog.repository.js';
 export * from './in-memory-item-references.js';
 export * from './catalog.service.js';
+export * from './inventory-control.js';

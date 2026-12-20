@@ -97,7 +97,9 @@ describe('junção F5 onda 5: inventário de acesso e rotas no app real', () => 
     expect(app).toContain('const purchaseReceiptEffects = postgresPurchaseReceiptEffects();');
     expect(app).toContain('await registerPurchaseReceiptsRoutes(app, purchaseReceipts.backend ? purchaseReceipts : { payable: purchaseReceiptEffects, ...purchaseReceipts });');
     expect(app).toContain('await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry.backend ? purchaseXmlEntry : { payable: purchaseReceiptEffects, ...purchaseXmlEntry });');
-    expect(at('await registerPurchasePayablesRoutes(app, purchasePayables);')).toBeGreaterThan(at('await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry'));
+    expect(at('await registerPurchasePayablesRoutes(app, purchasePayables')).toBeGreaterThan(at('await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry'));
+    // FIX-O11A: o "confirmar e ligar" do vínculo usa a MESMA porta da C4 (só no Postgres).
+    expect(app).toContain('await registerPurchasePayablesRoutes(app, purchasePayables.receiptBackend ? purchasePayables : { payable: purchaseReceiptEffects, ...purchasePayables });');
     expect(at('await registerCardReconciliationRoutes(app, cardReconciliation);')).toBeGreaterThan(at('await registerPosV2SalesRoutes(app, posV2Sales);'));
     expect(at('await registerServiceOrderExecutionRoutes(app, serviceOrdersExecution);')).toBeGreaterThan(at('await registerAppointmentRoutes(app, appointments);'));
   });
@@ -163,17 +165,17 @@ describe('junção F5 onda 5: migrações e integrações', () => {
 
   it('downs posteriores: a 000800 (C4) primeiro nas listas da 000200, 000250 e 000500; a 000850 (E3) antes da agenda na da 000350; ciclos conferem', () => {
     const helper = test('helpers/f5-downs-posteriores.ts');
-    expect(helper).toContain("'000200': [NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
-    expect(helper).toContain("'000250': [NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
+    expect(helper).toContain("'000200': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],");
+    expect(helper).toContain("'000250': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
     // Junção O9: o corte do legado (001200, CUT) é o mais novo e sai primeiro na lista da 000300.
     // FIX-O10A (M-01): a 001400 (gatilho do depósito padrão do terminal) é a mais nova da lista da 000300: sai antes do corte.
-    expect(helper).toContain("'000300': [TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
+    expect(helper).toContain("'000300': [LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
     expect(helper).toContain("'000350': [OS_BILLING, OS_EXECUTION, AGENDA],");
-    expect(helper).toContain("'000500': [NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],");
+    expect(helper).toContain("'000500': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],");
     expect(test('f5-razao-de-estoque-v2.integration.test.ts')).toContain("'20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql',");
-    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
+    expect(test('f5-compras.integration.test.ts')).toContain("toEqual(['20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql', '20261213000500_f5_recebimentos.sql'])");
     expect(test('f5-compras.integration.test.ts')).toContain("'purchase_supplier_product_links', 'purchase_cost_alerts', 'purchase_note_receipt_dismissals')");
-    expect(test('f5-recebimentos.integration.test.ts')).toContain("toEqual(['20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql'])");
+    expect(test('f5-recebimentos.integration.test.ts')).toContain("toEqual(['20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql'])");
     for (const file of ['f5-ordens-de-servico.integration.test.ts', 'f5-guarda-ordem-servico.integration.test.ts']) {
       expect(test(file), file).toContain("toEqual(['20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql'])");
     }

@@ -4,7 +4,6 @@ import {
   F5_ENABLED,
   F5_SKIP_REASON,
   closeActors,
-  control,
   dbSelect,
   expectCleanLogs,
   grid,
@@ -72,9 +71,11 @@ test.describe("F5-J2 estoque: validade no sino, FEFO, transferência, inventári
     await test.step("dona: depósitos D1 e D2, P1 com lote e validade, 2 lotes com custo, P2 e o cliente", async () => {
       await createLocation(owner, { name: "Depósito D1 SINTETICO", code: "D1", defaultForSales: true });
       await createLocation(owner, { name: "Depósito D2 SINTETICO", code: "D2" });
-      await createProduct(owner, P1);
+      // JUNCAO-O11: lote e validade ligados pela tela do cadastro (FIX-O11B), não mais pelo atalho do banco.
+      await createProduct(owner, { ...P1, lots: { expiry: true } });
       await createProduct(owner, P2);
-      await control(owner, "/produto-com-lote", { company: company.key, sku: P1.sku });
+      expect(await dbSelect<{ tracks_lots: boolean; tracks_expiry: boolean }>(owner, company,
+        `SELECT tracks_lots, tracks_expiry FROM public.catalog_items WHERE lower(sku) = lower($1)`, [P1.sku])).toEqual([{ tracks_lots: true, tracks_expiry: true }]);
       const early = await manualEntry(owner, { product: P1.name, location: "Depósito D1 SINTETICO", qty: "10", totalCost: "50,00", reason: "Compra SINTETICA lote cedo", lot: { code: "L-CEDO", expiresOn: isoDay(5) } });
       expect(early.text).toContain("50,00");
       await manualEntry(owner, { product: P1.name, location: "Depósito D1 SINTETICO", qty: "10", totalCost: "70,00", reason: "Compra SINTETICA lote tarde", lot: { code: "L-TARDE", expiresOn: isoDay(60) } });

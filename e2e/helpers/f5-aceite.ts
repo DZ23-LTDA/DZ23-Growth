@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
 import { cardDataFindings } from "../../scripts/lib/f5-dados-de-cartao.mjs";
+import { segredosCurtos, segredosVazados } from "../../scripts/lib/f5-segredos-no-traco.mjs";
 import { blockExternalNetwork, formatCents as formatCentsF4, login, watchScreenErrors, type F4Company } from "./f4-aceite";
 
 export { SCREEN_ERROR_SELECTOR, blockExternalNetwork, brlToCents, formatCents, login, maskedFill, openRoute, selectByText, watchScreenErrors } from "./f4-aceite";
@@ -170,9 +171,11 @@ export async function stopTrace(context: BrowserContext, testInfo: TestInfo, nam
   const path = testInfo.outputPath(`${name}.zip`);
   await context.tracing.stop({ path });
   const entries = zipEntries(path);
-  const secrets = Object.entries(secretsOf(company));
-  // F5-J2D (triagem T8): valor vazio ou curto "casa" com tudo; o vasculhador dos logs do stub também ignora segredo com menos de 6.
-  const leaked = secrets.filter(([, value]) => value.length >= 6 && [...entries.values()].some((content) => content.includes(Buffer.from(value, "utf8")))).map(([key]) => key);
+  const secrets = secretsOf(company);
+  // F5-J2D (triagem T8): valor vazio ou curto "casa" com tudo e não dá para conferir. JUNCAO-O11 (TRIAGEM-J2BE T5): em vez de pular
+  // calado (falso negativo), falha alto com o NOME do segredo curto.
+  expect(segredosCurtos(secrets), `segredo curto demais para conferir no traço ${name}`).toEqual([]);
+  const leaked = segredosVazados(secrets, entries.values());
   expect(leaked, `segredo no traço ${name}`).toEqual([]);
   const bodies = apiBodiesInTrace(entries);
   // F5-J2D (triagem T7): sem nenhuma resposta da API no traço a trava de cartão seria vazia (parser quebrado passaria calado).

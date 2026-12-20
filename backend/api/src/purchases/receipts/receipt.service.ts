@@ -11,6 +11,7 @@ import { timeOrderedUuid } from '../purchase-ids.js';
 import { PurchaseError, isConcurrencyFailure } from '../purchases.errors.js';
 import { PurchaseRepositoryConflict } from '../orders/order.types.js';
 import { nextPurchaseOrderStatus } from '../orders/order-state.js';
+import { isOpenNotePayableDbError } from '../payables/open-manual-receipts.js';
 import {
   assertReceiptTotals, checkOrderReceiving, computeDivergences, computeReceiptLines, estimateStockEffects, receiptPreviewHash, shapeStockEffects,
 } from './receipt-math.js';
@@ -205,6 +206,8 @@ export class PurchaseReceiptService<Tx = unknown> {
       return await this.backend.transaction(scope, work);
     } catch (error) {
       if (isConcurrencyFailure(error)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+      // FIX-O11A: a recusa do gatilho do banco (20261213001600) — corrida que escapou da conferência do app.
+      if (isOpenNotePayableDbError(error)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE');
       throw error;
     }
   }
@@ -326,12 +329,28 @@ export class PurchaseReceiptService<Tx = unknown> {
 
   async confirm(ctx: PurchaseActorContext, id: string, input: ReceiptConfirmInput): Promise<ReceiptConfirmResult> {
     this.assertAction(ctx, 'edit');
+    // Formato conferido ANTES da transação (nenhuma conexão para um corpo inválido); `confirmWithin` confere de novo.
+    requireKey(input?.idempotencyKey);
+    if (typeof input.previewHash !== 'string' || !HASH_PATTERN.test(input.previewHash)) throw invalid('previewHash: use o valor de 64 caracteres da prévia.');
+    if (!Array.isArray(input.acceptedDivergenceIds) || input.acceptedDivergenceIds.length > MAX_LINES * 4) throw invalid('acceptedDivergenceIds: lista de ids das divergências aceitas.');
+    return this.run(ctx.scope, (tx) => this.confirmWithin(tx, ctx, id, input));
+  }
+
+  /**
+   * O confirm na transação de quem chama (FIX-O11A: o vínculo "confirmar e ligar à nota" da C4 usa este caminho com a nota já
+   * travada). `linkNote`: a nota a que o recebimento vai ser ligado NA MESMA transação — com conta (a da F4), o recebimento usa a
+   * conta da nota (nenhuma conta nova) e o caminho inverso não recusa; sem conta, a conta nasce como no confirm normal e só as
+   * OUTRAS notas com conta seguram.
+   */
+  async confirmWithin(tx: Tx, ctx: PurchaseActorContext, id: string, input: ReceiptConfirmInput,
+    options: { linkNote?: { id: string; payableDocumentId: string | null } } = {}): Promise<ReceiptConfirmResult> {
+    this.assertAction(ctx, 'edit');
     const key = requireKey(input?.idempotencyKey);
     if (typeof input.previewHash !== 'string' || !HASH_PATTERN.test(input.previewHash)) throw invalid('previewHash: use o valor de 64 caracteres da prévia.');
     if (!Array.isArray(input.acceptedDivergenceIds) || input.acceptedDivergenceIds.length > MAX_LINES * 4) throw invalid('acceptedDivergenceIds: lista de ids das divergências aceitas.');
     const accepted = [...new Set(input.acceptedDivergenceIds.map((value) => uuidOf(value, 'Divergência aceita')))].sort();
     const confirmFingerprint = purchaseFingerprint({ kind: 'purchase-receipt-confirm-request:v1', previewHash: input.previewHash, accepted });
-    return this.run(ctx.scope, async (tx) => {
+    {
       /* T1 — o recebimento (portão) */
       const before = await this.load(tx, ctx, id, true);
       this.assertAction(ctx, 'edit', before);
@@ -356,8 +375,25 @@ export class PurchaseReceiptService<Tx = unknown> {
       }
       const missing = before.divergences.filter((item) => item.blocking && !accepted.includes(item.id));
       if (missing.length > 0) throw new PurchaseReceiptError('PURCHASE_DIVERGENCE_NOT_ACCEPTED', undefined, { divergences: missing.map(publicDivergence) });
-      return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, null);
-    });
+      const linkNote = options.linkNote ?? null;
+      // FIX-O11A (caminho inverso do M-03): a conta nova do recebimento seria a segunda da compra se o fornecedor já tem nota com
+      // conta da F4 sem recebimento ligado. Só quando uma conta NOVA nasceria (ligando a uma nota com conta, nada nasce; total
+      // zero — bonificação — não gera conta).
+      if (this.payable?.openNotePayables && before.totalCostCents > 0 && !(linkNote && linkNote.payableDocumentId !== null)) {
+        const open = (await this.payable.openNotePayables(tx, scopeOf(ctx.scope), { receiptId: before.id, supplierPartyId: before.supplierPartyId, at: this.now().toISOString() }))
+          .filter((note) => note.id !== linkNote?.id);
+        if (open.length > 0) {
+          const costVisible = canViewInventoryCost(ctx.access);
+          throw new PurchaseReceiptError('PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE', undefined, {
+            receiptId: before.id,
+            openNotes: open.map((note) => ({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, payableDocumentId: note.payableDocumentId,
+              ...(costVisible && note.totalCents !== null ? { totalCents: note.totalCents } : {}) })),
+            linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals',
+          });
+        }
+      }
+      return this.finishConfirm(tx, ctx, before, accepted, key, confirmFingerprint, linkNote?.payableDocumentId ?? null);
+    }
   }
 
   /**
@@ -562,6 +598,12 @@ export class PurchaseReceiptService<Tx = unknown> {
   /** O recebimento é visível para quem pede? (a entrada por XML não revela o id de um recebimento fora do alcance) */
   isVisible(ctx: PurchaseReadContext, receipt: Pick<Receipt, 'businessUnitId' | 'createdBy'>): boolean {
     return this.visible(ctx, receipt);
+  }
+
+  /** JUNCAO-O11 (triagem O10, T5): dos ids pedidos, os recebimentos que a pessoa alcança (mesma regra do `get`), numa leitura só. */
+  async visibleByIds(tx: Tx, ctx: PurchaseReadContext, ids: readonly string[]): Promise<Set<string>> {
+    const rows = await this.backend.receipts.visibilityOf(tx, ctx.scope, [...new Set(ids)]);
+    return new Set(rows.filter((row) => this.visible(ctx, row)).map((row) => row.id));
   }
 
   /** F5-C3 (prévia da entrada por XML): o pedido com a MESMA regra de alcance do recebimento (fora → 404 igual ao inexistente). */

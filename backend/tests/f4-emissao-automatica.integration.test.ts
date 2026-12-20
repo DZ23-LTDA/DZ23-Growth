@@ -302,6 +302,11 @@ describeWithDatabase('F4-H2: emissão automática no PostgreSQL', () => {
       const again = await tryOnce(app, () => app.query("UPDATE public.fiscal_auto_issue_pendings SET status = 'resolvida', resolution = 'de novo', resolved_by = 'x' WHERE id = $1", [pending!.id]));
       expect(again!.message).toContain('FISCAL_AUTO_ISSUE_PENDING_TRANSITION');
     });
+
+    // JUNCAO-O11 (triagem O10, T10-2): sem escrita concorrente no servidor (o job de integração roda um arquivo por vez), UMA rodada
+    // leva o cursor ao seq do evento novo — a espera de até 50 rodadas acima é só para quando há escrita em outro banco.
+    const seqA2 = await settlementEvent(companyA, await financeDocument(companyA, randomUUID()));
+    expect(await runUntil(companyA, seqA2)).toMatchObject({ rounds: 1, processed: 1, pendings: 1, blocked: false, cursor: seqA2 });
   });
 
   it('certificado removido: só-inserção, o atual passa a nenhum, estado "removido", B não vê; bloqueio pela emissão automática ligada', async () => {

@@ -84,8 +84,9 @@ export interface MovementRow {
   productId: string;
   locationId: string | null;
   lotId: string | null;
-  inQtyMilli: number;
-  outQtyMilli: number;
+  /** FIX-O11A (triagem O10, I1-a): ausentes (com `blindCount`) durante contagem cega para quem não aprova — somá-las daria o saldo. */
+  inQtyMilli?: number;
+  outQtyMilli?: number;
   /** FIX-O10C: ausente (com `blindCount`) durante contagem cega do item para quem não aprova inventário. */
   resultingCompanyQtyMilli?: number;
   blindCount?: boolean;
@@ -174,12 +175,14 @@ export interface LotRow {
   locationId: string;
   locationCode: string;
   businessUnitId: string | null;
-  onHandMilli: number;
-  reservedMilli: number;
-  blockedMilli: number;
-  availableMilli: number;
+  /** FIX-O11A: ausentes (com `blindCount`) enquanto há contagem cega do item e a pessoa não aprova inventário. */
+  onHandMilli?: number;
+  reservedMilli?: number;
+  blockedMilli?: number;
+  availableMilli?: number;
   /** Validade antes de hoje (a data de negócio, calculada pelo servidor). */
   expired: boolean;
+  blindCount?: boolean;
 }
 
 export interface LotFilters {
@@ -985,14 +988,16 @@ export interface TurnoverItem {
   productId: string;
   productName: string;
   consumedQtyMilli: number;
-  openingQtyMilli: number;
-  closingQtyMilli: number;
-  averageQtyMilli: number;
-  turnsByQuantity: string | null;
-  coverageDaysByQuantity: string | null;
+  /** FIX-O11A: abertura, fechamento, médio, giro, cobertura, valor e consistência ausentes (com `blindCount`) durante contagem cega. */
+  openingQtyMilli?: number;
+  closingQtyMilli?: number;
+  averageQtyMilli?: number;
+  turnsByQuantity?: string | null;
+  coverageDaysByQuantity?: string | null;
   value?: TurnoverValueBlock | null;
   costUnknown?: boolean;
-  ledgerConsistent: boolean;
+  ledgerConsistent?: boolean;
+  blindCount?: boolean;
 }
 
 export interface TurnoverReport extends AnalyticsHeader {
@@ -1006,20 +1011,22 @@ export type ReplenishmentStatus = "sem_minimo" | "acima_do_minimo" | "no_minimo"
 export interface ReplenishmentItem {
   productId: string;
   productName: string;
-  onHandMilli: number;
-  reservedMilli: number;
-  blockedMilli: number;
-  expiredMilli: number;
-  availableMilli: number;
+  /** FIX-O11A: saldo, sugestão, situação e cobertura ausentes (com `blindCount`) durante contagem cega para quem não aprova. */
+  onHandMilli?: number;
+  reservedMilli?: number;
+  blockedMilli?: number;
+  expiredMilli?: number;
+  availableMilli?: number;
   openPurchaseMilli: number;
   minMilli: number | null;
   maxMilli: number | null;
   multipleMilli: number | null;
   /** Sugestão de compra calculada pelo servidor (unidade de estoque). */
-  suggestedMilli: number;
-  status: ReplenishmentStatus;
+  suggestedMilli?: number;
+  status?: ReplenishmentStatus;
   consumedQtyMilli: number;
-  coverageDaysByQuantity: string | null;
+  coverageDaysByQuantity?: string | null;
+  blindCount?: boolean;
 }
 
 export interface ReplenishmentReport extends AnalyticsHeader {

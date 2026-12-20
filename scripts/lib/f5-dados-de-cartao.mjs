@@ -14,9 +14,10 @@ const CARD_NUMBER = /(?<![0-9A-Za-z_-])(?:[2-6]\d{14}|[2-6]\d{15}|[2-6]\d{18}|[2
 const CARD_FIELD = /["'](?:pan|pin|cvv|cvc|cvv2|cardNumber|card_number|numeroCartao|numero_cartao|track|track1|track2|track_1|track_2|trilha1|trilha2|trilha|securityCode|security_code)["']\s*:/giu;
 /**
  * F5-J2D (triagem T9 d): o mesmo campo sem aspas, em log de texto ("cvv=123", "card_number: …"). Só os nomes que não aparecem
- * dentro de palavra comum (fica de fora pan, pin e track: "spin", "pinned", "tracking").
+ * dentro de palavra comum. JUNCAO-O11 (TRIAGEM-J2BE T4): pan, pin e track entram — o lookbehind (nada de letra, dígito, _,
+ * aspas ou hífen antes) e o \s*[:=] logo depois já deixam de fora "spin", "pinned", "tracking", "trackId", "panel", "span".
  */
-const CARD_FIELD_BARE = /(?<![0-9A-Za-z_"'-])(?:cvv2|cvv|cvc|cardNumber|card_number|numeroCartao|numero_cartao|track1|track2|track_1|track_2|trilha1|trilha2|securityCode|security_code)\s*[:=]/giu;
+const CARD_FIELD_BARE = /(?<![0-9A-Za-z_"'-])(?:cvv2|cvv|cvc|pan|pin|track|cardNumber|card_number|numeroCartao|numero_cartao|track1|track2|track_1|track_2|trilha1|trilha2|securityCode|security_code)\s*[:=]/giu;
 
 function passesLuhn(digits) {
   let sum = 0;

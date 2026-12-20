@@ -159,7 +159,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
         INSERT INTO public.catalog_items (
           id, tenant_id, company_id, type, format, name, sku, gtin, unit, sale_price, cost_price, category_id, description,
           ncm, cest, origin, nbs, cclasstrib, ind_op, service_code_lc116, ctribnac, gross_weight_kg, net_weight_kg, kit_pricing,
-          active, owner_id, import_batch_id, is_demo, legacy_source, created_by, updated_by
+          active, owner_id, import_batch_id, is_demo, legacy_source, created_by, updated_by, tracks_lots, tracks_expiry
         ) VALUES (
           COALESCE(${options.id ?? null}::uuid, pg_catalog.gen_random_uuid()), ${checked.tenantId}, ${checked.companyId}, ${prepared.type}, ${prepared.format}, ${prepared.name}, ${prepared.sku},
           ${prepared.gtin ?? null}, ${prepared.unit}, ${centsToNumeric(prepared.salePriceCents)}::numeric,
@@ -168,7 +168,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
           ${prepared.fiscal.nbs ?? null}, ${prepared.fiscal.cClassTrib ?? null}, ${prepared.fiscal.indOp ?? null},
           ${prepared.fiscal.serviceCodeLc116 ?? null}, ${prepared.fiscal.cTribNac ?? null}, ${prepared.grossWeightKg ?? null}::numeric, ${prepared.netWeightKg ?? null}::numeric,
           ${prepared.kit?.pricing ?? null}, ${prepared.active}, ${actorId}, ${prepared.importBatchId ?? null}::uuid, ${prepared.isDemo},
-          ${prepared.legacySource ?? null}, ${actorId}, ${actorId}
+          ${prepared.legacySource ?? null}, ${actorId}, ${actorId}, ${prepared.tracksLots}, ${prepared.tracksExpiry}
         ) RETURNING id::text AS id
       `);
       const newId = String((inserted.rows[0] as Row).id);
@@ -209,6 +209,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
           service_code_lc116 = ${prepared.fiscal.serviceCodeLc116 ?? null}, ctribnac = ${prepared.fiscal.cTribNac ?? null},
           gross_weight_kg = ${prepared.grossWeightKg ?? null}::numeric, net_weight_kg = ${prepared.netWeightKg ?? null}::numeric,
           kit_pricing = ${prepared.kit?.pricing ?? null}, active = ${prepared.active},
+          tracks_lots = ${prepared.tracksLots}, tracks_expiry = ${prepared.tracksExpiry},
           import_batch_id = ${prepared.importBatchId ?? null}::uuid, is_demo = ${prepared.isDemo}, updated_by = ${actorId}
         WHERE tenant_id = ${checked.tenantId} AND company_id = ${checked.companyId} AND id = ${id}::uuid AND deleted_at IS NULL
       `);
@@ -468,7 +469,7 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
       SELECT id::text AS id, type, format, name, sku, gtin, unit, sale_price::text AS sale_price, cost_price::text AS cost_price,
              category_id::text AS category_id, description, ncm, cest, origin, nbs, cclasstrib, ind_op, service_code_lc116, ctribnac,
              gross_weight_kg::text AS gross_weight_kg, net_weight_kg::text AS net_weight_kg, kit_pricing, active, owner_id,
-             import_batch_id::text AS import_batch_id, is_demo, created_at, updated_at
+             import_batch_id::text AS import_batch_id, is_demo, tracks_lots, tracks_expiry, created_at, updated_at
         FROM public.catalog_items
        WHERE ${scopeFilter} AND deleted_at IS NULL AND id IN (${idList})
     `);
@@ -762,6 +763,8 @@ function toItem(row: Row, variantRows: readonly Row[], componentRows: readonly R
         }
       : null,
     active: row.active === true,
+    tracksLots: row.tracks_lots === true,
+    tracksExpiry: row.tracks_expiry === true,
     ownerId: String(row.owner_id),
     ...(row.import_batch_id ? { importBatchId: String(row.import_batch_id) } : {}),
     isDemo: row.is_demo === true,

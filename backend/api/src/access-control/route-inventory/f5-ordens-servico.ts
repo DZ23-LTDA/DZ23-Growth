@@ -21,6 +21,7 @@ export const serviceOrdersRouteAccess: RouteAccessFragment = {
     'PUT /api/service-orders/settings': deny([['settings', 'edit']], 'F5-E1: muda a regra de aceite da empresa (vale para as OS abertas depois); F5-H2: "só os seus" → 403 ACCESS_OWN_ONLY.'),
     'GET /api/service-orders/checklist-templates': deny([['service_orders', 'view']], 'F5-E1: modelos de checklist da empresa (F5-H2: cadastro de trabalho, visível também a quem só vê as suas OS).'),
     'POST /api/service-orders/checklist-templates': deny([['service_orders', 'edit']], 'F5-E1: cria modelo de checklist (cadastro da empresa: "só os seus" → 403 ACCESS_OWN_ONLY).'),
+    'PATCH /api/service-orders/checklist-templates/:id': deny([['service_orders', 'edit']], 'FIX-O11C: edita, reordena itens, desativa ou reativa o modelo de checklist (cadastro da empresa: "só os seus" → 403 ACCESS_OWN_ONLY).'),
     'GET /api/service-orders/technicians': deny([['service_orders', 'view']], 'FIX-O7: técnicos para o formulário da OS — membros ativos da empresa, só id e nome (sem e-mail); cadastro de trabalho, visível também a quem só vê as suas OS.'),
     'GET /api/service-orders/:id': byRecord([['service_orders', 'view']], OWN),
     'PATCH /api/service-orders/:id': byRecord([['service_orders', 'edit']], `${OWN} Edita só até a execução, com expectedVersion.`),

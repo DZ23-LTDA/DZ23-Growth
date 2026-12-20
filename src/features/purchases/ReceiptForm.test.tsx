@@ -217,6 +217,54 @@ describe("ReceiptForm — conferência, divergências e entrada no estoque (F5-F
     await waitFor(() => expect(server.count("GET", /\/preview$/u)).toBeGreaterThan(before));
   });
 
+  // FIX-O11A (REQ-F5-011, caminho inverso): a nota do fornecedor já virou conta pela tela de notas recebidas (F4). O servidor
+  // recusa o confirm (seria a segunda conta) e a tela leva ao vínculo: "confirmar e ligar" usa a conta da nota.
+  const NOTE = "abababab-0000-4000-8000-000000000001";
+  const openNoteError = () => apiError(409, "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE", "nota com conta", {
+    receiptId: "x", openNotes: [{ id: NOTE, accessKey: "35261211222333000181550010000000011000000011", issuedAt: "2026-12-08T12:00:00.000Z",
+      payableDocumentId: "ffffffff-0000-4000-8000-0000000000f4", totalCents: 12000 }],
+  });
+
+  it("FIX-O11A: nota com conta da F4 → o confirm recusa e a tela leva a confirmar e ligar à nota (sem segunda conta)", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt);
+    server.failNext("POST", /\/confirm$/u, openNoteError());
+    const preview = await openPreview();
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    const panel = await within(dialog).findByRole("region", { name: "Nota com conta a pagar já lançada" });
+    expect(within(panel).getByText(/criaria uma segunda conta/u)).toBeInTheDocument();
+    const notes = within(panel).getByRole("list", { name: "Notas deste fornecedor com conta a pagar" });
+    expect(within(notes).getByText(/emitida em 08\/12\/2026/u)).toBeInTheDocument();
+    expect(within(notes).getByText(/R\$\s?120,00/u)).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: "Confirmar e ligar a esta nota" }));
+    await waitFor(() => expect(server.count("POST", /receipt-note-links$/u)).toBe(1));
+    expect(server.last("POST", /receipt-note-links$/u)?.arg).toMatchObject({
+      receiptId: receipt.id, receivedDocumentId: NOTE, confirm: { previewHash: HASH, acceptedDivergenceIds: [] },
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirmar a entrada no estoque" })).toBeNull());
+    expect(server.count("POST", /\/confirm$/u)).toBe(1);
+  });
+
+  it("FIX-O11A: \"é outra compra\" registra a decisão (motivo) para a nota e este recebimento; depois confirma de novo", async () => {
+    const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
+    setup(receipt);
+    server.failNext("POST", /\/confirm$/u, openNoteError());
+    const preview = await openPreview();
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    const panel = await within(dialog).findByRole("region", { name: "Nota com conta a pagar já lançada" });
+    await userEvent.click(within(panel).getByRole("button", { name: "É outra compra" }));
+    const reason = await screen.findByRole("dialog", { name: "Registrar que este recebimento é de outra compra" });
+    await userEvent.type(within(reason).getByRole("textbox"), "Nota da compra de janeiro, não desta mercadoria.");
+    await userEvent.click(within(reason).getByRole("button", { name: "Registrar" }));
+    await waitFor(() => expect(server.count("POST", /receipt-note-dismissals$/u)).toBe(1));
+    expect(server.last("POST", /receipt-note-dismissals$/u)?.arg).toMatchObject({ receivedDocumentId: NOTE, receiptIds: [receipt.id] });
+    await waitFor(() => expect(within(dialog).queryByRole("region", { name: "Nota com conta a pagar já lançada" })).toBeNull());
+  });
+
   it("perfil sem custo: a prévia não mostra custo nem custo médio", async () => {
     const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
     setup(receipt, previewOf(receipt, { costVisible: false, stockEffects: [{ lineId: savedLine().id, productId: PRODUTO_FARINHA, qtyMilli: 12000 }] }));

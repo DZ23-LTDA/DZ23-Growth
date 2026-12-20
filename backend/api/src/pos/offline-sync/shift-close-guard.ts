@@ -34,11 +34,13 @@ type GuardReader<Tx> = Pick<OfflineSyncRepository<Tx>, 'settings' | 'devicesOfTe
 /** FIX-O10B (1B-B-02): o resumo das cobranças de cartão do turno (o mesmo da tela de TEF), lido na transação do fechamento. */
 export interface CardChargeReader<Tx> {
   shiftSummary(tx: Tx, scope: { tenantId: string; companyId: string }, shiftId: string): Promise<ShiftCardSummary>;
+  /** JUNCAO-O11 (triagem O10, T8 a): os ids das cobranças que seguram o fechamento (as mesmas que o resumo conta em aberto). */
+  openChargeIds(tx: Tx, scope: { tenantId: string; companyId: string }, shiftId: string): Promise<string[]>;
 }
 
 /** Aprovada sem venda, pendente ou incerta seguram o fechamento; `desfazendo` (cancelamento em curso) não. */
-export function openCardCharges(summary: ShiftCardSummary): OpenCardCharges | null {
-  const open = { approvedWithoutSale: summary.approvedWithoutSale, pendente: summary.open.pendente, incerta: summary.open.incerta };
+export function openCardCharges(summary: ShiftCardSummary, ids: readonly string[] = []): OpenCardCharges | null {
+  const open = { approvedWithoutSale: summary.approvedWithoutSale, pendente: summary.open.pendente, incerta: summary.open.incerta, ids: [...ids].sort() };
   return open.approvedWithoutSale + open.pendente + open.incerta > 0 ? open : null;
 }
 
@@ -49,7 +51,8 @@ export function createShiftCloseGuard<Tx>(reader: GuardReader<Tx>, now: () => Da
       const offline = !offlineSalesEnabled || !shift.terminalId
         ? { allowed: true, devices: [] }
         : decideShiftGuard({ offlineSalesEnabled, devices: await reader.devicesOfTerminal(tx, scope, shift.terminalId), now: now() });
-      const open = cards ? openCardCharges(await cards.shiftSummary(tx, { tenantId: scope.tenantId, companyId: scope.companyId }, shift.id)) : null;
+      const cardScope = { tenantId: scope.tenantId, companyId: scope.companyId };
+      const open = cards ? openCardCharges(await cards.shiftSummary(tx, cardScope, shift.id), await cards.openChargeIds(tx, cardScope, shift.id)) : null;
       return open ? { allowed: false, devices: offline.devices, cards: open } : offline;
     },
   };

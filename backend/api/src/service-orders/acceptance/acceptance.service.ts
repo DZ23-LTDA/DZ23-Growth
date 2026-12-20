@@ -155,6 +155,8 @@ export class ServiceOrderAcceptanceService<Tx> {
     if (orderIds.length === 0) return { anonymized: 0 };
     const at = this.core.now();
     const anonymized = await this.repository.anonymizeAcceptances(tx, ctx, orderIds, ANONYMIZED_SIGNER_NAME, at);
+    // PEND-88 (dona + advogado): apagar ou não o traço da assinatura e as fotos destas OS se pluga AQUI (mesma transação, depois do
+    // nome/documento). Até a decisão, traço e fotos ficam guardados (classe ordem_servico) e a exportação do titular os lista.
     for (const orderId of orderIds) await this.core.recordEvent(tx, ctx, orderId, ctx.actorId, { kind: 'aceite_anonimizado', at });
     await ctx.audit({
       action: 'service_orders.acceptance_anonymized', resource: 'service_orders', recordId: partyId,

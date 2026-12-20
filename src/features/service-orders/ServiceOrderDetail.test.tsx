@@ -101,6 +101,25 @@ describe("ServiceOrderDetail — ordem de serviço (F5-E5)", () => {
     expect(posts("/transition").at(-1)!.body).toMatchObject({ to: "concluida", expectedVersion: 8 });
   });
 
+  // JUNCAO-O11 (TRIAGEM-J2BE T3): conflito de versão no segundo passo não manda repetir o clique com a versão vencida — só atualizar.
+  it("conflito de versão no segundo passo: o aviso manda atualizar a página e não manda clicar de novo em Concluir OS", async () => {
+    const user = userEvent.setup();
+    fake = newFake({ orders: [makeOrder({ status: "em_execucao", acceptanceRequired: false, version: 7 })] });
+    installFake(mockedApi, fake);
+    fake.forced.set(`POST /api/service-orders/${ORDER_ID}/transition`, () => {
+      const last = fake.bodies[fake.bodies.length - 1]!.body as { to: string };
+      if (last.to === "concluida") throw apiError(409, "SERVICE_ORDER_CONCURRENT_UPDATE", "Outra pessoa alterou esta ordem de serviço agora há pouco.");
+      const order = fake.orders[0]!;
+      fake.orders = [{ ...order, status: "aguardando_aceite", version: order.version + 1 }];
+      return { success: true, data: { order: fake.orders[0], replayed: false } };
+    });
+    renderDetail();
+    await user.click(await screen.findByRole("button", { name: "Concluir OS" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Atualize a página/u);
+    expect(alert).not.toHaveTextContent(/clique em Concluir OS/u);
+  });
+
   it("OS em aguardando aceite sem exigência de aceite mostra Concluir OS e Voltar para execução", async () => {
     const user = userEvent.setup();
     fake.orders = [makeOrder({ status: "aguardando_aceite", acceptanceRequired: false, acceptance: null, version: 4 })];

@@ -161,6 +161,11 @@ export class InMemoryReceivedDocuments implements ReceivedDocumentReader<unknown
     return structuredClone(rest);
   }
 
+  /** FIX-O11A: todas as notas da empresa (caminho inverso do recebimento manual × conta da F4). */
+  allOf(scope: PurchaseScope): ReceivedDocumentSnapshot[] {
+    return [...this.documents.values()].filter((row) => row.scope === scopeKey(scope)).map(({ scope: _scope, ...rest }) => structuredClone(rest));
+  }
+
   async fetch(file: ReceivedXmlFile): Promise<Uint8Array> {
     this.fetches.push(file.objectKey);
     const body = this.objects.get(file.objectKey);

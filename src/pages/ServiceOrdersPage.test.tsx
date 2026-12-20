@@ -37,6 +37,12 @@ describe("ServiceOrdersPage — /dashboard/ordens-de-servico (F5-E5)", () => {
     await expectNoAxeViolations(view.container);
   });
 
+  it("FIX-O11C: leva aos modelos de checklist, dentro das ordens de serviço", async () => {
+    renderOs(<ServiceOrdersPage />);
+    expect(screen.getByRole("link", { name: "Modelos de checklist" })).toHaveAttribute("href", "/dashboard/ordens-de-servico/modelos-de-checklist");
+    await screen.findByRole("table", { name: "Ordens de serviço" });
+  });
+
   it("em 390 px a lista vira cartões", async () => {
     setViewport(390);
     renderOs(<ServiceOrdersPage />);

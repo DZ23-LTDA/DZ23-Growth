@@ -2,6 +2,8 @@ import type { ServiceOrderStatus } from "./api";
 
 /** Endereços das ordens de serviço (a junção do router liga as rotas) e das telas vizinhas. */
 export const OS_PATH = "/dashboard/ordens-de-servico";
+/** FIX-O11C: modelos de checklist da OS (dentro das ordens de serviço, sem item no menu principal). */
+export const CHECKLIST_TEMPLATES_PATH = `${OS_PATH}/modelos-de-checklist`;
 export const osPath = (id: string): string => `${OS_PATH}/${encodeURIComponent(id)}`;
 export const AGENDA_PATH = "/dashboard/agenda";
 /** A venda faturada abre no detalhe de Vendas, onde está o botão "Emitir nota" (F4). */

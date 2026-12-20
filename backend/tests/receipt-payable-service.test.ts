@@ -180,8 +180,10 @@ describe('F5-C4: nota que chega depois do recebimento manual (vínculo)', { time
 
   it('nota com conta da F4 e recebimento com outra conta → 409 PURCHASE_PAYABLE_DUPLICATE; nota com conta e recebimento sem → o recebimento usa a da nota', async () => {
     const f = await payableFixture();
-    f.documents.update(XP.docThree, { payableDocumentId: XP.payable });
+    // FIX-O11A: com a conta da nota lançada ANTES, o confirm do recebimento manual já recusa (f5-o11a-conta-inversa.test.ts). O
+    // vínculo continua sendo a rede: a conta da nota gravada DEPOIS do recebimento (por fora da F4) ainda é recusada aqui.
     const manual = await f.manualReceipt({ lines: [productALine] });
+    f.documents.update(XP.docThree, { payableDocumentId: XP.payable });
     expect(await errorOf(f.link.link(f.ctx('comprador-1'), manual.receipt.id, { receivedDocumentId: XP.docThree, idempotencyKey: newKey('vinculo') })))
       .toMatchObject({ code: 'PURCHASE_PAYABLE_DUPLICATE', statusCode: 409, details: { notePayableDocumentId: XP.payable } });
     // Recebimento de total zero (sem conta): passa a usar a conta da nota.

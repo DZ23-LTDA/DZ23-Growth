@@ -8,6 +8,7 @@ import { isConcurrencyFailure } from '../purchases.errors.js';
 import { PurchaseReceiptError } from '../receipts/receipt.errors.js';
 import { PurchaseXmlError } from '../xml-entry/xml-entry.errors.js';
 import { XmlEntryConflict } from '../xml-entry/xml-entry.repository.js';
+import { isOpenNotePayableDbError } from './open-manual-receipts.js';
 import { PurchasePayableError } from './payable.errors.js';
 
 import type { AccessAction } from '../../access-control/access.types.js';
@@ -35,12 +36,28 @@ import type { ReceiptPayableService } from './receipt-payable.service.js';
  * emitente ≠ fornecedor do recebimento → 422 PURCHASE_XML_SUPPLIER_MISMATCH. Recebimento fora do alcance → 404 igual ao
  * inexistente. Mesma chave e mesmo corpo → o mesmo resultado (`replayed`); outra nota com a mesma chave → 409.
  * Acesso: `purchases.edit` (ligar a nota é conferir o recebimento; A1). Trilha `purchases.xml_entry.link`.
+ * FIX-O11A (REQ-F5-011, caminho inverso): com `confirm` o recebimento manual ainda EM CONFERÊNCIA é confirmado (regras do
+ * confirm: prévia, aceite de divergência com `purchases.approve`; trilha `purchases.receipt.confirm`) e ligado à nota na mesma
+ * transação — a nota que já virou conta pela F4 empresta a conta dela (nenhuma conta nova). O "é outra compra" também aceita o
+ * recebimento manual que uma nota com conta da F4 segura (ainda em conferência).
  */
 export interface ReceiptNoteLinkResult {
   receipt: Receipt;
   receivedDocumentId: string;
   payableDocumentId: string | null;
   replayed: boolean;
+  /** FIX-O11A: o recebimento em conferência foi confirmado (entrou no estoque) nesta mesma operação. */
+  confirmed?: boolean;
+}
+
+/**
+ * FIX-O11A (REQ-F5-011, caminho inverso): "confirmar e ligar" — o recebimento manual ainda em conferência é confirmado (a
+ * mercadoria entra no estoque, com a prévia e os aceites do confirm normal) e ligado à nota na MESMA transação. Com a nota que
+ * já virou conta pela F4, o recebimento usa a conta da nota: nenhuma segunda conta.
+ */
+export interface ReceiptNoteLinkConfirm {
+  previewHash: string;
+  acceptedDivergenceIds: string[];
 }
 
 export interface ReceiptNoteLinkBackend<Tx> {
@@ -80,9 +97,11 @@ function toView(record: ReceiptRecord): Receipt {
 
 export class ReceiptNoteLinkService<Tx = unknown> {
   private readonly newId: () => string;
+  private readonly now: () => Date;
 
-  constructor(private readonly deps: { backend: ReceiptNoteLinkBackend<Tx>; newId?: () => string }) {
+  constructor(private readonly deps: { backend: ReceiptNoteLinkBackend<Tx>; newId?: () => string; now?: () => Date }) {
     this.newId = deps.newId ?? (() => randomUUID());
+    this.now = deps.now ?? (() => new Date());
   }
 
   private assertAction(ctx: PurchaseReadContext, action: AccessAction, ownerId?: string): void {
@@ -90,12 +109,16 @@ export class ReceiptNoteLinkService<Tx = unknown> {
     if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'purchases', action }));
   }
 
-  async link(ctx: PurchaseActorContext, receiptId: string, input: { receivedDocumentId: string; idempotencyKey: string }): Promise<ReceiptNoteLinkResult> {
+  async link(ctx: PurchaseActorContext, receiptId: string, input: { receivedDocumentId: string; idempotencyKey: string; confirm?: ReceiptNoteLinkConfirm }): Promise<ReceiptNoteLinkResult> {
     this.assertAction(ctx, 'edit');
     if (typeof receiptId !== 'string' || !UUID.test(receiptId)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_NOT_FOUND');
     if (!input || typeof input.receivedDocumentId !== 'string' || !UUID.test(input.receivedDocumentId)) throw invalid('Nota recebida: identificador inválido.');
     const key = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
     if (key.length < 16 || key.length > 128) throw invalid('Chave de envio (idempotencyKey): de 16 a 128 caracteres.');
+    const confirm = input.confirm;
+    if (confirm !== undefined && (!confirm || typeof confirm.previewHash !== 'string' || !Array.isArray(confirm.acceptedDivergenceIds))) {
+      throw invalid('confirm: informe o previewHash da prévia do recebimento e as divergências aceitas.');
+    }
     const id = receiptId.toLowerCase();
     const noteId = input.receivedDocumentId.toLowerCase();
     const fingerprint = purchaseFingerprint({ kind: 'purchase-receipt-note-link:v1', receiptId: id, receivedDocumentId: noteId });
@@ -105,19 +128,29 @@ export class ReceiptNoteLinkService<Tx = unknown> {
       return await receipts.backend.transaction(scope, async (tx) => {
         /* a nota (a mesma trava da F4 e da entrada por XML), depois o recebimento */
         const note = await this.deps.backend.payables.lockNote(tx, scope, noteId);
-        const receipt = await receipts.backend.receipts.find(tx, scope, id, { lock: true });
+        let receipt = await receipts.backend.receipts.find(tx, scope, id, { lock: true });
         if (!receipt || !receipts.isVisible(ctx, receipt)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_NOT_FOUND');
         this.assertAction(ctx, 'edit', receipt.createdBy);
         const entry = await this.deps.backend.entries.findByAccessKey(tx, scope, note.accessKey);
         if (entry) return this.replayOrRefuse(ctx, entry, receipt, key, fingerprint);
+        let confirmed = false;
+        if (confirm && receipt.status !== 'confirmado') {
+          // FIX-O11A (caminho inverso): confirmar o recebimento manual em conferência E ligá-lo à nota, numa transação. A nota
+          // (já travada acima, antes do recebimento) é conferida ANTES do estoque; com conta da F4, o recebimento usa a conta da
+          // nota (nenhuma conta nova); sem conta, a conta nasce como no confirm e a nota passa a apontar para ela.
+          if (receipt.source !== 'manual' || receipt.receivedFiscalDocumentId !== null) throw new PurchasePayableError('PURCHASE_PAYABLE_RECEIPT_ALREADY_LINKED');
+          assertEnterable(note);
+          await this.assertSameSupplier(tx, scope, receipt.supplierPartyId, note);
+          await receipts.confirmWithin(tx, ctx, receipt.id, { previewHash: confirm.previewHash, idempotencyKey: key, acceptedDivergenceIds: confirm.acceptedDivergenceIds },
+            { linkNote: { id: note.id, payableDocumentId: note.payableDocumentId } });
+          receipt = await receipts.backend.receipts.find(tx, scope, id, { lock: true });
+          if (!receipt) throw new PurchasePayableError('PURCHASE_PAYABLE_CONCURRENT_UPDATE');
+          confirmed = true;
+        }
         if (receipt.status !== 'confirmado') throw new PurchasePayableError('PURCHASE_PAYABLE_RECEIPT_NOT_CONFIRMED', undefined, { status: receipt.status });
         if (receipt.source !== 'manual' || receipt.receivedFiscalDocumentId !== null) throw new PurchasePayableError('PURCHASE_PAYABLE_RECEIPT_ALREADY_LINKED');
         assertEnterable(note);
-        const supplierDocument = await this.deps.backend.entries.partyDocument(tx, scope, receipt.supplierPartyId);
-        if ((supplierDocument ?? '').toUpperCase() !== note.emitterCnpj.toUpperCase()) {
-          throw new PurchaseXmlError('PURCHASE_XML_SUPPLIER_MISMATCH', 'O emitente da nota é diferente do fornecedor do recebimento. Ligue a nota ao recebimento do mesmo fornecedor.',
-            { emitterCnpj: note.emitterCnpj });
-        }
+        await this.assertSameSupplier(tx, scope, receipt.supplierPartyId, note);
 
         if (receipt.payableDocumentId && note.payableDocumentId && receipt.payableDocumentId !== note.payableDocumentId) {
           throw new PurchasePayableError('PURCHASE_PAYABLE_DUPLICATE', undefined, { receiptPayableDocumentId: receipt.payableDocumentId, notePayableDocumentId: note.payableDocumentId });
@@ -160,18 +193,30 @@ export class ReceiptNoteLinkService<Tx = unknown> {
           throw new PurchasePayableError('PURCHASE_PAYABLE_CONCURRENT_UPDATE');
         }
         await ctx.audit({ scope, action: 'purchases.xml_entry.link', resource: 'purchase_xml_entries', recordId: entryId,
-          summary: `Nota recebida ${note.accessKey} ligada ao recebimento ${receipt.id} (sem nova entrada no estoque; uma conta por compra)`,
-          after: { receivedFiscalDocumentId: note.id, accessKey: note.accessKey, receiptId: receipt.id, payableDocumentId, createdPayable,
+          summary: confirmed
+            ? `Recebimento ${receipt.id} confirmado e ligado à nota recebida ${note.accessKey} (a mercadoria entrou pelo recebimento; uma conta por compra)`
+            : `Nota recebida ${note.accessKey} ligada ao recebimento ${receipt.id} (sem nova entrada no estoque; uma conta por compra)`,
+          after: { receivedFiscalDocumentId: note.id, accessKey: note.accessKey, receiptId: receipt.id, payableDocumentId, createdPayable, confirmed,
             receiptCostCents: receipt.totalCostCents, noteTotalCents: note.totalCents } }, receipts.backend.purchases.auditTransaction(tx));
         return {
           receipt: toView({ ...receipt, receivedFiscalDocumentId: note.id, payableDocumentId: receipt.payableDocumentId ?? payableDocumentId, version, updatedBy: ctx.actorId }),
-          receivedDocumentId: note.id, payableDocumentId, replayed: false,
+          receivedDocumentId: note.id, payableDocumentId, replayed: false, confirmed,
         };
       });
     } catch (error) {
       if (error instanceof XmlEntryConflict) throw new PurchaseXmlError('PURCHASE_XML_ALREADY_ENTERED', undefined, { reason: 'corrida' });
       if (isConcurrencyFailure(error)) throw new PurchasePayableError('PURCHASE_PAYABLE_CONCURRENT_UPDATE');
+      if (isOpenNotePayableDbError(error)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE');
       throw error;
+    }
+  }
+
+  /** Emitente da nota = documento do fornecedor do recebimento (senão 422 PURCHASE_XML_SUPPLIER_MISMATCH). */
+  private async assertSameSupplier(tx: Tx, scope: PurchaseScope, supplierPartyId: string, note: PayableNote): Promise<void> {
+    const supplierDocument = await this.deps.backend.entries.partyDocument(tx, scope, supplierPartyId);
+    if ((supplierDocument ?? '').toUpperCase() !== note.emitterCnpj.toUpperCase()) {
+      throw new PurchaseXmlError('PURCHASE_XML_SUPPLIER_MISMATCH', 'O emitente da nota é diferente do fornecedor do recebimento. Ligue a nota ao recebimento do mesmo fornecedor.',
+        { emitterCnpj: note.emitterCnpj });
     }
   }
 
@@ -203,6 +248,13 @@ export class ReceiptNoteLinkService<Tx = unknown> {
         for (const id of receiptIds) {
           const receipt = await receipts.backend.receipts.find(tx, scope, id);
           if (!receipt || !receipts.isVisible(ctx, receipt)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_NOT_FOUND');
+          // FIX-O11A (caminho inverso): o recebimento manual ainda não confirmado (ou confirmado sem conta) que esta nota com conta
+          // da F4 segura também pode ser marcado: depois disso ele confirma normalmente (com a conta dele).
+          if (!open.has(id) && receipt.source === 'manual' && receipt.receivedFiscalDocumentId === null && receipt.status !== 'cancelado') {
+            const reverse = await this.deps.backend.openReceipts.openNotesFor(tx, scope, { receiptId: id, supplierPartyId: receipt.supplierPartyId,
+              at: receipt.confirmedAt ?? this.now().toISOString() });
+            if (reverse.some((item) => item.id === note.id)) open.add(id);
+          }
           if (!open.has(id)) {
             throw new PurchasePayableError('PURCHASE_PAYABLE_INVALID',
               'Este recebimento não é um recebimento manual em aberto do fornecedor desta nota (já tem nota, não está confirmado ou é de outro fornecedor).', { receiptId: id });
@@ -213,7 +265,8 @@ export class ReceiptNoteLinkService<Tx = unknown> {
           if (await this.deps.backend.openReceipts.dismiss(tx, scope, { noteId: note.id, receiptId: id, reason, createdBy: ctx.actorId })) dismissed.push(id);
         }
         if (dismissed.length > 0) {
-          await ctx.audit({ scope, action: 'purchases.receipt_note.dismiss', resource: 'purchase_receipts', recordId: note.id,
+          // JUNCAO-O11 (triagem O10, T4): o registro da trilha é a NOTA (recurso e id da nota recebida); os recebimentos vão no depois.
+          await ctx.audit({ scope, action: 'purchases.receipt_note.dismiss', resource: 'fiscal_received_documents', recordId: note.id,
             summary: `Nota recebida ${note.accessKey} marcada como outra compra (não é de ${dismissed.length} recebimento(s) manual(is) em aberto)`,
             after: { receivedFiscalDocumentId: note.id, accessKey: note.accessKey, receiptIds: dismissed, reason } }, receipts.backend.purchases.auditTransaction(tx));
         }

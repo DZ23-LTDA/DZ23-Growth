@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { toCents } from '../../../../shared/src/money.js';
 import { KEPT_LOST_REASONS_LIST, anonymizedLostReason, anonymizedSalesDocumentText, erasedContractTerms, redactPartyTraces } from './party-anonymizer.js';
-import { EMPTY_FINANCE_COUNTS, EMPTY_FINANCE_SNAPSHOT, EMPTY_FISCAL_COUNTS, EMPTY_FISCAL_SNAPSHOT, privacyErrors } from './subject-requests.types.js';
+import { EMPTY_FINANCE_COUNTS, EMPTY_FINANCE_SNAPSHOT, EMPTY_FISCAL_COUNTS, EMPTY_FISCAL_SNAPSHOT, EMPTY_POS_COUNTS, privacyErrors } from './subject-requests.types.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { PartyTraces } from './party-anonymizer.js';
@@ -15,11 +15,13 @@ import type {
   ExportFinance,
   ExportFiscal,
   ExportReceivable,
+  ExportServiceOrder,
   FinanceAnonymizationCounts,
   FinanceSnapshot,
   FiscalAnonymizationCounts,
   FiscalSnapshot,
   NewSubjectRequest,
+  PosAnonymizationCounts,
   PartyPersonalDataSource,
   PrivacyParty,
   PrivacySubjectsStore,
@@ -63,6 +65,10 @@ import type {
  *     (SECURITY DEFINER; a exceção às guardas só-inserção/imutáveis vale só dentro dela). O financeiro
  *     ANTIGO (workspace_records, recurso finance) não é mais lido: a C3 copiou tudo para o razão com o
  *     mesmo id de parcela e a C5 corta o recurso.
+ *   - FIX-O11D (REQ-F5-121), PDV: a venda do PDV da pessoa (pos_sales.client_id) e a venda feita sem internet e sincronizada
+ *     (pos_offline_sales, pelo clientId do corpo guardado) ficam (guarda legal); só a observação livre tem nome, documento,
+ *     e-mail, telefone e endereço trocados (`redactPartyTraces`) — pelas funções SECURITY DEFINER da 20261213001800 (o PDV tem
+ *     RLS por unidade e o corpo da venda offline é imutável fora da exceção da LGPD). A exportação traz as ordens de serviço.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -298,6 +304,8 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       const finance = await loadFinanceExport(tx, scope, partyId, party.document_value);
       // F4-H5: o fiscal da pessoa (notas em que é destinatária, recebidas dela e envios).
       const fiscal = await loadFiscalExport(tx, scope, partyId, party.document_value);
+      // FIX-O11D: as ordens de serviço da pessoa (dados, aceite e a referência das fotos e do traço).
+      const serviceOrders = await loadServiceOrdersExport(tx, scope, partyId);
       const contracts = await tx.execute(sql`
         SELECT id::text AS id, number, status, start_date::text AS start_date
           FROM public.sales_contracts WHERE ${by(scope)} AND party_id = ${id} AND deleted_at IS NULL ORDER BY number
@@ -387,6 +395,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         auditEvents: Number((audit.rows[0] as { total: number }).total),
         finance,
         fiscal,
+        serviceOrders,
       };
     });
   }
@@ -602,6 +611,12 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     const fiscalResult = await tx.execute(sql`SELECT dz23_private.f4_anonymize_party_fiscal(${scope.tenantId}, ${scope.companyId}, ${id}, ${apply.protocol},
       ${apply.previousName}, ${apply.previousDocument?.value ?? null}::text) AS counts`);
     const fiscal = fiscalCountsOf((fiscalResult.rows[0] as { counts: unknown }).counts);
+    // FIX-O11D (REQ-F5-121): o consumidor da venda do PDV — a venda (online e a feita sem internet e sincronizada depois) fica
+    // (guarda legal); só a observação livre, onde o caixa pode ter digitado nome, CPF, e-mail ou telefone, tem esses dados trocados
+    // (a mesma regra da observação da venda guardada, F2-FIX13). Lê e grava pelas funções SECURITY DEFINER da 20261213001800: o PDV
+    // tem RLS por unidade (esta transação não lista unidades) e o corpo guardado da venda offline só muda dentro da exceção da LGPD
+    // (só a chave `observations`; a impressão digital da sincronização não muda).
+    const pos = await anonymizePartyPos(tx, scope, apply.partyId, apply.protocol, traces, apply.anonymizedName);
     // Vendas: o documento fica (guarda legal); a gravação recalcula o search_text pelo gatilho, para o
     // nome antigo sumir da busca (coluna permitida até em documento travado).
     const sales = await tx.execute(sql`UPDATE public.sales_documents SET updated_by = ${apply.actorId} WHERE ${by(scope)} AND party_id = ${id}`);
@@ -671,6 +686,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
         quoteDecisionEvents: Number(quoteCounts.events ?? 0),
         finance,
         fiscal,
+        pos,
       },
     };
   }
@@ -730,6 +746,108 @@ function fiscalCountsOf(raw: unknown): FiscalAnonymizationCounts {
   const counts = { ...EMPTY_FISCAL_COUNTS };
   for (const key of Object.keys(counts) as Array<keyof FiscalAnonymizationCounts>) counts[key] = Number(parsed?.[key] ?? 0);
   return counts;
+}
+
+/**
+ * FIX-O11D (REQ-F5-121): as ordens de serviço em que a pessoa é a cliente, para a exportação (só dela; RLS por empresa). Dados da
+ * OS, itens, checklist, o aceite e a lista das fotos e do traço da assinatura só pela referência (id, tipo, SHA-256, tamanho) — o
+ * caminho do arquivo no armazenamento (`object_key`) nunca sai; o arquivo é entregue sob pedido.
+ */
+async function loadServiceOrdersExport(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<ExportServiceOrder[]> {
+  const orders = await tx.execute(sql`
+    SELECT o.id::text AS id, o.number, o.status, o.equipment_description, o.equipment_serial, o.reported_issue, o.diagnosis,
+           o.total_cents::text AS total_cents, o.cancel_reason, o.created_at, o.updated_at
+      FROM public.service_orders AS o
+     WHERE o.tenant_id = ${scope.tenantId} AND o.company_id = ${scope.companyId} AND o.customer_party_id = ${partyId}::uuid
+     ORDER BY o.sequence_number`);
+  const list = orders.rows as Array<{
+    id: string; number: string; status: string; equipment_description: string | null; equipment_serial: string | null; reported_issue: string;
+    diagnosis: string | null; total_cents: string; cancel_reason: string | null; created_at: Date | string; updated_at: Date | string;
+  }>;
+  if (list.length === 0) return [];
+  const ids = sql`ARRAY[${sql.join(list.map((order) => sql`${order.id}::uuid`), sql`, `)}]`;
+  const of = sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND service_order_id = ANY(${ids})`;
+  const items = await tx.execute(sql`
+    SELECT service_order_id::text AS order_id, kind, description, (qty * 1000)::bigint::text AS qty_milli, unit_price_cents::text AS unit_price_cents,
+           discount_cents::text AS discount_cents, total_cents::text AS total_cents
+      FROM public.service_order_items WHERE ${of} ORDER BY service_order_id, position`);
+  const checklist = await tx.execute(sql`
+    SELECT service_order_id::text AS order_id, item_label, item_type, answer_bool, answer_text, answer_number::text AS answer_number, answered_at
+      FROM public.service_order_checklist_answers WHERE ${of} ORDER BY service_order_id, answered_at, item_key`);
+  const acceptances = await tx.execute(sql`
+    SELECT service_order_id::text AS order_id, kind, signer_name, signer_document, signed_at, content_sha256,
+           signature_attachment_id::text AS signature_attachment_id, anonymized_at
+      FROM public.service_order_acceptances WHERE ${of}`);
+  const attachments = await tx.execute(sql`
+    SELECT service_order_id::text AS order_id, id::text AS id, kind, mime_type, size_bytes::text AS size_bytes, sha256, created_at, removed_at
+      FROM public.service_order_attachments WHERE ${of} ORDER BY service_order_id, created_at, id`);
+  const byOrder = <T extends { order_id: string }>(rows: unknown[]): Map<string, T[]> => {
+    const map = new Map<string, T[]>();
+    for (const row of rows as T[]) map.set(row.order_id, [...(map.get(row.order_id) ?? []), row]);
+    return map;
+  };
+  const itemsOf = byOrder<{ order_id: string; kind: string; description: string; qty_milli: string; unit_price_cents: string; discount_cents: string; total_cents: string }>(items.rows);
+  const checklistOf = byOrder<{ order_id: string; item_label: string; item_type: string; answer_bool: boolean | null; answer_text: string | null; answer_number: string | null; answered_at: Date | string }>(checklist.rows);
+  const acceptanceOf = byOrder<{ order_id: string; kind: string; signer_name: string; signer_document: string | null; signed_at: Date | string; content_sha256: string; signature_attachment_id: string | null; anonymized_at: Date | string | null }>(acceptances.rows);
+  const attachmentsOf = byOrder<{ order_id: string; id: string; kind: string; mime_type: string; size_bytes: string; sha256: string; created_at: Date | string; removed_at: Date | string | null }>(attachments.rows);
+  return list.map((order): ExportServiceOrder => {
+    const acceptance = acceptanceOf.get(order.id)?.[0];
+    return {
+      id: order.id, number: order.number, status: order.status, equipmentDescription: order.equipment_description, equipmentSerial: order.equipment_serial,
+      reportedIssue: order.reported_issue, diagnosis: order.diagnosis, totalCents: Number(order.total_cents), cancelReason: order.cancel_reason,
+      createdAt: iso(order.created_at), updatedAt: iso(order.updated_at),
+      items: (itemsOf.get(order.id) ?? []).map((item) => ({
+        kind: item.kind, description: item.description, qtyMilli: Number(item.qty_milli), unitPriceCents: Number(item.unit_price_cents),
+        discountCents: Number(item.discount_cents), totalCents: Number(item.total_cents),
+      })),
+      checklist: (checklistOf.get(order.id) ?? []).map((answer) => ({
+        itemLabel: answer.item_label, itemType: answer.item_type,
+        answer: answer.answer_bool ?? answer.answer_text ?? (answer.answer_number === null ? null : Number(answer.answer_number)),
+        answeredAt: iso(answer.answered_at),
+      })),
+      acceptance: acceptance ? {
+        kind: acceptance.kind, signerName: acceptance.signer_name, signerDocument: acceptance.signer_document, signedAt: iso(acceptance.signed_at),
+        contentSha256: acceptance.content_sha256, signatureAttachmentId: acceptance.signature_attachment_id, anonymizedAt: isoOrNull(acceptance.anonymized_at),
+      } : null,
+      attachments: (attachmentsOf.get(order.id) ?? []).map((attachment) => ({
+        id: attachment.id, kind: attachment.kind, mimeType: attachment.mime_type, sizeBytes: Number(attachment.size_bytes), sha256: attachment.sha256,
+        createdAt: iso(attachment.created_at), removedAt: isoOrNull(attachment.removed_at),
+      })),
+    };
+  });
+}
+
+/** FIX-O11D: uma observação livre do PDV lida pela função da 001800 (venda do PDV ou corpo guardado da venda offline). */
+type PosConsumerText = { source: 'pos_sale' | 'pos_offline_sale'; id: string; observations: string };
+
+/**
+ * FIX-O11D (REQ-F5-121): anonimização do consumidor da venda do PDV (online e offline sincronizada). Lê as observações da pessoa
+ * pela função SECURITY DEFINER (vê todas as unidades da empresa), troca nome, documento, e-mail, telefone e endereço com a mesma
+ * regra da venda guardada (`redactPartyTraces`, F2-FIX13) e grava só as que mudaram pela outra função (mesmas conferências: empresa
+ * da transação, pessoa já anonimizada por este protocolo e pedido em aberto). A venda e o corpo guardado (fora a observação) ficam.
+ */
+async function anonymizePartyPos(
+  tx: DatabaseTransaction, scope: SubjectScope, partyId: string, protocol: string, traces: PartyTraces, replacement: string,
+): Promise<PosAnonymizationCounts> {
+  const read = await tx.execute(sql`
+    SELECT dz23_private.f5_privacy_pos_consumer_texts(${scope.tenantId}, ${scope.companyId}, ${partyId}::uuid, ${protocol}) AS found`);
+  const raw = (read.rows[0] as { found: unknown }).found;
+  const found = (typeof raw === 'string' ? JSON.parse(raw) : raw) as { posSales?: number; offlineSales?: number; texts?: PosConsumerText[] } | null;
+  const changes = (found?.texts ?? [])
+    .map((item) => ({ ...item, observations: redactPartyTraces(item.observations, traces, replacement) as string, before: item.observations }))
+    .filter((item) => item.observations !== item.before)
+    .map(({ source, id, observations }) => ({ source, id, observations }));
+  const applied = await tx.execute(sql`
+    SELECT dz23_private.f5_anonymize_party_pos(${scope.tenantId}, ${scope.companyId}, ${partyId}::uuid, ${protocol}, ${JSON.stringify(changes)}::jsonb) AS counts`);
+  const rawCounts = (applied.rows[0] as { counts: unknown }).counts;
+  const counts = (typeof rawCounts === 'string' ? JSON.parse(rawCounts) : rawCounts) as Partial<Record<'posSalesRedacted' | 'offlineSalesRedacted', unknown>> | null;
+  return {
+    ...EMPTY_POS_COUNTS,
+    posSales: Number(found?.posSales ?? 0),
+    offlineSales: Number(found?.offlineSales ?? 0),
+    posSalesRedacted: Number(counts?.posSalesRedacted ?? 0),
+    offlineSalesRedacted: Number(counts?.offlineSalesRedacted ?? 0),
+  };
 }
 
 /** F4-H5: notas em trânsito na autoridade (o corpo cifrado ainda pode servir ao reenvio): recusam a anonimização. */
@@ -1141,7 +1259,7 @@ export class InMemoryPrivacySubjectsStore implements PrivacySubjectsStore<unknow
     this.memory.retention.push(...apply.retention.map((record) => structuredClone(record)));
     return {
       party: { id: apply.partyId, name: apply.anonymizedName, anonymizedAt: at, retentionUntil: apply.partyRetentionUntil },
-      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0, quoteLinks: 0, quoteEmails: 0, quoteDecisionEvents: 0, finance: { ...EMPTY_FINANCE_COUNTS }, fiscal: { ...EMPTY_FISCAL_COUNTS } },
+      cleared: { addresses: before.addresses.length, contacts: before.contacts.length, creditChecks: 0, importRows: 0, opportunities: 0, refreshedSearch: 0, legacyRecords: 0, legacyActivityEvents: 0, contracts: 0, lostReasons: 0, stageHistoryReasons: 0, salesDocuments: 0, contractAdjustments: 0, quoteLinks: 0, quoteEmails: 0, quoteDecisionEvents: 0, finance: { ...EMPTY_FINANCE_COUNTS }, fiscal: { ...EMPTY_FISCAL_COUNTS }, pos: { ...EMPTY_POS_COUNTS } },
     };
   }
 }

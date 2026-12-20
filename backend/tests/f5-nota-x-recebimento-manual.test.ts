@@ -76,7 +76,7 @@ describe('FIX-O10B (M-03): nota que chega depois de um recebimento manual sem no
       .toMatchObject({ code: 'PURCHASE_XML_ALREADY_ENTERED' });
   });
 
-  it('"é outra compra": só quem aprova, com motivo; depois a nota entra por XML normalmente; recebimento que não está em aberto → 422', async () => {
+  it('"é outra compra": só quem aprova, com motivo; depois a nota entra por XML normalmente; recebimento de OUTRO fornecedor (não está em aberto para esta nota) → 422', async () => {
     const f = await payableFixture();
     const manual = await f.manualReceipt({ lines: [copoLine] });
     const input = { receivedDocumentId: XP.docCx, receiptIds: [manual.receipt.id], reason: 'Nota da reposição de janeiro, não do lote recebido à mão.' };
@@ -89,6 +89,9 @@ describe('FIX-O10B (M-03): nota que chega depois de um recebimento manual sem no
     // Repetir não duplica nem repete a trilha.
     expect(await f.link.dismiss(f.ctx('comprador-1'), input)).toMatchObject({ dismissedReceiptIds: [] });
     expect(f.events.filter((event) => event.action === 'purchases.receipt_note.dismiss')).toHaveLength(1);
+    // JUNCAO-O11 (triagem O10, T4): a trilha aponta para a NOTA (recurso e id), com os recebimentos no depois.
+    expect(f.events.find((event) => event.action === 'purchases.receipt_note.dismiss')).toMatchObject({
+      resource: 'fiscal_received_documents', recordId: XP.docCx, after: { receiptIds: [manual.receipt.id] } });
     // Recebimento de outro fornecedor não está em aberto para esta nota → 422.
     const other = await f.manualReceipt({ lines: [copoLine], supplierPartyId: P.supplierB });
     expect(await errorOf(f.link.dismiss(f.ctx('comprador-1'), { ...input, receiptIds: [other.receipt.id] }))).toMatchObject({ code: 'PURCHASE_PAYABLE_INVALID', statusCode: 422 });
@@ -119,6 +122,24 @@ describe('FIX-O10B (M-03): nota que chega depois de um recebimento manual sem no
     const refused = await errorOf(f.xmlEntries.preview(f.ctx('estoquista-sem-unidade', STOCKKEEPER, { businessUnitIds: [] }), { receivedDocumentId: XP.docCx, locationId: P.location, choices: cxChoices }));
     expect(refused).toMatchObject({ code: 'PURCHASE_XML_OPEN_MANUAL_RECEIPT', details: { openReceipts: [], hiddenCount: 1 } });
   });
+
+  // JUNCAO-O11 (triagem O10, T5): a entrada por XML pergunta o alcance pela porta pública do serviço de recebimentos
+  // (visibleByIds), numa leitura só — sem alcançar o repositório interno nem ler recebimento por recebimento.
+  it('o alcance dos recebimentos em aberto vem de visibleByIds (uma leitura), não do repositório interno', async () => {
+    const f = await payableFixture();
+    const manual = await f.manualReceipt({ lines: [copoLine] });
+    const repository = f.receipts.backend.receipts;
+    let finds = 0;
+    let batches = 0;
+    const originalFind = repository.find.bind(repository);
+    const originalBatch = repository.visibilityOf.bind(repository);
+    repository.find = async (...args) => { finds += 1; return originalFind(...args); };
+    repository.visibilityOf = async (...args) => { batches += 1; return originalBatch(...args); };
+    const refused = await errorOf(f.xmlEntries.preview(f.ctx('estoquista-1', STOCKKEEPER), { receivedDocumentId: XP.docCx, locationId: P.location, choices: cxChoices }));
+    expect(refused).toMatchObject({ code: 'PURCHASE_XML_OPEN_MANUAL_RECEIPT', details: { openReceipts: [expect.objectContaining({ id: manual.receipt.id })], hiddenCount: 0 } });
+    expect({ finds, batches }).toEqual({ finds: 0, batches: 1 });
+    expect(await f.receipts.visibleByIds(undefined, f.ctx('estoquista-sem-unidade', STOCKKEEPER, { businessUnitIds: [] }), [manual.receipt.id])).toEqual(new Set([manual.receipt.id]));
+  });
 });
 
 describe('FIX-O10B (M-03): conta a pagar da nota pela tela da F4 com recebimento manual em aberto', () => {
@@ -131,7 +152,10 @@ describe('FIX-O10B (M-03): conta a pagar da nota pela tela da F4 com recebimento
     backend.memory.addReceived(scope, { id: XP.docCx, model: 'nfe', accessKey: KEY_CX12, issuerCnpj: EMITTER_CNPJ, issuerName: 'Fornecedor SINTETICO Ltda', totalCents: 12_000,
       issuedAt: '2026-12-08T12:00:00.000Z', providerStatus: 'autorizada', manifestationStatus: 'ciencia', payableDocumentId: null, environment: 'producao' });
     backend.memory.addSupplier(scope, { id: P.supplierA, document: EMITTER_CNPJ, name: 'Fornecedor A SINTETICO' });
-    return { setup, backend: { ...backend, openManualReceiptsWithPayable: async () => openWithPayable } };
+    // JUNCAO-O11 (triagem O10, T6): a regra é obrigatória no contrato; a memória tem a implementação própria (padrão 0).
+    expect(typeof backend.openManualReceiptsWithPayable).toBe('function');
+    backend.memory.setOpenManualReceiptsWithPayable(scope, XP.docCx, openWithPayable);
+    return { setup, backend };
   }
 
   it('recusa (409) e não cria a segunda conta; a sugestão avisa; sem recebimento em aberto, lança normal', async () => {

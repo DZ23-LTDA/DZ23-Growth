@@ -118,7 +118,8 @@ describe('F5-E1: rotas da ordem de serviço', () => {
       .map((route) => `${route.method} ${route.path}`).sort();
     expect(registered).toEqual(Object.keys(serviceOrdersRouteAccess.routes).sort());
     // FIX-O7 (P-b): +1, GET /api/service-orders/technicians (técnicos da empresa para o formulário da OS).
-    expect(registered).toHaveLength(18);
+    // FIX-O11C: +1, PATCH /api/service-orders/checklist-templates/:id (editar, reordenar, desativar o modelo de checklist).
+    expect(registered).toHaveLength(19);
   });
 
   it('perfil sem permissão recebe 403 antes de ler o corpo (corpo inválido, id inexistente: sempre 403)', async () => {
@@ -346,6 +347,23 @@ describe('F5-E1: rotas da ordem de serviço', () => {
     expect(templates.templates).toHaveLength(1);
     const answered = await fixture.send('tecnico-1', 'PUT', `/api/service-orders/${order.id}/checklist`, { templateId: data(template).template.id, answers: [{ itemKey: 'liga', value: true }] });
     expect([answered.statusCode, data(answered).order.checklist[0].value]).toEqual([200, true]);
+  });
+
+  it('FIX-O11C: PATCH do modelo edita, desativa e reativa; "só os seus" recebe 403; corpo fora das regras → 400/422', async () => {
+    const fixture = await buildFixture();
+    const created = data(await fixture.send('admin-1', 'POST', '/api/service-orders/checklist-templates', { name: 'Entrada SINTETICO', items: [{ key: 'liga', label: 'Liga?', type: 'sim_nao' }] })).template;
+    const edited = await fixture.send('admin-1', 'PATCH', `/api/service-orders/checklist-templates/${created.id}`, {
+      name: 'Entrada nova SINTETICO', items: [{ key: 'obs', label: 'Observação', type: 'texto', required: true }, { key: 'liga', label: 'Liga?', type: 'sim_nao' }],
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(data(edited).template).toMatchObject({ id: created.id, name: 'Entrada nova SINTETICO', active: true });
+    expect(data(edited).template.items.map((item: { key: string; required: boolean }) => [item.key, item.required])).toEqual([['obs', true], ['liga', false]]);
+    expect(data(await fixture.send('admin-1', 'PATCH', `/api/service-orders/checklist-templates/${created.id}`, { active: false })).template.active).toBe(false);
+    expect(data(await fixture.send('tecnico-1', 'GET', '/api/service-orders/checklist-templates')).templates[0].active).toBe(false);
+    expect((await fixture.send('tecnico-1', 'PATCH', `/api/service-orders/checklist-templates/${created.id}`, { active: true })).statusCode).toBe(403);
+    expect((await fixture.send('admin-1', 'PATCH', `/api/service-orders/checklist-templates/${created.id}`, { extra: 1 })).statusCode).toBe(400);
+    expect((await fixture.send('admin-1', 'PATCH', `/api/service-orders/checklist-templates/${created.id}`, {})).statusCode).toBe(422);
+    expect((await fixture.send('admin-1', 'PATCH', '/api/service-orders/checklist-templates/00000000-0000-4000-8000-000000000000', { active: true })).statusCode).toBe(422);
   });
 });
 

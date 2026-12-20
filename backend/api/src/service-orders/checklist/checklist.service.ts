@@ -17,6 +17,7 @@ import type {
   ChecklistTemplate,
   ChecklistTemplateInput,
   ChecklistTemplateItem,
+  ChecklistTemplateUpdate,
   ServiceOrderContext,
   ServiceOrderDetail,
 } from '../service-order.types.js';
@@ -28,21 +29,30 @@ function templateView(row: TemplateRow): ChecklistTemplate {
   return { id: row.id, name: row.name, active: row.active, items: row.items.map((item) => ({ ...item })), createdAt: row.createdAt };
 }
 
-function prepareTemplate(input: ChecklistTemplateInput): { name: string; items: ChecklistTemplateItem[] } {
-  const invalid = () => new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
-  const name = typeof input?.name === 'string' ? input.name.trim() : '';
-  if (name.length < 1 || name.length > 120 || !Array.isArray(input.items) || input.items.length < 1 || input.items.length > 100) throw invalid();
+const invalidTemplate = () => new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
+
+function prepareName(value: unknown): string {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (name.length < 1 || name.length > 120) throw invalidTemplate();
+  return name;
+}
+
+function prepareItems(value: ChecklistTemplateInput['items'] | undefined): ChecklistTemplateItem[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 100) throw invalidTemplate();
   const keys = new Set<string>();
-  const items = input.items.map((item) => {
+  return value.map((item) => {
     const label = typeof item?.label === 'string' ? item.label.trim() : '';
     if (typeof item?.key !== 'string' || !KEY_PATTERN.test(item.key) || keys.has(item.key) || label.length < 1 || label.length > 200
-      || !(CHECKLIST_ITEM_TYPES as readonly string[]).includes(item.type)) {
-      throw invalid();
+      || !(CHECKLIST_ITEM_TYPES as readonly string[]).includes(item.type) || (item.required !== undefined && typeof item.required !== 'boolean')) {
+      throw invalidTemplate();
     }
     keys.add(item.key);
-    return { key: item.key, label, type: item.type as ChecklistItemType };
+    return { key: item.key, label, type: item.type as ChecklistItemType, required: item.required === true };
   });
-  return { name, items };
+}
+
+function prepareTemplate(input: ChecklistTemplateInput): { name: string; items: ChecklistTemplateItem[] } {
+  return { name: prepareName(input?.name), items: prepareItems(input?.items) };
 }
 
 function answerValue(type: ChecklistItemType, value: unknown): boolean | string {
@@ -78,6 +88,30 @@ export class ServiceOrderChecklistService<Tx> {
     });
   }
 
+  /**
+   * FIX-O11C: edita o modelo (nome e/ou itens e/ou ativo). Cadastro da empresa: "só os seus" → 403. Itens trocados não mexem nas
+   * respostas já dadas (guardam o rótulo e o tipo do momento); modelo desativado não recebe resposta nova, mas continua na lista.
+   */
+  async updateTemplate(ctx: ServiceOrderContext, templateId: string, input: ChecklistTemplateUpdate): Promise<ChecklistTemplate> {
+    if (ctx.ownOnly) throw new ServiceOrderError('ACCESS_OWN_ONLY');
+    if (!input || (input.name === undefined && input.items === undefined && input.active === undefined)) throw invalidTemplate();
+    if (input.active !== undefined && typeof input.active !== 'boolean') throw invalidTemplate();
+    const name = input.name === undefined ? undefined : prepareName(input.name);
+    const items = input.items === undefined ? undefined : prepareItems(input.items);
+    return this.core.transaction(ctx, async (tx) => {
+      const current = await this.core.repository.findTemplate(tx, ctx, templateId);
+      if (!current) throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
+      const next: TemplateRow = { ...current, name: name ?? current.name, items: items ?? current.items, active: input.active ?? current.active };
+      await this.core.repository.updateTemplate(tx, ctx, next, ctx.actorId, this.core.now());
+      await ctx.audit({
+        action: 'service_orders.checklist_template_updated', resource: 'service_orders', recordId: next.id,
+        summary: 'Modelo de checklist de ordem de serviço alterado.',
+        before: { active: current.active, itemCount: current.items.length }, after: { active: next.active, itemCount: next.items.length },
+      }, tx);
+      return templateView(next);
+    });
+  }
+
   async listTemplates(ctx: ServiceOrderContext): Promise<ChecklistTemplate[]> {
     return this.core.transaction(ctx, async (tx) => (await this.core.repository.listTemplates(tx, ctx)).map(templateView));
   }
@@ -96,7 +130,12 @@ export class ServiceOrderChecklistService<Tx> {
       }
       if (!isEditableStatus(row.status)) throw new ServiceOrderError('SERVICE_ORDER_NOT_EDITABLE', { status: row.status });
       const template = await this.core.repository.findTemplate(tx, ctx, input.templateId);
-      if (!template) throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
+      if (!template || !template.active) throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
+      // Item obrigatório: o que já foi respondido neste modelo somado ao que chega agora precisa cobrir todos.
+      const answered = new Set((await this.core.repository.listAnswers(tx, ctx, row.id)).filter((existing) => existing.templateId === template.id).map((existing) => existing.itemKey));
+      for (const answer of input.answers) answered.add(answer.itemKey);
+      const missing = template.items.find((item) => item.required && !answered.has(item.key));
+      if (missing) throw new ServiceOrderError('SERVICE_ORDER_CHECKLIST_ANSWER_INVALID', { itemKey: missing.key, required: true });
       const at = this.core.now();
       const rows = input.answers.map((answer): AnswerRow => {
         const item = template.items.find((candidate) => candidate.key === answer.itemKey);

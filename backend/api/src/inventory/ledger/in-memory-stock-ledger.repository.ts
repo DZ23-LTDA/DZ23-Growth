@@ -445,7 +445,8 @@ export class InMemoryStockLedgerRepository implements StockLedgerRepository<unkn
           blockedMilli: row.blockedMilli, companyQtyMilli: company.qtyMilli, companyValueCents: company.valueCents, costUnknown: company.costUnknown, minStockMilli: company.minStockMilli,
         };
       })
-      .filter((row) => !filter.belowMinimum || (row.minStockMilli !== null && row.companyQtyMilli <= row.minStockMilli))
+      .filter((row) => !filter.belowMinimum || filter.belowMinimumExempt === 'all' || (filter.belowMinimumExempt ?? []).includes(row.productId)
+        || (row.minStockMilli !== null && row.companyQtyMilli <= row.minStockMilli))
       .sort((left, right) => left.productName.localeCompare(right.productName) || left.productId.localeCompare(right.productId)
         || left.locationCode.localeCompare(right.locationCode) || left.locationId.localeCompare(right.locationId)
         || (left.expiresOn === right.expiresOn ? 0 : left.expiresOn === null ? 1 : right.expiresOn === null ? -1 : left.expiresOn.localeCompare(right.expiresOn))

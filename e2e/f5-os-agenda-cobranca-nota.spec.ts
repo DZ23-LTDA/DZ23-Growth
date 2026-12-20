@@ -3,7 +3,6 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   F5_ENABLED,
   F5_SKIP_REASON,
-  api,
   asF4,
   brDate,
   closeActors,
@@ -76,11 +75,24 @@ test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento →
       await createService(owner, SERVICE);
       await createService(owner, LABOR);
       await createCompanyCustomer(owner);
-      // Não há tela para criar o modelo de checklist (só a API da F5-E): registrado no README da J2.
-      const template = await api(owner, "POST", "/api/service-orders/checklist-templates", {
-        name: "Revisão de notebook SINTETICO", items: [{ key: "liga", label: "Equipamento liga", type: "sim_nao" }, { key: "limpeza", label: "Limpeza feita", type: "sim_nao" }],
-      });
-      expect(template.status, JSON.stringify(template.error ?? {})).toBeLessThan(300);
+      // JUNCAO-O11: o modelo de checklist pela tela (FIX-O11C, Ordens de serviço › Modelos de checklist), com um item obrigatório;
+      // desativar e reativar pela mesma tela (nada é apagado).
+      await openRoute(owner, "/dashboard/ordens-de-servico");
+      await owner.getByRole("link", { name: "Modelos de checklist" }).or(owner.getByRole("button", { name: "Modelos de checklist" })).first().click();
+      await expect(owner).toHaveURL(/\/dashboard\/ordens-de-servico\/modelos-de-checklist$/u);
+      await owner.getByRole("button", { name: "Novo modelo" }).click();
+      const form = owner.getByRole("form", { name: "Novo modelo de checklist" });
+      await form.getByLabel("Nome do modelo").fill("Revisão de notebook SINTETICO");
+      await form.getByLabel("Texto do item 1").fill("Equipamento liga");
+      await form.getByLabel("Item 1 é obrigatório").check();
+      await form.getByRole("button", { name: "Adicionar item" }).click();
+      await form.getByLabel("Texto do item 2").fill("Limpeza feita");
+      await form.getByRole("button", { name: "Salvar modelo" }).click();
+      const saved = owner.getByRole("list", { name: "Modelos de checklist" }).getByRole("listitem", { name: "Revisão de notebook SINTETICO" });
+      await expect(saved).toContainText("2 itens");
+      await saved.getByRole("button", { name: "Desativar Revisão de notebook SINTETICO" }).click();
+      await saved.getByRole("button", { name: "Reativar Revisão de notebook SINTETICO" }).click();
+      await expect(saved.getByRole("button", { name: "Desativar Revisão de notebook SINTETICO" })).toBeVisible();
     });
 
     let orderNumber = "";

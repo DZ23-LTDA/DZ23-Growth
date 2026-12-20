@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -28,7 +28,8 @@ export interface OpenManualReceiptPanelProps {
 export function OpenManualReceiptPanel({ receivedDocumentId, info, onLinked, onDismissed }: OpenManualReceiptPanelProps) {
   const link = useLinkReceiptNote();
   const dismiss = useDismissReceiptNote();
-  const keeper = useRef(createIdempotencyKeeper("compra-vinculo"));
+  // JUNCAO-O11 (triagem O10, T11): um guardião só, criado uma vez (antes `useRef(criar())` criava e descartava um a cada render).
+  const [keeper] = useState(() => createIdempotencyKeeper("compra-vinculo"));
   const [error, setError] = useState<PurchaseErrorInfo | null>(null);
   const [asking, setAsking] = useState(false);
   const busy = link.isPending || dismiss.isPending;
@@ -36,8 +37,8 @@ export function OpenManualReceiptPanel({ receivedDocumentId, info, onLinked, onD
   const linkTo = async (receiptId: string) => {
     setError(null);
     try {
-      await link.mutateAsync({ receiptId, receivedDocumentId, idempotencyKey: keeper.current.keyFor(`${receiptId}|${receivedDocumentId}`) });
-      keeper.current.reset();
+      await link.mutateAsync({ receiptId, receivedDocumentId, idempotencyKey: keeper.keyFor(`${receiptId}|${receivedDocumentId}`) });
+      keeper.reset();
       toast.success("Nota ligada ao recebimento. Nada entrou de novo no estoque e a conta a pagar é a do recebimento.");
       onLinked();
     } catch (failure) {

@@ -386,7 +386,7 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
       keys.add(item.effectKey);
     }
 
-    /* ---- 0. leituras (sem trava): catálogo, depósitos, lotes e originais ---- */
+    /* ---- 0. leituras (sem trava): catálogo (relido sob a T3 — JUNCAO-O11), depósitos, lotes e originais ---- */
     const products = await this.repository.loadProducts(tx, scope, items.map((item) => item.productId));
     for (const item of items) {
       const product = products.get(item.productId);
@@ -448,6 +448,20 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
 
     /* ---- T3 empresa → T4 unidade → T5 depósito × lote ---- */
     const companyRows = await this.repository.lockCompanyStock(tx, scope, actorId, [...new Set(items.map((item) => item.productId))].map((id) => products.get(id)!));
+    // JUNCAO-O11 (risco da FIX-O11B, REQ-F5-023): as marcas de lote/validade lidas no passo 0 (sem trava) são RELIDAS com a T3
+    // travada. A edição do cadastro trava o item FOR UPDATE e a T3 existente antes de conferir o saldo e gravar as marcas; a T3
+    // que ainda não existe é criada aqui com a FK para o item (KEY SHARE implícito), que espera a edição. Ou este lançamento esperou
+    // a edição terminar e a releitura (comando novo em READ COMMITTED) vê a marca nova — mudou → recusa 409
+    // INVENTORY_CONCURRENT_UPDATE, nada gravado, e a nova tentativa segue a regra nova —, ou a edição espera este lançamento e
+    // confere o saldo que ele gravou. Sem trava explícita no item (a 1ª versão, FOR KEY SHARE, deu impasse com C4/PDV/OS).
+    const fresh = await this.repository.loadProducts(tx, scope, [...companyRows.keys()]);
+    for (const productId of companyRows.keys()) {
+      const before = products.get(productId);
+      const now = fresh.get(productId);
+      if (!before || !now || now.tracksLots !== before.tracksLots || now.tracksExpiry !== before.tracksExpiry || now.type !== before.type) {
+        throw new InventoryLedgerError('INVENTORY_CONCURRENT_UPDATE', 'O controle de lote ou de validade do produto mudou durante o lançamento. Tente de novo: o lançamento segue a regra nova.', { productId });
+      }
+    }
     // Empresa = Σ depósitos (ADR-0007 §2.12 (1)), conferido com T3 travado: quem muda o saldo pelo razão trava T3 antes.
     // Divergência (gravação pelo caminho antigo depois da abertura) NÃO entra na corrente: o próximo movimento herdaria
     // valor/quantidade velhos e o custo médio sairia errado. Recusa e manda conferir (nada é gravado).

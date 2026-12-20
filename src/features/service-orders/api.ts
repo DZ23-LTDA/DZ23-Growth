@@ -145,12 +145,29 @@ export interface ServiceOrderResult {
   replayed: boolean;
 }
 
+export type ChecklistItemType = "sim_nao" | "texto" | "numero";
+
+export interface ChecklistTemplateItem {
+  key: string;
+  label: string;
+  type: ChecklistItemType;
+  /** Item obrigatório: o servidor recusa salvar o checklist da OS sem uma resposta para ele. Ausente = não obrigatório. */
+  required?: boolean;
+}
+
 export interface ChecklistTemplate {
   id: string;
   name: string;
   active: boolean;
-  items: Array<{ key: string; label: string; type: "sim_nao" | "texto" | "numero" }>;
+  items: ChecklistTemplateItem[];
 }
+
+/** Corpo de criar/editar o modelo: a ordem do vetor é a ordem da tela; editar aceita só o que mudou (nome, itens e/ou ativo). */
+export interface ChecklistTemplateBody {
+  name: string;
+  items: ChecklistTemplateItem[];
+}
+export type ChecklistTemplatePatch = Partial<ChecklistTemplateBody> & { active?: boolean };
 
 export interface AcceptancePreview {
   orderId: string;
@@ -441,6 +458,14 @@ export async function cancelServiceOrder(id: string, input: { reason: string; ex
 export async function listChecklistTemplates(): Promise<ChecklistTemplate[]> {
   const data = unwrap<{ templates?: ChecklistTemplate[] }>(await api.get("/api/service-orders/checklist-templates", QUIET));
   return Array.isArray(data?.templates) ? data.templates : [];
+}
+
+export async function createChecklistTemplate(body: ChecklistTemplateBody): Promise<ChecklistTemplate> {
+  return unwrap<{ template: ChecklistTemplate }>(await api.post("/api/service-orders/checklist-templates", body, QUIET)).template;
+}
+
+export async function updateChecklistTemplate(id: string, patch: ChecklistTemplatePatch): Promise<ChecklistTemplate> {
+  return unwrap<{ template: ChecklistTemplate }>(await api.patch(`/api/service-orders/checklist-templates/${enc(id)}`, patch, QUIET)).template;
 }
 
 export async function answerChecklist(id: string, body: { templateId: string; answers: Array<{ itemKey: string; value: boolean | string }>; expectedVersion: number }): Promise<ServiceOrder> {

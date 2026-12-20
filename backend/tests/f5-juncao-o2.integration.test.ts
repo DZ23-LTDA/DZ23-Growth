@@ -151,7 +151,7 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
     const failures: string[] = [];
     const sold = { company: 0, unit: 0 };
     const manual = { company: 0, unit: 0 };
-    let approvedCards = 0;
+    let approvedOrUndoneCards = 0;
     const heldByCard: Partial<Record<RaceMode, number>> = {};
     const tolerated = new Map<string, number>();
     const modes = new Map<string, number>();
@@ -189,8 +189,13 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
       // 409 POS_SHIFT_HAS_OPEN_CARD_CHARGES. As cobranças desta corrida são AVULSAS de propósito: quando a guarda segura o
       // fechamento, a pessoa do caixa desfaz cada uma na maquininha (simulador) e fecha de novo (até 5 vezes: na rodada
       // simultânea outra cobrança pode entrar entre o desfazer e o fechar).
+      // JUNCAO-O11 (triagem O10, T10-3): a guarda também segura a INCERTA — ela é reconsultada na maquininha (vira aprovada ou
+      // negada) e, aprovada, desfeita; sem isso a corrida podia gastar as 5 tentativas com uma incerta parada.
       const undoLooseCharges = async () => {
-        for (const charge of await tef.list(ctx.scope, { shiftId: register.id, ownerId: null, limit: 200 })) {
+        for (const listed of await tef.list(ctx.scope, { shiftId: register.id, ownerId: null, limit: 200 })) {
+          if (listed.saleId !== null || (listed.status !== 'aprovada' && listed.status !== 'pendente' && listed.status !== 'incerta')) continue;
+          if (listed.status === 'incerta') await tef.check(ctx, listed.id).catch(() => undefined);
+          const charge = listed.status === 'incerta' ? await tef.get(ctx.scope, listed.id, null) : listed;
           if (charge.saleId !== null || (charge.status !== 'aprovada' && charge.status !== 'pendente')) continue;
           await tef.cancel(ctx, charge.id, { reason: 'Cobrança avulsa da corrida SINTETICO', idempotencyKey: `juncao-o2-desfazer-${charge.id}-${randomUUID()}` });
         }
@@ -254,20 +259,20 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
       }
 
       // O turno fechou e tudo o que foi gravado nele entrou ANTES do fechamento (nada caiu em turno fechado).
-      const [shift] = await adminRows<{ status: string; sales: number; late_sales: number; cards: number; approved: number; late_cards: number }>(
+      const [shift] = await adminRows<{ status: string; sales: number; late_sales: number; cards: number; approved_or_undone: number; late_cards: number }>(
         `SELECT r.status,
                 (SELECT count(*)::int FROM public.pos_sales s WHERE s.register_id = r.id AND s.status = 'concluida') AS sales,
                 (SELECT count(*)::int FROM public.pos_sales s WHERE s.register_id = r.id AND s.created_at > r.closed_at) AS late_sales,
                 (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id) AS cards,
-                (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id AND c.status IN ('aprovada', 'cancelada')) AS approved,
+                (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id AND c.status IN ('aprovada', 'cancelada')) AS approved_or_undone,
                 (SELECT count(*)::int FROM public.pos_card_transactions c WHERE c.register_id = r.id AND c.created_at > r.closed_at) AS late_cards
            FROM public.pos_cash_registers r WHERE r.id = $1`, [register.id]);
       expect(['fechado', 'divergente'], `rodada ${round}`).toContain(shift!.status);
       expect({ sales: shift!.sales, lateSales: shift!.late_sales, cards: shift!.cards, lateCards: shift!.late_cards }, `rodada ${round}`)
         .toEqual({ sales: salesOk, lateSales: 0, cards: cardsOk, lateCards: 0 });
-      // `approved` conta as aprovadas e as desfeitas antes do fechamento (cancelada = aprovada e depois desfeita: tef.cancel só
+      // `approved_or_undone` (JUNCAO-O11, T10-4: o nome diz o que conta) soma as aprovadas e as desfeitas antes do fechamento (cancelada = aprovada e depois desfeita: tef.cancel só
       // desfaz aprovada/pendente com referência da maquininha).
-      approvedCards += shift!.approved;
+      approvedOrUndoneCards += shift!.approved_or_undone;
       // Dinheiro esperado do fechamento = inicial + dinheiro das vendas gravadas no turno (sem troco nem sangria aqui).
       const [cash] = await adminRows<{ expected: string; informed: string }>(
         `SELECT expected_cents::text AS expected, informed_cents::text AS informed FROM public.pos_shift_closing_lines
@@ -311,12 +316,12 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
 
     // A corrida precisa ter PROVADO algo: venda gravada, cobrança aprovada e recusa tolerada (senão reprova).
     const toleratedCount = [...tolerated.values()].reduce((total, value) => total + value, 0);
-    assertRaceProvedSomething({ soldUnits: sold.company + sold.unit, approvedCards, tolerated: toleratedCount, rounds: ROUNDS + 1 });
+    assertRaceProvedSomething({ soldUnits: sold.company + sold.unit, approvedCards: approvedOrUndoneCards, tolerated: toleratedCount, rounds: ROUNDS + 1 });
     // Registro do que foi recusado de propósito (venda/cobrança depois do fechamento), para o relatório.
     const report = process.env.F5_JUNCAO_O2_REPORT;
     if (report) {
       writeFileSync(report, `${JSON.stringify({
-        rounds: ROUNDS, unitRound: 1, modes: Object.fromEntries(modes), sold, manual, approvedCards, heldByCard, finalStock: { company: expectedCompany, unit: expectedUnit },
+        rounds: ROUNDS, unitRound: 1, modes: Object.fromEntries(modes), sold, manual, approvedOrUndoneCards, heldByCard, finalStock: { company: expectedCompany, unit: expectedUnit },
         expectedRefusals: Object.fromEntries(tolerated),
       }, null, 1)}\n`);
     }

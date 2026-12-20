@@ -64,6 +64,9 @@ const itemFields = {
   variants: z.array(variantSchema).max(500).optional(),
   kit: kitSchema.nullable().optional(),
   active: z.boolean().optional(),
+  // FIX-O11B (ADR-0007 §2.7): controle de lote e de validade (só produto; validade exige lote).
+  tracksLots: z.boolean().optional(),
+  tracksExpiry: z.boolean().optional(),
 };
 
 export const createCatalogItemBodySchema = z.object({ ...itemFields, idempotencyKey: idempotencyKeySchema }).strict();
@@ -148,7 +151,8 @@ const common = {
 const writeErrors = {
   ...common,
   404: errorEnvelope(404, ['CATALOG_ITEM_NOT_FOUND', 'CATEGORY_NOT_FOUND'], 'Item ou categoria não encontrado nesta empresa'),
-  409: errorEnvelope(409, ['SKU_DUPLICATE', 'CATALOG_ITEM_IN_USE', 'VARIANT_IN_USE', 'CATALOG_ITEM_ID_TAKEN', 'CATEGORY_DUPLICATE', 'CATEGORY_IN_USE', 'CATEGORY_CYCLE', 'PRICE_ADJUSTMENT_STALE', 'PRICE_ADJUSTMENT_EXPIRED'], 'Conflito com o que já está gravado'),
+  409: errorEnvelope(409, ['SKU_DUPLICATE', 'CATALOG_ITEM_IN_USE', 'VARIANT_IN_USE', 'CATALOG_ITEM_ID_TAKEN', 'CATEGORY_DUPLICATE', 'CATEGORY_IN_USE', 'CATEGORY_CYCLE', 'PRICE_ADJUSTMENT_STALE', 'PRICE_ADJUSTMENT_EXPIRED',
+    'LOT_CONTROL_STOCK_WITHOUT_LOT', 'LOT_CONTROL_LOTS_WITH_STOCK', 'EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY'], 'Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade)'),
   422: errorEnvelope(422, ['CATALOG_ITEM_INVALID', 'FISCAL_CODE_UNKNOWN', 'TYPE_IMMUTABLE', 'VARIANT_NOT_FOUND', 'CATEGORY_INVALID', 'CATEGORY_NOT_FOUND', 'PRICE_ADJUSTMENT_INVALID', 'PRICE_ADJUSTMENT_NEGATIVE', 'PRICE_ADJUSTMENT_OUT_OF_RANGE', 'PRICE_ADJUSTMENT_TOO_LARGE'], 'Regra do catálogo ou código fiscal fora da tabela oficial'),
   503: errorEnvelope(503, ['AUDIT_WRITE_FAILED', 'CATALOG_FISCAL_UNAVAILABLE'], 'A trilha de auditoria ou a tabela fiscal não respondeu; nada foi gravado'),
 } as const;
@@ -160,7 +164,15 @@ const ITEM_FIELDS_DOC = 'Corpo: type (produto | servico | kit), format (simples 
   + 'conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 ("01.07"), cTribNac (só serviço: código de tributação nacional, "01.07.01" ou 6 dígitos, '
   + 'conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg ("0.25"), '
   + 'variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components '
-  + '[{ componentItemId, componentVariantId?, quantity ("2"), unitPriceCents }] }, active.';
+  + '[{ componentItemId, componentVariantId?, quantity ("2"), unitPriceCents }] }, active, tracksLots e tracksExpiry (FIX-O11B, ADR-0007 §2.7: '
+  + 'só produto controla lote — entrada exige lote, saída sem lote sai por FEFO; tracksExpiry exige tracksLots — o lote exige validade; '
+  + 'fora disso 422 CATALOG_ITEM_INVALID com LOT_CONTROL_PRODUCT_ONLY ou EXPIRY_REQUIRES_LOT_CONTROL; padrão falso).';
+
+/** FIX-O11B: o que a edição confere no estoque ao mudar as marcas de lote/validade (409, nada gravado). */
+const INVENTORY_CONTROL_DOC = ' Mudar tracksLots/tracksExpiry confere o estoque do item e das variações, com o saldo travado: ligar o lote com saldo '
+  + 'sem lote → 409 LOT_CONTROL_STOCK_WITHOUT_LOT; desligar o lote com saldo em lote → 409 LOT_CONTROL_LOTS_WITH_STOCK '
+  + '(details.lotsWithStock); exigir validade com lote com saldo e sem validade → 409 EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY '
+  + '(details.lotCodes); details.field aponta o campo. A trilha (catalog.item.update) grava o antes e o depois.';
 
 /** F5-J2D (triagem I2, R-F5-08): o custo cadastrado só sai para quem pode ver custo; para os outros a chave some. */
 const COST_DOC = ' Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, '
@@ -183,7 +195,7 @@ export const catalogRouteSchemas = {
   updateItem: {
     tags, security,
     summary: 'Altera item do catálogo',
-    description: `Atualização parcial dos campos de ${ITEM_FIELDS_DOC} variants, kit e fiscal, quando vêm, substituem o conjunto inteiro. Só o código fiscal que mudou é reconferido. Exige produtos: editar.`,
+    description: `Atualização parcial dos campos de ${ITEM_FIELDS_DOC} variants, kit e fiscal, quando vêm, substituem o conjunto inteiro. Só o código fiscal que mudou é reconferido.${INVENTORY_CONTROL_DOC} Exige produtos: editar.`,
     response: writeErrors,
   },
   deleteItem: { tags, security, summary: 'Exclui item do catálogo (409 se em uso: inative)', description: 'Exige produtos: excluir. 204 sem corpo.', response: writeErrors },

@@ -174,7 +174,8 @@ export interface ShiftGuardReport {
   cards?: OpenCardCharges;
 }
 
-export interface OpenCardCharges { approvedWithoutSale: number; pendente: number; incerta: number }
+/** JUNCAO-O11 (triagem O10, T8 a): `ids` = as cobranças em aberto (ordem de id) — entram na prévia de forçar o fechamento. */
+export interface OpenCardCharges { approvedWithoutSale: number; pendente: number; incerta: number; ids: string[] }
 
 /* ------------------------------------------------------------------------------------------------
  * Contexto de quem age

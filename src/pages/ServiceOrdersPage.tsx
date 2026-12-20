@@ -1,4 +1,8 @@
+import { Link } from "react-router";
+
 import { PageHeader } from "@/components/ds/PageHeader";
+import { Button } from "@/components/ui/button";
+import { CHECKLIST_TEMPLATES_PATH } from "@/features/service-orders/labels";
 import { ServiceOrdersList } from "@/features/service-orders/ServiceOrdersList";
 import { usePageTitle } from "@/hooks/usePageTitle";
 
@@ -10,7 +14,11 @@ export function ServiceOrdersPage() {
   usePageTitle("Ordens de serviço");
   return (
     <div className="space-y-4">
-      <PageHeader title="Ordens de serviço" description="Abra a OS, registre fotos e horas, colha o aceite do cliente e fature." />
+      <PageHeader
+        title="Ordens de serviço"
+        description="Abra a OS, registre fotos e horas, colha o aceite do cliente e fature."
+        actions={<Button asChild variant="outline"><Link to={CHECKLIST_TEMPLATES_PATH}>Modelos de checklist</Link></Button>}
+      />
       <ServiceOrdersList />
     </div>
   );

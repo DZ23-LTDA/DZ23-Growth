@@ -109,3 +109,68 @@ describe('F5-E1: checklist da OS', () => {
     expect(await codeOf(module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'liga', value: true }] }))).toBe('SERVICE_ORDER_NOT_EDITABLE');
   });
 });
+
+/*
+ * FIX-O11C (REQ-F5-081): tela de modelos de checklist — o servidor passa a editar, reordenar (a ordem dos itens é a do vetor),
+ * desativar e reativar o modelo, e a ter item obrigatório. Modelo desativado não recebe resposta nova; as respostas já dadas
+ * guardam o rótulo e o tipo do momento.
+ */
+describe('FIX-O11C: editar, reordenar, desativar o modelo e item obrigatório', () => {
+  it('edita nome e itens (a ordem do vetor é a ordem da tela) e guarda o obrigatório; o item sem "required" não é obrigatório', async () => {
+    const { module, ctx } = fixture();
+    const created = await module.checklist.createTemplate(ctx(), { name: 'Entrada SINTETICO', items: [{ key: 'a', label: 'A', type: 'texto' }, { key: 'b', label: 'B', type: 'sim_nao', required: true }] });
+    expect(created.items).toEqual([{ key: 'a', label: 'A', type: 'texto', required: false }, { key: 'b', label: 'B', type: 'sim_nao', required: true }]);
+    const updated = await module.checklist.updateTemplate(ctx(), created.id, {
+      name: '  Entrada nova SINTETICO ', items: [{ key: 'b', label: 'B', type: 'sim_nao', required: true }, { key: 'a', label: 'A2', type: 'texto', required: false }, { key: 'c', label: 'C', type: 'numero' }],
+    });
+    expect(updated).toMatchObject({ id: created.id, name: 'Entrada nova SINTETICO', active: true });
+    expect(updated.items.map((item) => item.key)).toEqual(['b', 'a', 'c']);
+    expect((await module.checklist.listTemplates(ctx()))[0]!.items.map((item) => item.label)).toEqual(['B', 'A2', 'C']);
+  });
+
+  it('desativa e reativa sem mexer nos itens; o modelo continua na lista com active false', async () => {
+    const { module, ctx } = fixture();
+    const created = await module.checklist.createTemplate(ctx(), template);
+    const off = await module.checklist.updateTemplate(ctx(), created.id, { active: false });
+    expect(off).toMatchObject({ active: false, name: template.name });
+    expect(off.items).toHaveLength(3);
+    expect((await module.checklist.listTemplates(ctx())).map((row) => row.active)).toEqual([false]);
+    expect((await module.checklist.updateTemplate(ctx(), created.id, { active: true })).active).toBe(true);
+  });
+
+  it('edição inválida (vazia, sem itens, chave repetida, active não booleano) → 422; modelo alheio ou inexistente → 422 NOT_FOUND; "só os seus" → 403', async () => {
+    const { module, ctx } = fixture();
+    const created = await module.checklist.createTemplate(ctx(), template);
+    const foreign = await module.checklist.createTemplate(ctx('dono-1', { scope: OTHER }), template);
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, {}))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, { items: [] }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, { items: [template.items[0]!, template.items[0]!] }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, { name: ' ' }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, { active: 'nao' as unknown as boolean }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), created.id, { items: [{ key: 'a', label: 'A', type: 'texto', required: 'sim' as unknown as boolean }] }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID');
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), foreign.id, { active: false }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
+    expect(await codeOf(module.checklist.updateTemplate(ctx(), 'nao-e-uuid', { active: false }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
+    expect(await codeOf(module.checklist.updateTemplate(ctx('tecnico-1', { ownOnly: true }), created.id, { active: false }))).toBe('ACCESS_OWN_ONLY');
+  });
+
+  it('modelo desativado não recebe resposta nova (422 NOT_FOUND); as respostas já dadas ficam', async () => {
+    const { module, ctx } = fixture();
+    const created = await module.checklist.createTemplate(ctx(), template);
+    const { order } = await module.orders.open(ctx(), { customerPartyId: CUSTOMER, reportedIssue: 'Defeito SINTETICO' }, 'chave-checklist-0010-sintetico');
+    await module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'liga', value: true }] });
+    await module.checklist.updateTemplate(ctx(), created.id, { active: false });
+    expect(await codeOf(module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'liga', value: false }] }))).toBe('SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND');
+    expect((await module.orders.get(ctx(), order.id)).checklist).toHaveLength(1);
+  });
+
+  it('item obrigatório: o servidor recusa salvar o modelo na OS sem ele (somando o que já foi respondido); item removido do modelo não trava', async () => {
+    const { module, ctx } = fixture();
+    const created = await module.checklist.createTemplate(ctx(), { name: 'Com obrigatório SINTETICO', items: [{ key: 'liga', label: 'Liga?', type: 'sim_nao', required: true }, { key: 'obs', label: 'Observação', type: 'texto' }] });
+    const { order } = await module.orders.open(ctx(), { customerPartyId: CUSTOMER, reportedIssue: 'Defeito SINTETICO' }, 'chave-checklist-0011-sintetico');
+    expect(await codeOf(module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'obs', value: 'riscado' }] }))).toBe('SERVICE_ORDER_CHECKLIST_ANSWER_INVALID');
+    await module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'liga', value: true }] });
+    // Já respondido antes: responder só a observação depois vale.
+    const later = await module.checklist.answer(ctx(), order.id, { templateId: created.id, answers: [{ itemKey: 'obs', value: 'riscado' }] });
+    expect(later.checklist.map((row) => row.itemKey)).toEqual(['liga', 'obs']);
+  });
+});

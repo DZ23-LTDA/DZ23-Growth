@@ -1,11 +1,8 @@
 import { createHash, hkdfSync } from 'node:crypto';
 
-import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { averageUnitCostDisplay } from '../../../shared/src/inventory-math.js';
-import { AccessContextError } from '../access-control/access.service.js';
-import { decideAccess } from '../access-control/access-policy.js';
 import { requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
@@ -13,6 +10,7 @@ import {
   INVENTORY_LEDGER_ERROR_CODES, InMemoryInventoryReconciliationSource, InMemoryStockLedgerRepository, InventoryLedgerError, PostgresInventoryReconciliationSource,
   PostgresStockLedgerRepository, StockLedgerService, canViewInventoryCost, inventoryLedgerErrorStatus, reconcileCompanyInventory, stockRequestFingerprint,
 } from '../inventory/ledger/index.js';
+import { blindScopeFor as sharedBlindScopeFor, postgresBlindCounts } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -67,19 +65,8 @@ export function postgresInventoryV2Backend(database: DatabaseService): Inventory
   };
 }
 
-const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
-/** FIX-O10C (1B-B-04): contagens cegas ativas dos depósitos (RLS do dz23_app; só leitura). */
-export async function postgresBlindCounts(tx: LedgerSqlClient, scope: InventoryScope, locationIds: readonly string[]): Promise<Array<{ locationId: string; productIds: string[] | null }>> {
-  const ids = locationIds.filter((id) => UUID_TEXT.test(id)).map((id) => id.toLowerCase());
-  if (ids.length === 0) return [];
-  const result = await (tx as DatabaseTransaction).execute(sql`SELECT c.location_id::text AS location_id, c.product_ids::text[] AS product_ids FROM public.inventory_counts AS c
-    WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.blind AND c.status IN ('aberta', 'contando', 'em_revisao')
-      AND c.location_id = ANY(${`{${ids.join(',')}}`}::uuid[]) ORDER BY c.location_id, c.id`);
-  return (result.rows as Array<{ location_id: string; product_ids: string[] | null }>).map((row) => ({
-    locationId: String(row.location_id).toLowerCase(), productIds: row.product_ids ? row.product_ids.map((id) => String(id).toLowerCase()) : null,
-  }));
-}
+/** FIX-O10C (1B-B-04): contagens cegas ativas dos depósitos — FIX-O11A: o recorte foi para inventory-blind-count.ts (lotes, análises, rota antiga). */
+export { postgresBlindCounts };
 
 export type InMemoryInventoryV2Backend = InventoryV2Backend<unknown> & { memory: InMemoryStockLedgerRepository };
 
@@ -277,7 +264,8 @@ function blindBalance<T extends Record<string, unknown>>(hideLocation: boolean, 
 /** FIX-O10C (1B-B-04): no extrato, o saldo da empresa depois do movimento (e o valor que deixaria deduzi-lo) some. */
 function blindMovement<T extends Record<string, unknown>>(hide: boolean, item: T): T | (Partial<T> & { blindCount: true }) {
   if (!hide) return item;
-  const hidden = new Set(['resultingCompanyQtyMilli', 'resultingValueCents', 'averageUnitCost']);
+  // FIX-O11A (triagem O10, I1-a): somar entradas e saídas devolveria o saldo — a quantidade e o valor do movimento somem também.
+  const hidden = new Set(['inQtyMilli', 'outQtyMilli', 'valueCents', 'resultingCompanyQtyMilli', 'resultingValueCents', 'averageUnitCost']);
   return { ...Object.fromEntries(Object.entries(item).filter(([field]) => !hidden.has(field))) as Partial<T>, blindCount: true };
 }
 
@@ -299,31 +287,14 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     (await backend.repository.allLocations(tx, session.scope)).filter((location) => unitAllowed(request, session, permission, location.businessUnitId));
 
   /**
-   * FIX-O10C (1B-B-04): o recorte da contagem cega para quem NÃO aprova inventário. Devolve quem esconder: (depósito, produto)
-   * em contagem cega ativa, e se algum depósito está em contagem cega inteira (aí o saldo da EMPRESA também some, porque
-   * deixaria deduzir o do depósito). Quem aprova (e o dono) vê tudo: é quem confere a diferença.
+   * FIX-O10C (1B-B-04): o recorte da contagem cega para quem NÃO aprova inventário — FIX-O11A: o mesmo recorte compartilhado
+   * (inventory-blind-count.ts) das rotas de lotes, análises e da rota antiga. Quem aprova (e o dono) vê tudo.
    */
-  const blindScopeFor = async (request: FastifyRequest, session: Session, tx: unknown, locationIds: readonly string[]) => {
-    const none = { hides: (_locationId: string | null, _productId: string) => false, hidesCompany: (_productId: string) => false, active: false };
-    if (!backend.blindCounts || locationIds.length === 0) return none;
-    let approver = false;
-    try {
-      const access = await request.server.access.forRequest(request);
-      approver = access.isOwner === true || decideAccess(request.actor?.id ?? '', access, { resource: 'inventory', action: 'approve' }).allowed;
-    } catch (error) {
-      if (!(error instanceof AccessContextError)) throw error;
-    }
-    if (approver) return none;
-    const counts = await backend.blindCounts(tx, session.scope, locationIds);
-    if (counts.length === 0) return none;
-    const wholeLocations = new Set(counts.filter((count) => count.productIds === null).map((count) => count.locationId));
-    const listed = new Set(counts.flatMap((count) => (count.productIds ?? []).map((productId) => `${count.locationId}|${productId}`)));
-    const listedProducts = new Set(counts.flatMap((count) => count.productIds ?? []));
-    return {
-      active: true,
-      hides: (locationId: string | null, productId: string) => locationId !== null && (wholeLocations.has(locationId.toLowerCase()) || listed.has(`${locationId.toLowerCase()}|${productId.toLowerCase()}`)),
-      hidesCompany: (productId: string) => wholeLocations.size > 0 || listedProducts.has(productId.toLowerCase()),
-    };
+  // FIX-O11A (triagem O10, I1-b): as contagens de TODOS os depósitos da empresa (`hides` só pesa nas linhas dos visíveis).
+  const blindScopeFor = async (request: FastifyRequest, session: Session, tx: unknown, visibleLocationIds: readonly string[]) => {
+    if (visibleLocationIds.length === 0) return sharedBlindScopeFor(request, backend.blindCounts, tx, session.scope, []);
+    const all = (await backend.repository.allLocations(tx, session.scope)).map((location) => location.id);
+    return sharedBlindScopeFor(request, backend.blindCounts, tx, session.scope, all);
   };
 
   app.get('/api/inventory/v2/balances', { schema: schemas.balances, preValidation: accessFirst('view') }, async (request) => {
@@ -337,6 +308,8 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
       const page = await backend.repository.listBalances(tx, session.scope, {
         locationIds: locations.map((location) => location.id), ...(query.productId ? { productId: query.productId } : {}), ...(query.lotId ? { lotId: query.lotId } : {}),
         belowMinimum: query.belowMinimum === 'true', limit: query.pageSize, offset: (query.page - 1) * query.pageSize,
+        // FIX-O11A (triagem O10, I1-c): o filtro por quantidade não decide a presença do produto em contagem cega.
+        ...(blind.active ? { belowMinimumExempt: blind.companyHiddenProducts } : {}),
       });
       return { ...page, blind };
     });

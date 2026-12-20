@@ -299,6 +299,13 @@ export function installFake(mockedApi: OsApiMock, fake: FakeServiceOrders): void
     const forced = fake.forced.get(`POST ${path}`);
     if (forced) return forced();
     const input = body as Record<string, unknown>;
+    if (path === "/api/service-orders/checklist-templates") {
+      // FIX-O11C: o servidor guarda o modelo; `required` ausente vale "não obrigatório".
+      const items = (input.items as Array<{ key: string; label: string; type: ChecklistTemplate["items"][number]["type"]; required?: boolean }>).map((item) => ({ ...item, required: item.required === true }));
+      const template: ChecklistTemplate = { id: `ffffffff-0000-4000-8000-${String(fake.templates.length + 2).padStart(12, "0")}`, name: String(input.name), active: true, items };
+      fake.templates = [...fake.templates, template];
+      return ok({ template });
+    }
     if (path === "/api/service-orders") {
       const created = makeOrder({ id: ORDER_2_ID, number: "OS-000002", status: "aberta", version: 1, customerPartyId: String(input.customerPartyId), reportedIssue: String(input.reportedIssue), items: [], totalCents: 0 });
       fake.orders = [...fake.orders, created];
@@ -394,6 +401,18 @@ export function installFake(mockedApi: OsApiMock, fake: FakeServiceOrders): void
     fake.bodies.push({ method: "PATCH", path, body });
     const forced = fake.forced.get(`PATCH ${path}`);
     if (forced) return forced();
+    const templateId = /^\/api\/service-orders\/checklist-templates\/([^/]+)$/u.exec(path)?.[1];
+    if (templateId) {
+      const current = fake.templates.find((template) => template.id === templateId);
+      if (!current) throw apiError(422, "SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND", "Modelo de checklist não encontrado nesta empresa. Escolha um modelo da lista.");
+      const patchBody = body as Partial<Pick<ChecklistTemplate, "name" | "active" | "items">>;
+      const next: ChecklistTemplate = {
+        ...current, ...(patchBody.name === undefined ? {} : { name: patchBody.name }), ...(patchBody.active === undefined ? {} : { active: patchBody.active }),
+        ...(patchBody.items === undefined ? {} : { items: patchBody.items.map((item) => ({ ...item, required: item.required === true })) }),
+      };
+      fake.templates = fake.templates.map((template) => (template.id === next.id ? next : template));
+      return ok({ template: next });
+    }
     const order = orderOf(path);
     const input = body as Partial<ServiceOrderDetail>;
     return ok({ order: replace({ ...order, ...input, version: order.version + 1 } as ServiceOrderDetail) });

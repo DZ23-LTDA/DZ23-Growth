@@ -113,7 +113,8 @@ export function ServiceOrderDetail({ id }: { id: string }) {
     } catch (error) {
       const info = serviceOrderErrorInfo(error, "Não foi possível concluir a OS. Tente de novo.");
       const base = info.stale ? `${info.message} Atualize a página para ver a versão mais recente.` : info.message;
-      setFailure(waitingReached ? `${base} A OS ficou aguardando o aceite; clique em Concluir OS para terminar.` : base);
+      // JUNCAO-O11 (TRIAGEM-J2BE T3): com a versão vencida o estado da OS não é sabido — só a orientação de atualizar.
+      setFailure(waitingReached && !info.stale ? `${base} A OS ficou aguardando o aceite; clique em Concluir OS para terminar.` : base);
     } finally {
       busy.current = false;
     }

@@ -1,7 +1,8 @@
 import Fastify from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AccessService } from '../api/src/access-control/access.service.js';
+import { AuditViewAccess } from '../api/src/audit-trail/audit-access.js';
 import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
 import { InMemoryCatalogRepository, inMemoryCatalogBackend } from '../api/src/catalog/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
@@ -17,6 +18,7 @@ import { InMemoryAccessRepository } from './helpers/in-memory-access.repository.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessGrant, PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { AuditTrailInsertRow } from '../api/src/audit-trail/index.js';
+import type * as CostVisibility from '../api/src/inventory/ledger/cost-visibility.js';
 import '../api/src/plugins/auth.js';
 
 /*
@@ -33,6 +35,24 @@ import '../api/src/plugins/auth.js';
  *     que mostra o retrato do item com o custo antes/depois);
  *   - o corte não abre nem fecha escopo: "só os seus" continua vendo só os seus, e o item de outro dono continua 403.
  */
+/*
+ * JUNCAO-O11 (TRIAGEM-J2BE T1/T2): mutante controlado da regra de custo do catálogo. `normal` = a regra real; `nega-proprio` =
+ * uma versão mais estreita (nega `products.edit` "só os seus"), para provar que o PATCH também passa pelo corte; `falha` = a
+ * leitura lança (o caminho de falha fechada, que precisa deixar rastro no log).
+ */
+const costRule = vi.hoisted(() => ({ mode: 'normal' as 'normal' | 'nega-proprio' | 'falha' }));
+vi.mock('../api/src/inventory/ledger/cost-visibility.js', async (importOriginal) => {
+  const original = await importOriginal<typeof CostVisibility>();
+  return {
+    ...original,
+    canViewCatalogCost: (access: Parameters<typeof original.canViewCatalogCost>[0]) => {
+      if (costRule.mode === 'falha') throw new Error('leitura de acesso SINTETICA falhou');
+      if (costRule.mode === 'nega-proprio' && access?.grants.some((grant) => grant.resource === 'products' && grant.ownOnly)) return false;
+      return original.canViewCatalogCost(access);
+    },
+  };
+});
+
 const tenant = 'tenant-j2d';
 const companyA = 'company-a';
 const scopeA = { tenantId: tenant, companyId: companyA };
@@ -76,10 +96,11 @@ const NO_COST = ['caixa', 'tecnico', 'criador', 'vendedor', 'financeiro-proprio'
 
 const apps: FastifyInstance[] = [];
 afterEach(async () => {
+  costRule.mode = 'normal';
   while (apps.length) await apps.pop()!.close();
 });
 
-async function buildFixture() {
+async function buildFixture(options: { warn?: (...args: unknown[]) => void } = {}) {
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
   const custom = Object.fromEntries(Object.entries(CUSTOM).map(([name, grants]) => [name, access.addProfile(scopeA, { name, grants })]));
@@ -101,6 +122,7 @@ async function buildFixture() {
     const name = request.headers['x-test-actor'];
     const actor = typeof name === 'string' ? actors[name] : undefined;
     if (!actor) return;
+    if (options.warn) request.log.warn = options.warn as typeof request.log.warn;
     request.authenticated = true;
     request.actor = { id: actor.id, role: actor.companyRole === 'company_owner' ? 'tenant_owner' : 'operator', tenantId: tenant, companyId: companyA, companyIds: [companyA] } as FastifyRequest['actor'];
     request.membershipContext = {
@@ -131,7 +153,7 @@ async function buildFixture() {
   return { app, store, item, ownItem };
 }
 
-async function call(app: FastifyInstance, actor: string, method: 'GET' | 'POST', url: string, payload?: Record<string, unknown>) {
+async function call(app: FastifyInstance, actor: string, method: 'GET' | 'POST' | 'PATCH', url: string, payload?: Record<string, unknown>) {
   const response = await app.inject({ method, url, headers: { 'x-test-actor': actor }, ...(payload ? { payload } : {}) });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- corpo JSON livre no teste
   return { status: response.statusCode, body: response.json() as { data: any; error?: { code: string } | null }, raw: response.body };
@@ -157,8 +179,8 @@ describe('F5-J2D (I2): o catálogo devolve o custo cadastrado só a quem pode ve
     const one = await call(f.app, actor, 'GET', `/api/catalog/items/${f.item.id}`);
     expect(one.status, one.raw).toBe(200);
     expectNoCost(one.body.data.item as ItemBody, actor);
-    expect(one.raw).not.toContain('1234');
-    expect(one.raw).not.toContain('1300');
+    expect(one.raw).not.toMatch(/(?<![\w-])1234(?![\w-])/u);
+    expect(one.raw).not.toMatch(/(?<![\w-])1300(?![\w-])/u);
   });
 
   it.each(SEES_COST)('"%s" (dono, R-F5-08 ou products.edit): recebe o custo do item e da variante', async (actor) => {
@@ -192,7 +214,7 @@ describe('F5-J2D (I2): o catálogo devolve o custo cadastrado só a quem pode ve
     const foreign = await call(f.app, 'proprio', 'GET', `/api/catalog/items/${f.item.id}`);
     expect(foreign.status).toBe(403);
     expect(foreign.body.error?.code).toBe('ACCESS_OWN_ONLY');
-    expect(foreign.raw).not.toContain('1234');
+    expect(foreign.raw).not.toMatch(/(?<![\w-])1234(?![\w-])/u);
   });
 
   it('regra única com o estoque: cada perfil pronto vê o custo do catálogo se vê o do estoque, ou se edita produtos', () => {
@@ -247,11 +269,85 @@ describe('F5-J2D (I2): histórico do item do catálogo sem custo para quem não 
     expect(changes.name).toEqual(['Camiseta', 'Camiseta SINTETICA']);
   });
 
-  it.each(['dono', 'comprador', 'editor', 'leitor-financeiro'] as const)('"%s": vê o custo antes/depois no histórico', async (actor) => {
+  // JUNCAO-O11 (TRIAGEM-J2BE T6): a matriz completa de quem vê custo (estoquista também).
+  it.each(SEES_COST)('"%s": vê o custo antes/depois no histórico', async (actor) => {
     const f = await buildFixture();
     await f.store.insert(event(f.item.id));
     const response = await call(f.app, actor, 'GET', `/api/audit/records/catalog_items/${f.item.id}`);
     expect(response.status, response.raw).toBe(200);
     expect(response.body.data.items[0].changes.costPriceCents).toEqual([1000, 1234]);
+  });
+
+  it('JUNCAO-O11 (TRIAGEM-J2BE T6): "só os seus" lê o histórico do item DELE com custo; o de outro dono → 403 sem custo', async () => {
+    const f = await buildFixture();
+    await f.store.insert(event(f.ownItem.id));
+    await f.store.insert(event(f.item.id));
+    const own = await call(f.app, 'proprio', 'GET', `/api/audit/records/catalog_items/${f.ownItem.id}`);
+    expect(own.status, own.raw).toBe(200);
+    expect(own.body.data.items[0].changes.costPriceCents).toEqual([1000, 1234]);
+    const foreign = await call(f.app, 'proprio', 'GET', `/api/audit/records/catalog_items/${f.item.id}`);
+    expect(foreign.status, foreign.raw).toBe(403);
+    expect(foreign.body.error?.code).toBe('ACCESS_OWN_ONLY');
+    expect(foreign.raw).not.toMatch(/(?<![\w-])1234(?![\w-])/u);
+  });
+});
+
+describe('JUNCAO-O11 (TRIAGEM-J2BE T1): o PATCH do catálogo passa pelo mesmo corte de custo', () => {
+  it.each(['editor', 'dono'] as const)('"%s" (edita, vê custo): a resposta do PATCH traz o custo do item e da variante', async (actor) => {
+    const f = await buildFixture();
+    const patched = await call(f.app, actor, 'PATCH', `/api/catalog/items/${f.item.id}`, { name: 'Camiseta SINTETICA editada' });
+    expect(patched.status, patched.raw).toBe(200);
+    expect(patched.body.data.item.costPriceCents).toBe(1234);
+    expect(patched.body.data.item.variants[0].costPriceCents).toBe(1300);
+  });
+
+  it('"proprio" edita o item dele e recebe o custo; o de outro dono → 403 sem custo no corpo', async () => {
+    const f = await buildFixture();
+    const own = await call(f.app, 'proprio', 'PATCH', `/api/catalog/items/${f.ownItem.id}`, { name: 'Cabo SINTETICO editado' });
+    expect(own.status, own.raw).toBe(200);
+    expect(own.body.data.item.costPriceCents).toBe(400);
+    const foreign = await call(f.app, 'proprio', 'PATCH', `/api/catalog/items/${f.item.id}`, { name: 'x' });
+    expect(foreign.status).toBe(403);
+    expect(foreign.raw).not.toMatch(/(?<![\w-])1234(?![\w-])/u);
+  });
+
+  it.each(['caixa', 'tecnico', 'vendedor', 'criador'] as const)('"%s" (não edita produtos): PATCH → 403 sem custo no corpo', async (actor) => {
+    const f = await buildFixture();
+    const refused = await call(f.app, actor, 'PATCH', `/api/catalog/items/${f.item.id}`, { name: 'x' });
+    expect(refused.status, refused.raw).toBe(403);
+    expect(refused.raw).not.toMatch(/(?<![\w-])1234(?![\w-])/u);
+    expect(refused.raw).not.toMatch(/(?<![\w-])1300(?![\w-])/u);
+  });
+
+  it('mutante: se a regra deixar de dar custo a "só os seus", o PATCH do "proprio" deixa de trazer o custo (o corte vale no PATCH)', async () => {
+    const f = await buildFixture();
+    costRule.mode = 'nega-proprio';
+    const own = await call(f.app, 'proprio', 'PATCH', `/api/catalog/items/${f.ownItem.id}`, { name: 'Cabo SINTETICO mutante' });
+    expect(own.status, own.raw).toBe(200);
+    expect(own.body.data.item).not.toHaveProperty('costPriceCents');
+  });
+});
+
+describe('JUNCAO-O11 (TRIAGEM-J2BE T2): falha ao ler o acesso continua sem custo, mas deixa rastro no log', () => {
+  it('GET do item: 200 sem custo e log.warn com catalog_cost_visibility_failed (sem custo no log)', async () => {
+    const warn = vi.fn();
+    const f = await buildFixture({ warn });
+    costRule.mode = 'falha';
+    const one = await call(f.app, 'dono', 'GET', `/api/catalog/items/${f.item.id}`);
+    expect(one.status, one.raw).toBe(200);
+    expect(one.body.data.item).not.toHaveProperty('costPriceCents');
+    const events = warn.mock.calls.map((args) => (args[0] as { event?: string }).event);
+    expect(events.filter((name) => name === 'catalog_cost_visibility_failed')).toHaveLength(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/1234|1300/u);
+  });
+
+  it('AuditViewAccess: catalogCostVisibility e costVisibility → false e log.warn com o evento de cada uma', async () => {
+    const warn = vi.fn();
+    const request = { log: { warn } } as unknown as FastifyRequest;
+    const access = new AuditViewAccess({ forRequest: async () => { throw new Error('leitura SINTETICA falhou'); } });
+    expect(await access.catalogCostVisibility(request)).toBe(false);
+    expect(await access.costVisibility(request)).toBe(false);
+    expect(warn.mock.calls.map((args) => (args[0] as { event?: string }).event)).toEqual(['audit_catalog_cost_visibility_failed', 'audit_cost_visibility_failed']);
+    expect(warn.mock.calls.map((args) => (args[0] as { errorName?: string }).errorName)).toEqual(['Error', 'Error']);
   });
 });

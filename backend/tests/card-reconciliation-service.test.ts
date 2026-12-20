@@ -487,10 +487,11 @@ describe('F5-D5: rotas da conciliação de cartões', () => {
     expect([refused.statusCode, errorCode(refused.body)?.startsWith('ACCESS_')]).toEqual([403, true]);
     // Sem aceitar divergência, a mesma pessoa chega ao serviço (o casamento inexistente responde como inexistente, não 403).
     const plain = await creator.send('POST', '/api/card-reconciliation/confirm', body);
-    expect(plain.statusCode).not.toBe(403);
+    // JUNCAO-O11 (triagem O10, T10-1): o código de domínio exato (antes `not.toBe(403)` aceitava até 500).
+    expect([plain.statusCode, errorCode(plain.body)]).toEqual([404, 'CARD_RECONCILIATION_MATCH_NOT_FOUND']);
     const approver = await buildFixture(grants(['view', 'create', 'approve']));
     const allowed = await approver.send('POST', '/api/card-reconciliation/confirm', { ...body, acceptDivergence: true });
-    expect(allowed.statusCode).not.toBe(403);
+    expect([allowed.statusCode, errorCode(allowed.body)]).toEqual([404, 'CARD_RECONCILIATION_MATCH_NOT_FOUND']);
     expect(creator.events).toEqual([]);
   });
 

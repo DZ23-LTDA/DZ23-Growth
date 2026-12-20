@@ -8,6 +8,8 @@ const ERRORS = {
   SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND: { status: 422, message: 'Modelo de checklist não encontrado nesta empresa. Escolha um modelo da lista.' },
   SERVICE_ORDER_INVALID_TRANSITION: { status: 409, message: 'A ordem de serviço não pode passar para este estado agora. Veja as próximas etapas permitidas.' },
   SERVICE_ORDER_ACCEPTANCE_REQUIRED: { status: 409, message: 'A empresa exige o aceite do cliente para concluir a ordem de serviço. Colete o aceite e tente de novo.' },
+  // JUNCAO-O11 (REQ-F5-081): item obrigatório do checklist em branco impede sair da execução e concluir.
+  SERVICE_ORDER_CHECKLIST_REQUIRED_PENDING: { status: 409, message: 'Responda no checklist os itens obrigatórios antes de concluir a ordem de serviço.' },
   SERVICE_ORDER_CONTENT_CHANGED: { status: 409, message: 'A ordem de serviço mudou depois que o resumo foi mostrado ao cliente. Mostre o resumo atualizado e colete o aceite de novo.' },
   SERVICE_ORDER_CONCURRENT_UPDATE: { status: 409, message: 'Outra pessoa alterou esta ordem de serviço agora há pouco. Atualize a tela e refaça a alteração.' },
   SERVICE_ORDER_NOT_EDITABLE: { status: 409, message: 'O conteúdo da ordem de serviço só muda até a execução. Volte a ordem para execução, com o motivo, para alterar.' },
@@ -29,7 +31,7 @@ const ERRORS = {
   SERVICE_ORDER_TOTAL_INVALID: { status: 422, message: 'O total da ordem de serviço passou do limite. Divida os itens em mais de uma ordem de serviço.' },
   SERVICE_ORDER_REASON_REQUIRED: { status: 422, message: 'Informe o motivo (de 3 a 500 caracteres) para esta mudança de estado.' },
   SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID: { status: 422, message: 'Modelo de checklist fora das regras: de 1 a 100 itens, chave única (a-z, 0-9, _), rótulo e tipo sim_nao, texto ou numero.' },
-  SERVICE_ORDER_CHECKLIST_ANSWER_INVALID: { status: 422, message: 'Resposta do checklist fora das regras: sim/não para sim_nao, texto de até 1000 caracteres ou número com ponto decimal para numero, só para itens do modelo.' },
+  SERVICE_ORDER_CHECKLIST_ANSWER_INVALID: { status: 422, message: 'Resposta do checklist fora das regras: sim/não para sim_nao, texto de até 1000 caracteres ou número com ponto decimal para numero, só para itens do modelo; o item marcado como obrigatório precisa de resposta.' },
   SERVICE_ORDER_PHOTO_INVALID: { status: 422, message: 'O arquivo não é uma foto JPEG, PNG ou WebP válida (o conteúdo, o tipo e a extensão precisam bater). Envie outra foto.' },
   SERVICE_ORDER_PHOTO_TOO_LARGE: { status: 422, message: 'A foto passa de 10 MiB. Reduza a foto e envie de novo.' },
   SERVICE_ORDER_SIGNATURE_INVALID: { status: 422, message: 'A imagem do traço precisa ser um PNG válido de até 512 KiB. Peça para o cliente assinar de novo.' },

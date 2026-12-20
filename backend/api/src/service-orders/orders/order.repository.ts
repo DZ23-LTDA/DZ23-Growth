@@ -189,6 +189,8 @@ export interface ServiceOrderRepository<Tx> {
   insertTemplate(tx: Tx, scope: ServiceOrderScope, row: TemplateRow): Promise<void>;
   listTemplates(tx: Tx, scope: ServiceOrderScope): Promise<TemplateRow[]>;
   findTemplate(tx: Tx, scope: ServiceOrderScope, id: string): Promise<TemplateRow | null>;
+  /** FIX-O11C: grava nome, itens e ativo do modelo (a linha já vem mesclada pelo serviço). */
+  updateTemplate(tx: Tx, scope: ServiceOrderScope, row: TemplateRow, updatedBy: string, updatedAt: string): Promise<void>;
   upsertAnswers(tx: Tx, scope: ServiceOrderScope, rows: readonly AnswerRow[]): Promise<void>;
   listAnswers(tx: Tx, scope: ServiceOrderScope, orderId: string): Promise<AnswerRow[]>;
   insertAttachment(tx: Tx, scope: ServiceOrderScope, row: AttachmentRow): Promise<void>;
@@ -582,8 +584,17 @@ export class PostgresServiceOrderRepository implements ServiceOrderRepository<Da
   }
 
   private templateFrom(row: { id: string; name: string; active: boolean; items: unknown; created_by: string; created_at: string }): TemplateRow {
-    const items = (typeof row.items === 'string' ? JSON.parse(row.items) : row.items) as ChecklistTemplateItem[];
+    const stored = (typeof row.items === 'string' ? JSON.parse(row.items) : row.items) as Array<Omit<ChecklistTemplateItem, 'required'> & { required?: boolean }>;
+    // Modelos de antes de FIX-O11C não têm `required`: valem como não obrigatórios.
+    const items = stored.map((item): ChecklistTemplateItem => ({ key: item.key, label: item.label, type: item.type, required: item.required === true }));
     return { id: row.id, name: row.name, active: row.active, items, createdBy: row.created_by, createdAt: row.created_at };
+  }
+
+  async updateTemplate(tx: DatabaseTransaction, scope: ServiceOrderScope, row: TemplateRow, updatedBy: string, updatedAt: string): Promise<void> {
+    await this.run(tx, sql`
+      UPDATE public.service_order_checklist_templates AS t
+         SET name = ${row.name}, items = ${JSON.stringify(row.items)}::jsonb, active = ${row.active}, updated_at = ${updatedAt}::timestamptz, updated_by = ${updatedBy}
+       WHERE ${scoped('t', scope)} AND t.id = ${row.id}::uuid`);
   }
 
   async listTemplates(tx: DatabaseTransaction, scope: ServiceOrderScope): Promise<TemplateRow[]> {

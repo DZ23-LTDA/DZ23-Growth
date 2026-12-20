@@ -932,7 +932,8 @@ export async function buildApp(
   // F5 onda 4 (junção): entrada por XML (C3) — recebimento da C2 em modo XML, razão pela porta, nota recebida lida pela porta (mesma tx).
   await registerPurchaseXmlEntryRoutes(app, purchaseXmlEntry.backend ? purchaseXmlEntry : { payable: purchaseReceiptEffects, ...purchaseXmlEntry });
   // F5 onda 5 (junção): vínculo da nota que chega depois do recebimento manual e leituras de custo (C4).
-  await registerPurchasePayablesRoutes(app, purchasePayables);
+  // FIX-O11A: o "confirmar e ligar" do vínculo usa a MESMA porta da C4 (último custo, conta, caminho inverso) — só no Postgres.
+  await registerPurchasePayablesRoutes(app, purchasePayables.receiptBackend ? purchasePayables : { payable: purchaseReceiptEffects, ...purchasePayables });
   // F5 onda 6 (junção): devolução de compra (C5) — razão pela porta (mesma tx) e abatimento/crédito do fornecedor pela F3 (mesma tx).
   await registerPurchaseReturnsRoutes(app, purchaseReturns.backend ? purchaseReturns : { finance: postgresPurchaseReturnFinance(), ...purchaseReturns });
   await registerPosTerminalRoutes(app, posTerminals);

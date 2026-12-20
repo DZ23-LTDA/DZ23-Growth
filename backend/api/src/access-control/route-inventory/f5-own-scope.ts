@@ -205,6 +205,7 @@ export const F5_OWN_SCOPE: Readonly<Record<string, F5OwnScope>> = Object.freeze(
   // O técnico "só os seus" responde o checklist da OS dele pelo modelo (itens e tipos, sem valor nem dado de pessoa).
   'GET /api/service-orders/checklist-templates': 'cadastro',
   'POST /api/service-orders/checklist-templates': 'empresa',
+  'PATCH /api/service-orders/checklist-templates/:id': 'empresa',
   // FIX-O7 (P-b): o técnico/vendedor "só os seus" escolhe o técnico da OS dele pelo nome (só id e nome, sem e-mail).
   'GET /api/service-orders/technicians': 'cadastro',
   'GET /api/service-orders/:id': 'dono',

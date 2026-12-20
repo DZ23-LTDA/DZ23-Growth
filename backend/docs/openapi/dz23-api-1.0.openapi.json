@@ -24516,7 +24516,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 (\"01.07\"), cTribNac (só serviço: código de tributação nacional, \"01.07.01\" ou 6 dígitos, conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg (\"0.25\"), variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components [{ componentItemId, componentVariantId?, quantity (\"2\"), unitPriceCents }] }, active. idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro sem \"só os seus\" ou products.edit); para os outros a chave é omitida (nem null).",
+        "description": "Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 (\"01.07\"), cTribNac (só serviço: código de tributação nacional, \"01.07.01\" ou 6 dígitos, conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg (\"0.25\"), variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components [{ componentItemId, componentVariantId?, quantity (\"2\"), unitPriceCents }] }, active, tracksLots e tracksExpiry (FIX-O11B, ADR-0007 §2.7: só produto controla lote — entrada exige lote, saída sem lote sai por FEFO; tracksExpiry exige tracksLots — o lote exige validade; fora disso 422 CATALOG_ITEM_INVALID com LOT_CONTROL_PRODUCT_ONLY ou EXPIRY_REQUIRES_LOT_CONTROL; padrão falso). idempotencyKey (8–200) obrigatória: repetir devolve o mesmo item. Resposta 201 { item, warnings } (avisos: NCM_MISSING, SERVICE_CODE_MISSING, FISCAL_CODES_UNVERIFIED, FISCAL_CODE_NOT_VALID_ON — código que existe mas não vale hoje no fuso da empresa: o item é salvo e a emissão é que bloqueia;FISCAL_WARNINGS_UNAVAILABLE quando a tabela fiscal não respondeu depois de gravar — o item foi salvo). Exige produtos: criar. Custo (R-F5-08): costPriceCents do item e das variações só vem para quem pode ver custo (dono, inventory.edit, purchases.view, leitura do financeiro sem \"só os seus\" ou products.edit); para os outros a chave é omitida (nem null).",
         "security": [
           {
             "bearerAuth": []
@@ -24746,11 +24746,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -24782,7 +24782,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -25197,7 +25200,7 @@
         "tags": [
           "Catalog"
         ],
-        "description": "Atualização parcial dos campos de Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 (\"01.07\"), cTribNac (só serviço: código de tributação nacional, \"01.07.01\" ou 6 dígitos, conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg (\"0.25\"), variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components [{ componentItemId, componentVariantId?, quantity (\"2\"), unitPriceCents }] }, active. variants, kit e fiscal, quando vêm, substituem o conjunto inteiro. Só o código fiscal que mudou é reconferido. Exige produtos: editar.",
+        "description": "Atualização parcial dos campos de Corpo: type (produto | servico | kit), format (simples | com_variacao), name, sku, gtin, unit (UN, KG, L, CX, H…), salePriceCents e costPriceCents (centavos inteiros), categoryId, description, fiscal { ncm, cest, nbs, cClassTrib (com ou sem máscara; conferidos na tabela oficial), origin (0–8), indOp, serviceCodeLc116 (\"01.07\"), cTribNac (só serviço: código de tributação nacional, \"01.07.01\" ou 6 dígitos, conferido na tabela oficial e com os 4 primeiros dígitos = o item da LC 116) }, grossWeightKg/netWeightKg (\"0.25\"), variants [{ id?, attributes, sku, gtin?, salePriceCents?, costPriceCents?, active? }], kit { pricing: soma | fixo, components [{ componentItemId, componentVariantId?, quantity (\"2\"), unitPriceCents }] }, active, tracksLots e tracksExpiry (FIX-O11B, ADR-0007 §2.7: só produto controla lote — entrada exige lote, saída sem lote sai por FEFO; tracksExpiry exige tracksLots — o lote exige validade; fora disso 422 CATALOG_ITEM_INVALID com LOT_CONTROL_PRODUCT_ONLY ou EXPIRY_REQUIRES_LOT_CONTROL; padrão falso). variants, kit e fiscal, quando vêm, substituem o conjunto inteiro. Só o código fiscal que mudou é reconferido. Mudar tracksLots/tracksExpiry confere o estoque do item e das variações, com o saldo travado: ligar o lote com saldo sem lote → 409 LOT_CONTROL_STOCK_WITHOUT_LOT; desligar o lote com saldo em lote → 409 LOT_CONTROL_LOTS_WITH_STOCK (details.lotsWithStock); exigir validade com lote com saldo e sem validade → 409 EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY (details.lotCodes); details.field aponta o campo. A trilha (catalog.item.update) grava o antes e o depois. Exige produtos: editar.",
         "security": [
           {
             "bearerAuth": []
@@ -25437,11 +25440,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -25473,7 +25476,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -25870,11 +25876,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -25906,7 +25912,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -26305,11 +26314,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -26341,7 +26350,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -26921,11 +26933,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -26957,7 +26969,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -27356,11 +27371,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -27392,7 +27407,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -27789,11 +27807,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -27825,7 +27843,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -28214,11 +28235,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -28250,7 +28271,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -28639,11 +28663,11 @@
             }
           },
           "409": {
-            "description": "Conflito com o que já está gravado (HTTP 409).",
+            "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Conflito com o que já está gravado (HTTP 409).",
+                  "description": "Conflito com o que já está gravado (inclusive o estoque do produto ao mudar o controle de lote/validade) (HTTP 409).",
                   "type": "object",
                   "additionalProperties": true,
                   "properties": {
@@ -28675,7 +28699,10 @@
                             "CATEGORY_IN_USE",
                             "CATEGORY_CYCLE",
                             "PRICE_ADJUSTMENT_STALE",
-                            "PRICE_ADJUSTMENT_EXPIRED"
+                            "PRICE_ADJUSTMENT_EXPIRED",
+                            "LOT_CONTROL_STOCK_WITHOUT_LOT",
+                            "LOT_CONTROL_LOTS_WITH_STOCK",
+                            "EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY"
                           ]
                         },
                         "message": {
@@ -186202,7 +186229,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { previewHash, idempotencyKey, acceptedDivergenceIds }. Na mesma transação: razão de estoque (um movimento purchase_receipt por item, lote novo pelo newLot) e pedido (quantidade recebida e situação). Aceitar divergência exige purchases.approve; divergência sem aceite → 409 com a lista; mesma chave → 200 com o mesmo resultado (replayed).",
+        "description": "Corpo { previewHash, idempotencyKey, acceptedDivergenceIds }. Na mesma transação: razão de estoque (um movimento purchase_receipt por item, lote novo pelo newLot) e pedido (quantidade recebida e situação). Aceitar divergência exige purchases.approve; divergência sem aceite → 409 com a lista; mesma chave → 200 com o mesmo resultado (replayed). FIX-O11A (REQ-F5-011, caminho inverso): recebimento manual cujo fornecedor tem nota recebida que JÁ virou conta a pagar pela tela da F4 e ainda não tem recebimento ligado (emitida até 90 dias antes ou depois) → 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE com details.openNotes [{ id, accessKey, issuedAt, payableDocumentId, totalCents? }] — nada entra no estoque e nenhuma conta nasce. O caminho: POST /api/purchases/receipt-note-links com confirm (confirma e liga, a conta é a da nota) ou, se for outra compra, POST /api/purchases/receipt-note-dismissals (purchases.approve).",
         "parameters": [
           {
             "schema": {
@@ -186460,11 +186487,11 @@
             }
           },
           "409": {
-            "description": "409: Prévia velha, divergência sem aceite (com a lista em details.divergences), outra entrada no pedido depois da conferência, recebimento já confirmado com outra chave, ou recusa do razão",
+            "description": "409: Prévia velha, divergência sem aceite (com a lista em details.divergences), outra entrada no pedido depois da conferência, recebimento já confirmado com outra chave, recusa do razão, ou (FIX-O11A) nota do fornecedor que já virou conta pela F4 sem recebimento ligado (details.openNotes; ligar pelo receipt-note-links com confirm)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Prévia velha, divergência sem aceite (com a lista em details.divergences), outra entrada no pedido depois da conferência, recebimento já confirmado com outra chave, ou recusa do razão",
+                  "description": "409: Prévia velha, divergência sem aceite (com a lista em details.divergences), outra entrada no pedido depois da conferência, recebimento já confirmado com outra chave, recusa do razão, ou (FIX-O11A) nota do fornecedor que já virou conta pela F4 sem recebimento ligado (details.openNotes; ligar pelo receipt-note-links com confirm)",
                   "type": "object",
                   "required": [
                     "success",
@@ -186503,7 +186530,8 @@
                             "INVENTORY_LOCATION_INACTIVE",
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
-                            "INVENTORY_LEDGER_INCONSISTENT"
+                            "INVENTORY_LEDGER_INCONSISTENT",
+                            "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE"
                           ]
                         },
                         "message": {
@@ -187352,11 +187380,11 @@
             }
           },
           "409": {
-            "description": "409: Nota de homologação, cancelada/denegada/recusada, já entrada (uma entrada por nota), sem XML guardado, prévia velha, chave reutilizada, divergência sem aceite (lista em details.divergences) ou recusa do razão",
+            "description": "409: Nota de homologação, cancelada/denegada/recusada, já entrada (uma entrada por nota), sem XML guardado, prévia velha, chave reutilizada, divergência sem aceite (lista em details.divergences), nota do fornecedor com recebimento manual em aberto (PURCHASE_XML_OPEN_MANUAL_RECEIPT: ligue a nota ao recebimento ou marque “é outra compra”; details.openReceipts, hiddenCount, linkPath, dismissPath) ou recusa do razão",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Nota de homologação, cancelada/denegada/recusada, já entrada (uma entrada por nota), sem XML guardado, prévia velha, chave reutilizada, divergência sem aceite (lista em details.divergences) ou recusa do razão",
+                  "description": "409: Nota de homologação, cancelada/denegada/recusada, já entrada (uma entrada por nota), sem XML guardado, prévia velha, chave reutilizada, divergência sem aceite (lista em details.divergences), nota do fornecedor com recebimento manual em aberto (PURCHASE_XML_OPEN_MANUAL_RECEIPT: ligue a nota ao recebimento ou marque “é outra compra”; details.openReceipts, hiddenCount, linkPath, dismissPath) ou recusa do razão",
                   "type": "object",
                   "required": [
                     "success",
@@ -187774,11 +187802,11 @@
             }
           },
           "409": {
-            "description": "409: Nota de homologação, cancelada/denegada/recusada, já entrada (uma entrada por nota), sem XML guardado, prévia velha, chave reutilizada, divergência sem aceite (lista em details.divergences) ou recusa do razão",
+            "description": "409: Nota de homologação, cancelada/denegada/recusada, já entrada (uma entrada por nota), sem XML guardado, prévia velha, chave reutilizada, divergência sem aceite (lista em details.divergences), nota do fornecedor com recebimento manual em aberto (PURCHASE_XML_OPEN_MANUAL_RECEIPT: ligue a nota ao recebimento ou marque “é outra compra”; details.openReceipts, hiddenCount, linkPath, dismissPath) ou recusa do razão",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Nota de homologação, cancelada/denegada/recusada, já entrada (uma entrada por nota), sem XML guardado, prévia velha, chave reutilizada, divergência sem aceite (lista em details.divergences) ou recusa do razão",
+                  "description": "409: Nota de homologação, cancelada/denegada/recusada, já entrada (uma entrada por nota), sem XML guardado, prévia velha, chave reutilizada, divergência sem aceite (lista em details.divergences), nota do fornecedor com recebimento manual em aberto (PURCHASE_XML_OPEN_MANUAL_RECEIPT: ligue a nota ao recebimento ou marque “é outra compra”; details.openReceipts, hiddenCount, linkPath, dismissPath) ou recusa do razão",
                   "type": "object",
                   "required": [
                     "success",
@@ -188269,7 +188297,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128) }. Numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed).",
+        "description": "Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128) }. Numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed). FIX-O11A (caminho inverso): com confirm { previewHash, acceptedDivergenceIds } o recebimento manual EM CONFERÊNCIA é confirmado (a mercadoria entra no estoque, regras do confirm: prévia, aceite com purchases.approve) e ligado à nota na mesma transação; nota que já virou conta pela F4 → o recebimento usa a conta da nota (nenhuma conta nova); confirmed: true na resposta. É o caminho que o 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE do confirm aponta.",
         "security": [
           {
             "bearerAuth": []
@@ -188529,11 +188557,11 @@
             }
           },
           "409": {
-            "description": "409: Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida",
+            "description": "409: Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida; com confirm, as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida",
+                  "description": "409: Recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida; com confirm, as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4)",
                   "type": "object",
                   "required": [
                     "success",
@@ -188568,7 +188596,16 @@
                             "PURCHASE_PAYABLE_CATEGORY_MISSING",
                             "PURCHASE_XML_ALREADY_ENTERED",
                             "PURCHASE_XML_NOT_ENTERABLE",
-                            "PURCHASE_XML_HOMOLOGATION"
+                            "PURCHASE_XML_HOMOLOGATION",
+                            "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE",
+                            "PURCHASE_RECEIPT_PREVIEW_STALE",
+                            "PURCHASE_RECEIPT_EMPTY",
+                            "PURCHASE_RECEIPT_STATUS_INVALID",
+                            "PURCHASE_DIVERGENCE_NOT_ACCEPTED",
+                            "PURCHASE_RECEIPT_ORDER_NOT_RECEIVABLE",
+                            "PURCHASE_RECEIPT_ORDER_CHANGED",
+                            "PURCHASE_RECEIPT_CONCURRENT_UPDATE",
+                            "PURCHASE_RECEIPT_IDEMPOTENCY_CONFLICT"
                           ]
                         },
                         "message": {
@@ -188593,11 +188630,11 @@
             }
           },
           "422": {
-            "description": "422: Emitente da nota diferente do fornecedor do recebimento, ou pedido fora do formato",
+            "description": "422: Emitente da nota diferente do fornecedor do recebimento, pedido fora do formato ou aceite de divergência que não pede aceite",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "422: Emitente da nota diferente do fornecedor do recebimento, ou pedido fora do formato",
+                  "description": "422: Emitente da nota diferente do fornecedor do recebimento, pedido fora do formato ou aceite de divergência que não pede aceite",
                   "type": "object",
                   "required": [
                     "success",
@@ -188625,7 +188662,9 @@
                           "type": "string",
                           "enum": [
                             "PURCHASE_PAYABLE_INVALID",
-                            "PURCHASE_XML_SUPPLIER_MISMATCH"
+                            "PURCHASE_XML_SUPPLIER_MISMATCH",
+                            "PURCHASE_RECEIPT_INVALID",
+                            "PURCHASE_RECEIPT_DIVERGENCE_INVALID"
                           ]
                         },
                         "message": {
@@ -188724,7 +188763,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "FIX-O10B (M-03). Corpo { receivedDocumentId, receiptIds (1 a 50), reason (10 a 500) }. Só purchases.approve. A nota cujo fornecedor tem recebimento manual confirmado sem nota (até 90 dias antes ou depois da emissão) não entra por XML (409 PURCHASE_XML_OPEN_MANUAL_RECEIPT) nem vira conta pela F4 (409 FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT): o caminho certo é ligar a nota ao recebimento (receipt-note-links). Se a nota é de OUTRA compra, esta rota grava a decisão por par nota × recebimento (repetir não duplica) e a trilha purchases.receipt_note.dismiss. Resposta: dismissedReceiptIds (gravados agora) e remainingOpenReceiptIds (os que ainda seguram a nota, só os visíveis).",
+        "description": "FIX-O10B (M-03). Corpo { receivedDocumentId, receiptIds (1 a 50), reason (10 a 500) }. Só purchases.approve. FIX-O11A: também vale no caminho inverso — o recebimento manual (em conferência) que a nota com conta da F4 segura (409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE no confirm) pode ser marcado; depois ele confirma com a conta dele. A nota cujo fornecedor tem recebimento manual confirmado sem nota (até 90 dias antes ou depois da emissão) não entra por XML (409 PURCHASE_XML_OPEN_MANUAL_RECEIPT) nem vira conta pela F4 (409 FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT): o caminho certo é ligar a nota ao recebimento (receipt-note-links). Se a nota é de OUTRA compra, esta rota grava a decisão por par nota × recebimento (repetir não duplica) e a trilha purchases.receipt_note.dismiss. Resposta: dismissedReceiptIds (gravados agora) e remainingOpenReceiptIds (os que ainda seguram a nota, só os visíveis).",
         "security": [
           {
             "bearerAuth": []
@@ -188915,11 +188954,11 @@
             }
           },
           "404": {
-            "description": "404: Recebimento inexistente ou fora do alcance (outra empresa, unidade, \"só os seus\"); nota recebida inexistente nesta empresa",
+            "description": "404: Recebimento inexistente ou fora do alcance (outra empresa ou unidade fora das suas; \"só os seus\" recebe 403 ACCESS_OWN_ONLY antes); nota recebida inexistente nesta empresa",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "404: Recebimento inexistente ou fora do alcance (outra empresa, unidade, \"só os seus\"); nota recebida inexistente nesta empresa",
+                  "description": "404: Recebimento inexistente ou fora do alcance (outra empresa ou unidade fora das suas; \"só os seus\" recebe 403 ACCESS_OWN_ONLY antes); nota recebida inexistente nesta empresa",
                   "type": "object",
                   "required": [
                     "success",
@@ -214293,6 +214332,350 @@
         }
       }
     },
+    "/api/service-orders/checklist-templates/{id}": {
+      "patch": {
+        "summary": "Editar modelo de checklist",
+        "tags": [
+          "Ordens de serviço"
+        ],
+        "description": "Nome, itens (a ordem do vetor é a da tela; required marca o item obrigatório) e/ou ativo (false desativa: some da escolha na OS, mas as respostas já dadas ficam). Cadastro da empresa: \"só os seus\" recebe 403.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Dados",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Criado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Criado",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a ação em ordens de serviço",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a ação em ordens de serviço",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Modelo de checklist fora das regras, sem nada para mudar ou de outra empresa",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Modelo de checklist fora das regras, sem nada para mudar ou de outra empresa",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "SERVICE_ORDER_CHECKLIST_TEMPLATE_INVALID",
+                            "SERVICE_ORDER_CHECKLIST_TEMPLATE_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: Trilha fora do ar; nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: Trilha fora do ar; nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/service-orders/{id}": {
       "get": {
         "summary": "Ordem de serviço",
@@ -215606,11 +215989,11 @@
             }
           },
           "409": {
-            "description": "409: Mudança de estado não permitida agora, aceite exigido, versão velha ou chave de repetição usada com outro pedido",
+            "description": "409: Mudança de estado não permitida agora, aceite exigido, item obrigatório do checklist em branco (ao sair da execução ou concluir), versão velha ou chave de repetição usada com outro pedido",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Mudança de estado não permitida agora, aceite exigido, versão velha ou chave de repetição usada com outro pedido",
+                  "description": "409: Mudança de estado não permitida agora, aceite exigido, item obrigatório do checklist em branco (ao sair da execução ou concluir), versão velha ou chave de repetição usada com outro pedido",
                   "type": "object",
                   "required": [
                     "success",
@@ -215641,7 +216024,8 @@
                             "SERVICE_ORDER_ACCEPTANCE_REQUIRED",
                             "SERVICE_ORDER_BILLING_REQUIRED",
                             "SERVICE_ORDER_CONCURRENT_UPDATE",
-                            "SERVICE_ORDER_IDEMPOTENCY_CONFLICT"
+                            "SERVICE_ORDER_IDEMPOTENCY_CONFLICT",
+                            "SERVICE_ORDER_CHECKLIST_REQUIRED_PENDING"
                           ]
                         },
                         "message": {
@@ -218544,11 +218928,11 @@
             }
           },
           "409": {
-            "description": "409: O resumo mudou depois de mostrado, a ordem de serviço já tem outro aceite, não está aguardando o aceite ou a chave foi usada com outro aceite",
+            "description": "409: O resumo mudou depois de mostrado, a ordem de serviço já tem outro aceite, não está aguardando o aceite, tem item obrigatório do checklist em branco ou a chave foi usada com outro aceite",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: O resumo mudou depois de mostrado, a ordem de serviço já tem outro aceite, não está aguardando o aceite ou a chave foi usada com outro aceite",
+                  "description": "409: O resumo mudou depois de mostrado, a ordem de serviço já tem outro aceite, não está aguardando o aceite, tem item obrigatório do checklist em branco ou a chave foi usada com outro aceite",
                   "type": "object",
                   "required": [
                     "success",
@@ -218579,7 +218963,8 @@
                             "SERVICE_ORDER_ALREADY_ACCEPTED",
                             "SERVICE_ORDER_INVALID_TRANSITION",
                             "SERVICE_ORDER_CONCURRENT_UPDATE",
-                            "SERVICE_ORDER_IDEMPOTENCY_CONFLICT"
+                            "SERVICE_ORDER_IDEMPOTENCY_CONFLICT",
+                            "SERVICE_ORDER_CHECKLIST_REQUIRED_PENDING"
                           ]
                         },
                         "message": {

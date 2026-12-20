@@ -362,6 +362,7 @@ zerar. No caso 11 a empresa não muda; D1 perde 5,000 e D2 ganha 5,000 em quanti
   | T2 | Reservas **do próprio dono** citadas em `StockMovementRequest.consumeReservation` (`inventory_reservations`, `FOR UPDATE`) e criação/obtenção idempotente dos lotes de `StockMovementRequest.newLot` (`inventory_lots`, `INSERT … ON CONFLICT`, `inventory/ledger/lot-upsert.ts`) — **feitas pelo próprio `post`** | `id` / `(product_id, code)` |
   | T2b | **Depósitos citados** nos pedidos (`inventory_locations`, `FOR SHARE`, `stock-ledger.repository.ts` `lockLocations`) — decisão da B2 (junção da onda 2): segura a corrida com a desativação do depósito (`PATCH` do depósito, `FOR UPDATE`); depósito inativo → `409 INVENTORY_LOCATION_INACTIVE` antes de qualquer saldo. Só lê e compartilha: dois movimentos no mesmo depósito não se esperam | `id` |
   | T3 | `inventory_item_stock` (empresa) — cria a linha zerada se faltar (`INSERT … ON CONFLICT DO NOTHING`) e `SELECT … FOR UPDATE` | `product_id` crescente |
+  | T3' | **Releitura das marcas de lote/validade** com a T3 travada (`stock-ledger.service.ts`, logo depois de `lockCompanyStock`) — JUNCAO-O11 (risco da FIX-O11B): a edição do cadastro trava o item e a T3 existente `FOR UPDATE` antes de conferir o saldo e gravar as marcas (a T3 que falta o razão cria com a FK para o item, que espera a edição); o razão relê as marcas sob a T3 e, se mudaram, recusa `409 INVENTORY_CONCURRENT_UPDATE` (nada gravado; a nova tentativa segue a regra nova). Sem trava explícita no item: a 1ª versão (`FOR KEY SHARE` no item) deu impasse com recebimento × PDV × OS na corrida da `f5-juncao-o5` | — |
   | T4 | `inventory_stock_balances` (unidade) dos depósitos envolvidos que têm unidade | `(business_unit_id, product_id)` |
   | T5 | `inventory_location_balances` (depósito × lote) — com FEFO, **todas** as linhas `(depósito, produto)` | `(location_id, product_id, lot_id NULLS FIRST)` |
   | T6 | **Documentos vinculados** atualizados por efeito: linhas e cabeçalho do pedido de compra (`received_qty`, C2), turno do PDV (`pos_cash_registers`, `FOR SHARE` na venda — D2/D3) | por tabela nesta ordem, depois `id` |
@@ -709,6 +710,11 @@ citados em cada item da §2. Esta ADR não tem código: o estado dela na RTM (RE
     (avaliado na junção, NÃO bloqueado): recebimento manual com conta `compra` e, ANTES do vínculo, a conta da mesma nota lançada
     pela F4 → duas contas até a pessoa ligar (o vínculo recusa com `409 PURCHASE_PAYABLE_DUPLICATE` e diz o que fazer); a F4 não
     tem como saber, antes do vínculo, que a nota é daquele recebimento, e recusar por fornecedor/valor travaria notas legítimas.
+    FIX-O10B (M-03) e FIX-O11A (REQ-F5-011): fechado dos dois lados pela mesma regra (mesmo fornecedor, ±90 dias da emissão,
+    nota sem entrada, sem "outra compra" para o par): a F4 e a entrada por XML recusam com recebimento manual em aberto, e o
+    confirm do recebimento manual recusa (409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE) com nota que já virou conta pela F4 — o caminho é
+    "confirmar e ligar" (receipt-note-links com confirm; a conta é a da nota) ou "outra compra" (purchases.approve); gatilhos
+    20261213001500/001600 como rede. O vínculo continua recusando contas diferentes.
   - **E3 (execução da OS).** Peça da OS **sem FK para o razão** (`service_order_part_movements` liga movimento ↔ OS ↔ item; FK
     para o razão prenderia o down da 000200); estoque **ligado por padrão** no backend Postgres da OS (OS com peça sem saldo →
     409 ao executar); entrar em execução reserva (FEFO para lote, reserva por lote como a B4), concluir consome a reserva num

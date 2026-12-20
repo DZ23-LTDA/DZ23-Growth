@@ -33,7 +33,9 @@ export interface TerminalRepository<Tx> {
 export type TerminalLocation = { businessUnitId: string | null; active: boolean };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-export const isTerminalId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
+/** UUID (8-4-4-4-12) — de terminal, depósito, unidade ou estabelecimento (JUNCAO-O11, triagem O10 T11: o nome diz o que confere). */
+const isUuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
+export const isTerminalId = isUuid;
 
 const COLUMNS: Record<keyof TerminalEditable, string> = {
   name: 'name',
@@ -120,7 +122,7 @@ export class PostgresTerminalRepository implements TerminalRepository<DatabaseTr
   }
 
   async businessUnitExists(tx: DatabaseTransaction, scope: TerminalScope, businessUnitId: string): Promise<boolean> {
-    if (!isTerminalId(businessUnitId)) return false;
+    if (!isUuid(businessUnitId)) return false;
     const result = await tx.execute(sql`
       SELECT 1 AS found FROM public.business_units
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${businessUnitId.toLowerCase()}::uuid`);
@@ -128,7 +130,7 @@ export class PostgresTerminalRepository implements TerminalRepository<DatabaseTr
   }
 
   async establishmentActive(tx: DatabaseTransaction, scope: TerminalScope, establishmentId: string): Promise<boolean> {
-    if (!isTerminalId(establishmentId)) return false;
+    if (!isUuid(establishmentId)) return false;
     const result = await tx.execute(sql`
       SELECT 1 AS found FROM public.company_establishments
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${establishmentId.toLowerCase()}::uuid AND active`);
@@ -136,7 +138,7 @@ export class PostgresTerminalRepository implements TerminalRepository<DatabaseTr
   }
 
   async location(tx: DatabaseTransaction, scope: TerminalScope, locationId: string): Promise<TerminalLocation | null> {
-    if (!isTerminalId(locationId)) return null;
+    if (!isUuid(locationId)) return null;
     const result = await tx.execute(sql`
       SELECT business_unit_id::text AS business_unit_id, active FROM public.inventory_locations
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${locationId.toLowerCase()}::uuid`);

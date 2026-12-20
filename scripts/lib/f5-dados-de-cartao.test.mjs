@@ -55,3 +55,15 @@ test("acha campos de trilha, código de segurança e PIN, com e sem aspas", () =
 test("não confunde palavra comum que contém o nome do campo (spin, pinned, tracking, pending)", () => {
   assert.deepEqual(cardDataFindings('{"spin":1,"pinned":true,"tracking":"x","pending":2,"trackId":"a"} spin: 1 tracking=2 pinned: 3'), []);
 });
+
+// JUNCAO-O11 (TRIAGEM-J2BE T4): pan, pin e track SEM aspas (log em texto) também são campo de cartão; o lookbehind e o `[:=]`
+// obrigatório continuam deixando de fora panel, company, pending, tracking, pinned e trackId.
+test("acha pin, pan e track sem aspas", () => {
+  for (const text of ["pin=1234", "PIN: 9", "pan=4111", "track = x"]) {
+    assert.equal(cardDataFindings(text)[0]?.kind, "campo_de_cartao", text);
+  }
+});
+
+test("não confunde panel, company, pending, tracking, pinned nem trackId sem aspas", () => {
+  assert.deepEqual(cardDataFindings("panel: 1 company=1 pending=2 tracking=2 pinned: 3 trackId: a spin: 1 span=2 backtrack: x"), []);
+});

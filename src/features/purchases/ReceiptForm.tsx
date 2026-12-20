@@ -24,6 +24,7 @@ import {
   type ReceiptPreview,
 } from "./api";
 import { DivergencesPanel } from "./DivergencesPanel";
+import { OpenNotePayablePanel } from "./OpenNotePayablePanel";
 import { centsToInput, formatAverageCost, formatCents, formatCentsOrDash, formatDateBR, formatQty, parseMoneyToCents, qtyToInput } from "./format";
 import { useCancelReceipt, useConfirmReceipt, useOrder, useReceipt, useReceiptPreview, useSaveReceiptLines } from "./hooks";
 import { RECEIPT_STATUS_LABEL } from "./labels";
@@ -398,7 +399,19 @@ function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpen
           <li>Dinheiro: a conta a pagar do fornecedor é criada ou ligada à nota pelo servidor.</li>
           <li>Para desfazer: só pela devolução de compra, depois de confirmado.</li>
         </ul>
-        <ActionError info={error} onRetry={error?.previewStale ? onStale : undefined} retryLabel="Ver a prévia de novo" />
+        {/* FIX-O11A: a nota do fornecedor já virou conta pela F4 — a tela leva a confirmar e ligar (uma conta só) ou a "outra compra". */}
+        {error?.serverCode === "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE" && error.openNotes.length > 0 ? (
+          <OpenNotePayablePanel
+            receiptId={receipt.id}
+            previewHash={preview.previewHash}
+            acceptedDivergenceIds={acceptedIds}
+            info={error}
+            onLinked={() => onOpenChange(false)}
+            onDismissed={() => setError(null)}
+          />
+        ) : (
+          <ActionError info={error} onRetry={error?.previewStale ? onStale : undefined} retryLabel="Ver a prévia de novo" />
+        )}
         <DialogFooter>
           <Button type="button" variant="ghost" disabled={confirm.isPending} onClick={() => onOpenChange(false)}>Voltar</Button>
           <Button type="button" disabled={confirm.isPending} onClick={() => void run()}>Confirmar</Button>

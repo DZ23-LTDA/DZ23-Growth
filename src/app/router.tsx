@@ -64,6 +64,7 @@ const InventorySettingsPage = lazyNamed(() => import("@/pages/settings/Inventory
 const AgendaSettingsPage = lazyNamed(() => import("@/pages/settings/AgendaSettingsPage"), "AgendaSettingsPage");
 const PosSettingsPage = lazyNamed(() => import("@/pages/settings/PosSettingsPage"), "PosSettingsPage");
 const ServiceOrderPage = lazyNamed(() => import("@/pages/ServiceOrderPage"), "ServiceOrderPage");
+const ChecklistModelosPage = lazyNamed(() => import("@/pages/ChecklistModelosPage"), "ChecklistModelosPage");
 
 const PlansPage = lazyNamed(() => import("@/pages/PlansPage"), "PlansPage");
 const NotFoundPage = lazyNamed(() => import("@/pages/errors/NotFoundPage"), "NotFoundPage");
@@ -175,6 +176,8 @@ export const router = createBrowserRouter([
       protectedRoute("dashboard/vendas/novo", <SalesFormScreen />, { access: { resource: "sales", action: "create" } }),
       // F4-I2: detalhe da nota fiscal (a lista, a venda e o PDV apontam para cá).
       protectedRoute("dashboard/fiscal/:id", <FiscalDocumentPage />, { access: { resource: "fiscal", action: "view" } }),
+      // FIX-O11C: modelos de checklist da OS (dentro das ordens de serviço; sem item no menu principal).
+      protectedRoute("dashboard/ordens-de-servico/modelos-de-checklist", <ChecklistModelosPage />, { access: { resource: "service_orders", action: "view" } }),
       // F5-E5 (junção da onda 7): detalhe da ordem de serviço (a lista vem do registro; o kardex do estoque aponta para cá).
       protectedRoute("dashboard/ordens-de-servico/:id", <ServiceOrderPage />, { access: { resource: "service_orders", action: "view" } }),
       ...migratedProtectedRoute("whatsapp", "dashboard/whatsapp", <WhatsappPage />, { access: { resource: "inbox" } }),

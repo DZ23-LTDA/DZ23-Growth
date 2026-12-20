@@ -233,6 +233,22 @@ export type ConfirmedReceipt = Receipt & { purchaseOrderNumber: string | null; p
 export interface ReceiptPayablePort<Tx> {
   ensurePayable(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<{ payableDocumentId: string | null; created: boolean }>;
   afterConfirm?(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<unknown>;
+  /**
+   * FIX-O11A (REQ-F5-011, caminho inverso): as notas recebidas do fornecedor que JÁ viraram conta pela tela da F4 e ainda não
+   * têm recebimento ligado (mesma janela de 90 dias). Chamada no confirm do recebimento MANUAL antes do estoque: havendo alguma,
+   * a confirmação recusa (409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE) — a conta `compra` seria a segunda da mesma compra. Trava as
+   * notas candidatas (a conta da F4 em corrida espera). Ausente: nenhuma conferência.
+   */
+  openNotePayables?(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; at: string }): Promise<ReceiptOpenNotePayable[]>;
+}
+
+/** FIX-O11A: nota recebida com conta da F4 em aberto para o recebimento manual. */
+export interface ReceiptOpenNotePayable {
+  id: string;
+  accessKey: string;
+  issuedAt: string | null;
+  totalCents: number | null;
+  payableDocumentId: string;
 }
 
 export type ReceiptListQuery = {
