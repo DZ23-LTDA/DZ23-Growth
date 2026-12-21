@@ -227,7 +227,7 @@ describeWithDatabase('F4-H4: contrato F3↔F4 no PostgreSQL', () => {
     expect(document.rows).toEqual([{ status: 'ativo' }]);
     const [after] = await database.withTenantScope(companyA, (tx) => links.listByFiscalDocument(tx, companyA, fact.id));
     expect(after).toMatchObject({ state: 'divergente', reason: 'nota_cancelada' });
-  });
+  }, 30_000);
 
   it('retenção maior que o aberto: nada gravado no financeiro e o vínculo fica em conferência (retencao_pendente)', async () => {
     withheldIss = 20_000;

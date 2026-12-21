@@ -9,10 +9,10 @@ import type { SalesDocumentSummary, SalesListQuery, SalesListResult, SalesScope 
  * crédito. Cada parte respeita o próprio acesso, e a que não pode ser vista vem `null` e o nome dela
  * entra em `restricted` (a tela mostra "sem acesso", não zero):
  *   - `sales`: vendas e orçamentos (vendedor "só os seus": só os documentos dele);
- *   - `receivables`: em aberto (`openAmountForParty`, todas as origens) e vencido (FIX-O21A / T-O20-02:
- *     `overdueAmountForParty`, do razão, todas as origens, nunca maior que o aberto; sem ele, parcelas das
- *     vendas confirmadas da pessoa, TODAS as vendas, porque é valor do financeiro e não da carteira do
- *     vendedor) — só para quem vê todos os títulos a receber;
+ *   - `receivables`: em aberto e vencido do razão, todas as origens, numa leitura só (FIX-O22A / T-O21-03:
+ *     `receivableTotalsForParty`, o vencido nunca maior que o aberto); sem ele (fakes), o aberto por
+ *     `openAmountForParty` e o vencido pelas parcelas das vendas confirmadas da pessoa, TODAS as vendas,
+ *     porque é valor do financeiro e não da carteira do vendedor — só para quem vê todos os títulos a receber;
  *   - `credit_checks`: data da última consulta de crédito. A situação (`creditStatus`) é da própria
  *     pessoa e sai para quem vê a pessoa (como no `GET /api/parties/:id`).
  * LGPD: pessoa anonimizada (`anonymizedAt`) não traz NADA de consulta de crédito — situação e data
@@ -49,7 +49,7 @@ export interface PartySummaryViewer {
 
 export interface PartySummaryReaders {
   sales: { list(scope: SalesScope, query: SalesListQuery): Promise<SalesListResult> };
-  receivables: Pick<ReceivablesPort<unknown>, 'statusForSale' | 'openAmountForParty' | 'overdueAmountForParty'>;
+  receivables: Pick<ReceivablesPort<unknown>, 'statusForSale' | 'openAmountForParty' | 'receivableTotalsForParty'>;
   creditChecks: { list(scope: SalesScope, partyId: string, limit: number): Promise<Array<{ createdAt: string }>> };
 }
 
@@ -99,15 +99,19 @@ export class PartySummaryService {
       restricted.push('receivables');
     } else {
       const receivables = this.readers.receivables;
-      result.openReceivablesCents = await receivables.openAmountForParty(scope, party.id);
-      if (receivables.overdueAmountForParty) {
+      if (receivables.receivableTotalsForParty) {
         // FIX-O21A (T-O20-02, decisão R-O20-02): o "Vencido" vem do razão, como o "Em aberto" (mesmo corte de dia útil no fuso da
         // empresa, mesmas origens): a parcela renegociada não conta o aberto ANTIGO; conta o título novo vencido, com o ajuste.
-        result.overdueReceivablesCents = await receivables.overdueAmountForParty(scope, party.id);
+        // FIX-O22A (T-O21-03): os dois numa leitura só (mesma transação, mesma soma): o "Vencido" nunca passa do "Em aberto".
+        const totals = await receivables.receivableTotalsForParty(scope, party.id);
+        result.openReceivablesCents = totals.openCents;
+        result.overdueReceivablesCents = totals.overdueCents;
       } else {
+        result.openReceivablesCents = await receivables.openAmountForParty(scope, party.id);
         const statuses = await mapInBatches(await allSales(), READS_IN_PARALLEL, (sale) => receivables.statusForSale(scope, sale.id));
         // FIX-O18C (T-O17-05): vencido é o status que o razão informa; não se compara a data da parcela com o "hoje" de Brasília aqui.
-        // Porta sem `overdueAmountForParty` (fakes): soma o aberto das parcelas vencidas das vendas.
+        // Porta sem `receivableTotalsForParty` (só fakes de teste): aproxima pelo aberto das parcelas vencidas das vendas. Em produção
+        // o "Vencido" soma as contas a receber vencidas de QUALQUER origem, do razão (decisão R-O20-02), pelo ramo de cima.
         result.overdueReceivablesCents = statuses.flat()
           .filter((row) => row.status === 'vencida')
           .reduce((total, row) => total + openCentsOf(row), 0);

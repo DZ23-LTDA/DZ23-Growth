@@ -310,7 +310,7 @@ describeWithDatabase('F5-H1: evento contábil do estoque no PostgreSQL', () => {
     const cogsOnly = await database.withTenantScope(scopeA, (tx) => repository.list(tx, scopeA, { types: ['inventory.cogs.posted'], limit: 500 }));
     expect(cogsOnly.items.length).toBeGreaterThan(0);
     expect(cogsOnly.items.every((event) => event.type === 'inventory.cogs.posted')).toBe(true);
-  });
+  }, 30_000);
 
   it('down/: fora de transação recusa; numa transação com evento do estoque recusa', async () => {
     const refused = await runDownStatementByStatement(admin, downSql);

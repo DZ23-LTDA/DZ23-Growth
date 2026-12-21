@@ -473,6 +473,40 @@ describe('F3-C1: troca de dono (H3) e renegociação pela venda (B3)', () => {
     expect((await fx.adapter.statusForSale(scopeA, SALE_ID))[1]).toMatchObject({ status: 'paga', amountCents: 3333, paidCents: 2333 });
   });
 
+  /** Venda de 40,00 em uma parcela (vencendo 01/12/2026), para os exemplos da FIX-O22A. */
+  const sale40 = (fx: Fixture) => sale(fx, {
+    items: [{ id: 'linha-1', itemId: SERVICE, description: 'Consultoria', quantity: '1', unitPriceCents: 4000, lineTotalCents: 4000, allocatedDiscountCents: 0 }],
+    totals: { itemsCents: 4000, discountCents: 0, freightCents: 0, otherCostsCents: 0, totalCents: 4000 },
+    installments: [{ number: 1, dueDate: '2026-12-01', amountCents: 4000, method: 'boleto' }],
+  });
+
+  it('FIX-O22A (T-O21-01): parcela de 4000 renegociada com juros em 2 de 2200, uma paga → pago 2000 (antes 2200); quitada → 4000', async () => {
+    const fx = await setup();
+    const { receivableIds } = await fx.adapter.createForSale(txA, { sale: sale40(fx), party, effectKey });
+    const view = await fx.adapter.renegotiateForSale(txA, {
+      saleId: SALE_ID, installmentIds: [receivableIds[0]!], adjustmentCents: 400, reason: 'Juros do atraso',
+      installments: [{ dueDate: '2027-03-01', amountCents: 2200 }, { dueDate: '2027-04-01', amountCents: 2200 }], idempotencyKey: 'reneg-juros-o22a',
+    });
+    await settle(fx, view.installments[0]!.id);
+    expect((await fx.adapter.statusForSale(scopeA, SALE_ID))[0]).toMatchObject({ status: 'aberta', amountCents: 4000, paidCents: 2000 });
+    await settle(fx, view.installments[1]!.id);
+    expect((await fx.adapter.statusForSale(scopeA, SALE_ID))[0]).toMatchObject({ status: 'paga', amountCents: 4000, paidCents: 4000 });
+  });
+
+  it('FIX-O22A (T-O21-04): parcela de 4000 com 1000 pagos antes, renegociada em 3000 e o título novo cancelado → cancelada com pago 1000 (igual ao PDV)', async () => {
+    const fx = await setup();
+    const { receivableIds } = await fx.adapter.createForSale(txA, { sale: sale40(fx), party, effectKey });
+    await settle(fx, receivableIds[0]!, 1000);
+    const view = await fx.adapter.renegotiateForSale(txA, {
+      saleId: SALE_ID, installmentIds: [receivableIds[0]!], adjustmentCents: 0, reason: 'Novo prazo',
+      installments: [{ dueDate: '2027-03-01', amountCents: 3000 }], idempotencyKey: 'reneg-cancelada-o22a',
+    });
+    await fx.service.cancelInstallments(txA, { actorId: 'financeiro', access: 'system', via: 'api' }, scopeA, {
+      installmentIds: [view.installments[0]!.id], reason: 'Acordo desfeito SINTETICO',
+    });
+    expect((await fx.adapter.statusForSale(scopeA, SALE_ID))[0]).toMatchObject({ status: 'cancelada', amountCents: 4000, paidCents: 1000 });
+  });
+
   it('renegociar parcela que não é da venda → 404 RECEIVABLES_INSTALLMENT_NOT_IN_SALE', async () => {
     const fx = await setup();
     await fx.adapter.createForSale(txA, { sale: sale(fx), party, effectKey });

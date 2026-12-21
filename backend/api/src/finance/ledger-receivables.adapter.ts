@@ -154,6 +154,11 @@ export interface LedgerReceivablesStore<Tx> {
    * com o aberto de cada uma na hora da renegociação, `fin_renegotiation_items.open_cents`): base do rateio do recebido.
    */
   renegotiationItems(tx: Tx, scope: SalesScope, documentIds: readonly string[]): Promise<Map<string, RenegotiationChainItem[]>>;
+  /**
+   * FIX-O22A (T-O21-02): parcelas de cada título, em lote (no Postgres, UMA consulta para todos os títulos do nível), com os ids em
+   * minúsculas e as parcelas na ordem do número: a leitura da cadeia de renegociação, no adaptador e no embrulho do PDV.
+   */
+  renegotiationInstallments(tx: Tx, scope: SalesScope, documentIds: readonly string[]): Promise<Map<string, RenegotiationChainInstallment[]>>;
   /** Só a memória precisa: no Postgres a renegociação já está em `fin_renegotiation_items`. */
   noteRenegotiation(tx: Tx, scope: SalesScope, installmentIds: readonly string[], documentId: string): Promise<void>;
   /** Títulos que o PDV lançou para a venda espelho do PDV (H3: sem vínculo, mudam de dono pela marca). */
@@ -297,10 +302,12 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
         if (row.status === 'renegociada') {
           // FIX-O21A (T-O20-06 / D-O20-01): pago = o pago antes da renegociação + a parte do principal pago nos títulos novos
           // (rateada por open_cents e limitada ao aberto antigo): com desconto, a comissão libera só o que entrou.
+          // FIX-O22A (T-O21-04): a mesma função do embrulho do PDV (`renegotiatedPaidCents`), seja qual for o status.
           const chain = renegotiated.get(row.id);
           return {
             installment: link.installment, receivableId: id, status: chain?.status ?? 'aberta', amountCents: row.amountCents,
-            paidCents: Math.min(row.amountCents, row.paidCents + (chain?.receivedCents ?? 0)), dueDate: row.dueDate,
+            paidCents: renegotiatedPaidCents({ amountCents: row.amountCents, paidBeforeCents: row.paidCents, receivedCents: chain?.receivedCents ?? 0 }),
+            dueDate: row.dueDate,
           };
         }
         const status = installmentStatus(row, today);
@@ -317,20 +324,21 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
   }
 
   async openAmountForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<number> {
-    if (!isLedgerUuid(partyId)) return 0;
-    if (tx) await this.deps.store.lockParty(tx, scope, partyId);
-    return this.read(scope, tx, async (work) => {
-      const list = await this.deps.ledger.listTitles(work, scope, { direction: 'receber', partyId, pageSize: 1, today: businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope)) }, ALL_VISIBLE);
-      return list.sums.openCents;
-    });
+    return (await this.receivableTotalsForParty(scope, partyId, tx)).openCents;
   }
 
-  /** FIX-O21A (T-O20-02): vencido da pessoa no razão (todas as origens a receber), o mesmo corte de dia útil do "Em aberto". */
-  async overdueAmountForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<number> {
-    if (!isLedgerUuid(partyId)) return 0;
+  /**
+   * FIX-O22A (T-O21-03, decisão do coordenador; substitui o `overdueAmountForParty` da FIX-O21A): "Em aberto" e "Vencido" da pessoa
+   * no razão (todas as origens a receber) numa leitura só — os dois somatórios da MESMA `listTitles`, na mesma transação e com o
+   * mesmo corte de dia útil no fuso da empresa: o vencido nunca passa do aberto. Com `tx`, trava a pessoa (limite de crédito).
+   */
+  async receivableTotalsForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<{ openCents: number; overdueCents: number }> {
+    if (!isLedgerUuid(partyId)) return { openCents: 0, overdueCents: 0 };
+    if (tx) await this.deps.store.lockParty(tx, scope, partyId);
     return this.read(scope, tx, async (work) => {
-      const list = await this.deps.ledger.listTitles(work, scope, { direction: 'receber', partyId, pageSize: 1, today: businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope)) }, ALL_VISIBLE);
-      return list.sums.overdueCents;
+      const today = businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope));
+      const { sums } = await this.deps.ledger.listTitles(work, scope, { direction: 'receber', partyId, pageSize: 1, today }, ALL_VISIBLE);
+      return { openCents: sums.openCents, overdueCents: Math.min(sums.overdueCents, sums.openCents) };
     });
   }
 
@@ -455,24 +463,16 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
   }
 
   /**
-   * FIX-O21A (T-O20-01): leituras da cadeia de renegociação, na transação de quem chama: ligação parcela → título novo e itens
-   * da renegociação pelo armazenamento (Postgres: `fin_renegotiation_items` + `fin_documents`, com tenant_id/company_id), parcelas
-   * do título pelo razão (`findDocument`).
+   * FIX-O21A (T-O20-01): leituras da cadeia de renegociação, na transação de quem chama, todas pelo armazenamento (Postgres, com
+   * tenant_id/company_id): ligação parcela → título novo e itens da renegociação (`fin_renegotiation_items` + `fin_documents`).
+   * FIX-O22A (T-O21-02): as parcelas dos títulos também, em lote (`renegotiationInstallments`, uma consulta por nível no Postgres,
+   * a mesma do embrulho do PDV), e não mais `findDocument` título por título (5 consultas cada).
    */
   private chainReads(tx: Tx, scope: SalesScope): RenegotiationChainReads {
     return {
       into: (ids) => this.deps.store.renegotiatedInto(tx, scope, ids),
       itemsOf: (documentIds) => this.deps.store.renegotiationItems(tx, scope, documentIds),
-      installmentsOf: async (documentIds) => {
-        const result = new Map<string, RenegotiationChainInstallment[]>();
-        for (const documentId of documentIds) {
-          const aggregate = await this.deps.ledger.findDocument(tx, scope, documentId);
-          if (aggregate) {
-            result.set(documentId.toLowerCase(), aggregate.installments.map(({ id, status, dueDate, amountCents, paidCents }) => ({ id, status, dueDate, amountCents, paidCents })));
-          }
-        }
-        return result;
-      },
+      installmentsOf: (documentIds) => this.deps.store.renegotiationInstallments(tx, scope, documentIds),
     };
   }
 
@@ -551,6 +551,16 @@ export function renegotiationOutcome(rows: readonly Pick<InstallmentRow, 'status
   return rows.some((row) => installmentStatus(row, today) === 'vencida') ? 'vencida' : 'aberta';
 }
 
+/**
+ * FIX-O22A (T-O21-04 / R11-O-02, decisão do coordenador): pago, para a venda, da parcela renegociada = o dinheiro que realmente
+ * entrou: o pago dela antes da renegociação + o principal recebido nos títulos novos (`resolveRenegotiationChains`), nunca acima do
+ * valor da parcela e nunca negativo. A MESMA conta no adaptador do razão e no embrulho da venda do PDV, seja qual for o status
+ * (título novo cancelado ou não achado: conta o pago antes, que entrou e não foi estornado). Centavos inteiros.
+ */
+export function renegotiatedPaidCents(input: { amountCents: number; paidBeforeCents: number; receivedCents: number }): number {
+  return Math.max(0, Math.min(input.amountCents, Math.max(0, input.paidBeforeCents) + Math.max(0, input.receivedCents)));
+}
+
 /* ------------------------------------------------------------------------------------------------
  * FIX-O21A (T-O20-01 / R10-M-01): renegociação em cadeia
  * ---------------------------------------------------------------------------------------------- */
@@ -594,7 +604,8 @@ export interface RenegotiationChainReads {
  * títulos novos atribuído a ela (T-O20-06): rateio, pelo aberto de cada parcela antiga (`open_cents`, maior resto), do principal
  * pago no título novo — que, para uma parcela dele também renegociada, é o pago dela antes + a parte dela no título seguinte —,
  * limitado ao aberto da parcela antiga (juros e multa da renegociação não aumentam a comissão; desconto diminui). O pago da
- * parcela para a venda é o pago dela antes da renegociação + `receivedCents`.
+ * parcela para a venda é o pago dela antes da renegociação + `receivedCents` (`renegotiatedPaidCents`). FIX-O22A (T-O21-01): o
+ * juro/multa sai também em pagamento parcial (só a parte do principal de cada pagamento entra no rateio).
  */
 export interface RenegotiationChainOutcome {
   status: ReceivableStatus;
@@ -645,12 +656,24 @@ export async function resolveRenegotiationChains(
       .filter((row) => row.status === 'renegociada' && !next.has(row.id)).map((row) => row.id)))].sort();
   }
 
-  /** Parte do recebido do título `documentId` que cabe à parcela antiga `installmentId`, limitada ao aberto dela. */
+  /**
+   * Parte do recebido do título `documentId` que cabe à parcela antiga `installmentId`, limitada ao aberto dela.
+   *
+   * FIX-O22A (T-O21-01, D-O20-01 estendida ao pagamento parcial): só o PRINCIPAL conta. Quando o título novo vale mais que a soma
+   * dos abertos das parcelas antigas (juros/multa da renegociação), o recebido é primeiro dividido, pelo maior resto, entre
+   * principal (a soma dos abertos) e acréscimo (o resto do valor do título, contando TODAS as parcelas dele, também canceladas e
+   * renegociadas); só a parte do principal segue para o rateio por `open_cents`. Desconto ou valor igual: o recebido inteiro, como
+   * antes. Exemplo: aberto 4000, título de 4400 em 2 de 2200, uma paga → 2200 × 4000/4400 = 2000 (antes 2200).
+   */
   const shareOf = (installmentId: string, documentId: string, receivedCents: number): number => {
     const list = items.get(documentId) ?? [];
     const index = list.findIndex((item) => item.installmentId === installmentId);
     if (index < 0 || receivedCents <= 0 || list.every((item) => item.openCents <= 0)) return 0;
-    const shares = allocateProportionally(receivedCents, list.map((item) => Math.max(0, item.openCents)));
+    const openTotal = list.reduce((sum, item) => sum + Math.max(0, item.openCents), 0);
+    const titleTotal = (titles.get(documentId) ?? []).reduce((sum, row) => sum + Math.max(0, row.amountCents), 0);
+    const principalCents = titleTotal > openTotal ? allocateProportionally(receivedCents, [openTotal, titleTotal - openTotal])[0]! : receivedCents;
+    if (principalCents <= 0) return 0;
+    const shares = allocateProportionally(principalCents, list.map((item) => Math.max(0, item.openCents)));
     return Math.min(Math.max(0, list[index]!.openCents), shares[index]!);
   };
 
@@ -763,8 +786,8 @@ function knownInstallmentStatus(value: unknown): InstallmentStatus {
 
 /**
  * FIX-O21A (T-O20-01): leituras da cadeia de renegociação no Postgres, todas na transação recebida (a RLS dela) e com o
- * tenant_id/company_id do `scope` explícitos em cada consulta. O embrulho da venda do PDV usa estas; o adaptador usa as do
- * armazenamento + razão (mesmas tabelas).
+ * tenant_id/company_id do `scope` explícitos em cada consulta. O embrulho da venda do PDV usa estas; desde a FIX-O22A (T-O21-02) o
+ * adaptador usa as mesmas três do armazenamento (uma consulta por nível cada).
  */
 export function postgresRenegotiationChainReads(tx: DatabaseTransaction, scope: SalesScope): RenegotiationChainReads {
   const store = new PostgresLedgerReceivablesStore();
@@ -903,7 +926,8 @@ export class PostgresLedgerReceivablesStore implements LedgerReceivablesStore<Da
 
   /**
    * FIX-O21A (T-O20-01): parcelas dos títulos, em lote (uma consulta), com tenant_id/company_id explícitos: leitura da cadeia do
-   * embrulho do PDV (`postgresRenegotiationChainReads`). Situação fora do `CHECK` da tabela = dado corrompido: falha fechada.
+   * embrulho do PDV (`postgresRenegotiationChainReads`) e, desde a FIX-O22A (T-O21-02), do adaptador. Situação fora do `CHECK` da
+   * tabela = dado corrompido: falha fechada.
    */
   async renegotiationInstallments(tx: DatabaseTransaction, scope: SalesScope, documentIds: readonly string[]): Promise<Map<string, RenegotiationChainInstallment[]>> {
     if (!documentIds.some(isLedgerUuid)) return new Map();
@@ -1141,6 +1165,22 @@ export class InMemoryLedgerReceivablesStore implements LedgerReceivablesStore<un
       const rows = await this.ledger.lockInstallments(tx, scope, renegotiation.installmentIds);
       map.set(documentId, rows.map((row) => ({ installmentId: row.id.toLowerCase(), openCents: row.amountCents - row.paidCents }))
         .sort((left, right) => (left.installmentId < right.installmentId ? -1 : 1)));
+    }
+    return map;
+  }
+
+  /**
+   * FIX-O22A (T-O21-02): parcelas dos títulos, na mesma forma do Postgres (ids em minúsculas, parcelas pelo número e id; id que
+   * não é do razão é ignorado). Memória: um laço sobre o razão em memória (no Postgres é uma consulta só).
+   */
+  async renegotiationInstallments(tx: unknown, scope: SalesScope, documentIds: readonly string[]): Promise<Map<string, RenegotiationChainInstallment[]>> {
+    const map = new Map<string, RenegotiationChainInstallment[]>();
+    for (const documentId of [...new Set(documentIds.filter(isLedgerUuid).map((id) => id.toLowerCase()))].sort()) {
+      const aggregate = await this.ledger.findDocument(tx, scope, documentId);
+      if (!aggregate) continue;
+      map.set(documentId, [...aggregate.installments]
+        .sort((left, right) => left.number - right.number || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+        .map(({ id, status, dueDate, amountCents, paidCents }) => ({ id: id.toLowerCase(), status, dueDate, amountCents, paidCents })));
     }
     return map;
   }

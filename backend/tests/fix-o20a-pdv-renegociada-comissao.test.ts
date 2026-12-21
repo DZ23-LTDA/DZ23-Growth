@@ -382,3 +382,80 @@ describe('FIX-O21A (T-O20-01): venda do PDV renegociada duas vezes (embrulho)', 
     expect(row).toMatchObject({ status: 'aberta', paidCents: 0 });
   });
 });
+
+/*
+ * FIX-O22A (T-O21-01 / R11-B-01, decisão D-O20-01 estendida ao pagamento parcial): só o PRINCIPAL conta como recebido. Antes, o
+ * recebido do título novo inteiro era rateado pelo `open_cents` e só limitado ao aberto antigo: com o título novo pago em parte, a
+ * parte de juros/multa de cada pagamento contava como principal e adiantava a comissão. Agora, quando o título novo vale mais que a
+ * soma dos abertos (juros/multa), o recebido é primeiro dividido entre principal e acréscimo (`allocateProportionally`) e só o
+ * principal segue para o rateio. Desconto ou valor igual: como antes.
+ */
+describe('FIX-O22A (T-O21-01): juros da renegociação nunca contam como recebido, nem em pagamento parcial', () => {
+  const interestTitle = (second: GraphTitle[number]) => graph({
+    links: { a: 'tb' }, open: { a: 4000 },
+    titles: { tb: [{ id: 'b1', status: 'paga', dueDate: '2026-12-19', amountCents: 2200 }, { ...second, amountCents: 2200 }] },
+  });
+
+  it('aberto 4000, título novo de 4400 em 2 de 2200, uma paga → recebido 2000 (antes 2200), aberta', async () => {
+    expect((await resolveRenegotiationChains(['a'], interestTitle(onTime('b2')), TODAY)).get('a')).toEqual({ status: 'aberta', receivedCents: 2000 });
+  });
+
+  it('as duas pagas (quitação) → recebido 4000, paga (o principal inteiro, como antes)', async () => {
+    expect((await resolveRenegotiationChains(['a'], interestTitle(paid('b2')), TODAY)).get('a')).toEqual({ status: 'paga', receivedCents: 4000 });
+  });
+
+  it('juros no meio da cadeia: A 4000 → B 4400 (b1 2200 paga, b2 2200 renegociada sem juros em C) → C aberto: recebido 2000 (antes 2200); C pago: 4000', async () => {
+    const middle = (last: GraphTitle[number]) => graph({
+      links: { a: 'tb', b2: 'tc' }, open: { a: 4000, b2: 2200 },
+      titles: {
+        tb: [{ id: 'b1', status: 'paga', dueDate: '2026-12-19', amountCents: 2200 }, { id: 'b2', status: 'renegociada', dueDate: '2026-12-10', amountCents: 2200 }],
+        tc: [{ ...last, amountCents: 2200 }],
+      },
+    });
+    expect((await resolveRenegotiationChains(['a'], middle(onTime('c1')), TODAY)).get('a')).toEqual({ status: 'aberta', receivedCents: 2000 });
+    expect((await resolveRenegotiationChains(['a'], middle(paid('c1')), TODAY)).get('a')).toEqual({ status: 'paga', receivedCents: 4000 });
+  });
+
+  it('juros com duas parcelas antigas no mesmo título: só o principal é rateado (6000/4000 → título de 11000 pago em 5500 → 3000/2000)', async () => {
+    const shared = graph({
+      links: { a1: 'tb', a2: 'tb' }, open: { a1: 6000, a2: 4000 },
+      titles: { tb: [{ id: 'b1', status: 'paga', dueDate: '2026-12-19', amountCents: 5500 }, { id: 'b2', status: 'aberta', dueDate: '2027-01-30', amountCents: 5500 }] },
+    });
+    const result = await resolveRenegotiationChains(['a1', 'a2'], shared, TODAY);
+    expect([result.get('a1')?.receivedCents, result.get('a2')?.receivedCents]).toEqual([3000, 2000]);
+  });
+
+  it('embrulho do PDV: parcela de 4000 renegociada em 2 de 2200, uma paga → pago 2000 e a comissão de 1000 libera 500 (antes 2200 e 550)', async () => {
+    const partial = flat([{ status: 'paga', dueDate: '2026-12-19', amountCents: 2200 }, { status: 'aberta', dueDate: '2027-01-30', amountCents: 2200 }]);
+    const statuses = await receivablesWith(partial, { amountCents: 4000 }).statusForSale(scope, saleId);
+    expect(statuses).toMatchObject([{ status: 'aberta', amountCents: 4000, paidCents: 2000 }]);
+    expect(releasedCents({ ...commission, amountCents: 1000 }, statuses)).toBe(500);
+  });
+
+  it('embrulho do PDV: quitado o título de 4400 → pago 4000 e libera os 1000 (a quitação não muda)', async () => {
+    const settled = flat([{ status: 'paga', dueDate: '2026-12-19', amountCents: 2200 }, { status: 'paga', dueDate: '2027-01-19', amountCents: 2200 }]);
+    const statuses = await receivablesWith(settled, { amountCents: 4000 }).statusForSale(scope, saleId);
+    expect(statuses).toMatchObject([{ status: 'paga', amountCents: 4000, paidCents: 4000 }]);
+    expect(releasedCents({ ...commission, amountCents: 1000 }, statuses)).toBe(1000);
+  });
+});
+
+/*
+ * FIX-O22A (T-O21-04 / R11-O-02): o PDV zerava o dinheiro que entrou antes de uma cadeia cujo final foi cancelado; o adaptador conta
+ * `min(valor, pago antes + recebido)`. Agora os dois usam a mesma função (`renegotiatedPaidCents`). O STATUS não muda.
+ */
+describe('FIX-O22A (T-O21-04): pago da parcela renegociada com o título novo cancelado (embrulho do PDV)', () => {
+  it('parcela de 4000 com 1000 pagos antes, renegociada num título de 3000 todo cancelado → cancelada com pago 1000 (antes 0)', async () => {
+    const row = await rowFor(flat([{ status: 'cancelada', dueDate: '2026-12-19' }]), { amountCents: 4000, paidCents: 1000 });
+    expect(row).toMatchObject({ status: 'cancelada', amountCents: 4000, paidCents: 1000 });
+  });
+
+  it('título novo não achado com 1000 pagos antes: continua cancelada (decisão da O19) e o pago é o de antes (1000)', async () => {
+    expect(await rowFor(null, { amountCents: 4000, paidCents: 1000 })).toMatchObject({ status: 'cancelada', paidCents: 1000 });
+  });
+
+  it('sem pago antes, nada muda: título novo todo cancelado e título não achado → pago 0', async () => {
+    expect(await rowFor(flat([{ status: 'cancelada', dueDate: '2026-12-19' }]))).toMatchObject({ status: 'cancelada', paidCents: 0 });
+    expect(await rowFor(null)).toMatchObject({ status: 'cancelada', paidCents: 0 });
+  });
+});

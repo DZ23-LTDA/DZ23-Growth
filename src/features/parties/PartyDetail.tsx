@@ -109,7 +109,7 @@ function SummaryTab({ query }: { query: SummaryQuery }) {
         <MoneyMetric query={query} section="receivables" source="Contas a receber em aberto deste cadastro" cents={(summary) => summary.openReceivablesCents} />
       </MetricCard>
       <MetricCard label="Atrasado">
-        <MoneyMetric query={query} section="receivables" source="Parcelas vencidas das vendas deste cadastro" cents={(summary) => summary.overdueReceivablesCents} />
+        <MoneyMetric query={query} section="receivables" source="Contas a receber vencidas deste cadastro" cents={(summary) => summary.overdueReceivablesCents} />
       </MetricCard>
       <MetricCard label="Última compra">
         {query.isPending ? <p className="text-sm text-muted-foreground">Carregando…</p> : null}

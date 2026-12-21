@@ -331,7 +331,7 @@ export const partySummaryRouteSchema = {
   tags: ['parties'], security,
   summary: 'Resumo do cliente: vendas, em aberto, vencido, orçamentos abertos e crédito',
   description: 'Exige ver a pessoa (senão 404, como a inexistente). salesCount, lastSaleAt, totalSoldCents e quotesOpen com sales.view ("só os seus": só os dele); '
-    + 'openReceivablesCents (todas as origens) e overdueReceivablesCents (parcelas vencidas das vendas) com finance_receivables.view livre; '
+    + 'openReceivablesCents (todas as origens) e overdueReceivablesCents (contas a receber vencidas, de todas as origens, no mesmo corte de dia útil do em aberto) com finance_receivables.view livre; '
     + 'lastCreditCheckAt com credit_checks.view. Pessoa anonimizada (LGPD): creditStatus e lastCreditCheckAt null e anonymized: true. Sem o acesso, a parte vem null e o nome dela em restricted (sales, receivables, credit_checks).',
   params: { type: 'object', properties: { id: { type: 'string' } } },
   response: { 200: ok('{ partyId, salesCount, lastSaleAt, totalSoldCents, openReceivablesCents, overdueReceivablesCents, quotesOpen, creditStatus, lastCreditCheckAt, anonymized, restricted }'), 400: E400, 401: E401, 403: E403Party, 404: E404 },

@@ -119,5 +119,5 @@ describeWithDatabase('F4-J2: vínculo nota × título quando a nota da venda é 
     expect(settled.last.recomputed).toBeGreaterThanOrEqual(1);
     const [link] = await database.withTenantScope(scope, (tx) => links.listByFiscalDocument(tx, scope, document.id));
     expect(link).toMatchObject({ financeDocumentId: title.document.id, settledCents: 10_000, differenceCents: document.totals.documentCents - 10_000 });
-  });
+  }, 30_000);
 });

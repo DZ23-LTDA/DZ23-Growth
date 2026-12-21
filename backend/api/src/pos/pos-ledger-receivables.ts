@@ -4,7 +4,7 @@ import { businessToday } from '../../../shared/src/finance.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import {
-  installmentStatus as ledgerInstallmentStatus, postgresRenegotiationChainReads, resolveRenegotiationChains,
+  installmentStatus as ledgerInstallmentStatus, postgresRenegotiationChainReads, renegotiatedPaidCents, resolveRenegotiationChains,
 } from '../finance/ledger-receivables.adapter.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -49,6 +49,11 @@ import type { ReceivableStatus, ReceivablesPort, SaleReceivableStatus, Scope } f
  * D-O20-01) o pago da parcela renegociada é o que entrou (pago antes + parte do principal pago nos títulos novos, rateada por
  * `open_cents` e limitada ao aberto antigo); (T-O20-02) o "Vencido" do resumo do cliente passa a vir do razão
  * (`overdueAmountForParty`, repassado do adaptador), e não mais da soma do aberto da parcela antiga.
+ *
+ * FIX-O22A: (T-O21-01) juros/multa da renegociação nunca contam como recebido, nem em pagamento parcial (regra de
+ * `resolveRenegotiationChains`); (T-O21-03) o método repassado passou a ser `receivableTotalsForParty` ("Em aberto" e "Vencido" numa
+ * leitura só); (T-O21-04) o pago da parcela renegociada é o da função única do Financeiro (`renegotiatedPaidCents` = mín(valor, pago
+ * antes + recebido)), a mesma do adaptador, também quando o fim da cadeia foi cancelado (o status não muda).
  */
 export function withPosLedgerReceivables(
   real: ReceivablesPort<DatabaseTransaction>,
@@ -56,13 +61,14 @@ export function withPosLedgerReceivables(
   options: { now?: () => Date } = {},
 ): ReceivablesPort<DatabaseTransaction> {
   const now = options.now ?? (() => new Date());
-  const overdueAmountForParty = real.overdueAmountForParty?.bind(real);
+  const receivableTotalsForParty = real.receivableTotalsForParty?.bind(real);
   return {
     createForSale: (tx, input) => real.createForSale(tx, input),
     cancelForSale: (tx, input) => real.cancelForSale(tx, input),
     openAmountForParty: (scope, partyId, tx) => real.openAmountForParty(scope, partyId, tx),
     // FIX-O21A (T-O20-02): o "Vencido" do resumo do cliente vem do razão (todas as origens, como o "Em aberto").
-    ...(overdueAmountForParty ? { overdueAmountForParty } : {}),
+    // FIX-O22A (T-O21-03): os dois numa leitura só (`receivableTotalsForParty`, repassado do adaptador).
+    ...(receivableTotalsForParty ? { receivableTotalsForParty } : {}),
     transferOwner: (tx, input) => real.transferOwner(tx, input),
     async statusForSale(scope: Scope, saleId: string, tx?: DatabaseTransaction): Promise<SaleReceivableStatus[]> {
       const linked = await real.statusForSale(scope, saleId, tx);
@@ -145,11 +151,16 @@ function ledgerStatus(
       : installmentStatus === 'renegociada'
         ? renegotiated.get(String(row.installment_id).toLowerCase())?.status ?? 'cancelada'
         : 'cancelada';
-  const recordedPaid = status === 'cancelada' ? 0 : entryCents(row.installment_paid_cents ?? '0');
   // FIX-O21A (T-O20-06 / D-O20-01): renegociada = pago antes + parte do principal pago nos títulos novos (rateio por open_cents,
-  // limitada ao aberto antigo); com desconto, a comissão libera só o que entrou. Cancelada continua 0 (não libera).
-  const chain = installmentStatus === 'renegociada' ? renegotiated.get(String(row.installment_id).toLowerCase()) : undefined;
-  const paidCents = chain && status !== 'cancelada' ? Math.min(amountCents, recordedPaid + chain.receivedCents) : recordedPaid;
+  // limitada ao aberto antigo); com desconto, a comissão libera só o que entrou.
+  // FIX-O22A (T-O21-04): a mesma função do adaptador (`renegotiatedPaidCents`), seja qual for o status: com o fim da cadeia
+  // cancelado (ou o título novo não achado) conta o pago antes, que entrou e não foi estornado. Parcela cancelada direta (sem
+  // cadeia) continua 0: o razão recusa cancelar parcela com recebimento.
+  const paidCents = installmentStatus === 'renegociada'
+    ? renegotiatedPaidCents({
+      amountCents, paidBeforeCents: entryCents(row.installment_paid_cents ?? '0'),
+      receivedCents: renegotiated.get(String(row.installment_id).toLowerCase())?.receivedCents ?? 0,
+    })
+    : status === 'cancelada' ? 0 : entryCents(row.installment_paid_cents ?? '0');
   return { installment: index + 1, receivableId: String(row.installment_id), status, amountCents, paidCents, dueDate };
 }
-

@@ -298,11 +298,93 @@ describe('FIX-O21A (T-O20-02): "Vencido" do resumo do cliente vem do razão', ()
     expect(await summaryOf(env.adapter)).toMatchObject({ overdueReceivablesCents: 0, openReceivablesCents: 0 });
   });
 
-  it('o embrulho do PDV repassa o vencido do razão; porta sem o método opcional → cálculo antigo pelas vendas', async () => {
+  // FIX-O22A (T-O21-03): o método opcional da porta passou de `overdueAmountForParty` para `receivableTotalsForParty` (os dois
+  // valores numa leitura); as mesmas asserções (5000 e "ausente sem o método"), mais o "Em aberto" que agora vem junto.
+  it('o embrulho do PDV repassa os totais do razão; porta sem o método opcional → o embrulho também não tem', async () => {
     const env = await ledgerWith([{ dueDate: '2026-12-15', amountCents: 5000 }, { dueDate: '2027-01-15', amountCents: 5000 }]);
     const database = { withTenantScope: async () => { throw new Error('não usado'); } } as unknown as DatabaseService;
     const wrapped = withPosLedgerReceivables(env.adapter as unknown as ReceivablesPort<DatabaseTransaction>, database);
-    expect(await wrapped.overdueAmountForParty?.(ledgerScope, PARTY)).toBe(5000);
-    expect(withPosLedgerReceivables(noLink, database).overdueAmountForParty).toBeUndefined();
+    expect(await wrapped.receivableTotalsForParty?.(ledgerScope, PARTY)).toEqual({ openCents: 10000, overdueCents: 5000 });
+    expect(withPosLedgerReceivables(noLink, database).receivableTotalsForParty).toBeUndefined();
+  });
+});
+
+/*
+ * FIX-O22A (T-O21-03 / R11-O-01, decisão do coordenador): "Em aberto" e "Vencido" do resumo do cliente saíam de duas leituras
+ * (`openAmountForParty` e `overdueAmountForParty`, cada uma na própria transação e com a mesma `listTitles`): um estorno de baixa ou
+ * um título lançado já vencido entre as duas podia mostrar "Vencido" maior que "Em aberto". Agora uma leitura só
+ * (`receivableTotalsForParty`): os dois somatórios da MESMA `listTitles`.
+ */
+describe('FIX-O22A (T-O21-03): "Em aberto" e "Vencido" do resumo do cliente numa leitura só', () => {
+  const ledgerScope = { tenantId: 'tenant-o22a', companyId: 'empresa-o22a' };
+  const SALE = '44444444-4444-4444-8444-444444444444';
+  const PARTY = '55555555-5555-4555-8555-555555555555';
+  const ITEM = '66666666-6666-4666-8666-666666666666';
+  const tx = { scope: ledgerScope };
+
+  async function ledgerWithSale() {
+    const env = inMemoryLedgerReceivables({ now: () => new Date(WEDNESDAY_23) });
+    await env.setup.provisionDefaults(ledgerScope);
+    env.parties.add(ledgerScope, { id: PARTY, kind: 'pf', documentKind: 'cpf' });
+    const category = (await env.setup.saveCategory(null, ledgerScope, { name: 'Vendas SINTETICO', kind: 'receita', dreGroup: 'receita_bruta' }, 'dono')).id;
+    const sale: SalesDocument = {
+      id: SALE, kind: 'venda', number: 8, status: 'confirmada', partyId: PARTY, issueDate: '2026-11-01', financeCategoryId: category,
+      items: [{ id: 'linha-1', itemId: ITEM, description: 'Serviço SINTETICO', quantity: '1', unitPriceCents: 10000, lineTotalCents: 10000, allocatedDiscountCents: 0 }],
+      discount: { type: 'valor', value: 0 }, freightCents: 0, otherCostsCents: 0,
+      totals: { itemsCents: 10000, discountCents: 0, freightCents: 0, otherCostsCents: 0, totalCents: 10000 },
+      installments: [{ number: 1, dueDate: '2026-12-01', amountCents: 4000, method: 'boleto' }, { number: 2, dueDate: '2027-01-15', amountCents: 6000, method: 'boleto' }],
+      origin: 'manual', ownerId: 'user-vendedor', isDemo: false, createdAt: '2026-11-01T12:00:00.000Z', updatedAt: '2026-11-01T12:00:00.000Z',
+    };
+    await env.adapter.createForSale(tx, { sale, party: { id: PARTY, name: 'Ana SINTETICO' }, effectKey: `sale:${SALE}:receivables` });
+    return env;
+  }
+
+  function summaryWith(receivables: PartySummaryReaders['receivables']) {
+    const readers: PartySummaryReaders = {
+      sales: {
+        list: async () => ({ items: [{ id: SALE, partyId: PARTY, status: 'confirmada', issueDate: '2026-11-01', totals: { totalCents: 10000 } }], total: 1, page: 1, pageSize: 200 }),
+      } as unknown as PartySummaryReaders['sales'],
+      receivables,
+      creditChecks: { list: async () => [] },
+    };
+    return new PartySummaryService(readers).summary(ledgerScope, { id: PARTY, creditStatus: 'ok' }, { sales: { mode: 'none' }, receivables: true, creditChecks: false });
+  }
+
+  it('adaptador do razão: uma chamada a listTitles (antes duas) e os dois valores dela, vencido 4000 ≤ em aberto 10000', async () => {
+    const env = await ledgerWithSale();
+    const reads: unknown[] = [];
+    const listTitles = env.ledger.listTitles.bind(env.ledger);
+    env.ledger.listTitles = async (...args: Parameters<typeof listTitles>) => {
+      reads.push(args[2]);
+      return listTitles(...args);
+    };
+    const summary = await summaryWith(env.adapter);
+    expect(reads).toHaveLength(1);
+    expect(summary).toMatchObject({ openReceivablesCents: 10000, overdueReceivablesCents: 4000 });
+    expect(summary.overdueReceivablesCents!).toBeLessThanOrEqual(summary.openReceivablesCents!);
+  });
+
+  it('com a transação de quem chama, trava a pessoa (como openAmountForParty) e devolve os mesmos números', async () => {
+    const env = await ledgerWithSale();
+    expect(await env.adapter.receivableTotalsForParty(ledgerScope, PARTY, tx)).toEqual({ openCents: 10000, overdueCents: 4000 });
+    expect(env.store.lockedParties(ledgerScope)).toEqual([PARTY]);
+    expect(await env.adapter.receivableTotalsForParty(ledgerScope, 'nao-e-uuid')).toEqual({ openCents: 0, overdueCents: 0 });
+  });
+
+  it('porta com o método novo: o resumo usa os dois valores dele, sem chamar openAmountForParty nem statusForSale', async () => {
+    const port = {
+      receivableTotalsForParty: async () => ({ openCents: 10000, overdueCents: 4000 }),
+      openAmountForParty: async () => { throw new Error('não deveria ler o aberto separado'); },
+      statusForSale: async () => { throw new Error('não deveria ler as vendas'); },
+    } as PartySummaryReaders['receivables'];
+    expect(await summaryWith(port)).toMatchObject({ openReceivablesCents: 10000, overdueReceivablesCents: 4000 });
+  });
+
+  it('porta sem o método (fakes): caminho de hoje — aberto por openAmountForParty, vencido pelas parcelas vencidas das vendas', async () => {
+    const port: PartySummaryReaders['receivables'] = {
+      openAmountForParty: async () => 7000,
+      statusForSale: async () => [{ installment: 1, receivableId: 'r1', status: 'vencida', amountCents: 5000, paidCents: 1000, dueDate: '2026-12-01' }],
+    };
+    expect(await summaryWith(port)).toMatchObject({ openReceivablesCents: 7000, overdueReceivablesCents: 4000 });
   });
 });

@@ -50535,7 +50535,7 @@
         "tags": [
           "parties"
         ],
-        "description": "Exige ver a pessoa (senão 404, como a inexistente). salesCount, lastSaleAt, totalSoldCents e quotesOpen com sales.view (\"só os seus\": só os dele); openReceivablesCents (todas as origens) e overdueReceivablesCents (parcelas vencidas das vendas) com finance_receivables.view livre; lastCreditCheckAt com credit_checks.view. Pessoa anonimizada (LGPD): creditStatus e lastCreditCheckAt null e anonymized: true. Sem o acesso, a parte vem null e o nome dela em restricted (sales, receivables, credit_checks).",
+        "description": "Exige ver a pessoa (senão 404, como a inexistente). salesCount, lastSaleAt, totalSoldCents e quotesOpen com sales.view (\"só os seus\": só os dele); openReceivablesCents (todas as origens) e overdueReceivablesCents (contas a receber vencidas, de todas as origens, no mesmo corte de dia útil do em aberto) com finance_receivables.view livre; lastCreditCheckAt com credit_checks.view. Pessoa anonimizada (LGPD): creditStatus e lastCreditCheckAt null e anonymized: true. Sem o acesso, a parte vem null e o nome dela em restricted (sales, receivables, credit_checks).",
         "parameters": [
           {
             "schema": {

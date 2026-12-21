@@ -72,6 +72,9 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
   let chainThirdInstallmentId = '';
   let discountMirrorId = '';
   let discountNewInstallmentId = '';
+  let interestMirrorId = '';
+  let interestInstallmentIds: string[] = [];
+  let paidBeforeMirrorId = '';
 
   beforeAll(async () => {
     await admin.connect();
@@ -113,6 +116,20 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
     const discounted = await posFiado();
     discountMirrorId = discounted.mirrorId;
     discountNewInstallmentId = (await renegotiate(discounted.oldInstallmentId, 'pdv', -1000, 3000)).installments[0]!.id;
+
+    // FIX-O22A (T-O21-01): outra venda, renegociada com JUROS de 4,00 num título de 44,00 em 2 de 22,00.
+    const withInterest = await posFiado();
+    interestMirrorId = withInterest.mirrorId;
+    interestInstallmentIds = (await renegotiate(withInterest.oldInstallmentId, 'pdv', 400, [2200, 2200])).installments.map((row) => row.id);
+
+    // FIX-O22A (T-O21-04): outra venda com 10,00 recebidos antes, renegociada (30,00) e o título novo cancelado depois.
+    const paidBefore = await posFiado();
+    paidBeforeMirrorId = paidBefore.mirrorId;
+    await settleToday(paidBefore.oldInstallmentId, 1000);
+    const cancelledTitle = await renegotiate(paidBefore.oldInstallmentId, 'pdv', 0, 3000);
+    await inA((tx) => ledger.cancelInstallments(tx, { actorId: 'financeiro', access: 'system', via: 'api' }, scopeA, {
+      installmentIds: [cancelledTitle.installments[0]!.id], reason: 'Acordo desfeito (SINTETICO)',
+    }));
   }, 120_000);
 
   /** Venda do PDV com fiado de 40,00 e o espelho dela; devolve o espelho e a parcela do fiado no razão. */
@@ -131,11 +148,16 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
     return { mirrorId: mirror.salesDocumentId ?? posMirrorSaleId(scopeA, saleId), oldInstallmentId: installment };
   }
 
-  /** O Financeiro renegocia uma parcela num título novo de uma parcela vencendo no sábado 16/01/2027. */
-  function renegotiate(installmentId: string, via: 'pdv' | 'api', adjustmentCents: number, amountCents: number) {
+  /**
+   * O Financeiro renegocia uma parcela num título novo vencendo no sábado 16/01/2027 (FIX-O22A: com uma lista de valores, as
+   * parcelas seguintes vencem um mês depois cada).
+   */
+  function renegotiate(installmentId: string, via: 'pdv' | 'api', adjustmentCents: number, amountCents: number | number[]) {
+    const amounts = Array.isArray(amountCents) ? amountCents : [amountCents];
+    const dueDates = [NEW_DUE, '2027-02-16', '2027-03-16'];
     return inA((tx) => ledger.renegotiate(tx, { actorId: 'financeiro', access: 'system', via }, scopeA, {
       installmentIds: [installmentId], adjustmentCents, reason: 'Cliente pediu novo prazo (SINTETICO)',
-      installments: [{ dueDate: NEW_DUE, amountCents }], idempotencyKey: `o20a-reneg-${randomUUID()}`,
+      installments: amounts.map((amount, index) => ({ dueDate: dueDates[index]!, amountCents: amount })), idempotencyKey: `o20a-reneg-${randomUUID()}`,
     }));
   }
 
@@ -283,5 +305,23 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
     const statuses = await withPosLedgerReceivables(noLink, database, { now: () => new Date(TUESDAY_19) }).statusForSale(scopeA, discountMirrorId);
     expect(statuses.map(({ status, amountCents, paidCents }) => ({ status, amountCents, paidCents }))).toEqual([{ status: 'paga', amountCents: 4000, paidCents: 3000 }]);
     expect(releasedCents({ kind: 'venda', status: 'prevista', baseMode: 'recebimento', amountCents: 1500, paidCents: 0 }, statuses)).toBe(1125);
+  });
+
+  it('FIX-O22A (T-O21-01): juros de 4,00 em 2 de 22,00, uma paga → pago 2000 e libera 500 de 1000 (antes 2200 e 550); quitada → 4000 e 1000', async () => {
+    const commission = { kind: 'venda', status: 'prevista', baseMode: 'recebimento', amountCents: 1000, paidCents: 0 } as const;
+    const read = async () => withPosLedgerReceivables(noLink, database, { now: () => new Date(MONDAY_18) }).statusForSale(scopeA, interestMirrorId);
+    await settleToday(interestInstallmentIds[0]!, 2200);
+    let statuses = await read();
+    expect(statuses.map(({ status, amountCents, paidCents }) => ({ status, amountCents, paidCents }))).toEqual([{ status: 'aberta', amountCents: 4000, paidCents: 2000 }]);
+    expect(releasedCents(commission, statuses)).toBe(500);
+    await settleToday(interestInstallmentIds[1]!, 2200);
+    statuses = await read();
+    expect(statuses.map(({ status, amountCents, paidCents }) => ({ status, amountCents, paidCents }))).toEqual([{ status: 'paga', amountCents: 4000, paidCents: 4000 }]);
+    expect(releasedCents(commission, statuses)).toBe(1000);
+  });
+
+  it('FIX-O22A (T-O21-04): 10,00 recebidos antes e o título novo cancelado → cancelada com pago 1000 (antes 0); o status não muda', async () => {
+    const statuses = await withPosLedgerReceivables(noLink, database, { now: () => new Date(TUESDAY_19) }).statusForSale(scopeA, paidBeforeMirrorId);
+    expect(statuses.map(({ status, amountCents, paidCents }) => ({ status, amountCents, paidCents }))).toEqual([{ status: 'cancelada', amountCents: 4000, paidCents: 1000 }]);
   });
 });
