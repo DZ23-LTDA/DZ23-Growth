@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { hojeLocal } from "@/lib/date-br";
 import { registerTenantStore, tenantStorage } from "@/lib/tenantStorage";
 import type { Task } from "@/types/sofia";
 import type { Invoice } from "@/features/finance/invoice-view";
@@ -103,6 +104,7 @@ export interface HealthContext {
 }
 
 const DAY = 86_400_000;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const clamp = (n: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, n));
 
 /**
@@ -122,9 +124,8 @@ export function computeSnapshot(
   // --- financeiro ---
   // F3-FIX12: saúde do CLIENTE olha só contas a receber dele (conta a pagar ao mesmo cadastro não conta).
   const clientInvoices = ctx?.invoices.filter((i) => i.clientId === clientId && i.direction !== "pagar") ?? [];
-  const overdue = clientInvoices.filter(
-    (i) => (i.status === "aberta" || i.status === "vencida") && new Date(i.dueAt).getTime() < now,
-  ).length;
+  // FIX-O17D (T-O16-05): "vencida" é decisão do servidor (dia útil); o navegador não compara o instante UTC do vencimento.
+  const overdue = clientInvoices.filter((i) => i.status === "vencida").length;
   const paid = clientInvoices.filter((i) => i.status === "paga").length;
   const hasFin = clientInvoices.length > 0;
   const financeiro = hasFin
@@ -158,12 +159,14 @@ export function computeSnapshot(
   const lastThreadAt = clientThreads
     .map((t) => new Date(t.updatedAt).getTime())
     .sort((a, b) => b - a)[0];
+  const today = hojeLocal();
   const overdueTasks = (ctx?.tasks ?? []).filter(
     (t) =>
       t.clientId === clientId &&
       t.status !== "Concluída" &&
       t.dueAt &&
-      new Date(t.dueAt).getTime() < now,
+      // Data pura (AAAA-MM-DD) compara por dia de Brasília; com horário, pelo instante.
+      (DATE_ONLY.test(t.dueAt) ? t.dueAt < today : new Date(t.dueAt).getTime() < now),
   ).length;
   let recencia = 50;
   if (lastThreadAt) {

@@ -10157,6 +10157,11 @@
                                     "format": "date-time",
                                     "nullable": true
                                   },
+                                  "dueDate": {
+                                    "type": "string",
+                                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                                    "nullable": true
+                                  },
                                   "responsible": {
                                     "type": "string",
                                     "nullable": true
@@ -23181,7 +23186,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "Lista paginada de eventos (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor não muda.",
+        "description": "Lista paginada de eventos (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor empresa_x_razao_valor não muda. FIX-O17A (T-O16-01): o nível saldo_zero_com_valor (só nasce com a quantidade da empresa igual a zero) sai com resumo neutro e changes.level = valor_oculto, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -23262,7 +23267,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "Eventos do registro (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor não muda.",
+        "description": "Eventos do registro (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor empresa_x_razao_valor não muda. FIX-O17A (T-O16-01): o nível saldo_zero_com_valor (só nasce com a quantidade da empresa igual a zero) sai com resumo neutro e changes.level = valor_oculto, com blindCount: true.",
         "parameters": [
           {
             "schema": {
@@ -23365,7 +23370,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor não muda.",
+        "description": "FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve. FIX-O16A (T-O15-01) e FIX-O17A (T-O16-07): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): o resumo sai sem o \"diverge em N\" dos registros antigos e sem o nome do nível saldo_zero_com_valor (T-O16-01); o CSV não traz `changes`.",
         "security": [
           {
             "bearerAuth": []

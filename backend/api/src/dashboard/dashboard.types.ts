@@ -136,6 +136,8 @@ export type DashboardAttentionItem = {
   title: string;
   description: string;
   dueAt: string | null;
+  /** FIX-O17B: prazo de data pura como dia (AAAA-MM-DD), para a tela mostrar sem hora e sem fuso; `null` quando o prazo é um instante. */
+  dueDate?: string | null;
   responsible: string | null;
   impact: string;
   impactAmount: number | null;

@@ -210,7 +210,8 @@ export function DashboardPage() {
           severidade: item.severity,
           titulo: item.title,
           descricao: item.description,
-          prazo: item.dueAt,
+          // Prazo de data pura sai como dia (AAAA-MM-DD), não como instante UTC; prazo com horário segue como instante.
+          prazo: item.dueDate ?? item.dueAt,
           responsavel: item.responsible,
           impacto: item.impact,
           origem: item.source,
@@ -453,7 +454,10 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
           <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-80">
             <div><dt className="sr-only">Impacto</dt><dd>{item.impact}</dd></div>
             {item.responsible ? <div><dt className="sr-only">Responsável</dt><dd>Responsável: {item.responsible}</dd></div> : null}
-            {item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt)}</time></dd></div> : null}
+            {item.dueDate && DATE_ONLY.test(item.dueDate)
+              // FIX-O17B (T-O16-03): prazo de data pura é um DIA da empresa; mostra DD/MM/AAAA sem hora e sem passar pelo fuso do navegador.
+              ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueDate}>{formatDateOnly(item.dueDate)}</time></dd></div>
+              : item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt)}</time></dd></div> : null}
           </dl>
         </div>
         <Button asChild variant="outline" size="sm" className="min-h-11 shrink-0 bg-background text-foreground">
@@ -692,6 +696,14 @@ function DashboardUnavailable() {
 
 function formatMoney(value: number): string {
   return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/u;
+
+/** Dia puro (AAAA-MM-DD) como DD/MM/AAAA, sem `Date` e sem fuso: o dia da empresa nunca vira o dia anterior no navegador. */
+function formatDateOnly(value: string): string {
+  const match = DATE_ONLY.exec(value);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : "data indisponível";
 }
 
 function formatDateTime(value: string): string {

@@ -32,6 +32,8 @@ function source(name: string, resource: AccessResource | AccessResource[], data:
 
 const overdue = { id: "f1", customer: "Padaria Sol", description: "Mensalidade", amount: 150, amountCents: 15_000, openCents: 15_000, direction: "receber", status: "vencida", createdAt: new Date().toISOString(), dueAt: new Date(Date.now() - 86_400_000).toISOString() };
 
+let financeItems: Array<typeof overdue> = [overdue];
+
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-1" } } }) }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/services/observability.service", () => ({ observabilityService: { sofiaSnapshot: vi.fn().mockResolvedValue({ runtime: {} }) } }));
@@ -55,7 +57,7 @@ vi.mock("@/services/tasks.service", () => ({ tasksService: { list: source("tasks
 // F3-C6: a leitura resumida do financeiro vem das parcelas novas; aqui só a rede é trocada.
 vi.mock("@/features/finance/invoice-view", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/features/finance/invoice-view")>();
-  return { ...original, listInvoices: source("finance", ["finance_receivables", "finance_payables"], () => ({ items: [overdue], truncated: false })) };
+  return { ...original, listInvoices: source("finance", ["finance_receivables", "finance_payables"], () => ({ items: financeItems, truncated: false })) };
 });
 // F5-L1 (G-28): a agenda vem da agenda nova (GET /api/appointments, dia de Brasília). A antiga (JSON, /api/calendar) continua
 // com um compromisso pendente que NÃO pode virar sugestão.
@@ -155,6 +157,26 @@ describe("Sofia por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
     expect(requested.legacyCalendar ?? 0).toBe(0);
     expect(agendaCalls).toContainEqual({ from: startOfDayIso(today), to: startOfDayIso(addDays(today, 1)) });
     agendaItems = [];
+  });
+
+  it("FIX-O17D (T-O16-05): fatura aberta com vencimento 21/12 não vira cobrança às 22h de 20/12 em Brasília; a vencida do servidor continua", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-21T01:00:00Z"));
+    try {
+      allowed = FINANCEIRO;
+      financeItems = [
+        { ...overdue, id: "f-aberta", customer: "Cliente Aberta", status: "aberta", dueAt: "2026-12-21" },
+        { ...overdue, id: "f-vencida", customer: "Cliente Vencida", status: "vencida", dueAt: "2026-12-21" },
+      ];
+      renderPage();
+      await settled();
+
+      expect(await screen.findByText("Cliente Vencida")).toBeInTheDocument();
+      expect(screen.queryByText("Cliente Aberta")).not.toBeInTheDocument();
+    } finally {
+      financeItems = [overdue];
+      vi.useRealTimers();
+    }
   });
 
   it("vê tarefas mas não pode criar: 'Criar tarefa' some (F1-FIX12 item C)", async () => {

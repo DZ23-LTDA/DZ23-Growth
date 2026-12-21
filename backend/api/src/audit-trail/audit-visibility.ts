@@ -226,6 +226,11 @@ interface BlindQuantityRule {
   summary(summary: string): string;
   /** Evento sem chave de quantidade e com o resumo intacto sai como gravado (sem `blindCount`). */
   onlyWhenSomethingHidden: boolean;
+  /**
+   * Níveis cujo NOME já revela a quantidade (FIX-O17A, T-O16-01): com o nível no resumo ou em `changes` (depois ou antes, também
+   * dentro de objeto ou lista), o resumo vira `neutralSummary` e o valor do nível vira `neutralLevel`. Conta como "algo escondido".
+   */
+  revealingLevels?: { levels: ReadonlySet<string>; neutralLevel: string; neutralSummary: string };
 }
 
 /** Registros antigos: ", com 12,000 em estoque" no fim do resumo (formato BR, milhar com ponto). */
@@ -253,6 +258,14 @@ const BLIND_QUANTITY_RULES: Readonly<Record<string, BlindQuantityRule>> = Object
       return /\d/u.test(stripped) ? RECONCILIATION_GENERIC_SUMMARY : stripped;
     },
     onlyWhenSomethingHidden: true,
+    // FIX-O17A (T-O16-01): `saldo_zero_com_valor` só nasce com a quantidade da EMPRESA do produto igual a zero
+    // (`stock-reconciliation.job.ts`, `findDivergences`); o nome do nível diria "zero" a quem conta às cegas.
+    // `empresa_x_razao_valor` não revela quantidade e fica como gravado.
+    revealingLevels: {
+      levels: new Set(['saldo_zero_com_valor']),
+      neutralLevel: 'valor_oculto',
+      neutralSummary: 'Conferência do estoque: o valor do estoque não bate com o razão (detalhe oculto durante a contagem cega). Nada foi corrigido.',
+    },
   },
 });
 
@@ -278,6 +291,22 @@ function hasBlindKey(value: unknown, keys: ReadonlySet<string>): boolean {
   return Object.entries(value as Record<string, unknown>).some(([key, inner]) => keys.has(normalizeKey(key)) || hasBlindKey(inner, keys));
 }
 
+/** Algum valor (texto exato, também dentro de objeto ou lista) é um dos níveis que revelam a quantidade? */
+function hasRevealingLevel(value: unknown, levels: ReadonlySet<string>): boolean {
+  if (typeof value === 'string') return levels.has(value);
+  if (Array.isArray(value)) return value.some((inner) => hasRevealingLevel(inner, levels));
+  if (value === null || typeof value !== 'object') return false;
+  return Object.values(value as Record<string, unknown>).some((inner) => hasRevealingLevel(inner, levels));
+}
+
+/** Troca, em qualquer nível do valor, o texto de um nível que revela a quantidade pelo nível neutro. */
+function maskRevealingLevel(value: unknown, levels: ReadonlySet<string>, neutral: string): unknown {
+  if (typeof value === 'string') return levels.has(value) ? neutral : value;
+  if (Array.isArray(value)) return value.map((inner) => maskRevealingLevel(inner, levels, neutral));
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, inner]) => [key, maskRevealingLevel(inner, levels, neutral)]));
+}
+
 /** O produto do evento (`changes.productId`, depois ou antes); ausente = desconhecido. */
 function productOf(changes: Record<string, [unknown, unknown]> | null): string | null {
   const pair = changes?.productId;
@@ -290,7 +319,8 @@ function productOf(changes: Record<string, [unknown, unknown]> | null): string |
  * O evento como quem lê pode ver durante a contagem cega. Recurso sem quantidade, recorte inativo (`NO_AUDIT_BLIND_SCOPE`) ou
  * produto fora da contagem: o mesmo objeto. Produto em contagem na EMPRESA (`hidesCompany`; ou evento sem produto: falha
  * fechada): resumo sem a quantidade, `changes` sem as chaves de quantidade do recurso (também dentro de objeto) e
- * `blindCount: true`. Na conferência de saldo, evento sem nada a esconder (nível de valor) sai como gravado.
+ * `blindCount: true`. Na conferência de saldo, evento sem nada a esconder (nível de valor que não revela quantidade) sai como
+ * gravado; o nível `saldo_zero_com_valor` (revela "quantidade zero") sai com resumo neutro e `changes.level` = `valor_oculto`.
  */
 export function auditEventForBlindCount<T extends { resource: string; summary: string; changes: Record<string, [unknown, unknown]> | null }>(
   event: T, blind: AuditBlindScope): T | (T & { blindCount: true }) {
@@ -298,10 +328,17 @@ export function auditEventForBlindCount<T extends { resource: string; summary: s
   if (!blind.active || rule === undefined) return event;
   const productId = productOf(event.changes);
   if (productId !== null && !blind.hidesCompany(productId)) return event;
-  const summary = rule.summary(event.summary);
-  if (rule.onlyWhenSomethingHidden && summary === event.summary && !hasBlindKey(event.changes, rule.keys)) return event;
+  const revealing = rule.revealingLevels;
+  const levelHidden = revealing !== undefined
+    && ([...revealing.levels].some((level) => event.summary.includes(level)) || hasRevealingLevel(event.changes, revealing.levels));
+  const summary = levelHidden ? revealing!.neutralSummary : rule.summary(event.summary);
+  if (rule.onlyWhenSomethingHidden && !levelHidden && summary === event.summary && !hasBlindKey(event.changes, rule.keys)) return event;
+  const mask = (value: unknown) => {
+    const stripped = stripBlindQuantity(value, rule.keys);
+    return levelHidden ? maskRevealingLevel(stripped, revealing!.levels, revealing!.neutralLevel) : stripped;
+  };
   const changes = event.changes === null ? null : Object.fromEntries(Object.entries(event.changes).filter(([key]) => !rule.keys.has(normalizeKey(key)))
-    .map(([key, pair]) => [key, [stripBlindQuantity(pair[0], rule.keys), stripBlindQuantity(pair[1], rule.keys)]])) as Record<string, [unknown, unknown]>;
+    .map(([key, pair]) => [key, [mask(pair[0]), mask(pair[1])]])) as Record<string, [unknown, unknown]>;
   return { ...event, summary, changes, blindCount: true };
 }
 

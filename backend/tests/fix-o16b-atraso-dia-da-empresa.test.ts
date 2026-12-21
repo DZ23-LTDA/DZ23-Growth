@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { DashboardService } from '../api/src/dashboard/index.js';
 
+import type { DashboardFinanceSnapshot } from '../api/src/dashboard/dashboard.types.js';
 import type { WorkspaceRecordData } from '../api/src/workspace-records/index.js';
 
 /*
@@ -91,9 +92,12 @@ describe('FIX-O16B (T-O15-02): atraso da tarefa de data pura em dias de calendá
     expect(await attention(at, records, 'America/Manaus')).toEqual([]);
   });
 
-  it('a data do prazo (dueAt do item) continua sendo a do prazo informado', async () => {
+  // FIX-O17B (T-O16-03): substitui a asserção antiga (`dueAt` = meia-noite UTC `2026-12-20T00:00:00.000Z`, que a tela mostrava
+  // como "19/12, 21:00"). Agora o item leva o dia puro em `dueDate` e `dueAt` é o início do dia da empresa.
+  it('a data do prazo continua sendo a do prazo informado: dia puro em dueDate e início do dia da empresa em dueAt', async () => {
     const [item] = await attention('2026-12-22T00:00:00.000Z', [task('data-20', { dueDate: '2026-12-20' })]);
-    expect(item?.dueAt).toBe('2026-12-20T00:00:00.000Z');
+    expect(item?.dueDate).toBe('2026-12-20');
+    expect(item?.dueAt).toBe('2026-12-20T03:00:00.000Z');
   });
 });
 
@@ -135,5 +139,141 @@ describe('FIX-O16B (observação 3 da revisão 5): fuso ilegível deixa o conjun
     const result = await service.summary(query, new Set(['tasks'] as const));
     expect(result.datasets).toContainEqual({ resource: 'tasks', status: 'unavailable', recordCount: 0, reasonCode: 'DASHBOARD_DATASET_UNAVAILABLE' });
     expect(result.availability).toBe('unavailable');
+  });
+});
+
+/*
+ * FIX-O17B (T-O16-02 e T-O16-03): a cobrança vencida do Início também conta dias de CALENDÁRIO da empresa (antes: horas desde
+ * 03h UTC com `ceil`, 1 dia a mais), lê o "hoje" da empresa mesmo sem tarefas, e o prazo de data pura sai como dia puro
+ * (`dueDate`) e início do dia no fuso da empresa (`dueAt`), nunca meia-noite UTC. Dados SINTETICOS.
+ */
+function snapshot(overdue: DashboardFinanceSnapshot['overdueReceivables']): DashboardFinanceSnapshot {
+  return {
+    titleCount: overdue.length, receivedCents: 0, previousReceivedCents: 0, receiptsCount: 0, paidCents: 0, monthly: [],
+    receivablesOpenCents: overdue.reduce((sum, row) => sum + row.openCents, 0), receivableOverdueCents: 0, receivableForecastCents: 0,
+    payablesOpenCents: 0, payableForecastCents: 0, overdueReceivables: overdue, overdueReceivablesTotal: overdue.length,
+  };
+}
+
+function receivable(id: string, dueDate: string, openCents = 10_000): DashboardFinanceSnapshot['overdueReceivables'][number] {
+  return { installmentId: id, title: `Cobrança ${id} SINTETICA`, dueDate, openCents, ownerId: 'dono-sintetico' };
+}
+
+function financeDashboard(at: string, rows: DashboardFinanceSnapshot['overdueReceivables'], timeZone?: string, onError?: (event: { resource: string }) => void) {
+  return new DashboardService(
+    { listAll: async () => [] },
+    () => new Date(at), onError, { load: async () => snapshot(rows) },
+    timeZone === undefined ? undefined : async () => timeZone,
+  );
+}
+
+async function receivables(at: string, rows: DashboardFinanceSnapshot['overdueReceivables'], timeZone?: string) {
+  // Só o razão tem acesso: nenhuma tarefa é carregada (o "hoje" da empresa tem de ser lido mesmo assim).
+  const result = await financeDashboard(at, rows, timeZone).summary(query, new Set(['finance'] as const));
+  return result.attention.items.filter((item) => item.kind === 'overdue_receivable');
+}
+
+describe('FIX-O17B (T-O16-02): atraso da cobrança vencida em dias de calendário da empresa', () => {
+  it.each(SAO_PAULO_HOJE_21)('$label: vencimento 20/12 e hoje 21/12 é "há 1 dia" e medium (não 2 dias)', async ({ at }) => {
+    const items = await receivables(at, [receivable('c-20', '2026-12-20')]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ sourceId: 'c-20', severity: 'medium', description: 'Cobrança vencida há 1 dia.' });
+  });
+
+  it('10h de Brasília em 21/12 (13h UTC): vencimento 20/12 é 1 dia, não 2 (o cenário da triagem)', async () => {
+    const [item] = await receivables('2026-12-21T13:00:00.000Z', [receivable('c-20', '2026-12-20')]);
+    expect(item).toMatchObject({ severity: 'medium', description: 'Cobrança vencida há 1 dia.' });
+  });
+
+  it.each(SAO_PAULO_HOJE_21)('$label: limites de severidade (6 dias = medium, 7 = high, 29 = high, 30 = critical)', async ({ at }) => {
+    const items = await receivables(at, [
+      receivable('c-6', '2026-12-15'), receivable('c-7', '2026-12-14'), receivable('c-29', '2026-11-22'), receivable('c-30', '2026-11-21'),
+    ]);
+    const byId = new Map(items.map((item) => [item.sourceId, item]));
+    expect(byId.get('c-6')).toMatchObject({ severity: 'medium', description: 'Cobrança vencida há 6 dias.' });
+    expect(byId.get('c-7')).toMatchObject({ severity: 'high', description: 'Cobrança vencida há 7 dias.' });
+    expect(byId.get('c-29')).toMatchObject({ severity: 'high', description: 'Cobrança vencida há 29 dias.' });
+    expect(byId.get('c-30')).toMatchObject({ severity: 'critical', description: 'Cobrança vencida há 30 dias.' });
+  });
+
+  it('o valor continua mandando na severidade (R$ 2.000,00 em 1 dia = high; R$ 10.000,00 = critical)', async () => {
+    const items = await receivables('2026-12-21T13:00:00.000Z', [receivable('v-2000', '2026-12-20', 200_000), receivable('v-10000', '2026-12-20', 1_000_000)]);
+    const byId = new Map(items.map((item) => [item.sourceId, item]));
+    expect(byId.get('v-2000')).toMatchObject({ severity: 'high', description: 'Cobrança vencida há 1 dia.' });
+    expect(byId.get('v-10000')).toMatchObject({ severity: 'critical' });
+  });
+
+  it('Manaus (UTC−4): à 0h de 21/12 em Manaus (04h UTC) o vencimento de 19/12 é 2 dias; às 23h de 20/12 (03h UTC) é 1', async () => {
+    const rows = [receivable('c-19', '2026-12-19')];
+    expect((await receivables('2026-12-21T04:00:00.000Z', rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 2 dias.');
+    expect((await receivables('2026-12-21T03:00:00.000Z', rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 1 dia.');
+  });
+
+  it('o "hoje" da empresa é lido mesmo sem tarefas: o fuso lido (Brasília × Manaus) muda a conta só com o razão', async () => {
+    const at = '2026-12-21T03:00:00.000Z'; // 0h de 21/12 em Brasília e 23h de 20/12 em Manaus
+    const rows = [receivable('c-19', '2026-12-19')];
+    expect((await receivables(at, rows, 'America/Sao_Paulo'))[0]?.description).toBe('Cobrança vencida há 2 dias.');
+    expect((await receivables(at, rows, 'America/Manaus'))[0]?.description).toBe('Cobrança vencida há 1 dia.');
+  });
+
+  it('com tarefas e razão juntos, o fuso é lido uma vez e vale para os dois', async () => {
+    let reads = 0;
+    const service = new DashboardService(
+      { listAll: async (input: { resource: string }) => (input.resource === 'tasks' ? [task('data-19', { dueDate: '2026-12-19' })] : []) },
+      () => new Date('2026-12-21T04:00:00.000Z'), undefined, { load: async () => snapshot([receivable('c-19', '2026-12-19')]) },
+      async () => { reads += 1; return 'America/Manaus'; },
+    );
+    const result = await service.summary(query, new Set(['tasks', 'finance'] as const));
+    expect(reads).toBe(1);
+    expect(result.attention.items.map((item) => item.description).sort()).toEqual(['Cobrança vencida há 2 dias.', 'Tarefa atrasada há 2 dias.']);
+  });
+
+  it('fuso ilegível (só o razão): o razão fica indisponível no painel, igual às tarefas na O16B, e o erro é registrado no conjunto do razão', async () => {
+    const errors: Array<{ resource: string }> = [];
+    const result = await financeDashboard('2026-12-21T13:00:00.000Z', [receivable('c-20', '2026-12-20')], 'Fuso/Inexistente', (event) => { errors.push(event); })
+      .summary(query, new Set(['finance'] as const));
+    expect(result.attention.items).toEqual([]);
+    expect(result.datasets).toContainEqual({ resource: 'finance', status: 'unavailable', recordCount: 0, reasonCode: 'DASHBOARD_DATASET_UNAVAILABLE' });
+    expect(result.metrics.find((metric) => metric.key === 'receivables_open')).toMatchObject({ status: 'unavailable', value: null });
+    expect(result.availability).toBe('unavailable');
+    expect(errors).toEqual([expect.objectContaining({ resource: 'finance' })]);
+  });
+
+  it('a leitura do fuso lançar erro, só com o razão, tem o mesmo efeito (nunca "1 dia a mais" inventado)', async () => {
+    const service = new DashboardService(
+      { listAll: async () => [] }, () => new Date('2026-12-21T13:00:00.000Z'), undefined, { load: async () => snapshot([receivable('c-20', '2026-12-20')]) },
+      async () => { throw new Error('banco indisponível'); },
+    );
+    const result = await service.summary(query, new Set(['finance'] as const));
+    expect(result.attention.items).toEqual([]);
+    expect(result.availability).toBe('unavailable');
+  });
+});
+
+describe('FIX-O17B (T-O16-03): prazo de data pura sai como dia puro e como início do dia da empresa', () => {
+  it('tarefa de data pura em Brasília: dueDate 2026-12-20 e dueAt 2026-12-20T03:00:00.000Z (nunca meia-noite UTC)', async () => {
+    const [item] = await attention('2026-12-22T00:00:00.000Z', [task('data-20', { dueDate: '2026-12-20' })], 'America/Sao_Paulo');
+    expect(item).toMatchObject({ dueDate: '2026-12-20', dueAt: '2026-12-20T03:00:00.000Z' });
+  });
+
+  it('tarefa de data pura em Manaus: dueAt é o início do dia em Manaus (04h UTC)', async () => {
+    const [item] = await attention('2026-12-22T00:00:00.000Z', [task('data-20', { dueDate: '2026-12-20' })], 'America/Manaus');
+    expect(item).toMatchObject({ dueDate: '2026-12-20', dueAt: '2026-12-20T04:00:00.000Z' });
+  });
+
+  it('cobrança vencida: dueDate 2026-12-20 e dueAt 2026-12-20T03:00:00.000Z em Brasília; 04:00:00.000Z em Manaus', async () => {
+    const rows = [receivable('c-20', '2026-12-20')];
+    expect((await receivables('2026-12-22T00:00:00.000Z', rows, 'America/Sao_Paulo'))[0]).toMatchObject({ dueDate: '2026-12-20', dueAt: '2026-12-20T03:00:00.000Z' });
+    expect((await receivables('2026-12-22T00:00:00.000Z', rows, 'America/Manaus'))[0]).toMatchObject({ dueDate: '2026-12-20', dueAt: '2026-12-20T04:00:00.000Z' });
+  });
+
+  it('prazo com horário (instante) não muda: dueAt é o próprio instante e dueDate é null', async () => {
+    const [item] = await attention('2026-12-21T13:00:00.000Z', [task('instante', { dueAt: '2026-12-21T02:00:00.000Z' })]);
+    expect(item).toMatchObject({ dueAt: '2026-12-21T02:00:00.000Z', dueDate: null });
+  });
+
+  it('a ordem por prazo não muda de sentido (data pura mais antiga primeiro, mesma severidade)', async () => {
+    const items = await attention('2026-12-22T00:00:00.000Z', [task('b', { dueDate: '2026-12-19' }), task('a', { dueDate: '2026-12-18' })]);
+    expect(items.map((item) => item.sourceId)).toEqual(['a', 'b']);
   });
 });

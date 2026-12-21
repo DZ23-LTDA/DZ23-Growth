@@ -27,9 +27,21 @@ import type { AccessService } from '../access-control/access.service.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { AuditActorNameResolver, AuditTrailRouteDependencies } from '../routes/audit-trail/audit-trail.handlers.js';
 
-/** FIX-O16A (T-O15-01): a conferência diária de saldo também esconde os números na contagem cega (descrição do OpenAPI). */
+/**
+ * FIX-O16A (T-O15-01) e FIX-O17A (T-O16-01): a conferência diária de saldo também esconde os números na contagem cega
+ * (descrição do OpenAPI da lista e do histórico, que trazem `changes`).
+ */
 const AUDIT_BLIND_RECONCILIATION_NOTE = ' FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource '
-  + 'inventory_item_stock): sem found, expected e difference e sem o "diverge em N" dos registros antigos; o nível de valor não muda.';
+  + 'inventory_item_stock): sem found, expected e difference e sem o "diverge em N" dos registros antigos; o nível de valor '
+  + 'empresa_x_razao_valor não muda. FIX-O17A (T-O16-01): o nível saldo_zero_com_valor (só nasce com a quantidade da empresa '
+  + 'igual a zero) sai com resumo neutro e changes.level = valor_oculto, com blindCount: true.';
+
+/**
+ * FIX-O17A (T-O16-07): o CSV só tem o resumo (não traz `changes`); a descrição dele não promete corte de chaves que não existem.
+ */
+const AUDIT_BLIND_RECONCILIATION_CSV_NOTE = ' FIX-O16A (T-O15-01) e FIX-O17A (T-O16-07): o mesmo vale para a conferência diária de '
+  + 'saldo (resource inventory_item_stock): o resumo sai sem o "diverge em N" dos registros antigos e sem o nome do nível '
+  + 'saldo_zero_com_valor (T-O16-01); o CSV não traz `changes`.';
 
 /** FIX-O15A (R4-B-04): o que muda no item da trilha durante a contagem cega (descrição do OpenAPI). */
 const AUDIT_BLIND_COUNT_NOTE = 'FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) '
@@ -168,7 +180,7 @@ export async function registerAuditTrailRoutes(
       tags: ['Audit'],
       summary: 'Exporta a trilha de auditoria em CSV, no máximo 366 dias por arquivo (exige audit.view)',
       description: 'FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa '
-        + 'sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve.' + AUDIT_BLIND_RECONCILIATION_NOTE,
+        + 'sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve.' + AUDIT_BLIND_RECONCILIATION_CSV_NOTE,
       security: [{ bearerAuth: [] }],
     },
     config: {

@@ -16,6 +16,9 @@ import type { EffectiveAccess } from '../api/src/access-control/access.types.js'
 // F1-FIX14: estes testes são do dono (vê tudo); o filtro por perfil está em operational-intelligence-access-fix14.test.ts.
 const owner = operationalVisibilityFor('dono', { profileId: 'p', profileName: 'Dono', isOwner: true, grants: [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } } as EffectiveAccess);
 
+// FIX-O17C: as próximas ações leem o fuso da empresa para o prazo de data pura; o fuso é injetado (a transação de mentira não tem execute).
+const SAO_PAULO = { businessTimeZone: async () => 'America/Sao_Paulo' };
+
 type CapturedCondition = { table: unknown; condition: unknown };
 
 function databaseWith(rows: { records?: Record<string, unknown>[]; operations?: Record<string, unknown>[]; activity?: Record<string, unknown>[]; documents?: Record<string, unknown>[]; conversations?: Record<string, unknown>[]; opportunities?: Record<string, unknown>[] }, captured: CapturedCondition[] = []) {
@@ -95,7 +98,7 @@ describe('OperationalIntelligenceService', () => {
       operations: [{ id: 'approval-1', status: 'pending_approval' }],
       // F2-I2: o negócio parado vem do funil (C7), não de workspace_records 'deals'; estoque mínimo sai até a F5.
       opportunities: [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'aberta', isDemo: false, deletedAt: null, ownerId: 'vendedor-1', updatedAt: new Date('2026-07-01') }],
-    }) as never, async () => 1);
+    }) as never, async () => 1, SAO_PAULO);
 
     const result = await service.recommendations({ tenantId: 'tenant-1', companyId: 'company-1' }, owner);
     expect(result.map((item) => item.kind)).toEqual(['approval', 'task', 'collection', 'follow_up']);

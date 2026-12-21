@@ -391,3 +391,109 @@ describe('FIX-O16A (T-O15-01): conferência de saldo na trilha durante a contage
     expect(csv).toMatch(/diverge em 1\.234,500/u);
   });
 });
+
+/*
+ * FIX-O17A (T-O16-01 da triagem O16, R6-B-01 da revisão independente 6): o nível `saldo_zero_com_valor` da conferência de saldo
+ * só nasce quando a quantidade da EMPRESA do produto é zero. O nome do nível no resumo e em `changes.level` dizia ao Contador
+ * "o sistema diz zero" enquanto ele conta o produto às cegas. Na LEITURA, para quem não aprova inventário, com o produto em
+ * contagem (ou na falha fechada): resumo neutro, `changes.level` = `valor_oculto` e `blindCount: true`. Os `*Cents` seguem
+ * com o corte de custo (a contagem cega não mexe neles). Dono e quem aprova veem o nível original; produto fora da contagem e
+ * `empresa_x_razao_valor` saem como gravados. Dados SINTETICOS.
+ */
+const ZERO_LEVEL = 'saldo_zero_com_valor';
+const ZERO_SUMMARY = `Conferência do estoque: ${ZERO_LEVEL} — o valor do estoque não bate com o razão. Nada foi corrigido.`;
+const ZERO_NEUTRAL_SUMMARY = 'Conferência do estoque: o valor do estoque não bate com o razão (detalhe oculto durante a contagem cega). Nada foi corrigido.';
+const ZERO_NEUTRAL_LEVEL = 'valor_oculto';
+
+const ZERO_EVENTS: AuditTrailListedEvent[] = [
+  // Produto em contagem: o nível revela "quantidade zero".
+  reconciliation('z1', ZERO_SUMMARY, { level: ZERO_LEVEL, productId: P, foundCents: '1250', expectedCents: '0', differenceCents: '1250' }),
+  // Produto fora da contagem: como gravado.
+  reconciliation('z2', ZERO_SUMMARY, { level: ZERO_LEVEL, productId: OTHER, foundCents: '800', expectedCents: '0', differenceCents: '800' }),
+  // Nível de valor que não revela quantidade: como gravado.
+  reconciliation('z3', VALUE_RECONCILIATION, { level: 'empresa_x_razao_valor', productId: P, foundCents: '500', expectedCents: '400', differenceCents: '100' }),
+];
+
+describe('FIX-O17A (T-O16-01): nível saldo_zero_com_valor na trilha durante a contagem cega', () => {
+  const listZero = async (actorId: string, source: Source | null) =>
+    ((await handleListAuditTrail(request(actorId), dependencies(source, ZERO_EVENTS))) as unknown as { data: { items: Item[] } }).data.items;
+  const expectZeroHidden = (item: Item, label: string) => {
+    expect(item.summary, label).toBe(ZERO_NEUTRAL_SUMMARY);
+    expect(item.blindCount, label).toBe(true);
+    expect(item.changes?.level, label).toEqual([null, ZERO_NEUTRAL_LEVEL]);
+    expect(JSON.stringify(item), label).not.toMatch(/saldo_zero/u);
+  };
+
+  it('função pura: produto em contagem → resumo neutro, `changes.level` neutro (depois ou antes), `blindCount`; `*Cents` intactos', () => {
+    const blind = blindScopeOf([{ locationId: MAIN, productIds: [P] }]);
+    const zero = { resource: 'inventory_item_stock', summary: ZERO_SUMMARY, changes: ZERO_EVENTS[0]!.changes };
+    const hidden = auditEventForBlindCount(zero, blind);
+    expect(hidden).toMatchObject({ summary: ZERO_NEUTRAL_SUMMARY, blindCount: true });
+    expect(hidden.changes).toMatchObject({ level: [null, ZERO_NEUTRAL_LEVEL], productId: [null, P], foundCents: [null, '1250'], differenceCents: [null, '1250'] });
+    // Nível só no lado "antes".
+    const before = { resource: 'inventory_item_stock', summary: ZERO_SUMMARY, changes: { level: [ZERO_LEVEL, null] as [unknown, unknown], productId: [P, null] as [unknown, unknown] } };
+    expect(auditEventForBlindCount(before, blind)).toMatchObject({ summary: ZERO_NEUTRAL_SUMMARY, changes: { level: [ZERO_NEUTRAL_LEVEL, null] }, blindCount: true });
+    // Só o resumo com o nome (sem `changes.level`): também sai neutro.
+    const summaryOnly = { resource: 'inventory_item_stock', summary: ZERO_SUMMARY, changes: { productId: [null, P] as [unknown, unknown] } };
+    expect(auditEventForBlindCount(summaryOnly, blind)).toMatchObject({ summary: ZERO_NEUTRAL_SUMMARY, blindCount: true });
+    // Falha fechada: mesmo com o produto fora do recorte.
+    const other = { resource: 'inventory_item_stock', summary: ZERO_SUMMARY, changes: ZERO_EVENTS[1]!.changes };
+    expect(auditEventForBlindCount(other, HIDE_ALL_AUDIT_BLIND_SCOPE)).toMatchObject({ summary: ZERO_NEUTRAL_SUMMARY, changes: { level: [null, ZERO_NEUTRAL_LEVEL] }, blindCount: true });
+    // Produto fora da contagem, recorte inativo e `empresa_x_razao_valor`: o mesmo objeto.
+    expect(auditEventForBlindCount(other, blind)).toBe(other);
+    expect(auditEventForBlindCount(zero, NO_AUDIT_BLIND_SCOPE)).toBe(zero);
+    const value = { resource: 'inventory_item_stock', summary: VALUE_RECONCILIATION, changes: ZERO_EVENTS[2]!.changes };
+    expect(auditEventForBlindCount(value, blind)).toBe(value);
+    expect(auditEventForBlindCount(value, HIDE_ALL_AUDIT_BLIND_SCOPE)).toBe(value);
+  });
+
+  it('Contador com o produto em contagem: lista sem o nome do nível; produto fora e empresa_x_razao_valor como gravados', async () => {
+    const source = counting([P]);
+    const items = await listZero('u-contador', source);
+    expectZeroHidden(itemOf(items, 'z1'), 'z1');
+    expect(itemOf(items, 'z2')).toMatchObject({ summary: ZERO_SUMMARY });
+    expect(itemOf(items, 'z2').changes).toMatchObject({ level: [null, ZERO_LEVEL] });
+    expect(itemOf(items, 'z2')).not.toHaveProperty('blindCount');
+    expect(itemOf(items, 'z3')).toMatchObject({ summary: VALUE_RECONCILIATION });
+    expect(itemOf(items, 'z3').changes).toMatchObject({ level: [null, 'empresa_x_razao_valor'] });
+    expect(itemOf(items, 'z3')).not.toHaveProperty('blindCount');
+    expect(source.calls).toBe(1);
+  });
+
+  it('histórico do registro e CSV também saem sem o nome do nível para o Contador', async () => {
+    const history = await handleRecordHistory(
+      { ...request('u-contador'), params: { resource: 'inventory_item_stock', recordId: P } } as unknown as FastifyRequest,
+      dependencies(counting([P]), ZERO_EVENTS),
+    ) as unknown as { data: { items: Item[] } };
+    expectZeroHidden(itemOf(history.data.items, 'z1'), 'histórico');
+
+    let sent: unknown;
+    const reply = { header() { return reply; }, send(body: unknown) { sent = body; return reply; } } as unknown as FastifyReply;
+    await handleExportAuditTrail(request('u-contador', { from: '2027-01-01', to: '2027-01-10' }), reply, dependencies(counting([P]), [ZERO_EVENTS[0]!]));
+    let csv = '';
+    for await (const chunk of sent as AsyncIterable<string>) csv += chunk;
+    expect(csv).toContain(ZERO_NEUTRAL_SUMMARY);
+    expect(csv).not.toMatch(/saldo_zero/u);
+  });
+
+  it('falha FECHADA: sem a porta das contagens ou com erro ao lê-las, nenhum saldo_zero_com_valor chega ao Contador (e a leitura segue)', async () => {
+    for (const source of [null, { calls: 0, scope: new Error('banco fora SINTETICO') }]) {
+      const items = await listZero('u-contador', source);
+      expect(items).toHaveLength(3);
+      expectZeroHidden(itemOf(items, 'z1'), 'z1');
+      expectZeroHidden(itemOf(items, 'z2'), 'z2');
+      expect(itemOf(items, 'z3')).toMatchObject({ summary: VALUE_RECONCILIATION });
+    }
+  });
+
+  it('o dono e quem aprova inventário veem o nível original; a porta nem é lida', async () => {
+    for (const actor of ['u-dono', 'u-aprovador']) {
+      const source = counting(null);
+      const items = await listZero(actor, source);
+      expect(itemOf(items, 'z1'), actor).toMatchObject({ summary: ZERO_SUMMARY });
+      expect(itemOf(items, 'z1').changes, actor).toMatchObject({ level: [null, ZERO_LEVEL] });
+      expect(itemOf(items, 'z1'), actor).not.toHaveProperty('blindCount');
+      expect(source.calls, actor).toBe(0);
+    }
+  });
+});

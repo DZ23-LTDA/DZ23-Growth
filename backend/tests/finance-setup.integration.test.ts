@@ -55,6 +55,9 @@ function financeiro(scopes: EffectiveAccess['scopes'] = { bankAccountIds: 'all',
 }
 const DONO: EffectiveAccess = { profileId: 'dono', profileName: 'Dono', isOwner: true, grants: [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
 
+/** Ator fora do mapa de acesso do teste: nenhuma concessão (falha fechado, como na FIX-O16C). */
+const SEM_ACESSO: EffectiveAccess = { profileId: 'sem-acesso', profileName: 'Sem acesso', isOwner: false, grants: [], scopes: { bankAccountIds: [], costCenterIds: [] } };
+
 /** Tabelas de títulos da B2 usadas no teste da categoria com uso (ordem de limpeza: filhas antes do título). */
 const TITLE_TABLES = ['fin_installments', 'fin_allocations', 'fin_documents'] as const;
 
@@ -74,7 +77,8 @@ describeWithDatabase('F3-B4: API dos cadastros financeiros no PostgreSQL', () =>
     instance.decorateRequest('membershipContext', undefined);
     instance.decorateRequest('authContext', undefined);
     instance.decorate('config', ConfigService.fromEnv(validEnv()));
-    instance.decorate('access', { forRequest: async (request: FastifyRequest) => accessByName.get(String(request.headers['x-test-access'] ?? 'dono')) ?? DONO } as unknown as AccessService);
+    // Cabeçalho ausente = dono (padrão explícito das chamadas do arquivo). Nome desconhecido falha fechado: sem permissão (T-O16-06).
+    instance.decorate('access', { forRequest: async (request: FastifyRequest) => accessByName.get(String(request.headers['x-test-access'] ?? 'dono')) ?? SEM_ACESSO } as unknown as AccessService);
     instance.addHook('onRequest', async (request) => {
       const companyId = request.headers['x-test-company'] === 'b' ? companyB : companyA;
       request.authenticated = true;
@@ -208,6 +212,13 @@ describeWithDatabase('F3-B4: API dos cadastros financeiros no PostgreSQL', () =>
     expect(settingsB.status).toBe(422);
     expect(settingsB.body.error?.code).toBe('FINANCE_SETTINGS_ACCOUNT_INVALID');
     expect((await admin.query("SELECT name FROM fin_categories WHERE id = $1", [defaultCategoryId(scopeA, 'aluguel')])).rows).toEqual([{ name: 'Aluguel' }]);
+  });
+
+  it('T-O16-06: nome de acesso desconhecido falha fechado (sem permissão, 403); cabeçalho ausente continua sendo o dono', async () => {
+    const unknown = await call('GET', '/api/finance/categories', undefined, { access: 'inexistente-SINTETICO' });
+    expect(unknown.status).toBe(403);
+    const absent = await call('GET', '/api/finance/categories');
+    expect(absent.status).toBe(200);
   });
 
   it('perfil restrito à conta X lista só X; a Y → 404', async () => {

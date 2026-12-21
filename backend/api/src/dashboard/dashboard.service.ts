@@ -1,4 +1,4 @@
-import { businessToday } from '../../../shared/src/business-date.js';
+import { businessToday, zonedInstant } from '../../../shared/src/business-date.js';
 import { sumCents as addCents } from '../../../shared/src/money.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
 import { dashboardResources, isDashboardLedgerResource } from './dashboard.types.js';
@@ -60,16 +60,18 @@ export class DashboardService {
     private readonly businessTimeZone?: (scope: { tenantId: string; companyId: string }) => Promise<string>,
   ) {}
 
-  /** O "hoje" da empresa; `undefined` quando o fuso não pôde ser lido (as contas de prazo ficam indisponíveis, nunca no dia errado). */
-  private async businessDay(query: DashboardQuery): Promise<BusinessDay | undefined> {
+  /**
+   * O "hoje" da empresa; `undefined` quando o fuso não pôde ser lido (as contas de prazo ficam indisponíveis, nunca no dia errado).
+   * O erro de leitura vai em `failure` (o nome do erro) para quem chama registrar no conjunto que ficou indisponível.
+   */
+  private async businessDay(query: DashboardQuery): Promise<{ day?: BusinessDay; failure?: string }> {
     try {
       const timeZone = this.businessTimeZone
         ? checkedTimeZone(await this.businessTimeZone({ tenantId: query.tenantId, companyId: query.companyId }))
         : DEFAULT_BUSINESS_TIME_ZONE;
-      return { today: businessToday(this.now(), timeZone), timeZone };
+      return { day: { today: businessToday(this.now(), timeZone), timeZone } };
     } catch (error) {
-      this.onDatasetError?.({ resource: 'tasks', tenantId: query.tenantId, companyId: query.companyId, ...(query.requestId !== undefined ? { requestId: query.requestId } : {}), errorName: error instanceof Error ? error.name : 'UnknownError' });
-      return undefined;
+      return { failure: error instanceof Error ? error.name : 'UnknownError' };
     }
   }
 
@@ -78,10 +80,15 @@ export class DashboardService {
     // JUNÇÃO O15 (O15D): o "hoje" das tarefas é o dia da EMPRESA (fuso dela), não o dia UTC (21h-24h de Brasília já era amanhã).
     // FIX-O16B (observação 3 da revisão 5): sem o fuso lido, o conjunto de tarefas também fica indisponível no painel
     // (`availability`, `datasets` e métrica), não só o bloco de tarefas do Início.
-    const day = loaded.find((result) => result.resource === 'tasks')?.available ? await this.businessDay(query) : undefined;
-    const resources = loaded.map((result): ResourceResult => result.resource === 'tasks' && result.available && day === undefined
-      ? { resource: result.resource, records: [], available: false }
-      : result);
+    // FIX-O17B (T-O16-02): a cobrança vencida do razão também conta dias no calendário da empresa; por isso o "hoje" é lido quando
+    // há tarefas OU razão disponíveis (uma só leitura), e sem o fuso lido os dois conjuntos ficam indisponíveis, pelo mesmo padrão.
+    const dayDependent = (result: ResourceResult): boolean => result.available && (result.resource === 'tasks' || isDashboardLedgerResource(result.resource));
+    const { day, failure } = loaded.some(dayDependent) ? await this.businessDay(query) : {};
+    const resources = loaded.map((result): ResourceResult => {
+      if (day !== undefined || !dayDependent(result)) return result;
+      this.onDatasetError?.({ resource: result.resource, tenantId: query.tenantId, companyId: query.companyId, ...(query.requestId !== undefined ? { requestId: query.requestId } : {}), errorName: failure ?? 'UnknownError' });
+      return { resource: result.resource, records: [], available: false };
+    });
     const byResource = new Map(resources.map((result) => [result.resource, result]));
     const customers = this.inPeriod(byResource.get('customers')?.records ?? [], query, 'created');
     const opportunities = byResource.get('opportunities')?.records ?? [];
@@ -432,27 +439,34 @@ function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapsh
     // FIX-O16B (T-O15-02): data pura conta dias de CALENDÁRIO da empresa (hoje da empresa − dia do prazo, no mínimo 1); só o
     // prazo com horário (instante) segue contado pelo instante.
     const rawDue = string(record, ...TASK_DUE_KEYS);
-    const days = DATE_ONLY.test(rawDue) && day !== undefined ? Math.max(1, calendarDaysBetween(rawDue, day.today)) : overdueDays(dueAt, nowMs);
+    const dateOnly = DATE_ONLY.test(rawDue) && day !== undefined;
+    const days = dateOnly ? Math.max(1, calendarDaysBetween(rawDue, day.today)) : overdueDays(dueAt, nowMs);
     return [{
       id: `overdue_task:${record.id}`, kind: 'overdue_task', severity: days >= 7 ? 'critical' : days >= 2 ? 'high' : 'medium',
       title: string(record, 'title', 'name') || 'Tarefa sem título', description: `Tarefa atrasada há ${days} ${days === 1 ? 'dia' : 'dias'}.`,
-      dueAt: new Date(dueAt).toISOString(), responsible: nullableString(record, 'owner', 'responsibleName', 'assignee'),
+      // FIX-O17B (T-O16-03): prazo de data pura vai como dia puro (`dueDate`, a tela mostra sem hora e sem fuso) e `dueAt` é o início
+      // desse dia no fuso da empresa (nunca a meia-noite UTC, que o navegador mostrava como o dia anterior às 21h).
+      dueAt: dateOnly ? zonedInstant(rawDue, 0, day.timeZone).toISOString() : new Date(dueAt).toISOString(), dueDate: dateOnly ? rawDue : null,
+      responsible: nullableString(record, 'owner', 'responsibleName', 'assignee'),
       impact: 'Prazo operacional vencido', impactAmount: null, actionLabel: 'Abrir tarefa', actionHref: '/dashboard/tarefas', source: 'tasks', sourceId: record.id,
     }];
   });
   // F3-C4: parcelas a receber vencidas do razão (já filtradas pela visibilidade do perfil e pelo corte de
-  // vencida da lista de títulos). O vencimento é o dia (meia-noite de São Paulo).
-  const financeItems = (ledger?.overdueReceivables ?? []).map((row): DashboardAttentionItem => {
-    const dueAt = Date.parse(`${row.dueDate}T03:00:00.000Z`);
+  // vencida da lista de títulos). O vencimento é o DIA: FIX-O17B (T-O16-02/03) conta dias de calendário da empresa (hoje da empresa
+  // − dia do vencimento, no mínimo 1) e manda o dia puro em `dueDate`; `dueAt` é o início desse dia no fuso da empresa. Sem o
+  // "hoje" lido não há razão (o conjunto fica indisponível em `summary`), então nenhuma conta usa um dia inventado.
+  const financeItems = (ledger?.overdueReceivables ?? []).flatMap((row): DashboardAttentionItem[] => {
+    if (day === undefined) return [];
+    const dueAt = zonedInstant(row.dueDate, 0, day.timeZone).toISOString();
     const value = reais(row.openCents);
-    const days = overdueDays(dueAt, nowMs);
-    return {
+    const days = Math.max(1, calendarDaysBetween(row.dueDate, day.today));
+    return [{
       id: `overdue_receivable:${row.installmentId}`, kind: 'overdue_receivable', severity: days >= 30 || row.openCents >= 1_000_000 ? 'critical' : days >= 7 || row.openCents >= 200_000 ? 'high' : 'medium',
       title: row.title.trim() || 'Recebível sem identificação',
-      description: `Cobrança vencida há ${days} ${days === 1 ? 'dia' : 'dias'}.`, dueAt: new Date(dueAt).toISOString(),
+      description: `Cobrança vencida há ${days} ${days === 1 ? 'dia' : 'dias'}.`, dueAt, dueDate: row.dueDate,
       responsible: null, impact: `Valor em atraso: ${formatBrl(value)}`, impactAmount: value,
       actionLabel: 'Revisar cobrança', actionHref: '/dashboard/financeiro', source: 'finance', sourceId: row.installmentId,
-    };
+    }];
   });
   const automationItems = automations.flatMap((record): DashboardAttentionItem[] => {
     if (string(record, 'recordType') !== 'automation_run' || !new Set(['failed', 'dead_letter']).has(status(record))) return [];
@@ -461,7 +475,7 @@ function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapsh
       id: `failed_automation:${record.id}`, kind: 'failed_automation', severity: 'high',
       title: string(record, 'ruleName', 'name', 'title', 'templateKey') || 'Execução de automação sem identificação',
       description: failedAt ? `Falha registrada em ${new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' }).format(new Date(failedAt))}.` : 'A execução registrada terminou com falha.',
-      dueAt: null, responsible: nullableString(record, 'responsibleName', 'owner'),
+      dueAt: null, dueDate: null, responsible: nullableString(record, 'responsibleName', 'owner'),
       impact: 'Fluxo automático interrompido', impactAmount: null, actionLabel: 'Ver status e logs', actionHref: '/dashboard/monitoramento', source: 'automations', sourceId: record.id,
     }];
   });

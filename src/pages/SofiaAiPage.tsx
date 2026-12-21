@@ -123,7 +123,7 @@ export function SofiaAiPage() {
     });
     invoices.forEach((i) => {
       // F3-FIX12: "cobrar fatura vencida" é só conta a receber; conta a pagar vencida não é cobrança.
-      if (i.direction !== "pagar" && (i.status === "vencida" || (i.status === "aberta" && new Date(i.dueAt) < new Date()))) {
+      if (i.direction !== "pagar" && i.status === "vencida") {
         out.push({
           id: `inv-${i.id}`,
           kind: "overdue-invoice",

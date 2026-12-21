@@ -23,6 +23,9 @@ import type { OperationalOverdueReceivables } from '../api/src/operational-intel
  */
 const OPP_THEIRS = 'd0000000-0000-4000-8000-0000000000a3';
 const OPP_MINE = 'd0000000-0000-4000-8000-0000000000a4';
+// FIX-O17C: as próximas ações leem o fuso da empresa para o prazo de data pura; o fuso é injetado (a transação de mentira não tem execute).
+const SAO_PAULO = { businessTimeZone: async () => 'America/Sao_Paulo' };
+
 const scope = { tenantId: 'tenant_1', companyId: 'company-1' };
 const seller = 'vendedor-1';
 const old = new Date('2026-01-01T00:00:00Z');
@@ -137,20 +140,20 @@ describe('F1-FIX14: inteligência operacional filtra item a item pelo perfil (se
   });
 
   it('próximas ações do vendedor contam só o que ele vê', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers);
+    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers, SAO_PAULO);
     const actions = await service.recommendations(scope, operationalVisibilityFor(seller, presetAccess('vendedor')));
     // F2-I2: estoque mínimo sai (o catálogo não guarda saldo; volta com a F5).
     expect(actions.map((action) => [action.kind, action.count])).toEqual([['task', 1], ['follow_up', 1]]);
   });
 
   it('próximas ações do contador: cobranças sim; tarefas, negócios, contratos, estoque e aprovações não', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers);
+    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers, SAO_PAULO);
     const actions = await service.recommendations(scope, operationalVisibilityFor('contador-1', presetAccess('contador')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([['collection', 2]]);
   });
 
   it('o administrador vê todas as próximas ações', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers);
+    const service = new OperationalIntelligenceService(fakeDatabase(recordRows), overdueOthers, SAO_PAULO);
     const actions = await service.recommendations(scope, operationalVisibilityFor('admin-1', presetAccess('administrador')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([
       ['approval', 1], ['task', 1], ['collection', 2], ['follow_up', 3], ['contract', 1],
