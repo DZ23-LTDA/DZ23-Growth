@@ -1,8 +1,7 @@
 # ADR-0008 — PDV: terminal, turno, centavos, offline e sincronização
 
-- **Status:** proposto (F5-A3, 13/12/2026). Implementação nas tarefas D1 (migração, terminais, centavos), D2 (turno e
-  fechamento), D3 (venda v2), D4 (TEF), D6 (venda offline), D7 (telas) e L1 (corte do legado). Vira "aceito" depois da
-  auditoria da onda em que a D6 entrar e do CI do retrato.
+- **Status:** aceito (decisão do coordenador R-J3-01, 21/12/2026; proposta em F5-A3, 13/12/2026). Implementação nas tarefas D1 (migração, terminais, centavos), D2 (turno e
+  fechamento), D3 (venda v2), D4 (TEF), D6 (venda offline), D7 (telas) e L1 (corte do legado).
 - **Base:** branch `dz23/f5-compras-estoque-pdv-os`, HEAD `218b3349`. Citações `arquivo:linha` conferidas nesse SHA.
 - **Normas de referência:** Plano Mestre V3.1 §18.18 (PWA, offline e PDV), §18.10 (idempotência e concorrência),
   §18.16 (confirmação vinculada), §18.17 (modos degradados), §4.1 item 14 (nada de last-write-wins em saldo ou estoque);

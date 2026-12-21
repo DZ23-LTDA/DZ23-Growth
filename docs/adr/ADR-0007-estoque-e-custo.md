@@ -1,7 +1,7 @@
 # ADR-0007 — Estoque e custo: razão único, quantidade, custo médio, devolução, depósito, lote e travas
 
-- **Status:** proposto (F5-A2, 13/12/2026). A implementação é das tarefas A5 (matemática), B1 (migração), B2 (serviço do
-  razão), B3–B8, C2–C5, D3, E3 e H1 da F5. Vira "aceito" depois da auditoria da onda em que a B2 entrar e do CI do retrato.
+- **Status:** aceito (decisão do coordenador R-J3-01, 21/12/2026; proposta em F5-A2, 13/12/2026). A implementação é das tarefas A5 (matemática), B1 (migração), B2 (serviço do
+  razão), B3–B8, C2–C5, D3, E3 e H1 da F5.
 - **Base:** branch `dz23/f5-compras-estoque-pdv-os`, HEAD `218b3349` (último commit da F4). Citações `arquivo:linha`
   conferidas nesse SHA.
 - **Normas de referência:** GOAL V3.2 §11 (Estoque; "sem saldo negativo silencioso"), §5 princípios 9, 11 e 12; Plano
