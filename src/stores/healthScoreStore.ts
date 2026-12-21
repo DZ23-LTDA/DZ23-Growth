@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { hojeLocal } from "@/lib/date-br";
+import { hojeLocal, isDateOnly } from "@/lib/date-br";
 import { registerTenantStore, tenantStorage } from "@/lib/tenantStorage";
 import type { Task } from "@/types/sofia";
 import type { Invoice } from "@/features/finance/invoice-view";
@@ -104,7 +104,6 @@ export interface HealthContext {
 }
 
 const DAY = 86_400_000;
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const clamp = (n: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, n));
 
 /**
@@ -166,7 +165,7 @@ export function computeSnapshot(
       t.status !== "Concluída" &&
       t.dueAt &&
       // Data pura (AAAA-MM-DD) compara por dia de Brasília; com horário, pelo instante.
-      (DATE_ONLY.test(t.dueAt) ? t.dueAt < today : new Date(t.dueAt).getTime() < now),
+      (isDateOnly(t.dueAt) ? t.dueAt < today : new Date(t.dueAt).getTime() < now),
   ).length;
   let recencia = 50;
   if (lastThreadAt) {

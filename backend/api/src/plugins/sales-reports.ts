@@ -49,7 +49,7 @@ export type SalesReportsPluginDependencies = {
   /** Consultas de crédito (data da última). Sem ele: Postgres. */
   creditChecks?: PartySummaryReaders['creditChecks'];
   now?: () => Date;
-  /** Hoje (AAAA-MM-DD, Brasília): período padrão e parcela vencida. */
+  /** Hoje (AAAA-MM-DD, Brasília): período padrão do relatório. */
   today?: () => string;
 };
 
@@ -82,7 +82,6 @@ export async function registerSalesReportsRoutes(app: FastifyInstance, dependenc
     sales,
     receivables: dependencies.receivables,
     creditChecks: dependencies.creditChecks ?? drizzleCreditChecksStore(app.database),
-    today,
   });
   const partyReceivables = dependencies.partyReceivables
     ?? (hasListForParty(dependencies.receivables) ? dependencies.receivables : createLedgerReceivablesAdapter(app.database));

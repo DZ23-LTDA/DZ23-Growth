@@ -397,6 +397,9 @@ function collectFacts(summary: DashboardSummary): Facts {
       impact: item.impact,
       impactAmount: item.impactAmount,
       dueAt: item.dueAt,
+      // FIX-O18C (T-O17-08): prazo de data pura como dia (AAAA-MM-DD). Vale mais que `dueAt` (início do dia no fuso da empresa,
+      // que em UTC pode cair no dia anterior ou seguinte) para dizer o dia.
+      dueDate: item.dueDate ?? null,
       href: item.actionHref,
     };
   });

@@ -10155,11 +10155,13 @@
                                   "dueAt": {
                                     "type": "string",
                                     "format": "date-time",
+                                    "description": "Instante do prazo. Em prazo de data pura (dueDate preenchido) é o início do dia no fuso da empresa: para o dia, use dueDate, nunca o corte de dueAt (em fuso a leste de UTC daria o dia anterior). Em prazo com horário é o próprio instante; null em automação.",
                                     "nullable": true
                                   },
                                   "dueDate": {
                                     "type": "string",
                                     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                                    "description": "dueDate é o dia do prazo de data pura (AAAA-MM-DD), sem hora e sem fuso; dueAt é o início do dia dessa data no fuso da empresa. null em prazo com horário e em automação.",
                                     "nullable": true
                                   },
                                   "responsible": {
@@ -23186,7 +23188,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "Lista paginada de eventos (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor empresa_x_razao_valor não muda. FIX-O17A (T-O16-01): o nível saldo_zero_com_valor (só nasce com a quantidade da empresa igual a zero) sai com resumo neutro e changes.level = valor_oculto, com blindCount: true.",
+        "description": "Lista paginada de eventos (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos. FIX-O17A (T-O16-01) e FIX-O18B (T-O17-02 e T-O17-03): todo nível de valor (empresa_x_razao_valor e saldo_zero_com_valor) sai do mesmo jeito: resumo neutro, changes.level = valor_oculto e sem foundCents, expectedCents e differenceCents, mesmo para quem vê custo, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -23267,7 +23269,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "Eventos do registro (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor empresa_x_razao_valor não muda. FIX-O17A (T-O16-01): o nível saldo_zero_com_valor (só nasce com a quantidade da empresa igual a zero) sai com resumo neutro e changes.level = valor_oculto, com blindCount: true.",
+        "description": "Eventos do registro (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos. FIX-O17A (T-O16-01) e FIX-O18B (T-O17-02 e T-O17-03): todo nível de valor (empresa_x_razao_valor e saldo_zero_com_valor) sai do mesmo jeito: resumo neutro, changes.level = valor_oculto e sem foundCents, expectedCents e differenceCents, mesmo para quem vê custo, com blindCount: true.",
         "parameters": [
           {
             "schema": {
@@ -23370,7 +23372,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve. FIX-O16A (T-O15-01) e FIX-O17A (T-O16-07): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): o resumo sai sem o \"diverge em N\" dos registros antigos e sem o nome do nível saldo_zero_com_valor (T-O16-01); o CSV não traz `changes`.",
+        "description": "FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve. FIX-O16A (T-O15-01) e FIX-O17A (T-O16-07): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): o resumo sai sem o \"diverge em N\" dos registros antigos e, em todo nível de valor (empresa_x_razao_valor e saldo_zero_com_valor; T-O16-01 e T-O17-02), com o mesmo resumo neutro; o CSV não traz `changes`.",
         "security": [
           {
             "bearerAuth": []

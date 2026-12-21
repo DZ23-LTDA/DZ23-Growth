@@ -50,8 +50,6 @@ export interface PartySummaryReaders {
   sales: { list(scope: SalesScope, query: SalesListQuery): Promise<SalesListResult> };
   receivables: Pick<ReceivablesPort<unknown>, 'statusForSale' | 'openAmountForParty'>;
   creditChecks: { list(scope: SalesScope, partyId: string, limit: number): Promise<Array<{ createdAt: string }>> };
-  /** Hoje (AAAA-MM-DD, Brasília): parcela aberta com vencimento antes de hoje conta como vencida. */
-  today: () => string;
 }
 
 const PAGE_SIZE = 200;
@@ -100,11 +98,12 @@ export class PartySummaryService {
       restricted.push('receivables');
     } else {
       result.openReceivablesCents = await this.readers.receivables.openAmountForParty(scope, party.id);
-      const today = this.readers.today();
       const statuses = await mapInBatches(await allSales(), READS_IN_PARALLEL,
         (sale) => this.readers.receivables.statusForSale(scope, sale.id));
+      // FIX-O18C (T-O17-05): vencido é o status que o razão informa (`statusForSale` já aplica o corte de dia útil no fuso da
+      // empresa); não se compara a data da parcela com o "hoje" de Brasília aqui.
       result.overdueReceivablesCents = statuses.flat()
-        .filter((row) => row.status === 'vencida' || (row.status === 'aberta' && row.dueDate < today))
+        .filter((row) => row.status === 'vencida')
         .reduce((total, row) => total + openCentsOf(row), 0);
     }
 

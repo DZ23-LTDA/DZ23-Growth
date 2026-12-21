@@ -620,12 +620,24 @@ function firstText(value: Record<string, unknown>, keys: string[]): string | und
 function text(value: unknown, key: string): string { return String(object(value)[key] ?? '').trim().toLowerCase(); }
 function isOpen(value: unknown): boolean { return !['done', 'completed', 'closed', 'cancelled', 'concluido', 'concluída', 'ganho', 'perdido'].includes(text(value, 'status')); }
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
-function dueOf(value: unknown): string | undefined { return firstText(object(value), ['dueDate', 'deadline']); }
-function isDateOnly(raw: string | undefined): boolean { return raw !== undefined && DATE_ONLY.test(raw); }
-/** Vencida: data pura antes do "hoje" da empresa (sem o dia, não entra); com horário, o instante antes de agora. */
+// FIX-O18C (T-O17-01): as mesmas chaves, na mesma ordem, do Início (`TASK_DUE_KEYS` em dashboard.service.ts). A tela de tarefa, o
+// agente e a demonstração gravam `dueAt`.
+const TASK_DUE_KEYS = ['dueAt', 'dueDate', 'deadline'];
+function dueOf(value: unknown): string | undefined { return firstText(object(value), TASK_DUE_KEYS); }
+/** Dia de calendário real (AAAA-MM-DD): mês 1-12 e dia dentro do mês, com ano bissexto. `2026-13-45` e `2026-02-30` não são. */
+function isCalendarDay(raw: string): boolean {
+  const [year, month, day] = raw.split('-').map(Number) as [number, number, number];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+function isDateOnly(raw: string | undefined): raw is string { return raw !== undefined && DATE_ONLY.test(raw) && isCalendarDay(raw); }
+/**
+ * Vencida: data pura antes do "hoje" da empresa (sem o dia, não entra); com horário, o instante antes de agora. FIX-O18C
+ * (T-O17-10): data impossível (`2026-13-45`) tem a forma de data pura mas não é dia de calendário; nunca vence por comparação de texto.
+ */
 function isOverdue(raw: string | undefined, now: number, businessDay: string | undefined): boolean {
   if (raw === undefined) return false;
-  if (DATE_ONLY.test(raw)) return businessDay !== undefined && raw < businessDay;
+  if (DATE_ONLY.test(raw)) return isDateOnly(raw) && businessDay !== undefined && raw < businessDay;
   const instant = Date.parse(raw);
   return Number.isFinite(instant) && instant < now;
 }

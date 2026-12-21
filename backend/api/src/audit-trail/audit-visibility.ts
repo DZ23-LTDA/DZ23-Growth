@@ -217,8 +217,11 @@ export const HIDE_ALL_AUDIT_BLIND_SCOPE: AuditBlindScope = Object.freeze({ activ
  * e o tratamento do resumo de cada um.
  *   - `inventory_lot_expiry_alerts` (FIX-O15A): `onHandMilli`; resumo antigo ", com N em estoque".
  *   - `inventory_item_stock` (FIX-O16A, T-O15-01): a conferência diária de saldo grava `found`/`expected`/`difference` (nos
- *     níveis de quantidade) e os registros antigos traziam "diverge em N" no resumo. As chaves `*Cents` dos níveis de VALOR não
- *     são da contagem cega (o corte de custo cuida delas); evento sem nada a cortar sai como gravado.
+ *     níveis de quantidade) e os registros antigos traziam "diverge em N" no resumo. FIX-O18B (T-O17-03): nos níveis de VALOR
+ *     ela grava `foundCents`/`expectedCents`/`differenceCents` — o valor em estoque da EMPRESA, que dividido pelo custo das
+ *     entradas dá a quantidade contada às cegas (as outras telas já o escondem: `plugins/inventory-v2.ts`,
+ *     `inventory/analytics/analytics.service.ts`). Por isso essas três chaves também saem, MESMO para quem vê custo. Evento sem
+ *     nada a cortar sai como gravado.
  */
 interface BlindQuantityRule {
   keys: ReadonlySet<string>;
@@ -227,8 +230,9 @@ interface BlindQuantityRule {
   /** Evento sem chave de quantidade e com o resumo intacto sai como gravado (sem `blindCount`). */
   onlyWhenSomethingHidden: boolean;
   /**
-   * Níveis cujo NOME já revela a quantidade (FIX-O17A, T-O16-01): com o nível no resumo ou em `changes` (depois ou antes, também
-   * dentro de objeto ou lista), o resumo vira `neutralSummary` e o valor do nível vira `neutralLevel`. Conta como "algo escondido".
+   * Níveis tratados todos do MESMO jeito (FIX-O17A, T-O16-01; FIX-O18B, T-O17-02): com o nível no resumo ou em `changes` (depois
+   * ou antes, também dentro de objeto ou lista), o resumo vira `neutralSummary` e o valor do nível vira `neutralLevel`. Conta
+   * como "algo escondido". Nenhum nível da lista pode sair diferente dos outros: a diferença já revelaria qual era.
    */
   revealingLevels?: { levels: ReadonlySet<string>; neutralLevel: string; neutralSummary: string };
 }
@@ -251,7 +255,8 @@ const BLIND_QUANTITY_RULES: Readonly<Record<string, BlindQuantityRule>> = Object
     onlyWhenSomethingHidden: false,
   },
   inventory_item_stock: {
-    keys: new Set(['found', 'expected', 'difference']),
+    // Quantidade (FIX-O16A) e valor da empresa (FIX-O18B, T-O17-03).
+    keys: new Set(['found', 'expected', 'difference', 'foundcents', 'expectedcents', 'differencecents']),
     summary: (summary: string) => {
       const stripped = summary.replace(LEGACY_RECONCILIATION_DIFFERENCE, ' — a quantidade não bate');
       // Sobrou número (forma inesperada): resumo genérico, sem nada do registro.
@@ -260,9 +265,10 @@ const BLIND_QUANTITY_RULES: Readonly<Record<string, BlindQuantityRule>> = Object
     onlyWhenSomethingHidden: true,
     // FIX-O17A (T-O16-01): `saldo_zero_com_valor` só nasce com a quantidade da EMPRESA do produto igual a zero
     // (`stock-reconciliation.job.ts`, `findDivergences`); o nome do nível diria "zero" a quem conta às cegas.
-    // `empresa_x_razao_valor` não revela quantidade e fica como gravado.
+    // FIX-O18B (T-O17-02): `empresa_x_razao_valor` entra na mesma lista. Se ele saísse como gravado, a diferença entre os dois
+    // jeitos ("neutro" x "como gravado") diria o mesmo "zero". Os dois níveis de valor saem idênticos.
     revealingLevels: {
-      levels: new Set(['saldo_zero_com_valor']),
+      levels: new Set(['saldo_zero_com_valor', 'empresa_x_razao_valor']),
       neutralLevel: 'valor_oculto',
       neutralSummary: 'Conferência do estoque: o valor do estoque não bate com o razão (detalhe oculto durante a contagem cega). Nada foi corrigido.',
     },
@@ -319,8 +325,8 @@ function productOf(changes: Record<string, [unknown, unknown]> | null): string |
  * O evento como quem lê pode ver durante a contagem cega. Recurso sem quantidade, recorte inativo (`NO_AUDIT_BLIND_SCOPE`) ou
  * produto fora da contagem: o mesmo objeto. Produto em contagem na EMPRESA (`hidesCompany`; ou evento sem produto: falha
  * fechada): resumo sem a quantidade, `changes` sem as chaves de quantidade do recurso (também dentro de objeto) e
- * `blindCount: true`. Na conferência de saldo, evento sem nada a esconder (nível de valor que não revela quantidade) sai como
- * gravado; o nível `saldo_zero_com_valor` (revela "quantidade zero") sai com resumo neutro e `changes.level` = `valor_oculto`.
+ * `blindCount: true`. Na conferência de saldo, todo nível de VALOR (`empresa_x_razao_valor` e `saldo_zero_com_valor`) sai igual:
+ * resumo neutro, `changes.level` = `valor_oculto`, sem `foundCents`/`expectedCents`/`differenceCents` (FIX-O18B, T-O17-02/03).
  */
 export function auditEventForBlindCount<T extends { resource: string; summary: string; changes: Record<string, [unknown, unknown]> | null }>(
   event: T, blind: AuditBlindScope): T | (T & { blindCount: true }) {

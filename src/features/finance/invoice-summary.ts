@@ -54,8 +54,12 @@ export interface InvoiceSummary {
   periodRows: Invoice[];
 }
 
-export function isOverdue(row: Pick<Invoice, "status" | "dueAt">, today: string = hojeLocal()): boolean {
-  return row.status === "vencida" || (row.status === "aberta" && Boolean(row.dueAt) && row.dueAt.slice(0, 10) < today);
+/**
+ * "Vencida" é só o status que o servidor mandou (corte de dia útil e fuso da empresa ficam lá; o brief proíbe refazer
+ * a regra no navegador). Aberta com data passada NÃO é vencida aqui; sem status, é "não sei", nunca vencida.
+ */
+export function isOverdue(row: Pick<Invoice, "status">): boolean {
+  return row.status === "vencida";
 }
 
 export function summarizeInvoices(rows: readonly Invoice[], options: { days: number | null; today?: string; now?: Date }): InvoiceSummary {
@@ -67,7 +71,7 @@ export function summarizeInvoices(rows: readonly Invoice[], options: { days: num
     paidRevenueCents: sumCents(receivable.filter((row) => paidWithin(row, options.days, today)), (row) => row.amountCents),
     paidExpensesCents: sumCents(payable.filter((row) => paidWithin(row, options.days, today)), (row) => row.amountCents),
     openReceivableCents: sumCents(openReceivable, (row) => row.openCents),
-    overdueReceivableCents: sumCents(openReceivable.filter((row) => isOverdue(row, today)), (row) => row.openCents),
+    overdueReceivableCents: sumCents(openReceivable.filter(isOverdue), (row) => row.openCents),
     periodRows: rows.filter((row) => invoiceInPeriod(row, options.days, today, options.now)),
   };
 }

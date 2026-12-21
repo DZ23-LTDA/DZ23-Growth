@@ -19,6 +19,16 @@ export function hojeLocal(now: Date = new Date()): string {
   return FORMATTER.format(now);
 }
 
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Regra única de "data pura": só o formato AAAA-MM-DD (sem hora, sem fuso). Data pura compara por dia de Brasília
+ * (`hojeLocal`); texto com horário é um instante. Não valida o dia de calendário: isso é do servidor.
+ */
+export function isDateOnly(value: string): boolean {
+  return DATE_ONLY.test(value);
+}
+
 /** Dia de Brasília somado de `dias` dias corridos, no formato AAAA-MM-DD. */
 export function diasDepoisLocal(dias: number, now: Date = new Date()): string {
   const [ano, mes, dia] = hojeLocal(now).split("-").map(Number);

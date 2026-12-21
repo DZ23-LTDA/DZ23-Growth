@@ -83,6 +83,71 @@ describe('FIX-O17C: tarefas atrasadas das próximas ações no dia da empresa (B
   });
 });
 
+/**
+ * FIX-O18C (T-O17-01): a tela de tarefa, o agente e a demonstração gravam o prazo na chave `dueAt`; o Início lê `dueAt`,
+ * `dueDate`, `deadline` (nessa ordem). As próximas ações liam só `dueDate` e `deadline` e ignoravam a tarefa criada pela tela.
+ */
+describe('FIX-O18C: chave `dueAt` nas próximas ações (mesma ordem do Início: dueAt, dueDate, deadline)', () => {
+  it('prazo com horário em `dueAt` no passado gera "1 tarefas estão atrasadas"', async () => {
+    const service = new OperationalIntelligenceService(fakeDatabase([task({ dueAt: '2026-12-18T13:00:00.000Z', status: 'Pendente' })]), NO_RECEIVABLES, {
+      now: () => new Date('2026-12-21T13:00:00Z'), businessTimeZone: async () => 'America/Sao_Paulo',
+    });
+    const actions = await service.recommendations(scope, owner);
+    expect(actions.find((item) => item.kind === 'task')?.title).toBe('1 tarefas estão atrasadas');
+  });
+
+  it('`dueAt` de data pura vale pelo dia da empresa: 21/12 não entra às 22h de 20/12 e entra em 22/12 03h00Z', async () => {
+    const rows = [task({ dueAt: '2026-12-21' })];
+    expect(await overdueTasksAt('2026-12-21T01:00:00Z', 'America/Sao_Paulo', rows)).toBe(0);
+    expect(await overdueTasksAt('2026-12-22T03:00:00Z', 'America/Sao_Paulo', rows)).toBe(1);
+  });
+
+  it('`dueAt` de tarefa concluída não entra', async () => {
+    expect(await overdueTasksAt('2026-12-21T13:00:00Z', 'America/Sao_Paulo', [task({ dueAt: '2026-12-18T13:00:00.000Z', status: 'Concluída' })])).toBe(0);
+  });
+
+  it('com `dueAt` e `dueDate` na mesma tarefa vale o `dueAt` (e `dueDate` vale antes de `deadline`)', async () => {
+    // `dueAt` futuro e `dueDate` vencido: vale o `dueAt`, não está atrasada.
+    expect(await overdueTasksAt('2026-12-21T13:00:00Z', 'America/Sao_Paulo', [task({ dueAt: '2026-12-25T12:00:00.000Z', dueDate: '2026-12-01' })])).toBe(0);
+    // `dueAt` vencido e `dueDate` futuro: vale o `dueAt`, está atrasada.
+    expect(await overdueTasksAt('2026-12-21T13:00:00Z', 'America/Sao_Paulo', [task({ dueAt: '2026-12-18T12:00:00.000Z', dueDate: '2027-01-01' })])).toBe(1);
+    // sem `dueAt`: `dueDate` vale antes de `deadline`.
+    expect(await overdueTasksAt('2026-12-21T13:00:00Z', 'America/Sao_Paulo', [task({ dueDate: '2027-01-01', deadline: '2026-12-01' })])).toBe(0);
+  });
+
+  it('fuso ilegível com `dueAt` de data pura: a tarefa não entra', async () => {
+    const reader = async (): Promise<string> => { throw new Error('banco indisponível'); };
+    expect(await overdueTasksAt('2026-12-30T13:00:00Z', reader, [task({ dueAt: '2026-12-01' })])).toBe(0);
+  });
+});
+
+/**
+ * FIX-O18C (T-O17-10): data impossível (`2026-13-45`) tem a forma AAAA-MM-DD mas não é dia de calendário; não pode ser comparada
+ * como texto (e "vencer" por isso). Cai no `Date.parse`, que dá NaN: a tarefa não entra, nunca é atrasada por texto.
+ */
+describe('FIX-O18C: data impossível não é data pura', () => {
+  it.each(['2026-13-45', '2026-02-30', '2027-02-29', '2026-00-10', '2026-12-00'])('prazo %s com relógio de 2027 não conta como atrasado', async (impossible) => {
+    expect(await overdueTasksAt('2027-06-01T12:00:00Z', 'America/Sao_Paulo', [task({ dueDate: impossible })])).toBe(0);
+    expect(await overdueTasksAt('2027-06-01T12:00:00Z', 'America/Sao_Paulo', [task({ dueAt: impossible })])).toBe(0);
+  });
+
+  it('29/02 de ano bissexto continua data pura: 2028-02-29 vence em 2028-03-01 e não antes', async () => {
+    const rows = [task({ dueDate: '2028-02-29' })];
+    expect(await overdueTasksAt('2028-02-29T15:00:00Z', 'America/Sao_Paulo', rows)).toBe(0);
+    expect(await overdueTasksAt('2028-03-01T03:00:00Z', 'America/Sao_Paulo', rows)).toBe(1);
+  });
+
+  it('data impossível não dispara a leitura do fuso', async () => {
+    let reads = 0;
+    const service = new OperationalIntelligenceService(fakeDatabase([task({ dueDate: '2026-13-45' })]), NO_RECEIVABLES, {
+      now: () => new Date('2027-06-01T12:00:00Z'),
+      businessTimeZone: async () => { reads += 1; return 'America/Sao_Paulo'; },
+    });
+    await service.recommendations(scope, owner);
+    expect(reads).toBe(0);
+  });
+});
+
 describe('FIX-O17C: Manaus (UTC-4)', () => {
   const dueTheTwentyFirst = [task({ dueDate: '2026-12-21' })];
 

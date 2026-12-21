@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/common/EmptyState";
 import { IntegrationsHealth } from "@/components/dashboard/IntegrationsHealth";
 import { SofiaExecutiveSummary } from "@/components/dashboard/SofiaExecutiveSummary";
 import { buildAvailabilityNotice } from "@/services/dashboard-availability";
+import { isDateOnly } from "@/lib/date-br";
 import { greetingForHour } from "@/lib/greeting";
 import { MODULES } from "@/stores/modulesStore";
 import { Button } from "@/components/ui/button";
@@ -454,7 +455,7 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
           <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-80">
             <div><dt className="sr-only">Impacto</dt><dd>{item.impact}</dd></div>
             {item.responsible ? <div><dt className="sr-only">Responsável</dt><dd>Responsável: {item.responsible}</dd></div> : null}
-            {item.dueDate && DATE_ONLY.test(item.dueDate)
+            {item.dueDate && isDateOnly(item.dueDate)
               // FIX-O17B (T-O16-03): prazo de data pura é um DIA da empresa; mostra DD/MM/AAAA sem hora e sem passar pelo fuso do navegador.
               ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueDate}>{formatDateOnly(item.dueDate)}</time></dd></div>
               : item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt)}</time></dd></div> : null}

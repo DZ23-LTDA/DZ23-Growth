@@ -9,7 +9,11 @@ const bulkMutateAsync = vi.fn();
 
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 // F2-FIX5: excluir em lote exige tasks.delete; este teste é de quem pode.
-vi.mock("@/features/access/useAccess", () => ({ useAccess: () => ({ can: () => true, access: null, status: "ready" }) }));
+// T-O17-11: só as permissões que a tela consulta (`tasks`: create, edit, delete); o resto é negado.
+const permitidas = vi.hoisted(() => new Set<string>());
+vi.mock("@/features/access/useAccess", () => ({
+  useAccess: () => ({ can: (resource: string, action: string) => permitidas.has(`${resource}:${action}`), access: null, status: "ready" }),
+}));
 vi.mock("@/components/forms/TaskFormDialog", () => ({ TaskFormDialog: () => null }));
 vi.mock("@/services/hooks", () => ({
   useTasks: () => ({ data: [
@@ -23,6 +27,8 @@ vi.mock("@/services/hooks", () => ({
 
 describe("TasksPage bulk actions", () => {
   beforeEach(() => {
+    permitidas.clear();
+    for (const action of ["create", "edit", "delete"]) permitidas.add(`tasks:${action}`);
     updateMutateAsync.mockReset().mockResolvedValue(undefined);
     deleteMutateAsync.mockReset().mockResolvedValue(undefined);
     bulkMutateAsync.mockReset().mockImplementation(async ({ operation, ids }: { operation: string; ids: string[] }) => ({ operation, requested: ids.length, affected: ids.length }));
@@ -48,5 +54,13 @@ describe("TasksPage bulk actions", () => {
     await waitFor(() => expect(bulkMutateAsync).toHaveBeenCalledTimes(1));
     expect(bulkMutateAsync).toHaveBeenCalledWith({ operation: "delete", ids: ["task-1", "task-2"] });
     expect(deleteMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("sem tasks.delete (permissão ausente é negada), não oferece excluir em lote", () => {
+    permitidas.delete("tasks:delete");
+    render(<MemoryRouter><TasksPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Selecionar todas as tarefas filtradas" }));
+    expect(screen.getByRole("button", { name: /Marcar como concluídas/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Excluir selecionadas/i })).toBeNull();
   });
 });

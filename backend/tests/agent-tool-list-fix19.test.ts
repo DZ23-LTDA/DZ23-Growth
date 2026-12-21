@@ -69,8 +69,8 @@ const manager: EffectiveAccess = {
   ],
 };
 
-/** Ator fora do mapa de perfis do mock: nenhuma concessão. */
-const semAcesso: EffectiveAccess = { profileId: 'p-sem-acesso', profileName: 'Sem acesso', isOwner: false, scopes: all, grants: [] };
+/** Ator fora do mapa de perfis do mock: nenhuma concessão e nenhum escopo (T-O17-12: nada de `all` aqui). */
+const semAcesso: EffectiveAccess = { profileId: 'p-sem-acesso', profileName: 'Sem acesso', isOwner: false, scopes: { bankAccountIds: [], costCenterIds: [] }, grants: [] };
 
 type Row = WorkspaceRecordData & { id: string; tenantId: string; companyId: string; resource: WorkspaceRecordResource };
 

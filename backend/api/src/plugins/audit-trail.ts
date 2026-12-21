@@ -28,20 +28,22 @@ import type { ConfigService } from '../config/config.service.js';
 import type { AuditActorNameResolver, AuditTrailRouteDependencies } from '../routes/audit-trail/audit-trail.handlers.js';
 
 /**
- * FIX-O16A (T-O15-01) e FIX-O17A (T-O16-01): a conferência diária de saldo também esconde os números na contagem cega
- * (descrição do OpenAPI da lista e do histórico, que trazem `changes`).
+ * FIX-O16A (T-O15-01), FIX-O17A (T-O16-01) e FIX-O18B (T-O17-02/03): a conferência diária de saldo também esconde os números
+ * na contagem cega (descrição do OpenAPI da lista e do histórico, que trazem `changes`). O texto trata os dois níveis de valor
+ * como um só e não diz qual nível vira o quê (dizer isso, ou dizer o que um deles significa, revelaria a quantidade).
  */
 const AUDIT_BLIND_RECONCILIATION_NOTE = ' FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource '
-  + 'inventory_item_stock): sem found, expected e difference e sem o "diverge em N" dos registros antigos; o nível de valor '
-  + 'empresa_x_razao_valor não muda. FIX-O17A (T-O16-01): o nível saldo_zero_com_valor (só nasce com a quantidade da empresa '
-  + 'igual a zero) sai com resumo neutro e changes.level = valor_oculto, com blindCount: true.';
+  + 'inventory_item_stock): sem found, expected e difference e sem o "diverge em N" dos registros antigos. FIX-O17A (T-O16-01) e '
+  + 'FIX-O18B (T-O17-02 e T-O17-03): todo nível de valor (empresa_x_razao_valor e saldo_zero_com_valor) sai do mesmo jeito: '
+  + 'resumo neutro, changes.level = valor_oculto e sem foundCents, expectedCents e differenceCents, mesmo para quem vê custo, '
+  + 'com blindCount: true.';
 
 /**
  * FIX-O17A (T-O16-07): o CSV só tem o resumo (não traz `changes`); a descrição dele não promete corte de chaves que não existem.
  */
 const AUDIT_BLIND_RECONCILIATION_CSV_NOTE = ' FIX-O16A (T-O15-01) e FIX-O17A (T-O16-07): o mesmo vale para a conferência diária de '
-  + 'saldo (resource inventory_item_stock): o resumo sai sem o "diverge em N" dos registros antigos e sem o nome do nível '
-  + 'saldo_zero_com_valor (T-O16-01); o CSV não traz `changes`.';
+  + 'saldo (resource inventory_item_stock): o resumo sai sem o "diverge em N" dos registros antigos e, em todo nível de valor '
+  + '(empresa_x_razao_valor e saldo_zero_com_valor; T-O16-01 e T-O17-02), com o mesmo resumo neutro; o CSV não traz `changes`.';
 
 /** FIX-O15A (R4-B-04): o que muda no item da trilha durante a contagem cega (descrição do OpenAPI). */
 const AUDIT_BLIND_COUNT_NOTE = 'FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) '

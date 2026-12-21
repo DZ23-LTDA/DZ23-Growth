@@ -24,6 +24,7 @@ import { crmKeys } from "@/features/crm/keys";
 import { listParties } from "@/features/parties/api";
 import { partiesKeys } from "@/features/parties/keys";
 import { useTenant } from "@/hooks/useTenant";
+import { hojeLocal, isDateOnly } from "@/lib/date-br";
 
 /**
  * F2-I2: clientes, produtos e oportunidades vêm do domínio novo (`/api/parties`, `/api/catalog/items`,
@@ -83,6 +84,24 @@ function inPeriod(iso: string | undefined, days: number | null): boolean {
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return false;
   return t >= Date.now() - days * 86_400_000;
+}
+
+/**
+ * Tarefa atrasada (T-O17-06), mesma regra da saúde do cliente: prazo de data pura (AAAA-MM-DD) compara com o dia de
+ * Brasília; prazo com horário compara pelo instante. Prazo vazio ou inválido nunca atrasa.
+ */
+function isTaskOverdue(dueAt: string | undefined, nowMs: number): boolean {
+  if (!dueAt) return false;
+  if (isDateOnly(dueAt)) return dueAt < hojeLocal(new Date(nowMs));
+  return new Date(dueAt).getTime() < nowMs;
+}
+
+/** Dia do prazo para a tabela e o CSV: data pura sai como está; instante sai com o dia de Brasília (nunca o dia UTC); inválido sai vazio. */
+function taskDueDay(dueAt: string | undefined): string {
+  if (!dueAt) return "";
+  if (isDateOnly(dueAt)) return dueAt;
+  const instant = new Date(dueAt);
+  return Number.isFinite(instant.getTime()) ? hojeLocal(instant) : "";
 }
 
 function exportCsv(filename: string, rows: Record<string, unknown>[]) {
@@ -276,7 +295,7 @@ export function ReportsPage() {
     const won = pipeline.filter((d) => d.status === "ganha");
     const lost = pipeline.filter((d) => d.status === "perdida");
     const conversion = pipeline.length > 0 ? (won.length / pipeline.length) * 100 : 0;
-    const overdueTasks = tasks.filter((t) => t.status !== "Concluída" && t.dueAt && new Date(t.dueAt).getTime() < now);
+    const overdueTasks = tasks.filter((t) => t.status !== "Concluída" && isTaskOverdue(t.dueAt, now));
     const pendingThreads = threads.filter((t) => t.status !== "Resolvida");
     const salesPeriod = sales.filter((s) => s.status === "concluida" && inPeriod(s.createdAt, days));
     const salesRevenue = salesPeriod.reduce((a, s) => a + s.total, 0);
@@ -441,7 +460,7 @@ export function ReportsPage() {
               { label: "Alta prioridade", value: int(tasks.filter((t) => t.priority === "Alta").length) },
             ]}
             rows={tasks.map((t) => ({
-              Título: t.title, Responsável: t.owner, Prioridade: t.priority, Status: t.status, Prazo: t.dueAt?.slice(0, 10) ?? "",
+              Título: t.title, Responsável: t.owner, Prioridade: t.priority, Status: t.status, Prazo: taskDueDay(t.dueAt),
             }))}
           />
         )}

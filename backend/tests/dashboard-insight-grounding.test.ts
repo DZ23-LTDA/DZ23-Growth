@@ -136,6 +136,35 @@ describe('DashboardInsightService grounding', () => {
   });
 });
 
+/** FIX-O18C (T-O17-08): o fato de atenção entregue ao modelo leva o dia puro (`dueDate`), para ele não derivar o dia do `dueAt` em UTC. */
+describe('DashboardInsightService: prazo de data pura nos fatos de atenção', () => {
+  function attentionItem(overrides: Partial<DashboardSummary['attention']['items'][number]>): DashboardSummary['attention']['items'][number] {
+    return {
+      id: 't1', kind: 'overdue_task', severity: 'high', title: 'Tarefa atrasada', description: 'Atrasada.', dueAt: null,
+      responsible: null, impact: 'Prazo vencido', impactAmount: null, actionLabel: 'Abrir', actionHref: '/dashboard/tarefas', source: 'tasks', sourceId: 't1',
+      ...overrides,
+    };
+  }
+
+  async function sentAttention(items: DashboardSummary['attention']['items']): Promise<Array<Record<string, unknown>>> {
+    const llm = llmReturning(validAnswer);
+    await new DashboardInsightService(llm).generate(summary({ attention: { items, total: items.length } }), scope);
+    const generate = llm.generate as unknown as { mock: { calls: Array<[{ messages: Array<{ content: string }> }]> } };
+    const payload = JSON.parse(generate.mock.calls[0]![0].messages[1]!.content) as { attention: { items: Array<Record<string, unknown>> } };
+    return payload.attention.items;
+  }
+
+  it('item com dueDate e dueAt entrega os dois ao modelo', async () => {
+    const [fact] = await sentAttention([attentionItem({ dueDate: '2026-12-20', dueAt: '2026-12-20T03:00:00.000Z' })]);
+    expect(fact).toMatchObject({ dueDate: '2026-12-20', dueAt: '2026-12-20T03:00:00.000Z' });
+  });
+
+  it('item sem dueDate entrega dueDate: null', async () => {
+    const [fact] = await sentAttention([attentionItem({ dueAt: '2026-12-20T15:30:00.000Z' })]);
+    expect(fact).toHaveProperty('dueDate', null);
+  });
+});
+
 describe('DashboardInsightService caching', () => {
   it('serves the same period from memory instead of paying the wait again', async () => {
     const llm = llmReturning(validAnswer);

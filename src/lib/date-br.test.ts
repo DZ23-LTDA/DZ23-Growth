@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chaveDoMes, diasDepoisLocal, hojeLocal, mesDoVencimento } from "./date-br";
+import { chaveDoMes, diasDepoisLocal, hojeLocal, isDateOnly, mesDoVencimento } from "./date-br";
 
 describe("hojeLocal (fuso de Brasília)", () => {
   it("às 22h de Brasília ainda é o mesmo dia (UTC já virou)", () => {
@@ -23,5 +23,18 @@ describe("mesDoVencimento", () => {
   });
   it("chave do mês de referência", () => {
     expect(chaveDoMes(new Date(2026, 11, 1))).toBe("2026-12");
+  });
+});
+
+describe("isDateOnly (T-O17-07: regra única de data pura)", () => {
+  it("aceita só o formato AAAA-MM-DD", () => {
+    expect(isDateOnly("2026-12-21")).toBe(true);
+  });
+  it("recusa instante, formato brasileiro, vazio e texto com sobra", () => {
+    expect(isDateOnly("2026-12-21T00:00:00.000Z")).toBe(false);
+    expect(isDateOnly("21/12/2026")).toBe(false);
+    expect(isDateOnly("")).toBe(false);
+    expect(isDateOnly(" 2026-12-21")).toBe(false);
+    expect(isDateOnly("2026-12-21\n")).toBe(false);
   });
 });
