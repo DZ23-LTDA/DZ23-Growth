@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isOpenNotePayableDbError } from '../api/src/purchases/payables/index.js';
 import { accessTestMemberData, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
-import { BUYER_APPROVER, P, PURCHASE_SCOPE } from './helpers/purchase-fixtures.js';
+import { BUYER_APPROVER, P, PURCHASE_SCOPE, accessWith } from './helpers/purchase-fixtures.js';
 import { payableFixture } from './helpers/purchase-payable-fixtures.js';
 import { STOCKKEEPER, newKey } from './helpers/purchase-receipt-fixtures.js';
 import { XP } from './helpers/purchase-xml-entry-fixtures.js';
@@ -156,6 +156,18 @@ function lockOrderSpy(f: Awaited<ReturnType<typeof fixtureWithF4Payable>>) {
     if (options?.lock) log.push('notas');
     return openNotesFor(tx, scope, input, options);
   });
+  // FIX-O13A: a trava de TODAS as notas do fornecedor (a nota que já entrou por XML) também é `notas`.
+  const enteredNotesFor = store.enteredNotesFor.bind(store);
+  vi.spyOn(store, 'enteredNotesFor').mockImplementation(async (tx, scope, input, options) => {
+    if (options?.lock) log.push('notas');
+    return enteredNotesFor(tx, scope, input, options);
+  });
+  const effects = f.effects;
+  const enteredNotes = effects.enteredNotes.bind(effects);
+  vi.spyOn(effects, 'enteredNotes').mockImplementation(async (tx, scope, input) => {
+    log.push('notas');
+    return enteredNotes(tx, scope, input);
+  });
   const payables = f.effects.payables;
   const lockNote = payables.lockNote.bind(payables);
   vi.spyOn(payables, 'lockNote').mockImplementation(async (tx, scope, noteId) => {
@@ -198,6 +210,43 @@ describe('FIX-O12C (T-O11-02, T-O11-03): ordem das travas e idempotência do "co
     expect(linked).toMatchObject({ confirmed: true });
     expect(spy.log).toContain('nota');
     expect(spy.log).toContain('notas');
+    expect(spy.notesFirst(), spy.log.join(' → ')).toMatchObject({ ok: true });
+  });
+
+  /** FIX-O13A (T-O12-02): ver tudo, mas editar e aprovar só os próprios ("só os seus" na edição). */
+  const EDIT_OWN_ONLY = accessWith(['view'], { extra: [{ resource: 'purchases', actions: ['create', 'edit', 'approve'], ownOnly: true }] });
+
+  it('T-O12-02: confirm com divergência aceita por quem não aprova → 403 ANTES de qualquer trava de nota ou do recebimento', async () => {
+    const f = await fixtureWithF4Payable();
+    const draft = await f.inReview();
+    expect(draft.preview.pendingDivergenceIds.length).toBeGreaterThan(0);
+    const spy = lockOrderSpy(f);
+    expect(await errorOf(f.confirm(draft, f.ctx('estoquista-1', STOCKKEEPER)))).toMatchObject({ statusCode: 403 });
+    expect(spy.log, spy.log.join(' → ')).toEqual([]);
+  });
+
+  it('T-O12-02: confirm de recebimento de OUTRA pessoa por quem edita só os seus → 403 ANTES de qualquer trava', async () => {
+    const f = await fixtureWithF4Payable();
+    const draft = await f.inReview();
+    const spy = lockOrderSpy(f);
+    expect(await errorOf(f.confirm(draft, f.ctx('comprador-2', EDIT_OWN_ONLY)))).toMatchObject({ statusCode: 403 });
+    expect(spy.log, spy.log.join(' → ')).toEqual([]);
+  });
+
+  it('T-O12-02: "confirmar e ligar" — sem aprovar com aceite, ou editando só os seus no de outra pessoa → 403 ANTES de travar notas', async () => {
+    const f = await fixtureWithF4Payable();
+    f.documents.update(XP.docCx, { payableDocumentId: null });
+    const draft = await f.inReview();
+    const confirm = { previewHash: draft.preview.previewHash, acceptedDivergenceIds: draft.preview.pendingDivergenceIds };
+    for (const who of [f.ctx('estoquista-1', STOCKKEEPER), f.ctx('comprador-2', EDIT_OWN_ONLY)]) {
+      const spy = lockOrderSpy(f);
+      expect(await errorOf(f.link.link(who, draft.id, { receivedDocumentId: XP.docCx, idempotencyKey: newKey('liga'), confirm }))).toMatchObject({ statusCode: 403 });
+      expect(spy.log, spy.log.join(' → ')).toEqual([]);
+      vi.restoreAllMocks();
+    }
+    // Quem pode: a ordem da O12C continua (notas antes do recebimento).
+    const spy = lockOrderSpy(f);
+    expect(await f.link.link(f.ctx('comprador-1'), draft.id, { receivedDocumentId: XP.docCx, idempotencyKey: newKey('liga'), confirm })).toMatchObject({ confirmed: true });
     expect(spy.notesFirst(), spy.log.join(' → ')).toMatchObject({ ok: true });
   });
 

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InventoryLedgerError } from '../api/src/inventory/ledger/index.js';
 import { SaleV2Service, cancelPreviewHash } from '../api/src/pos/sales-v2/index.js';
-import { KIT, PARTE, PRODUTO, SERVICO, TEF, companyId, fakeSaleV2Backend as fakeBackend, locationId, shiftId, tenantId, terminalId } from './helpers/pos-sale-v2-fake.js';
+import { CLIENTE, KIT, PARTE, PRODUTO, SERVICO, TEF, companyId, fakeSaleV2Backend as fakeBackend, locationId, shiftId, tenantId, terminalId } from './helpers/pos-sale-v2-fake.js';
 
 import type { PosSaleV2Input, SaleV2ActorContext } from '../api/src/pos/sales-v2/index.js';
 import type { Log } from './helpers/pos-sale-v2-fake.js';
@@ -30,6 +30,22 @@ async function failure(promise: Promise<unknown>): Promise<{ code?: string; stat
 }
 
 const indexOf = (log: Log, prefix: string) => log.findIndex((entry) => entry.startsWith(prefix));
+
+describe('FIX-O13C (H-01): o cliente da venda v2 é o id de uma pessoa da empresa', () => {
+  it('nome, UUID de fora da empresa ou texto livre → 422 POS_SALE_INVALID em pt-BR, nada gravado; o id da empresa (em maiúsculas) grava minúsculo', async () => {
+    const { backend, log, sales } = fakeBackend();
+    const service = new SaleV2Service(backend);
+    for (const clientId of ['Maria SINTETICO da Silva', randomUUID(), '529.982.247-25']) {
+      const error = await failure(service.finalize(ctx(), sale({ clientId })));
+      expect(error).toMatchObject({ code: 'POS_SALE_INVALID', statusCode: 422, details: { field: 'clientId' } });
+      expect(String((error as { message?: string }).message)).toMatch(/^Cliente não encontrado nesta empresa/u);
+    }
+    expect(log).not.toContain('claim');
+    expect(sales.size).toBe(0);
+    const ok = await service.finalize(ctx(), sale({ clientId: ` ${CLIENTE.toUpperCase()} ` }));
+    expect(sales.get(ok.id)!.clientId).toBe(CLIENTE);
+  });
+});
 
 describe('F5-D3: venda v2 — ordem de travas (ADR-0008 §2.3) e idempotência', () => {
   it('ordem: reivindicação (T1) → cobrança do cartão → razão (T2–T5) → turno FOR SHARE por ÚLTIMO (T6) → inserções (T7)', async () => {

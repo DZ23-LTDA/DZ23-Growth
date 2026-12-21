@@ -287,6 +287,100 @@ describe("ReceiptForm — conferência, divergências e entrada no estoque (F5-F
     expect(within(notes).queryByText(/R\$/u)).toBeNull();
   });
 
+  // JUNCAO-O13 (FIX-O13A, R2-M-01 na tela): a nota do fornecedor já entrou por XML depois que este recebimento manual foi aberto.
+  // O servidor recusa o confirm (entrada e conta em dobro) e a tela mostra as notas com as duas saídas.
+  const ENTERED = "acacacac-0000-4000-8000-000000000001";
+  const enteredError = (totalCents: number | null = 12000) => apiError(409, "PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED", "nota já entrou", {
+    receiptId: "x", enteredNotes: [{ id: ENTERED, accessKey: "35261211222333000181550010000000012000000012", issuedAt: "2026-12-09T12:00:00.000Z", enteredBy: "entrada_xml",
+      receiptId: "bcbcbcbc-0000-4000-8000-000000000001", purchaseOrderId: null, totalCents }],
+    cancelPath: "/api/purchases/receipts/x/cancel", dismissPath: "/api/purchases/receipt-note-dismissals",
+  });
+
+  async function confirmUntilEnteredPanel(receipt: Receipt, error = enteredError()) {
+    setup(receipt);
+    server.failNext("POST", /\/confirm$/u, error);
+    const preview = await openPreview();
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    const panel = await within(dialog).findByRole("region", { name: "Nota já entrou por XML" });
+    return { dialog, panel };
+  }
+
+  it("FIX-O13A: nota que já entrou por XML → o confirm recusa e a tela mostra as notas (pt-BR) com cancelar e \"é outra compra\"", async () => {
+    const receipt = makeReceipt({ lines: [savedLine()] });
+    const { panel } = await confirmUntilEnteredPanel(receipt);
+    expect(within(panel).getByText(/entrada e conta em dobro/u)).toBeInTheDocument();
+    const notes = within(panel).getByRole("list", { name: "Notas deste fornecedor que já entraram por XML" });
+    expect(within(notes).getByText(/…012000000012/u)).toBeInTheDocument();
+    expect(within(notes).getByText(/emitida em 09\/12\/2026/u)).toBeInTheDocument();
+    expect(within(notes).getByText(/R\$\s?120,00/u)).toBeInTheDocument();
+    expect(within(notes).getByText(/sem pedido/u)).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Cancelar recebimento" })).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "É outra compra" })).toBeInTheDocument();
+    // O painel genérico de erro não aparece junto (a tela explica o caso).
+    expect(screen.queryByRole("region", { name: "Nota com conta a pagar já lançada" })).toBeNull();
+    await expectNoAxeViolations(panel);
+  });
+
+  it("FIX-O13A: \"cancelar recebimento\" pede o motivo, cancela este recebimento e fecha", async () => {
+    const receipt = makeReceipt({ lines: [savedLine()] });
+    const onOpenChange = vi.fn();
+    server.orders = [ORDER];
+    server.receipts = [receipt];
+    server.receiptPreview = previewOf(receipt);
+    renderPurchases(<ReceiptForm receiptId={receipt.id} onOpenChange={onOpenChange} />);
+    server.failNext("POST", /\/confirm$/u, enteredError());
+    const preview = await openPreview();
+    await userEvent.click(within(preview).getByRole("button", { name: "Confirmar entrada no estoque" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada no estoque" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    const panel = await within(dialog).findByRole("region", { name: "Nota já entrou por XML" });
+    await userEvent.click(within(panel).getByRole("button", { name: "Cancelar recebimento" }));
+    const reason = await screen.findByRole("dialog", { name: "Cancelar este recebimento" });
+    await userEvent.type(within(reason).getByRole("textbox"), "A mercadoria é a da nota que entrou por XML.");
+    await userEvent.click(within(reason).getByRole("button", { name: "Cancelar recebimento" }));
+    await waitFor(() => expect(server.count("POST", /\/cancel$/u)).toBe(1));
+    expect(server.last("POST", /\/cancel$/u)?.arg).toMatchObject({ reason: "A mercadoria é a da nota que entrou por XML." });
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(server.count("POST", /receipt-note-dismissals$/u)).toBe(0);
+  });
+
+  it("FIX-O13A: \"é outra compra\" registra a decisão para a nota e este recebimento; depois confirma de novo", async () => {
+    const receipt = makeReceipt({ lines: [savedLine()] });
+    const { dialog, panel } = await confirmUntilEnteredPanel(receipt);
+    await userEvent.click(within(panel).getByRole("button", { name: "É outra compra" }));
+    const reason = await screen.findByRole("dialog", { name: "Registrar que este recebimento é de outra compra" });
+    await userEvent.type(within(reason).getByRole("textbox"), "Outra compra do mesmo fornecedor, nota diferente.");
+    await userEvent.click(within(reason).getByRole("button", { name: "Registrar" }));
+    await waitFor(() => expect(server.count("POST", /receipt-note-dismissals$/u)).toBe(1));
+    expect(server.last("POST", /receipt-note-dismissals$/u)?.arg).toMatchObject({ receivedDocumentId: ENTERED, receiptIds: [receipt.id] });
+    await waitFor(() => expect(within(dialog).queryByRole("region", { name: "Nota já entrou por XML" })).toBeNull());
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    await waitFor(() => expect(server.count("POST", /\/confirm$/u)).toBe(2));
+    expect(server.count("POST", /\/cancel$/u)).toBe(0);
+  });
+
+  it("FIX-O13A: sem purchases.approve não há \"é outra compra\" (só cancelar, com o aviso de quem resolve) e nota sem total não mostra valor",async () => {
+    mocks.access.options = { denyActions: [["purchases", "approve"]] };
+    const receipt = makeReceipt({ lines: [savedLine()] });
+    const first = await confirmUntilEnteredPanel(receipt, enteredError(null));
+    expect(within(first.panel).queryByRole("button", { name: "É outra compra" })).toBeNull();
+    expect(within(first.panel).getByRole("button", { name: "Cancelar recebimento" })).toBeInTheDocument();
+    expect(within(first.panel).getByText(/peça a quem aprova compras para registrar/u)).toBeInTheDocument();
+    // Total inválido/omitido (perfil sem custo): a nota aparece sem valor.
+    expect(within(first.panel).queryByText(/R\$/u)).toBeNull();
+  });
+
+  it("FIX-O13A: perfil sem excluir e sem aprovar recebe só a explicação", async () => {
+    mocks.access.options = { denyActions: [["purchases", "approve"], ["purchases", "delete"]] };
+    const receipt = makeReceipt({ lines: [savedLine()] });
+    const { panel } = await confirmUntilEnteredPanel(receipt);
+    expect(within(panel).queryByRole("button", { name: "É outra compra" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Cancelar recebimento" })).toBeNull();
+    expect(within(panel).getByText(/O seu perfil não cancela este recebimento nem registra outra compra/u)).toBeInTheDocument();
+  });
+
   it("perfil sem custo: a prévia não mostra custo nem custo médio", async () => {
     const receipt = makeReceipt({ purchaseOrderId: ORDER.id, lines: [savedLine()] });
     setup(receipt, previewOf(receipt, { costVisible: false, stockEffects: [{ lineId: savedLine().id, productId: PRODUTO_FARINHA, qtyMilli: 12000 }] }));

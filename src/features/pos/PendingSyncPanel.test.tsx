@@ -110,6 +110,24 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
     expect(within(remote).queryByRole("button", { name: "Estornar" })).toBeNull();
   });
 
+  it("FIX-O13C (R2-B-01): a recusa só deste aparelho diz qual turno ela segura (o dela) e a de turno anterior fica como aviso, sem sumir", async () => {
+    const turnoAtual = "b2b2b2b2-0000-4000-8000-000000000002";
+    mocks.service!.summary.shiftId = turnoAtual;
+    mocks.service!.posService.offline.list.mockResolvedValue([
+      { ...queued("11110000-0000-4000-8000-000000000003", "recusada", "Corpo fora do formato."), shiftId: turnoAtual, offlineSaleId: null },
+      { ...queued("11110000-0000-4000-8000-000000000004", "recusada", "Corpo fora do formato."), shiftId: "b2b2b2b2-0000-4000-8000-000000000001", offlineSaleId: null },
+      { ...queued("11110000-0000-4000-8000-000000000005", "recusada", "Aparelho não registrado."), shiftId: turnoAtual, offlineSaleId: "off-guardada" },
+    ]);
+    const { container } = renderPos(<PendingSyncPanel />);
+    const local = await screen.findByRole("list", { name: "Vendas na fila deste aparelho" });
+    expect(within(local).getAllByText("Recusada")).toHaveLength(3);
+    expect(await within(local).findByText(/O servidor não guardou esta venda: ela segura o fechamento deste turno/u)).toBeInTheDocument();
+    expect(within(local).getByText(/de um turno anterior: não segura mais o fechamento/u)).toBeInTheDocument();
+    // A recusa guardada no servidor não ganha aviso local (aparece em "Vendas que chegaram da fila").
+    expect(within(local).getAllByText(/O servidor não guardou esta venda|de um turno anterior/u)).toHaveLength(2);
+    await expectNoAxeViolations(container);
+  });
+
   it("Enviar agora roda a sincronização", async () => {
     const user = userEvent.setup();
     renderPos(<PendingSyncPanel />);

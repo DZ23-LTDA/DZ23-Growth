@@ -10,7 +10,7 @@ import {
   INVENTORY_LEDGER_ERROR_CODES, InMemoryInventoryReconciliationSource, InMemoryStockLedgerRepository, InventoryLedgerError, PostgresInventoryReconciliationSource,
   PostgresStockLedgerRepository, StockLedgerService, canViewInventoryCost, inventoryLedgerErrorStatus, reconcileCompanyInventory, stockRequestFingerprint,
 } from '../inventory/ledger/index.js';
-import { blindScopeFor as sharedBlindScopeFor, postgresBlindCounts } from './inventory-blind-count.js';
+import { blindScopeFor as sharedBlindScopeFor, postgresBlindCounts, withBlindShortage, withoutFields } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -20,6 +20,7 @@ import type { DatabaseService, DatabaseTransaction } from '../database/index.js'
 import type {
   InventoryReconciliationSource, InventoryScope, LedgerLocationRow, LedgerSqlClient, PostedMovement, StockLedgerRepository, StockMovementRequest, StoredMovementRow,
 } from '../inventory/ledger/index.js';
+import type { BlindScope } from './inventory-blind-count.js';
 
 /**
  * F5-B2: API v2 do estoque sobre o razão (ADR-0007; contrato `inventory-ledger:v1`).
@@ -178,7 +179,8 @@ const schemas = {
   create: {
     tags, security, summary: 'Movimento manual (idempotente)',
     description: 'Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), '
-      + 'direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar.',
+      + 'direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o 201 sem os saldos resultantes '
+      + '(resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
     response: write,
   },
   preview: { tags, security, params, summary: 'Prévia do estorno de movimento manual', description: 'Exige estoque: aprovar. O valor é ESTIMADO e fica fora do previewHash.', response: { ...read, 404: E404, 409: E409 } },
@@ -270,6 +272,18 @@ function blindMovement<T extends Record<string, unknown>>(hide: boolean, item: T
   // FIX-O11A (triagem O10, I1-a): somar entradas e saídas devolveria o saldo — a quantidade e o valor do movimento somem também.
   const hidden = new Set(['inQtyMilli', 'outQtyMilli', 'valueCents', 'resultingCompanyQtyMilli', 'resultingValueCents', 'averageUnitCost']);
   return { ...Object.fromEntries(Object.entries(item).filter(([field]) => !hidden.has(field))) as Partial<T>, blindCount: true };
+}
+
+/**
+ * FIX-O13B (R2-M-02, c): no 201 do movimento manual, o saldo resultante do depósito (`resultingLocationOnHandMilli`) some se o
+ * produto está em contagem cega nele; o da empresa (quantidade, "abaixo do mínimo" e valor em estoque) some se está em
+ * contagem em algum depósito. A quantidade e o valor do próprio movimento ficam: são o que a pessoa lançou.
+ */
+function blindPosted<T extends Record<string, unknown>>(blind: BlindScope, movement: PostedMovement, view: T): T | (Partial<T> & { blindCount: true }) {
+  const location = blind.hides(movement.locationId, movement.productId);
+  const company = blind.hidesCompany(movement.productId);
+  if (!location && !company) return view;
+  return withoutFields(view, [...(location ? ['resultingLocationOnHandMilli'] : []), ...(company ? ['resultingCompanyQtyMilli', 'lowStock', 'resultingValueCents'] : [])]);
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -367,7 +381,8 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     const canCost = await costVisible(request, 'create');
     // HKDF-SHA256 (não é hash de senha; CodeQL js/insufficient-password-hash): rótulo estável do ator na chave de efeito.
     const actorHash = Buffer.from(hkdfSync('sha256', session.actorId, 'dz23:estoque-manual:v1', '', 8)).toString('hex');
-    const posted = await backend.transaction(session.scope, async (tx) => {
+    // FIX-O13B (R2-M-02): falta de estoque de produto em contagem cega → o 409 de quem não aprova vem sem o disponível.
+    const { posted, blind } = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const locations = await visibleLocations(request, session, 'workspace:data:write', tx);
       if (!locations.some((location) => location.id === body.locationId.toLowerCase())) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');
       const requestBody: StockMovementRequest = {
@@ -385,10 +400,12 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
           after: { kind: movement.kind, productId: movement.productId, locationId: movement.locationId, lotId: movement.lotId, qtyMilli: movement.qtyMilli, valueCents: movement.valueCents, reason: body.reason },
         })), tx);
       }
-      return movements;
-    });
+      // FIX-O13B (R2-M-02, c): o recorte lido na MESMA transação, depois de gravar (a contagem aberta até aqui conta).
+      return { posted: movements, blind: await blindScopeFor(request, session, tx, locations.map((location) => location.id)) };
+    }), () => backend.transaction(session.scope, (tx) => blindScopeFor(request, session, tx, [body.locationId.toLowerCase()])));
     const replayed = posted.every((movement) => movement.replayed);
-    return reply.status(replayed ? 200 : 201).send(successResponse({ movements: posted.map((movement) => movementView(movement, canCost)), replayed, costVisible: canCost }, request.id));
+    const views = posted.map((movement) => blindPosted(blind, movement, movementView(movement, canCost)));
+    return reply.status(replayed ? 200 : 201).send(successResponse({ movements: views, replayed, costVisible: canCost, ...(blind.active ? { blindCountActive: true } : {}) }, request.id));
   });
 
   /** O movimento manual, visível (depósito da empresa ou de unidade do usuário) e estornável; senão 404/409. */

@@ -12,7 +12,7 @@ import { parseMoneyInput } from "@/features/banking/format";
 import { parseQuantity } from "../../../backend/shared/src/quantity";
 
 import { inventoryErrorInfo, type ProductionOrder } from "./api";
-import { formatDateTimeBR, formatMoney, formatQty, PRODUCTION_STATUS_LABELS as STATUS_LABELS } from "./format";
+import { blindQty, formatDateTimeBR, formatMoney, formatQty, PRODUCTION_STATUS_LABELS as STATUS_LABELS } from "./format";
 import {
   useCompleteProduction, useCreateProductionOrder, useLocationLabel, useLocationOptions, useProductionOrder, useProductionPreview, useProductionReversePreview,
   useProductNames, useProductUnits, useReverseProduction,
@@ -250,7 +250,8 @@ function OrderPreview({ order, costVisible, onDone }: { order: ProductionOrder; 
     });
   }
 
-  const blocked = !data || preview.isError || preview.isFetching || refreshing || !data.sufficient || extraProblem !== null;
+  // FIX-O13B (R2-M-02): em contagem cega o servidor não diz se basta (`sufficient` ausente) — não bloqueia; a conclusão decide.
+  const blocked = !data || preview.isError || preview.isFetching || refreshing || data.sufficient === false || extraProblem !== null;
 
   return (
     <div className="space-y-4">
@@ -272,9 +273,9 @@ function OrderPreview({ order, costVisible, onDone }: { order: ProductionOrder; 
               <li key={line.itemId} aria-label={productName(line.productId)} className="space-y-1 rounded-md border border-border p-3 text-sm">
                 <p className="font-medium">{productName(line.productId)}</p>
                 <p>{line.roundedToZero ? "Arredondou para zero: não consome." : `Consome: ${formatQty(line.qtyMilli, unitOf(line.productId))}`}</p>
-                <p>{`Disponível: ${formatQty(line.availableQtyMilli, unitOf(line.productId))}`}</p>
+                <p>{`Disponível: ${blindQty(line.availableQtyMilli, unitOf(line.productId))}`}</p>
                 {data.costVisible && typeof line.estimatedValueCents === "number" ? <p className="tabular-nums">{`Custo estimado: ${formatMoney(line.estimatedValueCents)}`}</p> : null}
-                {line.sufficient ? null : <p role="alert" className="font-medium text-danger">Sem saldo suficiente no depósito. Lance uma entrada ou transfira o componente antes de produzir.</p>}
+                {line.sufficient === false ? <p role="alert" className="font-medium text-danger">Sem saldo suficiente no depósito. Lance uma entrada ou transfira o componente antes de produzir.</p> : null}
               </li>
             ))}
           </ul>

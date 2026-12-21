@@ -7,6 +7,7 @@ import {
   INVENTORY_HOLD_ERROR_CODES, InventoryBlockService, InventoryReservationService, inventoryHoldErrorStatus, manualReservationOwner, postgresHoldBackend, toInventoryBlock,
   toInventoryReservation,
 } from '../inventory/reservations/index.js';
+import { blindScopeFor, withBlindShortage } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -28,6 +29,8 @@ import type { HoldOptions, InventoryHoldBackend, InventoryScope } from '../inven
  * `preValidation`) → zod (400) → unidade do usuário (depósito de unidade fora do acesso some da lista e dá 404, igual ao
  * inexistente) → serviço numa transação da empresa, com a trilha na MESMA transação. Reserva de venda e de OS são criadas
  * e liberadas pelos serviços delas (B8, E3) pela porta `ReservationPort`; aqui só a manual.
+ * FIX-O13B (R2-M-02): com contagem cega ativa do produto, o 409 de falta de estoque de quem não aprova inventário vem com a
+ * mensagem genérica e sem o disponível (`withBlindShortage`).
  * Junção: `app.ts` chama `registerInventoryReservationRoutes(app, …)` depois de `registerAccessControl` e de
  * `registerAuditTrailRoutes`.
  */
@@ -119,7 +122,7 @@ const schemas = {
   reserve: {
     tags, security, summary: 'Reserva manual (idempotente)',
     description: 'Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. '
-      + 'Disponível = em mãos − reservado − bloqueado. Exige estoque: criar.',
+      + 'Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
     response: write,
   },
   releaseReservation: {
@@ -130,7 +133,7 @@ const schemas = {
   listBlocks: { tags, security, summary: 'Bloqueios do estoque', description: 'Exige estoque: ver. Cada bloqueio com a liberação (se houver).', response: read },
   block: {
     tags, security, summary: 'Bloqueia quantidade (idempotente)',
-    description: 'Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar.',
+    description: 'Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
     response: write,
   },
   releaseBlock: {
@@ -173,6 +176,12 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
     const ids = new Set((await visibleLocations(request, session, permission, tx)).map((location) => location.id));
     return (locationId: string) => ids.has(locationId.toLowerCase());
   };
+  /**
+   * FIX-O13B (R2-M-02): o recorte da contagem cega de quem pede (todos os depósitos da empresa), lido numa transação nova
+   * quando a reserva ou o bloqueio falha por falta de estoque — o 409 de quem não aprova vem sem o disponível.
+   */
+  const blindOf = (request: FastifyRequest, session: Session) => backend.transaction(session.scope, async (tx) =>
+    blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.repository.allLocations(tx, session.scope)).map((location) => location.id)));
 
   app.get('/api/inventory/v2/reservations', { schema: schemas.listReservations, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
@@ -192,7 +201,7 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
     const session = sessionOf(request, 'workspace:data:write');
     const body = reserveBody.parse(request.body ?? {});
     const owner = manualReservationOwner(session.actorId, body.idempotencyKey);
-    const result = await backend.transaction(session.scope, async (tx) => {
+    const result = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const visible = await visibility(request, session, 'workspace:data:write', tx);
       if (!visible(body.locationId)) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');
       // Repetição da mesma chave, inclusive depois de liberada: a mesma reserva (outro corpo → 409).
@@ -208,7 +217,7 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
       }, auditOptions(request));
       const stored = (await reservations.findManual(tx, session.scope, owner))!;
       return { reservation: stored, replayed: reserved.replayed };
-    });
+    }), () => blindOf(request, session));
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ reservation: result.reservation, replayed: result.replayed }, request.id));
   });
 
@@ -239,12 +248,12 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
   app.post('/api/inventory/v2/blocks', { schema: schemas.block, preValidation: accessFirst('edit') }, async (request, reply) => {
     const session = sessionOf(request, 'workspace:data:write');
     const body = blockBody.parse(request.body ?? {});
-    const result = await backend.transaction(session.scope, async (tx) => {
+    const result = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const visible = await visibility(request, session, 'workspace:data:write', tx);
       return blocks.block(tx, session.scope, session.actorId, {
         productId: body.productId, locationId: body.locationId, lotId: body.lotId ?? null, qtyMilli: body.qtyMilli, reason: body.reason,
       }, body.idempotencyKey, visible, auditOptions(request));
-    });
+    }), () => blindOf(request, session));
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ block: result.block, replayed: result.replayed }, request.id));
   });
 

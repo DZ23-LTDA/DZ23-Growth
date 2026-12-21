@@ -235,12 +235,44 @@ function ConfirmStep({ preview, accepted, onToggle, productName, unitOf, onBack,
       {preview.costVisible ? <p className="text-xs text-muted-foreground">O custo médio é estimado agora e recalculado na confirmação: o valor real aparece no resultado.</p> : null}
       {preview.totals ? <p className="text-sm">{`Total das mercadorias ${formatCents(preview.totals.goodsCents)} · custo total da entrada ${formatCents(preview.totals.totalCostCents)}`}</p> : null}
       <p className="rounded-md border border-border bg-muted p-3 text-sm">{payable}</p>
+      <ManualReceiptsInReviewWarning preview={preview} />
       <DivergencesPanel divergences={preview.divergences} pendingIds={preview.pendingDivergenceIds} canAccept={preview.canAcceptDivergences} accepted={accepted} onToggle={onToggle} />
       {!allAccepted ? <p role="alert" className="text-xs font-medium text-danger">Há divergência sem aceite. Aceite cada uma para poder confirmar.</p> : null}
       <div className="flex gap-2">
         <Button type="button" variant="ghost" onClick={onBack}>Voltar</Button>
         <Button type="button" disabled={!allAccepted || !preview.readyToConfirm || busy} onClick={onConfirm}>Confirmar entrada no estoque</Button>
       </div>
+    </section>
+  );
+}
+
+const RECEIPT_IN_REVIEW_STATUS: Record<"rascunho" | "em_conferencia", string> = { rascunho: "em rascunho", em_conferencia: "em conferência" };
+
+/**
+ * JUNCAO-O13 (sugestão (b) da R2-M-01): o servidor avisa na prévia os recebimentos manuais ainda abertos (sem nota) do fornecedor
+ * desta nota. Se a nota entrar agora, o confirm deles passa a recusar (seria entrada e conta em dobro). Só aviso: a entrada segue
+ * possível (pode ser outra compra); a recusa, se houver, é a do confirm do recebimento.
+ */
+function ManualReceiptsInReviewWarning({ preview }: { preview: XmlEntryPreview }) {
+  const visible = preview.manualReceiptsInReview ?? [];
+  const hidden = preview.hiddenManualReceiptsInReview ?? 0;
+  if (visible.length === 0 && hidden === 0) return null;
+  const total = visible.length + hidden;
+  return (
+    <section aria-label="Recebimento manual aberto deste fornecedor" role="status" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+      <h4 className="font-semibold">{total === 1 ? "Há um recebimento manual aberto deste fornecedor" : `Há ${total} recebimentos manuais abertos deste fornecedor`}</h4>
+      <p>
+        Se a mercadoria desta nota é a mesma de um recebimento feito à mão que ainda não foi confirmado, dar entrada por aqui faz a confirmação
+        dele ser recusada (seria entrada e conta em dobro): depois será preciso cancelar aquele recebimento. Se for outra compra, pode seguir.
+      </p>
+      {visible.length > 0 ? (
+        <ul aria-label="Recebimentos manuais abertos do fornecedor" className="list-disc space-y-1 pl-5">
+          {visible.map((item) => (
+            <li key={item.id}>{`Recebimento ${RECEIPT_IN_REVIEW_STATUS[item.status]}, aberto em ${formatDateBR(item.openedAt)}${item.purchaseOrderId ? " · com pedido" : " · sem pedido"}`}</li>
+          ))}
+        </ul>
+      ) : null}
+      {hidden > 0 ? <p className="text-xs text-muted-foreground">{hidden === 1 ? "1 recebimento fica fora do que o seu perfil vê." : `${hidden} recebimentos ficam fora do que o seu perfil vê.`}</p> : null}
     </section>
   );
 }

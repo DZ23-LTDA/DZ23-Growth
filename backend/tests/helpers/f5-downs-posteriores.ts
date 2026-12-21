@@ -40,6 +40,12 @@ import type { Client } from 'pg';
  *                                    O down/ não recusa por dado.
  *   000300 e 000450 (pela 001000)  ← 001800 (FIX-O11D, REQ-F5-121: troca o gatilho de guarda da venda offline da 001000 e põe
  *                                    política em pos_sales). É a mais nova: sai primeiro. O down/ não recusa por dado.
+ *   000500 (recebimentos, C2)      ← 001900 (FIX-O13A, R2-M-01: gatilho da nota que entrou por XML em purchase_receipts; a função lê
+ *                                    purchase_xml_entries da 000700 e as decisões da 001500). Sai ANTES da 001600, 001500, 000700 e
+ *                                    000500 (runbook); 000200 e 000250 também (pela 000500). O down/ não recusa por dado.
+ *   000300 e 000450 (pela 001800)  ← 002000 (FIX-O13C, H-01: CREATE OR REPLACE das duas funções da LGPD do PDV da 001800). Sai ANTES
+ *                                    da 001800 (volta o texto da 001800; o down/ da 001800 depois apaga as funções). O down/ não
+ *                                    recusa por dado.
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -225,14 +231,18 @@ const OPEN_NOTE_PAYABLE_GUARD: LaterDown = { migration: '20261213001600_f5_conta
 // FIX-O11D (REQ-F5-121): a 001800 troca o gatilho de guarda da venda offline (001000) e põe política em pos_sales (000300); o down/
 // volta o gatilho ao texto da 001000 e não recusa por dado.
 const LGPD_POS: LaterDown = { migration: '20261213001800_f5_lgpd_pdv_os.sql', table: 'public.pos_offline_sales', prepare: [] };
+// FIX-O13A (R2-M-01): a 001900 põe o gatilho da nota que entrou por XML em purchase_receipts (000500); o down/ não recusa por dado.
+const NOTE_ENTERED_BY_XML_GUARD: LaterDown = { migration: '20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', table: 'public.purchase_receipts', prepare: [] };
+// FIX-O13C (H-01): a 002000 troca (CREATE OR REPLACE) as duas funções da LGPD do PDV da 001800; o down/ volta o texto da 001800.
+const LGPD_POS_CLIENT: LaterDown = { migration: '20261213002000_f5_lgpd_pdv_cliente_texto.sql', table: 'public.pos_offline_sales', prepare: [] };
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
-  '000200': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
-  '000250': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
-  '000300': [LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
+  '000200': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
+  '000250': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
+  '000300': [LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
   '000350': [OS_BILLING, OS_EXECUTION, AGENDA],
-  '000450': [LGPD_POS, POS_OFFLINE],
-  '000500': [OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
+  '000450': [LGPD_POS_CLIENT, LGPD_POS, POS_OFFLINE],
+  '000500': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
   '000850': [OS_BILLING],
 };
 
@@ -277,6 +287,18 @@ async function applied(admin: Client, later: LaterDown): Promise<boolean> {
     return (await admin.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = 'dz23_private' AND p.proname = 'f5_anonymize_party_pos'",
     )).rows[0]!.n === 1;
+  }
+  if (later === NOTE_ENTERED_BY_XML_GUARD) {
+    // purchase_receipts existe desde a 000500: o que diz se a 001900 está aplicada é o gatilho da nota que entrou por XML.
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM pg_catalog.pg_trigger WHERE tgname = 'trg_purchase_receipts_a_note_entered_by_xml' AND NOT tgisinternal",
+    )).rows[0]!.n === 1;
+  }
+  if (later === LGPD_POS_CLIENT) {
+    // As funções existem desde a 001800: o que diz se a 002000 está aplicada é o texto que casa por lower(btrim(client_id)).
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = 'dz23_private' AND p.proname IN ('f5_privacy_pos_consumer_texts', 'f5_anonymize_party_pos') AND pg_catalog.strpos(p.prosrc, 'pg_catalog.lower(pg_catalog.btrim(s.client_id))') > 0",
+    )).rows[0]!.n === 2;
   }
   if (later === LEDGER_SUBTRANSACTION) {
     return (await admin.query<{ n: number }>(

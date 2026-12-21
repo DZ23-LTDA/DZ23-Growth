@@ -41,3 +41,29 @@ describe("purchaseErrorInfo — notas com conta a pagar (FIX-O12E, T-O11-10)", (
     expect(info.openNotes.map((item) => ("totalCents" in item ? item.totalCents : "sem total"))).toEqual([12_000, "sem total", "sem total", "sem total", "sem total"]);
   });
 });
+
+/* JUNCAO-O13 (FIX-O13A): as notas que já entraram por XML (`details.enteredNotes` do confirm), com o mesmo filtro de centavos. */
+describe("purchaseErrorInfo — notas que já entraram por XML (JUNCAO-O13, FIX-O13A)", () => {
+  it("lê id, chave, emissão, recebimento e pedido; total só como centavos inteiros; item sem id ou chave sai", () => {
+    const base = { accessKey: "35261211222333000181550010000000012000000012", issuedAt: "2026-12-09T12:00:00.000Z", enteredBy: "entrada_xml", receiptId: "x1", purchaseOrderId: null };
+    const info = purchaseErrorInfo(apiError(409, "PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED", "Nota já entrou SINTETICA.", {
+      enteredNotes: [
+        { id: "e1", ...base, totalCents: 12_000 },
+        { id: "e2", ...base, totalCents: null, issuedAt: null, receiptId: null, purchaseOrderId: "o1" },
+        { id: "e3", ...base, totalCents: 1.5 },
+        { ...base, totalCents: 10 },
+        { id: "e5", issuedAt: null },
+      ],
+    }));
+    expect(info.enteredNotes).toEqual([
+      { id: "e1", accessKey: base.accessKey, issuedAt: base.issuedAt, receiptId: "x1", purchaseOrderId: null, totalCents: 12_000 },
+      { id: "e2", accessKey: base.accessKey, issuedAt: null, receiptId: null, purchaseOrderId: "o1" },
+      { id: "e3", accessKey: base.accessKey, issuedAt: base.issuedAt, receiptId: "x1", purchaseOrderId: null },
+    ]);
+    expect(info.message).toMatch(/entrada e conta em dobro/u);
+  });
+
+  it("outro erro: lista vazia", () => {
+    expect(purchaseErrorInfo(apiError(409, "PURCHASE_RECEIPT_PREVIEW_STALE", "Velha.", {})).enteredNotes).toEqual([]);
+  });
+});

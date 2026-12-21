@@ -7,6 +7,7 @@ import { INVENTORY_LEDGER_ERROR_CODES, canViewInventoryCost, inventoryLedgerErro
 import {
   INVENTORY_PRODUCTION_ERROR_CODES, InventoryBomService, InventoryProductionService, inventoryProductionErrorStatus, postgresProductionBackend,
 } from '../inventory/production/index.js';
+import { blindPreviewLine, blindScopeFor, withBlindShortage } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -16,6 +17,7 @@ import type { InventoryActorContext } from '../inventory/locations/index.js';
 import type {
   InventoryProductionBackend, InventoryScope, ProductionMovement, ProductionOrder, ProductionPreview, ProductionReversePreview,
 } from '../inventory/production/index.js';
+import type { BlindScope } from './inventory-blind-count.js';
 
 /**
  * F5-B6: ficha técnica versionada e produção simples (ADR-0007 §2.2, §2.9 (f), §2.10).
@@ -36,6 +38,8 @@ import type {
  * `preValidation`) → zod (400) → unidade do usuário (depósito da ordem ao alcance; fora → 404, igual ao inexistente) →
  * serviço numa transação da empresa, com a trilha na MESMA transação. Custo (estimado e real) só para quem pode ver custo
  * (R-F5-08); os outros recebem só quantidade e `costVisible: false`.
+ * FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe a prévia sem o disponível do componente em
+ * contagem e o 409 de falta de estoque da conclusão sem o número (`inventory-blind-count.ts`).
  * Junção: `app.ts` chama `registerInventoryProductionRoutes(app, …)` depois de `registerAccessControl` e de
  * `registerAuditTrailRoutes`.
  */
@@ -141,12 +145,12 @@ const schemas = {
   },
   orderPreview: {
     tags, security, params, summary: 'Prévia da produção',
-    description: 'Query extraCostCents (custo adicional informado, centavos ≥ 0). Disponível agora e custo ESTIMADO ao custo médio (fora do previewHash, que cobre o custo adicional). Exige estoque: criar.',
+    description: 'Query extraCostCents (custo adicional informado, centavos ≥ 0). Disponível agora e custo ESTIMADO ao custo médio (fora do previewHash, que cobre o custo adicional). Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o componente em contagem no depósito da ordem SEM availableQtyMilli e sufficient (e sem o estimado quando a contagem é na empresa; o sufficient geral também some), com blindCount: true na linha e blindCountActive: true na resposta; o previewHash não muda.',
     response: { ...read, 404: E404, 409: E409 },
   },
   orderComplete: {
     tags, security, params, summary: 'Conclui a produção',
-    description: 'Corpo { idempotencyKey, previewHash, extraCostCents }. Consumos (FEFO nos com lote; vencido não sai) e o acabado (Σ consumos + adicional) na MESMA transação; sem saldo, 409 e nada é gravado. Exige estoque: criar.',
+    description: 'Corpo { idempotencyKey, previewHash, extraCostCents }. Consumos (FEFO nos com lote; vencido não sai) e o acabado (Σ consumos + adicional) na MESMA transação; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
     response: write,
   },
   orderCancel: { tags, security, params, summary: 'Cancela o rascunho', description: 'Corpo { reason }. Só rascunho. Exige estoque: excluir.', response: write },
@@ -184,15 +188,28 @@ function movementView(movement: ProductionMovement, canCost: boolean) {
   return canCost ? { ...rest, valueCents } : rest;
 }
 
-function previewView(preview: ProductionPreview, canCost: boolean) {
+/**
+ * FIX-O13B (R2-M-02, d): na prévia de quem não aprova inventário, o componente em contagem cega no depósito da ordem vem sem
+ * o disponível e sem "suficiente" — e o "suficiente" geral some (diria o mesmo); em contagem na empresa, sem o estimado — e os
+ * custos estimados somados somem também. O previewHash não muda.
+ */
+function previewView(preview: ProductionPreview, canCost: boolean, blind: BlindScope) {
+  const lines = preview.lines.map(({ estimatedValueCents, ...line }) => blindPreviewLine(canCost ? { ...line, estimatedValueCents } : line, preview.order.locationId, blind));
+  const locationHidden = lines.some((line) => line.location);
+  const companyHidden = lines.some((line) => line.company);
   return {
     order: orderView(preview.order, canCost),
     previewHash: preview.previewHash,
-    sufficient: preview.sufficient,
-    lines: preview.lines.map(({ estimatedValueCents, ...line }) => (canCost ? { ...line, estimatedValueCents } : line)),
+    ...(locationHidden ? {} : { sufficient: preview.sufficient }),
+    lines: lines.map((line) => line.line),
     ...(canCost
-      ? { extraCostCents: preview.extraCostCents, estimatedConsumedValueCents: preview.estimatedConsumedValueCents, estimatedOutputValueCents: preview.estimatedOutputValueCents, estimated: true }
+      ? {
+        extraCostCents: preview.extraCostCents,
+        ...(companyHidden ? {} : { estimatedConsumedValueCents: preview.estimatedConsumedValueCents, estimatedOutputValueCents: preview.estimatedOutputValueCents }),
+        estimated: true,
+      }
       : { cost: 'custo: sem permissão' }),
+    ...(locationHidden || companyHidden ? { blindCountActive: true } : {}),
   };
 }
 
@@ -231,6 +248,9 @@ export async function registerInventoryProductionRoutes(app: FastifyInstance, de
     const ids = new Set(locations.filter((location) => unitAllowed(request, session, permission, location.businessUnitId)).map((location) => location.id));
     return { ids, visible: (locationId: string) => ids.has(locationId.toLowerCase()) };
   };
+  /** FIX-O13B (R2-M-02): o recorte da contagem cega de quem pede (todos os depósitos da empresa), numa transação curta. */
+  const blindOf = (request: FastifyRequest, session: Session) => backend.transaction(session.scope, async (tx) =>
+    blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.ledgerRepository.allLocations(tx, session.scope)).map((location) => location.id)));
 
   app.get('/api/inventory/v2/boms', { schema: schemas.bomList, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
@@ -290,7 +310,9 @@ export async function registerInventoryProductionRoutes(app: FastifyInstance, de
     const query = previewQuery.parse(request.query ?? {});
     const canCost = await costVisible(request, 'create');
     const { visible } = await visibility(request, session, 'workspace:data:write');
-    return successResponse({ ...previewView(await production.preview(session.scope, id, { extraCostCents: query.extraCostCents }, { visible }), canCost), costVisible: canCost }, request.id);
+    const preview = await production.preview(session.scope, id, { extraCostCents: query.extraCostCents }, { visible });
+    // Lido DEPOIS da prévia: uma contagem aberta até aqui já esconde.
+    return successResponse({ ...previewView(preview, canCost, await blindOf(request, session)), costVisible: canCost }, request.id);
   });
 
   app.post('/api/inventory/v2/production-orders/:id/complete', { schema: schemas.orderComplete, preValidation: accessFirst('create') }, async (request, reply) => {
@@ -299,7 +321,7 @@ export async function registerInventoryProductionRoutes(app: FastifyInstance, de
     const body = completeBody.parse(request.body ?? {});
     const canCost = await costVisible(request, 'create');
     const { visible } = await visibility(request, session, 'workspace:data:write');
-    const result = await production.complete(contextOf(request, session), id, body, { visible });
+    const result = await withBlindShortage(() => production.complete(contextOf(request, session), id, body, { visible }), () => blindOf(request, session));
     return reply.status(result.replayed ? 200 : 201).send(successResponse({
       order: orderView(result.order, canCost), movements: result.movements.map((movement) => movementView(movement, canCost)), replayed: result.replayed, costVisible: canCost,
     }, request.id));

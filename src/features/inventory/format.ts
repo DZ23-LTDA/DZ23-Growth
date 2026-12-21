@@ -36,6 +36,14 @@ export function blindQty(qtyMilli: number | undefined, unit?: string | null): st
   return qtyMilli === undefined ? BLIND_COUNT_LABEL : formatQty(qtyMilli, unit);
 }
 
+/**
+ * FIX-O13B (T-O12-03): quantidade da linha da rota ANTIGA de movimentos (unidades, não milésimos). Linha em contagem cega
+ * (`blindCount`, sem `quantity`) → "Oculto (contagem cega)"; sem quantidade e sem contagem → `undefined` (a tela mostra "—").
+ */
+export function legacyMovementQuantity(movement: { quantity?: number; blindCount?: boolean }): number | string | undefined {
+  return movement.blindCount ? BLIND_COUNT_LABEL : movement.quantity;
+}
+
 export function qtyInputText(qtyMilli: number): string {
   const abs = Math.abs(Math.trunc(qtyMilli));
   const fraction = String(abs % 1000).padStart(3, "0").replace(/0+$/u, "");

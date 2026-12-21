@@ -240,6 +240,27 @@ export interface ReceiptPayablePort<Tx> {
    * notas candidatas (a conta da F4 em corrida espera). Ausente: nenhuma conferência.
    */
   openNotePayables?(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; at: string }): Promise<ReceiptOpenNotePayable[]>;
+  /**
+   * FIX-O13A (R2-M-01, o caminho que sobrou do M-03): as notas recebidas do fornecedor que JÁ entraram no estoque pela entrada
+   * por XML (com a conta da nota) DEPOIS de o recebimento manual ser aberto (`openedAt`) e que ninguém marcou como "outra
+   * compra" para ESTE recebimento (mesma janela de 90 dias; com pedido no recebimento E na entrada, a conferência do pedido decide e a nota não aparece). Chamada no confirm do recebimento
+   * MANUAL em conferência antes do estoque: havendo alguma, a confirmação recusa (409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED) —
+   * seriam duas entradas e duas contas da mesma compra. Trava TODAS as notas do fornecedor na janela (ordem de id) ANTES das
+   * outras travas do confirm. Ausente: nenhuma conferência.
+   */
+  enteredNotes?(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; purchaseOrderId: string | null; openedAt: string; at: string }):
+    Promise<ReceiptEnteredNote[]>;
+}
+
+/** FIX-O13A: nota recebida do fornecedor que já entrou no estoque pela entrada por XML (o recebimento de origem `xml` dela). */
+export interface ReceiptEnteredNote {
+  id: string;
+  accessKey: string;
+  issuedAt: string | null;
+  totalCents: number | null;
+  /** O recebimento de origem `xml` que a entrada por XML criou para a nota. */
+  receiptId: string | null;
+  purchaseOrderId: string | null;
 }
 
 /** FIX-O11A: nota recebida com conta da F4 em aberto para o recebimento manual. */

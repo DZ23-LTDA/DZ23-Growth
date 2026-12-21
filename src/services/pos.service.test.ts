@@ -193,6 +193,32 @@ describe("posService: fila offline do caixa (D6) e leitura das vendas antigas", 
     expect((beat[1] as { oldestSoldAt: string | null }).oldestSoldAt).toBe(local.soldAt);
   });
 
+  it("FIX-O13C (R2-B-01): a recusa local segura SÓ o turno em que a venda foi feita; o turno seguinte do aparelho fecha normal e a recusa continua na fila", async () => {
+    await prepareOfflineCashier();
+    const local = await posService.offline.enqueue(queuedSale());
+    const deviceId = await posService.offline.deviceId();
+    vi.mocked(api.post).mockImplementation(async (url: string) => {
+      if (url === "/api/pos/v2/devices") return { data: { device: { deviceId, terminalId }, replayed: true } };
+      if (url.endsWith("/heartbeat")) return { data: { offlineSalesEnabled: true } };
+      throw new ApiError({ code: "validation", httpStatus: 400, message: "Corpo fora do formato.", details: { serverCode: "VALIDATION_ERROR" } });
+    });
+    await expect(posService.syncOffline()).resolves.toMatchObject({ rejected: 1 });
+    expect(await posService.offline.summary()).toMatchObject({ shiftId, problems: 1 });
+
+    // O turno da recusa fechou (forçado, com motivo, por quem aprova o caixa) e o caixa abriu um turno NOVO neste aparelho.
+    const nextShiftId = "b2b2b2b2-0000-4000-8000-000000000099";
+    await posService.offline.rememberShift({ terminalId, shiftId: nextShiftId, openedAt: "2026-08-13T11:00:00.000Z", operatorUserId: "caixa-1", operatorName: "Caixa 1" });
+    vi.mocked(api.post).mockClear();
+    await posService.offline.heartbeat();
+
+    const beat = vi.mocked(api.post).mock.calls.filter(([url]) => String(url).endsWith("/heartbeat")).at(-1)!;
+    expect(beat[1]).toEqual({ terminalId, pendingCount: 0, oldestSoldAt: null });
+    // A venda recusada não some em silêncio: continua na fila, recusada, com o turno de origem e o motivo.
+    const kept = (await posService.offline.list()).find((item) => item.clientSaleId === local.clientSaleId);
+    expect(kept).toMatchObject({ state: "recusada", shiftId, offlineSaleId: null, reason: "Corpo fora do formato." });
+    expect(await posService.offline.summary()).toMatchObject({ shiftId: nextShiftId, problems: 1 });
+  });
+
   it("F5-D6: rede caída na sincronização deixa a venda na fila; o contador sai da fila real", async () => {
     await prepareOfflineCashier();
     await posService.offline.enqueue(queuedSale());

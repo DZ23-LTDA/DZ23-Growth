@@ -548,10 +548,12 @@ export interface QueueSummary {
   limits: { level: "ok" | "aviso" | "bloqueado"; message: string | null };
   foreign: number;
   offline: boolean;
+  /** FIX-O13C (R2-B-01): o turno guardado neste aparelho (a recusa local só segura o fechamento dele). */
+  shiftId: string | null;
 }
 
 export function fakePosService() {
-  const summary: QueueSummary = { pending: 0, problems: 0, oldestSoldAt: null, limits: { level: "ok", message: null }, foreign: 0, offline: false };
+  const summary: QueueSummary = { pending: 0, problems: 0, oldestSoldAt: null, limits: { level: "ok", message: null }, foreign: 0, offline: false, shiftId: null };
   const offline = {
     deviceId: vi.fn(async () => DEVICE),
     rememberShift: vi.fn(async (_context: unknown) => undefined),

@@ -174,7 +174,8 @@ export function TransferDialog({ open, onOpenChange, initial, draft }: TransferD
   const data = preview.data;
   // FIX-O7 G-11: prévia com erro (por exemplo, a recarga depois do 409 falhou) ou ainda recarregando nunca libera a confirmação
   // com o hash antigo.
-  const blocked = !data || preview.isError || preview.isFetching || data.lines.some((line) => !line.sufficient);
+  // FIX-O13B (R2-M-02): em contagem cega o servidor não diz se basta (`sufficient` ausente) — não bloqueia; a conclusão decide.
+  const blocked = !data || preview.isError || preview.isFetching || data.lines.some((line) => line.sufficient === false);
   const from = transfer ? locationLabel(transfer.fromLocationId) : "";
   const to = transfer ? locationLabel(transfer.toLocationId) : "";
 
@@ -245,8 +246,8 @@ export function TransferDialog({ open, onOpenChange, initial, draft }: TransferD
                     {line.lotId ? <p className="text-muted-foreground">{`Lote ${lotCodes.get(line.lotId) ?? "escolhido"}`}</p> : null}
                     <p>{`Sai de ${from}: ${formatQty(line.qtyMilli, unitOf(line.productId))}`}</p>
                     <p>{`Entra em ${to}: ${formatQty(line.qtyMilli, unitOf(line.productId))}`}</p>
-                    <p>{`Disponível na origem: ${formatQty(line.availableQtyMilli, unitOf(line.productId))}`}</p>
-                    {line.sufficient ? null : <p role="alert" className="font-medium text-danger">Sem saldo suficiente na origem. Reduza a quantidade, ou lance uma entrada antes.</p>}
+                    <p>{`Disponível na origem: ${blindQty(line.availableQtyMilli, unitOf(line.productId))}`}</p>
+                    {line.sufficient === false ? <p role="alert" className="font-medium text-danger">Sem saldo suficiente na origem. Reduza a quantidade, ou lance uma entrada antes.</p> : null}
                   </li>
                 ))}
               </ul>

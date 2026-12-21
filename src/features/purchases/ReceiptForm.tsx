@@ -24,6 +24,7 @@ import {
   type ReceiptPreview,
 } from "./api";
 import { DivergencesPanel } from "./DivergencesPanel";
+import { EnteredNotePanel } from "./EnteredNotePanel";
 import { OpenNotePayablePanel } from "./OpenNotePayablePanel";
 import { centsToInput, formatAverageCost, formatCents, formatCentsOrDash, formatDateBR, formatQty, parseMoneyToCents, qtyToInput } from "./format";
 import { useCancelReceipt, useConfirmReceipt, useOrder, useReceipt, useReceiptPreview, useSaveReceiptLines } from "./hooks";
@@ -306,6 +307,7 @@ function ReceiptBody({ receipt, order, onClose, onReturn }: { receipt: Receipt; 
           accepted={accepted}
           onOpenChange={setConfirming}
           onDone={(done) => { setResult(done); setPreviewOn(false); }}
+          onCancelled={onClose}
           onStale={() => { setConfirming(false); setNonce((value) => value + 1); }}
         />
       ) : null}
@@ -353,7 +355,7 @@ function PreviewSection({ receipt, preview, accepted, onToggle, productName, uni
   );
 }
 
-function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpenChange, onDone, onStale }: {
+function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpenChange, onDone, onStale, onCancelled }: {
   receipt: Receipt;
   preview: ReceiptPreview;
   productName: (id: string) => string;
@@ -362,6 +364,8 @@ function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpen
   onOpenChange: (open: boolean) => void;
   onDone: (result: ReceiptConfirmResult) => void;
   onStale: () => void;
+  /** FIX-O13A: o recebimento foi cancelado no painel da nota que já entrou por XML. */
+  onCancelled: () => void;
 }) {
   const confirm = useConfirmReceipt();
   const keeper = useRef(createIdempotencyKeeper("compra-recebimento"));
@@ -407,6 +411,14 @@ function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpen
             acceptedDivergenceIds={acceptedIds}
             info={error}
             onLinked={() => onOpenChange(false)}
+            onDismissed={() => setError(null)}
+          />
+        ) : error?.serverCode === "PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED" && error.enteredNotes.length > 0 ? (
+          // FIX-O13A: a nota do fornecedor já entrou por XML — a tela mostra as notas e as saídas (cancelar ou "é outra compra").
+          <EnteredNotePanel
+            receiptId={receipt.id}
+            info={error}
+            onCancelled={() => { onOpenChange(false); onCancelled(); }}
             onDismissed={() => setError(null)}
           />
         ) : (

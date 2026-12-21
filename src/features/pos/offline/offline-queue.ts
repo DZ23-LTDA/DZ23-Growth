@@ -61,6 +61,11 @@ const OFFLINE_METHODS = new Set<OfflinePaymentMethod>(["dinheiro", "pix"]);
 const UNSENT: ReadonlySet<QueueState> = new Set<QueueState>(["na_fila", "enviando"]);
 const PROBLEMS: ReadonlySet<QueueState> = new Set<QueueState>(["pendencia_estoque", "recusada"]);
 
+/** FIX-O10B (B-03) / FIX-O13C (R2-B-01): recusada só neste aparelho (o servidor não guardou a linha: `offlineSaleId` vazio). */
+export function isUnsyncedRejected(sale: Pick<QueuedSale, "state" | "offlineSaleId">): boolean {
+  return sale.state === "recusada" && !sale.offlineSaleId;
+}
+
 export class OfflineBlockedError extends Error {
   constructor(readonly code: string, message: string) {
     super(message);
@@ -84,8 +89,11 @@ export interface OfflineQueue {
    * FIX-O10B (B-03): vendas recusadas AQUI sem linha no servidor (erro de negócio antes de o servidor guardar a recusa:
    * `offlineSaleId` vazio) e a venda mais antiga delas. Elas só existem neste aparelho: o heartbeat as leva como pendência para a
    * guarda do fechamento (o turno não fecha calado com dinheiro de venda que o servidor não conhece; forçar exige `pos.approve`).
+   * FIX-O13C (R2-B-01): só as do turno informado (`shiftId` em que a venda foi feita). O dinheiro dela é daquele turno: depois
+   * que ele fecha (forçado, com motivo e trilha no servidor), os turnos seguintes do aparelho não ficam presos. A venda continua
+   * na fila, `recusada`, com o motivo (nunca some em silêncio).
    */
-  unsyncedRejected(): Promise<{ count: number; oldestSoldAt: string | null }>;
+  unsyncedRejected(shiftId: string): Promise<{ count: number; oldestSoldAt: string | null }>;
   limits(): Promise<QueueLimits>;
   /** Ao reabrir: `enviando` volta a `na_fila` (o servidor responde `replayed`). */
   resetSending(): Promise<number>;
@@ -193,8 +201,8 @@ export function createOfflineQueue(db: PosDb, scope: { tenantId: string; company
         ...(extra.saleId !== undefined ? { saleId: extra.saleId } : {}),
       });
     },
-    async unsyncedRejected() {
-      const local = (await mine()).filter((item) => item.state === "recusada" && !item.offlineSaleId);
+    async unsyncedRejected(shiftId) {
+      const local = (await mine()).filter((item) => isUnsyncedRejected(item) && item.shiftId.toLowerCase() === shiftId.toLowerCase());
       return { count: local.length, oldestSoldAt: local.reduce<string | null>((min, item) => (min === null || item.soldAt < min ? item.soldAt : min), null) };
     },
     async count() {

@@ -162017,7 +162017,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar.",
+        "description": "Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o 201 sem os saldos resultantes (resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -164775,7 +164775,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. Disponível = em mãos − reservado − bloqueado. Exige estoque: criar.",
+        "description": "Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -165951,7 +165951,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar.",
+        "description": "Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -167883,7 +167883,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Exige estoque: criar. Disponível na origem agora e valor ESTIMADO ao custo médio (fora do previewHash; uma venda no meio não invalida a prévia).",
+        "description": "Exige estoque: criar. Disponível na origem agora e valor ESTIMADO ao custo médio (fora do previewHash; uma venda no meio não invalida a prévia). FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe a linha do produto em contagem na origem SEM availableQtyMilli e sufficient (e sem o estimado quando a contagem é na empresa), com blindCount: true na linha e blindCountActive: true na resposta; o previewHash não muda.",
         "parameters": [
           {
             "schema": {
@@ -168235,7 +168235,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey, previewHash }. Saída e entrada na MESMA transação, pelo mesmo valor; lote e validade acompanham; sem saldo, 409 e nada é gravado. Exige estoque: criar.",
+        "description": "Corpo { idempotencyKey, previewHash }. Saída e entrada na MESMA transação, pelo mesmo valor; lote e validade acompanham; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
         "parameters": [
           {
             "schema": {
@@ -174454,7 +174454,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Query extraCostCents (custo adicional informado, centavos ≥ 0). Disponível agora e custo ESTIMADO ao custo médio (fora do previewHash, que cobre o custo adicional). Exige estoque: criar.",
+        "description": "Query extraCostCents (custo adicional informado, centavos ≥ 0). Disponível agora e custo ESTIMADO ao custo médio (fora do previewHash, que cobre o custo adicional). Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o componente em contagem no depósito da ordem SEM availableQtyMilli e sufficient (e sem o estimado quando a contagem é na empresa; o sufficient geral também some), com blindCount: true na linha e blindCountActive: true na resposta; o previewHash não muda.",
         "parameters": [
           {
             "schema": {
@@ -174810,7 +174810,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey, previewHash, extraCostCents }. Consumos (FEFO nos com lote; vencido não sai) e o acabado (Σ consumos + adicional) na MESMA transação; sem saldo, 409 e nada é gravado. Exige estoque: criar.",
+        "description": "Corpo { idempotencyKey, previewHash, extraCostCents }. Consumos (FEFO nos com lote; vencido não sai) e o acabado (Σ consumos + adicional) na MESMA transação; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
         "parameters": [
           {
             "schema": {
@@ -186229,7 +186229,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { previewHash, idempotencyKey, acceptedDivergenceIds }. Na mesma transação: razão de estoque (um movimento purchase_receipt por item, lote novo pelo newLot) e pedido (quantidade recebida e situação). Aceitar divergência exige purchases.approve; divergência sem aceite → 409 com a lista; mesma chave → 200 com o mesmo resultado (replayed). FIX-O11A (REQ-F5-011, caminho inverso): recebimento manual cujo fornecedor tem nota recebida que JÁ virou conta a pagar pela tela da F4 e ainda não tem recebimento ligado (emitida até 90 dias antes ou depois) → 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE com details.openNotes [{ id, accessKey, issuedAt, payableDocumentId, totalCents? }] — nada entra no estoque e nenhuma conta nasce. O caminho: POST /api/purchases/receipt-note-links com confirm (confirma e liga, a conta é a da nota) ou, se for outra compra, POST /api/purchases/receipt-note-dismissals (purchases.approve).",
+        "description": "Corpo { previewHash, idempotencyKey, acceptedDivergenceIds }. Na mesma transação: razão de estoque (um movimento purchase_receipt por item, lote novo pelo newLot) e pedido (quantidade recebida e situação). Aceitar divergência exige purchases.approve; divergência sem aceite → 409 com a lista; mesma chave → 200 com o mesmo resultado (replayed). FIX-O11A (REQ-F5-011, caminho inverso): recebimento manual cujo fornecedor tem nota recebida que JÁ virou conta a pagar pela tela da F4 e ainda não tem recebimento ligado (emitida até 90 dias antes ou depois) → 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE com details.openNotes [{ id, accessKey, issuedAt, payableDocumentId, totalCents? }] — nada entra no estoque e nenhuma conta nasce. O caminho: POST /api/purchases/receipt-note-links com confirm (confirma e liga, a conta é a da nota) ou, se for outra compra, POST /api/purchases/receipt-note-dismissals (purchases.approve). FIX-O13A (R2-M-01): recebimento manual em conferência, sem pedido e sem nota, cujo fornecedor teve nota que JÁ entrou por XML depois da abertura deste recebimento (emitida até 90 dias antes ou depois) → 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED com details.enteredNotes [{ id, accessKey, issuedAt, enteredBy, xmlReceiptId, purchaseOrderId, totalCents? }], cancelPath e dismissPath — nada entra no estoque e nenhuma conta nasce (seria o dobro). O caminho: cancelar este recebimento (a mercadoria já entrou pela nota) ou, se for outra compra, POST /api/purchases/receipt-note-dismissals (purchases.approve). O 403 (editar o recebimento; aceitar divergência) vem antes de qualquer trava (T-O12-02).",
         "parameters": [
           {
             "schema": {
@@ -186531,7 +186531,8 @@
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
                             "INVENTORY_LEDGER_INCONSISTENT",
-                            "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE"
+                            "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE",
+                            "PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED"
                           ]
                         },
                         "message": {
@@ -187132,7 +187133,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?: [{ xmlItem (nItem), productId, orderLineId? (ausente = a linha do pedido do mesmo produto, unidade e fator; null = nenhuma), conversionFactor4 (×10⁴; \"CX com 12\" = 120000), saveLink? (grava o vínculo fornecedor × cProd × uCom), newLot? { code, expiresOn?, manufacturedOn? } (produto com lote e XML sem rastro) }] — sem escolha vale a sugestão. }. Devolve, por item, a sugestão de vínculo (vinculo_salvo > gtin > codigo_fornecedor > pedido > nenhum), a quantidade do estoque convertida, o custo de aquisição do XML rateado (vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST) e o custo médio ESTIMADO (fora do hash, R-F5-04); itens sem produto (bloqueiam), divergências com o pedido (regras da C2), a conta a pagar que a nota já tem e o previewHash. Custo só para quem vê custo (R-F5-08). Não grava nada.",
+        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?: [{ xmlItem (nItem), productId, orderLineId? (ausente = a linha do pedido do mesmo produto, unidade e fator; null = nenhuma), conversionFactor4 (×10⁴; \"CX com 12\" = 120000), saveLink? (grava o vínculo fornecedor × cProd × uCom), newLot? { code, expiresOn?, manufacturedOn? } (produto com lote e XML sem rastro) }] — sem escolha vale a sugestão. }. Devolve, por item, a sugestão de vínculo (vinculo_salvo > gtin > codigo_fornecedor > pedido > nenhum), a quantidade do estoque convertida, o custo de aquisição do XML rateado (vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST) e o custo médio ESTIMADO (fora do hash, R-F5-04); itens sem produto (bloqueiam), divergências com o pedido (regras da C2), a conta a pagar que a nota já tem e o previewHash. Custo só para quem vê custo (R-F5-08). Não grava nada. JUNCAO-O13 (aviso da R2-M-01, fora do hash): manualReceiptsInReview [{ id, status (rascunho | em_conferencia), openedAt, purchaseOrderId }] lista os recebimentos manuais ainda abertos, sem nota, do fornecedor emitente (que a pessoa vê; hiddenManualReceiptsInReview conta os demais) — se esta nota entrar agora, o confirm deles recusa com 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED (entrada e conta em dobro). Confira se a mercadoria é a mesma antes de dar entrada. Com pedido na entrada e no recebimento, o recebimento não aparece (o pedido já confere).",
         "security": [
           {
             "bearerAuth": []
@@ -188297,7 +188298,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128), confirm? { previewHash (64 hex), acceptedDivergenceIds } }. Sem confirm, numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed). FIX-O11A (caminho inverso): com confirm { previewHash, acceptedDivergenceIds } o recebimento manual EM CONFERÊNCIA é confirmado (a mercadoria entra no estoque, regras do confirm: prévia, aceite com purchases.approve) e ligado à nota na mesma transação; nota que já virou conta pela F4 → o recebimento usa a conta da nota (nenhuma conta nova); confirmed: true na resposta. É o caminho que o 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE do confirm aponta.",
+        "description": "Corpo { receiptId, receivedDocumentId, idempotencyKey (16 a 128), confirm? { previewHash (64 hex), acceptedDivergenceIds } }. Sem confirm, numa transação: a nota travada, o recebimento confirmado de origem manual, a nota passa a ter a conta do recebimento (ou o recebimento a da nota; sem nenhuma, nasce a conta da nota, origem nota_recebida) e a entrada vinculo_recebimento ocupa a chave de acesso (a entrada por XML e a importação F2-I2 da mesma nota passam a recusar). Nada entra no estoque. Contas diferentes nos dois → 409 PURCHASE_PAYABLE_DUPLICATE. Mesma chave e corpo → 200 com o mesmo (replayed). FIX-O11A (caminho inverso): com confirm { previewHash, acceptedDivergenceIds } o recebimento manual EM CONFERÊNCIA é confirmado (a mercadoria entra no estoque, regras do confirm: prévia, aceite com purchases.approve) e ligado à nota na mesma transação; nota que já virou conta pela F4 → o recebimento usa a conta da nota (nenhuma conta nova); confirmed: true na resposta. É o caminho que o 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE do confirm aponta. FIX-O13A (R2-M-01): com confirm, outra nota do mesmo fornecedor que já entrou por XML depois da abertura do recebimento segura o confirm (409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED, como no confirm). FIX-O13A (R2-B-02/T-O12-02): com confirm, o 403 (editar o recebimento; aceitar divergência sem purchases.approve) vem antes de qualquer trava ou conferência da nota.",
         "security": [
           {
             "bearerAuth": []
@@ -188557,11 +188558,11 @@
             }
           },
           "409": {
-            "description": "409: Sem confirm: recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida. Com confirm (o recebimento em conferência é o caso esperado, não erro): as mesmas recusas da nota e da chave, mais as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4, recebimento que não está em conferência)",
+            "description": "409: Sem confirm: recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida. Com confirm (o recebimento em conferência é o caso esperado, não erro): as mesmas recusas da nota e da chave, mais as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4, outra nota do fornecedor que já entrou por XML depois da abertura do recebimento — PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED com details.enteredNotes, cancelPath e dismissPath —, recebimento que não está em conferência)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Sem confirm: recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida. Com confirm (o recebimento em conferência é o caso esperado, não erro): as mesmas recusas da nota e da chave, mais as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4, recebimento que não está em conferência)",
+                  "description": "409: Sem confirm: recebimento não confirmado ou já com nota, nota já entrada (XML, importação F2-I2 ou outro vínculo), nota e recebimento com contas diferentes, nota cancelada/recusada/de homologação, chave reutilizada ou corrida. Com confirm (o recebimento em conferência é o caso esperado, não erro): as mesmas recusas da nota e da chave, mais as recusas do confirm do recebimento (prévia velha, divergência sem aceite, outra nota com conta da F4, outra nota do fornecedor que já entrou por XML depois da abertura do recebimento — PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED com details.enteredNotes, cancelPath e dismissPath —, recebimento que não está em conferência)",
                   "type": "object",
                   "required": [
                     "success",
@@ -188605,7 +188606,8 @@
                             "PURCHASE_RECEIPT_ORDER_NOT_RECEIVABLE",
                             "PURCHASE_RECEIPT_ORDER_CHANGED",
                             "PURCHASE_RECEIPT_CONCURRENT_UPDATE",
-                            "PURCHASE_RECEIPT_IDEMPOTENCY_CONFLICT"
+                            "PURCHASE_RECEIPT_IDEMPOTENCY_CONFLICT",
+                            "PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED"
                           ]
                         },
                         "message": {
@@ -188763,7 +188765,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "FIX-O10B (M-03). Corpo { receivedDocumentId, receiptIds (1 a 50), reason (10 a 500) }. Só purchases.approve. FIX-O11A: também vale no caminho inverso — o recebimento manual (em conferência) que a nota com conta da F4 segura (409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE no confirm) pode ser marcado; depois ele confirma com a conta dele. A nota cujo fornecedor tem recebimento manual confirmado sem nota (até 90 dias antes ou depois da emissão) não entra por XML (409 PURCHASE_XML_OPEN_MANUAL_RECEIPT) nem vira conta pela F4 (409 FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT): o caminho certo é ligar a nota ao recebimento (receipt-note-links). Se a nota é de OUTRA compra, esta rota grava a decisão por par nota × recebimento (repetir não duplica) e a trilha purchases.receipt_note.dismiss. Resposta: dismissedReceiptIds (gravados agora) e remainingOpenReceiptIds (os que ainda seguram a nota, só os visíveis).",
+        "description": "FIX-O10B (M-03). Corpo { receivedDocumentId, receiptIds (1 a 50), reason (10 a 500) }. Só purchases.approve. FIX-O11A: também vale no caminho inverso — o recebimento manual (em conferência) que a nota com conta da F4 segura (409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE no confirm) pode ser marcado; depois ele confirma com a conta dele. FIX-O13A: idem para o recebimento em conferência segurado por nota que já entrou por XML (409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED). A nota cujo fornecedor tem recebimento manual confirmado sem nota (até 90 dias antes ou depois da emissão) não entra por XML (409 PURCHASE_XML_OPEN_MANUAL_RECEIPT) nem vira conta pela F4 (409 FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT): o caminho certo é ligar a nota ao recebimento (receipt-note-links). Se a nota é de OUTRA compra, esta rota grava a decisão por par nota × recebimento (repetir não duplica) e a trilha purchases.receipt_note.dismiss. Resposta: dismissedReceiptIds (gravados agora) e remainingOpenReceiptIds (os que ainda seguram a nota, só os visíveis).",
         "security": [
           {
             "bearerAuth": []

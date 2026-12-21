@@ -7,7 +7,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { posErrorInfo, type OfflineConflict, type OfflineSaleView } from "./api";
 import { formatCents, formatDateTimeBR, plural } from "./format";
 import { useLocalQueue, useOfflineResolvePreview, useOfflineSales, useReverseOfflineSale, useStockNow, useSyncNow } from "./hooks";
-import type { QueuedSale, QueueState } from "./offline/offline-queue";
+import { isUnsyncedRejected, type QueuedSale, type QueueState } from "./offline/offline-queue";
 import { ReasonDialog } from "./ReasonDialog";
 
 const QUEUE_LABEL: Record<QueueState, string> = {
@@ -35,6 +35,18 @@ function conflictText(conflict: OfflineConflict): string {
     case "relogio_divergente":
       return `Relógio do aparelho fora do turno: a venda ficou com a data ${formatDateTimeBR(conflict.businessSoldAt)}.`;
   }
+}
+
+/**
+ * FIX-O13C (R2-B-01): a recusa que só existe neste aparelho segura o fechamento SÓ do turno em que a venda foi feita (o
+ * heartbeat conta só as dele). Para fechar esse turno, quem aprova o caixa força o fechamento com motivo (trilha no servidor);
+ * depois, a venda fica aqui como aviso, sem prender os turnos seguintes.
+ */
+function localRejectionNote(sale: QueuedSale, currentShiftId: string | null): string {
+  if (currentShiftId !== null && sale.shiftId.toLowerCase() === currentShiftId.toLowerCase()) {
+    return "O servidor não guardou esta venda: ela segura o fechamento deste turno. Para fechar, quem aprova o caixa força o fechamento com o motivo.";
+  }
+  return "Recusada só neste aparelho, de um turno anterior: não segura mais o fechamento. Fica aqui como aviso; confira o dinheiro dela no fechamento daquele turno.";
 }
 
 /**
@@ -68,6 +80,7 @@ export function PendingSyncPanel() {
 
   const items = (local.data?.items ?? []) as QueuedSale[];
   const foreign = local.data?.summary.foreign ?? 0;
+  const currentShiftId = local.data?.summary.shiftId ?? null;
 
   return (
     <div className="space-y-6">
@@ -90,6 +103,7 @@ export function PendingSyncPanel() {
                   <span className="rounded-full border px-2 py-0.5 text-xs">{QUEUE_LABEL[sale.state]}</span>
                 </div>
                 {sale.reason ? <p className="text-xs text-muted-foreground">{sale.reason}</p> : null}
+                {isUnsyncedRejected(sale) ? <p className="text-xs text-amber-800">{localRejectionNote(sale, currentShiftId)}</p> : null}
               </li>
             ))}
           </ul>

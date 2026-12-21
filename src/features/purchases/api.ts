@@ -376,7 +376,15 @@ export interface XmlEntryPreview {
   costVisible: boolean;
   readyToConfirm: boolean;
   previewHash: string;
+  /**
+   * JUNCAO-O13 (aviso do servidor, fora do hash): recebimentos manuais ainda abertos (sem nota) do fornecedor desta nota. Se a nota
+   * entrar agora, o confirm deles recusa (409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED). Ausente em servidor antigo: nenhum aviso.
+   */
+  manualReceiptsInReview?: ManualReceiptInReview[];
+  hiddenManualReceiptsInReview?: number;
 }
+
+export interface ManualReceiptInReview { id: string; status: "rascunho" | "em_conferencia"; openedAt: string; purchaseOrderId: string | null }
 
 export interface XmlEntryConfirmBody extends XmlEntryInput {
   previewHash: string;
@@ -712,10 +720,13 @@ export interface PurchaseErrorInfo {
   hiddenOpenReceipts: number;
   /** FIX-O11A: notas do fornecedor que já viraram conta pela F4 sem recebimento ligado (`details.openNotes` do confirm). */
   openNotes: OpenNotePayableInfo[];
+  /** FIX-O13A: notas do fornecedor que já entraram por XML e seguram o confirm do recebimento manual (`details.enteredNotes`). */
+  enteredNotes: EnteredNoteInfo[];
 }
 
 export interface OpenManualReceiptInfo { id: string; confirmedAt: string; purchaseOrderId: string | null; totalCostCents?: number }
 export interface OpenNotePayableInfo { id: string; accessKey: string; issuedAt: string | null; payableDocumentId: string; totalCents?: number }
+export interface EnteredNoteInfo { id: string; accessKey: string; issuedAt: string | null; receiptId: string | null; purchaseOrderId: string | null; totalCents?: number }
 
 const NETWORK_DOWN = "Sem conexão com o servidor. Confira a internet e tente de novo.";
 
@@ -729,6 +740,7 @@ const CODE_MESSAGES: Record<string, string> = {
   PURCHASE_XML_SUPPLIER_MISMATCH: "O emitente da nota é diferente do fornecedor do pedido escolhido. Escolha outro pedido ou dê entrada sem pedido.",
   PURCHASE_XML_OPEN_MANUAL_RECEIPT: "A mercadoria deste fornecedor já entrou por um recebimento feito à mão, sem nota. Ligue a nota a esse recebimento (não entra de novo no estoque nem cria outra conta) ou, se for outra compra, registre isso.",
   PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE: "A nota deste fornecedor já virou conta a pagar (pela tela de notas recebidas) e ainda não tem recebimento ligado: confirmar este recebimento criaria uma segunda conta para a mesma compra. Confirme e ligue o recebimento à nota (a mercadoria entra e a conta é a da nota) ou, se for outra compra, registre isso.",
+  PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED: "A nota deste fornecedor já entrou no estoque pela entrada por XML (com a conta a pagar da nota): confirmar este recebimento daria entrada e conta em dobro. Se a mercadoria é a da nota, cancele este recebimento; se for outra compra, quem aprova compras registra isso e você confirma de novo.",
   PURCHASE_XML_ITEM_UNMATCHED: "Há item da nota sem produto. Escolha o produto de cada item antes de confirmar.",
   PURCHASE_ORDER_PREVIEW_STALE: "O pedido mudou depois que você abriu. Veja o pedido de novo antes de aprovar.",
   PURCHASE_RECEIPT_PREVIEW_STALE: "O recebimento mudou depois da prévia. Veja a prévia de novo antes de confirmar.",
@@ -774,6 +786,16 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
       // FIX-O12E (T-O11-10): total só como centavos inteiros, como nos recebimentos em aberto (o item fica sem total).
       .map(({ totalCents, ...item }): OpenNotePayableInfo => (typeof totalCents === "number" && Number.isSafeInteger(totalCents) ? { ...item, totalCents } : item))
     : [];
+  const rawEntered = failure.details?.enteredNotes;
+  const enteredNotes = Array.isArray(rawEntered)
+    ? rawEntered.filter((item): item is EnteredNoteInfo => !!item && typeof (item as { id?: unknown }).id === "string" && typeof (item as { accessKey?: unknown }).accessKey === "string")
+      // Total só como centavos inteiros (o servidor omite quando a pessoa não vê custo); o resto vem do servidor, sem conta aqui.
+      .map(({ totalCents, ...item }): EnteredNoteInfo => ({
+        id: item.id, accessKey: item.accessKey, issuedAt: typeof item.issuedAt === "string" ? item.issuedAt : null,
+        receiptId: typeof item.receiptId === "string" ? item.receiptId : null, purchaseOrderId: typeof item.purchaseOrderId === "string" ? item.purchaseOrderId : null,
+        ...(typeof totalCents === "number" && Number.isSafeInteger(totalCents) ? { totalCents } : {}),
+      }))
+    : [];
   return {
     message: network ? NETWORK_DOWN : known ?? (failure.message?.trim() || fallback),
     serverCode,
@@ -786,5 +808,6 @@ export function purchaseErrorInfo(error: unknown, fallback = "Não foi possível
     openReceipts,
     hiddenOpenReceipts: typeof hidden === "number" && Number.isSafeInteger(hidden) && hidden > 0 ? hidden : 0,
     openNotes,
+    enteredNotes,
   };
 }

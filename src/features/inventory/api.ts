@@ -119,12 +119,14 @@ export interface PostedMovement {
   lotId: string | null;
   qtyMilli: number;
   replayed: boolean;
-  lowStock: boolean;
-  resultingCompanyQtyMilli: number;
-  resultingLocationOnHandMilli: number;
+  /** FIX-O13B (R2-M-02): saldos resultantes ausentes (com `blindCount`) durante contagem cega para quem não aprova inventário. */
+  lowStock?: boolean;
+  resultingCompanyQtyMilli?: number;
+  resultingLocationOnHandMilli?: number;
   valueCents?: number;
   costDifferenceCents?: number;
   resultingValueCents?: number;
+  blindCount?: boolean;
 }
 
 export interface MovementResult {
@@ -318,10 +320,14 @@ export interface TransferPreviewLine {
   productId: string;
   lotId: string | null;
   qtyMilli: number;
-  /** Disponível AGORA na origem (em mãos − reservado − bloqueado), calculado pelo servidor. */
-  availableQtyMilli: number;
-  sufficient: boolean;
+  /**
+   * Disponível AGORA na origem (em mãos − reservado − bloqueado), calculado pelo servidor. FIX-O13B (R2-M-02): ausente, com
+   * `sufficient` (e o estimado), durante contagem cega do produto para quem não aprova inventário (`blindCount`).
+   */
+  availableQtyMilli?: number;
+  sufficient?: boolean;
   estimatedValueCents?: number | null;
+  blindCount?: boolean;
 }
 
 export interface TransferPreview {
@@ -333,6 +339,7 @@ export interface TransferPreview {
   estimatedValueCents?: number;
   estimated?: boolean;
   cost?: string;
+  blindCountActive?: boolean;
 }
 
 export interface TransferResult {
@@ -821,16 +828,20 @@ export interface ProductionPreviewLine {
   productId: string;
   qtyMilli: number;
   roundedToZero: boolean;
-  availableQtyMilli: number;
-  sufficient: boolean;
+  /** FIX-O13B (R2-M-02): ausentes (com `blindCount`) durante contagem cega do componente para quem não aprova inventário. */
+  availableQtyMilli?: number;
+  sufficient?: boolean;
   estimatedValueCents?: number | null;
+  blindCount?: boolean;
 }
 
 export interface ProductionPreview {
   order: ProductionOrder;
   previewHash: string;
-  sufficient: boolean;
+  /** FIX-O13B (R2-M-02): ausente quando algum componente está em contagem cega (o servidor não diz; quem decide é a conclusão). */
+  sufficient?: boolean;
   lines: ProductionPreviewLine[];
+  blindCountActive?: boolean;
   costVisible: boolean;
   extraCostCents?: number;
   /** ESTIMADOS ao custo médio (fora do hash). */

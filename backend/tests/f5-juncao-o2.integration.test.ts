@@ -23,6 +23,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { ShiftScope, ShiftTerminalRow } from '../api/src/pos/shifts/index.js';
 import type { CardAuthorizeInput } from '../api/src/pos/tef/index.js';
+import type { LooseChargesTef } from './helpers/f5-cartao-avulso.js';
 import type { RaceMode } from './helpers/f5-corrida.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
 
@@ -369,9 +370,30 @@ describeWithDatabase('junção F5 onda 2: travas B2 × D2 × D4 e recusas do ter
       .rejects.toMatchObject({ code: 'POS_TEF_UNCERTAIN', statusCode: 409 });
 
     // A pessoa do caixa espera: a maquininha responde enquanto o ajudante aguarda, e só então a aprovada é desfeita.
-    const undoing = undoLooseCardCharges(heldTef, ctx, register.id, { keyPrefix: 'fix-o12f-desfazer' });
-    setTimeout(release, 150);
-    const report = await undoing;
+    // JUNCAO-O13 (T-O12-04): a maquininha é liberada por um SINAL, não por relógio — a PRIMEIRA recusa POS_TEF_UNCERTAIN do ajudante
+    // (o momento em que ele de fato esperou a cobrança em voo). Sob carga a primeira volta do ajudante pode demorar o que for: a
+    // autorização só conclui depois dela. O prazo de 5 s é só para nunca travar (e, se for ele que liberar, o teste falha abaixo).
+    let releasedBySignal = false;
+    const safety = setTimeout(release, 5_000);
+    const signalingTef: LooseChargesTef = {
+      list: (listScope, query) => heldTef.list(listScope, query),
+      get: (getScope, id, ownerId) => heldTef.get(getScope, id, ownerId),
+      check: (checkCtx, id) => heldTef.check(checkCtx, id),
+      cancel: async (cancelCtx, id, input) => {
+        try {
+          return await heldTef.cancel(cancelCtx, id, input);
+        } catch (error) {
+          if ((error as { code?: unknown }).code === 'POS_TEF_UNCERTAIN' && !releasedBySignal) {
+            releasedBySignal = true;
+            release();
+          }
+          throw error;
+        }
+      },
+    };
+    const report = await undoLooseCardCharges(signalingTef, ctx, register.id, { keyPrefix: 'fix-o12f-desfazer' });
+    clearTimeout(safety);
+    expect(releasedBySignal, 'a maquininha foi liberada pela recusa do ajudante, não pelo prazo de segurança').toBe(true);
     expect((await started).transaction).toMatchObject({ id: chargeId, status: 'aprovada' });
     expect(report.undone).toBe(1);
     expect(report.waitedInFlight).toBeGreaterThan(0);

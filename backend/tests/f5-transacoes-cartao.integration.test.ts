@@ -522,7 +522,7 @@ describeWithDatabase('F5-D4: transações de cartão do PDV (Postgres real)', ()
       expect(refused.message).toMatch(/^DZ23_F5_TEF_DOWN_HAS_ROWS:/u);
       await admin.query('ROLLBACK TO SAVEPOINT recusa');
       // Junção O6: a venda offline (D6) sai antes (o CHECK do corpo offline usa a função do detector de cartão desta migração).
-      expect(await undoLaterF5Migrations(admin, '000450')).toEqual(['20261213001800_f5_lgpd_pdv_os.sql', '20261213001000_f5_sincronizacao_offline.sql']);
+      expect(await undoLaterF5Migrations(admin, '000450')).toEqual(['20261213002000_f5_lgpd_pdv_cliente_texto.sql', '20261213001800_f5_lgpd_pdv_os.sql', '20261213001000_f5_sincronizacao_offline.sql']);
       await admin.query('ALTER TABLE public.pos_card_transactions DISABLE TRIGGER USER');
       await admin.query('ALTER TABLE public.pos_card_transactions NO FORCE ROW LEVEL SECURITY');
       await admin.query('DELETE FROM public.pos_card_transactions');

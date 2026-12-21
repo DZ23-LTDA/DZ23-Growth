@@ -15,12 +15,14 @@
 import { createHash } from 'node:crypto';
 
 import { applyOutflow } from '../../../../shared/src/inventory-math.js';
+import { postgresBlindCounts } from '../counts/blind-counts.repository.js';
 import { InventoryLedgerError, InMemoryStockLedgerRepository, PostgresStockLedgerRepository, StockLedgerService } from '../ledger/index.js';
 import { InMemoryTransferRepository } from './in-memory-transfer.repository.js';
 import { PostgresTransferRepository } from './transfer.repository.js';
 import { InventoryTransferError, TRANSFER_MAX_LINES } from './transfer.types.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { BlindCount } from '../counts/blind-counts.repository.js';
 import type { LedgerSqlClient, PostedMovement, StockLedgerRepository, StockMovementRequest } from '../ledger/index.js';
 import type { TransferRepository, TransferRow } from './transfer.repository.js';
 import type {
@@ -37,6 +39,12 @@ export interface InventoryTransferBackend<Tx> {
   transaction<T>(scope: InventoryScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação do banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /**
+   * FIX-O13B (R2-M-02): contagens CEGAS ativas dos depósitos — com uma, a prévia e o 409 de falta de estoque de quem não aprova
+   * inventário vêm sem o disponível. Obrigatória (como a FIX-O12B): a memória declara "nenhuma"; se faltar mesmo assim, a rota
+   * esconde de quem não aprova (falha fechada).
+   */
+  blindCounts(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<BlindCount[]>;
 }
 
 export interface TransferAccess {
@@ -316,6 +324,7 @@ export function postgresTransferBackend(database: DatabaseService): InventoryTra
     ledger: new StockLedgerService<LedgerSqlClient>(ledgerRepository),
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx as DatabaseTransaction,
+    blindCounts: postgresBlindCounts,
   };
 }
 
@@ -338,6 +347,8 @@ export function inMemoryTransferBackend(memory = new InMemoryStockLedgerReposito
       }
     },
     auditTransaction: () => undefined,
+    // Em memória não há contagem cega (o teste que precisa dela injeta a sua): declarado, não omitido (FIX-O13B).
+    blindCounts: async () => [],
     memory,
     transfers,
   };

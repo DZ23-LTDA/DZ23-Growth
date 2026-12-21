@@ -30,9 +30,11 @@ import { InMemoryProductionRepository } from './in-memory-production.repository.
 import { PostgresProductionRepository } from './production.repository.js';
 import { InventoryProductionError, PRODUCTION_ORIGIN_KIND } from './production.types.js';
 import { keyOf } from './bom.service.js';
+import { postgresBlindCounts } from '../counts/blind-counts.repository.js';
 import { locationsVisibleTo } from '../counts/count.service.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
+import type { BlindCount } from '../counts/blind-counts.repository.js';
 import type {
   LedgerAuditWriter, LedgerSqlClient, PostedMovement, RoundedToZeroComponent, StockLedgerRepository, StockMovementRequest, StoredMovementRow,
 } from '../ledger/index.js';
@@ -54,6 +56,12 @@ export interface InventoryProductionBackend<Tx> {
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
   /** Dia de negócio AAAA-MM-DD (vigência da ficha e FEFO), injetado. */
   today(): string;
+  /**
+   * FIX-O13B (R2-M-02): contagens CEGAS ativas dos depósitos — com uma, a prévia e o 409 de falta de estoque de quem não aprova
+   * inventário vêm sem o disponível do componente em contagem. Obrigatória (como a FIX-O12B): a memória declara "nenhuma"; se
+   * faltar mesmo assim, a rota esconde de quem não aprova (falha fechada).
+   */
+  blindCounts(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<BlindCount[]>;
 }
 
 export interface ProductionAccess {
@@ -479,6 +487,7 @@ export function postgresProductionBackend(database: DatabaseService, today: () =
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx as DatabaseTransaction,
     today,
+    blindCounts: postgresBlindCounts,
   };
 }
 
@@ -502,6 +511,8 @@ export function inMemoryProductionBackend(memory = new InMemoryStockLedgerReposi
     },
     auditTransaction: () => undefined,
     today,
+    // Em memória não há contagem cega (o teste que precisa dela injeta a sua): declarado, não omitido (FIX-O13B).
+    blindCounts: async () => [],
     memory,
     production,
   };

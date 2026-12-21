@@ -139,9 +139,12 @@ const offline = {
   },
   /** Selo e painel "Pendências do caixa": da fila real. */
   async summary() {
-    const queue = await offlineQueue();
-    const [count, limits, foreign] = await Promise.all([queue.count(), queue.limits(), queue.foreignCount()]);
-    return { ...count, limits, foreign, offline: isOffline() };
+    const db = await getPosDb();
+    const scope = sessionScope();
+    const queue = createOfflineQueue(db, scope);
+    const [count, limits, foreign, shift] = await Promise.all([queue.count(), queue.limits(), queue.foreignCount(), readShiftContext(db, scope)]);
+    // FIX-O13C (R2-B-01): o turno guardado, para a tela dizer qual recusa local segura o fechamento (só a do turno dela).
+    return { ...count, limits, foreign, offline: isOffline(), shiftId: shift?.shiftId ?? null };
   },
   /** Heartbeat (a cada 60 s, ao reconectar e ao fim da rodada): pendências e a venda mais antiga para a guarda do fechamento. */
   async heartbeat(): Promise<{ offlineSalesEnabled: boolean } | null> {
@@ -153,7 +156,8 @@ const offline = {
     const queue = createOfflineQueue(db, scope);
     const { pending, oldestSoldAt: oldestUnsent } = await queue.count();
     // FIX-O10B (B-03): a venda recusada só aqui (o servidor não guardou) também segura o fechamento do turno.
-    const local = await queue.unsyncedRejected();
+    // FIX-O13C (R2-B-01): só do turno em que foi feita (o guardado agora); a de turno anterior não prende os turnos seguintes.
+    const local = await queue.unsyncedRejected(shift.shiftId);
     const oldestSoldAt = [oldestUnsent, local.oldestSoldAt].filter((value): value is string => value !== null).sort()[0] ?? null;
     const response = unwrap<{ offlineSalesEnabled: boolean }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(deviceId)}/heartbeat`, {
       terminalId: shift.terminalId, pendingCount: pending + local.count, oldestSoldAt,

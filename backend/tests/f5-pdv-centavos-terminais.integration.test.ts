@@ -800,7 +800,7 @@ describeWithDatabase('F5-D1: PDV em centavos, terminais e eventos do turno (Post
     // ajudante dos downs posteriores o desce primeiro, nesta mesma transação desfeita (sem ele, o "terminal_id = NULL" abaixo
     // esbarra no NOT NULL).
     expect(await cutApplied()).toBe(true);
-    expect(await undoLaterF5Migrations(admin, '000300')).toEqual(['20261213001800_f5_lgpd_pdv_os.sql', '20261213001400_f5_terminal_deposito_da_unidade.sql', '20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql']);
+    expect(await undoLaterF5Migrations(admin, '000300')).toEqual(['20261213002000_f5_lgpd_pdv_cliente_texto.sql', '20261213001800_f5_lgpd_pdv_os.sql', '20261213001400_f5_terminal_deposito_da_unidade.sql', '20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql', '20261213000450_f5_transacoes_cartao.sql', '20261213000380_f5_pdv_evento_estorno.sql']);
     expect(await cutApplied()).toBe(false);
     for (const table of OLD_TABLES) await admin.query(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`);
     for (const table of ['pos_shift_events', 'pos_shift_closing_lines']) {

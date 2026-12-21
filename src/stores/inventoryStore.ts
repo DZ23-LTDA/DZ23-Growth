@@ -24,6 +24,12 @@ export interface InventoryMovement {
   blindCount?: true;
 }
 
+/**
+ * FIX-O13B (T-O12-01): o tipo de ESCRITA do movimento (cadastro). A leitura tem `quantity?` (linha em contagem cega); o
+ * cadastro sempre manda a quantidade — sem ela, o compilador recusa em vez de o servidor responder 422.
+ */
+export type NewInventoryMovement = Omit<InventoryMovement, "id" | "createdAt" | "quantity" | "blindCount"> & { quantity: number };
+
 export interface InventoryMeta {
   productId: string;
   minStock: number;
@@ -36,7 +42,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 interface State {
   movements: InventoryMovement[];
   meta: Record<string, InventoryMeta>;
-  register: (m: Omit<InventoryMovement, "id" | "createdAt">) => InventoryMovement;
+  register: (m: NewInventoryMovement) => InventoryMovement;
   setMeta: (productId: string, patch: Partial<Omit<InventoryMeta, "productId">>) => void;
   byProduct: (productId: string) => InventoryMovement[];
 }

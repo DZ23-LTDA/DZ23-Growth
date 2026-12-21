@@ -58,6 +58,7 @@ function noReportData(data: unknown): boolean {
 }
 import { useFinance, useTasks } from "@/services/hooks";
 import { useInventoryMovements } from "@/services/hooks/useInventory";
+import { legacyMovementQuantity } from "@/features/inventory/format";
 import { usePosSales } from "@/services/hooks/usePos";
 import type { Invoice } from "@/features/finance/invoice-view";
 import { centsToReais, summarizeInvoices } from "@/features/finance/invoice-summary";
@@ -475,7 +476,8 @@ export function ReportsPage() {
             ]}
             rows={invMovements.filter((m) => inPeriod(m.createdAt, days)).map((m) => ({
               Produto: products.find((p) => p.id === m.productId)?.name ?? m.productId,
-              Tipo: m.type, Qtd: m.quantity, Motivo: m.reason ?? "", Data: m.createdAt.slice(0, 10),
+              // FIX-O13B (T-O12-03): linha em contagem cega diz "Oculto (contagem cega)" na tabela, nos cartões e no CSV.
+              Tipo: m.type, Qtd: legacyMovementQuantity(m), Motivo: m.reason ?? "", Data: m.createdAt.slice(0, 10),
             }))}
           />
         )}

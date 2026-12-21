@@ -32,6 +32,7 @@ export function postgresXmlEntryBackend(database: DatabaseService, options: {
     entries: new PostgresXmlEntryRepository(),
     openReceipts: new PostgresOpenManualReceiptStore(),
     transaction: (scope: PurchaseScope, work) => receiptBackend.transaction(scope, work),
+    ...(options.now ? { now: options.now } : {}),
   };
 }
 
@@ -61,8 +62,20 @@ export function inMemoryXmlEntryBackend(options: {
         id: note.id, accessKey: note.accessKey, emitterCnpj: note.emitterCnpj, issuedAt: note.issuedAt ?? null, totalCents: null, payableDocumentId: note.payableDocumentId,
         entered: (await options.entries.findByAccessKey(undefined, scope, note.accessKey)) !== null,
       }))),
+      // FIX-O13A: as notas que entraram pela entrada por XML (o confirm do recebimento manual em conferência recusa).
+      enteredNotes: async (scope) => {
+        const notes = new Map(options.documents.allOf(scope).map((note) => [note.id, note]));
+        const opened = new Map(options.receiptBackend.receipts.allOf(scope).map((receipt) => [receipt.id, receipt.createdAt]));
+        return options.entries.entriesOf(scope).flatMap((entry) => {
+          const note = entry.kind === 'entrada_xml' && entry.receivedFiscalDocumentId ? notes.get(entry.receivedFiscalDocumentId) : undefined;
+          const enteredAt = entry.receiptId ? opened.get(entry.receiptId) : undefined;
+          return note && enteredAt ? [{ id: note.id, accessKey: note.accessKey, emitterCnpj: note.emitterCnpj, issuedAt: note.issuedAt ?? null, totalCents: null,
+            receiptId: entry.receiptId, purchaseOrderId: entry.purchaseOrderId, enteredAt }] : [];
+        });
+      },
       ...(options.now ? { now: options.now } : {}),
     }),
+    ...(options.now ? { now: options.now } : {}),
     transaction: <T>(scope: PurchaseScope, work: (tx: unknown) => Promise<T>): Promise<T> => options.receiptBackend.transaction(scope, async (tx) => {
       const snapshot = options.entries.snapshot();
       try {

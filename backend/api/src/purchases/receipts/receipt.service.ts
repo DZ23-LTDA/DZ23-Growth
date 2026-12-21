@@ -11,7 +11,7 @@ import { timeOrderedUuid } from '../purchase-ids.js';
 import { PurchaseError, isConcurrencyFailure } from '../purchases.errors.js';
 import { PurchaseRepositoryConflict } from '../orders/order.types.js';
 import { nextPurchaseOrderStatus } from '../orders/order-state.js';
-import { isOpenNotePayableDbError } from '../payables/open-manual-receipts.js';
+import { isNoteEnteredByXmlDbError, isOpenNotePayableDbError } from '../payables/open-manual-receipts.js';
 import {
   assertReceiptTotals, checkOrderReceiving, computeDivergences, computeReceiptLines, estimateStockEffects, receiptPreviewHash, shapeStockEffects,
 } from './receipt-math.js';
@@ -24,7 +24,7 @@ import type { PurchaseActorContext, PurchaseOrderStatus, PurchaseReadContext, Pu
 import type { ReceiptBackend } from './receipt.backend.js';
 import type {
   ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
-  ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
+  ReceiptEnteredNote, ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
 } from './receipt.types.js';
 
 /**
@@ -35,7 +35,9 @@ import type {
  *
  * `confirm` — uma transação, travas na ordem T1–T7 da ADR-0007 §2.9:
  *   T0 (FIX-O12C, só com a guarda do caminho inverso ligada) as notas recebidas candidatas do fornecedor `FOR UPDATE` (ordem de
- *      id), lidas a partir do recebimento SEM trava — nota antes de recebimento, a mesma ordem do vínculo, da F4 e do XML;
+ *      id), lidas a partir do recebimento SEM trava — nota antes de recebimento, a mesma ordem do vínculo, da F4 e do XML
+ *      (FIX-O13A: no recebimento manual em conferência, TODAS as notas do fornecedor na janela, com ou sem entrada, antes —
+ *      a nota que já entrou por XML recusa o confirm com 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED);
  *   T1 `purchase_receipts FOR UPDATE` (o portão): reconfere versão/`previewHash`, aceite e divergências;
  *   T2–T5 UMA chamada a `StockLedgerPort.post` com um `purchase_receipt` por linha (lote novo por `newLot`, valor = custo de
  *      aquisição rateado, `effectKey = purchase-receipt:<recebimento>:<linha>`);
@@ -210,6 +212,8 @@ export class PurchaseReceiptService<Tx = unknown> {
       if (isConcurrencyFailure(error)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
       // FIX-O11A: a recusa do gatilho do banco (20261213001600) — corrida que escapou da conferência do app.
       if (isOpenNotePayableDbError(error)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE');
+      // FIX-O13A: a recusa do gatilho do banco (20261213001900) — nota do fornecedor que já entrou por XML.
+      if (isNoteEnteredByXmlDbError(error)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED');
       throw error;
     }
   }
@@ -365,11 +369,29 @@ export class PurchaseReceiptService<Tx = unknown> {
     // zero — bonificação — não gera conta; só o recebimento em conferência chega ao estoque).
     const guarded = (record: ReceiptRecord) => openNotePayables !== undefined && record.status === 'em_conferencia' && record.totalCostCents > 0
       && !(linkNote && linkNote.payableDocumentId !== null);
+    // FIX-O13A (R2-M-01, o caminho que sobrou do M-03): a nota do fornecedor que JÁ entrou por XML (estoque + conta da nota)
+    // depois de este recebimento manual ser aberto (rascunho/em conferência, invisível para a guarda da entrada por XML) —
+    // confirmar daria a segunda entrada e a segunda conta. Vale também com total zero (o estoque dobraria do mesmo jeito) e no
+    // "confirmar e ligar" (a nota do vínculo ainda não entrou; a que entrou por XML é outra).
+    const enteredNotes = this.payable?.enteredNotes?.bind(this.payable);
+    const watchesEntered = (record: ReceiptRecord) => enteredNotes !== undefined && record.source === 'manual' && record.status === 'em_conferencia'
+      && record.receivedFiscalDocumentId === null;
     const at = this.now().toISOString();
 
     /* T0 (FIX-O12C) — as notas candidatas do fornecedor, travadas ANTES do recebimento */
     let preLocked: { supplierPartyId: string; open: ReceiptOpenNotePayable[] } | null = null;
+    let enteredLocked: { supplierPartyId: string; purchaseOrderId: string | null; entered: ReceiptEnteredNote[] } | null = null;
     const peek = await this.load(tx, ctx, id, false);
+    // FIX-O13A (T-O12-02): o 403 vem logo depois de carregar, ANTES de travar qualquer nota (FIX-F5-O3: quem não pode editar
+    // este recebimento ou aceitar divergência não segura trava nenhuma). As conferências depois da trava (T1) continuam.
+    this.assertAction(ctx, 'edit', peek);
+    if (accepted.length > 0) this.assertAction(ctx, 'approve', peek);
+    // FIX-O13A: primeiro TODAS as notas do fornecedor na janela (ordem de id; trava o superconjunto das de `openNotePayables`).
+    if (enteredNotes && watchesEntered(peek)) {
+      enteredLocked = { supplierPartyId: peek.supplierPartyId, purchaseOrderId: peek.purchaseOrderId,
+        entered: await enteredNotes(tx, scopeOf(ctx.scope), { receiptId: peek.id, supplierPartyId: peek.supplierPartyId, purchaseOrderId: peek.purchaseOrderId,
+          openedAt: peek.createdAt, at }) };
+    }
     if (openNotePayables && guarded(peek)) {
       preLocked = { supplierPartyId: peek.supplierPartyId, open: await openNotePayables(tx, scopeOf(ctx.scope), { receiptId: peek.id, supplierPartyId: peek.supplierPartyId, at }) };
     }
@@ -413,6 +435,22 @@ export class PurchaseReceiptService<Tx = unknown> {
           openNotes: open.map((note) => ({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, payableDocumentId: note.payableDocumentId,
             ...(costVisible && note.totalCents !== null ? { totalCents: note.totalCents } : {}) })),
           linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals',
+        });
+      }
+    }
+    if (watchesEntered(before)) {
+      // FIX-O13A: a mesma reconferência depois da trava do recebimento (fornecedor e pedido lidos no T0 precisam valer).
+      if (!enteredLocked || enteredLocked.supplierPartyId !== before.supplierPartyId || enteredLocked.purchaseOrderId !== before.purchaseOrderId) {
+        throw new PurchaseReceiptError('PURCHASE_RECEIPT_CONCURRENT_UPDATE');
+      }
+      // A entrada por XML é só inserção e trava a nota antes: com as notas travadas no T0, a leitura continua valendo.
+      if (enteredLocked.entered.length > 0) {
+        const costVisible = canViewInventoryCost(ctx.access);
+        throw new PurchaseReceiptError('PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED', undefined, {
+          receiptId: before.id,
+          enteredNotes: enteredLocked.entered.map((note) => ({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, enteredBy: 'entrada_xml',
+            receiptId: note.receiptId, purchaseOrderId: note.purchaseOrderId, ...(costVisible && note.totalCents !== null ? { totalCents: note.totalCents } : {}) })),
+          cancelPath: `/api/purchases/receipts/${before.id}/cancel`, dismissPath: '/api/purchases/receipt-note-dismissals',
         });
       }
     }

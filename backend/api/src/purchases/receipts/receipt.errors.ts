@@ -23,7 +23,8 @@ export type PurchaseReceiptErrorCode =
   | 'PURCHASE_RECEIPT_EMPTY'
   | 'PURCHASE_DIVERGENCE_NOT_ACCEPTED'
   | 'PURCHASE_RECEIPT_DIVERGENCE_INVALID'
-  | 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE';
+  | 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE'
+  | 'PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED';
 
 export const PURCHASE_RECEIPT_ERRORS: Readonly<Record<PurchaseReceiptErrorCode, { status: number; message: string }>> = {
   PURCHASE_RECEIPT_NOT_FOUND: { status: 404, message: 'Recebimento não encontrado nesta empresa. Atualize a lista e tente de novo.' },
@@ -95,6 +96,11 @@ export const PURCHASE_RECEIPT_ERRORS: Readonly<Record<PurchaseReceiptErrorCode, 
   PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE: {
     status: 409,
     message: 'Este fornecedor tem nota recebida que já virou conta a pagar (pela tela de notas recebidas) e ainda não tem recebimento ligado: confirmar este recebimento criaria uma segunda conta para a mesma compra. Ligue este recebimento à nota (a mercadoria entra no estoque e a conta é a da nota) ou, se for outra compra, peça a quem aprova compras para registrar isso.',
+  },
+  // FIX-O13A (R2-M-01): a nota deste fornecedor já entrou no estoque pela entrada por XML; confirmar daria entrada e conta em dobro.
+  PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED: {
+    status: 409,
+    message: 'Este fornecedor tem nota recebida que já entrou no estoque pela entrada por XML (com a conta a pagar da nota): confirmar este recebimento daria entrada e conta em dobro para a mesma compra. Se a mercadoria é a da nota, cancele este recebimento; se for outra compra, peça a quem aprova compras para registrar isso e confirme de novo.',
   },
 };
 

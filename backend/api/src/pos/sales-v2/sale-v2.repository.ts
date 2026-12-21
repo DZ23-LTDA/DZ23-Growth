@@ -136,6 +136,8 @@ export interface SaleV2Repository<Tx> {
   catalog(tx: Tx, scope: SaleV2Scope, productIds: readonly string[]): Promise<Map<string, SaleV2CatalogProduct>>;
   kitComponents(tx: Tx, scope: SaleV2Scope, kitIds: readonly string[]): Promise<Map<string, Array<{ productId: string; factor4: number }>>>;
   terminal(tx: Tx, scope: SaleV2Scope, terminalId: string): Promise<SaleV2Terminal | null>;
+  /** FIX-O13C (H-01): a pessoa (cadastro) existe nesta empresa e não foi excluída — o cliente da venda é o id dela, nunca texto livre. */
+  partyExists(tx: Tx, scope: SaleV2Scope, partyId: string): Promise<boolean>;
   /** `update` só no cancelamento com dinheiro a devolver: o turno da venda é travado uma vez, sem subir de FOR SHARE para FOR UPDATE. */
   shift(tx: Tx, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share' | 'update'): Promise<SaleV2ShiftRow | null>;
   /** Reivindica a chave (`INSERT … ON CONFLICT` com o alvo do índice da unidade ou da empresa): a única espera é a de outra transação com a MESMA chave. */
@@ -258,6 +260,14 @@ export class PostgresSaleV2Repository implements SaleV2Repository<DatabaseTransa
          AND ${unitFilter(sql.raw('t.business_unit_id'), scope)}`);
     const row = result.rows[0] as Record<string, unknown> | undefined;
     return row ? { id: String(row.id), businessUnitId: textOrNull(row.business_unit_id), defaultLocationId: textOrNull(row.default_location_id), active: row.active === true } : null;
+  }
+
+  async partyExists(tx: DatabaseTransaction, scope: SaleV2Scope, partyId: string): Promise<boolean> {
+    if (!isUuid(partyId)) return false;
+    const result = await tx.execute(sql`
+      SELECT 1 FROM public.parties AS p
+       WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id = ${partyId.toLowerCase()}::uuid AND p.deleted_at IS NULL`);
+    return result.rows.length > 0;
   }
 
   async shift(tx: DatabaseTransaction, scope: SaleV2Scope, shiftId: string, lock: 'none' | 'share' | 'update'): Promise<SaleV2ShiftRow | null> {

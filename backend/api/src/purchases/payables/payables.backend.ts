@@ -9,7 +9,7 @@ import { ReceiptPayableService } from './receipt-payable.service.js';
 
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { PurchaseActorContext, PurchaseScope } from '../purchases.types.js';
-import type { ConfirmedReceipt, ReceiptOpenNotePayable, ReceiptPayablePort } from '../receipts/receipt.types.js';
+import type { ConfirmedReceipt, ReceiptEnteredNote, ReceiptOpenNotePayable, ReceiptPayablePort } from '../receipts/receipt.types.js';
 import type { CostUpdateResult } from './cost-update.service.js';
 import type { OpenManualReceiptStore } from './open-manual-receipts.js';
 import type { EnsuredPayable, ReceiptPayableBackend } from './receipt-payable.service.js';
@@ -18,7 +18,8 @@ import type { EnsuredPayable, ReceiptPayableBackend } from './receipt-payable.se
  * F5-C4: a porta que a C2 e a C3 chamam no confirm (`ReceiptPayablePort`), na MESMA transação:
  *   `ensurePayable` → a conta a pagar (uma por recebimento, uma por nota);
  *   `afterConfirm`  → o último custo de compra e o alerta de alta (todo recebimento confirmado);
- *   `openNotePayables` → FIX-O11A: as notas com conta da F4 em aberto para o recebimento manual (o confirm recusa).
+ *   `openNotePayables` → FIX-O11A: as notas com conta da F4 em aberto para o recebimento manual (o confirm recusa);
+ *   `enteredNotes`     → FIX-O13A: as notas do fornecedor que já entraram por XML (o confirm do recebimento manual recusa).
  * Junção (`app.ts`): a MESMA porta vai para `purchaseReceipts.payable` e `purchaseXmlEntry.payable`.
  * FIX-O12C (T-O11-09): a loja `openReceipts` é OBRIGATÓRIA — sem ela a guarda "uma conta por compra" do caminho inverso
  * ficava desligada em silêncio (`[]`). Montar a porta sem a loja é erro de configuração (falha fechada, na montagem).
@@ -51,6 +52,11 @@ export class PurchaseReceiptEffects<Tx = unknown> implements ReceiptPayablePort<
 
   async openNotePayables(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; at: string }): Promise<ReceiptOpenNotePayable[]> {
     return this.openReceipts.openNotesFor(tx, scope, input, { lock: true });
+  }
+
+  async enteredNotes(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; purchaseOrderId: string | null; openedAt: string; at: string }):
+    Promise<ReceiptEnteredNote[]> {
+    return this.openReceipts.enteredNotesFor(tx, scope, input, { lock: true });
   }
 }
 

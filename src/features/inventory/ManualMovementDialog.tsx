@@ -132,7 +132,8 @@ export function ManualMovementDialog({ open, onOpenChange, initial }: ManualMove
               {done.costVisible && movement.valueCents !== undefined ? (
                 <p data-testid="valor-real" className="tabular-nums">{`Valor registrado pelo servidor: ${formatMoney(movement.valueCents)}`}</p>
               ) : <p className="text-muted-foreground">Custo: sem permissão para ver.</p>}
-              <p className="text-muted-foreground">{`Saldo da empresa depois: ${formatQty(movement.resultingCompanyQtyMilli, unitOf(movement.productId))}`}</p>
+              {/* FIX-O13B (R2-M-02): em contagem cega o servidor não manda o saldo resultante a quem não aprova inventário. */}
+              <p className="text-muted-foreground">{`Saldo da empresa depois: ${blindQty(movement.resultingCompanyQtyMilli, unitOf(movement.productId))}`}</p>
             </div>
           ))}
         </div>

@@ -116,6 +116,21 @@ const trimmed = (value: string | undefined | null, max: number, field: string): 
   return text;
 };
 
+/**
+ * FIX-O13C (H-01): o cliente da venda do PDV é o id (UUID) de uma pessoa do cadastro DA EMPRESA, gravado minúsculo — a LGPD do
+ * titular acha a venda pelo id. Texto livre (nome, documento) não entra: 422 nas rotas novas; a venda offline fica recusada e
+ * guardada no servidor com este motivo.
+ */
+export const POS_SALE_CLIENT_NOT_FOUND_MESSAGE =
+  'Cliente não encontrado nesta empresa: escolha o cliente na lista do cadastro (o id da pessoa) ou deixe em branco para consumidor final.';
+
+/** O cliente como é gravado: UUID minúsculo; o que não tem forma de UUID volta como veio (aparado), para a rota antiga. */
+export function normalizedClientId(value: string | undefined | null): string | null {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text.length === 0) return null;
+  return UUID.test(text) ? text.toLowerCase() : text;
+}
+
 function pgCode(error: unknown): string | null {
   let current = error as { code?: unknown; cause?: unknown } | undefined;
   for (let depth = 0; current && depth < 5; depth += 1) {
@@ -275,6 +290,9 @@ export class SaleV2Service<Tx = unknown> {
       // Conferência rápida do estado, SEM trava (só para falhar cedo); a que vale é a de dentro, sob o FOR SHARE (T6).
       if (shift.status === 'fechando') throw new SaleV2Error('POS_SHIFT_CLOSING');
       if (shift.status !== 'aberto') throw new SaleV2Error('POS_SHIFT_CLOSED');
+      // FIX-O13C (H-01): rota nova → o cliente é o id de uma pessoa desta empresa (422). A rota antiga segue aceitando o que
+      // aceitava (contrato publicado), gravado aparado e com o UUID minúsculo.
+      if (!legacy) await this.assertClient(tx, ctx, input.clientId);
       const catalog = await this.readCatalog(tx, ctx.scope, input.items, { offline: input.offline !== undefined, legacy });
       const unit = shift.businessUnitId ?? undefined;
       return {
@@ -334,7 +352,7 @@ export class SaleV2Service<Tx = unknown> {
     const saleUnit = shift.businessUnitId;
     await repository.insertSale(tx, scope, {
       id: prepared.saleId, shiftId: shift.id, terminalId: prepared.terminal.id, businessUnitId: saleUnit,
-      clientId: trimmed(input.clientId, 160, 'Cliente'), vendor: trimmed(input.vendor, 160, 'Vendedor'), observations: trimmed(input.observations, 2000, 'Observações'),
+      clientId: normalizedClientId(trimmed(input.clientId, 160, 'Cliente')), vendor: trimmed(input.vendor, 160, 'Vendedor'), observations: trimmed(input.observations, 2000, 'Observações'),
       subtotalCents: prepared.totals.subtotalCents, discountCents: prepared.totals.discountCents, totalCents: prepared.totals.totalCents,
       changeCents: prepared.payments.changeCents,
       items: prepared.lines.map(({ item, product, priceDivergenceCents }) => {
@@ -358,7 +376,7 @@ export class SaleV2Service<Tx = unknown> {
     await effects.recordFinance(tx, {
       scope, businessUnitId: saleUnit, saleId: prepared.saleId, effectKey: prepared.financeKey,
       payments: prepared.payments.net.map((payment) => ({ method: payment.method, amount: reais(payment.amountCents), ...(payment.installments ? { installments: payment.installments } : {}) })),
-      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: trimmed(input.clientId, 160, 'Cliente'),
+      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: normalizedClientId(trimmed(input.clientId, 160, 'Cliente')),
     });
     for (const row of tefRows) await effects.linkTef(tx, scope, row, prepared.saleId, ctx.actorId);
     await repository.insertOutbox(tx, scope, [
@@ -371,7 +389,7 @@ export class SaleV2Service<Tx = unknown> {
           lowStockProductIds: [...new Set(posted.filter((movement) => movement.lowStock).map((movement) => movement.productId))],
         },
       },
-      { businessUnitId: saleUnit, saleId: prepared.saleId, integration: 'finance', effectKey: prepared.financeKey, payload: { origin: 'pdv', totalCents: prepared.totals.totalCents, clientId: input.clientId ?? null } },
+      { businessUnitId: saleUnit, saleId: prepared.saleId, integration: 'finance', effectKey: prepared.financeKey, payload: { origin: 'pdv', totalCents: prepared.totals.totalCents, clientId: normalizedClientId(input.clientId) } },
     ]);
     await repository.registerSalesSync(tx, scope, { saleId: prepared.saleId, action: 'espelhar', actorId: ctx.actorId, businessUnitId: saleUnit });
     await repository.finishClaim(tx, scope, claim.claimId, prepared.saleId);
@@ -601,6 +619,15 @@ export class SaleV2Service<Tx = unknown> {
   /* ------------------------------------------------------------------------------------------
    * Apoio
    * ---------------------------------------------------------------------------------------- */
+
+  /** FIX-O13C (H-01): o cliente informado é o id (UUID) de uma pessoa não excluída desta empresa; senão 422 POS_SALE_INVALID. */
+  private async assertClient(tx: Tx, ctx: SaleV2ActorContext, clientId: string | undefined | null): Promise<void> {
+    const client = normalizedClientId(clientId);
+    if (client === null) return;
+    if (!UUID.test(client) || !(await this.backend.repository.partyExists(tx, ctx.scope, client))) {
+      throw new SaleV2Error('POS_SALE_INVALID', POS_SALE_CLIENT_NOT_FOUND_MESSAGE, { field: 'clientId' });
+    }
+  }
 
   private async readTerminalAndShift(tx: Tx, ctx: SaleV2ActorContext, terminalId: string, shiftId: string, lock: 'none' | 'share') {
     const terminal = await this.backend.repository.terminal(tx, ctx.scope, terminalId);

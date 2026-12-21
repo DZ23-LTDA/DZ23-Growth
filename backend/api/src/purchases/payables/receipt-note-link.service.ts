@@ -8,7 +8,7 @@ import { isConcurrencyFailure } from '../purchases.errors.js';
 import { PurchaseReceiptError } from '../receipts/receipt.errors.js';
 import { PurchaseXmlError } from '../xml-entry/xml-entry.errors.js';
 import { XmlEntryConflict } from '../xml-entry/xml-entry.repository.js';
-import { isOpenNotePayableDbError } from './open-manual-receipts.js';
+import { isNoteEnteredByXmlDbError, isOpenNotePayableDbError } from './open-manual-receipts.js';
 import { PurchasePayableError } from './payable.errors.js';
 
 import type { AccessAction } from '../../access-control/access.types.js';
@@ -41,6 +41,9 @@ import type { ReceiptPayableService } from './receipt-payable.service.js';
  * confirm: prévia, aceite de divergência com `purchases.approve`; trilha `purchases.receipt.confirm`) e ligado à nota na mesma
  * transação — a nota que já virou conta pela F4 empresta a conta dela (nenhuma conta nova). O "é outra compra" também aceita o
  * recebimento manual que uma nota com conta da F4 segura (ainda em conferência).
+ * FIX-O13A (R2-M-01): o "é outra compra" aceita também o recebimento manual em conferência que uma nota JÁ entrada por XML
+ * segura (409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED no confirm). R2-B-02: no "confirmar e ligar", divergência aceita por quem
+ * não aprova → 403 logo depois de carregar o recebimento (antes dos erros de estado da nota).
  */
 export interface ReceiptNoteLinkResult {
   receipt: Receipt;
@@ -139,10 +142,20 @@ export class ReceiptNoteLinkService<Tx = unknown> {
         // do recebimento sem trava e sem recusa: as recusas seguem na ordem de antes (nota, depois recebimento).
         if (confirm) {
           const peek = await receipts.backend.receipts.find(tx, scope, id, { lock: false });
-          if (peek && receipts.isVisible(ctx, peek) && peek.source === 'manual' && peek.status === 'em_conferencia' && peek.receivedFiscalDocumentId === null
-            && peek.totalCostCents > 0) {
-            await this.deps.backend.openReceipts.openNotesFor(tx, scope, { receiptId: peek.id, supplierPartyId: peek.supplierPartyId, at: this.now().toISOString() },
-              { lock: true });
+          if (peek && receipts.isVisible(ctx, peek)) {
+            // FIX-O13A (T-O12-02 e R2-B-02): o 403 (editar este recebimento; aceitar divergência) vem ANTES de travar qualquer nota.
+            this.assertAction(ctx, 'edit', peek.createdBy);
+            if (confirm.acceptedDivergenceIds.length > 0) this.assertAction(ctx, 'approve', peek.createdBy);
+          }
+          if (peek && receipts.isVisible(ctx, peek) && peek.source === 'manual' && peek.status === 'em_conferencia' && peek.receivedFiscalDocumentId === null) {
+            const at = this.now().toISOString();
+            // FIX-O13A: primeiro TODAS as notas do fornecedor na janela (com ou sem entrada, ordem de id) — a mesma ordem do
+            // confirm de dentro, que confere a nota que já entrou por XML; as notas sem entrada abaixo já estão seguras.
+            await this.deps.backend.openReceipts.enteredNotesFor(tx, scope, { receiptId: peek.id, supplierPartyId: peek.supplierPartyId,
+              purchaseOrderId: peek.purchaseOrderId, openedAt: peek.createdAt, at }, { lock: true });
+            if (peek.totalCostCents > 0) {
+              await this.deps.backend.openReceipts.openNotesFor(tx, scope, { receiptId: peek.id, supplierPartyId: peek.supplierPartyId, at }, { lock: true });
+            }
           }
         }
         /* a nota (a mesma trava da F4 e da entrada por XML), depois o recebimento */
@@ -150,6 +163,9 @@ export class ReceiptNoteLinkService<Tx = unknown> {
         let receipt = await receipts.backend.receipts.find(tx, scope, id, { lock: true });
         if (!receipt || !receipts.isVisible(ctx, receipt)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_NOT_FOUND');
         this.assertAction(ctx, 'edit', receipt.createdBy);
+        // FIX-O13A (R2-B-02): aceitar divergência exige purchases.approve — o 403 vem LOGO depois de carregar o recebimento, antes
+        // de qualquer erro de estado da nota (já entrou, homologação, outro emitente), a mesma regra do confirm normal (FIX-F5-O3).
+        if (confirm && confirm.acceptedDivergenceIds.length > 0) this.assertAction(ctx, 'approve', receipt.createdBy);
         const entry = await this.deps.backend.entries.findByAccessKey(tx, scope, note.accessKey);
         if (entry) return this.replayOrRefuse(ctx, entry, receipt, key, fingerprint);
         let confirmed = false;
@@ -226,6 +242,7 @@ export class ReceiptNoteLinkService<Tx = unknown> {
       if (error instanceof XmlEntryConflict) throw new PurchaseXmlError('PURCHASE_XML_ALREADY_ENTERED', undefined, { reason: 'corrida' });
       if (isConcurrencyFailure(error)) throw new PurchasePayableError('PURCHASE_PAYABLE_CONCURRENT_UPDATE');
       if (isOpenNotePayableDbError(error)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE');
+      if (isNoteEnteredByXmlDbError(error)) throw new PurchaseReceiptError('PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED');
       throw error;
     }
   }
@@ -273,6 +290,13 @@ export class ReceiptNoteLinkService<Tx = unknown> {
             const reverse = await this.deps.backend.openReceipts.openNotesFor(tx, scope, { receiptId: id, supplierPartyId: receipt.supplierPartyId,
               at: receipt.confirmedAt ?? this.now().toISOString() });
             if (reverse.some((item) => item.id === note.id)) open.add(id);
+          }
+          // FIX-O13A (R2-M-01): o recebimento manual ainda em conferência que esta nota — já entrada por XML — segura também pode
+          // ser marcado ("é outra compra"): depois disso ele confirma normalmente (com a conta e a entrada dele).
+          if (!open.has(id) && receipt.source === 'manual' && receipt.receivedFiscalDocumentId === null && receipt.status === 'em_conferencia') {
+            const entered = await this.deps.backend.openReceipts.enteredNotesFor(tx, scope, { receiptId: id, supplierPartyId: receipt.supplierPartyId,
+              purchaseOrderId: receipt.purchaseOrderId, openedAt: receipt.createdAt, at: this.now().toISOString() });
+            if (entered.some((item) => item.id === note.id)) open.add(id);
           }
           if (!open.has(id)) {
             throw new PurchasePayableError('PURCHASE_PAYABLE_INVALID',

@@ -157,6 +157,50 @@ describe("XmlEntryWizard — entrada de compra pela nota do fornecedor (F5-F1)",
     expect(within(section).getByText(/nenhuma outra será criada/u)).toBeInTheDocument();
   });
 
+  // JUNCAO-O13 (sugestão (b) da R2-M-01): o servidor avisa na prévia os recebimentos manuais ainda abertos do fornecedor.
+  it("JUNCAO-O13: a prévia avisa o recebimento manual aberto do fornecedor (o servidor manda; a tela só mostra) e não bloqueia", async () => {
+    server.xmlPreview = preview({
+      manualReceiptsInReview: [
+        { id: "cdcdcdcd-0000-4000-8000-000000000001", status: "em_conferencia", openedAt: "2026-12-05T09:00:00.000Z", purchaseOrderId: null },
+        { id: "cdcdcdcd-0000-4000-8000-000000000002", status: "rascunho", openedAt: "2026-12-07T09:00:00.000Z", purchaseOrderId: "cdcdcdcd-0000-4000-8000-0000000000aa" },
+      ],
+      hiddenManualReceiptsInReview: 1,
+    });
+    renderWizard();
+    const panel = await goToItems();
+    await userEvent.click(await within(panel).findByRole("button", { name: "Ver o efeito no estoque" }));
+    const section = await within(panel).findByLabelText("Prévia da entrada");
+    const warning = within(section).getByRole("status", { name: "Recebimento manual aberto deste fornecedor" });
+    expect(within(warning).getByText("Há 3 recebimentos manuais abertos deste fornecedor")).toBeInTheDocument();
+    expect(within(warning).getByText(/entrada e conta em dobro/u)).toBeInTheDocument();
+    const list = within(warning).getByRole("list", { name: "Recebimentos manuais abertos do fornecedor" });
+    expect(within(list).getByText("Recebimento em conferência, aberto em 05/12/2026 · sem pedido")).toBeInTheDocument();
+    expect(within(list).getByText("Recebimento em rascunho, aberto em 07/12/2026 · com pedido")).toBeInTheDocument();
+    expect(within(warning).getByText("1 recebimento fica fora do que o seu perfil vê.")).toBeInTheDocument();
+    // Só aviso: a confirmação continua possível.
+    expect(within(section).getByRole("button", { name: "Confirmar entrada no estoque" })).toBeEnabled();
+    await expectNoAxeViolations(warning);
+  });
+
+  it("JUNCAO-O13: sem recebimento manual aberto (ou servidor sem o campo) não há aviso", async () => {
+    server.xmlPreview = preview({ manualReceiptsInReview: [], hiddenManualReceiptsInReview: 0 });
+    renderWizard();
+    const panel = await goToItems();
+    await userEvent.click(await within(panel).findByRole("button", { name: "Ver o efeito no estoque" }));
+    const section = await within(panel).findByLabelText("Prévia da entrada");
+    expect(within(section).queryByRole("status", { name: "Recebimento manual aberto deste fornecedor" })).toBeNull();
+  });
+
+  it("JUNCAO-O13: só recebimentos fora do alcance → o aviso conta sem listar", async () => {
+    server.xmlPreview = preview({ manualReceiptsInReview: [], hiddenManualReceiptsInReview: 1 });
+    renderWizard();
+    const panel = await goToItems();
+    await userEvent.click(await within(panel).findByRole("button", { name: "Ver o efeito no estoque" }));
+    const warning = await within(panel).findByRole("status", { name: "Recebimento manual aberto deste fornecedor" });
+    expect(within(warning).getByText("Há um recebimento manual aberto deste fornecedor")).toBeInTheDocument();
+    expect(within(warning).queryByRole("list")).toBeNull();
+  });
+
   it("valor derivado aparece como estimado e o resultado mostra o real", async () => {
     server.xmlConfirm = {
       receiptId: "rrrrrrrr-0000-4000-8000-000000000001", payableDocumentId: "pppppppp-0000-4000-8000-000000000001", replayed: false, orderStatus: null,

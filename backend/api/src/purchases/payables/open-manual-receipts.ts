@@ -25,6 +25,31 @@ export const OPEN_MANUAL_RECEIPT_WINDOW_DAYS = 90;
 export const OPEN_MANUAL_RECEIPT_DB_MESSAGE = 'PURCHASE_NOTE_OPEN_MANUAL_RECEIPT';
 /** FIX-O11A (caminho inverso): mensagem da recusa do banco (23514) da migração 20261213001600. */
 export const OPEN_NOTE_PAYABLE_DB_MESSAGE = 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE';
+/** FIX-O13A (R2-M-01): mensagem da recusa do banco (23514) da migração 20261213001900. */
+export const NOTE_ENTERED_BY_XML_DB_MESSAGE = 'PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED';
+
+/**
+ * FIX-O13A (R2-M-01, o caminho que sobrou do M-03): nota recebida do fornecedor do recebimento manual que JÁ entrou no estoque
+ * pela entrada por XML (`purchase_xml_entries.kind = 'entrada_xml'`, com a conta da nota) enquanto o recebimento manual ainda
+ * estava aberto (rascunho ou em conferência: o recebimento de origem xml da entrada nasceu DEPOIS da abertura do manual — a guarda
+ * da entrada por XML só enxerga recebimento manual confirmado). Recebimento manual aberto DEPOIS da entrada por XML é outra
+ * compra (a nota já tinha entrado e não segura). Confirmar o recebimento daria a segunda entrada no estoque e a segunda conta
+ * (`compra`) da mesma compra. Mesma regra R-O10B-1 lida deste lado: emitente = documento do fornecedor, emitida até 90 dias antes ou depois do confirm (sem
+ * data: de agora), par nota × recebimento não marcado como "outra compra". Pedido: com pedido no recebimento E na entrada por
+ * XML, a conferência do pedido no confirm (T6, `checkOrderReceiving`) já recusa o que passa do pedido — a nota só segura quando
+ * um dos dois está SEM pedido. A mesma regra no banco: dz23_private.purchase_receipt_note_entered_by_xml_guard (20261213001900).
+ */
+export interface EnteredNote {
+  id: string;
+  accessKey: string;
+  issuedAt: string | null;
+  totalCents: number | null;
+  receiptId: string | null;
+  purchaseOrderId: string | null;
+}
+
+/** `openedAt`: quando o recebimento manual foi aberto (`created_at`) — só a entrada por XML feita DEPOIS dele segura o confirm. */
+export type EnteredNotesInput = { receiptId: string; supplierPartyId: string; purchaseOrderId: string | null; openedAt: string; at: string };
 
 /**
  * FIX-O11A (REQ-F5-011, caminho INVERSO do M-03): nota recebida do fornecedor do recebimento manual que JÁ virou conta a pagar
@@ -65,6 +90,29 @@ export interface OpenManualReceiptStore<Tx> {
    * chega em corrida espera esta transação e, depois dela, vê o recebimento com conta (recusa da regra direta).
    */
   openNotesFor(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; at: string }, options?: { lock?: boolean }): Promise<OpenNotePayable[]>;
+  /**
+   * FIX-O13A (R2-M-01): as notas do fornecedor que já entraram por XML e seguram o confirm do recebimento manual (mais antigas
+   * primeiro). `lock`: trava TODAS as notas do fornecedor na janela (com ou sem entrada; `FOR UPDATE`, ordem de id) antes de ler
+   * — a entrada por XML em corrida trava a nota primeiro e, depois desta transação, vê o recebimento confirmado (recusa da
+   * regra direta, 409 PURCHASE_XML_OPEN_MANUAL_RECEIPT). Chamada ANTES de `openNotesFor` com trava (mesma ordem global de id).
+   */
+  enteredNotesFor(tx: Tx, scope: PurchaseScope, input: EnteredNotesInput, options?: { lock?: boolean }): Promise<EnteredNote[]>;
+  /**
+   * JUNCAO-O13 (sugestão (b) da R2-M-01, só aviso): os recebimentos manuais AINDA ABERTOS (rascunho ou em conferência, sem nota)
+   * do fornecedor emitente da nota — se a nota entrar por XML agora, o confirm deles passa a recusar (409
+   * PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED). Mesma regra de `enteredNotesFor` lida do lado da nota: emitida até 90 dias antes ou
+   * depois de agora (sem data: agora), par nota × recebimento não marcado como "outra compra", e com pedido nos DOIS (o
+   * `purchaseOrderId` da entrada e o do recebimento) não segura. Mais antigos primeiro. Leitura sem trava (é só a prévia).
+   */
+  inReviewFor?(tx: Tx, scope: PurchaseScope, input: { noteId: string; purchaseOrderId: string | null; at: string }): Promise<ManualReceiptInReview[]>;
+}
+
+/** JUNCAO-O13: recebimento manual aberto do fornecedor da nota (aviso da prévia da entrada por XML). */
+export interface ManualReceiptInReview {
+  id: string;
+  status: 'rascunho' | 'em_conferencia';
+  openedAt: string;
+  purchaseOrderId: string | null;
 }
 
 type ErrorLike = { code?: unknown; message?: unknown; cause?: unknown };
@@ -86,6 +134,11 @@ export function isOpenManualReceiptDbError(error: unknown): boolean {
 /** FIX-O11A: a recusa do gatilho do banco do caminho inverso (recebimento manual ganhando a conta `compra`). */
 export function isOpenNotePayableDbError(error: unknown): boolean {
   return isDbRefusal(error, OPEN_NOTE_PAYABLE_DB_MESSAGE);
+}
+
+/** FIX-O13A: a recusa do gatilho do banco do confirm do recebimento manual com nota do fornecedor que já entrou por XML. */
+export function isNoteEnteredByXmlDbError(error: unknown): boolean {
+  return isDbRefusal(error, NOTE_ENTERED_BY_XML_DB_MESSAGE);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -166,6 +219,65 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
       totalCents: row.total_cents === null || row.total_cents === undefined ? null : centsOf(row.total_cents), payableDocumentId: String(row.payable_document_id),
     }));
   }
+
+  async enteredNotesFor(tx: DatabaseTransaction, scope: PurchaseScope, input: EnteredNotesInput, options: { lock?: boolean } = {}): Promise<EnteredNote[]> {
+    if (!UUID.test(input.receiptId) || !UUID.test(input.supplierPartyId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return [];
+    if (input.purchaseOrderId !== null && !UUID.test(input.purchaseOrderId)) return [];
+    if (Number.isNaN(Date.parse(input.openedAt))) return [];
+    const notes = sql`
+        FROM public.parties AS p
+        JOIN public.fiscal_received_documents AS d
+          ON d.tenant_key = p.tenant_id AND d.company_key = p.company_id AND pg_catalog.upper(d.issuer_cnpj) = pg_catalog.upper(p.document_value)`;
+    const window = sql`
+       WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id = ${input.supplierPartyId}::uuid
+         AND d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid
+         AND ${input.at}::timestamptz >= COALESCE(d.issued_at, pg_catalog.now()) - interval '90 days'
+         AND ${input.at}::timestamptz <= COALESCE(d.issued_at, pg_catalog.now()) + interval '90 days'`;
+    // Trava TODAS as notas do fornecedor na janela (com ou sem entrada), na ordem de id, antes de ler as entradas: a entrada
+    // por XML em corrida trava a nota antes de gravar a entrada; e as notas sem entrada que `openNotesFor` trava depois já
+    // estão seguras (nenhuma inversão de ordem entre as duas conferências).
+    if (options.lock) await queryRows(tx, sql`SELECT d.id::text AS id ${notes} ${window} ORDER BY d.id FOR UPDATE OF d`);
+    const rows = await queryRows(tx, sql`
+      SELECT d.id::text AS id, d.access_key, d.issued_at, d.total_cents::text AS total_cents, e.receipt_id::text AS receipt_id,
+             e.purchase_order_id::text AS purchase_order_id
+        ${notes}
+        JOIN public.purchase_xml_entries AS e
+          ON e.tenant_id = d.tenant_key AND e.company_id = d.company_key AND e.received_fiscal_document_id = d.id AND e.kind = 'entrada_xml'
+        JOIN public.purchase_receipts AS xr ON xr.tenant_id = e.tenant_id AND xr.company_id = e.company_id AND xr.id = e.receipt_id
+        ${window}
+         AND xr.created_at > ${input.openedAt}::timestamptz
+         AND NOT EXISTS (SELECT 1 FROM public.purchase_note_receipt_dismissals AS n
+                          WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND n.received_fiscal_document_id = d.id
+                            AND n.receipt_id = ${input.receiptId}::uuid)
+         ${input.purchaseOrderId === null ? sql`` : sql`AND e.purchase_order_id IS NULL`}
+       ORDER BY d.issued_at NULLS LAST, d.id`);
+    return rows.map((row) => ({
+      id: String(row.id), accessKey: String(row.access_key), issuedAt: row.issued_at === null || row.issued_at === undefined ? null : iso(row.issued_at),
+      totalCents: row.total_cents === null || row.total_cents === undefined ? null : centsOf(row.total_cents), receiptId: textOrNull(row.receipt_id),
+      purchaseOrderId: textOrNull(row.purchase_order_id),
+    }));
+  }
+
+  async inReviewFor(tx: DatabaseTransaction, scope: PurchaseScope, input: { noteId: string; purchaseOrderId: string | null; at: string }): Promise<ManualReceiptInReview[]> {
+    if (!UUID.test(input.noteId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId) || Number.isNaN(Date.parse(input.at))) return [];
+    if (input.purchaseOrderId !== null && !UUID.test(input.purchaseOrderId)) return [];
+    const rows = await queryRows(tx, sql`
+      SELECT r.id::text AS id, r.status, r.created_at, r.purchase_order_id::text AS purchase_order_id
+        FROM public.fiscal_received_documents AS d
+        JOIN public.parties AS p ON p.tenant_id = d.tenant_key AND p.company_id = d.company_key AND pg_catalog.upper(p.document_value) = pg_catalog.upper(d.issuer_cnpj)
+        JOIN public.purchase_receipts AS r ON r.tenant_id = p.tenant_id AND r.company_id = p.company_id AND r.supplier_party_id = p.id
+       WHERE d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid AND d.id = ${input.noteId}::uuid
+         AND r.source = 'manual' AND r.status IN ('rascunho', 'em_conferencia') AND r.received_fiscal_document_id IS NULL
+         AND ${input.at}::timestamptz >= COALESCE(d.issued_at, ${input.at}::timestamptz) - interval '90 days'
+         AND ${input.at}::timestamptz <= COALESCE(d.issued_at, ${input.at}::timestamptz) + interval '90 days'
+         ${input.purchaseOrderId === null ? sql`` : sql`AND r.purchase_order_id IS NULL`}
+         AND NOT EXISTS (SELECT 1 FROM public.purchase_note_receipt_dismissals AS x
+                          WHERE x.tenant_id = r.tenant_id AND x.company_id = r.company_id AND x.received_fiscal_document_id = d.id AND x.receipt_id = r.id)
+       ORDER BY r.created_at, r.id`);
+    return rows.map((row) => ({
+      id: String(row.id), status: row.status === 'rascunho' ? 'rascunho' : 'em_conferencia', openedAt: iso(row.created_at), purchaseOrderId: textOrNull(row.purchase_order_id),
+    }));
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -184,6 +296,13 @@ export interface InMemoryOpenManualReceiptSources {
    */
   notes?(scope: PurchaseScope): Promise<Array<{ id: string; accessKey: string; emitterCnpj: string; issuedAt: string | null; totalCents: number | null;
     payableDocumentId: string | null; entered: boolean }>>;
+  /**
+   * FIX-O13A: as notas da empresa que entraram pela entrada por XML (`entrada_xml`), com o pedido da entrada e quando o
+   * recebimento de origem xml dela nasceu (`enteredAt`). Ausente: nenhuma
+   * (a conferência do R2-M-01 não segura nada na memória).
+   */
+  enteredNotes?(scope: PurchaseScope): Promise<Array<{ id: string; accessKey: string; emitterCnpj: string; issuedAt: string | null; totalCents: number | null;
+    receiptId: string | null; purchaseOrderId: string | null; enteredAt: string }>>;
   now?: () => Date;
 }
 
@@ -247,5 +366,44 @@ export class InMemoryOpenManualReceiptStore implements OpenManualReceiptStore<un
       result.push({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, totalCents: note.totalCents, payableDocumentId: note.payableDocumentId });
     }
     return result.sort((left, right) => (left.issuedAt ?? '\uffff').localeCompare(right.issuedAt ?? '\uffff') || left.id.localeCompare(right.id));
+  }
+
+  async enteredNotesFor(_tx: unknown, scope: PurchaseScope, input: EnteredNotesInput): Promise<EnteredNote[]> {
+    if (!this.sources.enteredNotes) return [];
+    const supplier = ((await this.sources.partyDocument(scope, input.supplierPartyId)) ?? '').toUpperCase();
+    if (supplier === '') return [];
+    const at = Date.parse(input.at);
+    const now = (this.sources.now?.() ?? new Date()).getTime();
+    const result: EnteredNote[] = [];
+    for (const note of await this.sources.enteredNotes(scope)) {
+      if (note.emitterCnpj.toUpperCase() !== supplier) continue;
+      if (input.purchaseOrderId !== null && note.purchaseOrderId !== null) continue;
+      if (Date.parse(note.enteredAt) <= Date.parse(input.openedAt)) continue;
+      const reference = note.issuedAt ? Date.parse(note.issuedAt) : now;
+      if (at < reference - WINDOW_MS || at > reference + WINDOW_MS) continue;
+      if (this.dismissals.has(`${scopeKey(scope)}\u0000${note.id}\u0000${input.receiptId}`)) continue;
+      result.push({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, totalCents: note.totalCents, receiptId: note.receiptId, purchaseOrderId: note.purchaseOrderId });
+    }
+    return result.sort((left, right) => (left.issuedAt ?? '\uffff').localeCompare(right.issuedAt ?? '\uffff') || left.id.localeCompare(right.id));
+  }
+
+  async inReviewFor(_tx: unknown, scope: PurchaseScope, input: { noteId: string; purchaseOrderId: string | null; at: string }): Promise<ManualReceiptInReview[]> {
+    const note = await this.sources.note(scope, input.noteId);
+    if (!note) return [];
+    const now = Date.parse(input.at);
+    if (Number.isNaN(now)) return [];
+    const reference = note.issuedAt ? Date.parse(note.issuedAt) : now;
+    if (now < reference - WINDOW_MS || now > reference + WINDOW_MS) return [];
+    const emitter = note.emitterCnpj.toUpperCase();
+    const result: ManualReceiptInReview[] = [];
+    for (const receipt of this.sources.receipts(scope)) {
+      if (receipt.source !== 'manual' || receipt.receivedFiscalDocumentId !== null) continue;
+      if (receipt.status !== 'rascunho' && receipt.status !== 'em_conferencia') continue;
+      if (input.purchaseOrderId !== null && receipt.purchaseOrderId !== null) continue;
+      if (this.dismissals.has(`${scopeKey(scope)}\u0000${input.noteId}\u0000${receipt.id}`)) continue;
+      if (((await this.sources.partyDocument(scope, receipt.supplierPartyId)) ?? '').toUpperCase() !== emitter) continue;
+      result.push({ id: receipt.id, status: receipt.status, openedAt: receipt.createdAt, purchaseOrderId: receipt.purchaseOrderId });
+    }
+    return result.sort((left, right) => left.openedAt.localeCompare(right.openedAt) || left.id.localeCompare(right.id));
   }
 }

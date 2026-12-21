@@ -51,7 +51,9 @@ describeWithDatabase('FIX-O11A REQ-F5-025: contagem cega também nas análises e
   };
   const ctx = (actorId: string): InventoryActorContext => ({ scope: A, actorId, audit: async () => undefined });
   const analyticsCtx = (hideBlindCounts: boolean): AnalyticsContext => ({ scope: A, canViewCost: true, hideBlindCounts, visible: () => true });
-  const today = () => new Date().toISOString().slice(0, 10);
+  // JUNCAO-O13: a data da EMPRESA (America/Sao_Paulo), não a UTC — entre 21h e meia-noite a data UTC já é amanhã e a análise recusa "fim do
+  // período ainda não chegou" (falha só nesse horário).
+  const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
   beforeAll(async () => {
     await admin.connect();

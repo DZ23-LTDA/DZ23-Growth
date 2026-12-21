@@ -130,6 +130,13 @@ export interface XmlEntryPreview {
   costVisible: boolean;
   readyToConfirm: boolean;
   previewHash: string;
+  /**
+   * JUNCAO-O13 (aviso, fora do hash): recebimentos manuais ainda abertos (rascunho ou em conferência, sem nota) do fornecedor
+   * desta nota que a pessoa vê. Se a nota entrar agora, o confirm deles recusa (409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED): confira
+   * se a mercadoria é a mesma antes de dar entrada. `hiddenManualReceiptsInReview`: quantos existem fora do alcance da pessoa.
+   */
+  manualReceiptsInReview: Array<{ id: string; status: 'rascunho' | 'em_conferencia'; openedAt: string; purchaseOrderId: string | null }>;
+  hiddenManualReceiptsInReview: number;
 }
 
 export interface XmlEntryConfirmResult {
@@ -162,6 +169,8 @@ export interface XmlEntryBackend<Tx> {
   readonly entries: XmlEntryRepository<Tx>;
   /** FIX-O10B (M-03): recebimento manual em aberto do mesmo fornecedor (a mercadoria já entrou sem nota). */
   readonly openReceipts: OpenManualReceiptStore<Tx>;
+  /** O relógio (JUNCAO-O13: o aviso de recebimento manual aberto lê a janela de 90 dias a partir de agora). Ausente: o do sistema. */
+  readonly now?: () => Date;
   transaction<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
@@ -182,6 +191,8 @@ type Prepared = {
   divergences: Divergence[];
   positions: Map<string, { qtyMilli: number; valueCents: number }>;
   previewHash: string;
+  /** JUNCAO-O13: só na prévia (aviso; vazio na confirmação). */
+  inReview: { visible: XmlEntryPreview['manualReceiptsInReview']; hidden: number };
 };
 
 const invalid = (message: string, details?: Record<string, unknown>) => new PurchaseXmlError('PURCHASE_XML_REQUEST_INVALID', message, details);
@@ -303,6 +314,21 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals' });
   }
 
+  /**
+   * JUNCAO-O13 (sugestão (b) da R2-M-01): aviso da prévia — os recebimentos manuais ainda abertos do fornecedor da nota que o confirm
+   * deles passaria a recusar se a nota entrar agora. Só os que a pessoa vê (mesma regra de alcance do recebimento); os demais só
+   * contam. Não recusa nada (a recusa é a do confirm do recebimento) e não entra no hash.
+   */
+  private async manualReceiptsInReview(tx: Tx, ctx: PurchaseReadContext, noteId: string, purchaseOrderId: string | null): Promise<Prepared['inReview']> {
+    const store = this.backend.openReceipts;
+    if (!store.inReviewFor) return { visible: [], hidden: 0 };
+    const all = await store.inReviewFor(tx, scopeOf(ctx.scope), { noteId, purchaseOrderId, at: (this.backend.now?.() ?? new Date()).toISOString() });
+    if (all.length === 0) return { visible: [], hidden: 0 };
+    const reachable = await this.backend.receipts.visibleByIds(tx, ctx, all.map((item) => item.id));
+    const visible = all.filter((item) => reachable.has(item.id));
+    return { visible, hidden: all.length - visible.length };
+  }
+
   private async readDocument(tx: Tx, scope: PurchaseScope, id: string, lock = false): Promise<ReceivedDocumentSnapshot> {
     const document = await this.backend.documents.read(tx, scope, id, { lock });
     if (!document) throw new PurchaseXmlError('PURCHASE_XML_DOCUMENT_NOT_FOUND');
@@ -387,6 +413,8 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       costVisible,
       readyToConfirm: prepared.unmatched.length === 0 && prepared.lotMissing.size === 0,
       previewHash: prepared.previewHash,
+      manualReceiptsInReview: prepared.inReview.visible,
+      hiddenManualReceiptsInReview: prepared.inReview.hidden,
     };
   }
 
@@ -505,9 +533,10 @@ export class PurchaseXmlEntryService<Tx = unknown> {
         receivedDocumentId: document.id, accessKey: document.accessKey, xmlSha256: document.xmlFile!.sha256, purchaseOrderId: order?.id ?? null,
         supplierPartyId: supplier.partyId, locationId: location.id, header: parsed.header, lines, unmatchedItems: unmatched, divergences,
       });
+      const inReview = mode === 'preview' ? await this.manualReceiptsInReview(tx, ctx, document.id, order?.id ?? null) : { visible: [], hidden: 0 };
       return {
         document, xmlSha256: document.xmlFile!.sha256, items: parsed.items, header: parsed.header, supplier, order, location, receiptId, suggestions, choices, lines,
-        unmatched, lotMissing, divergences, positions, previewHash,
+        unmatched, lotMissing, divergences, positions, previewHash, inReview,
       };
     });
   }

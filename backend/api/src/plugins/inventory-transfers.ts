@@ -5,6 +5,7 @@ import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-wr
 import { successResponse } from '../core/responses.js';
 import { INVENTORY_LEDGER_ERROR_CODES, canViewInventoryCost, inventoryLedgerErrorStatus } from '../inventory/ledger/index.js';
 import { INVENTORY_TRANSFER_ERROR_CODES, InventoryTransferService, inventoryTransferErrorStatus, postgresTransferBackend } from '../inventory/transfers/index.js';
+import { blindPreviewLine, blindScopeFor, withBlindShortage } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -12,6 +13,7 @@ import type { AccessAction } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { InventoryActorContext } from '../inventory/locations/index.js';
 import type { InventoryScope, InventoryTransferBackend, Transfer, TransferPreview } from '../inventory/transfers/index.js';
+import type { BlindScope } from './inventory-blind-count.js';
 
 /**
  * F5-B4: transferência entre depósitos (ADR-0007 §2.9 (e), §2.10).
@@ -27,6 +29,8 @@ import type { InventoryScope, InventoryTransferBackend, Transfer, TransferPrevie
  * `preValidation`) → zod (400) → unidade do usuário (os DOIS depósitos ao alcance; fora → 404, igual ao inexistente) →
  * serviço numa transação da empresa, com a trilha na MESMA transação. Valor (estimado e real) só para quem pode ver custo
  * (R-F5-08); os outros recebem só quantidade e `costVisible: false`.
+ * FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe a prévia sem o disponível da linha em contagem
+ * e o 409 de falta de estoque da conclusão sem o número (`inventory-blind-count.ts`).
  * Junção: `app.ts` chama `registerInventoryTransferRoutes(app, …)` depois de `registerAccessControl` e de
  * `registerAuditTrailRoutes`.
  */
@@ -116,12 +120,12 @@ const schemas = {
   },
   preview: {
     tags, security, params, summary: 'Prévia da transferência',
-    description: 'Exige estoque: criar. Disponível na origem agora e valor ESTIMADO ao custo médio (fora do previewHash; uma venda no meio não invalida a prévia).',
+    description: 'Exige estoque: criar. Disponível na origem agora e valor ESTIMADO ao custo médio (fora do previewHash; uma venda no meio não invalida a prévia). FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe a linha do produto em contagem na origem SEM availableQtyMilli e sufficient (e sem o estimado quando a contagem é na empresa), com blindCount: true na linha e blindCountActive: true na resposta; o previewHash não muda.',
     response: { ...read, 404: E404, 409: E409 },
   },
   complete: {
     tags, security, params, summary: 'Conclui a transferência',
-    description: 'Corpo { idempotencyKey, previewHash }. Saída e entrada na MESMA transação, pelo mesmo valor; lote e validade acompanham; sem saldo, 409 e nada é gravado. Exige estoque: criar.',
+    description: 'Corpo { idempotencyKey, previewHash }. Saída e entrada na MESMA transação, pelo mesmo valor; lote e validade acompanham; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
     response: write,
   },
   cancel: { tags, security, params, summary: 'Cancela o rascunho', description: 'Corpo { reason, idempotencyKey? }. Só rascunho. Exige estoque: excluir.', response: write },
@@ -144,12 +148,20 @@ function transferView(transfer: Transfer, canCost: boolean) {
   return canCost ? { ...rest, completedValueCents } : rest;
 }
 
-function previewView(preview: TransferPreview, canCost: boolean) {
+/**
+ * FIX-O13B (R2-M-02, a): na prévia de quem não aprova inventário, a linha do produto em contagem cega na ORIGEM vem sem o
+ * disponível e sem "suficiente"; em contagem na empresa, sem o estimado — e então o total estimado some também (a soma sem a
+ * linha seria a pista). O previewHash não muda: cobre só o que a pessoa decide.
+ */
+function previewView(preview: TransferPreview, canCost: boolean, blind: BlindScope) {
+  const lines = preview.lines.map(({ estimatedValueCents, ...line }) => blindPreviewLine(canCost ? { ...line, estimatedValueCents } : line, preview.transfer.fromLocationId, blind));
+  const companyHidden = lines.some((line) => line.company);
   return {
     transfer: transferView(preview.transfer, canCost),
     previewHash: preview.previewHash,
-    lines: preview.lines.map(({ estimatedValueCents, ...line }) => (canCost ? { ...line, estimatedValueCents } : line)),
-    ...(canCost ? { estimatedValueCents: preview.estimatedValueCents, estimated: true } : { cost: 'custo: sem permissão' }),
+    lines: lines.map((line) => line.line),
+    ...(canCost ? { ...(companyHidden ? {} : { estimatedValueCents: preview.estimatedValueCents }), estimated: true } : { cost: 'custo: sem permissão' }),
+    ...(lines.some((line) => line.location || line.company) ? { blindCountActive: true } : {}),
   };
 }
 
@@ -179,6 +191,9 @@ export async function registerInventoryTransferRoutes(app: FastifyInstance, depe
     const ids = new Set(locations.filter((location) => unitAllowed(request, session, permission, location.businessUnitId)).map((location) => location.id));
     return { ids, visible: (locationId: string) => ids.has(locationId.toLowerCase()) };
   };
+  /** FIX-O13B (R2-M-02): o recorte da contagem cega de quem pede (todos os depósitos da empresa), numa transação curta. */
+  const blindOf = (request: FastifyRequest, session: Session) => backend.transaction(session.scope, async (tx) =>
+    blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.ledgerRepository.allLocations(tx, session.scope)).map((location) => location.id)));
 
   app.get('/api/inventory/v2/transfers', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
@@ -216,7 +231,9 @@ export async function registerInventoryTransferRoutes(app: FastifyInstance, depe
     const { id } = idParams.parse(request.params ?? {});
     const canCost = await costVisible(request, 'create');
     const { visible } = await visibility(request, session, 'workspace:data:write');
-    return successResponse({ ...previewView(await service.preview(session.scope, id, { visible }), canCost), costVisible: canCost }, request.id);
+    const preview = await service.preview(session.scope, id, { visible });
+    // Lido DEPOIS da prévia: uma contagem aberta até aqui já esconde.
+    return successResponse({ ...previewView(preview, canCost, await blindOf(request, session)), costVisible: canCost }, request.id);
   });
 
   app.post('/api/inventory/v2/transfers/:id/complete', { schema: schemas.complete, preValidation: accessFirst('create') }, async (request, reply) => {
@@ -225,7 +242,8 @@ export async function registerInventoryTransferRoutes(app: FastifyInstance, depe
     const body = completeBody.parse(request.body ?? {});
     const canCost = await costVisible(request, 'create');
     const { visible } = await visibility(request, session, 'workspace:data:write');
-    const result = await service.complete(contextOf(request, session), id, { previewHash: body.previewHash, idempotencyKey: body.idempotencyKey }, { visible });
+    const result = await withBlindShortage(() => service.complete(contextOf(request, session), id, { previewHash: body.previewHash, idempotencyKey: body.idempotencyKey }, { visible }),
+      () => blindOf(request, session));
     return reply.status(result.replayed ? 200 : 201).send(successResponse({
       transfer: transferView(result.transfer, canCost),
       movements: result.movements.map(({ valueCents, ...movement }) => (canCost ? { ...movement, valueCents } : movement)),

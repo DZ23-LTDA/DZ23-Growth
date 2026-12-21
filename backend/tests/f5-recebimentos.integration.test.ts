@@ -443,7 +443,7 @@ describeWithDatabase('F5-C2: recebimento de compra no PostgreSQL (duas conexões
     await admin.query('BEGIN');
     try {
       // Junção F5 onda 4 (C3): o down/ da 000700 (FK para o recebimento, coluna e CHECK da linha) roda antes.
-      expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);
+      expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);
       for (const table of RECEIPT_TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       for (const table of RECEIPT_TABLES) await admin.query(`DELETE FROM public.${table}`);
       for (const table of RECEIPT_TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
