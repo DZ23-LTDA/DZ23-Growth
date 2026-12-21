@@ -27,11 +27,16 @@ import type { AccessService } from '../access-control/access.service.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { AuditActorNameResolver, AuditTrailRouteDependencies } from '../routes/audit-trail/audit-trail.handlers.js';
 
+/** FIX-O16A (T-O15-01): a conferência diária de saldo também esconde os números na contagem cega (descrição do OpenAPI). */
+const AUDIT_BLIND_RECONCILIATION_NOTE = ' FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource '
+  + 'inventory_item_stock): sem found, expected e difference e sem o "diverge em N" dos registros antigos; o nível de valor não muda.';
+
 /** FIX-O15A (R4-B-04): o que muda no item da trilha durante a contagem cega (descrição do OpenAPI). */
 const AUDIT_BLIND_COUNT_NOTE = 'FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) '
   + 'cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem '
   + 'inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros '
-  + 'eventos não mudam e não trazem o campo.';
+  + 'eventos não mudam e não trazem o campo.'
+  + AUDIT_BLIND_RECONCILIATION_NOTE;
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -163,7 +168,7 @@ export async function registerAuditTrailRoutes(
       tags: ['Audit'],
       summary: 'Exporta a trilha de auditoria em CSV, no máximo 366 dias por arquivo (exige audit.view)',
       description: 'FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa '
-        + 'sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve.',
+        + 'sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve.' + AUDIT_BLIND_RECONCILIATION_NOTE,
       security: [{ bearerAuth: [] }],
     },
     config: {

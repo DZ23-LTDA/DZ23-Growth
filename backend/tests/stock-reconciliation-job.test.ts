@@ -4,9 +4,11 @@ import {
   INVENTORY_RECONCILIATION_JOB, InMemoryInventoryReconciliationSource, PostgresInventoryReconciliationSource, InMemoryStockLedgerRepository, InventoryReconciliationDivergentError, StockLedgerService,
   createInventoryReconciliationJob, findDivergences, runInventoryReconciliation,
 } from '../api/src/inventory/ledger/index.js';
+import { reconciliationAuditEvent } from '../api/src/inventory/ledger/stock-reconciliation.job.js';
 import { isFinanceJobDegraded } from '../api/src/scheduler/finance-job-degraded.js';
 
 import type { DatabaseService } from '../api/src/database/index.js';
+import type { ReconciliationDivergence } from '../api/src/inventory/ledger/stock-reconciliation.job.js';
 import type { FinanceJobContext } from '../api/src/scheduler/finance-worker.runtime.js';
 
 /*
@@ -103,6 +105,30 @@ describe('conferencia-estoque', () => {
     expect(statements[0]).toContain('dz23.tenant_id');
     expect(statements.join('\n')).not.toMatch(/INSERT|UPDATE|DELETE/u);
     expect(snapshot).toEqual({ company: [], units: [], balances: [], ledgerByProduct: [], ledgerByBalance: [], activeReservations: [], openBlocks: [] });
+  });
+
+  it('FIX-O16A (T-O15-01): a trilha dos níveis de QUANTIDADE não leva número no resumo; `after` guarda found/expected/difference', () => {
+    const where = { productId: P, locationId: MAIN, lotId: null };
+    const quantity = [
+      { level: 'empresa_x_depositos', productId: P, found: '37.000', expected: '36.000', difference: '1.000' },
+      { level: 'unidade_x_depositos', productId: P, businessUnitId: UNIT, found: '2.000', expected: '0.000', difference: '2.000' },
+      { level: 'empresa_x_razao_quantidade', productId: P, found: '5.000', expected: '4.000', difference: '1.000' },
+      { level: 'deposito_x_razao', ...where, found: '37.000', expected: '0.000', difference: '37.000' },
+      { level: 'reservado_x_reservas', ...where, found: '1.000', expected: '0.000', difference: '1.000' },
+      { level: 'bloqueado_x_bloqueios', ...where, found: '0.000', expected: '0.003', difference: '-0.003' },
+    ] satisfies ReconciliationDivergence[];
+    for (const divergence of quantity) {
+      const event = reconciliationAuditEvent(divergence);
+      expect(event.summary, divergence.level).toBe(`Conferência do estoque: ${divergence.level} — a quantidade não bate. Nada foi corrigido.`);
+      expect(event.summary, divergence.level).not.toMatch(/\d|diverge em/u);
+      expect(event).toMatchObject({ action: 'inventory.reconciliation.divergent', resource: 'inventory_item_stock', recordId: P });
+      // Dono e quem aprova inventário continuam vendo os números no campo estruturado.
+      expect(event.after, divergence.level).toEqual({ ...divergence });
+    }
+    // Nível de VALOR: como já era (sem número no resumo; centavos em chaves `*Cents`).
+    const value = reconciliationAuditEvent({ level: 'empresa_x_razao_valor', productId: P, found: '500', expected: '400', difference: '100' });
+    expect(value.summary).toBe('Conferência do estoque: empresa_x_razao_valor — o valor do estoque não bate com o razão. Nada foi corrigido.');
+    expect(value.after).toEqual({ level: 'empresa_x_razao_valor', productId: P, foundCents: '500', expectedCents: '400', differenceCents: '100' });
   });
 
   it('erro isolado por empresa: a que falha não impede as outras', async () => {

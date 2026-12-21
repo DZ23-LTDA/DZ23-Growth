@@ -160,7 +160,7 @@ async function buildReturns() {
   const audit: AuditSink = { record: async (_request, event) => { events.push(event); } };
   const context = await buildTestApp({}, { ...accessTestMemberData(), purchaseReturns: { backend: f.returnsBackend, audit, now: f.now } });
   await context.app.ready();
-  vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => RETURN_ACCESS[request.actor?.id ?? ''] ?? APPROVER);
+  vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request) => RETURN_ACCESS[request.actor?.id ?? ''] ?? grant([]));
   fixtures.push({ close: () => context.close() });
   const send = (actor: string, method: HttpMethod, url: string, payload?: unknown) =>
     sendAs(context.app, actor, { method, url, ...(payload === undefined ? {} : { payload }) });
@@ -203,6 +203,12 @@ describe('FIX-O15B R4-B-02 (Ruling R-O15B-01): devolução de compra durante a c
     expect(data(other).purchaseReturn).toMatchObject({ valueCents: 1200 });
   });
 
+  it('T-O15-03: ator fora do mapa de acesso falha fechado (sem permissão, 403), nunca vira aprovador por padrão', async () => {
+    const { send, receipt } = await buildReturns();
+    const lines = [{ receiptLineId: receipt.lines[0]!.id, qtyMilli: 1_000 }];
+    const unmapped = await send('contador-1', 'POST', '/api/purchases/returns', { receiptId: receipt.id, lines, previewHash: 'a'.repeat(64), idempotencyKey: KEY('fora-do-mapa') });
+    expect(unmapped.statusCode, unmapped.body).toBe(403);
+  });
   it('403 e 404 continuam antes do 409: quem não aprova compras recebe 403; recebimento inexistente recebe 404', async () => {
     const { send, setBlind, receipt } = await buildReturns();
     setBlind([{ locationId: P.location, productIds: null }]);

@@ -245,7 +245,10 @@ export function isValueLevel(level: ReconciliationLevel): boolean {
 /**
  * A trilha de uma divergência. FIX-F5-O3 (M6, R-F5-08): nos níveis de VALOR o valor vai em chaves `*Cents` (o corte de custo
  * da trilha tira para quem não pode ver custo, inclusive no histórico do registro) e o resumo NÃO leva número (o resumo sai
- * na lista e no CSV para quem vê a área do estoque). Nos níveis de quantidade, como antes.
+ * na lista e no CSV para quem vê a área do estoque). FIX-O16A (T-O15-01): nos níveis de QUANTIDADE o resumo também sai sem
+ * número (antes "diverge em N" mostrava a quantidade contada às cegas); `found`/`expected`/`difference` ficam em `after`
+ * (o dono e quem aprova inventário conferem por eles) e a leitura da trilha corta essas chaves durante a contagem cega
+ * (`audit-trail/audit-visibility.ts`, `auditEventForBlindCount`).
  */
 export function reconciliationAuditEvent(divergence: ReconciliationDivergence): LedgerAuditEvent {
   const base = { action: 'inventory.reconciliation.divergent', resource: 'inventory_item_stock', recordId: divergence.productId };
@@ -257,7 +260,7 @@ export function reconciliationAuditEvent(divergence: ReconciliationDivergence): 
       after: { ...where, foundCents: found, expectedCents: expected, differenceCents: difference },
     };
   }
-  return { ...base, summary: `Conferência do estoque: ${divergence.level} diverge em ${divergence.difference}. Nada foi corrigido.`, after: { ...divergence } };
+  return { ...base, summary: `Conferência do estoque: ${divergence.level} — a quantidade não bate. Nada foi corrigido.`, after: { ...divergence } };
 }
 
 /** Confere UMA empresa: grava a trilha de cada divergência (sem corrigir) e devolve o relatório. */

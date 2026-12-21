@@ -74,7 +74,14 @@ export class DashboardService {
   }
 
   async summary(query: DashboardQuery, access: DashboardAccess = new Set(dashboardResources)): Promise<DashboardSummary> {
-    const resources = await Promise.all(dashboardResources.map((resource) => this.load(query, resource, access)));
+    const loaded = await Promise.all(dashboardResources.map((resource) => this.load(query, resource, access)));
+    // JUNÇÃO O15 (O15D): o "hoje" das tarefas é o dia da EMPRESA (fuso dela), não o dia UTC (21h-24h de Brasília já era amanhã).
+    // FIX-O16B (observação 3 da revisão 5): sem o fuso lido, o conjunto de tarefas também fica indisponível no painel
+    // (`availability`, `datasets` e métrica), não só o bloco de tarefas do Início.
+    const day = loaded.find((result) => result.resource === 'tasks')?.available ? await this.businessDay(query) : undefined;
+    const resources = loaded.map((result): ResourceResult => result.resource === 'tasks' && result.available && day === undefined
+      ? { resource: result.resource, records: [], available: false }
+      : result);
     const byResource = new Map(resources.map((result) => [result.resource, result]));
     const customers = this.inPeriod(byResource.get('customers')?.records ?? [], query, 'created');
     const opportunities = byResource.get('opportunities')?.records ?? [];
@@ -114,8 +121,6 @@ export class DashboardService {
       .filter((item): item is DashboardActivity => item !== undefined)
       .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || left.id.localeCompare(right.id));
     const offset = (query.page - 1) * query.pageSize;
-    // JUNÇÃO O15 (O15D): o "hoje" das tarefas é o dia da EMPRESA (fuso dela), não o dia UTC (21h-24h de Brasília já era amanhã).
-    const day = byResource.get('tasks')?.available ? await this.businessDay(query) : undefined;
     const attention = attentionItems(tasks, ledger, automations, this.now(), day);
     // Vencidas além das listadas (até 200) entram no total da atenção, sem item.
     const hiddenOverdue = ledger ? Math.max(0, ledger.overdueReceivablesTotal - ledger.overdueReceivables.length) : 0;
@@ -424,7 +429,10 @@ function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapsh
     // JUNÇÃO O15 (O15D): prazo de data pura só vence depois do dia da empresa (não à meia-noite UTC, 21h de Brasília); sem o
     // fuso lido, a tarefa de data pura não entra na atenção (nunca "atrasada" no dia errado).
     if (DATE_ONLY.test(string(record, ...TASK_DUE_KEYS)) && (day === undefined || !taskOverdue(record, now, day))) return [];
-    const days = overdueDays(dueAt, nowMs);
+    // FIX-O16B (T-O15-02): data pura conta dias de CALENDÁRIO da empresa (hoje da empresa − dia do prazo, no mínimo 1); só o
+    // prazo com horário (instante) segue contado pelo instante.
+    const rawDue = string(record, ...TASK_DUE_KEYS);
+    const days = DATE_ONLY.test(rawDue) && day !== undefined ? Math.max(1, calendarDaysBetween(rawDue, day.today)) : overdueDays(dueAt, nowMs);
     return [{
       id: `overdue_task:${record.id}`, kind: 'overdue_task', severity: days >= 7 ? 'critical' : days >= 2 ? 'high' : 'medium',
       title: string(record, 'title', 'name') || 'Tarefa sem título', description: `Tarefa atrasada há ${days} ${days === 1 ? 'dia' : 'dias'}.`,
@@ -477,6 +485,11 @@ function nullableDate(record: DashboardRecord, ...keys: string[]): string | null
 
 function nullableString(record: DashboardRecord, ...keys: string[]): string | null {
   return string(record, ...keys) || null;
+}
+
+/** Dias de calendário entre duas datas AAAA-MM-DD (sem relógio, sem fuso: as duas já estão no calendário da empresa). */
+function calendarDaysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`)) / 86_400_000);
 }
 
 function overdueDays(dueAt: number, now: number): number {

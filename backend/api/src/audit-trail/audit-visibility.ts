@@ -212,24 +212,70 @@ export const NO_AUDIT_BLIND_SCOPE: AuditBlindScope = Object.freeze({ active: fal
 /** Falha FECHADA (sem a porta ou erro ao ler as contagens): para quem não aprova, toda quantidade do recorte some. */
 export const HIDE_ALL_AUDIT_BLIND_SCOPE: AuditBlindScope = Object.freeze({ active: true, hidesCompany: () => true });
 
-/** Recursos da trilha com quantidade de estoque que a contagem cega esconde na leitura. */
-const BLIND_QUANTITY_AUDIT_RESOURCES: ReadonlySet<string> = new Set(['inventory_lot_expiry_alerts']);
-const isBlindQuantityKey = (key: string) => normalizeKey(key) === 'onhandmilli';
-
-/** O evento deste recurso pode carregar quantidade que a contagem cega esconde? */
-export function auditResourceHasBlindQuantity(resource: string): boolean {
-  return BLIND_QUANTITY_AUDIT_RESOURCES.has(resource);
+/**
+ * Recursos da trilha com quantidade de estoque que a contagem cega esconde na leitura, com as chaves (normalizadas, exatas)
+ * e o tratamento do resumo de cada um.
+ *   - `inventory_lot_expiry_alerts` (FIX-O15A): `onHandMilli`; resumo antigo ", com N em estoque".
+ *   - `inventory_item_stock` (FIX-O16A, T-O15-01): a conferência diária de saldo grava `found`/`expected`/`difference` (nos
+ *     níveis de quantidade) e os registros antigos traziam "diverge em N" no resumo. As chaves `*Cents` dos níveis de VALOR não
+ *     são da contagem cega (o corte de custo cuida delas); evento sem nada a cortar sai como gravado.
+ */
+interface BlindQuantityRule {
+  keys: ReadonlySet<string>;
+  /** O resumo sem a quantidade (registros antigos). */
+  summary(summary: string): string;
+  /** Evento sem chave de quantidade e com o resumo intacto sai como gravado (sem `blindCount`). */
+  onlyWhenSomethingHidden: boolean;
 }
 
 /** Registros antigos: ", com 12,000 em estoque" no fim do resumo (formato BR, milhar com ponto). */
 const LEGACY_QUANTITY_SUFFIX = /,\s*com\s+-?[\d.]+(?:,\d+)?\s+em\s+estoque(?=\.?\s*$)/u;
 const ANY_QUANTITY_IN_STOCK = /\d[\d.,]*\s+em\s+estoque/u;
 const BLIND_GENERIC_SUMMARY = 'Alerta de validade de lote (quantidade oculta durante a contagem cega).';
+/** Registros antigos da conferência: "deposito_x_razao diverge em 37.000." (também com sinal e milhar). */
+const LEGACY_RECONCILIATION_DIFFERENCE = /\s+diverge\s+em\s+[-+]?\d(?:[\d.,]*\d)?/u;
+const RECONCILIATION_GENERIC_SUMMARY = 'Conferência do estoque: a quantidade não bate (oculta durante a contagem cega). Nada foi corrigido.';
 
-function stripBlindQuantity(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripBlindQuantity);
+const BLIND_QUANTITY_RULES: Readonly<Record<string, BlindQuantityRule>> = Object.freeze({
+  inventory_lot_expiry_alerts: {
+    keys: new Set(['onhandmilli']),
+    summary: (summary: string) => {
+      const stripped = summary.replace(LEGACY_QUANTITY_SUFFIX, '');
+      return ANY_QUANTITY_IN_STOCK.test(stripped) ? BLIND_GENERIC_SUMMARY : stripped;
+    },
+    onlyWhenSomethingHidden: false,
+  },
+  inventory_item_stock: {
+    keys: new Set(['found', 'expected', 'difference']),
+    summary: (summary: string) => {
+      const stripped = summary.replace(LEGACY_RECONCILIATION_DIFFERENCE, ' — a quantidade não bate');
+      // Sobrou número (forma inesperada): resumo genérico, sem nada do registro.
+      return /\d/u.test(stripped) ? RECONCILIATION_GENERIC_SUMMARY : stripped;
+    },
+    onlyWhenSomethingHidden: true,
+  },
+});
+
+const blindRuleOf = (resource: string): BlindQuantityRule | undefined =>
+  (Object.hasOwn(BLIND_QUANTITY_RULES, resource) ? BLIND_QUANTITY_RULES[resource] : undefined);
+
+/** O evento deste recurso pode carregar quantidade que a contagem cega esconde? */
+export function auditResourceHasBlindQuantity(resource: string): boolean {
+  return blindRuleOf(resource) !== undefined;
+}
+
+function stripBlindQuantity(value: unknown, keys: ReadonlySet<string>): unknown {
+  if (Array.isArray(value)) return value.map((inner) => stripBlindQuantity(inner, keys));
   if (value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => !isBlindQuantityKey(key)).map(([key, inner]) => [key, stripBlindQuantity(inner)]));
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => !keys.has(normalizeKey(key)))
+    .map(([key, inner]) => [key, stripBlindQuantity(inner, keys)]));
+}
+
+/** Há chave de quantidade em algum nível (também dentro de objeto ou lista)? */
+function hasBlindKey(value: unknown, keys: ReadonlySet<string>): boolean {
+  if (Array.isArray(value)) return value.some((inner) => hasBlindKey(inner, keys));
+  if (value === null || typeof value !== 'object') return false;
+  return Object.entries(value as Record<string, unknown>).some(([key, inner]) => keys.has(normalizeKey(key)) || hasBlindKey(inner, keys));
 }
 
 /** O produto do evento (`changes.productId`, depois ou antes); ausente = desconhecido. */
@@ -242,18 +288,20 @@ function productOf(changes: Record<string, [unknown, unknown]> | null): string |
 
 /**
  * O evento como quem lê pode ver durante a contagem cega. Recurso sem quantidade, recorte inativo (`NO_AUDIT_BLIND_SCOPE`) ou
- * produto fora da contagem: o mesmo objeto. Produto em contagem (ou evento sem produto: falha fechada): resumo sem a
- * quantidade, `changes` sem `onHandMilli` e `blindCount: true`.
+ * produto fora da contagem: o mesmo objeto. Produto em contagem na EMPRESA (`hidesCompany`; ou evento sem produto: falha
+ * fechada): resumo sem a quantidade, `changes` sem as chaves de quantidade do recurso (também dentro de objeto) e
+ * `blindCount: true`. Na conferência de saldo, evento sem nada a esconder (nível de valor) sai como gravado.
  */
 export function auditEventForBlindCount<T extends { resource: string; summary: string; changes: Record<string, [unknown, unknown]> | null }>(
   event: T, blind: AuditBlindScope): T | (T & { blindCount: true }) {
-  if (!blind.active || !auditResourceHasBlindQuantity(event.resource)) return event;
+  const rule = blindRuleOf(event.resource);
+  if (!blind.active || rule === undefined) return event;
   const productId = productOf(event.changes);
   if (productId !== null && !blind.hidesCompany(productId)) return event;
-  const stripped = event.summary.replace(LEGACY_QUANTITY_SUFFIX, '');
-  const summary = ANY_QUANTITY_IN_STOCK.test(stripped) ? BLIND_GENERIC_SUMMARY : stripped;
-  const changes = event.changes === null ? null : Object.fromEntries(Object.entries(event.changes).filter(([key]) => !isBlindQuantityKey(key))
-    .map(([key, pair]) => [key, [stripBlindQuantity(pair[0]), stripBlindQuantity(pair[1])]])) as Record<string, [unknown, unknown]>;
+  const summary = rule.summary(event.summary);
+  if (rule.onlyWhenSomethingHidden && summary === event.summary && !hasBlindKey(event.changes, rule.keys)) return event;
+  const changes = event.changes === null ? null : Object.fromEntries(Object.entries(event.changes).filter(([key]) => !rule.keys.has(normalizeKey(key)))
+    .map(([key, pair]) => [key, [stripBlindQuantity(pair[0], rule.keys), stripBlindQuantity(pair[1], rule.keys)]])) as Record<string, [unknown, unknown]>;
   return { ...event, summary, changes, blindCount: true };
 }
 

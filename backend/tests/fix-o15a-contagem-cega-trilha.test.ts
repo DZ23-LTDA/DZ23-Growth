@@ -249,9 +249,145 @@ describe('FIX-O15A (R4-B-04): leitura da trilha durante a contagem cega', () => 
     expect(csv).toMatch(/1\.234,500 em estoque/u);
   });
 
+  it('FIX-O16A: a falha fechada também vale para a conferência de saldo (sem a porta ou com erro: nada de found/expected)', async () => {
+    for (const source of [null, { calls: 0, scope: new Error('banco fora SINTETICO') }]) {
+      const response = await handleListAuditTrail(request('u-contador'), dependencies(source, RECONCILIATION_EVENTS)) as unknown as { data: { items: Item[] } };
+      for (const item of response.data.items) {
+        expect(item.summary, item.id).not.toMatch(/diverge em|\d/u);
+        for (const key of ['found', 'expected', 'difference']) expect(item.changes, item.id).not.toHaveProperty(key);
+      }
+    }
+  });
+
   it('o plugin da trilha liga a porta das contagens cegas no Postgres (postgresCompanyBlindCounts)', () => {
     const plugin = readFileSync(new URL('../api/src/plugins/audit-trail.ts', import.meta.url), 'utf8');
     expect(plugin).toMatch(/postgresCompanyBlindCounts\(/u);
     expect(plugin).toMatch(/new AuditViewAccess\([^)]*,/u);
+  });
+});
+
+/*
+ * FIX-O16A (T-O15-01 da triagem O15, R5-B-01 da revisão independente 5): a conferência diária de saldo (`inventory_item_stock`,
+ * `inventory.reconciliation.divergent`) gravava `found`/`expected`/`difference` (quantidade contada) e o resumo "diverge em N".
+ * Na LEITURA, para quem não aprova inventário, com o produto em contagem cega em qualquer depósito da empresa (`hidesCompany`):
+ * sem essas três chaves (também dentro de objeto), sem o "diverge em N" dos registros antigos, com `blindCount: true`. Os
+ * níveis de valor (`*Cents`) e o produto fora da contagem saem como gravados. Dados SINTETICOS.
+ */
+const LEGACY_RECONCILIATION = 'Conferência do estoque: deposito_x_razao diverge em 37.000. Nada foi corrigido.';
+const CLEAN_RECONCILIATION = 'Conferência do estoque: deposito_x_razao — a quantidade não bate. Nada foi corrigido.';
+const NEW_RECONCILIATION = 'Conferência do estoque: empresa_x_depositos — a quantidade não bate. Nada foi corrigido.';
+const VALUE_RECONCILIATION = 'Conferência do estoque: empresa_x_razao_valor — o valor do estoque não bate com o razão. Nada foi corrigido.';
+
+function reconciliation(id: string, summary: string, after: Record<string, unknown>): AuditTrailListedEvent {
+  const occurredAt = new Date(`2027-01-0${(id.length % 8) + 1}T10:00:00.000Z`);
+  return {
+    id, tenantId: TENANT, companyId: COMPANY, actorId: 'sistema:conferencia-estoque', actorKind: 'system', action: 'inventory.reconciliation.divergent',
+    resource: 'inventory_item_stock', recordId: typeof after.productId === 'string' ? after.productId : 'sem-produto', summary,
+    changes: Object.fromEntries(Object.entries(after).map(([key, value]) => [key, [null, value]])),
+    requestId: null, ipHash: null, occurredAt, cursor: { occurredAt: occurredAt.toISOString(), id },
+  } as unknown as AuditTrailListedEvent;
+}
+
+const RECONCILIATION_EVENTS: AuditTrailListedEvent[] = [
+  // Registro ANTIGO, com o número no resumo.
+  reconciliation('r1', LEGACY_RECONCILIATION, { level: 'deposito_x_razao', productId: P, locationId: MAIN, lotId: null, found: '37.000', expected: '0.000', difference: '37.000' }),
+  // Registro novo (sem número no resumo), nível da empresa: o pior caso.
+  reconciliation('r2', NEW_RECONCILIATION, { level: 'empresa_x_depositos', productId: P, found: '40.000', expected: '3.000', difference: '37.000' }),
+  // Nível de VALOR: centavos em `*Cents` (o corte de custo cuida); a contagem cega não mexe.
+  reconciliation('r3', VALUE_RECONCILIATION, { level: 'empresa_x_razao_valor', productId: P, foundCents: '500', expectedCents: '400', differenceCents: '100' }),
+  // Produto fora da contagem: como gravado.
+  reconciliation('r4', 'Conferência do estoque: deposito_x_razao diverge em 1.234,500. Nada foi corrigido.',
+    { level: 'deposito_x_razao', productId: OTHER, locationId: MAIN, lotId: null, found: '1234.500', expected: '0.000', difference: '1234.500' }),
+  // Sem o produto (forma inesperada): falha fechada. Diferença negativa no resumo antigo.
+  reconciliation('r5', 'Conferência do estoque: unidade_x_depositos diverge em -1.000. Nada foi corrigido.',
+    { level: 'unidade_x_depositos', found: '0.000', expected: '1.000', difference: '-1.000' }),
+  // Valor aninhado (forma futura): também sai.
+  reconciliation('r6', NEW_RECONCILIATION, { level: 'empresa_x_depositos', productId: P, detalhe: { found: '40.000', expected: '3.000', difference: '37.000', foundCents: '1' } }),
+];
+
+describe('FIX-O16A (T-O15-01): conferência de saldo na trilha durante a contagem cega', () => {
+  const listAs = async (actorId: string, source: Source | null) =>
+    ((await handleListAuditTrail(request(actorId), dependencies(source, RECONCILIATION_EVENTS))) as unknown as { data: { items: Item[] } }).data.items;
+  const QTY_KEYS = ['found', 'expected', 'difference'];
+
+  it('função pura: produto em contagem → sem found/expected/difference, resumo antigo sem "diverge em N", `blindCount`', () => {
+    const blind = blindScopeOf([{ locationId: MAIN, productIds: [P] }]);
+    const legacy = auditEventForBlindCount({ resource: 'inventory_item_stock', summary: LEGACY_RECONCILIATION, changes: RECONCILIATION_EVENTS[0]!.changes }, blind);
+    expect(legacy).toMatchObject({ summary: CLEAN_RECONCILIATION, blindCount: true });
+    for (const key of QTY_KEYS) expect(legacy.changes).not.toHaveProperty(key);
+    expect(legacy.changes).toMatchObject({ level: [null, 'deposito_x_razao'], productId: [null, P], locationId: [null, MAIN] });
+    // Valor (`*Cents`): a contagem cega não mexe.
+    const value = { resource: 'inventory_item_stock', summary: VALUE_RECONCILIATION, changes: RECONCILIATION_EVENTS[2]!.changes };
+    expect(auditEventForBlindCount(value, blind)).toBe(value);
+    // Produto fora da contagem e recorte inativo: o mesmo objeto.
+    const other = { resource: 'inventory_item_stock', summary: RECONCILIATION_EVENTS[3]!.summary, changes: RECONCILIATION_EVENTS[3]!.changes };
+    expect(auditEventForBlindCount(other, blind)).toBe(other);
+    const mine = { resource: 'inventory_item_stock', summary: LEGACY_RECONCILIATION, changes: RECONCILIATION_EVENTS[0]!.changes };
+    expect(auditEventForBlindCount(mine, NO_AUDIT_BLIND_SCOPE)).toBe(mine);
+    // Falha fechada: milhar e sinal também saem.
+    expect(auditEventForBlindCount(other, HIDE_ALL_AUDIT_BLIND_SCOPE).summary).toBe(CLEAN_RECONCILIATION);
+    expect(auditEventForBlindCount({ ...other, summary: RECONCILIATION_EVENTS[4]!.summary }, HIDE_ALL_AUDIT_BLIND_SCOPE).summary)
+      .toBe('Conferência do estoque: unidade_x_depositos — a quantidade não bate. Nada foi corrigido.');
+  });
+
+  it('Contador com o produto em contagem cega: lista sem a quantidade; valor e produto fora da contagem como gravados', async () => {
+    const source = counting([P]);
+    const items = await listAs('u-contador', source);
+    for (const id of ['r1', 'r2', 'r6']) {
+      const item = itemOf(items, id);
+      expect(item.blindCount, id).toBe(true);
+      expect(item.summary, id).not.toMatch(/\d|diverge em/u);
+      expect(JSON.stringify(item.changes), id).not.toMatch(/"(?:found|expected|difference)"|37\.000|40\.000|3\.000/u);
+    }
+    expect(itemOf(items, 'r1').summary).toBe(CLEAN_RECONCILIATION);
+    expect(itemOf(items, 'r2').summary).toBe(NEW_RECONCILIATION);
+    expect(itemOf(items, 'r1').changes).toMatchObject({ productId: [null, P], level: [null, 'deposito_x_razao'] });
+    // Valor: sem `blindCount`, resumo como gravado.
+    expect(itemOf(items, 'r3')).toMatchObject({ summary: VALUE_RECONCILIATION });
+    expect(itemOf(items, 'r3')).not.toHaveProperty('blindCount');
+    // Produto fora da contagem: tudo como gravado.
+    expect(itemOf(items, 'r4')).toMatchObject({ summary: RECONCILIATION_EVENTS[3]!.summary });
+    expect(itemOf(items, 'r4').changes).toMatchObject({ found: [null, '1234.500'], expected: [null, '0.000'], difference: [null, '1234.500'] });
+    expect(itemOf(items, 'r4')).not.toHaveProperty('blindCount');
+    // Sem produto: falha fechada.
+    expect(itemOf(items, 'r5')).toMatchObject({ summary: 'Conferência do estoque: unidade_x_depositos — a quantidade não bate. Nada foi corrigido.', blindCount: true });
+    for (const key of QTY_KEYS) expect(itemOf(items, 'r5').changes).not.toHaveProperty(key);
+    expect(source.calls).toBe(1);
+  });
+
+  it('o dono e quem aprova inventário veem found/expected/difference e o resumo como gravados; a porta nem é lida', async () => {
+    for (const actor of ['u-dono', 'u-aprovador']) {
+      const source = counting(null);
+      const items = await listAs(actor, source);
+      expect(itemOf(items, 'r1'), actor).toMatchObject({ summary: LEGACY_RECONCILIATION });
+      expect(itemOf(items, 'r1').changes, actor).toMatchObject({ found: [null, '37.000'], expected: [null, '0.000'], difference: [null, '37.000'] });
+      expect(itemOf(items, 'r1'), actor).not.toHaveProperty('blindCount');
+      expect(source.calls, actor).toBe(0);
+    }
+  });
+
+  it('sem contagem cega ativa, o Contador vê a conferência como gravada', async () => {
+    const items = await listAs('u-contador', { calls: 0, scope: NO_AUDIT_BLIND_SCOPE });
+    expect(itemOf(items, 'r1')).toMatchObject({ summary: LEGACY_RECONCILIATION });
+    expect(itemOf(items, 'r1').changes).toHaveProperty('found');
+  });
+
+  it('histórico do registro (recordId = produto) e CSV também saem sem a quantidade para o Contador', async () => {
+    const history = await handleRecordHistory(
+      { ...request('u-contador'), params: { resource: 'inventory_item_stock', recordId: P } } as unknown as FastifyRequest,
+      dependencies(counting([P]), RECONCILIATION_EVENTS),
+    ) as unknown as { data: { items: Item[] } };
+    expect(itemOf(history.data.items, 'r1')).toMatchObject({ summary: CLEAN_RECONCILIATION, blindCount: true });
+    for (const key of QTY_KEYS) expect(itemOf(history.data.items, 'r1').changes).not.toHaveProperty(key);
+
+    let sent: unknown;
+    const reply = { header() { return reply; }, send(body: unknown) { sent = body; return reply; } } as unknown as FastifyReply;
+    await handleExportAuditTrail(request('u-contador', { from: '2027-01-01', to: '2027-01-10' }), reply, dependencies(counting([P]), RECONCILIATION_EVENTS));
+    let csv = '';
+    for await (const chunk of sent as AsyncIterable<string>) csv += chunk;
+    expect(csv).toContain(CLEAN_RECONCILIATION);
+    expect(csv).not.toMatch(/diverge em 37\.000|diverge em -1\.000/u);
+    // Produto fora da contagem: segue como gravado.
+    expect(csv).toMatch(/diverge em 1\.234,500/u);
   });
 });

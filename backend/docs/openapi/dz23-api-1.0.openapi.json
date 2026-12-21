@@ -23181,7 +23181,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "Lista paginada de eventos (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo.",
+        "description": "Lista paginada de eventos (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor não muda.",
         "security": [
           {
             "bearerAuth": []
@@ -23262,7 +23262,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "Eventos do registro (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo.",
+        "description": "Eventos do registro (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor não muda.",
         "parameters": [
           {
             "schema": {
@@ -23365,7 +23365,7 @@
         "tags": [
           "Audit"
         ],
-        "description": "FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve.",
+        "description": "FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve. FIX-O16A (T-O15-01): o mesmo vale para a conferência diária de saldo (resource inventory_item_stock): sem found, expected e difference e sem o \"diverge em N\" dos registros antigos; o nível de valor não muda.",
         "security": [
           {
             "bearerAuth": []
@@ -189788,7 +189788,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Query: receiptId, limit (1 a 100, padrão 50), offset. Mais novas primeiro (created_at, id). partial: true quando o perfil vê só as suas. FIX-O15B (R4-B-02, hipótese (c)): para quem não aprova inventário, a devolução com produto em contagem cega em qualquer depósito da empresa sai sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents (e a linha sem valueCents e costDifferenceCents), com blindCount: true; terminada a contagem, os valores voltam.",
+        "description": "Query: receiptId, limit (1 a 100, padrão 50), offset. Mais novas primeiro (created_at, id). partial: true quando o perfil vê só as suas. FIX-O15B (R4-B-02, hipótese (c)): para quem não aprova inventário, a devolução com produto em contagem cega em qualquer depósito da empresa sai sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents (e a linha sem valueCents e costDifferenceCents), com blindCount: true; terminada a contagem, os valores voltam. R-O15-RB02 (decisão da dona): a baixa da conta a pagar e o crédito do fornecedor gerados pela devolução mostram o valor exato a quem tem acesso ao financeiro, mesmo com o produto em contagem cega em outro depósito, porque isso é regido pela permissão financeira (R-F5-20), não pela contagem cega de estoque.",
         "security": [
           {
             "bearerAuth": []
@@ -189994,7 +189994,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receiptId, lines, reason?, previewHash, idempotencyKey (16 a 128) }. lines: [{ receiptLineId (linha do recebimento confirmado), qtyMilli (milésimos na unidade do estoque) }], cada linha uma vez. Na mesma transação: razão de estoque (um purchase_return por linha, pelo custo da entrada, limitado ao valor em estoque) e título (abatimento na parcela em aberto da conta do recebimento pelo valor efetivo; o resto vira crédito do fornecedor). Mesma chave e corpo → 200 com o mesmo (replayed); outro corpo → 409. FIX-O14A (R3-M-01): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli, com blindCount: true. FIX-O15B (R4-B-02, Ruling R-O15B-01): com contagem cega ativa (aberta, contando ou em revisão) de um produto da devolução no depósito do recebimento, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (depois do 404 e do 403; mensagem pt-BR: a devolução fica parada até a contagem terminar; details { locationId, productIds, blindCount: true }, sem número); a repetição com a mesma chave de uma devolução já confirmada devolve a gravada (200). Quem aprova inventário e o dono seguem normalmente. Com o produto em contagem cega em qualquer depósito da empresa, para quem não aprova inventário, a devolução (201, repetição, GET e lista) sai sem valueCents e costDifferenceCents da linha e sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents do cabeçalho (o valor é limitado ao valor em estoque da empresa), com blindCount: true.",
+        "description": "Corpo { receiptId, lines, reason?, previewHash, idempotencyKey (16 a 128) }. lines: [{ receiptLineId (linha do recebimento confirmado), qtyMilli (milésimos na unidade do estoque) }], cada linha uma vez. Na mesma transação: razão de estoque (um purchase_return por linha, pelo custo da entrada, limitado ao valor em estoque) e título (abatimento na parcela em aberto da conta do recebimento pelo valor efetivo; o resto vira crédito do fornecedor). Mesma chave e corpo → 200 com o mesmo (replayed); outro corpo → 409. FIX-O14A (R3-M-01): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli, com blindCount: true. FIX-O15B (R4-B-02, Ruling R-O15B-01): com contagem cega ativa (aberta, contando ou em revisão) de um produto da devolução no depósito do recebimento, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (depois do 404 e do 403; mensagem pt-BR: a devolução fica parada até a contagem terminar; details { locationId, productIds, blindCount: true }, sem número); a repetição com a mesma chave de uma devolução já confirmada devolve a gravada (200). Quem aprova inventário e o dono seguem normalmente. Com o produto em contagem cega em qualquer depósito da empresa, para quem não aprova inventário, a devolução (201, repetição, GET e lista) sai sem valueCents e costDifferenceCents da linha e sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents do cabeçalho (o valor é limitado ao valor em estoque da empresa), com blindCount: true. R-O15-RB02 (decisão da dona): a baixa da conta a pagar e o crédito do fornecedor gerados pela devolução mostram o valor exato a quem tem acesso ao financeiro, mesmo com o produto em contagem cega em outro depósito, porque isso é regido pela permissão financeira (R-F5-20), não pela contagem cega de estoque.",
         "security": [
           {
             "bearerAuth": []
@@ -190452,7 +190452,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Com as linhas (movimento do razão, valor efetivo e diferença de custo com sinal), o efeito no título e a pendência da nota fiscal. FIX-O15B (R4-B-02, hipótese (c)): para quem não aprova inventário, a devolução com produto em contagem cega em qualquer depósito da empresa sai sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents (e a linha sem valueCents e costDifferenceCents), com blindCount: true; terminada a contagem, os valores voltam.",
+        "description": "Com as linhas (movimento do razão, valor efetivo e diferença de custo com sinal), o efeito no título e a pendência da nota fiscal. FIX-O15B (R4-B-02, hipótese (c)): para quem não aprova inventário, a devolução com produto em contagem cega em qualquer depósito da empresa sai sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents (e a linha sem valueCents e costDifferenceCents), com blindCount: true; terminada a contagem, os valores voltam. R-O15-RB02 (decisão da dona): a baixa da conta a pagar e o crédito do fornecedor gerados pela devolução mostram o valor exato a quem tem acesso ao financeiro, mesmo com o produto em contagem cega em outro depósito, porque isso é regido pela permissão financeira (R-F5-20), não pela contagem cega de estoque.",
         "parameters": [
           {
             "schema": {

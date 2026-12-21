@@ -57,6 +57,21 @@ describe('JUNÇÃO O15 — OpenAPI', () => {
     }
   });
 
+  it('FIX-O16C (T-O15-04, R-O15-RB02): as rotas de devolução documentam que a baixa e o crédito do fornecedor mostram o valor exato a quem acessa o financeiro', () => {
+    const operations = [
+      stored.paths['/api/purchases/returns']?.post,
+      stored.paths['/api/purchases/returns']?.get,
+      stored.paths['/api/purchases/returns/{id}']?.get,
+    ];
+    for (const operation of operations) {
+      const description = operation?.description ?? '';
+      expect(description).toContain('R-O15-RB02');
+      expect(description).toContain('R-F5-20');
+      expect(description).toMatch(/baixa da conta a pagar e o crédito do fornecedor/u);
+      expect(description).toMatch(/valor exato.*acesso ao financeiro/su);
+      expect(description).toMatch(/outro depósito.*permissão financeira/su);
+    }
+  });
   it('a prévia e as leituras da devolução não ganharam o 409 da contagem (só a confirmação recusa)', () => {
     expect(codes409(stored.paths['/api/purchases/returns/preview']?.post)).not.toContain('INVENTORY_COUNT_IN_PROGRESS');
     expect(codes409(stored.paths['/api/purchases/returns/{id}']?.get)).not.toContain('INVENTORY_COUNT_IN_PROGRESS');
