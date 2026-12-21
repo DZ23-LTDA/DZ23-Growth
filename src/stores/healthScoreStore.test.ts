@@ -79,3 +79,55 @@ describe("computeSnapshot: vencida vem do servidor, não do instante UTC (FIX-O1
     expect(score({ tasks: [task("2026-12-21T00:30:00.000Z")] }, "recencia")).toBe(semTarefa - 10);
   });
 });
+
+/**
+ * T-O18-03: "atrasada" por data pura usa o dia da empresa. Empresa em Manaus, 23h30 de 21/12 (= 22/12 03:30Z):
+ * a tarefa com prazo 21/12 ainda não atrasou, embora em Brasília já seja 22/12.
+ */
+describe("computeSnapshot: tarefa atrasada pelo dia da empresa (T-O18-03)", () => {
+  const contact = { id: "p-1", name: "Padaria Sol", status: "Ativo", tags: [], createdAt: "2026-12-15T00:00:00.000Z" };
+  const task = (dueAt: string): Task => ({ id: "t-1", title: "Ligar", owner: "Ana", priority: "Alta", status: "Pendente", clientId: "p-1", dueAt });
+  const recencia = (tasks: Task[], extra: { timeZone?: string; timeZonePending?: boolean } = {}) =>
+    computeSnapshot(contact, DEFAULT_HEALTH_CONFIG, undefined, { tasks, invoices: [], threads: [], columns: [], ...extra })
+      .factors.find((factor) => factor.key === "recencia")?.score ?? 0;
+
+  afterEach(() => vi.useRealTimers());
+
+  it("Manaus, 23h30 de 21/12: prazo 21/12 não atrasa (Brasília já atrasaria)", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-22T03:30:00Z"));
+    const semTarefa = recencia([]);
+    expect(recencia([task("2026-12-21")], { timeZone: "America/Manaus" })).toBe(semTarefa);
+    expect(recencia([task("2026-12-21")], { timeZone: "America/Sao_Paulo" })).toBe(semTarefa - 10);
+  });
+
+  it("Manaus: prazo 21/12 atrasa a partir de 22/12 no relógio de Manaus", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-22T04:30:00Z"));
+    const semTarefa = recencia([]);
+    expect(recencia([task("2026-12-21")], { timeZone: "America/Manaus" })).toBe(semTarefa - 10);
+  });
+
+  it("sem fuso no contexto (sem permissão de configurações): mantém o dia de Brasília", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-22T03:30:00Z"));
+    const semTarefa = recencia([]);
+    expect(recencia([task("2026-12-21")])).toBe(semTarefa - 10);
+  });
+
+  it("fuso ainda carregando: tarefa de data pura não conta; a de horário no passado conta", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-22T03:30:00Z"));
+    const semTarefa = recencia([]);
+    expect(recencia([task("2026-12-21")], { timeZonePending: true })).toBe(semTarefa);
+    expect(recencia([task("2026-12-21T10:00:00.000Z")], { timeZonePending: true })).toBe(semTarefa - 10);
+  });
+
+  it("T-O18-06: data impossível importada nunca atrasa", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-03-05T15:00:00Z"));
+    const semTarefa = recencia([]);
+    expect(recencia([task("2026-02-30")])).toBe(semTarefa);
+    expect(recencia([task("2026-13-45")])).toBe(semTarefa);
+  });
+});

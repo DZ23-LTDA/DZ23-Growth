@@ -397,9 +397,13 @@ describeWithDatabase('junção F5 onda 4: PDV v2 × Vendas × entrada por XML ×
     expect(findDivergences(await new PostgresInventoryReconciliationSource(database).snapshot(A))).toEqual([]);
     // Nenhuma sessão ficou parada com transação aberta.
     // Sessão em transação segura ao menos a trava virtualxid (pg_locks é legível por qualquer papel; o estado no
-    // pg_stat_activity fica oculto para sessões de outro papel).
+    // pg_stat_activity fica oculto para sessões de outro papel). FIX-O19D (T-O18-08): só processo com usuário — o
+    // autovacuum do Postgres também segura trava no banco (a cada minuto) e não é transação deste arquivo. NÃO usar
+    // `backend_type`: ele também fica oculto (NULL) para sessão de outro login, e o filtro esconderia a sessão presa (prova
+    // em evidencias/F05/FIX-O19D, sonda do autovacuum); `usesysid` é visível a qualquer papel e é NULL só nos processos do
+    // servidor (autovacuum, checkpointer...).
     const [open] = await rows<{ n: number }>(`SELECT count(DISTINCT l.pid)::int AS n FROM pg_catalog.pg_locks AS l JOIN pg_catalog.pg_stat_activity AS a ON a.pid = l.pid
-      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid()`);
+      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid() AND a.usesysid IS NOT NULL`);
     expect(open!.n).toBe(0);
     const report = process.env.F5_JUNCAO_O4_REPORT;
     if (report) writeFileSync(report, `${JSON.stringify({ rounds: ROUNDS, done, finalMilli: expected, adjustments }, null, 1)}\n`);
@@ -460,8 +464,10 @@ describeWithDatabase('junção F5 onda 4: PDV v2 × Vendas × entrada por XML ×
   });
 
   it('nenhuma transação deste arquivo ficou aberta no servidor', async () => {
+    // FIX-O19D (T-O18-08): só processo com usuário (o autovacuum também segura trava no banco e tirava o n de 0 por
+    // instantes). `usesysid`, e não `backend_type`, que fica NULL para sessão de outro login (ver o comentário do teste 1).
     const result = await admin.query(`SELECT count(DISTINCT l.pid)::int AS n FROM pg_catalog.pg_locks AS l JOIN pg_catalog.pg_stat_activity AS a ON a.pid = l.pid
-      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid()`);
+      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid() AND a.usesysid IS NOT NULL`);
     expect(result.rows[0]).toEqual({ n: 0 });
   });
 });

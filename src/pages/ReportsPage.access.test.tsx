@@ -4,7 +4,9 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AccessResource } from "../../backend/shared/src/access-control";
+import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
 import { ApiError } from "@/lib/http/ApiError";
+import type { Tenant } from "@/types/tenant";
 
 /**
  * Relatórios por perfil, com o QueryClient REAL do TanStack e os hooks reais de dados (só o acesso
@@ -51,6 +53,9 @@ const task = { id: "t1", title: "Ligar para cliente", owner: "Ana", priority: "A
 taskRows = [task];
 const product = { id: "p1", type: "produto", format: "simples", name: "Farinha", sku: "F1", unit: "UN", salePriceCents: 1_000, fiscal: {}, variants: [], kit: null, active: true, ownerId: "u1", isDemo: false, createdAt: "", updatedAt: "" };
 
+// T-O18-03: o fuso da empresa vem de Dados da empresa (só a rede é trocada; o hook real roda).
+const companyGet = vi.hoisted(() => vi.fn());
+vi.mock("@/services/company-settings.service", () => ({ CompanySettingsApiClient: { get: companyGet } }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-1" } } }) }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/features/modules/workspaceModulesApi", () => ({ useEffectiveModuleActiveMap: () => modules }));
@@ -111,11 +116,15 @@ const CONTADOR: AccessResource[] = ["finance_receivables", "finance_payables", "
 const VENDEDOR: AccessResource[] = ["customers", "products", "sales", "inbox", "tasks", "calendar"];
 const DONO: AccessResource[] = [...FINANCEIRO, ...VENDEDOR, "inventory", "pos", "settings"];
 
+const TENANT: TenantContextValue = { tenant: { company: { id: "empresa-1" } } as Tenant, tenants: [], switchTenant: async () => undefined };
+
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter><ReportsPage /></MemoryRouter>
+      <TenantContext.Provider value={TENANT}>
+        <MemoryRouter><ReportsPage /></MemoryRouter>
+      </TenantContext.Provider>
     </QueryClientProvider>,
   );
 }
@@ -294,6 +303,121 @@ describe("Relatórios por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
       const prazo = linhas[0]!.indexOf("Prazo");
       expect(prazo).toBeGreaterThan(-1);
       expect(linhas.slice(1).map((linha) => linha[prazo])).toEqual(["\"2026-12-21\"", "\"2026-12-21\"", "\"\""]);
+    });
+  });
+
+  /**
+   * T-O18-03: o "hoje" da tarefa atrasada e o dia do prazo exportado são os da EMPRESA (Dados da empresa), não os de
+   * Brasília. Empresa em Manaus, 23h30 de 21/12 (= 22/12 03:30Z): prazo 21/12 ainda não atrasou. Sem `settings.view` o
+   * fuso não é lido e vale Brasília; enquanto o fuso carrega, tarefa de data pura não conta.
+   */
+  describe("T-O18-03: tarefas atrasadas e prazo exportado pelo fuso da empresa", () => {
+    const tarefa = (id: string, dueAt: string) => ({ ...task, id, title: `Tarefa ${id}`, dueAt });
+    const MANAUS_23H30 = "2026-12-22T03:30:00.000Z";
+    const relogio = (iso: string) => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(iso)); };
+    const COM_CONFIG: AccessResource[] = [...VENDEDOR, "settings"];
+    const vendasProntas = async () => {
+      const secao = await screen.findByRole("region", { name: "Vendas" });
+      await within(secao).findByRole("group", { name: "Valor líquido" });
+    };
+    const atrasadas = async () => {
+      await vendasProntas();
+      return (await screen.findAllByText("Atrasadas"))[0]!.parentElement!.querySelector(".text-lg")!.textContent;
+    };
+
+    beforeEach(() => { companyGet.mockReset(); });
+
+    it("Manaus, 23h30 de 21/12: a tarefa com prazo 21/12 não atrasou (o dia de Brasília já é 22/12)", async () => {
+      relogio(MANAUS_23H30);
+      allowed = COM_CONFIG;
+      companyGet.mockResolvedValue({ businessTimezone: "America/Manaus" });
+      taskRows = [tarefa("pura", "2026-12-21")];
+      renderPage();
+      await settled();
+      await waitFor(() => expect(companyGet).toHaveBeenCalled());
+      expect(await atrasadas()).toBe("0");
+      expect(screen.getByText("Tarefas atrasadas").parentElement).toHaveTextContent("0");
+    });
+
+    it("Manaus: a tarefa com prazo 21/12 atrasa quando o relógio de Manaus vira 22/12", async () => {
+      relogio("2026-12-22T04:30:00.000Z");
+      allowed = COM_CONFIG;
+      companyGet.mockResolvedValue({ businessTimezone: "America/Manaus" });
+      taskRows = [tarefa("pura", "2026-12-21")];
+      renderPage();
+      await settled();
+      expect(await atrasadas()).toBe("1");
+    });
+
+    it("sem permissão de configurações o fuso não é lido e vale o dia de Brasília (a mesma conta de antes)", async () => {
+      relogio(MANAUS_23H30);
+      allowed = VENDEDOR;
+      companyGet.mockResolvedValue({ businessTimezone: "America/Manaus" });
+      taskRows = [tarefa("pura", "2026-12-21")];
+      renderPage();
+      await settled();
+      expect(await atrasadas()).toBe("1");
+      expect(companyGet).not.toHaveBeenCalled();
+    });
+
+    it("empresa sem fuso gravado ou leitura com erro: vale Brasília", async () => {
+      relogio(MANAUS_23H30);
+      allowed = COM_CONFIG;
+      companyGet.mockImplementation(async () => { throw new ApiError({ code: "forbidden", httpStatus: 403, message: "Sem permissão" }); });
+      taskRows = [tarefa("pura", "2026-12-21")];
+      renderPage();
+      await settled();
+      await waitFor(() => expect(companyGet).toHaveBeenCalled());
+      expect(await atrasadas()).toBe("1");
+    });
+
+    it("fuso ainda carregando: tarefa de data pura não conta; depois que chega, conta pelo dia da empresa", async () => {
+      relogio(MANAUS_23H30);
+      allowed = COM_CONFIG;
+      let liberar: (valor: { businessTimezone: string }) => void = () => undefined;
+      companyGet.mockImplementation(() => new Promise((resolve) => { liberar = resolve; }));
+      taskRows = [tarefa("pura", "2026-12-21"), tarefa("horario", "2026-12-20T10:00:00.000Z")];
+      renderPage();
+      await settled();
+      // Só a de horário (instante no passado) conta; a de data pura espera o fuso.
+      expect(await atrasadas()).toBe("1");
+      liberar({ businessTimezone: "America/Sao_Paulo" });
+      await waitFor(async () => expect((await screen.findAllByText("Atrasadas"))[0]!.parentElement!.querySelector(".text-lg")!.textContent).toBe("2"));
+    });
+
+    it("a exportação usa o dia da empresa: instante 22/12 03:30Z sai 2026-12-21 em Manaus; data pura fica; instante inválido sai vazio", async () => {
+      relogio(MANAUS_23H30);
+      allowed = COM_CONFIG;
+      companyGet.mockResolvedValue({ businessTimezone: "America/Manaus" });
+      taskRows = [tarefa("instante", "2026-12-22T03:30:00.000Z"), tarefa("pura", "2026-12-21"), tarefa("ruim", "nao-e-data")];
+      const baixados = new Map<string, Blob>();
+      let blobAtual: Blob | null = null;
+      vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => { blobAtual = blob as Blob; return "blob:teste"; });
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { baixados.set(this.download, blobAtual!); });
+      renderPage();
+      await settled();
+      await vendasProntas();
+      await waitFor(() => expect(companyGet).toHaveBeenCalled());
+      // Espera o fuso chegar: a linha do instante só aparece com o dia da empresa.
+      await waitFor(() => expect(screen.getAllByText("2026-12-21").length).toBeGreaterThan(1));
+      const botao = (await screen.findAllByText("Tarefas")).map((titulo) => titulo.parentElement?.querySelector("button")).find(Boolean);
+      fireEvent.click(botao!);
+      const arquivo = baixados.get("tarefas.csv");
+      expect(arquivo).toBeDefined();
+      const texto = await new Promise<string>((resolve) => { const leitor = new FileReader(); leitor.onload = () => resolve(String(leitor.result)); leitor.readAsText(arquivo!); });
+      const linhas = texto.split("\n").map((linha) => linha.split(","));
+      const prazo = linhas[0]!.indexOf("Prazo");
+      expect(linhas.slice(1).map((linha) => linha[prazo])).toEqual(["\"2026-12-21\"", "\"2026-12-21\"", "\"\""]);
+    });
+
+    it("data impossível importada (2026-02-30) nunca conta como atrasada", async () => {
+      relogio("2027-03-05T15:00:00.000Z");
+      allowed = VENDEDOR;
+      taskRows = [tarefa("impossivel", "2026-02-30"), tarefa("absurda", "2026-13-45")];
+      renderPage();
+      await settled();
+      expect(await atrasadas()).toBe("0");
     });
   });
 

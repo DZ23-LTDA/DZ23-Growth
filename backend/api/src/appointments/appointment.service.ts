@@ -352,10 +352,18 @@ export class AppointmentService<Tx> {
 
   /* ---------------------------------------------------------------------------------------------- */
 
-  /** Cria (calendar: criar). Mesma chave + mesmo corpo = o mesmo agendamento (`replayed`). Transação própria, com novas tentativas. */
+  /**
+   * Cria (calendar: criar). Mesma chave + mesmo corpo = o mesmo agendamento (`replayed`). Transação própria, com novas tentativas.
+   * FIX-O19D (T-O18-01): a primeira coisa da transação é a fila da chave (`lockRequestKey`) — as chamadas simultâneas com a
+   * mesma chave esperam a primeira confirmar e caem no replay, em vez de disputar o horário pela exclusão (impasse em laço até
+   * o tempo limite). Fica aqui e não em `createIn`: `createWithin` (OS, já travada em T1 na transação dela) não ganha trava nova.
+   */
   async create(ctx: AppointmentContext, input: CreateAppointmentInput, idempotencyKey: string): Promise<AppointmentResult> {
     const prepared = this.prepareCreate(ctx, input, idempotencyKey);
-    const attempt = () => this.attemptTransaction(ctx, (tx) => this.createIn(tx, ctx, prepared));
+    const attempt = () => this.attemptTransaction(ctx, async (tx) => {
+      await this.repository.lockRequestKey(tx, ctx, prepared.keyHash);
+      return this.createIn(tx, ctx, prepared);
+    });
     return this.withRaces(attempt, ctx, () => prepared.professionalMemberId, prepared.slot, null);
   }
 

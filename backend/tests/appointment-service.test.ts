@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { AppointmentError, createAppointmentService, inMemoryAppointmentBackend } from '../api/src/appointments/index.js';
+import { AppointmentError, InMemoryAppointmentRepository, createAppointmentService, inMemoryAppointmentBackend } from '../api/src/appointments/index.js';
 
-import type { AppointmentContext, CreateAppointmentInput } from '../api/src/appointments/index.js';
+import type { AppointmentContext, AppointmentScope, CreateAppointmentInput, InMemoryAppointmentTx } from '../api/src/appointments/index.js';
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
 
 /*
@@ -387,5 +387,74 @@ describe('FIX-F5-O2 (item 7): repetição da folga e do estado, releitura do con
     expect(warnings).toHaveLength(1);
     expect(warnings[0]!.payload).toEqual({ event: 'appointments.race_conflict_reread_failed', errorCode: '57014', errorName: 'Error' });
     expect(JSON.stringify(warnings)).not.toMatch(/Fulano|pessoal|tecnico-1|statement timeout/u);
+  });
+});
+
+describe('FIX-O19D (T-O18-01): a mesma chave de criação entra em fila antes de gravar o horário', () => {
+  /** Repositório em memória que anota a ordem das chamadas que importam (e o que a trava da chave recebeu). */
+  class RecordingRepository extends InMemoryAppointmentRepository {
+    readonly calls: string[] = [];
+    readonly locks: Array<{ tenantId: string; companyId: string; keyHash: string }> = [];
+    readonly requestKeys: string[] = [];
+
+    override async lockRequestKey(tx: InMemoryAppointmentTx, scope: AppointmentScope, keyHash: string): Promise<void> {
+      this.calls.push('lockRequestKey');
+      this.locks.push({ tenantId: scope.tenantId, companyId: scope.companyId, keyHash });
+      return super.lockRequestKey(tx, scope, keyHash);
+    }
+
+    override async findRequest(tx: InMemoryAppointmentTx, scope: AppointmentScope, keyHash: string) {
+      this.calls.push('findRequest');
+      return super.findRequest(tx, scope, keyHash);
+    }
+
+    override async insertAppointment(tx: InMemoryAppointmentTx, scope: AppointmentScope, row: Parameters<InMemoryAppointmentRepository['insertAppointment']>[2]) {
+      this.calls.push('insertAppointment');
+      return super.insertAppointment(tx, scope, row);
+    }
+
+    override async insertRequest(tx: InMemoryAppointmentTx, scope: AppointmentScope, row: Parameters<InMemoryAppointmentRepository['insertRequest']>[2]) {
+      this.calls.push('insertRequest');
+      this.requestKeys.push(row.keyHash);
+      return super.insertRequest(tx, scope, row);
+    }
+  }
+
+  function recordingFixture() {
+    const repository = new RecordingRepository();
+    const backend = inMemoryAppointmentBackend(repository);
+    repository.addMember(SCOPE, 'tecnico-1');
+    repository.addServiceOrder(SCOPE, { id: ORDER_TEC1, technicianMemberId: 'tecnico-1', vendorMemberId: null });
+    const service = createAppointmentService({ backend, clock: { now: () => new Date('2026-12-13T12:00:00.000Z') } });
+    const ctx: AppointmentContext = { ...SCOPE, actorId: 'atendente-1', requestId: 'req-o19d', ownOnly: false, unitIds: null, audit: async () => undefined };
+    const input: CreateAppointmentInput = { professionalMemberId: 'tecnico-1', startsAt: '2026-12-14T12:00:00.000Z', durationMin: 60, type: 'servico', title: 'Fila da chave SINTETICO' };
+    return { repository, backend, service, ctx, input };
+  }
+
+  it('create trava a chave (inquilino + empresa + hash) antes de ler a chave e de gravar o horário; a repetição também passa pela fila', async () => {
+    const f = recordingFixture();
+    const first = await f.service.create(f.ctx, f.input, 'chave-o19d-fila-0001');
+    // A trava é a PRIMEIRA chamada da transação: antes do replay, da conferência e da gravação do horário.
+    expect(f.repository.calls[0]).toBe('lockRequestKey');
+    expect(f.repository.calls.indexOf('lockRequestKey')).toBeLessThan(f.repository.calls.indexOf('findRequest'));
+    expect(f.repository.calls.indexOf('lockRequestKey')).toBeLessThan(f.repository.calls.indexOf('insertAppointment'));
+    // A trava usa o mesmo hash que a chave gravada (nunca a chave crua) e o escopo da sessão.
+    expect(f.repository.locks).toEqual([{ ...SCOPE, keyHash: f.repository.requestKeys[0] }]);
+    expect(f.repository.locks[0]!.keyHash).toMatch(/^[0-9a-f]{64}$/u);
+
+    f.repository.calls.length = 0;
+    const again = await f.service.create(f.ctx, f.input, 'chave-o19d-fila-0001');
+    expect([again.replayed, again.appointment.id]).toEqual([true, first.appointment.id]);
+    expect(f.repository.calls).toEqual(['lockRequestKey', 'findRequest']);
+    expect(f.repository.locks).toHaveLength(2);
+    expect(f.repository.locks[1]).toEqual(f.repository.locks[0]);
+  });
+
+  it('createWithin (porta da OS, na transação de quem chama) NÃO ganha trava nova', async () => {
+    const f = recordingFixture();
+    const result = await f.backend.transaction(SCOPE, (tx) => f.service.createWithin(tx, f.ctx, { ...f.input, serviceOrderId: ORDER_TEC1 }, 'chave-o19d-os-0001'));
+    expect(result.replayed).toBe(false);
+    expect(f.repository.calls).not.toContain('lockRequestKey');
+    expect(f.repository.calls).toContain('insertAppointment');
   });
 });

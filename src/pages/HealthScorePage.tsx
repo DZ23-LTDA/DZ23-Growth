@@ -9,6 +9,7 @@ import { Separator } from "@/components/ui/separator";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useFinance, useTasks, useWhatsapp } from "@/services/hooks";
 import { useAccess } from "@/features/access/useAccess";
+import { useCompanyTimezone } from "@/features/finance-settings/hooks";
 import { usePartyClients } from "@/features/parties/lookups";
 import { opportunitiesToColumns, useOpportunityOptions } from "@/features/crm/lookups";
 import {
@@ -131,9 +132,16 @@ export function HealthScorePage() {
   const [query, setQuery] = useState("");
   const [bandFilter, setBandFilter] = useState<HealthBand | "all">("all");
 
+  // T-O18-03: "tarefa atrasada" por data pura usa o dia da empresa. O fuso só é lido por quem tem `settings.view`
+  // (mesmo guarda do hook em DunningPolicyEditor); sem a permissão, com erro ou sem fuso gravado vale Brasília;
+  // enquanto carrega, tarefa de data pura não conta como atrasada.
+  const companyTimezone = useCompanyTimezone(can("settings", "view"));
+  const timeZone = companyTimezone.data ?? null;
+  const timeZonePending = companyTimezone.isLoading;
+
   const ctx: HealthContext = useMemo(
-    () => ({ tasks, invoices, threads, columns }),
-    [tasks, invoices, threads, columns],
+    () => ({ tasks, invoices, threads, columns, timeZone, timeZonePending }),
+    [tasks, invoices, threads, columns, timeZone, timeZonePending],
   );
 
   const snapshots = useMemo(

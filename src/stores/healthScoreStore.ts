@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { hojeLocal, isDateOnly } from "@/lib/date-br";
+import { hojeLocal, hojeNoFuso, instanteDoPrazo, isDateOnly } from "@/lib/date-br";
 import { registerTenantStore, tenantStorage } from "@/lib/tenantStorage";
 import type { Task } from "@/types/sofia";
 import type { Invoice } from "@/features/finance/invoice-view";
@@ -101,6 +101,13 @@ export interface HealthContext {
   invoices: Invoice[];
   threads: InboxThread[];
   columns: PipelineColumn[];
+  /**
+   * T-O18-03: fuso da empresa (IANA). Vazio, inválido ou ausente (quem não tem `settings.view` não lê o fuso) cai em
+   * Brasília, o mesmo padrão do servidor quando a empresa não tem fuso.
+   */
+  timeZone?: string | null;
+  /** O fuso da empresa ainda está sendo lido: tarefa de data pura não conta como atrasada até saber o dia. */
+  timeZonePending?: boolean;
 }
 
 const DAY = 86_400_000;
@@ -158,14 +165,15 @@ export function computeSnapshot(
   const lastThreadAt = clientThreads
     .map((t) => new Date(t.updatedAt).getTime())
     .sort((a, b) => b - a)[0];
-  const today = hojeLocal();
+  // T-O18-03: dia da empresa (fuso lido de Dados da empresa); sem fuso, Brasília; fuso carregando: sem dia (null).
+  const today = ctx?.timeZonePending ? null : ctx?.timeZone ? hojeNoFuso(ctx.timeZone, new Date(now)) : hojeLocal(new Date(now));
   const overdueTasks = (ctx?.tasks ?? []).filter(
     (t) =>
       t.clientId === clientId &&
       t.status !== "Concluída" &&
       t.dueAt &&
-      // Data pura (AAAA-MM-DD) compara por dia de Brasília; com horário, pelo instante.
-      (isDateOnly(t.dueAt) ? t.dueAt < today : new Date(t.dueAt).getTime() < now),
+      // Data pura (AAAA-MM-DD) compara por dia da empresa (nunca atrasa sem saber o dia); com horário, pelo instante.
+      (isDateOnly(t.dueAt) ? today !== null && t.dueAt < today : instanteDoPrazo(t.dueAt) < now),
   ).length;
   let recencia = 50;
   if (lastThreadAt) {

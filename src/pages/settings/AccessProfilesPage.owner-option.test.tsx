@@ -1,10 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useAccess } from "@/features/access/useAccess";
 import { ApiError } from "@/lib/http/ApiError";
 import type { AccessProfileDto } from "@/services/access-profiles.service";
 
@@ -15,14 +14,13 @@ import { AccessProfilesPage } from "./AccessProfilesPage";
  * nega a um administrador dar o perfil Dono; a tela não oferece o que vai falhar.
  */
 const accessState = vi.hoisted(() => ({ isOwner: false }));
-// T-O17-11: a tela só pede `users.edit` (o guarda da rota); qualquer outra permissão é negada.
-const permitidas = vi.hoisted(() => new Set(["users:edit"]));
+// T-O18-05: a tela não decide por `can` (o guarda é da rota); só lê `access` (isDono). `can` nega tudo.
 vi.mock("@/features/access/useAccess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/access/useAccess")>()),
   useAccess: () => ({
     status: "ready",
     access: { profileId: "p", profileName: accessState.isOwner ? "Dono" : "Administrador", isOwner: accessState.isOwner, grants: [], scopes: { bankAccountIds: "all", costCenterIds: "all" } },
-    can: (resource: string, action: string) => permitidas.has(`${resource}:${action}`),
+    can: () => false,
   }),
 }));
 
@@ -108,12 +106,5 @@ describe("seletor de perfil da pessoa: opção Dono (F1-FIX7)", () => {
     renderPage();
     const select = await screen.findByLabelText("Perfil de Ana Souza");
     expect(within(select).getAllByRole("option").map((option) => option.textContent)).toContain("Dono");
-  });
-
-  it("o ator desconhecido falha fechado: permissão fora da lista é negada", () => {
-    const { result } = renderHook(() => useAccess());
-    expect(result.current.can("users", "edit")).toBe(true);
-    expect(result.current.can("users", "delete")).toBe(false);
-    expect(result.current.can("sales", "view")).toBe(false);
   });
 });

@@ -209,3 +209,22 @@ describe('FIX-O17C: de onde vem o fuso e o que acontece quando não dá para ler
     expect(reads).toBe(0);
   });
 });
+
+/**
+ * FIX-O19B (T-O18-07): `Date.UTC` trata os anos 0 a 99 como 1900 a 1999, e a volta (`getUTCFullYear() === year`) recusava todo dia
+ * de calendário de 0000 a 0099. O dia agora é montado com `setUTCFullYear`, que usa o ano como veio.
+ */
+describe('FIX-O19B: anos de 0000 a 0099 são dias de calendário', () => {
+  it.each(['0099-12-31', '0000-01-01', '0004-02-29', '0050-06-15'])('prazo %s com relógio de 2026 conta como atrasado', async (day) => {
+    expect(await overdueTasksAt('2026-12-21T13:00:00Z', 'America/Sao_Paulo', [task({ dueDate: day })])).toBe(1);
+  });
+
+  it.each(['0100-02-29', '0099-02-29', '0099-13-01', '0001-02-29'])('prazo impossível %s continua sem contar', async (impossible) => {
+    expect(await overdueTasksAt('2026-12-21T13:00:00Z', 'America/Sao_Paulo', [task({ dueDate: impossible })])).toBe(0);
+  });
+
+  it('2028-02-29 e 2026-13-45 seguem como estão', async () => {
+    expect(await overdueTasksAt('2028-03-01T03:00:00Z', 'America/Sao_Paulo', [task({ dueDate: '2028-02-29' })])).toBe(1);
+    expect(await overdueTasksAt('2027-06-01T12:00:00Z', 'America/Sao_Paulo', [task({ dueDate: '2026-13-45' })])).toBe(0);
+  });
+});

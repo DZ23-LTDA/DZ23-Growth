@@ -490,8 +490,12 @@ function linkTarget(link: LedgerSaleLink): string {
   return (link.finInstallmentId ?? link.workspaceRecordId)!;
 }
 
-/** Situação da parcela para a venda: vencida = aberta/parcial depois do próximo dia útil do vencimento (A2). */
-function installmentStatus(row: InstallmentRow, today: string): ReceivableStatus {
+/**
+ * Situação da parcela para a venda: vencida = aberta/parcial depois do próximo dia útil do vencimento (A2). `today` é o dia da
+ * empresa (`businessToday` no fuso dela). FIX-O19B (T-O18-02): exportada para o embrulho da venda do PDV
+ * (`pos/pos-ledger-receivables.ts`) usar a mesma regra, em vez de uma cópia.
+ */
+export function installmentStatus(row: Pick<InstallmentRow, 'status' | 'dueDate'>, today: string): ReceivableStatus {
   if (row.status === 'paga') return 'paga';
   if (row.status === 'cancelada') return 'cancelada';
   return row.dueDate <= overdueCutoff(today) ? 'vencida' : 'aberta';

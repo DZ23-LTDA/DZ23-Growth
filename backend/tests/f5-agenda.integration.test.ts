@@ -273,6 +273,39 @@ describeWithDatabase('F5-E2: agenda tipada no PostgreSQL', () => {
     expect(requests).toBe('1');
   });
 
+  it('FIX-O19D (T-O18-01): 30 rodadas seguidas de 4 chamadas simultâneas com a mesma chave — 0 falhas, 1 gravação e 3 repetições por rodada', async () => {
+    // Tempo limite de consulta curto (3 s): se as chamadas da mesma chave voltarem a disputar o horário pela exclusão (o
+    // impasse em laço da junção O18), a presa cai em 57014 aqui, em vez de esperar 10 s.
+    const fast = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '3000' })));
+    const fastService = createAppointmentService({ backend: postgresAppointmentBackend(fast), clock });
+    const failures: string[] = [];
+    try {
+      for (let round = 1; round <= 30; round += 1) {
+        const prof = await professional(`fila-${round}`);
+        const same = key(`fila-${round}`);
+        const settled = await Promise.allSettled(Array.from({ length: 4 }, () => fastService.create(ctx(), input({ professionalMemberId: prof }), same)));
+        const rejected = settled.filter((item): item is PromiseRejectedResult => item.status === 'rejected');
+        const results = settled.flatMap((item) => (item.status === 'fulfilled' ? [item.value] : []));
+        const ids = new Set(results.map((result) => result.appointment.id));
+        const written = results.filter((result) => !result.replayed).length;
+        const stored = await asApp(scopeA, async () => (await app.query<{ n: string }>(
+          'SELECT count(*)::text AS n FROM public.appointments WHERE professional_member_id = $1', [prof])).rows[0]!.n);
+        if (rejected.length > 0 || ids.size !== 1 || written !== 1 || results.length - written !== 3 || stored !== '1') {
+          // Código do domínio, ou o SQLSTATE do banco (o drizzle embrulha o erro do pg em `cause`).
+          const reasons = rejected.map((item) => {
+            if (item.reason instanceof AppointmentError) return item.reason.code;
+            const failure = item.reason as PgError & { cause?: PgError };
+            return String(failure.code ?? failure.cause?.code ?? 'sem-codigo');
+          });
+          failures.push(`rodada ${round}: falhas=${rejected.length} [${reasons.join(',')}] ids=${ids.size} gravou=${written} repetiu=${results.length - written} no banco=${stored}`);
+        }
+      }
+    } finally {
+      await fast.shutdown();
+    }
+    expect(failures).toEqual([]);
+  }, 180_000);
+
   it('bordas pelo serviço: encostado passa, cancelado não bloqueia, remarcar para o próprio horário não conflita consigo', async () => {
     const prof = await professional('bordas');
     const first = await service.create(ctx(), input({ professionalMemberId: prof }), key('bordas-1'));

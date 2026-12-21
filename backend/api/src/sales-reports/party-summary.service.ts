@@ -100,8 +100,9 @@ export class PartySummaryService {
       result.openReceivablesCents = await this.readers.receivables.openAmountForParty(scope, party.id);
       const statuses = await mapInBatches(await allSales(), READS_IN_PARALLEL,
         (sale) => this.readers.receivables.statusForSale(scope, sale.id));
-      // FIX-O18C (T-O17-05): vencido é o status que o razão informa (`statusForSale` já aplica o corte de dia útil no fuso da
-      // empresa); não se compara a data da parcela com o "hoje" de Brasília aqui.
+      // FIX-O18C (T-O17-05): vencido é o status que o razão informa; não se compara a data da parcela com o "hoje" de Brasília aqui.
+      // `statusForSale` aplica o corte de dia útil no fuso da empresa nos dois caminhos: o adaptador do razão (venda com vínculo
+      // da C5) e o embrulho da venda do PDV (`withPosLedgerReceivables`, FIX-O19B / T-O18-02), que reusa `installmentStatus`.
       result.overdueReceivablesCents = statuses.flat()
         .filter((row) => row.status === 'vencida')
         .reduce((total, row) => total + openCentsOf(row), 0);

@@ -133,6 +133,11 @@ export class InMemoryAppointmentRepository implements AppointmentRepository<InMe
     if (clash) throw databaseError('23P01', APPOINTMENT_OVERLAP_CONSTRAINT, 'conflicting key value violates exclusion constraint');
   }
 
+  /** FIX-O19D: em memória não há concorrência real (uma transação por vez); a fila do banco não tem o que imitar. */
+  async lockRequestKey(_tx: InMemoryAppointmentTx, _scope: AppointmentScope, _keyHash: string): Promise<void> {
+    return undefined;
+  }
+
   async findRequest(_tx: InMemoryAppointmentTx, scope: AppointmentScope, keyHash: string): Promise<AppointmentRequestRow | null> {
     const found = this.state(scope).requests.find((row) => row.keyHash === keyHash);
     return found ? { ...found } : null;

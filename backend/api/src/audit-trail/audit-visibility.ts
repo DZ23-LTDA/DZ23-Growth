@@ -255,8 +255,10 @@ const BLIND_QUANTITY_RULES: Readonly<Record<string, BlindQuantityRule>> = Object
     onlyWhenSomethingHidden: false,
   },
   inventory_item_stock: {
-    // Quantidade (FIX-O16A) e valor da empresa (FIX-O18B, T-O17-03).
-    keys: new Set(['found', 'expected', 'difference', 'foundcents', 'expectedcents', 'differencecents']),
+    // Quantidade (FIX-O16A) e valor da empresa (FIX-O18B, T-O17-03). FIX-O19A (T-O18-04): a lista dos níveis de valor do evento
+    // único (`valueLevels`) e os valores de cada nível (`valueByLevel`) também saem: com dois itens, o tamanho da lista diria
+    // "zero" (os dois níveis de valor só nascem juntos com a quantidade da empresa igual a zero).
+    keys: new Set(['found', 'expected', 'difference', 'foundcents', 'expectedcents', 'differencecents', 'valuelevels', 'valuebylevel']),
     summary: (summary: string) => {
       const stripped = summary.replace(LEGACY_RECONCILIATION_DIFFERENCE, ' — a quantidade não bate');
       // Sobrou número (forma inesperada): resumo genérico, sem nada do registro.
@@ -305,10 +307,17 @@ function hasRevealingLevel(value: unknown, levels: ReadonlySet<string>): boolean
   return Object.values(value as Record<string, unknown>).some((inner) => hasRevealingLevel(inner, levels));
 }
 
-/** Troca, em qualquer nível do valor, o texto de um nível que revela a quantidade pelo nível neutro. */
+/**
+ * Troca, em qualquer nível do valor, o texto de um nível que revela a quantidade pelo nível neutro. FIX-O19A (T-O18-04): uma
+ * LISTA só de níveis (em qualquer chave, também `level`) vira UM texto neutro — o tamanho da lista não pode dizer quantos níveis
+ * havia (dois níveis de valor juntos = quantidade zero).
+ */
 function maskRevealingLevel(value: unknown, levels: ReadonlySet<string>, neutral: string): unknown {
   if (typeof value === 'string') return levels.has(value) ? neutral : value;
-  if (Array.isArray(value)) return value.map((inner) => maskRevealingLevel(inner, levels, neutral));
+  if (Array.isArray(value)) {
+    const onlyLevels = value.length > 0 && value.every((inner) => typeof inner === 'string' && (levels.has(inner) || inner === neutral));
+    return onlyLevels ? neutral : value.map((inner) => maskRevealingLevel(inner, levels, neutral));
+  }
   if (value === null || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, inner]) => [key, maskRevealingLevel(inner, levels, neutral)]));
 }
@@ -326,7 +335,8 @@ function productOf(changes: Record<string, [unknown, unknown]> | null): string |
  * produto fora da contagem: o mesmo objeto. Produto em contagem na EMPRESA (`hidesCompany`; ou evento sem produto: falha
  * fechada): resumo sem a quantidade, `changes` sem as chaves de quantidade do recurso (também dentro de objeto) e
  * `blindCount: true`. Na conferência de saldo, todo nível de VALOR (`empresa_x_razao_valor` e `saldo_zero_com_valor`) sai igual:
- * resumo neutro, `changes.level` = `valor_oculto`, sem `foundCents`/`expectedCents`/`differenceCents` (FIX-O18B, T-O17-02/03).
+ * resumo neutro, `changes.level` = `valor_oculto`, sem `foundCents`/`expectedCents`/`differenceCents` (FIX-O18B, T-O17-02/03) e
+ * sem `valueLevels`/`valueByLevel` do evento único de valor (FIX-O19A, T-O18-04): um evento, a mesma forma, para qualquer produto.
  */
 export function auditEventForBlindCount<T extends { resource: string; summary: string; changes: Record<string, [unknown, unknown]> | null }>(
   event: T, blind: AuditBlindScope): T | (T & { blindCount: true }) {

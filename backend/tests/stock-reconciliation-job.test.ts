@@ -131,6 +131,47 @@ describe('conferencia-estoque', () => {
     expect(value.after).toEqual({ level: 'empresa_x_razao_valor', productId: P, foundCents: '500', expectedCents: '400', differenceCents: '100' });
   });
 
+  it('FIX-O19A (T-O18-04): no máximo UM evento de valor por produto e por rodada; o relatório e o erro seguem com todos os níveis', async () => {
+    const Q = '10000000-0000-4000-8000-000000000002';
+    const R = '10000000-0000-4000-8000-000000000003';
+    // P: quantidade 0, valor 1.250, razão 0 (dois níveis de valor). Q: quantidade 5, valor 900, razão 800 (um). R: quantidade 0,
+    // valor 300, razão 300 (só saldo zero com valor: um, como já era).
+    const snapshot = {
+      company: [{ productId: P, qtyMilli: 0, valueCents: 1_250 }, { productId: Q, qtyMilli: 5_000, valueCents: 900 }, { productId: R, qtyMilli: 0, valueCents: 300 }],
+      units: [],
+      balances: [{ locationId: MAIN, businessUnitId: null, productId: Q, lotId: null, onHandMilli: 5_000, reservedMilli: 0, blockedMilli: 0 }],
+      ledgerByProduct: [{ productId: P, qtyMilli: 0, valueCents: 0 }, { productId: Q, qtyMilli: 5_000, valueCents: 800 }, { productId: R, qtyMilli: 0, valueCents: 300 }],
+      ledgerByBalance: [{ locationId: MAIN, productId: Q, lotId: null, qtyMilli: 5_000 }],
+      activeReservations: [],
+      openBlocks: [],
+    };
+    const audit = vi.fn(async () => undefined);
+    const job = createInventoryReconciliationJob(async () => ({ source: { snapshot: async () => snapshot }, audit }));
+    const ctx = { scope: { ...scope }, now: new Date('2026-12-13T12:00:00Z'), today: '2026-12-13', timeZone: 'America/Sao_Paulo' } as Pick<FinanceJobContext, 'scope' | 'now' | 'today' | 'timeZone'>;
+    const error = await job.run(ctx as FinanceJobContext).then(() => null, (caught: unknown) => caught);
+    expect((error as InventoryReconciliationDivergentError).divergences.map((item) => [item.productId, item.level])).toEqual([
+      [P, 'empresa_x_razao_valor'], [P, 'saldo_zero_com_valor'], [Q, 'empresa_x_razao_valor'], [R, 'saldo_zero_com_valor'],
+    ]);
+    const recorded = (audit.mock.calls as unknown as Array<[unknown, { recordId: string; summary: string; after: Record<string, unknown> }]>).map(([, event]) => event);
+    expect(recorded.map((event) => event.recordId)).toEqual([P, Q, R]);
+    // P: um evento só, com os dois níveis e os valores de cada um (para o dono e o aprovador).
+    expect(recorded[0]).toMatchObject({
+      action: 'inventory.reconciliation.divergent', resource: 'inventory_item_stock',
+      summary: 'Conferência do estoque: empresa_x_razao_valor e saldo_zero_com_valor — o valor do estoque não bate com o razão. Nada foi corrigido.',
+    });
+    expect(recorded[0]!.after).toEqual({
+      level: 'empresa_x_razao_valor', productId: P, foundCents: '1250', expectedCents: '0', differenceCents: '1250',
+      valueLevels: ['empresa_x_razao_valor', 'saldo_zero_com_valor'],
+      valueByLevel: [
+        { level: 'empresa_x_razao_valor', foundCents: '1250', expectedCents: '0', differenceCents: '1250' },
+        { level: 'saldo_zero_com_valor', foundCents: '1250', expectedCents: '0', differenceCents: '1250' },
+      ],
+    });
+    // Q e R: o evento de um nível, como já era.
+    expect(recorded[1]).toEqual(reconciliationAuditEvent({ level: 'empresa_x_razao_valor', productId: Q, found: '900', expected: '800', difference: '100' }));
+    expect(recorded[2]).toEqual(reconciliationAuditEvent({ level: 'saldo_zero_com_valor', productId: R, found: '300', expected: '0', difference: '300' }));
+  });
+
   it('erro isolado por empresa: a que falha não impede as outras', async () => {
     const s = setup();
     await s.repository.transaction((tx) => s.service.post(tx, scope, 'ator', [entry(MAIN, 1_000, 10, 'ok')]));

@@ -32,7 +32,9 @@ describe('F3-C3: withPosLedgerReceivables sem o título antigo', () => {
           installment_paid_cents: '5000', installment_due_date: '2026-11-25' },
         { payment_index: 1, record_id: oldRecord, amount_cents: '3000', installment_id: null, installment_status: null, installment_amount_cents: null,
           installment_paid_cents: null, installment_due_date: null },
-      ] });
+      ] })
+      // FIX-O19B (T-O18-02): o fuso da empresa, lido na mesma transação para o "hoje" (regra de vencida do Financeiro).
+      .mockResolvedValueOnce({ rows: [{ timezone: 'America/Sao_Paulo' }] });
     const tx = { execute } as unknown as DatabaseTransaction;
     const real = { statusForSale: async () => [] } as unknown as ReceivablesPort<DatabaseTransaction>;
     const port = withPosLedgerReceivables(real, {} as DatabaseService);

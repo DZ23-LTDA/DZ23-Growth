@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm';
 
+import { businessToday } from '../../../shared/src/finance.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
-import { todayInBrazil } from '../sales/sales.service.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
+import { installmentStatus as ledgerInstallmentStatus } from '../finance/ledger-receivables.adapter.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { ReceivableStatus, ReceivablesPort, SaleReceivableStatus, Scope } from '../sales/sales.ports.js';
@@ -28,8 +30,18 @@ import type { ReceivableStatus, ReceivablesPort, SaleReceivableStatus, Scope } f
  *
  * F5-D3: lê só as colunas em centavos (`pos_finance_ledger_entries.amount_cents`, `fin_installments.*_cents`), como texto do
  * `bigint` convertido sem `Number` de `numeric` (ADR-0001; a coluna antiga em reais fica só para a L1).
+ *
+ * FIX-O19B (T-O18-02): "vencida" segue a regra do Financeiro (`installmentStatus` do adaptador do razão): "hoje" no fuso da
+ * empresa (`companies.timezone`, lido na mesma transação, com a RLS dela) e vencida só depois do próximo dia útil do vencimento.
+ * Fuso ilegível: `BUSINESS_TIME_ZONE_INVALID` sobe (falha fechada, como no adaptador), nunca o dia de Brasília em silêncio.
+ * `now` é o relógio injetado (testes); padrão: agora.
  */
-export function withPosLedgerReceivables(real: ReceivablesPort<DatabaseTransaction>, database: DatabaseService): ReceivablesPort<DatabaseTransaction> {
+export function withPosLedgerReceivables(
+  real: ReceivablesPort<DatabaseTransaction>,
+  database: DatabaseService,
+  options: { now?: () => Date } = {},
+): ReceivablesPort<DatabaseTransaction> {
+  const now = options.now ?? (() => new Date());
   return {
     createForSale: (tx, input) => real.createForSale(tx, input),
     cancelForSale: (tx, input) => real.cancelForSale(tx, input),
@@ -38,7 +50,7 @@ export function withPosLedgerReceivables(real: ReceivablesPort<DatabaseTransacti
     async statusForSale(scope: Scope, saleId: string, tx?: DatabaseTransaction): Promise<SaleReceivableStatus[]> {
       const linked = await real.statusForSale(scope, saleId, tx);
       if (linked.length > 0) return linked;
-      const read = (db: DatabaseTransaction) => posLedgerStatuses(db, scope, saleId);
+      const read = (db: DatabaseTransaction) => posLedgerStatuses(db, scope, saleId, now);
       return tx ? read(tx) : database.withTenantScope(scope, read);
     },
   };
@@ -46,7 +58,7 @@ export function withPosLedgerReceivables(real: ReceivablesPort<DatabaseTransacti
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: string): Promise<SaleReceivableStatus[]> {
+async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: string, now: () => Date): Promise<SaleReceivableStatus[]> {
   if (!UUID_PATTERN.test(saleId)) return [];
   const docs = await db.execute(sql`
     SELECT internal_notes FROM public.sales_documents
@@ -66,7 +78,8 @@ async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: 
       AND e.sale_id = ${posSaleId}::uuid AND e.movement_type = 'pos_sale' AND e.amount_cents > 0
     ORDER BY e.payment_index, e.id
   `);
-  const today = todayInBrazil();
+  if (entries.rows.length === 0) return [];
+  const today = businessToday(now(), await readCompanyTimeZone(db, scope));
   return entries.rows.map((row, index) => {
     if (typeof row.installment_id === 'string') return ledgerStatus(row, index, today);
     // Linha da F2 que não migrou: sem título no razão, não libera comissão.
@@ -91,7 +104,10 @@ function entryCents(value: unknown): number {
   throw new Error(`POS_LEDGER_CENTS_OUT_OF_RANGE:${String(value)}`);
 }
 
-/** F3-C2: parcela do razão → situação da porta (parcial conta o pago; renegociada/cancelada não libera). */
+/**
+ * F3-C2: parcela do razão → situação da porta (parcial conta o pago; renegociada/cancelada não libera). FIX-O19B: aberta e
+ * parcial passam pela regra do Financeiro (corte de dia útil sobre o dia da empresa).
+ */
 function ledgerStatus(row: Record<string, unknown>, index: number, today: string): SaleReceivableStatus {
   const installmentStatus = typeof row.installment_status === 'string' ? row.installment_status : null;
   const amountCents = row.installment_amount_cents === null || row.installment_amount_cents === undefined ? entryCents(row.amount_cents) : entryCents(row.installment_amount_cents);
@@ -99,7 +115,7 @@ function ledgerStatus(row: Record<string, unknown>, index: number, today: string
   const status: ReceivableStatus = installmentStatus === 'paga'
     ? 'paga'
     : installmentStatus === 'aberta' || installmentStatus === 'parcial'
-      ? (dueDate < today ? 'vencida' : 'aberta')
+      ? ledgerInstallmentStatus({ status: installmentStatus, dueDate }, today)
       : 'cancelada';
   const paidCents = status === 'cancelada' ? 0 : entryCents(row.installment_paid_cents ?? '0');
   return { installment: index + 1, receivableId: String(row.installment_id), status, amountCents, paidCents, dueDate };

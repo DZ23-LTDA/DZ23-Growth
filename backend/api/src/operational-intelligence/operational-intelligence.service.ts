@@ -624,10 +624,14 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
 // agente e a demonstração gravam `dueAt`.
 const TASK_DUE_KEYS = ['dueAt', 'dueDate', 'deadline'];
 function dueOf(value: unknown): string | undefined { return firstText(object(value), TASK_DUE_KEYS); }
-/** Dia de calendário real (AAAA-MM-DD): mês 1-12 e dia dentro do mês, com ano bissexto. `2026-13-45` e `2026-02-30` não são. */
+/**
+ * Dia de calendário real (AAAA-MM-DD): mês 1-12 e dia dentro do mês, com ano bissexto. `2026-13-45` e `2026-02-30` não são.
+ * FIX-O19B (T-O18-07): `setUTCFullYear` usa o ano como veio; `Date.UTC` trataria 0000 a 0099 como 1900 a 1999.
+ */
 function isCalendarDay(raw: string): boolean {
   const [year, month, day] = raw.split('-').map(Number) as [number, number, number];
-  const date = new Date(Date.UTC(year, month - 1, day));
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 function isDateOnly(raw: string | undefined): raw is string { return raw !== undefined && DATE_ONLY.test(raw) && isCalendarDay(raw); }

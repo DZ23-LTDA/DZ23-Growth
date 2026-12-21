@@ -8,7 +8,7 @@ import {
   HIDE_ALL_AUDIT_BLIND_SCOPE, NO_AUDIT_BLIND_SCOPE, auditEventForBlindCount,
 } from '../api/src/audit-trail/audit-visibility.js';
 import { canViewInventoryCost } from '../api/src/inventory/ledger/cost-visibility.js';
-import { InMemoryStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
+import { InMemoryStockLedgerRepository, StockLedgerService, reconcileCompanyInventory } from '../api/src/inventory/ledger/index.js';
 import { InMemoryLotRepository, runExpiryAlerts } from '../api/src/inventory/lots/index.js';
 import { blindScopeOf } from '../api/src/plugins/inventory-blind-count.js';
 import { handleExportAuditTrail, handleListAuditTrail, handleRecordHistory } from '../api/src/routes/audit-trail/audit-trail.handlers.js';
@@ -16,6 +16,7 @@ import { handleExportAuditTrail, handleListAuditTrail, handleRecordHistory } fro
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AuditEvent, AuditTrailListedEvent } from '../api/src/audit-trail/index.js';
 import type { AuditBlindScope } from '../api/src/audit-trail/audit-visibility.js';
+import type { ReconciliationSnapshot } from '../api/src/inventory/ledger/stock-reconciliation.job.js';
 import type { ExpiryAlertsRuntime } from '../api/src/inventory/lots/index.js';
 import type { AuditTrailRouteDependencies } from '../api/src/routes/audit-trail/audit-trail.handlers.js';
 import type { AccessGrant, EffectiveAccess, PresetProfileKey } from '../shared/src/access-control.js';
@@ -607,5 +608,147 @@ describe('FIX-O18B (T-O17-02/03): níveis de valor da conferência iguais e sem 
     const items = await listValue('u-sem-custo', counting([P]));
     expect(itemOf(items, 'z2').changes).toMatchObject({ level: [null, ZERO_LEVEL] });
     for (const id of ['z1', 'z2', 'z3']) expectNoCents(itemOf(items, id), id);
+  });
+});
+
+/*
+ * FIX-O19A (T-O18-04 da triagem O18, R8-B-01 da revisão independente 8): a conferência diária gravava DOIS eventos de valor para o
+ * mesmo produto na mesma rodada (`empresa_x_razao_valor` e `saldo_zero_com_valor`) — e isso só acontece com a quantidade da
+ * empresa igual a zero. Mesmo com os dois níveis iguais na leitura (FIX-O18B), o NÚMERO de linhas "valor_oculto" (lista,
+ * histórico e CSV) dizia "zero" a quem conta às cegas. Agora a rotina grava no máximo UM evento de valor por produto e por rodada
+ * (os níveis e os valores de cada um ficam em `after` para o dono e o aprovador) e a leitura corta a lista de níveis: o evento
+ * único sai com a mesma forma de qualquer outro evento de valor. Dados SINTETICOS.
+ */
+const Q = OTHER;
+/** P: quantidade 0, valor 1.250, razão 0 (dois níveis de valor). Q: quantidade 5, valor 900, razão 800 (um nível). */
+const TWO_LEVEL_SNAPSHOT: ReconciliationSnapshot = {
+  company: [{ productId: P, qtyMilli: 0, valueCents: 1_250 }, { productId: Q, qtyMilli: 5_000, valueCents: 900 }],
+  units: [],
+  balances: [{ locationId: MAIN, businessUnitId: null, productId: Q, lotId: null, onHandMilli: 5_000, reservedMilli: 0, blockedMilli: 0 }],
+  ledgerByProduct: [{ productId: P, qtyMilli: 0, valueCents: 0 }, { productId: Q, qtyMilli: 5_000, valueCents: 800 }],
+  ledgerByBalance: [{ locationId: MAIN, productId: Q, lotId: null, qtyMilli: 5_000 }],
+  activeReservations: [],
+  openBlocks: [],
+};
+
+/** Roda a conferência REAL e devolve o que ela gravou na trilha, já na forma que a leitura recebe. */
+async function recordedByReconciliation(): Promise<{ events: AuditTrailListedEvent[]; levels: string[] }> {
+  const events: AuditTrailListedEvent[] = [];
+  const report = await reconcileCompanyInventory({ snapshot: async () => TWO_LEVEL_SNAPSHOT }, async (_scope, entry) => {
+    events.push(reconciliation(`v${events.length + 1}`, entry.summary, entry.after ?? {}));
+  }, { tenantId: TENANT, companyId: COMPANY });
+  return { events, levels: report.divergences.map((divergence) => `${divergence.productId === P ? 'P' : 'Q'}:${divergence.level}`) };
+}
+
+describe('FIX-O19A (T-O18-04): um só evento de valor por produto e por rodada na conferência', () => {
+  const ofProduct = (items: Item[], productId: string) => items.filter((item) => {
+    const pair = item.changes?.productId;
+    return Array.isArray(pair) && pair[1] === productId;
+  });
+  /** O que sai de um evento oculto, sem o produto, o id e a data (que são do registro, não do nível). */
+  const blindShape = (item: Item) => ({
+    summary: item.summary, blindCount: item.blindCount,
+    changes: Object.fromEntries(Object.entries(item.changes ?? {}).filter(([key]) => key !== 'productId')),
+    keys: Object.keys(item.changes ?? {}).sort(),
+  });
+  const listRecorded = async (actorId: string, source: Source | null, events: AuditTrailListedEvent[]) =>
+    ((await handleListAuditTrail(request(actorId), dependencies(source, events))) as unknown as { data: { items: Item[] } }).data.items;
+
+  it('a rotina grava um evento para P (dois níveis) e um para Q (um nível); o relatório segue com os três níveis', async () => {
+    const { events, levels } = await recordedByReconciliation();
+    expect(levels).toEqual(['P:empresa_x_razao_valor', 'P:saldo_zero_com_valor', 'Q:empresa_x_razao_valor']);
+    expect(events).toHaveLength(2);
+    expect(events.map((item) => item.recordId)).toEqual([P, Q]);
+  });
+
+  it('Contador com P e Q em contagem: exatamente UM `valor_oculto` por produto, com a mesma forma (lista)', async () => {
+    const { events } = await recordedByReconciliation();
+    const items = await listRecorded('u-contador', counting([P, Q]), events);
+    const p = ofProduct(items, P);
+    const q = ofProduct(items, Q);
+    expect(p).toHaveLength(1);
+    expect(q).toHaveLength(1);
+    expect(blindShape(p[0]!)).toEqual(blindShape(q[0]!));
+    expect(blindShape(p[0]!)).toEqual({
+      summary: VALUE_NEUTRAL_SUMMARY, blindCount: true, changes: { level: [null, VALUE_NEUTRAL_LEVEL] }, keys: ['level', 'productId'],
+    });
+    expect(JSON.stringify(items)).not.toMatch(/Cents|saldo_zero|empresa_x_razao_valor|1250|"900"|"800"/u);
+  });
+
+  it('histórico do registro e CSV: uma linha por produto, mesma forma', async () => {
+    const { events } = await recordedByReconciliation();
+    const historyOf = async (productId: string) => ((await handleRecordHistory(
+      { ...request('u-contador'), params: { resource: 'inventory_item_stock', recordId: productId } } as unknown as FastifyRequest,
+      dependencies(counting([P, Q]), events.filter((item) => item.recordId === productId)),
+    )) as unknown as { data: { items: Item[] } }).data.items;
+    const historyP = await historyOf(P);
+    const historyQ = await historyOf(Q);
+    expect(historyP).toHaveLength(1);
+    expect(historyQ).toHaveLength(1);
+    expect(blindShape(historyP[0]!)).toEqual(blindShape(historyQ[0]!));
+
+    let sent: unknown;
+    const reply = { header() { return reply; }, send(body: unknown) { sent = body; return reply; } } as unknown as FastifyReply;
+    await handleExportAuditTrail(request('u-contador', { from: '2027-01-01', to: '2027-01-10' }), reply, dependencies(counting([P, Q]), events));
+    let csv = '';
+    for await (const chunk of sent as AsyncIterable<string>) csv += chunk;
+    // Duas linhas neutras: uma de P e uma de Q (antes eram três: duas de P).
+    expect(csv.split(VALUE_NEUTRAL_SUMMARY)).toHaveLength(3);
+    expect(csv).not.toMatch(/saldo_zero|empresa_x_razao_valor/u);
+  });
+
+  it('falha FECHADA (sem a porta e com erro): uma linha por produto, mesma forma', async () => {
+    const { events } = await recordedByReconciliation();
+    for (const source of [null, { calls: 0, scope: new Error('banco fora SINTETICO') }]) {
+      const items = await listRecorded('u-contador', source, events);
+      expect(ofProduct(items, P)).toHaveLength(1);
+      expect(ofProduct(items, Q)).toHaveLength(1);
+      expect(blindShape(ofProduct(items, P)[0]!)).toEqual(blindShape(ofProduct(items, Q)[0]!));
+    }
+  });
+
+  it('o dono e quem aprova (e vê custo) veem os dois níveis de P e os valores de cada um; a porta nem é lida', async () => {
+    const { events } = await recordedByReconciliation();
+    for (const actor of ['u-dono', 'u-aprovador-custo']) {
+      const source = counting(null);
+      const items = await listRecorded(actor, source, events);
+      const [p] = ofProduct(items, P);
+      expect(p, actor).not.toHaveProperty('blindCount');
+      expect(p!.changes, actor).toMatchObject({
+        level: [null, 'empresa_x_razao_valor'], foundCents: [null, '1250'], expectedCents: [null, '0'], differenceCents: [null, '1250'],
+        valueLevels: [null, ['empresa_x_razao_valor', 'saldo_zero_com_valor']],
+        valueByLevel: [null, [
+          { level: 'empresa_x_razao_valor', foundCents: '1250', expectedCents: '0', differenceCents: '1250' },
+          { level: 'saldo_zero_com_valor', foundCents: '1250', expectedCents: '0', differenceCents: '1250' },
+        ]],
+      });
+      expect(source.calls, actor).toBe(0);
+    }
+  });
+
+  it('produto fora da contagem sai como gravado (com os dois níveis)', async () => {
+    const { events } = await recordedByReconciliation();
+    const items = await listRecorded('u-contador', counting([Q]), events);
+    const [p] = ofProduct(items, P);
+    expect(p).not.toHaveProperty('blindCount');
+    expect(p!.changes).toMatchObject({ valueLevels: [null, ['empresa_x_razao_valor', 'saldo_zero_com_valor']] });
+  });
+
+  it('leitura: uma lista de níveis em qualquer chave nunca sai com tamanho diferente (vira um só texto neutro ou some)', () => {
+    const blind = blindScopeOf([{ locationId: MAIN, productIds: [P] }]);
+    const withList = (level: unknown) => ({
+      resource: 'inventory_item_stock', summary: VALUE_RECONCILIATION,
+      changes: {
+        level: [null, level] as [unknown, unknown], productId: [null, P] as [unknown, unknown],
+        valueLevels: [null, ['empresa_x_razao_valor', 'saldo_zero_com_valor']] as [unknown, unknown],
+        valueByLevel: [null, [{ level: 'empresa_x_razao_valor', foundCents: '1' }, { level: 'saldo_zero_com_valor', foundCents: '1' }]] as [unknown, unknown],
+      },
+    });
+    const single = auditEventForBlindCount({ resource: 'inventory_item_stock', summary: VALUE_RECONCILIATION, changes: ZERO_EVENTS[2]!.changes }, blind);
+    for (const level of ['empresa_x_razao_valor', ['empresa_x_razao_valor', 'saldo_zero_com_valor'], ['saldo_zero_com_valor']]) {
+      for (const scope of [blind, HIDE_ALL_AUDIT_BLIND_SCOPE]) {
+        expect(auditEventForBlindCount(withList(level), scope), JSON.stringify(level)).toEqual(single);
+      }
+    }
   });
 });

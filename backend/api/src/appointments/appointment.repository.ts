@@ -98,6 +98,13 @@ export interface AppointmentListFilter {
 }
 
 export interface AppointmentRepository<Tx> {
+  /**
+   * FIX-O19D (T-O18-01): põe em fila, na transação, as chamadas com a MESMA chave de repetição (inquilino + empresa + hash da
+   * chave), antes de qualquer leitura ou gravação — a segunda espera a primeira confirmar e cai no replay, em vez de disputar o
+   * horário pela exclusão (impasse em laço). Trava transacional: sai sozinha no COMMIT/ROLLBACK. Só o `create` (transação
+   * própria) chama; `createWithin` (OS, na transação de quem chama) não.
+   */
+  lockRequestKey(tx: Tx, scope: AppointmentScope, keyHash: string): Promise<void>;
   findRequest(tx: Tx, scope: AppointmentScope, keyHash: string): Promise<AppointmentRequestRow | null>;
   /** A chave repetida estoura `appointment_requests_key_key` (o serviço refaz e cai no replay). */
   insertRequest(tx: Tx, scope: AppointmentScope, row: AppointmentRequestRow): Promise<void>;
@@ -234,6 +241,11 @@ const TIME_OFF_COLUMNS = sql`t.id::text AS id, t.professional_member_id, ${iso('
   ${iso('t.created_at')} AS created_at, t.created_by`;
 
 export class PostgresAppointmentRepository implements AppointmentRepository<DatabaseTransaction> {
+  async lockRequestKey(tx: DatabaseTransaction, scope: AppointmentScope, keyHash: string): Promise<void> {
+    // Só o hash da chave entra (nunca a chave crua); o prefixo separa esta fila das outras travas do sistema.
+    await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`dz23:appointment_request:${scope.tenantId}:${scope.companyId}:${keyHash}`}, 0))`);
+  }
+
   async findRequest(tx: DatabaseTransaction, scope: AppointmentScope, keyHash: string): Promise<AppointmentRequestRow | null> {
     const [row] = await rows(tx, sql`
       SELECT r.key_hash, r.operation, r.fingerprint, r.appointment_id::text AS appointment_id, r.time_off_id::text AS time_off_id, r.actor_id,
