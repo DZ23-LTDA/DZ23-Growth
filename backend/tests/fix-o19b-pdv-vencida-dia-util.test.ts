@@ -4,10 +4,12 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 
 import { posMirrorMarker } from '../api/src/commissions/pos-commission.bridge.js';
+import { inMemoryLedgerReceivables } from '../api/src/finance/ledger-receivables.adapter.js';
 import { withPosLedgerReceivables } from '../api/src/pos/pos-ledger-receivables.js';
 import { PartySummaryService } from '../api/src/sales-reports/party-summary.service.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { SalesDocument } from '../shared/src/sales.js';
 import type { DatabaseService, DatabaseTransaction } from '../api/src/database/index.js';
 import type { ReceivablesPort } from '../api/src/sales/index.js';
 import type { PartySummaryReaders } from '../api/src/sales-reports/party-summary.service.js';
@@ -36,6 +38,13 @@ const DEFAULT_NEW_TITLE: NewTitleInstallment[] = [{ status: 'aberta', dueDate: '
 
 function fakeTransaction(installment: Installment, timeZone: unknown, reads: string[] = []): DatabaseTransaction {
   const newTitle = installment.newTitle === undefined ? DEFAULT_NEW_TITLE : installment.newTitle;
+  // FIX-O21A: o título novo divide o aberto da parcela antiga em partes iguais (a 1ª leva o resto); parcela paga = valor pago.
+  const oldOpen = Number(installment.amountCents ?? '10000') - Number(installment.paidCents ?? '0');
+  const newRows = (newTitle ?? []).map((row, index, all) => {
+    const amount = Math.floor(oldOpen / all.length) + (index === 0 ? oldOpen % all.length : 0);
+    return { document_id: newDocumentId, id: `${newDocumentId.slice(0, 34)}${String(index).padStart(2, '0')}`, status: row.status, due_date: row.dueDate,
+      amount_cents: String(amount), paid_cents: row.status === 'paga' ? String(amount) : '0' };
+  });
   const execute = async (query: SQL) => {
     const text = new PgDialect().sqlToQuery(query).sql;
     reads.push(text);
@@ -47,12 +56,13 @@ function fakeTransaction(installment: Installment, timeZone: unknown, reads: str
         installment_paid_cents: installment.paidCents ?? '0', installment_due_date: installment.dueDate,
       }] };
     }
+    if (text.includes('public.fin_renegotiation_items') && text.includes('open_cents')) {
+      return { rows: newTitle === null ? [] : [{ document_id: newDocumentId, installment_id: installmentId, open_cents: String(oldOpen) }] };
+    }
     if (text.includes('public.fin_renegotiation_items')) {
       return { rows: newTitle === null ? [] : [{ installment_id: installmentId, document_id: newDocumentId }] };
     }
-    if (text.includes('public.fin_installments')) {
-      return { rows: (newTitle ?? []).map((row) => ({ document_id: newDocumentId, status: row.status, due_date: row.dueDate })) };
-    }
+    if (text.includes('public.fin_installments')) return { rows: newRows };
     if (text.includes('public.companies')) return { rows: [{ timezone: timeZone }] };
     throw new Error(`consulta inesperada: ${text}`);
   };
@@ -211,5 +221,88 @@ describe('FIX-O19B: resumo do cliente com venda fiada do PDV', () => {
     const renegotiated = { status: 'renegociada', dueDate: '2026-12-10' };
     expect((await summaryAt(WEDNESDAY_23, renegotiated)).overdueReceivablesCents).toBe(10000);
     expect((await summaryAt(MONDAY_21, renegotiated)).overdueReceivablesCents).toBe(0);
+  });
+});
+
+/*
+ * FIX-O21A (T-O20-02 / R10-B-01, decisão R-O20-02): o "Vencido" do resumo do cliente vem do razão (`overdueAmountForParty` =
+ * `listTitles(...).sums.overdueCents`, o mesmo corte de dia útil no fuso da empresa), como o "Em aberto" já vem. Antes somava o
+ * aberto da parcela ANTIGA de cada venda com status `vencida`: na parcela renegociada, bastava uma parcela do título novo passar do
+ * corte para o valor antigo inteiro entrar, e o "Vencido" ficava maior que o "Em aberto".
+ */
+describe('FIX-O21A (T-O20-02): "Vencido" do resumo do cliente vem do razão', () => {
+  const ledgerScope = { tenantId: 'tenant-o21a', companyId: 'empresa-o21a' };
+  const SALE = '11111111-1111-4111-8111-111111111111';
+  const PARTY = '22222222-2222-4222-8222-222222222222';
+  const ITEM = '33333333-3333-4333-8333-333333333333';
+  const tx = { scope: ledgerScope };
+
+  /** Venda de 100,00 (uma parcela vencida em 30/11) renegociada em `plan` (soma 10000 + `adjustmentCents`); `paidIndexes` quitadas. */
+  async function ledgerWith(plan: Array<{ dueDate: string; amountCents: number }>, paidIndexes: number[] = [], adjustmentCents = 0) {
+    const env = inMemoryLedgerReceivables({ now: () => new Date(WEDNESDAY_23) });
+    await env.setup.provisionDefaults(ledgerScope);
+    env.parties.add(ledgerScope, { id: PARTY, kind: 'pf', documentKind: 'cpf' });
+    const category = (await env.setup.saveCategory(null, ledgerScope, { name: 'Vendas SINTETICO', kind: 'receita', dreGroup: 'receita_bruta' }, 'dono')).id;
+    const account = (await env.setup.listBankAccounts(null, ledgerScope)).find((row) => row.isDefault)!.id;
+    const sale: SalesDocument = {
+      id: SALE, kind: 'venda', number: 7, status: 'confirmada', partyId: PARTY, issueDate: '2026-11-01', financeCategoryId: category,
+      items: [{ id: 'linha-1', itemId: ITEM, description: 'Serviço SINTETICO', quantity: '1', unitPriceCents: 10000, lineTotalCents: 10000, allocatedDiscountCents: 0 }],
+      discount: { type: 'valor', value: 0 }, freightCents: 0, otherCostsCents: 0,
+      totals: { itemsCents: 10000, discountCents: 0, freightCents: 0, otherCostsCents: 0, totalCents: 10000 },
+      installments: [{ number: 1, dueDate: '2026-11-30', amountCents: 10000, method: 'boleto' }],
+      origin: 'manual', ownerId: 'user-vendedor', isDemo: false, createdAt: '2026-11-01T12:00:00.000Z', updatedAt: '2026-11-01T12:00:00.000Z',
+    };
+    const { receivableIds } = await env.adapter.createForSale(tx, { sale, party: { id: PARTY, name: 'Maria SINTETICO' }, effectKey: `sale:${SALE}:receivables` });
+    const view = await env.adapter.renegotiateForSale(tx, {
+      saleId: SALE, installmentIds: [receivableIds[0]!], adjustmentCents, reason: 'Novo prazo SINTETICO', installments: plan, idempotencyKey: 'o21a-vencido-1',
+    });
+    for (const index of paidIndexes) {
+      await env.service.settle(tx, { actorId: 'financeiro', access: 'system', via: 'api' }, ledgerScope, {
+        installmentId: view.installments[index]!.id, paidOn: '2026-12-23', bankAccountId: account, method: 'pix', source: 'manual',
+        fineCents: 0, interestCents: 0, idempotencyKey: `o21a-baixa-${index}`,
+      });
+    }
+    return env;
+  }
+
+  async function summaryOf(receivables: PartySummaryReaders['receivables']) {
+    const readers: PartySummaryReaders = {
+      sales: {
+        list: async () => ({ items: [{ id: SALE, partyId: PARTY, status: 'confirmada', issueDate: '2026-11-01', totals: { totalCents: 10000 } }], total: 1, page: 1, pageSize: 200 }),
+      } as unknown as PartySummaryReaders['sales'],
+      receivables,
+      creditChecks: { list: async () => [] },
+    };
+    return new PartySummaryService(readers).summary(ledgerScope, { id: PARTY, creditStatus: 'ok' }, { sales: { mode: 'none' }, receivables: true, creditChecks: false });
+  }
+
+  it('renegociada em duas de 50,00 (uma vencida, outra no prazo): "Vencido" 5000 (antes 10000) e nunca maior que o "Em aberto" (10000)', async () => {
+    const env = await ledgerWith([{ dueDate: '2026-12-15', amountCents: 5000 }, { dueDate: '2027-01-15', amountCents: 5000 }]);
+    const summary = await summaryOf(env.adapter);
+    expect(summary).toMatchObject({ overdueReceivablesCents: 5000, openReceivablesCents: 10000 });
+    expect(summary.overdueReceivablesCents!).toBeLessThanOrEqual(summary.openReceivablesCents!);
+  });
+
+  it('uma paga e a outra vencida: "Vencido" 5000 = "Em aberto" 5000', async () => {
+    const env = await ledgerWith([{ dueDate: '2026-12-01', amountCents: 5000 }, { dueDate: '2026-12-15', amountCents: 5000 }], [0]);
+    expect(await summaryOf(env.adapter)).toMatchObject({ overdueReceivablesCents: 5000, openReceivablesCents: 5000 });
+  });
+
+  it('juros da renegociação contam no vencido (o valor do título novo, 11000), igual ao "Em aberto" (antes: 10000)', async () => {
+    const env = await ledgerWith([{ dueDate: '2026-12-15', amountCents: 11000 }], [], 1000);
+    expect(await summaryOf(env.adapter)).toMatchObject({ overdueReceivablesCents: 11000, openReceivablesCents: 11000 });
+  });
+
+  it('título novo todo pago: "Vencido" 0', async () => {
+    const env = await ledgerWith([{ dueDate: '2026-12-01', amountCents: 5000 }, { dueDate: '2026-12-15', amountCents: 5000 }], [0, 1]);
+    expect(await summaryOf(env.adapter)).toMatchObject({ overdueReceivablesCents: 0, openReceivablesCents: 0 });
+  });
+
+  it('o embrulho do PDV repassa o vencido do razão; porta sem o método opcional → cálculo antigo pelas vendas', async () => {
+    const env = await ledgerWith([{ dueDate: '2026-12-15', amountCents: 5000 }, { dueDate: '2027-01-15', amountCents: 5000 }]);
+    const database = { withTenantScope: async () => { throw new Error('não usado'); } } as unknown as DatabaseService;
+    const wrapped = withPosLedgerReceivables(env.adapter as unknown as ReceivablesPort<DatabaseTransaction>, database);
+    expect(await wrapped.overdueAmountForParty?.(ledgerScope, PARTY)).toBe(5000);
+    expect(withPosLedgerReceivables(noLink, database).overdueAmountForParty).toBeUndefined();
   });
 });

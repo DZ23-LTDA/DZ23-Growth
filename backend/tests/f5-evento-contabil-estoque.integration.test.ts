@@ -18,6 +18,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { validEnv } from './helpers/env.js';
+import { runRoundsUntil } from './helpers/event-rounds.js';
 import { runDownStatementByStatement } from './helpers/f5-down-transacao.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -297,8 +298,10 @@ describeWithDatabase('F5-H1: evento contábil do estoque no PostgreSQL', () => {
     const events = await eventsOf(scopeA);
     const last = events[events.length - 1]!;
     const state = eventConsumerState({});
-    const bound = await safeEventCursorBound({ state, key: eventScopeKey(scopeA), cursor: '0', nowMs: Date.now(),
-      read: () => database.withTenantScope(scopeA, (tx) => readAccountingEventWatermark(tx, scopeA)) });
+    // FIX-O21B (T-O20-04): o limite seguro lê o retrato do servidor inteiro; escrita em outro banco atrasa o cursor uma rodada. O MESMO
+    // state entre as chamadas (senão a marca nunca é aproveitada); espera o limite alcançar o último evento do estoque.
+    const { last: bound } = await runRoundsUntil(() => safeEventCursorBound({ state, key: eventScopeKey(scopeA), cursor: '0', nowMs: Date.now(),
+      read: () => database.withTenantScope(scopeA, (tx) => readAccountingEventWatermark(tx, scopeA)) }), (round) => BigInt(round.bound) >= BigInt(last.seq));
     expect(BigInt(bound.bound)).toBeGreaterThanOrEqual(BigInt(last.seq));
     const page = await database.withTenantScope(scopeA, (tx) => repository.list(tx, scopeA, { afterSeq: '0', limit: 500 }));
     const inventory = page.items.filter((event) => event.source.domain === 'inventory');

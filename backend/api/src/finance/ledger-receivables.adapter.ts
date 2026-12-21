@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 
-import { businessToday } from '../../../shared/src/finance.js';
+import { INSTALLMENT_STATUSES, businessToday } from '../../../shared/src/finance.js';
 import { businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { allocateProportionally } from '../../../shared/src/money.js';
 import { SALES_LIMITS } from '../../../shared/src/sales.js';
@@ -12,6 +12,7 @@ import { InMemoryFinanceLedgerRepository, isLedgerUuid, overdueCutoff } from './
 import { FinanceLedgerService, InMemoryFinancePartyReader, inMemoryFinanceLedgerDeps, postgresFinanceLedgerDeps } from './ledger/ledger.service.js';
 import { InMemoryFinanceSetupRepository } from './setup/index.js';
 
+import type { InstallmentStatus } from '../../../shared/src/finance.js';
 import type { SalesDocument, SalesInstallment } from '../../../shared/src/sales.js';
 import type { EffectiveAccess, PresetProfileKey } from '../access-control/access.types.js';
 import type { AuditEvent, AuditSink } from '../audit-trail/index.js';
@@ -148,6 +149,11 @@ export interface LedgerReceivablesStore<Tx> {
   installmentDocuments(tx: Tx, scope: SalesScope, installmentIds: readonly string[]): Promise<Map<string, string>>;
   /** Documento da renegociação de cada parcela renegociada. */
   renegotiatedInto(tx: Tx, scope: SalesScope, installmentIds: readonly string[]): Promise<Map<string, string>>;
+  /**
+   * FIX-O21A (T-O20-01/T-O20-06): itens da renegociação de cada título novo (TODAS as parcelas antigas que viraram aquele título,
+   * com o aberto de cada uma na hora da renegociação, `fin_renegotiation_items.open_cents`): base do rateio do recebido.
+   */
+  renegotiationItems(tx: Tx, scope: SalesScope, documentIds: readonly string[]): Promise<Map<string, RenegotiationChainItem[]>>;
   /** Só a memória precisa: no Postgres a renegociação já está em `fin_renegotiation_items`. */
   noteRenegotiation(tx: Tx, scope: SalesScope, installmentIds: readonly string[], documentId: string): Promise<void>;
   /** Títulos que o PDV lançou para a venda espelho do PDV (H3: sem vínculo, mudam de dono pela marca). */
@@ -281,12 +287,23 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
       if (links.length === 0) return [];
       const today = businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope));
       const rows = await this.installmentRows(work, scope, links.map(linkTarget));
-      const renegotiated = await this.renegotiationOutcomes(work, scope, [...rows.values()].filter((row) => row.status === 'renegociada').map((row) => row.id), today);
+      // FIX-O21A (T-O20-01): a parcela renegociada segue a cadeia (título novo renegociado de novo) até as folhas.
+      const renegotiated = await resolveRenegotiationChains([...rows.values()].filter((row) => row.status === 'renegociada').map((row) => row.id),
+        this.chainReads(work, scope), today);
       return links.map((link) => {
         const id = linkTarget(link);
         const row = rows.get(id.toLowerCase());
         if (!row) return { installment: link.installment, receivableId: id, status: 'cancelada' as const, amountCents: 0, paidCents: 0, dueDate: '' };
-        const status = row.status === 'renegociada' ? renegotiated.get(row.id) ?? 'aberta' : installmentStatus(row, today);
+        if (row.status === 'renegociada') {
+          // FIX-O21A (T-O20-06 / D-O20-01): pago = o pago antes da renegociação + a parte do principal pago nos títulos novos
+          // (rateada por open_cents e limitada ao aberto antigo): com desconto, a comissão libera só o que entrou.
+          const chain = renegotiated.get(row.id);
+          return {
+            installment: link.installment, receivableId: id, status: chain?.status ?? 'aberta', amountCents: row.amountCents,
+            paidCents: Math.min(row.amountCents, row.paidCents + (chain?.receivedCents ?? 0)), dueDate: row.dueDate,
+          };
+        }
+        const status = installmentStatus(row, today);
         return {
           installment: link.installment,
           receivableId: id,
@@ -305,6 +322,15 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     return this.read(scope, tx, async (work) => {
       const list = await this.deps.ledger.listTitles(work, scope, { direction: 'receber', partyId, pageSize: 1, today: businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope)) }, ALL_VISIBLE);
       return list.sums.openCents;
+    });
+  }
+
+  /** FIX-O21A (T-O20-02): vencido da pessoa no razão (todas as origens a receber), o mesmo corte de dia útil do "Em aberto". */
+  async overdueAmountForParty(scope: SalesScope, partyId: string, tx?: Tx): Promise<number> {
+    if (!isLedgerUuid(partyId)) return 0;
+    return this.read(scope, tx, async (work) => {
+      const list = await this.deps.ledger.listTitles(work, scope, { direction: 'receber', partyId, pageSize: 1, today: businessToday(this.now(), await businessTimeZoneOf(this.deps.setup, work, scope)) }, ALL_VISIBLE);
+      return list.sums.overdueCents;
     });
   }
 
@@ -428,15 +454,26 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     return rows;
   }
 
-  /** Parcela renegociada, para a venda: paga quando o título novo foi quitado; cancelada se ele foi cancelado. */
-  private async renegotiationOutcomes(tx: Tx, scope: SalesScope, ids: readonly string[], today: string): Promise<Map<string, ReceivableStatus>> {
-    const outcomes = new Map<string, ReceivableStatus>();
-    if (ids.length === 0) return outcomes;
-    for (const [installmentId, documentId] of await this.deps.store.renegotiatedInto(tx, scope, ids)) {
-      const aggregate = await this.deps.ledger.findDocument(tx, scope, documentId);
-      outcomes.set(installmentId, renegotiationOutcome(aggregate?.installments ?? [], today));
-    }
-    return outcomes;
+  /**
+   * FIX-O21A (T-O20-01): leituras da cadeia de renegociação, na transação de quem chama: ligação parcela → título novo e itens
+   * da renegociação pelo armazenamento (Postgres: `fin_renegotiation_items` + `fin_documents`, com tenant_id/company_id), parcelas
+   * do título pelo razão (`findDocument`).
+   */
+  private chainReads(tx: Tx, scope: SalesScope): RenegotiationChainReads {
+    return {
+      into: (ids) => this.deps.store.renegotiatedInto(tx, scope, ids),
+      itemsOf: (documentIds) => this.deps.store.renegotiationItems(tx, scope, documentIds),
+      installmentsOf: async (documentIds) => {
+        const result = new Map<string, RenegotiationChainInstallment[]>();
+        for (const documentId of documentIds) {
+          const aggregate = await this.deps.ledger.findDocument(tx, scope, documentId);
+          if (aggregate) {
+            result.set(documentId.toLowerCase(), aggregate.installments.map(({ id, status, dueDate, amountCents, paidCents }) => ({ id, status, dueDate, amountCents, paidCents })));
+          }
+        }
+        return result;
+      },
+    };
   }
 
   /** Rateio e conta esperada da venda, só com o que é do razão desta empresa. */
@@ -503,11 +540,153 @@ export function installmentStatus(row: Pick<InstallmentRow, 'status' | 'dueDate'
  * todas foram canceladas, senão vencida (alguma passou do corte de dia útil, `installmentStatus`) ou aberta. `today` é o dia da
  * empresa. FIX-O20A (T-O19-01): extraída de `renegotiationOutcomes` (mesmo comportamento) e exportada para o embrulho da venda do
  * PDV (`pos/pos-ledger-receivables.ts`) usar a mesma regra, em vez de uma cópia.
+ *
+ * FIX-O21A (O-03, decisão D-O20-01): parcelas canceladas são descartadas ao decidir `paga` (alguma paga e o resto cancelado → paga;
+ * antes ficava `aberta` para sempre). O pago real, em centavos, vem de `resolveRenegotiationChains` (`receivedCents`): a comissão
+ * por recebimento libera só a parte que entrou. Desde a FIX-O21A as linhas são as FOLHAS da cadeia de renegociação.
  */
 export function renegotiationOutcome(rows: readonly Pick<InstallmentRow, 'status' | 'dueDate'>[], today: string): ReceivableStatus {
-  if (rows.length > 0 && rows.every((row) => row.status === 'paga')) return 'paga';
   if (rows.length > 0 && rows.every((row) => row.status === 'cancelada')) return 'cancelada';
+  if (rows.some((row) => row.status === 'paga') && rows.every((row) => row.status === 'paga' || row.status === 'cancelada')) return 'paga';
   return rows.some((row) => installmentStatus(row, today) === 'vencida') ? 'vencida' : 'aberta';
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * FIX-O21A (T-O20-01 / R10-M-01): renegociação em cadeia
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Quantos títulos de renegociação, um depois do outro, a leitura segue a partir da parcela da venda. */
+export const RENEGOTIATION_CHAIN_MAX_DEPTH = 8;
+
+/**
+ * Folha posta no lugar do que não se resolve (passou do limite, ciclo, parcela renegociada sem título novo achado): aberta e sem
+ * vencimento real. Falha fechada: nunca vira `paga` (não libera comissão), `cancelada` nem `vencida` por palpite.
+ */
+const UNRESOLVED_LEAF: Pick<InstallmentRow, 'status' | 'dueDate'> = { status: 'aberta', dueDate: '9999-12-31' };
+
+/** Parcela de um título da cadeia (centavos inteiros). */
+export interface RenegotiationChainInstallment {
+  id: string;
+  status: InstallmentStatus;
+  dueDate: string;
+  amountCents: number;
+  paidCents: number;
+}
+
+/** Item da renegociação: parcela antiga que virou o título novo e o aberto dela na hora (`fin_renegotiation_items.open_cents`). */
+export interface RenegotiationChainItem {
+  installmentId: string;
+  openCents: number;
+}
+
+/**
+ * Leituras injetadas, em lote por nível (sem N+1 por parcela), na transação de quem chama: `into` (parcela → título novo),
+ * `itemsOf` (título novo → todas as parcelas antigas dele, com o aberto) e `installmentsOf` (título → parcelas).
+ */
+export interface RenegotiationChainReads {
+  into(installmentIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  itemsOf(documentIds: readonly string[]): Promise<ReadonlyMap<string, readonly RenegotiationChainItem[]>>;
+  installmentsOf(documentIds: readonly string[]): Promise<ReadonlyMap<string, readonly RenegotiationChainInstallment[]>>;
+}
+
+/**
+ * Resultado da parcela renegociada: a situação (regra `renegotiationOutcome` sobre as folhas da cadeia) e o principal recebido nos
+ * títulos novos atribuído a ela (T-O20-06): rateio, pelo aberto de cada parcela antiga (`open_cents`, maior resto), do principal
+ * pago no título novo — que, para uma parcela dele também renegociada, é o pago dela antes + a parte dela no título seguinte —,
+ * limitado ao aberto da parcela antiga (juros e multa da renegociação não aumentam a comissão; desconto diminui). O pago da
+ * parcela para a venda é o pago dela antes da renegociação + `receivedCents`.
+ */
+export interface RenegotiationChainOutcome {
+  status: ReceivableStatus;
+  receivedCents: number;
+}
+
+interface ChainEvaluation {
+  leaves: Array<Pick<InstallmentRow, 'status' | 'dueDate'>>;
+  receivedCents: number;
+}
+
+const UNRESOLVED: ChainEvaluation = { leaves: [UNRESOLVED_LEAF], receivedCents: 0 };
+
+/**
+ * Segue, para cada parcela renegociada (`installmentIds`), a cadeia de títulos novos até as parcelas "folha" (as que não foram
+ * renegociadas). Em largura, nível a nível (três leituras por nível, em lote), até `RENEGOTIATION_CHAIN_MAX_DEPTH` títulos; o
+ * conjunto de títulos já visitados no caminho corta ciclo. Parcela sem título novo achado na raiz fica FORA do resultado (o
+ * chamador decide: `aberta` no adaptador, `cancelada` no embrulho do PDV); no meio da cadeia, vira a folha aberta sem vencimento.
+ */
+export async function resolveRenegotiationChains(
+  installmentIds: readonly string[], reads: RenegotiationChainReads, today: string,
+): Promise<Map<string, RenegotiationChainOutcome>> {
+  const roots = [...new Set(installmentIds.map((id) => id.toLowerCase()))].sort();
+  const result = new Map<string, RenegotiationChainOutcome>();
+  if (roots.length === 0) return result;
+
+  const next = new Map<string, string>();
+  const items = new Map<string, RenegotiationChainItem[]>();
+  const titles = new Map<string, RenegotiationChainInstallment[]>();
+  let frontier = roots;
+  for (let depth = 1; depth <= RENEGOTIATION_CHAIN_MAX_DEPTH && frontier.length > 0; depth += 1) {
+    const found = await reads.into(frontier);
+    const wanted = new Set(frontier);
+    for (const [from, documentId] of found) if (wanted.has(from.toLowerCase())) next.set(from.toLowerCase(), documentId.toLowerCase());
+    const documents = [...new Set(frontier.flatMap((id) => (next.has(id) ? [next.get(id)!] : [])))].filter((id) => !titles.has(id)).sort();
+    if (documents.length === 0) break;
+    const itemRows = await reads.itemsOf(documents);
+    const installmentRows = await reads.installmentsOf(documents);
+    const byDocument = <T>(rows: ReadonlyMap<string, readonly T[]>) => new Map([...rows].map(([id, list]) => [id.toLowerCase(), list] as const));
+    const itemsByDocument = byDocument(itemRows);
+    const installmentsByDocument = byDocument(installmentRows);
+    for (const documentId of documents) {
+      items.set(documentId, (itemsByDocument.get(documentId) ?? []).map((item) => ({ installmentId: item.installmentId.toLowerCase(), openCents: item.openCents }))
+        .sort((left, right) => (left.installmentId < right.installmentId ? -1 : left.installmentId > right.installmentId ? 1 : 0)));
+      titles.set(documentId, (installmentsByDocument.get(documentId) ?? []).map((row) => ({ ...row, id: row.id.toLowerCase() })));
+    }
+    frontier = [...new Set(documents.flatMap((documentId) => titles.get(documentId)!
+      .filter((row) => row.status === 'renegociada' && !next.has(row.id)).map((row) => row.id)))].sort();
+  }
+
+  /** Parte do recebido do título `documentId` que cabe à parcela antiga `installmentId`, limitada ao aberto dela. */
+  const shareOf = (installmentId: string, documentId: string, receivedCents: number): number => {
+    const list = items.get(documentId) ?? [];
+    const index = list.findIndex((item) => item.installmentId === installmentId);
+    if (index < 0 || receivedCents <= 0 || list.every((item) => item.openCents <= 0)) return 0;
+    const shares = allocateProportionally(receivedCents, list.map((item) => Math.max(0, item.openCents)));
+    return Math.min(Math.max(0, list[index]!.openCents), shares[index]!);
+  };
+
+  const memo = new Map<string, ChainEvaluation>();
+  const evaluate = (documentId: string, depth: number, path: ReadonlySet<string>): ChainEvaluation => {
+    if (depth > RENEGOTIATION_CHAIN_MAX_DEPTH || path.has(documentId) || !titles.has(documentId)) return UNRESOLVED;
+    const key = `${documentId}@${depth}`;
+    const cached = memo.get(key);
+    if (cached) return cached;
+    const inner = new Set(path).add(documentId);
+    const leaves: ChainEvaluation['leaves'] = [];
+    let receivedCents = 0;
+    for (const row of titles.get(documentId)!) {
+      if (row.status === 'renegociada') {
+        const target = next.get(row.id);
+        const sub = target === undefined ? UNRESOLVED : evaluate(target, depth + 1, inner);
+        leaves.push(...sub.leaves);
+        receivedCents += Math.max(0, row.paidCents) + (target === undefined ? 0 : shareOf(row.id, target, sub.receivedCents));
+      } else {
+        leaves.push(row);
+        // Principal abatido: a parcela paga conta o valor dela (como no resto da venda); cancelada não conta (não libera).
+        receivedCents += row.status === 'cancelada' ? 0 : row.status === 'paga' ? Math.max(row.paidCents, row.amountCents) : Math.max(0, row.paidCents);
+      }
+    }
+    const evaluation = { leaves: leaves.length > 0 ? leaves : [UNRESOLVED_LEAF], receivedCents };
+    memo.set(key, evaluation);
+    return evaluation;
+  };
+
+  for (const root of roots) {
+    const documentId = next.get(root);
+    if (documentId === undefined) continue;
+    const evaluation = evaluate(documentId, 1, new Set());
+    result.set(root, { status: renegotiationOutcome(evaluation.leaves, today), receivedCents: shareOf(root, documentId, evaluation.receivedCents) });
+  }
+  return result;
 }
 
 /** Ordem da ficha: vencimento, nº da venda, parcela e id; filtra e pagina. */
@@ -564,6 +743,37 @@ function isRealDate(value: unknown): boolean {
  * ---------------------------------------------------------------------------------------------- */
 
 const uuidArray = (ids: readonly string[]) => sql`pg_catalog.string_to_array(${ids.filter(isLedgerUuid).map((id) => id.toLowerCase()).join(',')}, ',')::uuid[]`;
+
+/** `bigint` de centavos lido como texto → inteiro seguro; outra coisa é dado corrompido: falha fechada (nunca `Number` de `numeric`). */
+function centsFromDatabase(value: unknown): number {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d{1,16}$/u.test(value)) {
+    const big = BigInt(value);
+    if (big <= BigInt(Number.MAX_SAFE_INTEGER) && big >= BigInt(Number.MIN_SAFE_INTEGER)) return Number(big);
+  }
+  throw new Error(`RECEIVABLES_CENTS_OUT_OF_RANGE:${String(value)}`);
+}
+
+/** Situação da parcela como o razão grava (`CHECK` da tabela); outra coisa é dado corrompido: falha fechada. */
+function knownInstallmentStatus(value: unknown): InstallmentStatus {
+  const known = INSTALLMENT_STATUSES.find((status) => status === value);
+  if (known === undefined) throw new Error(`RECEIVABLES_INSTALLMENT_STATUS_INVALID:${String(value)}`);
+  return known;
+}
+
+/**
+ * FIX-O21A (T-O20-01): leituras da cadeia de renegociação no Postgres, todas na transação recebida (a RLS dela) e com o
+ * tenant_id/company_id do `scope` explícitos em cada consulta. O embrulho da venda do PDV usa estas; o adaptador usa as do
+ * armazenamento + razão (mesmas tabelas).
+ */
+export function postgresRenegotiationChainReads(tx: DatabaseTransaction, scope: SalesScope): RenegotiationChainReads {
+  const store = new PostgresLedgerReceivablesStore();
+  return {
+    into: (ids) => store.renegotiatedInto(tx, scope, ids),
+    itemsOf: (documentIds) => store.renegotiationItems(tx, scope, documentIds),
+    installmentsOf: (documentIds) => store.renegotiationInstallments(tx, scope, documentIds),
+  };
+}
 
 /** Vínculos em `sales_receivable_links`, sempre no escopo da empresa (RLS) e com tenant_id/company_id explícitos. */
 export class PostgresLedgerReceivablesStore implements LedgerReceivablesStore<DatabaseTransaction> {
@@ -670,6 +880,50 @@ export class PostgresLedgerReceivablesStore implements LedgerReceivablesStore<Da
        WHERE item.tenant_id = ${scope.tenantId} AND item.company_id = ${scope.companyId} AND item.installment_id = ANY (${uuidArray(installmentIds)})
     `);
     return new Map(result.rows.map((raw) => [(raw as { installment_id: string }).installment_id, (raw as { document_id: string }).document_id]));
+  }
+
+  async renegotiationItems(tx: DatabaseTransaction, scope: SalesScope, documentIds: readonly string[]): Promise<Map<string, RenegotiationChainItem[]>> {
+    if (!documentIds.some(isLedgerUuid)) return new Map();
+    const result = await tx.execute(sql`
+      SELECT doc.id::text AS document_id, item.installment_id::text AS installment_id, item.open_cents::text AS open_cents
+        FROM public.fin_documents AS doc
+        JOIN public.fin_renegotiation_items AS item
+          ON item.tenant_id = doc.tenant_id AND item.company_id = doc.company_id AND item.renegotiation_id = doc.renegotiation_id
+       WHERE doc.tenant_id = ${scope.tenantId} AND doc.company_id = ${scope.companyId} AND doc.id = ANY (${uuidArray(documentIds)})
+       ORDER BY doc.id, item.installment_id
+    `);
+    const map = new Map<string, RenegotiationChainItem[]>();
+    for (const raw of result.rows) {
+      const row = raw as { document_id: string; installment_id: string; open_cents: unknown };
+      const documentId = row.document_id.toLowerCase();
+      map.set(documentId, [...(map.get(documentId) ?? []), { installmentId: row.installment_id.toLowerCase(), openCents: centsFromDatabase(row.open_cents) }]);
+    }
+    return map;
+  }
+
+  /**
+   * FIX-O21A (T-O20-01): parcelas dos títulos, em lote (uma consulta), com tenant_id/company_id explícitos: leitura da cadeia do
+   * embrulho do PDV (`postgresRenegotiationChainReads`). Situação fora do `CHECK` da tabela = dado corrompido: falha fechada.
+   */
+  async renegotiationInstallments(tx: DatabaseTransaction, scope: SalesScope, documentIds: readonly string[]): Promise<Map<string, RenegotiationChainInstallment[]>> {
+    if (!documentIds.some(isLedgerUuid)) return new Map();
+    const result = await tx.execute(sql`
+      SELECT document_id::text AS document_id, id::text AS id, status, due_date::text AS due_date,
+             amount_cents::text AS amount_cents, paid_cents::text AS paid_cents
+        FROM public.fin_installments
+       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND document_id = ANY (${uuidArray(documentIds)})
+       ORDER BY document_id, number, id
+    `);
+    const map = new Map<string, RenegotiationChainInstallment[]>();
+    for (const raw of result.rows) {
+      const row = raw as { document_id: string; id: string; status: unknown; due_date: unknown; amount_cents: unknown; paid_cents: unknown };
+      const documentId = row.document_id.toLowerCase();
+      map.set(documentId, [...(map.get(documentId) ?? []), {
+        id: row.id.toLowerCase(), status: knownInstallmentStatus(row.status), dueDate: String(row.due_date),
+        amountCents: centsFromDatabase(row.amount_cents), paidCents: centsFromDatabase(row.paid_cents),
+      }]);
+    }
+    return map;
   }
 
   async noteRenegotiation(): Promise<void> {
@@ -865,11 +1119,45 @@ export class InMemoryLedgerReceivablesStore implements LedgerReceivablesStore<un
     return map;
   }
 
-  async renegotiatedInto(_tx: unknown, scope: SalesScope, installmentIds: readonly string[]): Promise<Map<string, string>> {
+  async renegotiatedInto(tx: unknown, scope: SalesScope, installmentIds: readonly string[]): Promise<Map<string, string>> {
     const map = new Map<string, string>();
+    let fromLedger: Map<string, string> | undefined;
     for (const id of installmentIds) {
-      const documentId = this.renegotiations.get(`${companyKey(scope)}\u0000${id.toLowerCase()}`);
+      const noted = this.renegotiations.get(`${companyKey(scope)}\u0000${id.toLowerCase()}`);
+      // FIX-O21A (T-O20-01): a renegociação feita direto no Financeiro (sem passar pela venda) também liga, como no Postgres.
+      const documentId = noted ?? (fromLedger ??= await this.ledgerRenegotiations(tx, scope)).get(id.toLowerCase());
       if (documentId) map.set(id.toLowerCase(), documentId);
+    }
+    return map;
+  }
+
+  async renegotiationItems(tx: unknown, scope: SalesScope, documentIds: readonly string[]): Promise<Map<string, RenegotiationChainItem[]>> {
+    const map = new Map<string, RenegotiationChainItem[]>();
+    for (const documentId of documentIds.filter(isLedgerUuid).map((id) => id.toLowerCase())) {
+      const renegotiationId = (await this.ledger.findDocument(tx, scope, documentId))?.document.renegotiationId;
+      const renegotiation = renegotiationId ? await this.ledger.findRenegotiation(tx, scope, renegotiationId) : null;
+      if (!renegotiation) continue;
+      // Memória: o aberto do item é o da parcela antiga, congelada como `renegociada` (valor − pago), o mesmo gravado no Postgres.
+      const rows = await this.ledger.lockInstallments(tx, scope, renegotiation.installmentIds);
+      map.set(documentId, rows.map((row) => ({ installmentId: row.id.toLowerCase(), openCents: row.amountCents - row.paidCents }))
+        .sort((left, right) => (left.installmentId < right.installmentId ? -1 : 1)));
+    }
+    return map;
+  }
+
+  /** Parcela antiga → título novo, lido do razão em memória (títulos de origem `renegociacao` → renegociação → parcelas). */
+  private async ledgerRenegotiations(tx: unknown, scope: SalesScope): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    const documents = new Set<string>();
+    for (let page = 1; ; page += 1) {
+      const list = await this.ledger.listTitles(tx, scope, { origin: 'renegociacao', page, pageSize: TITLES_PAGE, today: '2000-01-01' }, ALL_VISIBLE);
+      for (const row of list.items) documents.add(row.documentId.toLowerCase());
+      if (list.items.length < TITLES_PAGE) break;
+    }
+    for (const documentId of [...documents].sort()) {
+      const renegotiationId = (await this.ledger.findDocument(tx, scope, documentId))?.document.renegotiationId;
+      const renegotiation = renegotiationId ? await this.ledger.findRenegotiation(tx, scope, renegotiationId) : null;
+      for (const installmentId of renegotiation?.installmentIds ?? []) map.set(installmentId.toLowerCase(), documentId);
     }
     return map;
   }

@@ -21,6 +21,7 @@ import { DrizzlePartiesRepository } from '../api/src/parties/parties.repository.
 import { DrizzleSalesRepository } from '../api/src/sales/sales.repository.js';
 import { businessToday } from '../shared/src/finance.js';
 import { validEnv } from './helpers/env.js';
+import { runRoundsUntil } from './helpers/event-rounds.js';
 import { operationFor } from './helpers/fiscal-cenarios.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -126,8 +127,13 @@ describeWithDatabase('F4-FIX-O18: pendências sem estabelecimento e aviso duráv
         fineCents: 0, interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: `baixa-fixo18-${title.document.id}`,
       }));
     }
-    const rounds = [await consumer.run(company), await consumer.run(company), await consumer.run(company)];
-    expect(rounds[2]).toMatchObject({ skipped: 1, openSkipped: 1 });
+    // FIX-O21B (T-O20-04): o título só fica para trás na 3ª rodada que de fato chega ao evento (SETTLEMENT_LINK_MAX_ATTEMPTS); escrita
+    // em outro banco do mesmo servidor atrasa o cursor e pode somar rodadas sem tentativa. Espera o estado (título deixado para trás),
+    // exigindo que nenhuma rodada anterior desista dele e que a desistência não venha antes da 3ª rodada.
+    const gaveUp = await runRoundsUntil(() => consumer.run(company), (round) => round.skipped >= 1);
+    expect(gaveUp.rounds).toBeGreaterThanOrEqual(3);
+    expect(gaveUp.results.slice(0, -1).every((round) => round.skipped === 0)).toBe(true);
+    expect(gaveUp.last).toMatchObject({ skipped: 1, openSkipped: 1 });
     const trail = async () => (await admin.query<{ action: string; record_id: string; actor_kind: string; summary: string }>(
       `SELECT action, record_id, actor_kind, summary FROM audit_trail WHERE tenant_id = $1 AND company_id = $2 AND resource = 'fiscal_settlement_link' ORDER BY occurred_at, id`,
       [company.tenantId, company.companyId])).rows;

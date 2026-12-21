@@ -442,6 +442,37 @@ describe('F3-C1: troca de dono (H3) e renegociação pela venda (B3)', () => {
     expect(replay).toMatchObject({ replayed: true, document: { id: view.document.id } });
   });
 
+  it('FIX-O21A (T-O20-01): parcela renegociada duas vezes (pela venda e depois o título novo, pelo Financeiro) segue até o terceiro título', async () => {
+    const fx = await setup();
+    const { receivableIds } = await fx.adapter.createForSale(txA, { sale: sale(fx), party, effectKey });
+    const second = await fx.adapter.renegotiateForSale(txA, {
+      saleId: SALE_ID, installmentIds: [receivableIds[1]!], adjustmentCents: 0, reason: 'Cliente pediu mais prazo',
+      installments: [{ dueDate: '2026-12-04', amountCents: 3333 }], idempotencyKey: 'reneg-cadeia-1',
+    });
+    // O título novo (origem renegociacao, não travada) é renegociado de novo pela API do Financeiro: o terceiro vence em 01/03/2027.
+    const third = await fx.service.renegotiate(txA, { actorId: 'financeiro', access: 'system', via: 'api' }, scopeA, {
+      installmentIds: [second.installments[0]!.id], adjustmentCents: 0, reason: 'De novo', installments: [{ dueDate: '2027-03-01', amountCents: 3333 }],
+      idempotencyKey: 'reneg-cadeia-2',
+    });
+    // Terceiro título no prazo: aberta (antes: vencida pela data da parcela renegociada do segundo, 04/12).
+    expect((await fx.adapter.statusForSale(scopeA, SALE_ID))[1]).toMatchObject({ status: 'aberta', paidCents: 0 });
+    // Terceiro título quitado: paga, com o pago igual ao valor (antes: vencida para sempre, comissão nunca liberava).
+    await settle(fx, third.installments[0]!.id);
+    expect((await fx.adapter.statusForSale(scopeA, SALE_ID))[1]).toMatchObject({ status: 'paga', amountCents: 3333, paidCents: 3333 });
+    expect((await fx.adapter.statusForSale(scopeA, SALE_ID, txA)).map((row) => row.status)).toEqual(['vencida', 'paga', 'aberta']);
+  });
+
+  it('FIX-O21A (T-O20-06 / D-O20-01): renegociação com desconto quitada → pago = o que entrou (2333 de 3333), não o valor cheio', async () => {
+    const fx = await setup();
+    const { receivableIds } = await fx.adapter.createForSale(txA, { sale: sale(fx), party, effectKey });
+    const view = await fx.adapter.renegotiateForSale(txA, {
+      saleId: SALE_ID, installmentIds: [receivableIds[1]!], adjustmentCents: -1000, reason: 'Desconto para quitar',
+      installments: [{ dueDate: '2027-03-01', amountCents: 2333 }], idempotencyKey: 'reneg-desconto-1',
+    });
+    await settle(fx, view.installments[0]!.id);
+    expect((await fx.adapter.statusForSale(scopeA, SALE_ID))[1]).toMatchObject({ status: 'paga', amountCents: 3333, paidCents: 2333 });
+  });
+
   it('renegociar parcela que não é da venda → 404 RECEIVABLES_INSTALLMENT_NOT_IN_SALE', async () => {
     const fx = await setup();
     await fx.adapter.createForSale(txA, { sale: sale(fx), party, effectKey });

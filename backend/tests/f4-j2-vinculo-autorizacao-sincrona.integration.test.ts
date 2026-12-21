@@ -20,6 +20,7 @@ import {
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { businessToday } from '../shared/src/finance.js';
 import { validEnv } from './helpers/env.js';
+import { runRoundsUntil } from './helpers/event-rounds.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -113,7 +114,9 @@ describeWithDatabase('F4-J2: vínculo nota × título quando a nota da venda é 
       interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: `baixa-f4j2-${saleId}`,
     }));
     const consumer = new SettlementLinkConsumer({ backend: postgresSettlementConsumerBackend(database), service: contract.settlement });
-    expect((await consumer.run(scope)).recomputed).toBeGreaterThanOrEqual(1);
+    // FIX-O21B (T-O20-04): sem supor uma rodada só (escrita em outro banco do mesmo servidor atrasa o cursor).
+    const settled = await runRoundsUntil(() => consumer.run(scope), (round) => round.recomputed >= 1);
+    expect(settled.last.recomputed).toBeGreaterThanOrEqual(1);
     const [link] = await database.withTenantScope(scope, (tx) => links.listByFiscalDocument(tx, scope, document.id));
     expect(link).toMatchObject({ financeDocumentId: title.document.id, settledCents: 10_000, differenceCents: document.totals.documentCents - 10_000 });
   });

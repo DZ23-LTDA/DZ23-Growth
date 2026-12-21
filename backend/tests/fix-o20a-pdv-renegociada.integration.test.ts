@@ -7,6 +7,9 @@ import { releasedCents } from '../api/src/commissions/commission-engine.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
+import {
+  PostgresLedgerReceivablesStore, postgresRenegotiationChainReads, resolveRenegotiationChains,
+} from '../api/src/finance/ledger-receivables.adapter.js';
 import { PosFinanceLedgerService } from '../api/src/finance/pos-finance-ledger.service.js';
 import { withPosLedgerReceivables } from '../api/src/pos/pos-ledger-receivables.js';
 import { createPostgresPosSalesBridge, posMirrorSaleId } from '../api/src/pos/pos-sales.bridge.js';
@@ -24,6 +27,10 @@ import type { ReceivablesPort } from '../api/src/sales/index.js';
  * resultado do título novo, com a regra do Financeiro (`renegotiationOutcome`): aberta na segunda 18/01 (corte de dia útil),
  * vencida na terça 19/01; quitado o título novo, paga com o pago igual ao valor (4000) e a comissão por recebimento libera.
  * Antes da correção as três leituras devolviam `cancelada` com pago 0. A empresa B não lê nada da A (RLS).
+ *
+ * FIX-O21A (banco descartável dz23_o21a): (T-O20-01) venda renegociada DUAS vezes segue até o terceiro título; (T-O20-06 /
+ * D-O20-01) renegociação com desconto libera a comissão pelo que entrou; (T-O20-03) as consultas da renegociação chamadas direto
+ * com o escopo B (RLS da B e RLS da A com escopo B) não acham nada; (T-O20-05) a limpeza não engole erro.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -60,6 +67,11 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
   let mirrorId = '';
   let oldInstallmentId = '';
   let newInstallmentId = '';
+  let newDocumentId = '';
+  let chainMirrorId = '';
+  let chainThirdInstallmentId = '';
+  let discountMirrorId = '';
+  let discountNewInstallmentId = '';
 
   beforeAll(async () => {
     await admin.connect();
@@ -83,6 +95,28 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
       [REGISTER_A, tenantId, companyA, terminalA]);
 
     // Venda do PDV: fiado de 40,00 (parcela aberta de 4000 no razão) e o espelho da venda com a marca do PDV.
+    ({ mirrorId, oldInstallmentId } = await posFiado());
+
+    // O Financeiro renegocia a parcela do fiado num título novo de uma parcela (via do PDV: o título é da origem pdv).
+    const view = await renegotiate(oldInstallmentId, 'pdv', 0, 4000);
+    newInstallmentId = view.installments[0]!.id;
+    newDocumentId = view.document.id;
+
+    // FIX-O21A (T-O20-01): outra venda, renegociada DUAS vezes (o título novo, de origem renegociacao, é renegociado de novo pelo
+    // Financeiro, pela API): parcela do PDV → título B → título C.
+    const chained = await posFiado();
+    chainMirrorId = chained.mirrorId;
+    const second = await renegotiate(chained.oldInstallmentId, 'pdv', 0, 4000);
+    chainThirdInstallmentId = (await renegotiate(second.installments[0]!.id, 'api', 0, 4000)).installments[0]!.id;
+
+    // FIX-O21A (T-O20-06 / D-O20-01): outra venda, renegociada com DESCONTO de 10,00 (título novo de 30,00).
+    const discounted = await posFiado();
+    discountMirrorId = discounted.mirrorId;
+    discountNewInstallmentId = (await renegotiate(discounted.oldInstallmentId, 'pdv', -1000, 3000)).installments[0]!.id;
+  }, 120_000);
+
+  /** Venda do PDV com fiado de 40,00 e o espelho dela; devolve o espelho e a parcela do fiado no razão. */
+  async function posFiado(): Promise<{ mirrorId: string; oldInstallmentId: string }> {
     const saleId = randomUUID();
     await asAppCommit(companyA, `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, client_id, discount_cents, subtotal_cents, total_cents, status)
       VALUES ($1, $2, $3, $4, $5, 0, 4000, 4000, 'concluida')`, [saleId, tenantId, companyA, REGISTER_A, PARTY_A]);
@@ -92,24 +126,47 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
       id: saleId, registerId: REGISTER_A, clientId: PARTY_A, vendor: 'Lucas', items: [{ productId: ITEM_A, name: 'Serviço', unitPrice: 40, quantity: 1 }],
       discount: 0, subtotal: 40, total: 40, payments: [{ method: 'fiado', amount: 40 }], createdAt: new Date().toISOString(), status: 'concluida', synced: true,
     } });
-    mirrorId = mirror.salesDocumentId ?? posMirrorSaleId(scopeA, saleId);
-    oldInstallmentId = (await admin.query("SELECT fin_installment_id::text AS id FROM pos_finance_ledger_entries WHERE tenant_id = $1 AND sale_id = $2 AND movement_type = 'pos_sale'",
+    const installment = (await admin.query("SELECT fin_installment_id::text AS id FROM pos_finance_ledger_entries WHERE tenant_id = $1 AND sale_id = $2 AND movement_type = 'pos_sale'",
       [tenantId, saleId])).rows[0].id as string;
+    return { mirrorId: mirror.salesDocumentId ?? posMirrorSaleId(scopeA, saleId), oldInstallmentId: installment };
+  }
 
-    // O Financeiro renegocia a parcela do fiado num título novo de uma parcela (via do PDV: o título é da origem pdv).
-    const view = await inA((tx) => ledger.renegotiate(tx, { actorId: 'financeiro', access: 'system', via: 'pdv' }, scopeA, {
-      installmentIds: [oldInstallmentId], adjustmentCents: 0, reason: 'Cliente pediu novo prazo (SINTETICO)',
-      installments: [{ dueDate: NEW_DUE, amountCents: 4000 }], idempotencyKey: `o20a-reneg-${randomUUID()}`,
+  /** O Financeiro renegocia uma parcela num título novo de uma parcela vencendo no sábado 16/01/2027. */
+  function renegotiate(installmentId: string, via: 'pdv' | 'api', adjustmentCents: number, amountCents: number) {
+    return inA((tx) => ledger.renegotiate(tx, { actorId: 'financeiro', access: 'system', via }, scopeA, {
+      installmentIds: [installmentId], adjustmentCents, reason: 'Cliente pediu novo prazo (SINTETICO)',
+      installments: [{ dueDate: NEW_DUE, amountCents }], idempotencyKey: `o20a-reneg-${randomUUID()}`,
     }));
-    newInstallmentId = view.installments[0]!.id;
-  }, 120_000);
+  }
+
+  /** Quita uma parcela do razão hoje, pelo Pix, na conta padrão. */
+  async function settleToday(installmentId: string, principalCents: number): Promise<void> {
+    const caixa = (await admin.query('SELECT id::text AS id FROM fin_bank_accounts WHERE company_id = $1 AND is_default', [companyA])).rows[0].id as string;
+    const today = (await admin.query("SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS d")).rows[0].d as string;
+    await inA((tx) => ledger.settle(tx, { actorId: 'financeiro', access: 'system', via: 'pdv' }, scopeA, { installmentId, paidOn: today,
+      bankAccountId: caixa, method: 'pix', principalCents, fineCents: 0, interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: `o20a-baixa-${randomUUID()}` }));
+  }
 
   afterAll(async () => {
-    await cleanup().catch((error: unknown) => console.error('limpeza FIX-O20A', error));
-    await database?.shutdown().catch(() => undefined);
-    await app.end();
-    await admin.end();
+    // FIX-O21A (T-O20-05): erro da limpeza sobe (o teste falha em vez de deixar dado no banco de integração em silêncio).
+    try {
+      await cleanup();
+    } finally {
+      await database?.shutdown().catch(() => undefined);
+      await app.end();
+      await admin.end();
+    }
   }, 60_000);
+
+  /**
+   * FIX-O21A (T-O20-05): a trilha de auditoria é só-inserção também para o dono (gatilho `AUDIT_TRAIL_APPEND_ONLY`, SQLSTATE 42501;
+   * ver audit-trail-immutability.integration.test.ts): esse é o ÚNICO erro aceito ao tentar limpá-la. Qualquer outro sobe.
+   */
+  function onlyAuditAppendOnly(error: unknown): void {
+    const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+    if (code === '42501' && typeof message === 'string' && message.includes('AUDIT_TRAIL_APPEND_ONLY')) return;
+    throw error;
+  }
 
   async function cleanup(): Promise<void> {
     await admin.query('DELETE FROM public.pos_finance_ledger_entries WHERE tenant_id = $1 AND movement_type = $2', [tenantId, 'pos_reversal']);
@@ -130,8 +187,10 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
       await admin.query('ROLLBACK');
       throw error;
     }
-    await admin.query('DELETE FROM audit_trail WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
-    await admin.query('DELETE FROM public.pos_terminals WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
+    await admin.query('DELETE FROM audit_trail WHERE tenant_id = $1', [tenantId]).catch(onlyAuditAppendOnly);
+    await admin.query('DELETE FROM public.pos_terminals WHERE tenant_id = $1', [tenantId]);
+    const left = (await admin.query('SELECT count(*)::int AS n FROM public.pos_terminals WHERE tenant_id = $1', [tenantId])).rows[0].n as number;
+    if (left !== 0) throw new Error(`limpeza FIX-O20A: ${left} terminal(is) do PDV ficaram no banco`);
     for (const table of ['commission_rules', 'salespeople', 'catalog_items', 'catalog_categories', 'parties', 'fin_settings', 'fin_bank_accounts', 'fin_cost_centers']) {
       await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
     }
@@ -175,17 +234,54 @@ describeWithDatabase('FIX-O20A: parcela renegociada da venda do PDV segue o tít
     expect(await statusAt(TUESDAY_19)).toEqual([{ status: 'vencida', amountCents: 4000, paidCents: 0, receivableId: oldInstallmentId }]);
   });
 
-  it('empresa B não lê a venda nem a renegociação da A (RLS)', async () => {
+  it('empresa B não lê a venda da A (RLS)', async () => {
     expect(await statusAt(TUESDAY_19, scopeB)).toEqual([]);
   });
 
+  /*
+   * FIX-O21A (T-O20-03 / R10-B-02): o teste acima para na primeira consulta (a venda espelho não existe para B) e nunca chega às
+   * consultas da renegociação. Aqui elas são chamadas DIRETO, com o escopo B e os ids da A: (1) com a RLS da B; (2) com a RLS da A
+   * e o escopo B só nos parâmetros — aí só o filtro explícito `tenant_id`/`company_id` de cada consulta separa as empresas. Tirar o
+   * `AND ... company_id = ...` de qualquer uma delas deixa este teste vermelho (mutação registrada em evidencias/F05/FIX-O21A).
+   */
+  it('empresa B não lê a renegociação da A: ligação, itens, parcelas do título novo e a cadeia (RLS da B e filtro explícito)', async () => {
+    const store = new PostgresLedgerReceivablesStore();
+    const probe = (tx: DatabaseTransaction, scope: typeof scopeA) => Promise.all([
+      store.renegotiatedInto(tx, scope, [oldInstallmentId]),
+      store.renegotiationItems(tx, scope, [newDocumentId]),
+      store.renegotiationInstallments(tx, scope, [newDocumentId]),
+    ]).then(async ([into, items, installments]) => ({
+      into: into.size, items: items.size, installments: installments.size,
+      chains: (await resolveRenegotiationChains([oldInstallmentId], postgresRenegotiationChainReads(tx, scope), '2027-01-19')).size,
+    }));
+    const none = { into: 0, items: 0, installments: 0, chains: 0 };
+    expect(await database.withTenantScope(scopeB, (tx) => probe(tx, scopeB))).toEqual(none);
+    expect(await inA((tx) => probe(tx, scopeB))).toEqual(none);
+    // Controle: com o escopo da A, as mesmas consultas acham a renegociação (o teste mede algo).
+    expect(await inA((tx) => probe(tx, scopeA))).toEqual({ into: 1, items: 1, installments: 1, chains: 1 });
+  });
+
   it('quitado o título novo: paga com pago 4000 e a comissão por recebimento libera inteira (1500 de 1500)', async () => {
-    const caixa = (await admin.query('SELECT id::text AS id FROM fin_bank_accounts WHERE company_id = $1 AND is_default', [companyA])).rows[0].id as string;
-    const today = (await admin.query("SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS d")).rows[0].d as string;
-    await inA((tx) => ledger.settle(tx, { actorId: 'financeiro', access: 'system', via: 'pdv' }, scopeA, { installmentId: newInstallmentId, paidOn: today,
-      bankAccountId: caixa, method: 'pix', principalCents: 4000, fineCents: 0, interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: `o20a-baixa-${randomUUID()}` }));
+    await settleToday(newInstallmentId, 4000);
     const statuses = await withPosLedgerReceivables(noLink, database, { now: () => new Date(TUESDAY_19) }).statusForSale(scopeA, mirrorId);
     expect(statuses.map(({ status, amountCents, paidCents }) => ({ status, amountCents, paidCents }))).toEqual([{ status: 'paga', amountCents: 4000, paidCents: 4000 }]);
     expect(releasedCents({ kind: 'venda', status: 'prevista', baseMode: 'recebimento', amountCents: 1500, paidCents: 0 }, statuses)).toBe(1500);
+  });
+
+  it('FIX-O21A (T-O20-01): renegociada duas vezes — terceiro título aberto/vencido pelo corte; quitado → paga 4000 e libera 1500 (antes: vencida e 0)', async () => {
+    const read = (instant: string) => withPosLedgerReceivables(noLink, database, { now: () => new Date(instant) }).statusForSale(scopeA, chainMirrorId);
+    expect((await read(MONDAY_18)).map(({ status, paidCents }) => ({ status, paidCents }))).toEqual([{ status: 'aberta', paidCents: 0 }]);
+    expect((await read(TUESDAY_19)).map(({ status, paidCents }) => ({ status, paidCents }))).toEqual([{ status: 'vencida', paidCents: 0 }]);
+    await settleToday(chainThirdInstallmentId, 4000);
+    const statuses = await read(TUESDAY_19);
+    expect(statuses.map(({ status, amountCents, paidCents }) => ({ status, amountCents, paidCents }))).toEqual([{ status: 'paga', amountCents: 4000, paidCents: 4000 }]);
+    expect(releasedCents({ kind: 'venda', status: 'prevista', baseMode: 'recebimento', amountCents: 1500, paidCents: 0 }, statuses)).toBe(1500);
+  });
+
+  it('FIX-O21A (T-O20-06 / D-O20-01): renegociada com desconto de 10,00 e quitada → pago 3000 de 4000 e libera 1125 de 1500 (antes: 4000 e 1500)', async () => {
+    await settleToday(discountNewInstallmentId, 3000);
+    const statuses = await withPosLedgerReceivables(noLink, database, { now: () => new Date(TUESDAY_19) }).statusForSale(scopeA, discountMirrorId);
+    expect(statuses.map(({ status, amountCents, paidCents }) => ({ status, amountCents, paidCents }))).toEqual([{ status: 'paga', amountCents: 4000, paidCents: 3000 }]);
+    expect(releasedCents({ kind: 'venda', status: 'prevista', baseMode: 'recebimento', amountCents: 1500, paidCents: 0 }, statuses)).toBe(1125);
   });
 });

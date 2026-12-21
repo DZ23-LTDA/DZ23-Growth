@@ -9,8 +9,9 @@ import type { SalesDocumentSummary, SalesListQuery, SalesListResult, SalesScope 
  * crédito. Cada parte respeita o próprio acesso, e a que não pode ser vista vem `null` e o nome dela
  * entra em `restricted` (a tela mostra "sem acesso", não zero):
  *   - `sales`: vendas e orçamentos (vendedor "só os seus": só os documentos dele);
- *   - `receivables`: em aberto (`openAmountForParty`, todas as origens) e vencido (parcelas das vendas
- *     confirmadas da pessoa, TODAS as vendas, porque é valor do financeiro e não da carteira do
+ *   - `receivables`: em aberto (`openAmountForParty`, todas as origens) e vencido (FIX-O21A / T-O20-02:
+ *     `overdueAmountForParty`, do razão, todas as origens, nunca maior que o aberto; sem ele, parcelas das
+ *     vendas confirmadas da pessoa, TODAS as vendas, porque é valor do financeiro e não da carteira do
  *     vendedor) — só para quem vê todos os títulos a receber;
  *   - `credit_checks`: data da última consulta de crédito. A situação (`creditStatus`) é da própria
  *     pessoa e sai para quem vê a pessoa (como no `GET /api/parties/:id`).
@@ -48,7 +49,7 @@ export interface PartySummaryViewer {
 
 export interface PartySummaryReaders {
   sales: { list(scope: SalesScope, query: SalesListQuery): Promise<SalesListResult> };
-  receivables: Pick<ReceivablesPort<unknown>, 'statusForSale' | 'openAmountForParty'>;
+  receivables: Pick<ReceivablesPort<unknown>, 'statusForSale' | 'openAmountForParty' | 'overdueAmountForParty'>;
   creditChecks: { list(scope: SalesScope, partyId: string, limit: number): Promise<Array<{ createdAt: string }>> };
 }
 
@@ -97,15 +98,20 @@ export class PartySummaryService {
     if (!viewer.receivables) {
       restricted.push('receivables');
     } else {
-      result.openReceivablesCents = await this.readers.receivables.openAmountForParty(scope, party.id);
-      const statuses = await mapInBatches(await allSales(), READS_IN_PARALLEL,
-        (sale) => this.readers.receivables.statusForSale(scope, sale.id));
-      // FIX-O18C (T-O17-05): vencido é o status que o razão informa; não se compara a data da parcela com o "hoje" de Brasília aqui.
-      // `statusForSale` aplica o corte de dia útil no fuso da empresa nos dois caminhos: o adaptador do razão (venda com vínculo
-      // da C5) e o embrulho da venda do PDV (`withPosLedgerReceivables`, FIX-O19B / T-O18-02), que reusa `installmentStatus`.
-      result.overdueReceivablesCents = statuses.flat()
-        .filter((row) => row.status === 'vencida')
-        .reduce((total, row) => total + openCentsOf(row), 0);
+      const receivables = this.readers.receivables;
+      result.openReceivablesCents = await receivables.openAmountForParty(scope, party.id);
+      if (receivables.overdueAmountForParty) {
+        // FIX-O21A (T-O20-02, decisão R-O20-02): o "Vencido" vem do razão, como o "Em aberto" (mesmo corte de dia útil no fuso da
+        // empresa, mesmas origens): a parcela renegociada não conta o aberto ANTIGO; conta o título novo vencido, com o ajuste.
+        result.overdueReceivablesCents = await receivables.overdueAmountForParty(scope, party.id);
+      } else {
+        const statuses = await mapInBatches(await allSales(), READS_IN_PARALLEL, (sale) => receivables.statusForSale(scope, sale.id));
+        // FIX-O18C (T-O17-05): vencido é o status que o razão informa; não se compara a data da parcela com o "hoje" de Brasília aqui.
+        // Porta sem `overdueAmountForParty` (fakes): soma o aberto das parcelas vencidas das vendas.
+        result.overdueReceivablesCents = statuses.flat()
+          .filter((row) => row.status === 'vencida')
+          .reduce((total, row) => total + openCentsOf(row), 0);
+      }
     }
 
     if (anonymized) {

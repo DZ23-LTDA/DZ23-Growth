@@ -1,14 +1,14 @@
 import { sql } from 'drizzle-orm';
 
-import { INSTALLMENT_STATUSES, businessToday } from '../../../shared/src/finance.js';
+import { businessToday } from '../../../shared/src/finance.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import {
-  PostgresLedgerReceivablesStore, installmentStatus as ledgerInstallmentStatus, renegotiationOutcome,
+  installmentStatus as ledgerInstallmentStatus, postgresRenegotiationChainReads, resolveRenegotiationChains,
 } from '../finance/ledger-receivables.adapter.js';
 
-import type { InstallmentStatus } from '../../../shared/src/finance.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { RenegotiationChainOutcome } from '../finance/ledger-receivables.adapter.js';
 import type { ReceivableStatus, ReceivablesPort, SaleReceivableStatus, Scope } from '../sales/sales.ports.js';
 
 /**
@@ -43,6 +43,12 @@ import type { ReceivableStatus, ReceivablesPort, SaleReceivableStatus, Scope } f
  * Financeiro (`renegotiationOutcome`, a mesma função do adaptador do razão): paga, cancelada, vencida ou aberta. Assim o "Vencido"
  * do resumo do cliente conta o título novo vencido e a comissão por recebimento libera quando ele é quitado. Título novo não achado:
  * continua `cancelada` (não libera).
+ *
+ * FIX-O21A: (T-O20-01) a cadeia de renegociação (título novo renegociado de novo) é seguida pela função do Financeiro
+ * `resolveRenegotiationChains` (limite 8, ciclo e cadeia quebrada = folha aberta sem vencimento, falha fechada); (T-O20-06 /
+ * D-O20-01) o pago da parcela renegociada é o que entrou (pago antes + parte do principal pago nos títulos novos, rateada por
+ * `open_cents` e limitada ao aberto antigo); (T-O20-02) o "Vencido" do resumo do cliente passa a vir do razão
+ * (`overdueAmountForParty`, repassado do adaptador), e não mais da soma do aberto da parcela antiga.
  */
 export function withPosLedgerReceivables(
   real: ReceivablesPort<DatabaseTransaction>,
@@ -50,10 +56,13 @@ export function withPosLedgerReceivables(
   options: { now?: () => Date } = {},
 ): ReceivablesPort<DatabaseTransaction> {
   const now = options.now ?? (() => new Date());
+  const overdueAmountForParty = real.overdueAmountForParty?.bind(real);
   return {
     createForSale: (tx, input) => real.createForSale(tx, input),
     cancelForSale: (tx, input) => real.cancelForSale(tx, input),
     openAmountForParty: (scope, partyId, tx) => real.openAmountForParty(scope, partyId, tx),
+    // FIX-O21A (T-O20-02): o "Vencido" do resumo do cliente vem do razão (todas as origens, como o "Em aberto").
+    ...(overdueAmountForParty ? { overdueAmountForParty } : {}),
     transferOwner: (tx, input) => real.transferOwner(tx, input),
     async statusForSale(scope: Scope, saleId: string, tx?: DatabaseTransaction): Promise<SaleReceivableStatus[]> {
       const linked = await real.statusForSale(scope, saleId, tx);
@@ -88,9 +97,11 @@ async function posLedgerStatuses(db: DatabaseTransaction, scope: Scope, saleId: 
   `);
   if (entries.rows.length === 0) return [];
   const today = businessToday(now(), await readCompanyTimeZone(db, scope));
-  const renegotiated = await renegotiationOutcomes(db, scope, entries.rows
-    .filter((row) => row.installment_status === 'renegociada' && typeof row.installment_id === 'string')
-    .map((row) => String(row.installment_id)), today);
+  // FIX-O21A (T-O20-01): a mesma função do Financeiro segue a cadeia de renegociação (limite, ciclo, falha fechada), nas leituras
+  // do Postgres na MESMA transação (RLS da empresa) e com tenant_id/company_id explícitos.
+  const renegotiated = await resolveRenegotiationChains(entries.rows
+    .filter((row) => row.installment_status === 'renegociada' && typeof row.installment_id === 'string' && UUID_PATTERN.test(row.installment_id))
+    .map((row) => String(row.installment_id)), postgresRenegotiationChainReads(db, scope), today);
   return entries.rows.map((row, index) => {
     if (typeof row.installment_id === 'string') return ledgerStatus(row, index, today, renegotiated);
     // Linha da F2 que não migrou: sem título no razão, não libera comissão.
@@ -122,7 +133,7 @@ function entryCents(value: unknown): number {
  * (como no adaptador); título novo não achado continua cancelada (não libera, falha fechada).
  */
 function ledgerStatus(
-  row: Record<string, unknown>, index: number, today: string, renegotiated: ReadonlyMap<string, ReceivableStatus>,
+  row: Record<string, unknown>, index: number, today: string, renegotiated: ReadonlyMap<string, RenegotiationChainOutcome>,
 ): SaleReceivableStatus {
   const installmentStatus = typeof row.installment_status === 'string' ? row.installment_status : null;
   const amountCents = row.installment_amount_cents === null || row.installment_amount_cents === undefined ? entryCents(row.amount_cents) : entryCents(row.installment_amount_cents);
@@ -132,47 +143,13 @@ function ledgerStatus(
     : installmentStatus === 'aberta' || installmentStatus === 'parcial'
       ? ledgerInstallmentStatus({ status: installmentStatus, dueDate }, today)
       : installmentStatus === 'renegociada'
-        ? renegotiated.get(String(row.installment_id).toLowerCase()) ?? 'cancelada'
+        ? renegotiated.get(String(row.installment_id).toLowerCase())?.status ?? 'cancelada'
         : 'cancelada';
   const recordedPaid = status === 'cancelada' ? 0 : entryCents(row.installment_paid_cents ?? '0');
-  const paidCents = installmentStatus === 'renegociada' && status === 'paga' ? Math.max(recordedPaid, amountCents) : recordedPaid;
+  // FIX-O21A (T-O20-06 / D-O20-01): renegociada = pago antes + parte do principal pago nos títulos novos (rateio por open_cents,
+  // limitada ao aberto antigo); com desconto, a comissão libera só o que entrou. Cancelada continua 0 (não libera).
+  const chain = installmentStatus === 'renegociada' ? renegotiated.get(String(row.installment_id).toLowerCase()) : undefined;
+  const paidCents = chain && status !== 'cancelada' ? Math.min(amountCents, recordedPaid + chain.receivedCents) : recordedPaid;
   return { installment: index + 1, receivableId: String(row.installment_id), status, amountCents, paidCents, dueDate };
 }
 
-/**
- * FIX-O20A (T-O19-01): parcelas renegociadas → resultado do título novo. A ligação parcela antiga → título novo é a do Financeiro
- * (`PostgresLedgerReceivablesStore.renegotiatedInto`: `fin_renegotiation_items` + `fin_documents`); as parcelas do título novo são
- * lidas na mesma transação (RLS da empresa) e a regra é `renegotiationOutcome`. Parcela sem título novo achado fica fora do mapa
- * (o chamador a trata como cancelada).
- */
-async function renegotiationOutcomes(db: DatabaseTransaction, scope: Scope, installmentIds: readonly string[], today: string): Promise<Map<string, ReceivableStatus>> {
-  const outcomes = new Map<string, ReceivableStatus>();
-  const ids = installmentIds.filter((id) => UUID_PATTERN.test(id));
-  if (ids.length === 0) return outcomes;
-  const into = await new PostgresLedgerReceivablesStore().renegotiatedInto(db, scope, ids);
-  const documentIds = [...new Set([...into.values()].map((id) => id.toLowerCase()).filter((id) => UUID_PATTERN.test(id)))].sort();
-  if (documentIds.length === 0) return outcomes;
-  const installments = await db.execute(sql`
-    SELECT document_id::text AS document_id, status, due_date::text AS due_date
-      FROM public.fin_installments
-     WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
-       AND document_id = ANY (pg_catalog.string_to_array(${documentIds.join(',')}, ',')::uuid[])
-     ORDER BY document_id, number, id
-  `);
-  const byDocument = new Map<string, Array<{ status: InstallmentStatus; dueDate: string }>>();
-  for (const raw of installments.rows) {
-    const documentId = String(raw.document_id).toLowerCase();
-    byDocument.set(documentId, [...(byDocument.get(documentId) ?? []), { status: knownInstallmentStatus(raw.status), dueDate: String(raw.due_date) }]);
-  }
-  for (const [installmentId, documentId] of into) {
-    outcomes.set(installmentId.toLowerCase(), renegotiationOutcome(byDocument.get(documentId.toLowerCase()) ?? [], today));
-  }
-  return outcomes;
-}
-
-/** Situação da parcela como o razão grava (`CHECK` da tabela); outra coisa é dado corrompido: falha fechada. */
-function knownInstallmentStatus(value: unknown): InstallmentStatus {
-  const known = INSTALLMENT_STATUSES.find((status) => status === value);
-  if (known === undefined) throw new Error(`POS_LEDGER_INSTALLMENT_STATUS_INVALID:${String(value)}`);
-  return known;
-}
