@@ -19,6 +19,7 @@ import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { runDownInSingleMessage, runDownStatementByStatement } from './helpers/f5-down-transacao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { SEM_CONFERENCIA_DA_CONTAGEM } from './helpers/inventory-access.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { InventoryActorContext } from '../api/src/inventory/locations/index.js';
@@ -127,7 +128,7 @@ describeWithDatabase('F5-B4: reserva, bloqueio e transferência (Postgres real, 
   const divergences = async (scope = A) => findDivergences(await new PostgresInventoryReconciliationSource(database).snapshot(scope));
   const completeNow = async (transferId: string, key = KEY('conclui'), context = ctx()) => {
     const preview = await transfers.preview(A, transferId);
-    return transfers.complete(context, transferId, { previewHash: preview.previewHash, idempotencyKey: key });
+    return transfers.complete(context, transferId, { previewHash: preview.previewHash, idempotencyKey: key }, SEM_CONFERENCIA_DA_CONTAGEM);
   };
   const draft = (fromLocationId: string, toLocationId: string, lines: Array<{ productId: string; lotId?: string | null; qtyMilli: number }>, context = ctx()) =>
     transfers.create(context, { fromLocationId, toLocationId, items: lines.map((line) => ({ productId: line.productId, lotId: line.lotId ?? null, qtyMilli: line.qtyMilli })) }, KEY('cria'));
@@ -467,11 +468,11 @@ describeWithDatabase('F5-B4: reserva, bloqueio e transferência (Postgres real, 
     const one = await draft(main, back, [{ productId: product, qtyMilli: 2_000 }]);
     const preview = await transfers.preview(A, one.transfer.id);
     const key = KEY('dupla');
-    const same = await Promise.all([1, 2].map(() => transfers.complete(ctx(), one.transfer.id, { previewHash: preview.previewHash, idempotencyKey: key })));
+    const same = await Promise.all([1, 2].map(() => transfers.complete(ctx(), one.transfer.id, { previewHash: preview.previewHash, idempotencyKey: key }, SEM_CONFERENCIA_DA_CONTAGEM)));
     expect(same.map((result) => result.replayed).sort()).toEqual([false, true]);
     const two = await draft(main, back, [{ productId: product, qtyMilli: 2_000 }]);
     const hash = (await transfers.preview(A, two.transfer.id)).previewHash;
-    const mixed = await Promise.allSettled([KEY('x'), KEY('y')].map((other) => transfers.complete(ctx(), two.transfer.id, { previewHash: hash, idempotencyKey: other })));
+    const mixed = await Promise.allSettled([KEY('x'), KEY('y')].map((other) => transfers.complete(ctx(), two.transfer.id, { previewHash: hash, idempotencyKey: other }, SEM_CONFERENCIA_DA_CONTAGEM)));
     expect(mixed.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect((mixed.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ code: 'INVENTORY_TRANSFER_STATE' });
     expect([(await balance(product))!.onHand, (await balance(product, back))!.onHand]).toEqual(['2.000', '4.000']);
@@ -488,8 +489,8 @@ describeWithDatabase('F5-B4: reserva, bloqueio e transferência (Postgres real, 
       const back2 = await draft(back, main, [{ productId: right, qtyMilli: 1_000 }, { productId: left, qtyMilli: 1_000 }]);
       const hashes = await Promise.all([transfers.preview(A, there.transfer.id), transfers.preview(A, back2.transfer.id)]);
       const results = await Promise.allSettled([
-        transfers.complete(ctx(), there.transfer.id, { previewHash: hashes[0].previewHash, idempotencyKey: KEY('ida') }),
-        transfers.complete(ctx(), back2.transfer.id, { previewHash: hashes[1].previewHash, idempotencyKey: KEY('volta') }),
+        transfers.complete(ctx(), there.transfer.id, { previewHash: hashes[0].previewHash, idempotencyKey: KEY('ida') }, SEM_CONFERENCIA_DA_CONTAGEM),
+        transfers.complete(ctx(), back2.transfer.id, { previewHash: hashes[1].previewHash, idempotencyKey: KEY('volta') }, SEM_CONFERENCIA_DA_CONTAGEM),
       ]);
       expect(results.map((result) => (result.status === 'fulfilled' ? 'ok' : (result.reason as Failure).code)), `rodada ${round}`).toEqual(['ok', 'ok']);
     }
@@ -508,7 +509,7 @@ describeWithDatabase('F5-B4: reserva, bloqueio e transferência (Postgres real, 
     const preview = await transfers.preview(A, transfer.id);
     await adminCompanyScope(admin, A);
     await admin.query('UPDATE public.inventory_locations SET active = false WHERE tenant_id = $1 AND company_id = $2 AND id = $3', [A.tenantId, A.companyId, off]);
-    expect(await errorOf(transfers.complete(ctx(), transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('inativo') }))).toMatchObject({ code: 'INVENTORY_LOCATION_INACTIVE' });
+    expect(await errorOf(transfers.complete(ctx(), transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('inativo') }, SEM_CONFERENCIA_DA_CONTAGEM))).toMatchObject({ code: 'INVENTORY_LOCATION_INACTIVE' });
     expect(await errorOf(draft(main, off, [{ productId: product, qtyMilli: 1_000 }]))).toMatchObject({ code: 'INVENTORY_LOCATION_INACTIVE' });
     expect((await balance(product))!.onHand).toBe('3.000');
   });
@@ -532,7 +533,7 @@ describeWithDatabase('F5-B4: reserva, bloqueio e transferência (Postgres real, 
     await Promise.all([operation(0), operation(1)]);
     // A transferência abre UMA transação (o razão recebe a mesma): as duas juntas no pool de 2 terminam.
     const hashes = await Promise.all(ready.map((created) => singleTransfers.preview(A, created.transfer.id)));
-    await Promise.all(ready.map((created, index) => singleTransfers.complete(ctx(), created.transfer.id, { previewHash: hashes[index]!.previewHash, idempotencyKey: KEY(`uma-ok-${index}`) })));
+    await Promise.all(ready.map((created, index) => singleTransfers.complete(ctx(), created.transfer.id, { previewHash: hashes[index]!.previewHash, idempotencyKey: KEY(`uma-ok-${index}`) }, SEM_CONFERENCIA_DA_CONTAGEM)));
     expect(await new PostgresInventoryReconciliationSource(single).snapshot(A).then(findDivergences)).toEqual([]);
   });
 

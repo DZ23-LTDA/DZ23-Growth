@@ -6,7 +6,7 @@ import { InMemoryStockLedgerRepository } from '../api/src/inventory/ledger/index
 import {
   InMemoryProductionRepository, InventoryBomService, InventoryProductionService, inMemoryProductionBackend, productionPreviewHash,
 } from '../api/src/inventory/production/index.js';
-import { TODA_A_EMPRESA } from './helpers/inventory-access.js';
+import { TODA_A_EMPRESA, TODA_A_EMPRESA_SEM_CONFERENCIA } from './helpers/inventory-access.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
 import type { InventoryActorContext } from '../api/src/inventory/locations/index.js';
@@ -70,7 +70,7 @@ async function produce(f: Fixture, qtyMilli: number, extraCostCents = 0, options
     productId: options.productId ?? ACABADO, locationId: options.locationId ?? MAIN, qtyMilli, ...(options.outputLot ? { outputLot: options.outputLot } : {}),
   }, KEY(`ordem-${options.key ?? qtyMilli}`), TODA_A_EMPRESA);
   const preview = await f.production.preview(scope, order.id, { extraCostCents }, TODA_A_EMPRESA);
-  return { order, preview, complete: (key = KEY(`conclui-${options.key ?? qtyMilli}`)) => f.production.complete(f.ctx, order.id, { previewHash: preview.previewHash, idempotencyKey: key, extraCostCents }, TODA_A_EMPRESA) };
+  return { order, preview, complete: (key = KEY(`conclui-${options.key ?? qtyMilli}`)) => f.production.complete(f.ctx, order.id, { previewHash: preview.previewHash, idempotencyKey: key, extraCostCents }, TODA_A_EMPRESA_SEM_CONFERENCIA) };
 }
 
 describe('F5-B6: ordem de produção', () => {
@@ -161,7 +161,7 @@ describe('F5-B6: ordem de produção', () => {
     expect((await complete(KEY('uma'))).replayed).toBe(false);
     const moves = f.memory.movements(scope).length;
     expect(await complete(KEY('uma'))).toMatchObject({ replayed: true, movements: [], order: { status: 'concluida' } });
-    await expect(f.production.complete(f.ctx, order.id, { previewHash: preview.previewHash, idempotencyKey: KEY('uma'), extraCostCents: 101 }, TODA_A_EMPRESA))
+    await expect(f.production.complete(f.ctx, order.id, { previewHash: preview.previewHash, idempotencyKey: KEY('uma'), extraCostCents: 101 }, TODA_A_EMPRESA_SEM_CONFERENCIA))
       .rejects.toMatchObject({ code: 'PRODUCTION_IDEMPOTENCY_CONFLICT', statusCode: 409 });
     await expect(complete(KEY('outra'))).rejects.toMatchObject({ code: 'PRODUCTION_ORDER_STATE', statusCode: 409 });
     expect(f.memory.movements(scope)).toHaveLength(moves);
@@ -176,11 +176,11 @@ describe('F5-B6: ordem de produção', () => {
     expect(preview.estimatedConsumedValueCents).toBe(500);
     expect(productionPreviewHash(order, 50)).toBe(preview.previewHash);
     expect(productionPreviewHash(order, 51)).not.toBe(preview.previewHash);
-    await expect(f.production.complete(f.ctx, order.id, { previewHash: preview.previewHash, idempotencyKey: KEY('adicional'), extraCostCents: 60 }, TODA_A_EMPRESA))
+    await expect(f.production.complete(f.ctx, order.id, { previewHash: preview.previewHash, idempotencyKey: KEY('adicional'), extraCostCents: 60 }, TODA_A_EMPRESA_SEM_CONFERENCIA))
       .rejects.toMatchObject({ code: 'INVENTORY_PREVIEW_STALE', statusCode: 409 });
     await f.receive(X, 10_000, 3_000);
     expect((await f.production.preview(scope, order.id, { extraCostCents: 50 }, TODA_A_EMPRESA)).previewHash).toBe(preview.previewHash);
-    const done = await f.production.complete(f.ctx, order.id, { previewHash: preview.previewHash, idempotencyKey: KEY('real'), extraCostCents: 50 }, TODA_A_EMPRESA);
+    const done = await f.production.complete(f.ctx, order.id, { previewHash: preview.previewHash, idempotencyKey: KEY('real'), extraCostCents: 50 }, TODA_A_EMPRESA_SEM_CONFERENCIA);
     // Real: (1000 + 3000) × 5 / 20 = 1000 (o estimado era 500); acabado = 1000 + 50.
     expect(done.order).toMatchObject({ consumedValueCents: 1_000, outputValueCents: 1_050 });
   });
@@ -356,7 +356,7 @@ describe('F5-B6: ordem de produção', () => {
       f.production.create(f.ctx, { productId: ACABADO, locationId: MAIN, qtyMilli: 1_000 }, KEY('m1'), TODA_A_EMPRESA),
       f.production.create(f.ctx, { productId: ACABADO, locationId: MAIN, qtyMilli: 0 }, KEY('m2'), TODA_A_EMPRESA),
       f.production.get(scope, P(555), TODA_A_EMPRESA),
-      f.production.complete(f.ctx, P(555), { previewHash: '0'.repeat(64), idempotencyKey: KEY('m3'), extraCostCents: -1 }, TODA_A_EMPRESA),
+      f.production.complete(f.ctx, P(555), { previewHash: '0'.repeat(64), idempotencyKey: KEY('m3'), extraCostCents: -1 }, TODA_A_EMPRESA_SEM_CONFERENCIA),
     ]) messages.push(await attempt.then(() => '', (error: Error) => error.message));
     for (const message of messages) {
       expect(message).not.toBe('');

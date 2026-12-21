@@ -13,7 +13,7 @@ import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { runDownAutocommitEachStatement, runDownInSingleMessage, runDownStatementByStatement } from './helpers/f5-down-transacao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
-import { TODA_A_EMPRESA } from './helpers/inventory-access.js';
+import { TODA_A_EMPRESA, TODA_A_EMPRESA_SEM_CONFERENCIA } from './helpers/inventory-access.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
 import type { DatabaseTransaction } from '../api/src/database/index.js';
@@ -100,7 +100,7 @@ describeWithDatabase('F5-B6: ficha técnica e produção (Postgres real, duas co
     (await service.create(ctx(), { productId, locationId: main, qtyMilli, ...(outputLot ? { outputLot } : {}) }, KEY('ordem'), TODA_A_EMPRESA)).order;
   const completeNow = async (orderId: string, extraCostCents = 0, key = KEY('conclui'), service = production) => {
     const preview = await service.preview(A, orderId, { extraCostCents }, TODA_A_EMPRESA);
-    return service.complete(ctx(), orderId, { previewHash: preview.previewHash, idempotencyKey: key, extraCostCents }, TODA_A_EMPRESA);
+    return service.complete(ctx(), orderId, { previewHash: preview.previewHash, idempotencyKey: key, extraCostCents }, TODA_A_EMPRESA_SEM_CONFERENCIA);
   };
   async function company(productId: string): Promise<{ stock: string; value: string }> {
     await adminCompanyScope(admin, A);
@@ -232,8 +232,8 @@ describeWithDatabase('F5-B6: ficha técnica e produção (Postgres real, duas co
       const sameKey = round % 2 === 0;
       const keyA = KEY('corrida-a');
       const results = await Promise.allSettled([
-        production.complete(ctx(), created.id, { previewHash: preview.previewHash, idempotencyKey: keyA, extraCostCents: 10 }, TODA_A_EMPRESA),
-        production.complete(ctx(), created.id, { previewHash: preview.previewHash, idempotencyKey: sameKey ? keyA : KEY('corrida-b'), extraCostCents: 10 }, TODA_A_EMPRESA),
+        production.complete(ctx(), created.id, { previewHash: preview.previewHash, idempotencyKey: keyA, extraCostCents: 10 }, TODA_A_EMPRESA_SEM_CONFERENCIA),
+        production.complete(ctx(), created.id, { previewHash: preview.previewHash, idempotencyKey: sameKey ? keyA : KEY('corrida-b'), extraCostCents: 10 }, TODA_A_EMPRESA_SEM_CONFERENCIA),
       ]);
       const fulfilled = results.filter((result) => result.status === 'fulfilled').map((result) => (result as PromiseFulfilledResult<{ replayed: boolean }>).value);
       if (sameKey) {
@@ -262,8 +262,8 @@ describeWithDatabase('F5-B6: ficha técnica e produção (Postgres real, duas co
       const [o1, o2] = [await order(f1, 1_000), await order(f2, 1_000)];
       const [p1, p2] = [await production.preview(A, o1.id, { extraCostCents: 0 }, TODA_A_EMPRESA), await production.preview(A, o2.id, { extraCostCents: 0 }, TODA_A_EMPRESA)];
       const results = await Promise.allSettled([
-        production.complete(ctx(), o1.id, { previewHash: p1.previewHash, idempotencyKey: KEY('disputa-1'), extraCostCents: 0 }, TODA_A_EMPRESA),
-        production.complete(ctx(), o2.id, { previewHash: p2.previewHash, idempotencyKey: KEY('disputa-2'), extraCostCents: 0 }, TODA_A_EMPRESA),
+        production.complete(ctx(), o1.id, { previewHash: p1.previewHash, idempotencyKey: KEY('disputa-1'), extraCostCents: 0 }, TODA_A_EMPRESA_SEM_CONFERENCIA),
+        production.complete(ctx(), o2.id, { previewHash: p2.previewHash, idempotencyKey: KEY('disputa-2'), extraCostCents: 0 }, TODA_A_EMPRESA_SEM_CONFERENCIA),
       ]);
       const rejected = results.filter((result) => result.status === 'rejected').map((result) => (result as PromiseRejectedResult).reason as Failure);
       for (const failure of rejected) expect(failure.code, failure.message).toBe('INVENTORY_INSUFFICIENT_STOCK');
@@ -406,7 +406,7 @@ describeWithDatabase('F5-B6: ficha técnica e produção (Postgres real, duas co
     const second = await order(acabado, 1_000, lonely);
     const [secondPreview, reversePreview] = [await lonely.preview(A, second.id, { extraCostCents: 0 }, TODA_A_EMPRESA), await lonely.reversePreview(A, first.id, TODA_A_EMPRESA)];
     const [done, reversed] = await Promise.all([
-      lonely.complete(ctx(), second.id, { previewHash: secondPreview.previewHash, idempotencyKey: KEY('solo-2'), extraCostCents: 0 }, TODA_A_EMPRESA),
+      lonely.complete(ctx(), second.id, { previewHash: secondPreview.previewHash, idempotencyKey: KEY('solo-2'), extraCostCents: 0 }, TODA_A_EMPRESA_SEM_CONFERENCIA),
       lonely.reverse(ctx(), first.id, { previewHash: reversePreview.previewHash, idempotencyKey: KEY('solo-estorno'), reason: 'Teste SINTETICO' }, TODA_A_EMPRESA),
     ]);
     expect([done.order.status, reversed.order.status]).toEqual(['concluida', 'estornada']);

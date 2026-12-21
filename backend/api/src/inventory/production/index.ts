@@ -9,7 +9,7 @@ export {
   BOM_MAX_FACTOR4, BOM_MAX_ITEMS, INVENTORY_PRODUCTION_ERROR_CODES, InventoryProductionError, PRODUCTION_ORIGIN_KIND, PRODUCTION_STATUSES, inventoryProductionErrorStatus,
 } from './production.types.js';
 
-export type { InMemoryProductionBackend, InventoryProductionBackend, ProductionAccess } from './production.service.js';
+export type { InMemoryProductionBackend, InventoryProductionBackend, ProductionAccess, ProductionCompleteAccess } from './production.service.js';
 export type {
   BomRow, CompleteChange, NewBomRow, NewProductionOrderRow, ProductRef, ProductionOrderListFilter, ProductionOrderRow, ProductionRepository, ReverseChange,
 } from './production.repository.js';

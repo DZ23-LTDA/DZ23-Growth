@@ -3,6 +3,7 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
 
 import { purchaseErrorInfo, type PurchaseReturn } from "./api";
+import { BLIND_COUNT_HIDDEN, BlindCountNote } from "./BlindCountParts";
 import { formatCentsOrDash, formatDateBR, formatQty } from "./format";
 import { useReturn } from "./hooks";
 import { FINANCE_OUTCOME_LABEL } from "./labels";
@@ -45,7 +46,8 @@ function ReturnBody({ item }: { item: PurchaseReturn }) {
   const columns: DataTableColumn<PurchaseReturn["lines"][number]>[] = [
     { id: "product", header: "Produto", cell: (line) => <span className="font-medium">{productName(line.productId)}</span> },
     { id: "qty", header: "Quantidade devolvida", cell: (line) => `${formatQty(line.qtyMilli)} ${unitOf(line.productId) ?? ""}`.trim() },
-    { id: "value", header: "Valor que saiu do estoque", cell: (line) => formatCentsOrDash(line.valueCents), className: "text-right" },
+    // FIX-O15B (R4-B-02): em contagem cega o servidor omite o valor para quem não aprova inventário — a tela diz que está oculto.
+    { id: "value", header: "Valor que saiu do estoque", cell: (line) => (line.blindCount && line.valueCents === undefined ? BLIND_COUNT_HIDDEN : formatCentsOrDash(line.valueCents)), className: "text-right" },
   ];
   return (
     <div className="space-y-5">
@@ -56,13 +58,14 @@ function ReturnBody({ item }: { item: PurchaseReturn }) {
       <dl className="divide-y divide-border rounded-md border border-border px-3">
         <DetailRow label="Data">{formatDateBR(item.confirmedAt ?? item.createdAt)}</DetailRow>
         <DetailRow label="Motivo">{item.reason ?? "—"}</DetailRow>
-        <DetailRow label="Valor que saiu do estoque" strong>{formatCentsOrDash(item.valueCents)}</DetailRow>
+        <DetailRow label="Valor que saiu do estoque" strong>{item.blindCount && item.valueCents === undefined ? BLIND_COUNT_HIDDEN : formatCentsOrDash(item.valueCents)}</DetailRow>
         {typeof item.costDifferenceCents === "number" && item.costDifferenceCents !== 0 ? <DetailRow label="Diferença de custo (fora do estoque)">{formatCentsOrDash(item.costDifferenceCents)}</DetailRow> : null}
         <DetailRow label="Conta a pagar">{item.financeOutcome ? FINANCE_OUTCOME_LABEL[item.financeOutcome] : "—"}</DetailRow>
         {typeof item.abatedCents === "number" && item.abatedCents > 0 ? <DetailRow label="Abatido no título">{formatCentsOrDash(item.abatedCents)}</DetailRow> : null}
         {typeof item.supplierCreditCents === "number" && item.supplierCreditCents > 0 ? <DetailRow label="Crédito com o fornecedor">{formatCentsOrDash(item.supplierCreditCents)}</DetailRow> : null}
       </dl>
       <DataTable label="Itens devolvidos" columns={columns} rows={item.lines} getRowId={(line) => line.id} state="ready" emptyState={<p className="text-sm text-muted-foreground">Devolução sem itens.</p>} />
+      {item.blindCount ? <BlindCountNote /> : null}
       <p className="text-xs text-muted-foreground">Os valores são os do servidor, calculados pelo custo de entrada de cada item.</p>
     </div>
   );

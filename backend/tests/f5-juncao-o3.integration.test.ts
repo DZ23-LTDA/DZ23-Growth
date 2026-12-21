@@ -23,6 +23,7 @@ import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/s
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createCatalogProduct, createKitComponent, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { SEM_CONFERENCIA_DA_CONTAGEM } from './helpers/inventory-access.js';
 import { BUYER_APPROVER, accessWith } from './helpers/purchase-fixtures.js';
 import { RecordingCommissionsPort } from './helpers/sales-test-ports.js';
 
@@ -262,7 +263,7 @@ describeWithDatabase('junção F5 onda 3: Vendas × PDV × recebimento × transf
         }),
         settle('transferencias', async () => {
           await jitter();
-          await transfers.complete(inventoryCtx(), transfer.id, { previewHash: transferPreview.previewHash, idempotencyKey: `conclui-o3-${randomUUID()}` });
+          await transfers.complete(inventoryCtx(), transfer.id, { previewHash: transferPreview.previewHash, idempotencyKey: `conclui-o3-${randomUUID()}` }, SEM_CONFERENCIA_DA_CONTAGEM);
         }),
         settle('reservas', async () => {
           await jitter();

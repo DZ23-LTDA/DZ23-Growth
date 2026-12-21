@@ -125,7 +125,7 @@ const schemas = {
   reserve: {
     tags, security, summary: 'Reserva manual (idempotente)',
     description: 'Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. '
-      + 'Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.',
+      + 'Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente. FIX-O15B (R4-B-01): a repetição com uma chave já usada é conferida ANTES da recusa (mesma chave e corpo: 200 replayed com o gravado, sem saldo para quem conta; outro corpo: 409 de chave reusada); só a chave nova passa pela recusa.',
     response: { ...write, 409: E409_BLIND_WRITE },
   },
   releaseReservation: {
@@ -136,7 +136,7 @@ const schemas = {
   listBlocks: { tags, security, summary: 'Bloqueios do estoque', description: 'Exige estoque: ver. Cada bloqueio com a liberação (se houver).', response: read },
   block: {
     tags, security, summary: 'Bloqueia quantidade (idempotente)',
-    description: 'Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.',
+    description: 'Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente. FIX-O15B (R4-B-01): a repetição com uma chave já usada é conferida ANTES da recusa (mesma chave e corpo: 200 replayed com o gravado, sem saldo para quem conta; outro corpo: 409 de chave reusada); só a chave nova passa pela recusa.',
     response: { ...write, 409: E409_BLIND_WRITE },
   },
   releaseBlock: {
@@ -207,10 +207,10 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
     const result = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const visible = await visibility(request, session, 'workspace:data:write', tx);
       if (!visible(body.locationId)) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');
-      // FIX-O14B (R3-B-03, Ruling R-O14B-01): produto em contagem cega no depósito → quem não aprova não reserva (409 antes de
-      // tentar: reservas sucessivas decrescentes não acham mais o disponível).
-      refuseDuringBlindCount(await blindScopeFor(request, backend.blindCounts, tx, session.scope, [body.locationId.toLowerCase()]), body.locationId, [body.productId]);
       // Repetição da mesma chave, inclusive depois de liberada: a mesma reserva (outro corpo → 409).
+      // FIX-O15B (R4-B-01): a repetição é decidida ANTES da recusa da contagem cega — a reserva feita antes da contagem e
+      // repetida durante ela (resposta perdida, mesma chave) devolve a gravada (200 `replayed`), sem tentar nada de novo. A
+      // reserva não traz saldo nenhum (só o que a pessoa pediu), então a repetição não revela a contagem.
       const earlier = await reservations.findManual(tx, session.scope, owner);
       if (earlier) {
         const same = earlier.productId === body.productId.toLowerCase() && earlier.locationId === body.locationId.toLowerCase()
@@ -218,6 +218,9 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
         if (!same) throw new InventoryLedgerError('INVENTORY_IDEMPOTENCY_CONFLICT');
         return { reservation: earlier, replayed: true };
       }
+      // FIX-O14B (R3-B-03, Ruling R-O14B-01): produto em contagem cega no depósito → quem não aprova não reserva (409 antes de
+      // tentar: reservas sucessivas decrescentes não acham mais o disponível). Vale para toda chave NOVA.
+      refuseDuringBlindCount(await blindScopeFor(request, backend.blindCounts, tx, session.scope, [body.locationId.toLowerCase()]), body.locationId, [body.productId]);
       const reserved = await reservations.reserve(tx, session.scope, session.actorId, {
         owner, productId: body.productId, locationId: body.locationId, lotId: body.lotId ?? null, qtyMilli: body.qtyMilli, expiresAt: body.expiresAt ?? null, reason: body.reason,
       }, auditOptions(request));
@@ -257,7 +260,9 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
     const result = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const visible = await visibility(request, session, 'workspace:data:write', tx);
       // FIX-O14B: idem no bloqueio (depósito fora do alcance segue para o 404 do serviço, sem dizer nada da contagem).
-      if (visible(body.locationId)) {
+      // FIX-O15B (R4-B-01): chave já usada não passa pela recusa — o serviço devolve o bloqueio gravado (mesmo corpo → 200
+      // `replayed`) ou o 409 INVENTORY_IDEMPOTENCY_CONFLICT (outro corpo); nenhum dos dois tenta bloquear nem traz saldo.
+      if (visible(body.locationId) && !await backend.repository.findBlockByKey(tx, session.scope, body.idempotencyKey)) {
         refuseDuringBlindCount(await blindScopeFor(request, backend.blindCounts, tx, session.scope, [body.locationId.toLowerCase()]), body.locationId, [body.productId]);
       }
       return blocks.block(tx, session.scope, session.actorId, {

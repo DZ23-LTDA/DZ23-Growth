@@ -256,11 +256,12 @@ function ResultSection({ result }: { result: ReturnConfirmResult }) {
       <h3 className="text-sm font-semibold">Devolução registrada</h3>
       {result.replayed ? <p className="text-xs text-muted-foreground">Esta devolução já tinha sido registrada.</p> : null}
       <dl className="divide-y divide-border rounded-md border border-border px-3">
-        <DetailRow label="Valor que saiu do estoque" strong>{formatCentsOrDash(returned.valueCents)}</DetailRow>
+        <DetailRow label="Valor que saiu do estoque" strong>{returned.blindCount && returned.valueCents === undefined ? BLIND_COUNT_HIDDEN : formatCentsOrDash(returned.valueCents)}</DetailRow>
         {returned.financeOutcome ? <DetailRow label="Conta a pagar">{FINANCE_OUTCOME_LABEL[returned.financeOutcome]}</DetailRow> : null}
         {typeof returned.abatedCents === "number" && returned.abatedCents > 0 ? <DetailRow label="Abatido na conta a pagar">{formatCents(returned.abatedCents)}</DetailRow> : null}
         {typeof returned.supplierCreditCents === "number" && returned.supplierCreditCents > 0 ? <DetailRow label="Crédito com o fornecedor">{formatCents(returned.supplierCreditCents)}</DetailRow> : null}
       </dl>
+      {returned.blindCount ? <BlindCountNote /> : null}
       <p className="text-sm">{result.fiscalNote.message}</p>
     </section>
   );

@@ -489,9 +489,14 @@ export interface PurchaseReturn {
   financeOutcome: "abatimento" | "credito_fornecedor" | "misto" | "sem_valor" | "sem_financeiro" | null;
   abatedCents?: number;
   supplierCreditCents?: number;
-  lines: Array<{ id: string; lineNo: number; receiptLineId: string; productId: string; qtyMilli: number; valueCents?: number }>;
+  lines: Array<{ id: string; lineNo: number; receiptLineId: string; productId: string; qtyMilli: number; valueCents?: number; blindCount?: true }>;
   createdAt: string;
   confirmedAt: string | null;
+  /**
+   * FIX-O15B (R4-B-02): produto da devolução em contagem cega e o perfil não aprova inventário — o servidor omite o valor (ele
+   * é limitado ao valor em estoque da empresa) da linha e os valores do cabeçalho. A tela diz que estão ocultos.
+   */
+  blindCount?: true;
 }
 
 export interface ReturnListPage { items: PurchaseReturn[]; total: number; partial: boolean }

@@ -68,7 +68,8 @@ class MemoryRepository implements SearchRepository {
 
 function search(actorId: string, types: Array<(typeof SEARCH_TYPES)[number]>, options: { businessUnitIds?: string[]; phase?: 'F4' | 'F5' } = {}) {
   const repository = new MemoryRepository();
-  const service = new SearchService({ repository, access: port, phase: options.phase ?? 'F5' });
+  // FIX-O15A (R4-M-01): sem contagem cega ativa (a porta é obrigatória; sem ela quem não aprova não vê saldo — fix-o15a-*).
+  const service = new SearchService({ repository, access: port, phase: options.phase ?? 'F5', blindCounts: { companyBlindCounts: async () => [] } });
   return {
     repository,
     run: () => service.search({ tenantId: TENANT, companyId: COMPANY, actorId, query: 'sintetico', types, businessUnitIds: options.businessUnitIds ?? [] }),

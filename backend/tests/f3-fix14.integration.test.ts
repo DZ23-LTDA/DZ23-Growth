@@ -9,6 +9,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { defaultBankAccountId, defaultCategoryId } from '../api/src/finance/setup/default-chart.js';
+import { businessToday } from '../shared/src/business-date.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { createLedgerTestCompanies, deleteLedgerDataOfTenant, deleteLedgerTestCompanies } from './helpers/ledger-test-company.js';
@@ -189,8 +190,9 @@ describeWithDatabase('F3-FIX14: título do razão recusa pessoa excluída no ban
     await setParty(id, ANTIGA_A);
     // Pelo serviço: editar (descrição) e baixar a parcela (a linha do razão leva a pessoa do título).
     await asApp((tx) => ledger.updateDocument(tx, actor(), scopeA, keep.document.id, { description: 'Antigo pelo serviço' }));
+    // FIX-O15D: baixa "hoje" no relógio da empresa (fuso padrão, Brasília), não no dia UTC (das 21h às 24h já é amanhã).
     const settled = await asApp((tx) => ledger.settle(tx, actor(), scopeA, {
-      installmentId: keep.installments[0]!.id, paidOn: new Date().toISOString().slice(0, 10), bankAccountId: CAIXA, method: 'pix', source: 'manual', idempotencyKey: `fix14-baixa-${randomUUID()}`,
+      installmentId: keep.installments[0]!.id, paidOn: businessToday(), bankAccountId: CAIXA, method: 'pix', source: 'manual', idempotencyKey: `fix14-baixa-${randomUUID()}`,
     }));
     expect(settled).toBeTruthy();
     const entries = await admin.query('SELECT count(*)::int AS n FROM public.fin_ledger_entries WHERE tenant_id = $1 AND party_id = $2', [tenantId, ANTIGA_A]);

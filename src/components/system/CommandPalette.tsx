@@ -22,7 +22,7 @@ import { useNewRecordCan } from "@/features/new-record/useNewRecordAccess";
 import { searchResultHref } from "@/features/search/search-results";
 import { useRecordSearch, type RecordSearchState } from "@/features/search/useRecordSearch";
 import { useTenant } from "@/hooks/useTenant";
-import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/services/search.service";
+import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH, searchResultSubtitle } from "@/services/search.service";
 
 import { buildCreateItems, buildGoToItems, searchTypeLabel } from "./command-palette-model";
 
@@ -140,6 +140,8 @@ export function CommandPalette() {
                 {search.results.map((result) => {
                   const kind = searchTypeLabel(result.type);
                   const Icon = kind.icon;
+                  // FIX-O15A (R4-M-01): produto em contagem cega sai sem saldo e com "Oculto (contagem cega)".
+                  const subtitle = searchResultSubtitle(result);
                   return (
                     <CommandItem
                       key={`registro:${result.type}:${result.id}`}
@@ -149,8 +151,8 @@ export function CommandPalette() {
                       <Icon aria-hidden="true" />
                       <span className="flex min-w-0 flex-col">
                         <span className="truncate font-medium">{result.title}</span>
-                        {result.subtitle ? (
-                          <span className="truncate text-xs text-muted-foreground">{result.subtitle}</span>
+                        {subtitle ? (
+                          <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
                         ) : null}
                       </span>
                       <span className="ml-auto flex shrink-0 items-center gap-2">

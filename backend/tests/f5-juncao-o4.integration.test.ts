@@ -25,7 +25,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 import { accessWith } from './helpers/purchase-fixtures.js';
 import { EMITTER_CNPJ, KEY_CX12, readFixture } from './helpers/purchase-xml-entry-fixtures.js';
 import { RecordingCommissionsPort } from './helpers/sales-test-ports.js';
-import { TODA_A_EMPRESA } from './helpers/inventory-access.js';
+import { TODA_A_EMPRESA, TODA_A_EMPRESA_SEM_CONFERENCIA } from './helpers/inventory-access.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -315,7 +315,7 @@ describeWithDatabase('junção F5 onda 4: PDV v2 × Vendas × entrada por XML ×
     });
     const produce = (prepared: Awaited<ReturnType<typeof preparedProduction>>) => settle('producao', async () => {
       await jitter();
-      await production.complete(inventoryCtx(), prepared.id, { previewHash: prepared.previewHash, idempotencyKey: key('conclui'), extraCostCents: 0 }, TODA_A_EMPRESA);
+      await production.complete(inventoryCtx(), prepared.id, { previewHash: prepared.previewHash, idempotencyKey: key('conclui'), extraCostCents: 0 }, TODA_A_EMPRESA_SEM_CONFERENCIA);
     });
 
     for (let round = 0; round < ROUNDS; round += 1) {

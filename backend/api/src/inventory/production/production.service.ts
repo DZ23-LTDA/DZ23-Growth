@@ -67,12 +67,27 @@ export interface InventoryProductionBackend<Tx> {
 export interface ProductionAccess {
   /** O depósito está ao alcance da pessoa (empresa e unidades dela). OBRIGATÓRIO (FIX-F5-O4, B2): sem ele, nada é visível. */
   visible: (locationId: string) => boolean;
+}
+
+/**
+ * Recorte da CONCLUSÃO da ordem: o de sempre mais a conferência da contagem cega, OBRIGATÓRIA (T-O14-01, TRIAGEM-O14: sem ela a
+ * conclusão de quem não aprova inventário passaria por cima da recusa do Ruling R-O14B-01, falha aberta). Quem não precisa
+ * conferir (teste, composição interna) passa `async () => undefined` EXPLÍCITO.
+ */
+export interface ProductionCompleteAccess extends ProductionAccess {
   /**
    * FIX-O14B (R3-B-03, Ruling R-O14B-01): conferência da conclusão, na MESMA transação, depois da trava da ordem e ANTES de
    * gravar — lança para recusar (a rota recusa a quem não aprova inventário componente ou acabado em contagem cega no depósito
-   * da ordem). Padrão: nada a conferir.
+   * da ordem).
    */
-  beforePost?: (tx: unknown, touched: ReadonlyArray<{ locationId: string; productIds: string[] }>) => Promise<void>;
+  beforePost: (tx: unknown, touched: ReadonlyArray<{ locationId: string; productIds: string[] }>) => Promise<void>;
+}
+
+/** T-O14-01: sem a conferência a conclusão não roda (falha fechada também para quem chama sem o tipo, como JavaScript). */
+function requireBeforePost(access: { beforePost?: unknown } | undefined): void {
+  if (typeof access?.beforePost !== 'function') {
+    throw new Error('A conclusão exige a conferência da contagem cega (beforePost); quem não precisa conferir passa async () => undefined.');
+  }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -292,8 +307,9 @@ export class InventoryProductionService<Tx> {
     ctx: InventoryActorContext,
     id: string,
     input: { previewHash: string; idempotencyKey: string; extraCostCents: number },
-    access: ProductionAccess,
+    access: ProductionCompleteAccess,
   ): Promise<ProductionCompleted> {
+    requireBeforePost(access);
     const key = keyOf(input?.idempotencyKey, invalid);
     if (typeof input.previewHash !== 'string' || !HASH.test(input.previewHash)) throw invalid('previewHash: use o valor da prévia.');
     const extraCostCents = extraCostOf(input.extraCostCents);
@@ -311,7 +327,7 @@ export class InventoryProductionService<Tx> {
         if (productionPreviewHash(row, extraCostCents) !== input.previewHash) {
           throw new InventoryLedgerError('INVENTORY_PREVIEW_STALE', 'A ordem de produção mudou depois da prévia. Abra a prévia de novo e confirme com os dados atuais.');
         }
-        if (access.beforePost) await access.beforePost(tx, [{ locationId: row.locationId, productIds: [row.productId, ...row.items.map((item) => item.productId)] }]);
+        await access.beforePost(tx, [{ locationId: row.locationId, productIds: [row.productId, ...row.items.map((item) => item.productId)] }]);
         // T2 → T5 e T7 (movimentos) dentro do post; consumos e acabado na MESMA chamada (ADR-0007 §2.9 (f)).
         const requests = productionMovementRequests(row, extraCostCents);
         const posted = await this.backend.ledger.post(tx, ctx.scope, ctx.actorId, requests, { audit: this.ledgerAudit(ctx), roundedToZero: roundedToZeroOf(row) });

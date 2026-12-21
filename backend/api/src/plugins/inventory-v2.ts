@@ -183,7 +183,7 @@ const schemas = {
     tags, security, summary: 'Movimento manual (idempotente)',
     description: 'Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), '
       + 'direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o 201 sem os saldos resultantes '
-      + '(resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.',
+      + '(resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente. FIX-O15B (R4-B-01): a repetição com uma chave já usada é conferida ANTES da recusa (mesma chave e corpo: 200 replayed com o gravado, sem saldo para quem conta; outro corpo: 409 de chave reusada); só a chave nova passa pela recusa.',
     response: { ...write, 409: E409_BLIND_WRITE },
   },
   preview: { tags, security, params, summary: 'Prévia do estorno de movimento manual', description: 'Exige estoque: aprovar. O valor é ESTIMADO e fica fora do previewHash.', response: { ...read, 404: E404, 409: E409 } },
@@ -388,15 +388,21 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     const { posted, blind } = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const locations = await visibleLocations(request, session, 'workspace:data:write', tx);
       if (!locations.some((location) => location.id === body.locationId.toLowerCase())) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');
+      const effectKey = `manual-v2:${actorHash}:${body.idempotencyKey}`;
       // FIX-O14B (R3-B-03, Ruling R-O14B-01): produto em contagem cega NESTE depósito → quem não aprova não lança (409 antes
       // de tentar: sem "coube/não coube" e sem o rateio por lote na resposta).
-      refuseDuringBlindCount(await blindScopeFor(request, session, tx, [body.locationId.toLowerCase()]), body.locationId, [body.productId]);
+      // FIX-O15B (R4-B-01): a chave de efeito já gravada (movimento feito antes da contagem, repetido com a mesma chave) não
+      // passa pela recusa: o razão devolve o gravado (`replayed`) ou o 409 de chave reusada com outro corpo, sem gravar nada.
+      // A resposta repetida passa pelo mesmo `blindPosted` (sem os saldos resultantes).
+      if ((await backend.repository.findMovementsByEffectKeys(tx, session.scope, [effectKey])).length === 0) {
+        refuseDuringBlindCount(await blindScopeFor(request, session, tx, [body.locationId.toLowerCase()]), body.locationId, [body.productId]);
+      }
       const requestBody: StockMovementRequest = {
         kind: body.kind, productId: body.productId, locationId: body.locationId, lotId: body.lotId ?? null,
         ...(body.newLot ? { newLot: { code: body.newLot.code, ...(body.newLot.expiresOn ? { expiresOn: body.newLot.expiresOn } : {}), ...(body.newLot.manufacturedOn ? { manufacturedOn: body.newLot.manufacturedOn } : {}) } } : {}),
         qtyMilli: body.qtyMilli, ...(body.valueCents !== undefined ? { valueCents: body.valueCents } : {}), ...(body.direction ? { direction: body.direction } : {}),
         origin: { kind: 'estoque_manual', id: body.idempotencyKey, lineId: body.productId.toLowerCase() },
-        effectKey: `manual-v2:${actorHash}:${body.idempotencyKey}`, reason: body.reason,
+        effectKey, reason: body.reason,
       };
       const movements = await backend.service.post(tx, session.scope, session.actorId, [requestBody]);
       if (movements.some((movement) => !movement.replayed)) {
@@ -409,7 +415,8 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
       // FIX-O13B (R2-M-02, c): o recorte lido na MESMA transação, depois de gravar (a contagem aberta até aqui conta).
       const blind = await blindScopeFor(request, session, tx, locations.map((location) => location.id));
       // FIX-O14B: contagem aberta no meio deste pedido (depois da conferência acima) → recusa e desfaz (nada gravado, nada lido).
-      for (const row of movements) refuseDuringBlindCount(blind, row.locationId, [row.productId]);
+      // FIX-O15B (R4-B-01): só o que foi gravado AGORA; a repetição não grava nada e sai sem os saldos (`blindPosted`).
+      for (const row of movements) if (!row.replayed) refuseDuringBlindCount(blind, row.locationId, [row.productId]);
       return { posted: movements, blind };
     }), () => backend.transaction(session.scope, (tx) => blindScopeFor(request, session, tx, [body.locationId.toLowerCase()])));
     const replayed = posted.every((movement) => movement.replayed);

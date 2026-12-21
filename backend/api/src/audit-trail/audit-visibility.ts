@@ -193,6 +193,70 @@ export function restrictedAuditSummary(resource: string, action: string): string
   return `Registro de ${area} ${verb}`;
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * FIX-O15A (R4-B-04): contagem cega na LEITURA da trilha. O alerta de validade do lote (`inventory_lot_expiry_alerts`) traz a
+ * quantidade do lote (`onHandMilli`, somada em todos os depósitos) e os registros antigos traziam também ", com N em estoque"
+ * no resumo. Para quem NÃO aprova inventário (o dono e quem aprova veem tudo: são quem confere a diferença), enquanto o produto
+ * do lote estiver em contagem cega ativa em qualquer depósito da empresa, o resumo sai sem a quantidade e `changes` sem
+ * `onHandMilli`, marcado `blindCount: true`. O resto do registro continua legível.
+ * ---------------------------------------------------------------------------------------------- */
+
+/** O recorte da contagem cega que a trilha usa (o de `plugins/inventory-blind-count.ts` serve: mesma forma). */
+export interface AuditBlindScope {
+  active: boolean;
+  /** A quantidade da EMPRESA do produto some (ele está em contagem cega em algum depósito; depósito inteiro esconde todos). */
+  hidesCompany(productId: string): boolean;
+}
+
+export const NO_AUDIT_BLIND_SCOPE: AuditBlindScope = Object.freeze({ active: false, hidesCompany: () => false });
+/** Falha FECHADA (sem a porta ou erro ao ler as contagens): para quem não aprova, toda quantidade do recorte some. */
+export const HIDE_ALL_AUDIT_BLIND_SCOPE: AuditBlindScope = Object.freeze({ active: true, hidesCompany: () => true });
+
+/** Recursos da trilha com quantidade de estoque que a contagem cega esconde na leitura. */
+const BLIND_QUANTITY_AUDIT_RESOURCES: ReadonlySet<string> = new Set(['inventory_lot_expiry_alerts']);
+const isBlindQuantityKey = (key: string) => normalizeKey(key) === 'onhandmilli';
+
+/** O evento deste recurso pode carregar quantidade que a contagem cega esconde? */
+export function auditResourceHasBlindQuantity(resource: string): boolean {
+  return BLIND_QUANTITY_AUDIT_RESOURCES.has(resource);
+}
+
+/** Registros antigos: ", com 12,000 em estoque" no fim do resumo (formato BR, milhar com ponto). */
+const LEGACY_QUANTITY_SUFFIX = /,\s*com\s+-?[\d.]+(?:,\d+)?\s+em\s+estoque(?=\.?\s*$)/u;
+const ANY_QUANTITY_IN_STOCK = /\d[\d.,]*\s+em\s+estoque/u;
+const BLIND_GENERIC_SUMMARY = 'Alerta de validade de lote (quantidade oculta durante a contagem cega).';
+
+function stripBlindQuantity(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripBlindQuantity);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => !isBlindQuantityKey(key)).map(([key, inner]) => [key, stripBlindQuantity(inner)]));
+}
+
+/** O produto do evento (`changes.productId`, depois ou antes); ausente = desconhecido. */
+function productOf(changes: Record<string, [unknown, unknown]> | null): string | null {
+  const pair = changes?.productId;
+  if (!Array.isArray(pair)) return null;
+  const value = typeof pair[1] === 'string' ? pair[1] : pair[0];
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/**
+ * O evento como quem lê pode ver durante a contagem cega. Recurso sem quantidade, recorte inativo (`NO_AUDIT_BLIND_SCOPE`) ou
+ * produto fora da contagem: o mesmo objeto. Produto em contagem (ou evento sem produto: falha fechada): resumo sem a
+ * quantidade, `changes` sem `onHandMilli` e `blindCount: true`.
+ */
+export function auditEventForBlindCount<T extends { resource: string; summary: string; changes: Record<string, [unknown, unknown]> | null }>(
+  event: T, blind: AuditBlindScope): T | (T & { blindCount: true }) {
+  if (!blind.active || !auditResourceHasBlindQuantity(event.resource)) return event;
+  const productId = productOf(event.changes);
+  if (productId !== null && !blind.hidesCompany(productId)) return event;
+  const stripped = event.summary.replace(LEGACY_QUANTITY_SUFFIX, '');
+  const summary = ANY_QUANTITY_IN_STOCK.test(stripped) ? BLIND_GENERIC_SUMMARY : stripped;
+  const changes = event.changes === null ? null : Object.fromEntries(Object.entries(event.changes).filter(([key]) => !isBlindQuantityKey(key))
+    .map(([key, pair]) => [key, [stripBlindQuantity(pair[0]), stripBlindQuantity(pair[1])]])) as Record<string, [unknown, unknown]>;
+  return { ...event, summary, changes, blindCount: true };
+}
+
 /**
  * F5-J2D (triagem I2, R-F5-08): no histórico do item do catálogo (`catalog_items`), o custo CADASTRADO (`costPriceCents`,
  * antes/depois, também dentro de objeto) só sai para quem pode ver o custo do catálogo (`canViewCatalogCost`: dono, R-F5-08

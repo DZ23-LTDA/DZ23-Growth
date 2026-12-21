@@ -171,8 +171,11 @@ describeWithDatabase('F5-H3: início, busca e missões da F5 no PostgreSQL', () 
   });
 
   const serviceOrderPort = (grants: AccessGrant[], isOwner = false): SearchAccessPort => ({ effectiveFor: async () => access(grants, isOwner) });
-  const search = (port: SearchAccessPort, scope: EstoqueScope, actorId: string, query: string, types: Array<'service_order' | 'product'>, businessUnitIds: string[] = []) =>
-    new SearchService({ repository: new PostgresSearchRepository(database), access: port, phase: 'F5' }).search({ tenantId: scope.tenantId, companyId: scope.companyId, actorId, query, types, businessUnitIds });
+  // FIX-O15A (R4-M-01): o repositório do Postgres também é a porta das contagens cegas (como o plugin liga).
+  const search = (port: SearchAccessPort, scope: EstoqueScope, actorId: string, query: string, types: Array<'service_order' | 'product'>, businessUnitIds: string[] = []) => {
+    const repository = new PostgresSearchRepository(database);
+    return new SearchService({ repository, access: port, phase: 'F5', blindCounts: repository }).search({ tenantId: scope.tenantId, companyId: scope.companyId, actorId, query, types, businessUnitIds });
+  };
 
   it('busca da OS: por número e por cliente; dono vê todas as unidades; unidade por lista (vazia = só sem unidade); técnico "só os seus"; B isolada', async () => {
     const maria = ids.maria!;

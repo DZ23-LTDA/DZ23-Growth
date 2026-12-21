@@ -1,7 +1,10 @@
 import { sql } from 'drizzle-orm';
 
+import { postgresCompanyBlindCounts } from '../inventory/counts/blind-counts.repository.js';
+
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
+import type { BlindCount } from '../inventory/counts/blind-counts.repository.js';
 import type { PartyDocumentSearchPolicy, PartyEditReach } from '../parties/index.js';
 import type { SearchType } from './search-text.js';
 
@@ -60,6 +63,15 @@ export interface SearchRepository {
   search(input: SearchRepositoryInput): Promise<SearchCandidate[]>;
 }
 
+/**
+ * FIX-O15A (R4-M-01): porta das contagens CEGAS ativas (aberta, contando, em revisão) de TODOS os depósitos da empresa. A busca
+ * soma o saldo de vários depósitos, então a contagem em qualquer um deles esconde o saldo da empresa do produto para quem não
+ * aprova inventário. Postgres: `postgresCompanyBlindCounts` (RLS do dz23_app; só leitura).
+ */
+export interface SearchBlindCountsPort {
+  companyBlindCounts(scope: { tenantId: string; companyId: string }): Promise<BlindCount[]>;
+}
+
 /** Folga de candidatos por tipo: o serviço ainda filtra por acesso antes de cortar em perTypeLimit. */
 export const SEARCH_CANDIDATE_FACTOR = 4;
 const MAX_CANDIDATES_PER_TYPE = 50;
@@ -82,8 +94,13 @@ const WORKSPACE_TEXT_FIELDS = [
   'direction', 'bankAccountId', 'costCenterId', 'ownerId', 'businessUnitId',
 ] as const;
 
-export class PostgresSearchRepository implements SearchRepository {
+export class PostgresSearchRepository implements SearchRepository, SearchBlindCountsPort {
   constructor(private readonly database: DatabaseService) {}
+
+  /** FIX-O15A (R4-M-01): contagens cegas ativas da empresa, numa transação curta sob a RLS dela. */
+  async companyBlindCounts(scope: { tenantId: string; companyId: string }): Promise<BlindCount[]> {
+    return this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, (transaction) => postgresCompanyBlindCounts(transaction, scope));
+  }
 
   async search(input: SearchRepositoryInput): Promise<SearchCandidate[]> {
     if (input.types.length === 0) return [];

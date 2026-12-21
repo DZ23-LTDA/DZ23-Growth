@@ -1,10 +1,13 @@
 import { decideAccess } from '../access-control/access-policy.js';
 import { AccessContextError } from '../access-control/access.service.js';
-import { auditCatalogCostVisible, auditContentVisibility, auditInventoryCostVisible } from './audit-visibility.js';
+import {
+  HIDE_ALL_AUDIT_BLIND_SCOPE, NO_AUDIT_BLIND_SCOPE, auditCatalogCostVisible, auditContentVisibility, auditInventoryCostVisible,
+} from './audit-visibility.js';
 import type { AccessService } from '../access-control/access.service.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { AuditTrailScope } from './audit-trail.repository.js';
+import type { AuditBlindScope } from './audit-visibility.js';
 
 /**
  * F1-D2/F1-C3: decide `audit.view` (ver e exportar a trilha) no servidor.
@@ -14,8 +17,31 @@ import type { AuditTrailScope } from './audit-trail.repository.js';
  * perfil pronto do papel; desconhecido cai em "somente leitura", que não vê auditoria) passado
  * ao `decideAccess` com `{ resource: 'audit', action: 'view' }`.
  */
+/**
+ * FIX-O15A (R4-B-04): fonte do recorte da contagem cega da empresa (contagens cegas ativas de TODOS os depósitos). Postgres:
+ * `postgresCompanyBlindCounts` (o plugin da trilha liga).
+ */
+export type AuditBlindSource = (scope: AuditTrailScope) => Promise<AuditBlindScope>;
+
 export class AuditViewAccess {
-  constructor(private readonly access: Pick<AccessService, 'forRequest'>) {}
+  constructor(private readonly access: Pick<AccessService, 'forRequest'>, private readonly blindSource?: AuditBlindSource) {}
+
+  /**
+   * FIX-O15A (R4-B-04): o recorte da contagem cega de quem lê a trilha. O dono e quem aprova inventário veem tudo
+   * (`NO_AUDIT_BLIND_SCOPE`). Para os outros, as contagens cegas ativas da empresa; sem a fonte, sem acesso lido ou com erro
+   * ao ler: tudo oculto (falha fechada, com rastro sem número).
+   */
+  async blindScope(request: FastifyRequest, scope: AuditTrailScope): Promise<AuditBlindScope> {
+    try {
+      const effective = await this.access.forRequest(request);
+      if (effective.isOwner === true || decideAccess(request.actor?.id ?? '', effective, { resource: 'inventory', action: 'approve' }).allowed) return NO_AUDIT_BLIND_SCOPE;
+      if (!this.blindSource) return HIDE_ALL_AUDIT_BLIND_SCOPE;
+      return await this.blindSource(scope);
+    } catch (error) {
+      request.log?.warn?.({ event: 'audit_blind_count_failed', errorName: error instanceof Error ? error.name : typeof error }, 'quantidade oculta: contagem cega não lida');
+      return HIDE_ALL_AUDIT_BLIND_SCOPE;
+    }
+  }
 
   async canView(request: FastifyRequest, scope: AuditTrailScope): Promise<boolean> {
     const actor = request.actor;

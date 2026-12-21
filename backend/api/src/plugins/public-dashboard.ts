@@ -10,6 +10,7 @@ import { projectModuleStates } from '../workspace-records/module-state-projectio
 import { dashboardResources, isDashboardCommercialResource, isDashboardLedgerResource } from '../dashboard/dashboard.types.js';
 import { createDashboardCommercialSource, dashboardCommercialReach, postgresDashboardCommercialReaders } from '../dashboard/dashboard-commercial.source.js';
 import { createDashboardFinanceSource, dashboardFinanceLoader, dashboardFinanceVisibility, hasDashboardFinanceAccess } from '../dashboard/dashboard-finance.source.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { financeReadBackendOf } from '../finance/finance-read-backend.js';
 
 import { effectiveMembershipRole } from '../membership/context/effective-role.js';
@@ -52,6 +53,11 @@ export type DashboardPluginDependencies = {
    * o MESMO razão em memória dos títulos) ou o Postgres (`app.database`).
    */
   finance?: FinanceReadBackend<unknown>;
+  /**
+   * JUNÇÃO O15 (O15D): o fuso de negócio da empresa para o "hoje" das tarefas. O que faltar: `companies.timezone` no Postgres
+   * (`app.database`, RLS da empresa); app sem banco: `America/Sao_Paulo`.
+   */
+  businessTimeZone?: (scope: { tenantId: string; companyId: string }) => Promise<string>;
 };
 
 export async function registerPublicDashboardRoutes(app: FastifyInstance, config: ConfigService, dependencies: DashboardPluginDependencies = {}): Promise<void> {
@@ -76,6 +82,9 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     financeSource ??= createDashboardFinanceSource({ backend: dependencies.finance ?? financeReadBackendOf(app) });
     return financeSource;
   };
+  const businessTimeZone = dependencies.businessTimeZone ?? (app.hasDecorator('database')
+    ? (scope: { tenantId: string; companyId: string }) => app.database.withTenantScope(scope, (transaction) => readCompanyTimeZone(transaction, scope))
+    : undefined);
   const dashboardFor = (request: FastifyRequest) => new DashboardService({
     listAll: async ({ resource, tenantId, companyId, from, to, timezone }) => {
       if (isDashboardLedgerResource(resource)) throw new Error('DASHBOARD_LEDGER_DATASET_NOT_A_RECORD_LIST');
@@ -91,7 +100,9 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     },
   }, () => new Date(), onDatasetError,
   // F3-C4: mesma visibilidade da API de títulos (B5): direção, "só os seus", escopo de centro e de conta.
-  dashboardFinanceLoader(finance(), async () => dashboardFinanceVisibility(actorIdOf(request), await effectiveAccess(request))));
+  dashboardFinanceLoader(finance(), async () => dashboardFinanceVisibility(actorIdOf(request), await effectiveAccess(request))),
+  // JUNÇÃO O15 (O15D): o "hoje" das tarefas é o da empresa (`companies.timezone` com a RLS dela); app sem banco: o padrão.
+  businessTimeZone);
   app.get('/api/dashboard/summary', {
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 120), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
     schema: dashboardOpenApi,

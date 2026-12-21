@@ -4,6 +4,7 @@ import { formatQuantityBR } from '../../../shared/src/quantity.js';
 import { decideAccess } from '../access-control/access-policy.js';
 import { accessResourceFor } from '../access-control/workspace-resource-map.js';
 import { titleVisibilities, titleVisibilityFor } from '../finance/ledger/title-visibility.js';
+import { HIDE_ALL_BLIND_SCOPE, NO_BLIND_SCOPE, blindScopeOf } from '../plugins/inventory-blind-count.js';
 import { maskPartyCpf, partyDocumentSearchPolicy, shouldMaskPartyDocument } from '../routes/parties/party-access.js';
 import { SEARCH_CURRENT_PHASE, SEARCH_STOCK_AVAILABLE_FROM, availableSearchTypes, escapeLikePattern, parseSearchQuery, searchPhaseReached } from './search-text.js';
 
@@ -12,8 +13,9 @@ import type { AccessTarget } from '../access-control/access-policy.js';
 import type { AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { MissionPhase } from '../../../shared/src/onboarding-missions.js';
 import type { PartyRole } from '../parties/parties.types.js';
+import type { BlindScope } from '../plugins/inventory-blind-count.js';
 import type { WorkspaceRecordResource } from '../workspace-records/workspace-records.types.js';
-import type { SearchCandidate, SearchRepository, SearchTypeFilter } from './search.repository.js';
+import type { SearchBlindCountsPort, SearchCandidate, SearchRepository, SearchTypeFilter } from './search.repository.js';
 import type { SearchType } from './search-text.js';
 
 /**
@@ -80,6 +82,8 @@ export type SearchResult = {
   href: string;
   /** Só presente (e `true`) em registro de demonstração (F1-F3 grava `data.__demo`). */
   isDemo?: true;
+  /** FIX-O15A (R4-M-01): só presente (e `true`) no produto cujo saldo some por contagem cega ativa (a tela mostra "Oculto (contagem cega)"). */
+  blindCount?: true;
 };
 
 export type SearchResponse = { results: SearchResult[]; tookMs: number };
@@ -152,6 +156,11 @@ export type SearchServiceDependencies = {
   now?: () => number;
   /** Fase atual ("nada anunciado sem funcionar"): tipo de fase futura não é consultado. Padrão: a do produto. */
   phase?: MissionPhase;
+  /**
+   * FIX-O15A (R4-M-01): contagens cegas ativas da empresa (Postgres: o próprio `PostgresSearchRepository`; o plugin a liga).
+   * Falha FECHADA (FIX-O12B): sem a porta, quem não aprova inventário não recebe saldo de produto nenhum na busca.
+   */
+  blindCounts?: SearchBlindCountsPort | null;
 };
 
 export class SearchService {
@@ -161,6 +170,7 @@ export class SearchService {
   private readonly available: readonly SearchType[];
   /** F5-H3: o saldo do produto só vale a partir da F5. */
   private readonly stockEnabled: boolean;
+  private readonly blindCounts: SearchBlindCountsPort | null;
 
   constructor(dependencies: SearchServiceDependencies) {
     this.repository = dependencies.repository;
@@ -169,6 +179,7 @@ export class SearchService {
     const phase = dependencies.phase ?? SEARCH_CURRENT_PHASE;
     this.available = availableSearchTypes(phase);
     this.stockEnabled = searchPhaseReached(phase, SEARCH_STOCK_AVAILABLE_FROM);
+    this.blindCounts = dependencies.blindCounts ?? null;
   }
 
   async search(input: SearchInput): Promise<SearchResponse> {
@@ -202,18 +213,37 @@ export class SearchService {
     });
 
     const allowedTypes = new Set(filters.map((filter) => filter.type));
-    const perType = new Map<SearchType, SearchResult[]>();
+    const perType = new Map<SearchType, SearchCandidate[]>();
     for (const candidate of candidates) {
       if (!allowedTypes.has(candidate.type)) continue;
       const bucket = perType.get(candidate.type) ?? [];
       if (bucket.length >= SEARCH_RESULTS_PER_TYPE) continue;
       if (!canViewRecord(input.actorId, access, candidate)) continue;
       if (OWNER_SEES_ALL_UNITS.has(candidate.type) && !unitVisible(access, input.businessUnitIds, candidate)) continue;
-      bucket.push(toResult(candidate, input.actorId, access, stockVisible));
+      bucket.push(candidate);
       perType.set(candidate.type, bucket);
     }
-    return done(requested.flatMap((type) => perType.get(type) ?? []));
+    // FIX-O15A (R4-M-01): o recorte da contagem cega só é lido quando algum produto que sai traz saldo e a pessoa não aprova.
+    const blind = stockVisible && (perType.get('product') ?? []).some(hasStock)
+      ? await this.blindScopeFor(input, access)
+      : NO_BLIND_SCOPE;
+    return done(requested.flatMap((type) => (perType.get(type) ?? []).map((candidate) => toResult(candidate, input.actorId, access, stockVisible, blind))));
   }
+
+  /**
+   * FIX-O15A (R4-M-01): o recorte da contagem cega de quem pede (mesma regra de `seesBlindCounts`: o dono e quem aprova
+   * inventário veem tudo). Sem a porta, quem não aprova recebe tudo oculto (falha fechada); erro da leitura sobe.
+   */
+  private async blindScopeFor(input: SearchInput, access: EffectiveAccess): Promise<BlindScope> {
+    if (access.isOwner === true || decideAccess(input.actorId, access, { resource: 'inventory', action: 'approve' }).allowed) return NO_BLIND_SCOPE;
+    if (!this.blindCounts) return HIDE_ALL_BLIND_SCOPE;
+    return blindScopeOf(await this.blindCounts.companyBlindCounts({ tenantId: input.tenantId, companyId: input.companyId }));
+  }
+}
+
+/** Produto com saldo em mãos vindo do banco (serviço e quem não vê o estoque não têm). */
+function hasStock(candidate: SearchCandidate): boolean {
+  return candidate.type === 'product' && typeof candidate.data.onHandMilli === 'number';
 }
 
 /**
@@ -330,11 +360,13 @@ export function recordTarget(candidate: Pick<SearchCandidate, 'data'>): NonNulla
   };
 }
 
-function toResult(candidate: SearchCandidate, actorId: string, access: EffectiveAccess, stockVisible: boolean): SearchResult {
+function toResult(candidate: SearchCandidate, actorId: string, access: EffectiveAccess, stockVisible: boolean, blind: BlindScope): SearchResult {
   const source = TYPE_SOURCES[candidate.type];
   const base = PARTY_TYPES.has(candidate.type) ? withPartyDocument(candidate, actorId, access) : candidate.data;
   // O saldo nunca sai sem a permissão, mesmo que o repositório o mande.
-  const data = candidate.type === 'product' && !stockVisible && 'onHandMilli' in base ? { ...base, onHandMilli: undefined } : base;
+  // FIX-O15A (R4-M-01): nem durante a contagem cega do produto (em qualquer depósito da empresa) para quem não aprova.
+  const blindHidden = stockVisible && hasStock(candidate) && blind.hidesCompany(candidate.id);
+  const data = candidate.type === 'product' && (!stockVisible || blindHidden) && 'onHandMilli' in base ? { ...base, onHandMilli: undefined } : base;
   const { title, subtitle } = describe(candidate.type, data);
   return {
     type: candidate.type,
@@ -343,6 +375,7 @@ function toResult(candidate: SearchCandidate, actorId: string, access: Effective
     subtitle: subtitle ?? null,
     href: `${source.href}?${source.param}=${encodeURIComponent(candidate.id)}`,
     ...(candidate.data.__demo === true ? { isDemo: true as const } : {}),
+    ...(blindHidden ? { blindCount: true as const } : {}),
   };
 }
 

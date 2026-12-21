@@ -240,7 +240,7 @@ export class OfflineSyncService<Tx = unknown> {
     if (!isUuid(input.clientSaleId)) throw new OfflineSyncError('POS_OFFLINE_INVALID', 'Venda: use o clientSaleId no formato UUID.');
     const soldAtMs = Date.parse(input.offline?.soldAt ?? '');
     if (Number.isNaN(soldAtMs)) throw new OfflineSyncError('POS_OFFLINE_INVALID', 'Data da venda offline (soldAt): use data e hora ISO com fuso.');
-    const envelope: Envelope = {
+    const rawEnvelope: Envelope = {
       deviceId: lower(deviceId), clientSaleId: lower(input.clientSaleId), fingerprint: saleV2Fingerprint(input), soldAt: new Date(soldAtMs).toISOString(),
       payload: storedPayload(input),
     };
@@ -249,10 +249,10 @@ export class OfflineSyncService<Tx = unknown> {
     const { repository } = this.backend.sales;
 
     const read = await this.run(ctx.scope, async (tx) => {
-      const existing = await offline.offlineSale(tx, ctx.scope, envelope.deviceId, envelope.clientSaleId);
+      const existing = await offline.offlineSale(tx, ctx.scope, rawEnvelope.deviceId, rawEnvelope.clientSaleId);
       if (existing) return { existing };
       const settings = await offline.settings(tx, ctx.scope);
-      const device = await offline.device(tx, ctx.scope, envelope.deviceId, 'none');
+      const device = await offline.device(tx, ctx.scope, rawEnvelope.deviceId, 'none');
       const terminal = isUuid(input.terminalId) ? await repository.terminal(tx, ctx.scope, input.terminalId) : null;
       const shift = isUuid(input.shiftId) ? await repository.shift(tx, ctx.scope, input.shiftId, 'none') : null;
       const window = shift ? await offline.shiftWindow(tx, ctx.scope, shift.id) : null;
@@ -265,8 +265,13 @@ export class OfflineSyncService<Tx = unknown> {
     });
 
     // Repetição do mesmo aparelho e venda: a mesma resposta (mesmo conteúdo) ou a recusa da segunda versão (a primeira vale).
-    if (read.existing) return this.replayOf(read.existing, envelope.fingerprint);
+    if (read.existing) return this.replayOf(read.existing, rawEnvelope.fingerprint);
     const { settings, device, terminal, shift, window, prior, catalog, clientKnown } = read;
+    // FIX-O15C (R4-B-03, LGPD): em QUALQUER desfecho (aceita, recusada, vínculo com a venda online) o corpo guardado só leva o id de uma
+    // pessoa DESTA empresa (minúsculo) ou nulo; o texto digitado (nome, CPF, id de outra empresa) nunca chega ao banco nem às listas.
+    const declaredClient = normalizedClientId(input.clientId);
+    const clientDropped = declaredClient !== null && !clientKnown;
+    const envelope = { ...rawEnvelope, payload: { ...rawEnvelope.payload, clientId: declaredClient !== null && clientKnown ? declaredClient : null } };
     const unitOf = device?.businessUnitId ?? null;
     const refuse = (code: string, message?: string, where: { terminalId?: string | null; shift?: SaleV2ShiftRow | null } = {}) =>
       this.refuse(ctx, envelope, code, message ?? OFFLINE_REFUSAL_MESSAGES[code] ?? 'A venda offline foi recusada pelo servidor.', {
@@ -313,10 +318,7 @@ export class OfflineSyncService<Tx = unknown> {
     }
     const businessSoldAt = this.businessSoldAt(envelope.soldAt, window);
     if (businessSoldAt !== envelope.soldAt) conflicts.push({ kind: 'relogio_divergente', declaredSoldAt: envelope.soldAt, businessSoldAt });
-    const declaredClient = normalizedClientId(input.clientId);
-    const clientDropped = declaredClient !== null && !clientKnown;
     if (clientDropped) conflicts.push({ kind: 'cliente_removido' });
-    const stored: Envelope = clientDropped ? { ...envelope, payload: { ...envelope.payload, clientId: null } } : envelope;
     const saleId = randomUUID();
     const unit = shift.businessUnitId ?? undefined;
     const prepared: Prepared = {
@@ -326,7 +328,7 @@ export class OfflineSyncService<Tx = unknown> {
       financeKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'finance' }),
     };
     try {
-      return await this.run(ctx.scope, (tx) => this.writeSale(tx, ctx, input, stored, prepared));
+      return await this.run(ctx.scope, (tx) => this.writeSale(tx, ctx, input, envelope, prepared));
     } catch (error) {
       if (error instanceof Refusal) return refuse(error.code, error.message, where);
       const refusal = businessRefusal(error);
@@ -702,7 +704,11 @@ function storedPayload(input: OfflineSaleInput): Record<string, unknown> {
 function viewOf(row: OfflineSaleRow): OfflineSaleView {
   const { shiftOwnerId: _owner, ...visible } = row;
   const items = Array.isArray(row.payload.items) ? (row.payload.items as Array<{ productId?: unknown }>) : [];
-  return { ...visible, productIds: [...new Set(items.map((item) => (typeof item.productId === 'string' ? lower(item.productId) : '')).filter((id) => id.length > 0))] };
+  // FIX-O15C (R4-B-03): linha antiga (gravada antes da correção) pode ter o texto digitado no cliente: a lista só devolve id (UUID).
+  const rawClient = row.payload.clientId;
+  const client = typeof rawClient === 'string' && isUuid(rawClient.trim()) ? rawClient.trim().toLowerCase() : null;
+  const payload = 'clientId' in row.payload ? { ...row.payload, clientId: client } : row.payload;
+  return { ...visible, payload, productIds: [...new Set(items.map((item) => (typeof item.productId === 'string' ? lower(item.productId) : '')).filter((id) => id.length > 0))] };
 }
 
 /** Prévia de "baixar agora": o que a pessoa decide (a linha, o estado, a venda e as quantidades); o custo fica fora (estimado). */

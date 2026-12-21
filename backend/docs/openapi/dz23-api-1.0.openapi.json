@@ -23181,6 +23181,7 @@
         "tags": [
           "Audit"
         ],
+        "description": "Lista paginada de eventos (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo.",
         "security": [
           {
             "bearerAuth": []
@@ -23261,6 +23262,7 @@
         "tags": [
           "Audit"
         ],
+        "description": "Eventos do registro (items). FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros eventos não mudam e não trazem o campo.",
         "parameters": [
           {
             "schema": {
@@ -23363,6 +23365,7 @@
         "tags": [
           "Audit"
         ],
+        "description": "FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve.",
         "security": [
           {
             "bearerAuth": []
@@ -162017,7 +162020,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o 201 sem os saldos resultantes (resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.",
+        "description": "Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o 201 sem os saldos resultantes (resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente. FIX-O15B (R4-B-01): a repetição com uma chave já usada é conferida ANTES da recusa (mesma chave e corpo: 200 replayed com o gravado, sem saldo para quem conta; outro corpo: 409 de chave reusada); só a chave nova passa pela recusa.",
         "security": [
           {
             "bearerAuth": []
@@ -164776,7 +164779,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.",
+        "description": "Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente. FIX-O15B (R4-B-01): a repetição com uma chave já usada é conferida ANTES da recusa (mesma chave e corpo: 200 replayed com o gravado, sem saldo para quem conta; outro corpo: 409 de chave reusada); só a chave nova passa pela recusa.",
         "security": [
           {
             "bearerAuth": []
@@ -165953,7 +165956,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.",
+        "description": "Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente. FIX-O15B (R4-B-01): a repetição com uma chave já usada é conferida ANTES da recusa (mesma chave e corpo: 200 replayed com o gravado, sem saldo para quem conta; outro corpo: 409 de chave reusada); só a chave nova passa pela recusa.",
         "security": [
           {
             "bearerAuth": []
@@ -189785,7 +189788,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Query: receiptId, limit (1 a 100, padrão 50), offset. Mais novas primeiro (created_at, id). partial: true quando o perfil vê só as suas.",
+        "description": "Query: receiptId, limit (1 a 100, padrão 50), offset. Mais novas primeiro (created_at, id). partial: true quando o perfil vê só as suas. FIX-O15B (R4-B-02, hipótese (c)): para quem não aprova inventário, a devolução com produto em contagem cega em qualquer depósito da empresa sai sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents (e a linha sem valueCents e costDifferenceCents), com blindCount: true; terminada a contagem, os valores voltam.",
         "security": [
           {
             "bearerAuth": []
@@ -189991,7 +189994,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receiptId, lines, reason?, previewHash, idempotencyKey (16 a 128) }. lines: [{ receiptLineId (linha do recebimento confirmado), qtyMilli (milésimos na unidade do estoque) }], cada linha uma vez. Na mesma transação: razão de estoque (um purchase_return por linha, pelo custo da entrada, limitado ao valor em estoque) e título (abatimento na parcela em aberto da conta do recebimento pelo valor efetivo; o resto vira crédito do fornecedor). Mesma chave e corpo → 200 com o mesmo (replayed); outro corpo → 409. FIX-O14A (R3-M-01): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli, com blindCount: true.",
+        "description": "Corpo { receiptId, lines, reason?, previewHash, idempotencyKey (16 a 128) }. lines: [{ receiptLineId (linha do recebimento confirmado), qtyMilli (milésimos na unidade do estoque) }], cada linha uma vez. Na mesma transação: razão de estoque (um purchase_return por linha, pelo custo da entrada, limitado ao valor em estoque) e título (abatimento na parcela em aberto da conta do recebimento pelo valor efetivo; o resto vira crédito do fornecedor). Mesma chave e corpo → 200 com o mesmo (replayed); outro corpo → 409. FIX-O14A (R3-M-01): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli, com blindCount: true. FIX-O15B (R4-B-02, Ruling R-O15B-01): com contagem cega ativa (aberta, contando ou em revisão) de um produto da devolução no depósito do recebimento, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (depois do 404 e do 403; mensagem pt-BR: a devolução fica parada até a contagem terminar; details { locationId, productIds, blindCount: true }, sem número); a repetição com a mesma chave de uma devolução já confirmada devolve a gravada (200). Quem aprova inventário e o dono seguem normalmente. Com o produto em contagem cega em qualquer depósito da empresa, para quem não aprova inventário, a devolução (201, repetição, GET e lista) sai sem valueCents e costDifferenceCents da linha e sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents do cabeçalho (o valor é limitado ao valor em estoque da empresa), com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -190251,11 +190254,11 @@
             }
           },
           "409": {
-            "description": "409: Prévia velha (o recebimento ou as devoluções dele mudaram), chave usada com outro corpo, mercadoria que já saiu do estoque (com o disponível em details) ou corrida",
+            "description": "409: Prévia velha (o recebimento ou as devoluções dele mudaram), chave usada com outro corpo, mercadoria que já saiu do estoque (com o disponível em details) ou corrida; ou INVENTORY_COUNT_IN_PROGRESS (FIX-O15B, Ruling R-O15B-01: contagem cega de um produto da devolução no depósito do recebimento, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Prévia velha (o recebimento ou as devoluções dele mudaram), chave usada com outro corpo, mercadoria que já saiu do estoque (com o disponível em details) ou corrida",
+                  "description": "409: Prévia velha (o recebimento ou as devoluções dele mudaram), chave usada com outro corpo, mercadoria que já saiu do estoque (com o disponível em details) ou corrida; ou INVENTORY_COUNT_IN_PROGRESS (FIX-O15B, Ruling R-O15B-01: contagem cega de um produto da devolução no depósito do recebimento, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
                   "type": "object",
                   "required": [
                     "success",
@@ -190291,7 +190294,8 @@
                             "INVENTORY_RETURN_EXCEEDS_ORIGINAL",
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
-                            "INVENTORY_LEDGER_INCONSISTENT"
+                            "INVENTORY_LEDGER_INCONSISTENT",
+                            "INVENTORY_COUNT_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -190448,7 +190452,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Com as linhas (movimento do razão, valor efetivo e diferença de custo com sinal), o efeito no título e a pendência da nota fiscal.",
+        "description": "Com as linhas (movimento do razão, valor efetivo e diferença de custo com sinal), o efeito no título e a pendência da nota fiscal. FIX-O15B (R4-B-02, hipótese (c)): para quem não aprova inventário, a devolução com produto em contagem cega em qualquer depósito da empresa sai sem valueCents, costDifferenceCents, abatedCents e supplierCreditCents (e a linha sem valueCents e costDifferenceCents), com blindCount: true; terminada a contagem, os valores voltam.",
         "parameters": [
           {
             "schema": {
@@ -231667,6 +231671,7 @@
         "tags": [
           "workspace"
         ],
+        "description": "Query: q (termo) e types (opcional). Cada item de results traz type, id, title, subtitle e href. FIX-O15A (R4-M-01, contagem cega): para quem não é dono nem tem inventory.approve, o produto em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa sai sem o saldo (subtitle só com o SKU, sem \"Saldo N\") e com blindCount: true; serviço e produto fora da contagem não mudam e não trazem o campo. Sem a porta das contagens, ninguém sem a aprovação recebe saldo (falha fechada).",
         "security": [
           {
             "bearerAuth": []

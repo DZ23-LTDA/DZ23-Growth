@@ -1,4 +1,6 @@
+import { businessToday } from '../../../shared/src/business-date.js';
 import { sumCents as addCents } from '../../../shared/src/money.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
 import { dashboardResources, isDashboardLedgerResource } from './dashboard.types.js';
 
 import type { WorkspaceRecordData } from '../workspace-records/index.js';
@@ -51,7 +53,25 @@ export class DashboardService {
      * pela rota). Sem ele, o dataset fica indisponível (nunca zero falso).
      */
     private readonly finance?: DashboardFinanceLoader,
+    /**
+     * JUNÇÃO O15 (O15D): o fuso de negócio da empresa (`companies.timezone`, lido com a RLS da empresa) para o "hoje" das tarefas
+     * (prazo hoje e vencidas de data pura). Sem ele, `America/Sao_Paulo` (o padrão da empresa), nunca o dia UTC.
+     */
+    private readonly businessTimeZone?: (scope: { tenantId: string; companyId: string }) => Promise<string>,
   ) {}
+
+  /** O "hoje" da empresa; `undefined` quando o fuso não pôde ser lido (as contas de prazo ficam indisponíveis, nunca no dia errado). */
+  private async businessDay(query: DashboardQuery): Promise<BusinessDay | undefined> {
+    try {
+      const timeZone = this.businessTimeZone
+        ? checkedTimeZone(await this.businessTimeZone({ tenantId: query.tenantId, companyId: query.companyId }))
+        : DEFAULT_BUSINESS_TIME_ZONE;
+      return { today: businessToday(this.now(), timeZone), timeZone };
+    } catch (error) {
+      this.onDatasetError?.({ resource: 'tasks', tenantId: query.tenantId, companyId: query.companyId, ...(query.requestId !== undefined ? { requestId: query.requestId } : {}), errorName: error instanceof Error ? error.name : 'UnknownError' });
+      return undefined;
+    }
+  }
 
   async summary(query: DashboardQuery, access: DashboardAccess = new Set(dashboardResources)): Promise<DashboardSummary> {
     const resources = await Promise.all(dashboardResources.map((resource) => this.load(query, resource, access)));
@@ -94,7 +114,9 @@ export class DashboardService {
       .filter((item): item is DashboardActivity => item !== undefined)
       .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || left.id.localeCompare(right.id));
     const offset = (query.page - 1) * query.pageSize;
-    const attention = attentionItems(tasks, ledger, automations, this.now());
+    // JUNÇÃO O15 (O15D): o "hoje" das tarefas é o dia da EMPRESA (fuso dela), não o dia UTC (21h-24h de Brasília já era amanhã).
+    const day = byResource.get('tasks')?.available ? await this.businessDay(query) : undefined;
+    const attention = attentionItems(tasks, ledger, automations, this.now(), day);
     // Vencidas além das listadas (até 200) entram no total da atenção, sem item.
     const hiddenOverdue = ledger ? Math.max(0, ledger.overdueReceivablesTotal - ledger.overdueReceivables.length) : 0;
     const availableCount = resources.filter((result) => result.available).length;
@@ -123,7 +145,7 @@ export class DashboardService {
       commercialJourney: commercialJourney(byResource, finance, query),
       financeOverview: financeOverview(ledger),
       serviceOverview: serviceOverview(byResource.get('whatsapp'), query, this.now()),
-      operationOverview: operationOverview(byResource.get('tasks'), byResource.get('modules'), this.now()),
+      operationOverview: operationOverview(byResource.get('tasks'), byResource.get('modules'), this.now(), day),
       recentActivity: {
         items: activities.slice(offset, offset + query.pageSize), total: activities.length,
         page: query.page, pageSize: query.pageSize, hasNextPage: offset + query.pageSize < activities.length,
@@ -342,14 +364,14 @@ function serviceOverview(result: ResourceResult | undefined, query: DashboardQue
   };
 }
 
-function operationOverview(tasks: ResourceResult | undefined, modules: ResourceResult | undefined, now: Date): DashboardOperationOverview {
+function operationOverview(tasks: ResourceResult | undefined, modules: ResourceResult | undefined, now: Date, day: BusinessDay | undefined): DashboardOperationOverview {
   const open = tasks?.available ? tasks.records.filter((record) => !closedTaskStatuses.has(status(record))) : [];
-  const today = localDateKey(now);
   return {
-    tasks: tasks?.available ? {
+    // JUNÇÃO O15 (O15D): "prazo hoje" e "vencidas" no dia da empresa; sem o fuso lido, indisponível (nunca o dia UTC).
+    tasks: tasks?.available && day !== undefined ? {
       status: 'available', open: open.length,
-      dueToday: open.filter((record) => dateKey(record, 'dueAt', 'dueDate', 'deadline') === today).length,
-      overdue: open.filter((record) => (dateFrom(record, 'dueAt', 'dueDate', 'deadline') ?? Number.MAX_SAFE_INTEGER) < now.getTime()).length,
+      dueToday: open.filter((record) => taskDueDay(record, day.timeZone) === day.today).length,
+      overdue: open.filter((record) => taskOverdue(record, now, day)).length,
     } : { status: 'unavailable', open: null, dueToday: null, overdue: null },
     enabledOptionalModules: modules?.available ? modules.records.filter((record) => string(record, 'recordType') === 'module_state' && record.enabled === true).map((record) => string(record, 'moduleId')).filter(Boolean).sort() : [],
   };
@@ -373,14 +395,35 @@ function zonedDay(date: Date, timezone: string): string {
   const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '00';
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
-function localDateKey(date: Date): string { return date.toISOString().slice(0, 10); }
-function dateKey(record: DashboardRecord, ...keys: string[]): string { const value = dateFrom(record, ...keys); return value === undefined ? '' : new Date(value).toISOString().slice(0, 10); }
+/** O "hoje" da empresa e o fuso dela (JUNÇÃO O15, O15D). */
+type BusinessDay = { today: string; timeZone: string };
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
+const TASK_DUE_KEYS = ['dueAt', 'dueDate', 'deadline'] as const;
+/**
+ * Dia do prazo da tarefa no calendário da empresa: data pura (AAAA-MM-DD) é o próprio dia; instante vira o dia no fuso da empresa
+ * (antes era o dia UTC: das 21h às 24h de Brasília o prazo de amanhã contava como "hoje").
+ */
+function taskDueDay(record: DashboardRecord, timeZone: string): string {
+  const raw = string(record, ...TASK_DUE_KEYS);
+  if (DATE_ONLY.test(raw)) return raw;
+  const value = dateFrom(record, ...TASK_DUE_KEYS);
+  return value === undefined ? '' : zonedDay(new Date(value), timeZone);
+}
+/** Vencida: data pura antes do dia da empresa (não à meia-noite UTC); instante antes de agora. */
+function taskOverdue(record: DashboardRecord, now: Date, day: BusinessDay): boolean {
+  const raw = string(record, ...TASK_DUE_KEYS);
+  if (DATE_ONLY.test(raw)) return raw < day.today;
+  return (dateFrom(record, ...TASK_DUE_KEYS) ?? Number.MAX_SAFE_INTEGER) < now.getTime();
+}
 
-function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapshot | undefined, automations: DashboardRecord[], now: Date): DashboardAttentionItem[] {
+function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapshot | undefined, automations: DashboardRecord[], now: Date, day: BusinessDay | undefined): DashboardAttentionItem[] {
   const nowMs = now.getTime();
   const taskItems = tasks.flatMap((record): DashboardAttentionItem[] => {
-    const dueAt = dateFrom(record, 'dueAt', 'dueDate', 'deadline');
+    const dueAt = dateFrom(record, ...TASK_DUE_KEYS);
     if (closedTaskStatuses.has(status(record)) || dueAt === undefined || dueAt >= nowMs) return [];
+    // JUNÇÃO O15 (O15D): prazo de data pura só vence depois do dia da empresa (não à meia-noite UTC, 21h de Brasília); sem o
+    // fuso lido, a tarefa de data pura não entra na atenção (nunca "atrasada" no dia errado).
+    if (DATE_ONLY.test(string(record, ...TASK_DUE_KEYS)) && (day === undefined || !taskOverdue(record, now, day))) return [];
     const days = overdueDays(dueAt, nowMs);
     return [{
       id: `overdue_task:${record.id}`, kind: 'overdue_task', severity: days >= 7 ? 'critical' : days >= 2 ? 'high' : 'medium',

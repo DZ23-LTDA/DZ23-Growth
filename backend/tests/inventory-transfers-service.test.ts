@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InMemoryStockLedgerRepository } from '../api/src/inventory/ledger/index.js';
 import { InventoryTransferService, inMemoryTransferBackend, transferMovementRequests, transferPreviewHash } from '../api/src/inventory/transfers/index.js';
+import { SEM_CONFERENCIA_DA_CONTAGEM } from './helpers/inventory-access.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
 import type { InventoryActorContext } from '../api/src/inventory/locations/index.js';
@@ -70,7 +71,7 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     const { transfer } = await service.create(ctx, { fromLocationId: D1, toLocationId: D2, items: [{ productId: P, lotId: null, qtyMilli: 5_000 }] }, KEY('caso11'));
     const preview = await service.preview(scope, transfer.id);
     expect(preview).toMatchObject({ estimatedValueCents: 5_500, lines: [{ qtyMilli: 5_000, availableQtyMilli: 20_000, sufficient: true, estimatedValueCents: 5_500 }] });
-    const done = await service.complete(ctx, transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('caso11-ok') });
+    const done = await service.complete(ctx, transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('caso11-ok') }, SEM_CONFERENCIA_DA_CONTAGEM);
     expect(done.transfer).toMatchObject({ status: 'concluida', version: 2, completedValueCents: 5_500 });
     expect(done.movements.map((movement) => [movement.kind, movement.locationId, movement.qtyMilli, movement.valueCents])).toEqual([
       ['transfer_out', D1, 5_000, 5_500], ['transfer_in', D2, 5_000, 5_500],
@@ -99,7 +100,7 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     const after = await service.preview(scope, transfer.id);
     expect(after.previewHash).toBe(preview.previewHash);
     expect(after.estimatedValueCents).toBe(334);
-    const done = await service.complete(ctx, transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('estimado-ok') });
+    const done = await service.complete(ctx, transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('estimado-ok') }, SEM_CONFERENCIA_DA_CONTAGEM);
     expect(done.transfer.completedValueCents).toBe(334);
     expect(backend.memory.companyRow(scope, P)).toMatchObject({ qtyMilli: 2_000, valueCents: 667 });
   });
@@ -111,7 +112,7 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     const preview = await service.preview(scope, transfer.id);
     expect(preview.lines.map((line) => line.sufficient)).toEqual([true, false]);
     const before = memory.movements(scope).length;
-    const error = await errorOf(service.complete(ctx, transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('sem-saldo-ok') }));
+    const error = await errorOf(service.complete(ctx, transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('sem-saldo-ok') }, SEM_CONFERENCIA_DA_CONTAGEM));
     expect(error).toMatchObject({ code: 'INVENTORY_INSUFFICIENT_STOCK', statusCode: 409, details: { productId: Q, availableQtyMilli: 1_000, requestedQtyMilli: 1_001 } });
     expect(memory.movements(scope)).toHaveLength(before);
     expect([onHand(D1, P), onHand(D2, P), onHand(D1, Q)]).toEqual([5_000, 0, 1_000]);
@@ -122,10 +123,10 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     const { service, ctx, post, entry, onHand } = fixture();
     await post([entry(LOTTED, 2_000, 2_000, D1, { lotId: LOT_EARLY }), entry(LOTTED, 3_000, 3_600, D1, { lotId: LOT_LATE })]);
     const fixed = await service.create(ctx, { fromLocationId: D1, toLocationId: D2, items: [{ productId: LOTTED, lotId: LOT_LATE, qtyMilli: 1_000 }] }, KEY('lote'));
-    await service.complete(ctx, fixed.transfer.id, { previewHash: (await service.preview(scope, fixed.transfer.id)).previewHash, idempotencyKey: KEY('lote-ok') });
+    await service.complete(ctx, fixed.transfer.id, { previewHash: (await service.preview(scope, fixed.transfer.id)).previewHash, idempotencyKey: KEY('lote-ok') }, SEM_CONFERENCIA_DA_CONTAGEM);
     expect([onHand(D1, LOTTED, LOT_LATE), onHand(D2, LOTTED, LOT_LATE)]).toEqual([2_000, 1_000]);
     const fefo = await service.create(ctx, { fromLocationId: D1, toLocationId: D2, items: [{ productId: LOTTED, lotId: null, qtyMilli: 3_000 }] }, KEY('fefo'));
-    const done = await service.complete(ctx, fefo.transfer.id, { previewHash: (await service.preview(scope, fefo.transfer.id)).previewHash, idempotencyKey: KEY('fefo-ok') });
+    const done = await service.complete(ctx, fefo.transfer.id, { previewHash: (await service.preview(scope, fefo.transfer.id)).previewHash, idempotencyKey: KEY('fefo-ok') }, SEM_CONFERENCIA_DA_CONTAGEM);
     expect(done.movements.map((movement) => [movement.kind, movement.lotId, movement.qtyMilli])).toEqual([
       ['transfer_out', LOT_EARLY, 2_000], ['transfer_out', LOT_LATE, 1_000], ['transfer_in', LOT_EARLY, 2_000], ['transfer_in', LOT_LATE, 1_000],
     ]);
@@ -136,7 +137,7 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     const { service, ctx, post, entry, memory } = fixture();
     await post([entry(P, 8_000, 4_000, STORE_A)]);
     const { transfer } = await service.create(ctx, { fromLocationId: STORE_A, toLocationId: STORE_B, items: [{ productId: P, lotId: null, qtyMilli: 3_000 }] }, KEY('unidades'));
-    await service.complete(ctx, transfer.id, { previewHash: (await service.preview(scope, transfer.id)).previewHash, idempotencyKey: KEY('unidades-ok') });
+    await service.complete(ctx, transfer.id, { previewHash: (await service.preview(scope, transfer.id)).previewHash, idempotencyKey: KEY('unidades-ok') }, SEM_CONFERENCIA_DA_CONTAGEM);
     expect([memory.unitBalance(scope, UNIT_A, P), memory.unitBalance(scope, UNIT_B, P)]).toEqual([5_000, 3_000]);
     expect(memory.companyRow(scope, P)).toMatchObject({ qtyMilli: 8_000, valueCents: 4_000 });
   });
@@ -163,7 +164,7 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     const preview = await service.preview(scope, transfer.id);
     memory.deactivateLocation(scope, D2);
     const before = memory.movements(scope).length;
-    expect(await errorOf(service.complete(ctx, transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('desativa-ok') }))).toMatchObject({ code: 'INVENTORY_LOCATION_INACTIVE' });
+    expect(await errorOf(service.complete(ctx, transfer.id, { previewHash: preview.previewHash, idempotencyKey: KEY('desativa-ok') }, SEM_CONFERENCIA_DA_CONTAGEM))).toMatchObject({ code: 'INVENTORY_LOCATION_INACTIVE' });
     expect(memory.movements(scope)).toHaveLength(before);
   });
 
@@ -176,10 +177,10 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     expect(again).toMatchObject({ replayed: true, transfer: { id: first.transfer.id } });
     expect(await errorOf(service.create(ctx, { ...body, items: [{ productId: P, lotId: null, qtyMilli: 2_000 }] }, KEY('idem')))).toMatchObject({ code: 'INVENTORY_TRANSFER_IDEMPOTENCY_CONFLICT' });
     const hash = (await service.preview(scope, first.transfer.id)).previewHash;
-    const done = await service.complete(ctx, first.transfer.id, { previewHash: hash, idempotencyKey: KEY('idem-ok') });
-    const repeat = await service.complete(ctx, first.transfer.id, { previewHash: hash, idempotencyKey: KEY('idem-ok') });
+    const done = await service.complete(ctx, first.transfer.id, { previewHash: hash, idempotencyKey: KEY('idem-ok') }, SEM_CONFERENCIA_DA_CONTAGEM);
+    const repeat = await service.complete(ctx, first.transfer.id, { previewHash: hash, idempotencyKey: KEY('idem-ok') }, SEM_CONFERENCIA_DA_CONTAGEM);
     expect(repeat).toMatchObject({ replayed: true, movements: [], transfer: { status: 'concluida', completedValueCents: done.transfer.completedValueCents } });
-    expect(await errorOf(service.complete(ctx, first.transfer.id, { previewHash: hash, idempotencyKey: KEY('idem-outra') }))).toMatchObject({ code: 'INVENTORY_TRANSFER_STATE' });
+    expect(await errorOf(service.complete(ctx, first.transfer.id, { previewHash: hash, idempotencyKey: KEY('idem-outra') }, SEM_CONFERENCIA_DA_CONTAGEM))).toMatchObject({ code: 'INVENTORY_TRANSFER_STATE' });
     expect(memory.movements(scope).filter((movement) => movement.originId === first.transfer.id)).toHaveLength(2);
     expect(memory.companyRow(scope, P)).toMatchObject({ qtyMilli: 4_000, valueCents: 400 });
   });
@@ -190,12 +191,12 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     const one = await service.create(ctx, { fromLocationId: D1, toLocationId: D2, items: [{ productId: P, lotId: null, qtyMilli: 1_000 }] }, KEY('a'));
     const two = await service.create(ctx, { fromLocationId: D1, toLocationId: D2, items: [{ productId: P, lotId: null, qtyMilli: 1_000 }] }, KEY('b'));
     const hashOfTwo = (await service.preview(scope, two.transfer.id)).previewHash;
-    expect(await errorOf(service.complete(ctx, one.transfer.id, { previewHash: hashOfTwo, idempotencyKey: KEY('a-ok') }))).toMatchObject({ code: 'INVENTORY_PREVIEW_STALE' });
+    expect(await errorOf(service.complete(ctx, one.transfer.id, { previewHash: hashOfTwo, idempotencyKey: KEY('a-ok') }, SEM_CONFERENCIA_DA_CONTAGEM))).toMatchObject({ code: 'INVENTORY_PREVIEW_STALE' });
     const cancelled = await service.cancel(ctx, one.transfer.id, 'Pedido errado');
     expect(cancelled).toMatchObject({ replayed: false, transfer: { status: 'cancelada', version: 2, cancelReason: 'Pedido errado' } });
     expect(await service.cancel(ctx, one.transfer.id, 'Pedido errado')).toMatchObject({ replayed: true });
-    expect(await errorOf(service.complete(ctx, one.transfer.id, { previewHash: transferPreviewHash(one.transfer), idempotencyKey: KEY('a-ok2') }))).toMatchObject({ code: 'INVENTORY_TRANSFER_STATE' });
-    await service.complete(ctx, two.transfer.id, { previewHash: hashOfTwo, idempotencyKey: KEY('b-ok') });
+    expect(await errorOf(service.complete(ctx, one.transfer.id, { previewHash: transferPreviewHash(one.transfer), idempotencyKey: KEY('a-ok2') }, SEM_CONFERENCIA_DA_CONTAGEM))).toMatchObject({ code: 'INVENTORY_TRANSFER_STATE' });
+    await service.complete(ctx, two.transfer.id, { previewHash: hashOfTwo, idempotencyKey: KEY('b-ok') }, SEM_CONFERENCIA_DA_CONTAGEM);
     expect(await errorOf(service.cancel(ctx, two.transfer.id, 'Tarde demais'))).toMatchObject({ code: 'INVENTORY_TRANSFER_STATE' });
   });
 
@@ -208,7 +209,7 @@ describe('F5-B4: transferência entre depósitos (razão em memória)', () => {
     const { transfer } = await service.create(ctx, { fromLocationId: STORE_A, toLocationId: STORE_B, items: [{ productId: P, lotId: null, qtyMilli: 1_000 }] }, KEY('dentro'));
     const missing = await errorOf(service.get(scope, '99999999-9999-4999-8999-999999999999'));
     for (const work of [service.get(scope, transfer.id, onlyA), service.preview(scope, transfer.id, onlyA),
-      service.complete(ctx, transfer.id, { previewHash: transferPreviewHash(transfer), idempotencyKey: KEY('fora-ok') }, onlyA), service.cancel(ctx, transfer.id, 'x', onlyA),
+      service.complete(ctx, transfer.id, { previewHash: transferPreviewHash(transfer), idempotencyKey: KEY('fora-ok') }, { ...onlyA, ...SEM_CONFERENCIA_DA_CONTAGEM }), service.cancel(ctx, transfer.id, 'x', onlyA),
       service.get({ ...scope, companyId: 'empresa-b' }, transfer.id)]) {
       const error = await errorOf(work);
       expect(error).toMatchObject({ code: 'INVENTORY_TRANSFER_NOT_FOUND', statusCode: 404 });

@@ -14,16 +14,24 @@ import {
 } from '../routes/audit-trail/audit-trail.handlers.js';
 import { RecordHistoryAccessRegistry } from '../routes/audit-trail/record-history-access.js';
 import { authorizeWorkspaceRecordHistory } from '../routes/workspace-records/workspace-records.handlers.js';
+import { blindScopeOf, postgresCompanyBlindCounts } from './inventory-blind-count.js';
 
 import type { FastifyInstance } from 'fastify';
 import type {
   AnonymizedSubjectResolver,
+  AuditBlindSource,
   AuditTrailQueryRepository,
   AuditTrailRepository,
 } from '../audit-trail/index.js';
 import type { AccessService } from '../access-control/access.service.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { AuditActorNameResolver, AuditTrailRouteDependencies } from '../routes/audit-trail/audit-trail.handlers.js';
+
+/** FIX-O15A (R4-B-04): o que muda no item da trilha durante a contagem cega (descrição do OpenAPI). */
+const AUDIT_BLIND_COUNT_NOTE = 'FIX-O15A (R4-B-04, contagem cega): no alerta de validade de lote (resource inventory_lot_expiry_alerts) '
+  + 'cujo produto está em contagem cega ativa (aberta, contando ou em revisão) em qualquer depósito da empresa, quem não é dono nem tem '
+  + 'inventory.approve recebe o item com o resumo sem a quantidade em estoque, changes sem onHandMilli e blindCount: true; os outros '
+  + 'eventos não mudam e não trazem o campo.';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -45,7 +53,20 @@ export type AuditTrailPluginDependencies = {
   authorizeRecord?: AuditTrailRouteDependencies['authorizeRecord'];
   /** F2-FIX8: padrão = Postgres (`parties.anonymized_at`) quando há banco; sem banco fora de produção, nenhum. */
   anonymizedSubjects?: AnonymizedSubjectResolver;
+  /**
+   * FIX-O15A (R4-B-04): contagens cegas ativas da empresa para a leitura da trilha. Padrão = Postgres quando há banco; `null`
+   * (ou sem banco) = sem fonte: quem não aprova inventário não vê a quantidade dos alertas de validade (falha fechada).
+   */
+  blindSource?: AuditBlindSource | null;
 };
+
+/** FIX-O15A (R4-B-04): fonte padrão do recorte da contagem cega (Postgres, RLS do dz23_app, só leitura). */
+export function defaultAuditBlindSource(app: FastifyInstance): AuditBlindSource | undefined {
+  if (!app.hasDecorator('database') || !app.database) return undefined;
+  const database = app.database;
+  return async (scope) => blindScopeOf(await database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId },
+    (tx) => postgresCompanyBlindCounts(tx, { tenantId: scope.tenantId, companyId: scope.companyId })));
+}
 
 /**
  * F2-FIX8: resolução padrão da pessoa anonimizada. Com banco conectado, Postgres. Sem banco: fora de
@@ -96,7 +117,8 @@ export async function registerAuditTrailRoutes(
     queryRepository: dependencies.queryRepository ?? (repository instanceof SelectingAuditTrailRepository
       ? repository
       : new DrizzleAuditTrailQueryRepository(app.database)),
-    access: new AuditViewAccess(dependencies.accessService ?? app.access),
+    // FIX-O15A (R4-B-04): a trilha esconde a quantidade em contagem cega de quem não aprova inventário (fonte: Postgres).
+    access: new AuditViewAccess(dependencies.accessService ?? app.access, dependencies.blindSource !== undefined ? (dependencies.blindSource ?? undefined) : defaultAuditBlindSource(app)),
     now: dependencies.now ?? (() => new Date()),
     recordRepository: repository,
     authorizeRecord: dependencies.authorizeRecord
@@ -114,6 +136,7 @@ export async function registerAuditTrailRoutes(
     schema: {
       tags: ['Audit'],
       summary: 'Consulta a trilha de auditoria da empresa (exige audit.view)',
+      description: `Lista paginada de eventos (items). ${AUDIT_BLIND_COUNT_NOTE}`,
       security: [{ bearerAuth: [] }],
     },
   }, async (request) => handleListAuditTrail(request, routeDependencies));
@@ -122,6 +145,7 @@ export async function registerAuditTrailRoutes(
     schema: {
       tags: ['Audit'],
       summary: 'Histórico de um registro (exige poder ver o próprio registro)',
+      description: `Eventos do registro (items). ${AUDIT_BLIND_COUNT_NOTE}`,
       security: [{ bearerAuth: [] }],
       params: {
         type: 'object',
@@ -138,6 +162,8 @@ export async function registerAuditTrailRoutes(
     schema: {
       tags: ['Audit'],
       summary: 'Exporta a trilha de auditoria em CSV, no máximo 366 dias por arquivo (exige audit.view)',
+      description: 'FIX-O15A (R4-B-04, contagem cega): o resumo do alerta de validade de lote cujo produto está em contagem cega ativa '
+        + 'sai sem a quantidade em estoque para quem não é dono nem tem inventory.approve.',
       security: [{ bearerAuth: [] }],
     },
     config: {

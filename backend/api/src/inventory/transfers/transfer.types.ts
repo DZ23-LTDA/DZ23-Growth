@@ -13,6 +13,7 @@
  * - Cancelar: só rascunho.
  */
 import type { InventoryActorContext, InventoryScope } from '../locations/location.types.js';
+import type { TransferCompleteAccess } from './transfer.service.js';
 
 export type { InventoryActorContext, InventoryScope } from '../locations/location.types.js';
 
@@ -88,7 +89,8 @@ export interface TransferCompleted {
 export interface TransferService {
   create(ctx: InventoryActorContext, input: TransferCreateInput, idempotencyKey: string): Promise<{ transfer: Transfer; replayed: boolean }>;
   preview(scope: InventoryScope, id: string): Promise<TransferPreview>;
-  complete(ctx: InventoryActorContext, id: string, input: { previewHash: string; idempotencyKey: string }): Promise<TransferCompleted>;
+  /** T-O14-01: a conclusão exige a conferência da contagem cega (`beforePost`), mesmo quando é `async () => undefined`. */
+  complete(ctx: InventoryActorContext, id: string, input: { previewHash: string; idempotencyKey: string }, access: TransferCompleteAccess): Promise<TransferCompleted>;
   cancel(ctx: InventoryActorContext, id: string, reason: string): Promise<{ transfer: Transfer; replayed: boolean }>;
 }
 

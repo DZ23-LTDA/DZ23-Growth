@@ -4,7 +4,7 @@ import { MAX_QTY_MILLI } from '../../../../shared/src/quantity.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { availabilityKey, canViewInventoryCost, withoutCostFields } from '../../inventory/ledger/index.js';
-import { withBlindShortage } from '../../plugins/inventory-blind-count.js';
+import { InventoryCountInProgressError, NO_BLIND_SCOPE, refuseDuringBlindCount, withBlindShortage } from '../../plugins/inventory-blind-count.js';
 import { hideBlindFields, purchaseBlindScope } from '../purchase-blind-count.js';
 import { purchaseViewIsOwnOnly } from '../purchase-access.js';
 import { purchaseFingerprint } from '../purchase-fingerprint.js';
@@ -14,6 +14,7 @@ import { PurchaseReturnError } from './return.errors.js';
 import { PURCHASE_RETURN_FISCAL_NOTE_MESSAGE, PURCHASE_RETURN_FISCAL_NOTE_PENDING } from './return.types.js';
 
 import type { AccessAction } from '../../access-control/access.types.js';
+import type { BlindScope } from '../../plugins/inventory-blind-count.js';
 import type { StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { ReceiptLine, ReceiptRecord } from '../receipts/receipt.types.js';
@@ -99,6 +100,61 @@ function toView(record: PurchaseReturnRecord, costVisible: boolean): PurchaseRet
   const header: Record<string, unknown> = withoutCostFields({ ...view, lines: view.lines.map((line) => withoutCostFields({ ...line }, false)) }, false);
   for (const field of FINANCE_COST_FIELDS) delete header[field];
   // Os campos de custo saem do objeto (o tipo os declara; para quem não vê custo eles simplesmente não vêm no JSON).
+  return header as unknown as PurchaseReturn;
+}
+
+/**
+ * FIX-O15B (R4-B-02, Ruling R-O15B-01): a devolução de compra é ESCRITA MANUAL de estoque (saída do depósito do recebimento) e
+ * entra na regra do R-O14B-01. Durante a contagem cega ativa de um produto da devolução no depósito do recebimento, quem não
+ * aprova inventário recebe o 409 INVENTORY_COUNT_IN_PROGRESS (mesmo código e detalhes `{ locationId, productIds, blindCount }`,
+ * sem número), com a mensagem própria da devolução.
+ */
+export const PURCHASE_RETURN_COUNT_IN_PROGRESS_MESSAGE = 'Este produto está em contagem cega no depósito do recebimento. A devolução dele ao fornecedor '
+  + 'fica parada até a contagem terminar. Espere o fim da contagem ou peça a quem aprova o inventário.';
+
+export class PurchaseReturnCountInProgressError extends InventoryCountInProgressError {
+  constructor(details: InventoryCountInProgressError['details']) {
+    super(details);
+    this.message = PURCHASE_RETURN_COUNT_IN_PROGRESS_MESSAGE;
+  }
+}
+
+/** A recusa do R-O15B-01 (o filtro é o `refuseDuringBlindCount` do estoque), com a mensagem da devolução. */
+function refuseReturnDuringBlindCount(blind: BlindScope, locationId: string, productIds: readonly string[]): void {
+  try {
+    refuseDuringBlindCount(blind, locationId, productIds);
+  } catch (error) {
+    if (error instanceof InventoryCountInProgressError) throw new PurchaseReturnCountInProgressError(error.details);
+    throw error;
+  }
+}
+
+/** Valores da devolução que saem com a quantidade da empresa em contagem cega (o efeito no título soma o valor). */
+const BLIND_HEADER_FIELDS = ['valueCents', 'costDifferenceCents', 'abatedCents', 'supplierCreditCents'] as const;
+const BLIND_LINE_FIELDS = ['valueCents', 'costDifferenceCents'] as const;
+
+/**
+ * FIX-O15B (R4-B-02, hipótese (c) CONFIRMADA): o valor da devolução vem do razão limitado ao valor em estoque da EMPRESA
+ * (`applyValuedOutflow`): com diferença de custo > 0 o valor É o valor em estoque do produto, e a devolução que zera a posição
+ * leva o valor inteiro (e revela que a quantidade da empresa era a devolvida). Por isso, para quem não aprova inventário, a
+ * linha de produto em contagem cega em QUALQUER depósito da empresa sai sem valor e diferença (`blindCount: true`) e o
+ * cabeçalho sem valor, diferença, abatimento e crédito — o mesmo corte do extrato (`blindMovement` tira o valor do movimento).
+ * Quem não vê custo já não recebe esses campos; quem aprova (`NO_BLIND_SCOPE`) recebe tudo.
+ */
+function blindReturnView(view: PurchaseReturn, blind: BlindScope, costVisible: boolean): PurchaseReturn {
+  if (!costVisible || !blind.active) return view;
+  let hidden = false;
+  const lines = view.lines.map((line) => {
+    if (!blind.hidesCompany(line.productId)) return line;
+    hidden = true;
+    const shown: Record<string, unknown> = { ...line, blindCount: true };
+    for (const field of BLIND_LINE_FIELDS) delete shown[field];
+    return shown;
+  });
+  if (!hidden) return view;
+  const header: Record<string, unknown> = { ...view, lines, blindCount: true };
+  for (const field of BLIND_HEADER_FIELDS) delete header[field];
+  // Os campos saem do objeto (o tipo os declara; para quem conta eles simplesmente não vêm no JSON), como em `toView`.
   return header as unknown as PurchaseReturn;
 }
 
@@ -275,10 +331,15 @@ export class PurchaseReturnService<Tx = unknown> {
     previewHash: string; scope: PurchaseScope }): Promise<PurchaseReturnConfirmResult> {
     const { receiptId, lines, key, reason, fingerprint, scope } = input;
     return this.run(ctx.scope, async (tx) => {
+      // A repetição (mesma chave) vem antes da recusa da contagem (como no estoque, FIX-O15B R4-B-01): devolução feita antes da
+      // contagem e repetida durante ela devolve a gravada, com o corte de valor de `blindReturnView`.
       const existing = await this.backend.returns.findByIdempotencyKey(tx, ctx.scope, key, ctx.actorId);
-      if (existing) return this.replay(ctx, existing, fingerprint);
+      if (existing) return this.replay(tx, ctx, existing, fingerprint);
       const { receipt, items, previewHash } = await this.prepare(tx, ctx, receiptId, lines);
       this.assertAction(ctx, 'approve', receipt);
+      // FIX-O15B (R4-B-02, Ruling R-O15B-01): depois do 404 (prepare) e do 403 (approve no recebimento), antes de tentar —
+      // produto em contagem cega no depósito do recebimento → quem não aprova inventário não devolve (nada no razão nem no título).
+      refuseReturnDuringBlindCount(await this.blindOf(tx, ctx), receipt.locationId, items.map((item) => item.receiptLine.productId));
       if (previewHash !== input.previewHash) throw new PurchaseReturnError('PURCHASE_RETURN_PREVIEW_STALE');
 
       /* T1 — a devolução nasce 'registrando' (reivindica a chave) */
@@ -296,7 +357,7 @@ export class PurchaseReturnService<Tx = unknown> {
         if (!(error instanceof PurchaseRepositoryConflict)) throw error;
         const winner = await this.backend.returns.findByIdempotencyKey(tx, ctx.scope, key, ctx.actorId);
         if (!winner) throw new PurchaseReturnError('PURCHASE_RETURN_CONCURRENT_UPDATE');
-        return this.replay(ctx, winner, fingerprint);
+        return this.replay(tx, ctx, winner, fingerprint);
       }
 
       /* T2–T5 — o razão (uma chamada; o valor é dele) */
@@ -308,6 +369,10 @@ export class PurchaseReturnService<Tx = unknown> {
       }));
       const posted = await this.backend.receipts.ledger.post(tx, scope, ctx.actorId, requests);
       if (posted.length !== items.length || posted.some((movement) => movement.replayed)) throw new PurchaseReturnError('PURCHASE_RETURN_CONCURRENT_UPDATE');
+      // FIX-O15B: contagem aberta no meio deste pedido (depois da conferência acima) → recusa e desfaz tudo; o mesmo recorte,
+      // lido DEPOIS de gravar, corta o valor da resposta.
+      const blind = await this.blindOf(tx, ctx);
+      refuseReturnDuringBlindCount(blind, receipt.locationId, items.map((item) => item.receiptLine.productId));
       const returnLines: PurchaseReturnLine[] = items.map((item, index) => ({
         id: lineIds[index]!, lineNo: index + 1, receiptLineId: item.receiptLine.id, productId: item.receiptLine.productId, lotId: posted[index]!.lotId,
         qtyMilli: item.input.qtyMilli, stockMovementId: posted[index]!.id, valueCents: posted[index]!.valueCents, costDifferenceCents: posted[index]!.costDifferenceCents,
@@ -337,16 +402,28 @@ export class PurchaseReturnService<Tx = unknown> {
         after: { receiptId: receipt.id, valueCents, costDifferenceCents, financeOutcome, ...finance, payableDocumentId: receipt.payableDocumentId,
           movements: posted.map((movement) => movement.id), fiscalNoteStatus: PURCHASE_RETURN_FISCAL_NOTE_PENDING, reason } },
       this.backend.receipts.purchases.auditTransaction(tx));
-      return { purchaseReturn: toView(confirmed, canViewInventoryCost(ctx.access)), replayed: false, fiscalNote: fiscalNote() };
+      const costVisible = canViewInventoryCost(ctx.access);
+      return { purchaseReturn: blindReturnView(toView(confirmed, costVisible), blind, costVisible), replayed: false, fiscalNote: fiscalNote() };
     });
   }
 
   /** Repetição (mesma chave): o mesmo corpo devolve o gravado, sem tocar estoque nem título; outro corpo → 409. */
-  private replay(ctx: PurchaseReadContext, existing: PurchaseReturnRecord, fingerprint: string): PurchaseReturnConfirmResult {
+  private async replay(tx: Tx, ctx: PurchaseReadContext, existing: PurchaseReturnRecord, fingerprint: string): Promise<PurchaseReturnConfirmResult> {
     if (!this.visible(ctx, existing)) throw new PurchaseReturnError('PURCHASE_RETURN_NOT_FOUND');
     if (existing.requestFingerprint !== fingerprint) throw new PurchaseReturnError('PURCHASE_RETURN_IDEMPOTENCY_CONFLICT');
     if (existing.status !== 'confirmada') throw new PurchaseReturnError('PURCHASE_RETURN_CONCURRENT_UPDATE');
-    return { purchaseReturn: toView(existing, canViewInventoryCost(ctx.access)), replayed: true, fiscalNote: fiscalNote() };
+    return { purchaseReturn: await this.shown(tx, ctx, existing), replayed: true, fiscalNote: fiscalNote() };
+  }
+
+  /** O recorte da contagem cega de quem pede (todos os depósitos da empresa; quem aprova e o dono: nada some). */
+  private blindOf(tx: Tx, ctx: PurchaseReadContext): Promise<BlindScope> {
+    return purchaseBlindScope(tx, ctx, this.backend.receipts.blindCounts);
+  }
+
+  /** A devolução como quem pede pode ver: sem custo (R-F5-08) e, em contagem cega, sem o valor (FIX-O15B). */
+  private async shown(tx: Tx, ctx: PurchaseReadContext, record: PurchaseReturnRecord): Promise<PurchaseReturn> {
+    const costVisible = canViewInventoryCost(ctx.access);
+    return blindReturnView(toView(record, costVisible), costVisible ? await this.blindOf(tx, ctx) : NO_BLIND_SCOPE, costVisible);
   }
 
   /* ------------------------------------------- leitura ---------------------------------------- */
@@ -357,7 +434,7 @@ export class PurchaseReturnService<Tx = unknown> {
     return this.run(ctx.scope, async (tx) => {
       const record = await this.backend.returns.find(tx, ctx.scope, id.toLowerCase());
       if (!record || record.status !== 'confirmada' || !this.visible(ctx, record)) throw new PurchaseReturnError('PURCHASE_RETURN_NOT_FOUND');
-      return toView(record, canViewInventoryCost(ctx.access));
+      return this.shown(tx, ctx, record);
     });
   }
 
@@ -366,15 +443,19 @@ export class PurchaseReturnService<Tx = unknown> {
     const ownOnly = purchaseViewIsOwnOnly(ctx);
     const limit = Number.isSafeInteger(query.limit) ? Math.min(Math.max(query.limit!, 1), 100) : DEFAULT_LIMIT;
     const offset = Number.isSafeInteger(query.offset) ? Math.max(query.offset!, 0) : 0;
-    const result = await this.run(ctx.scope, (tx) => this.backend.returns.list(tx, ctx.scope, {
-      ...(query.receiptId !== undefined ? { receiptId: uuidOf(query.receiptId, 'Recebimento') } : {}),
-      ...(ownOnly ? { createdBy: ctx.actorId } : {}),
-      // Só o dono vê todas as unidades; para os outros, a lista vai SEMPRE (vazia = só registros sem unidade).
-      visibleBusinessUnitIds: ctx.access.isOwner === true ? 'all' : [...ctx.businessUnitIds],
-      limit,
-      offset,
-    }));
     const costVisible = canViewInventoryCost(ctx.access);
-    return { items: result.items.map((record) => toView(record, costVisible)), total: result.total, partial: ownOnly };
+    const result = await this.run(ctx.scope, async (tx) => {
+      const page = await this.backend.returns.list(tx, ctx.scope, {
+        ...(query.receiptId !== undefined ? { receiptId: uuidOf(query.receiptId, 'Recebimento') } : {}),
+        ...(ownOnly ? { createdBy: ctx.actorId } : {}),
+        // Só o dono vê todas as unidades; para os outros, a lista vai SEMPRE (vazia = só registros sem unidade).
+        visibleBusinessUnitIds: ctx.access.isOwner === true ? 'all' : [...ctx.businessUnitIds],
+        limit,
+        offset,
+      });
+      // FIX-O15B: o recorte da contagem cega na mesma transação (só para quem vê custo: para os outros não há valor a cortar).
+      return { ...page, blind: costVisible ? await this.blindOf(tx, ctx) : NO_BLIND_SCOPE };
+    });
+    return { items: result.items.map((record) => blindReturnView(toView(record, costVisible), result.blind, costVisible)), total: result.total, partial: ownOnly };
   }
 }

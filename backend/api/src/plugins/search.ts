@@ -6,7 +6,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import type { SearchRepository } from '../search/search.repository.js';
+import type { SearchBlindCountsPort, SearchRepository } from '../search/search.repository.js';
 import type { SearchAccessPort } from '../search/search.service.js';
 
 export type SearchPluginDependencies = {
@@ -19,6 +19,11 @@ export type SearchPluginDependencies = {
    * `requestScopedSearchAccess(accessService)` aqui.
    */
   access?: SearchAccessPort;
+  /**
+   * FIX-O15A (R4-M-01): contagens cegas ativas da empresa. Ausente = Postgres (`PostgresSearchRepository.companyBlindCounts`);
+   * `null` = sem porta (quem não aprova inventário não recebe saldo de produto: falha fechada).
+   */
+  blindCounts?: SearchBlindCountsPort | null;
 };
 
 /**
@@ -29,15 +34,23 @@ export type SearchPluginDependencies = {
  * RBAC `workspace:data:read` (403) → termo e tipos (400) → acesso fino por registro no serviço.
  */
 export async function registerSearchRoutes(app: FastifyInstance, dependencies: SearchPluginDependencies = {}): Promise<void> {
+  const postgres = dependencies.repository ? null : new PostgresSearchRepository(app.database);
   const service = dependencies.service ?? new SearchService({
-    repository: dependencies.repository ?? new PostgresSearchRepository(app.database),
+    repository: dependencies.repository ?? postgres!,
     access: dependencies.access ?? failClosedSearchAccess,
+    // FIX-O15A (R4-M-01): contagens cegas ativas da empresa (padrão: o repositório do Postgres). Repositório de fora sem a
+    // porta, ou `null` explícito: sem porta (falha fechada).
+    blindCounts: dependencies.blindCounts !== undefined ? dependencies.blindCounts : postgres,
   });
 
   app.get('/api/search', {
     schema: {
       tags: ['workspace'],
       summary: 'Busca registros da empresa (até 5 por tipo), só os que o usuário pode ver',
+      description: 'Query: q (termo) e types (opcional). Cada item de results traz type, id, title, subtitle e href. FIX-O15A (R4-M-01, '
+        + 'contagem cega): para quem não é dono nem tem inventory.approve, o produto em contagem cega ativa (aberta, contando ou em revisão) '
+        + 'em qualquer depósito da empresa sai sem o saldo (subtitle só com o SKU, sem "Saldo N") e com blindCount: true; serviço e produto '
+        + 'fora da contagem não mudam e não trazem o campo. Sem a porta das contagens, ninguém sem a aprovação recebe saldo (falha fechada).',
       security: [{ bearerAuth: [] }],
     },
   }, async (request) => handleSearch(request, service));

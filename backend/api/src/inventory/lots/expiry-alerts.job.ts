@@ -17,7 +17,6 @@
  * O aviso não vai a canal nenhum novo: o sino lê `GET /api/inventory/v2/lots/expiry-alerts` (padrão F4: tabela de alertas
  * do domínio + rota de leitura). Nada de estoque muda: só alerta.
  */
-import { formatQuantityBR } from '../../../../shared/src/quantity.js';
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
 import { FinanceJobDegradedError } from '../../scheduler/finance-job-degraded.js';
@@ -87,10 +86,12 @@ export async function runExpiryAlerts<Tx>(runtime: ExpiryAlertsRuntime<Tx>, scop
         };
         const inserted = await runtime.repository.insertExpiryAlert(tx, scope, EXPIRY_ALERTS_SYSTEM_ACTOR, alert);
         if (inserted) {
+          // FIX-O15A (R4-B-04): a quantidade NÃO vai no texto livre do resumo (a contagem cega a esconde na leitura de quem não
+          // aprova inventário); fica só no campo estruturado `after.onHandMilli`, que a leitura da trilha sabe cortar.
           await runtime.audit(scope, {
             action: 'inventory.lot.expiry_alerted', resource: 'inventory_lot_expiry_alerts', recordId: alert.id,
-            summary: daysLeft < 0 ? `Alerta de validade: lote ${lot.code} venceu há ${-daysLeft} dia(s), com ${formatQuantityBR(lot.onHandMilli)} em estoque.`
-              : `Alerta de validade: lote ${lot.code} vence em ${daysLeft} dia(s) (faixa de ${threshold}), com ${formatQuantityBR(lot.onHandMilli)} em estoque.`,
+            summary: daysLeft < 0 ? `Alerta de validade: lote ${lot.code} venceu há ${-daysLeft} dia(s).`
+              : `Alerta de validade: lote ${lot.code} vence em ${daysLeft} dia(s) (faixa de ${threshold}).`,
             after: { lotId: lot.lotId, productId: lot.productId, thresholdDays: threshold, expiresOn: lot.expiresOn, onHandMilli: lot.onHandMilli, businessDate: today },
           }, tx);
         }

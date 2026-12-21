@@ -197,7 +197,11 @@ describeWithDatabase('FIX-O14A: contagem cega nas compras e alcance das notas qu
         throw error;
       }
       await cleanupEstoqueTenant(admin, tenantId, scopes.map((scope) => scope.companyId));
-      await admin.query('DELETE FROM public.parties WHERE tenant_id = $1', [tenantId]).catch(() => undefined);
+      // T-O14-04 (TRIAGEM-O14): sem `.catch` — falha de limpeza aparece (chave estrangeira ainda apontando para a pessoa) e
+      // nenhuma pessoa do inquilino do teste fica no banco.
+      await admin.query('DELETE FROM public.parties WHERE tenant_id = $1', [tenantId]);
+      const leftover = await admin.query<{ n: number }>('SELECT count(*)::int AS n FROM public.parties WHERE tenant_id = $1', [tenantId]);
+      if (leftover.rows[0]!.n !== 0) throw new Error(`limpeza: ${leftover.rows[0]!.n} pessoa(s) do inquilino do teste ficaram no banco`);
     }
     await database?.shutdown().catch(() => undefined);
     await app.end();
@@ -244,8 +248,10 @@ describeWithDatabase('FIX-O14A: contagem cega nas compras e alcance das notas qu
       const preview = await returns().preview(buyer, { receiptId: received.receipt.id, lines });
       return returns().confirm(buyer, { receiptId: received.receipt.id, lines, previewHash: preview.previewHash, idempotencyKey: key('devolucao') });
     };
+    // FIX-O15B (Ruling R-O15B-01): a contagem está no depósito DO RECEBIMENTO — o comprador (não aprova inventário) nem tenta:
+    // 409 da contagem, sem número. O 409 de falta genérico (produto em contagem em outro depósito) está provado em memória.
     const refused = await errorOf(tryReturn());
-    expect(refused).toMatchObject({ code: 'INVENTORY_INSUFFICIENT_STOCK', statusCode: 409, details: { blindCount: true } });
+    expect(refused).toMatchObject({ code: 'INVENTORY_COUNT_IN_PROGRESS', statusCode: 409, details: { blindCount: true } });
     expect(refused?.details?.availableQtyMilli).toBeUndefined();
     expect(refused?.message).toMatch(/contagem cega/u);
 

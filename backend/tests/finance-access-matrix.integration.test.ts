@@ -14,6 +14,7 @@ import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/
 import { createBatchPartnerResolver } from '../api/src/payments/batches/index.js';
 import { NO_PAYMENT_CONNECTIONS } from '../api/src/payments/payment-connections.js';
 import { InMemoryWorkspaceModuleAccessService } from '../api/src/workspace-records/index.js';
+import { businessToday } from '../shared/src/business-date.js';
 import { PRE_F5_PRESET_PROFILE_KEYS } from './helpers/access-matrix-history.js';
 import { buildTestApp } from './helpers/app.js';
 import { FakePaymentProvider, fakePaymentRouter } from './helpers/charges-fixtures.js';
@@ -233,6 +234,17 @@ describeWithDatabase('F3-H2: matriz de acesso do financeiro no PostgreSQL', () =
     return id;
   }
 
+  /*
+   * FIX-O15D: a data do lote é "hoje ou depois" no relógio DA EMPRESA (fuso de companies.timezone, F3-FUSO). Data fixa
+   * no teste vence: '2026-12-20' passou a ser recusada (422 PAYMENT_BATCH_INPUT_INVALID) à 00h de 21/12 em Brasília
+   * (CI #106, 03:19 UTC). Agora: hoje da empresa + 7 dias (folga para a suíte atravessar a meia-noite).
+   */
+  async function scheduledForBatch(company = companyA): Promise<string> {
+    const zone = (await admin.query<{ timezone: string }>('SELECT timezone FROM companies WHERE id = $1', [company])).rows[0]!.timezone;
+    const [year, month, day] = businessToday(new Date(), zone).split('-').map(Number) as [number, number, number];
+    return new Date(Date.UTC(year, month - 1, day + 7)).toISOString().slice(0, 10);
+  }
+
   const created = (reply: Reply, path: string): string => {
     expect(reply.status, JSON.stringify(reply)).toBeLessThan(300);
     const value = path.split('.').reduce<any>((node, part) => node?.[part], reply.data); // eslint-disable-line @typescript-eslint/no-explicit-any -- caminho no JSON
@@ -336,7 +348,7 @@ describeWithDatabase('F3-H2: matriz de acesso do financeiro no PostgreSQL', () =
     ids.linhaY = await statementLine(ids.contaY, -2_590, 'TARIFA Y');
 
     // Lote (financeiro monta da conta Y e manda para aprovação).
-    const batch = await call('financeiro', 'POST', '/api/finance/payment-batches', { bankAccountId: ids.contaY, scheduledFor: '2026-12-20', idempotencyKey: key(),
+    const batch = await call('financeiro', 'POST', '/api/finance/payment-batches', { bankAccountId: ids.contaY, scheduledFor: await scheduledForBatch(), idempotencyKey: key(),
       items: [{ installmentId: ids.pagarY_parcela, method: 'pix_chave', target: 'fornecedor@exemplo.test' }] });
     ids.lote = created(batch, 'batch.id');
     ids.loteHash = batch.data.batch.itemsHash as string;
@@ -505,7 +517,7 @@ describeWithDatabase('F3-H2: matriz de acesso do financeiro no PostgreSQL', () =
       ['POST', '/api/finance/transfers', { fromAccountId: ids.contaX, toAccountId: ids.contaY, amountCents: 100, transferDate: '2026-12-07', description: 'x', idempotencyKey: key() }],
       ['POST', '/api/finance/categories', { idempotencyKey: key(), name: 'Categoria do contador', kind: 'despesa' }],
       ['POST', '/api/finance/reconciliation/ignore', { transactionId: ids.linhaX, reason: 'contador' }],
-      ['POST', '/api/finance/payment-batches', { bankAccountId: ids.contaX, scheduledFor: '2026-12-20', idempotencyKey: key(), items: [{ installmentId: ids.pagarX_parcela, method: 'pix_chave', target: 'a@b.test' }] }],
+      ['POST', '/api/finance/payment-batches', { bankAccountId: ids.contaX, scheduledFor: await scheduledForBatch(), idempotencyKey: key(), items: [{ installmentId: ids.pagarX_parcela, method: 'pix_chave', target: 'a@b.test' }] }],
       ['POST', `/api/finance/installments/${ids.pagarX_parcela}/charges`, { kind: 'pix', idempotencyKey: key() }],
       ['POST', `/api/finance/payment-batches/${ids.lote}/approve`, { itemsHash: ids.loteHash }],
       ['PATCH', '/api/finance/settings', { defaultFineBp: 200 }],

@@ -128,7 +128,14 @@ describe('FIX-O14A R3-M-01: prévia da DEVOLUÇÃO de compra durante a contagem 
     const plain = await errorOf(confirm());
     expect(plain).toMatchObject({ code: 'INVENTORY_INSUFFICIENT_STOCK', statusCode: 409, details: { availableQtyMilli: 500 } });
 
+    // FIX-O15B (Ruling R-O15B-01): com a contagem no depósito DO RECEBIMENTO, quem não aprova inventário nem tenta (409 da
+    // contagem, sem número). O 409 de falta genérico segue provado com o produto em contagem em OUTRO depósito (empresa).
     f.blind([{ locationId: P.location, productIds: [P.productA] }]);
+    const refused = await errorOf(confirm());
+    expect(refused).toMatchObject({ code: 'INVENTORY_COUNT_IN_PROGRESS', statusCode: 409, details: { locationId: P.location, productIds: [P.productA], blindCount: true } });
+    expect(JSON.stringify(refused.details)).not.toMatch(/500/u);
+
+    f.blind([{ locationId: P.unitLocation, productIds: [P.productA] }]);
     const hidden = await errorOf(confirm());
     expect(hidden).toMatchObject({ code: 'INVENTORY_INSUFFICIENT_STOCK', statusCode: 409, details: { blindCount: true, productId: P.productA } });
     expect(hidden.details?.availableQtyMilli).toBeUndefined();

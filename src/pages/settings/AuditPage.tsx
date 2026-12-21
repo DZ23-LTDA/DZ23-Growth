@@ -18,7 +18,7 @@ import {
   formatAuditDateTime,
   resourceLabel,
 } from "@/features/audit/audit-format";
-import { AUDIT_RESTRICTED_DETAILS, describeAuditChanges } from "@/features/audit/audit-details";
+import { AUDIT_BLIND_COUNT_DETAILS, AUDIT_RESTRICTED_DETAILS, describeAuditChanges } from "@/features/audit/audit-details";
 import { useAuditActorNames } from "@/features/audit/useAuditActorNames";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTenant } from "@/hooks/useTenant";
@@ -363,6 +363,9 @@ function AuditEventPanel({ event, who, onClose }: { event: AuditEventDto | null;
           </dl>
           {event.restricted ? (
             <p className="rounded-md bg-secondary/40 px-3 py-2 text-muted-foreground">{AUDIT_RESTRICTED_DETAILS}</p>
+          ) : null}
+          {!event.restricted && event.blindCount ? (
+            <p className="rounded-md bg-secondary/40 px-3 py-2 text-muted-foreground">{AUDIT_BLIND_COUNT_DETAILS}</p>
           ) : null}
           {!event.restricted && changes.length > 0 ? (
             <section aria-labelledby="auditoria-mudancas" className="space-y-2">

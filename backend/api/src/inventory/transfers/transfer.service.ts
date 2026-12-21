@@ -50,12 +50,27 @@ export interface InventoryTransferBackend<Tx> {
 export interface TransferAccess {
   /** O depósito está ao alcance da pessoa (empresa e unidades dela). Padrão: todos. */
   visible?: (locationId: string) => boolean;
+}
+
+/**
+ * Recorte da CONCLUSÃO da transferência: o de sempre mais a conferência da contagem cega, OBRIGATÓRIA (T-O14-01, TRIAGEM-O14:
+ * sem ela a conclusão de quem não aprova inventário passaria por cima da recusa do Ruling R-O14B-01, falha aberta). Quem não
+ * precisa conferir (teste, composição interna) passa `async () => undefined` EXPLÍCITO.
+ */
+export interface TransferCompleteAccess extends TransferAccess {
   /**
    * FIX-O14B (R3-B-03, Ruling R-O14B-01): conferência da conclusão, na MESMA transação, depois da trava do documento e ANTES
    * de gravar — lança para recusar (a rota recusa a quem não aprova inventário o produto em contagem cega na origem ou no
-   * destino). Recebe os produtos de cada depósito tocado. Padrão: nada a conferir.
+   * destino). Recebe os produtos de cada depósito tocado.
    */
-  beforePost?: (tx: unknown, touched: ReadonlyArray<{ locationId: string; productIds: string[] }>) => Promise<void>;
+  beforePost: (tx: unknown, touched: ReadonlyArray<{ locationId: string; productIds: string[] }>) => Promise<void>;
+}
+
+/** T-O14-01: sem a conferência a conclusão não roda (falha fechada também para quem chama sem o tipo, como JavaScript). */
+function requireBeforePost(access: { beforePost?: unknown } | undefined): void {
+  if (typeof access?.beforePost !== 'function') {
+    throw new Error('A conclusão exige a conferência da contagem cega (beforePost); quem não precisa conferir passa async () => undefined.');
+  }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -204,7 +219,8 @@ export class InventoryTransferService<Tx> implements TransferService {
     });
   }
 
-  async complete(ctx: InventoryActorContext, id: string, input: { previewHash: string; idempotencyKey: string }, access: TransferAccess = {}): Promise<TransferCompleted> {
+  async complete(ctx: InventoryActorContext, id: string, input: { previewHash: string; idempotencyKey: string }, access: TransferCompleteAccess): Promise<TransferCompleted> {
+    requireBeforePost(access);
     const key = keyOf(input?.idempotencyKey);
     if (typeof input.previewHash !== 'string' || !HASH.test(input.previewHash)) throw invalid('previewHash: use o valor da prévia.');
     try {
@@ -221,10 +237,8 @@ export class InventoryTransferService<Tx> implements TransferService {
         }
         if (row.status !== 'rascunho') throw new InventoryTransferError('INVENTORY_TRANSFER_STATE', undefined, { status: row.status });
         if (transferPreviewHash(row) !== input.previewHash) throw new InventoryLedgerError('INVENTORY_PREVIEW_STALE', 'A transferência mudou depois da prévia. Abra a prévia de novo e confirme com os dados atuais.');
-        if (access.beforePost) {
-          const productIds = row.items.map((item) => item.productId);
-          await access.beforePost(tx, [{ locationId: row.fromLocationId, productIds }, { locationId: row.toLocationId, productIds }]);
-        }
+        const productIds = row.items.map((item) => item.productId);
+        await access.beforePost(tx, [{ locationId: row.fromLocationId, productIds }, { locationId: row.toLocationId, productIds }]);
         // T2 → T5 e T7 (movimentos) dentro do post; saída e entrada na mesma chamada.
         const posted = await this.backend.ledger.post(tx, ctx.scope, ctx.actorId, transferMovementRequests(row));
         const value = sumValue(posted, 'transfer_out');

@@ -42,6 +42,17 @@ export interface SearchRecordResult {
   /** Tela de destino com `?registro=<id>`. */
   href: string;
   isDemo?: boolean;
+  /** FIX-O15A (R4-M-01): o saldo do produto não veio por causa de contagem cega ativa (quem pede não aprova inventário). */
+  blindCount?: boolean;
+}
+
+/** FIX-O15A (R4-M-01): o que a busca mostra no lugar do saldo do produto em contagem cega. */
+export const SEARCH_BLIND_COUNT_LABEL = "Oculto (contagem cega)";
+
+/** Subtítulo como a tela mostra: o do servidor e, no produto em contagem cega, "Oculto (contagem cega)". */
+export function searchResultSubtitle(result: Pick<SearchRecordResult, "subtitle" | "blindCount">): string | undefined {
+  const parts = [result.subtitle, result.blindCount ? SEARCH_BLIND_COUNT_LABEL : undefined].filter((part): part is string => Boolean(part));
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 export interface SearchRecordsResponse {

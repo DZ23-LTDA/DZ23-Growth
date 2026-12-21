@@ -87,7 +87,7 @@ describe("FIX-O14A — tela de recebimento e de devolução", () => {
     expect(within(dialog).getByRole("region", { name: "Nota deste fornecedor já entrou por XML" })).toBeInTheDocument();
   });
 
-  it("R3-B-01: a nota com recebimento fora do alcance aparece sem ele e o total oculto é contado; sem aviso, nada aparece", async () => {
+  it("R3-B-01: a nota com recebimento fora do alcance aparece sem ele e o total oculto é contado", async () => {
     const receipt = makeReceipt({ lines: [savedLine()] });
     const section = await openReceiptPreview(receipt, receiptPreview(receipt, {
       enteredNotesBefore: [{ id: NOTE_ID, accessKey: NOTE_KEY, issuedAt: null, enteredBy: "entrada_xml", purchaseOrderId: null }],

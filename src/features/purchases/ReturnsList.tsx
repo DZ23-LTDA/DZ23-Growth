@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { NativeSelect } from "@/features/catalog/fields";
 
 import { PAGE_SIZE, purchaseErrorInfo, type PurchaseReturn } from "./api";
+import { BLIND_COUNT_HIDDEN } from "./BlindCountParts";
 import { formatCentsOrDash, formatDateBR } from "./format";
 import { useReceipts, useReturns } from "./hooks";
 import { FINANCE_OUTCOME_LABEL } from "./labels";
@@ -43,7 +44,7 @@ export function ReturnsList({ canReturn, onNew, onOpen }: ReturnsListProps) {
     { id: "date", header: "Data", cell: (item) => formatDateBR(item.confirmedAt ?? item.createdAt) },
     { id: "supplier", header: "Fornecedor", cell: (item) => nameOf(item.supplierPartyId) },
     { id: "items", header: "Itens", cell: (item) => String(item.lines.length) },
-    { id: "value", header: "Valor que saiu do estoque", cell: (item) => formatCentsOrDash(item.valueCents), className: "text-right" },
+    { id: "value", header: "Valor que saiu do estoque", cell: (item) => (item.blindCount && item.valueCents === undefined ? BLIND_COUNT_HIDDEN : formatCentsOrDash(item.valueCents)), className: "text-right" },
     { id: "finance", header: "Conta a pagar", cell: (item) => (item.financeOutcome ? FINANCE_OUTCOME_LABEL[item.financeOutcome] : "—") },
     ...(onOpen ? [{ id: "open", header: "Abrir", cell: (item: PurchaseReturn) => <Button type="button" size="sm" variant="outline" onClick={() => onOpen(item.id)} aria-label={`Abrir a devolução de ${describe(item)}`}>Abrir</Button> }] : []),
   ];

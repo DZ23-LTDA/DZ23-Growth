@@ -1089,7 +1089,7 @@ const OFFLINE = "Sem conexão com o servidor. Confira a internet e tente de novo
 /** FIX-O14B (Ruling R-O14B-01): reserva, bloqueio, movimento manual, transferência e produção parados durante a contagem cega. */
 export const COUNT_IN_PROGRESS_MESSAGE = "Este produto está em contagem cega neste depósito. A operação fica parada até a contagem terminar. "
   + "Espere o fim da contagem ou peça a quem aprova o inventário.";
-export const STALE_MESSAGE ="Isto mudou depois da prévia. Conferimos de novo: veja a prévia atualizada e confirme se ainda é o que você quer.";
+export const STALE_MESSAGE = "Isto mudou depois da prévia. Conferimos de novo: veja a prévia atualizada e confirme se ainda é o que você quer.";
 
 export function serverCodeOf(error: unknown): string | undefined {
   if (!(error instanceof ApiError)) return undefined;

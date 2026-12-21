@@ -8,6 +8,8 @@ import { describeChange, fieldLabel, historySentence, type AuditChanges } from "
  */
 export const AUDIT_PERSONAL_DATA_MARKER = "[dado pessoal]";
 export const AUDIT_RESTRICTED_DETAILS = "Detalhes restritos ao seu perfil";
+/** FIX-O15A (R4-B-04): a quantidade do estoque não sai durante a contagem cega para quem não aprova inventário. */
+export const AUDIT_BLIND_COUNT_DETAILS = "Quantidade oculta (contagem cega)";
 
 function isPersonalPair([before, after]: [unknown, unknown]): boolean {
   return before === AUDIT_PERSONAL_DATA_MARKER || after === AUDIT_PERSONAL_DATA_MARKER;
