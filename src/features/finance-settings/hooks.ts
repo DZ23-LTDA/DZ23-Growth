@@ -75,7 +75,11 @@ export function useLegacyReport(enabled: boolean) {
   return useQuery({ queryKey: financeSettingsKeys.legacy(companyId), queryFn: getLegacyReport, enabled, staleTime: 5 * 60_000 });
 }
 
-/** Fuso da empresa (só leitura, para explicar o horário da régua); sem acesso a Dados da empresa, cai no texto genérico. */
+/**
+ * Fuso da empresa (só leitura). A rota `GET /api/companies/:id/settings` é de qualquer membro (só o `PATCH` pede
+ * `settings.edit`), então quem chama pode passar `enabled = true` sem checar permissão. Erro ou resposta sem fuso
+ * deixam `data` vazio: quem chama cai no texto genérico (régua) ou em Brasília (relatórios, saúde do cliente).
+ */
 export function useCompanyTimezone(enabled: boolean) {
   const companyId = useFinanceSettingsCompanyId();
   return useQuery({

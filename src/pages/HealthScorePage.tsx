@@ -132,10 +132,10 @@ export function HealthScorePage() {
   const [query, setQuery] = useState("");
   const [bandFilter, setBandFilter] = useState<HealthBand | "all">("all");
 
-  // T-O18-03: "tarefa atrasada" por data pura usa o dia da empresa. O fuso só é lido por quem tem `settings.view`
-  // (mesmo guarda do hook em DunningPolicyEditor); sem a permissão, com erro ou sem fuso gravado vale Brasília;
+  // T-O18-03/T-O19-02: "tarefa atrasada" por data pura usa o dia da empresa. O fuso é lido por qualquer membro
+  // (GET /api/companies/:id/settings não exige permissão); com erro ou sem fuso gravado vale Brasília;
   // enquanto carrega, tarefa de data pura não conta como atrasada.
-  const companyTimezone = useCompanyTimezone(can("settings", "view"));
+  const companyTimezone = useCompanyTimezone(true);
   const timeZone = companyTimezone.data ?? null;
   const timeZonePending = companyTimezone.isLoading;
 

@@ -434,10 +434,7 @@ export class LedgerReceivablesAdapter<Tx = DatabaseTransaction> implements Recei
     if (ids.length === 0) return outcomes;
     for (const [installmentId, documentId] of await this.deps.store.renegotiatedInto(tx, scope, ids)) {
       const aggregate = await this.deps.ledger.findDocument(tx, scope, documentId);
-      const rows = aggregate?.installments ?? [];
-      if (rows.length > 0 && rows.every((row) => row.status === 'paga')) outcomes.set(installmentId, 'paga');
-      else if (rows.length > 0 && rows.every((row) => row.status === 'cancelada')) outcomes.set(installmentId, 'cancelada');
-      else outcomes.set(installmentId, rows.some((row) => installmentStatus(row, today) === 'vencida') ? 'vencida' : 'aberta');
+      outcomes.set(installmentId, renegotiationOutcome(aggregate?.installments ?? [], today));
     }
     return outcomes;
   }
@@ -499,6 +496,18 @@ export function installmentStatus(row: Pick<InstallmentRow, 'status' | 'dueDate'
   if (row.status === 'paga') return 'paga';
   if (row.status === 'cancelada') return 'cancelada';
   return row.dueDate <= overdueCutoff(today) ? 'vencida' : 'aberta';
+}
+
+/**
+ * Situação, para a venda, da parcela renegociada, a partir das parcelas do título novo: paga se todas foram pagas, cancelada se
+ * todas foram canceladas, senão vencida (alguma passou do corte de dia útil, `installmentStatus`) ou aberta. `today` é o dia da
+ * empresa. FIX-O20A (T-O19-01): extraída de `renegotiationOutcomes` (mesmo comportamento) e exportada para o embrulho da venda do
+ * PDV (`pos/pos-ledger-receivables.ts`) usar a mesma regra, em vez de uma cópia.
+ */
+export function renegotiationOutcome(rows: readonly Pick<InstallmentRow, 'status' | 'dueDate'>[], today: string): ReceivableStatus {
+  if (rows.length > 0 && rows.every((row) => row.status === 'paga')) return 'paga';
+  if (rows.length > 0 && rows.every((row) => row.status === 'cancelada')) return 'cancelada';
+  return rows.some((row) => installmentStatus(row, today) === 'vencida') ? 'vencida' : 'aberta';
 }
 
 /** Ordem da ficha: vencimento, nº da venda, parcela e id; filtra e pagina. */

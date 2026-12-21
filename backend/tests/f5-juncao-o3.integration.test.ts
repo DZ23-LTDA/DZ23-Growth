@@ -322,9 +322,12 @@ describeWithDatabase('junção F5 onda 3: Vendas × PDV × recebimento × transf
     // A conferência (7 fórmulas da B2) não acha divergência em nenhum produto da empresa.
     expect(findDivergences(await new PostgresInventoryReconciliationSource(database).snapshot(A))).toEqual([]);
     // Nenhuma sessão ficou parada com transação aberta: sessão em transação segura ao menos a trava virtualxid (pg_locks é
-    // legível por qualquer papel; o estado no pg_stat_activity fica oculto para sessões de outro papel).
+    // legível por qualquer papel; o estado no pg_stat_activity fica oculto para sessões de outro papel). FIX-O20C (T-O19-04):
+    // só processo com usuário — o autovacuum do Postgres também segura trava no banco (a cada minuto) e não é transação deste
+    // arquivo. NÃO usar `backend_type`: ele também fica oculto (NULL) para sessão de outro login, e o filtro esconderia a sessão
+    // presa (prova em evidencias/F05/FIX-O19D); `usesysid` é visível a qualquer papel e é NULL só nos processos do servidor.
     const [open] = await rows<{ n: number }>(`SELECT count(DISTINCT l.pid)::int AS n FROM pg_catalog.pg_locks AS l JOIN pg_catalog.pg_stat_activity AS a ON a.pid = l.pid
-      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid()`);
+      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid() AND a.usesysid IS NOT NULL`);
     expect(open!.n).toBe(0);
     const report = process.env.F5_JUNCAO_O3_REPORT;
     if (report) writeFileSync(report, `${JSON.stringify({ rounds: ROUNDS, done, finalMilli: { company: expected, back: ROUNDS * 1_000 } }, null, 1)}\n`);

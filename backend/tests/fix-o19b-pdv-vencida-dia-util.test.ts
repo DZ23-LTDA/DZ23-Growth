@@ -25,9 +25,17 @@ const posSaleId = randomUUID();
 const installmentId = randomUUID();
 const partyId = randomUUID();
 
-type Installment = { status: string; dueDate: string; amountCents?: string; paidCents?: string };
+/*
+ * FIX-O20A (T-O19-01): `newTitle` = parcelas do título novo da renegociação (ligado por `fin_renegotiation_items` + `fin_documents`,
+ * como no adaptador do razão); `null` = título novo não achado. Padrão: uma parcela aberta vencendo no sábado 19/12.
+ */
+type NewTitleInstallment = { status: string; dueDate: string };
+type Installment = { status: string; dueDate: string; amountCents?: string; paidCents?: string; newTitle?: NewTitleInstallment[] | null };
+const newDocumentId = randomUUID();
+const DEFAULT_NEW_TITLE: NewTitleInstallment[] = [{ status: 'aberta', dueDate: '2026-12-19' }];
 
 function fakeTransaction(installment: Installment, timeZone: unknown, reads: string[] = []): DatabaseTransaction {
+  const newTitle = installment.newTitle === undefined ? DEFAULT_NEW_TITLE : installment.newTitle;
   const execute = async (query: SQL) => {
     const text = new PgDialect().sqlToQuery(query).sql;
     reads.push(text);
@@ -38,6 +46,12 @@ function fakeTransaction(installment: Installment, timeZone: unknown, reads: str
         installment_status: installment.status, installment_amount_cents: installment.amountCents ?? '10000',
         installment_paid_cents: installment.paidCents ?? '0', installment_due_date: installment.dueDate,
       }] };
+    }
+    if (text.includes('public.fin_renegotiation_items')) {
+      return { rows: newTitle === null ? [] : [{ installment_id: installmentId, document_id: newDocumentId }] };
+    }
+    if (text.includes('public.fin_installments')) {
+      return { rows: (newTitle ?? []).map((row) => ({ document_id: newDocumentId, status: row.status, due_date: row.dueDate })) };
     }
     if (text.includes('public.companies')) return { rows: [{ timezone: timeZone }] };
     throw new Error(`consulta inesperada: ${text}`);
@@ -56,6 +70,11 @@ function reader(installment: Installment, instant: string, timeZone: unknown = '
 async function statusAt(installment: Installment, instant: string, timeZone: unknown = 'America/Sao_Paulo'): Promise<string | undefined> {
   const [row] = await reader(installment, instant, timeZone).statusForSale(scope, saleId);
   return row?.status;
+}
+
+async function rowAt(installment: Installment, instant: string, timeZone: unknown = 'America/Sao_Paulo') {
+  const [row] = await reader(installment, instant, timeZone).statusForSale(scope, saleId);
+  return row;
 }
 
 const SATURDAY_19 = { status: 'aberta', dueDate: '2026-12-19' } as const;
@@ -77,11 +96,14 @@ describe('FIX-O19B: "vencida" da venda do PDV com o corte de dia útil do Financ
     expect(await statusAt(SATURDAY_19, WEDNESDAY_23)).toBe('vencida');
   });
 
-  it('parcial segue a mesma regra; paga e renegociada não mudam', async () => {
+  it('parcial segue a mesma regra; paga não muda; renegociada segue o título novo (FIX-O20A)', async () => {
     expect(await statusAt({ status: 'parcial', dueDate: '2026-12-19', paidCents: '4000' }, MONDAY_21)).toBe('aberta');
     expect(await statusAt({ status: 'parcial', dueDate: '2026-12-19', paidCents: '4000' }, WEDNESDAY_23)).toBe('vencida');
     expect(await statusAt({ status: 'paga', dueDate: '2026-12-19', paidCents: '10000' }, WEDNESDAY_23)).toBe('paga');
-    expect(await statusAt({ status: 'renegociada', dueDate: '2026-12-19' }, WEDNESDAY_23)).toBe('cancelada');
+    // FIX-O20A (T-O19-01): antes `cancelada` sempre; agora o título novo (aberto, de sábado 19/12) vencido na quarta 23/12.
+    expect(await statusAt({ status: 'renegociada', dueDate: '2026-12-19' }, WEDNESDAY_23)).toBe('vencida');
+    // Título novo não achado: continua `cancelada` (falha fechada, não libera comissão).
+    expect(await statusAt({ status: 'renegociada', dueDate: '2026-12-19', newTitle: null }, WEDNESDAY_23)).toBe('cancelada');
     expect(await statusAt({ status: 'cancelada', dueDate: '2026-12-19' }, WEDNESDAY_23)).toBe('cancelada');
   });
 
@@ -106,8 +128,62 @@ describe('FIX-O19B: "vencida" da venda do PDV com o corte de dia útil do Financ
   });
 });
 
+describe('FIX-O20A (T-O19-01): parcela renegociada da venda do PDV segue o título novo, com a regra do Financeiro', () => {
+  const RENEGOTIATED = { status: 'renegociada', dueDate: '2026-12-10', amountCents: '10000', paidCents: '0' } as const;
+
+  it('título novo aberto vencendo sábado 19/12: na segunda 21/12 a parcela está aberta (corte de dia útil)', async () => {
+    expect(await statusAt(RENEGOTIATED, MONDAY_21)).toBe('aberta');
+  });
+
+  it('o mesmo título novo na terça 22/12 e na quarta 23/12 está vencido', async () => {
+    expect(await statusAt(RENEGOTIATED, TUESDAY_22)).toBe('vencida');
+    expect(await statusAt(RENEGOTIATED, WEDNESDAY_23)).toBe('vencida');
+  });
+
+  it('o "hoje" é o da empresa: título novo vencendo 21/12, às 01h30Z de 22/12 aberto em Brasília e vencido em Lisboa', async () => {
+    const dueMonday = { ...RENEGOTIATED, newTitle: [{ status: 'aberta', dueDate: '2026-12-21' }] };
+    expect(await statusAt(dueMonday, '2026-12-22T01:30:00.000Z', 'America/Sao_Paulo')).toBe('aberta');
+    expect(await statusAt(dueMonday, '2026-12-22T01:30:00.000Z', 'Europe/Lisbon')).toBe('vencida');
+  });
+
+  it('título novo com uma parcela paga e outra aberta vencida: vencida (basta uma passar do corte)', async () => {
+    const mixed = { ...RENEGOTIATED, newTitle: [{ status: 'paga', dueDate: '2026-12-15' }, { status: 'aberta', dueDate: '2026-12-19' }] };
+    expect(await statusAt(mixed, WEDNESDAY_23)).toBe('vencida');
+    expect(await statusAt(mixed, MONDAY_21)).toBe('aberta');
+  });
+
+  it('título novo todo pago: paga, com o pago igual ao valor da parcela (10000 centavos)', async () => {
+    const row = await rowAt({ ...RENEGOTIATED, newTitle: [{ status: 'paga', dueDate: '2026-12-19' }, { status: 'paga', dueDate: '2027-01-19' }] }, WEDNESDAY_23);
+    expect(row).toMatchObject({ status: 'paga', amountCents: 10000, paidCents: 10000, receivableId: installmentId });
+  });
+
+  it('título novo todo cancelado: cancelada, pago 0', async () => {
+    const row = await rowAt({ ...RENEGOTIATED, newTitle: [{ status: 'cancelada', dueDate: '2026-12-19' }] }, WEDNESDAY_23);
+    expect(row).toMatchObject({ status: 'cancelada', paidCents: 0 });
+  });
+
+  it('título novo não achado: cancelada (falha fechada, como antes)', async () => {
+    const row = await rowAt({ ...RENEGOTIATED, newTitle: null }, WEDNESDAY_23);
+    expect(row).toMatchObject({ status: 'cancelada', paidCents: 0 });
+  });
+
+  it('lê o título novo na mesma transação (fin_renegotiation_items + fin_documents, depois as parcelas dele)', async () => {
+    const reads: string[] = [];
+    await reader(RENEGOTIATED, WEDNESDAY_23, 'America/Sao_Paulo', reads).statusForSale(scope, saleId);
+    const link = reads.find((text) => text.includes('public.fin_renegotiation_items'));
+    expect(link).toContain('public.fin_documents');
+    expect(reads.some((text) => text.includes('public.fin_installments') && !text.includes('pos_finance_ledger_entries'))).toBe(true);
+  });
+
+  it('parcela que não é renegociada não consulta a renegociação', async () => {
+    const reads: string[] = [];
+    await reader(SATURDAY_19, WEDNESDAY_23, 'America/Sao_Paulo', reads).statusForSale(scope, saleId);
+    expect(reads.some((text) => text.includes('public.fin_renegotiation_items'))).toBe(false);
+  });
+});
+
 describe('FIX-O19B: resumo do cliente com venda fiada do PDV', () => {
-  function summaryAt(instant: string) {
+  function summaryAt(instant: string, installment: Installment = SATURDAY_19) {
     const readers: PartySummaryReaders = {
       sales: {
         list: async () => ({
@@ -115,7 +191,7 @@ describe('FIX-O19B: resumo do cliente com venda fiada do PDV', () => {
           total: 1, page: 1, pageSize: 200,
         }),
       } as unknown as PartySummaryReaders['sales'],
-      receivables: reader(SATURDAY_19, instant),
+      receivables: reader(installment, instant),
       creditChecks: { list: async () => [] },
     };
     return new PartySummaryService(readers).summary(scope, { id: partyId, creditStatus: 'ok' }, {
@@ -129,5 +205,11 @@ describe('FIX-O19B: resumo do cliente com venda fiada do PDV', () => {
 
   it('quarta 23/12: a mesma parcela soma em "Vencido"', async () => {
     expect((await summaryAt(WEDNESDAY_23)).overdueReceivablesCents).toBe(10000);
+  });
+
+  it('FIX-O20A: parcela renegociada com título novo vencido soma em "Vencido" na quarta 23/12 (antes 0)', async () => {
+    const renegotiated = { status: 'renegociada', dueDate: '2026-12-10' };
+    expect((await summaryAt(WEDNESDAY_23, renegotiated)).overdueReceivablesCents).toBe(10000);
+    expect((await summaryAt(MONDAY_21, renegotiated)).overdueReceivablesCents).toBe(0);
   });
 });

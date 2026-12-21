@@ -385,8 +385,10 @@ describeWithDatabase('junção F5 onda 6: devolução de compra × venda offline
   }, 600_000);
 
   it('nenhuma transação deste arquivo ficou aberta no servidor', async () => {
+    // FIX-O20C (T-O19-04): só processo com usuário (o autovacuum também segura trava no banco). `usesysid`, e não
+    // `backend_type`, que fica NULL para sessão de outro login e esconderia a sessão presa (prova em evidencias/F05/FIX-O19D).
     const result = await admin.query(`SELECT count(DISTINCT l.pid)::int AS n FROM pg_catalog.pg_locks AS l JOIN pg_catalog.pg_stat_activity AS a ON a.pid = l.pid
-      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid()`);
+      WHERE a.datname = current_database() AND l.pid <> pg_backend_pid() AND a.usesysid IS NOT NULL`);
     expect(result.rows[0]).toEqual({ n: 0 });
   });
 });

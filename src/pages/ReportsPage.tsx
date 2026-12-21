@@ -255,9 +255,9 @@ export function ReportsPage() {
 
   const { tenant } = useTenant();
   const companyId = tenant?.company?.id ?? "";
-  // T-O18-03: fuso da empresa só é lido por quem tem `settings.view` (o mesmo guarda do hook em DunningPolicyEditor);
-  // sem a permissão, com erro ou sem fuso gravado vale Brasília; enquanto carrega, data pura não atrasa.
-  const companyTimezone = useCompanyTimezone(can("settings", "view"));
+  // T-O18-03/T-O19-02: o fuso da empresa é lido por qualquer membro (GET /api/companies/:id/settings não exige
+  // permissão); com erro ou sem fuso gravado vale Brasília; enquanto carrega, data pura não atrasa.
+  const companyTimezone = useCompanyTimezone(true);
   const clockTimeZone = companyTimezone.data ?? null;
   const clockPending = companyTimezone.isLoading;
   const clock = useMemo<ReportClock>(() => ({ timeZone: clockTimeZone, pending: clockPending }), [clockTimeZone, clockPending]);
