@@ -1,8 +1,10 @@
 import { AccessContextError } from '../access-control/access.service.js';
 import { decideAccess } from '../access-control/access-policy.js';
 import { InventoryLedgerError } from '../inventory/ledger/index.js';
+import { postgresHoldBackend } from '../inventory/reservations/hold.backend.js';
 
 import type { FastifyRequest } from 'fastify';
+import type { DatabaseService } from '../database/index.js';
 import type { BlindCount } from '../inventory/counts/blind-counts.repository.js';
 import type { InventoryLedgerErrorCode } from '../inventory/ledger/index.js';
 
@@ -14,6 +16,8 @@ import type { InventoryLedgerErrorCode } from '../inventory/ledger/index.js';
  * mostrando (Ruling R-O10C, registrado). Este módulo é o recorte compartilhado.
  * FIX-O13B (R2-M-02): também nas ESCRITAS e PRÉVIAS do estoque — prévia da transferência e da produção, o 409 de falta de
  * estoque (movimento manual, reserva, bloqueio, transferência, produção) e o 201 do movimento manual.
+ * FIX-O14B (R3-B-02/03, Ruling R-O14B-01): a escrita manual de quem não aprova em produto com contagem cega ativa no depósito
+ * é recusada (409 INVENTORY_COUNT_IN_PROGRESS); a OS esconde o número no 409 da peça.
  */
 export type { BlindCount };
 export type BlindCountsReader<Tx> = (tx: Tx, scope: { tenantId: string; companyId: string }, locationIds: readonly string[]) => Promise<BlindCount[]>;
@@ -135,6 +139,80 @@ export async function withBlindShortage<T>(work: () => Promise<T>, blindOf: () =
     if (!isShortage(error)) throw error;
     throw blindShortage(error, await blindOf());
   }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * FIX-O14B (R3-B-03, Ruling R-O14B-01): ESCRITA manual em produto com contagem cega ativa no depósito, por quem não aprova
+ * inventário, é recusada antes de gravar (409 INVENTORY_COUNT_IN_PROGRESS). Esconder o número no 409 de falta (O13B) ainda
+ * deixava achar o saldo por tentativas que gravam (reservas sucessivas decrescentes) e pelo rateio FEFO por lote na resposta.
+ * Vale para reserva e bloqueio manuais, movimento manual, transferência e produção. PDV, Vendas e a OS seguem (Ruling R-O10C;
+ * a OS só esconde o número — R3-B-02). Quem aprova (e o dono) escreve normalmente: é quem confere a diferença.
+ * ---------------------------------------------------------------------------------------------- */
+
+export const INVENTORY_COUNT_IN_PROGRESS_MESSAGE = 'Este produto está em contagem cega neste depósito. Reserva, bloqueio, movimento manual, '
+  + 'transferência e produção dele ficam parados até a contagem terminar. Espere o fim da contagem ou peça a quem aprova o inventário.';
+
+/** 409 de escrita manual recusada durante a contagem cega (sem número nenhum: só o que a pessoa pediu). */
+export class InventoryCountInProgressError extends Error {
+  readonly code = 'INVENTORY_COUNT_IN_PROGRESS' as const;
+  readonly statusCode = 409;
+  readonly expose = true;
+
+  constructor(readonly details: { locationId: string; productIds: string[]; blindCount: true }) {
+    super(INVENTORY_COUNT_IN_PROGRESS_MESSAGE);
+    this.name = 'InventoryCountInProgressError';
+  }
+}
+
+/**
+ * Recusa a escrita se algum dos produtos está em contagem cega NO depósito para quem pede (`NO_BLIND_SCOPE` = quem aprova:
+ * passa sempre). Chamar só depois de conferir que o depósito está ao alcance (o 404 do inexistente vem antes).
+ */
+export function refuseDuringBlindCount(blind: BlindScope, locationId: string, productIds: readonly string[]): void {
+  if (!blind.active) return;
+  const hidden = [...new Set(productIds.map((id) => id.toLowerCase()))].filter((productId) => blind.hides(locationId, productId)).sort();
+  if (hidden.length > 0) throw new InventoryCountInProgressError({ locationId: locationId.toLowerCase(), productIds: hidden, blindCount: true });
+}
+
+/**
+ * A conferência que a transferência e a produção chamam dentro da transação da conclusão, antes de gravar (`beforePost`): lê
+ * as contagens dos depósitos tocados e recusa o primeiro com produto em contagem cega para quem pede.
+ */
+export function blindWriteGuard<Tx>(request: FastifyRequest, reader: BlindCountsReader<Tx> | undefined, scope: { tenantId: string; companyId: string }) {
+  return async (tx: Tx, touched: ReadonlyArray<{ locationId: string; productIds: readonly string[] }>): Promise<void> => {
+    const blind = await blindScopeFor(request, reader, tx, scope, [...new Set(touched.map((entry) => entry.locationId.toLowerCase()))]);
+    for (const entry of touched) refuseDuringBlindCount(blind, entry.locationId, entry.productIds);
+  };
+}
+
+/**
+ * FIX-O14B (R3-B-02): fonte do recorte para rotas FORA do estoque (a OS), que não têm o backend do estoque à mão: lê as
+ * contagens cegas ativas de todos os depósitos da empresa numa transação curta. Sem fonte (composição que esqueceu a porta),
+ * quem não aprova recebe tudo oculto (falha fechada, como a FIX-O12B).
+ */
+export type BlindScopeSource = (request: FastifyRequest, scope: { tenantId: string; companyId: string }) => Promise<BlindScope>;
+
+export function blindScopeSourceOf<Tx>(port: {
+  transaction<T>(scope: { tenantId: string; companyId: string }, work: (tx: Tx) => Promise<T>): Promise<T>;
+  allLocationIds(tx: Tx, scope: { tenantId: string; companyId: string }): Promise<string[]>;
+  blindCounts: BlindCountsReader<Tx>;
+}): BlindScopeSource {
+  return (request, scope) => port.transaction(scope, async (tx) => blindScopeFor(request, port.blindCounts, tx, scope, await port.allLocationIds(tx, scope)));
+}
+
+/** A fonte no Postgres (RLS do dz23_app, só leitura): depósitos da empresa e contagens cegas ativas deles. */
+export function postgresBlindScopeSource(database: DatabaseService): BlindScopeSource {
+  const holds = postgresHoldBackend(database);
+  return blindScopeSourceOf({
+    transaction: (scope, work) => holds.transaction(scope, work),
+    allLocationIds: async (tx, scope) => (await holds.repository.allLocations(tx, scope)).map((location) => location.id),
+    blindCounts: holds.blindCounts,
+  });
+}
+
+export async function blindScopeFrom(source: BlindScopeSource | undefined, request: FastifyRequest, scope: { tenantId: string; companyId: string }): Promise<BlindScope> {
+  if (source) return source(request, scope);
+  return (await seesBlindCounts(request)) ? NO_BLIND_SCOPE : HIDE_ALL_BLIND_SCOPE;
 }
 
 /** Linha de prévia (transferência, produção) com o disponível do depósito e o estimado da empresa. */

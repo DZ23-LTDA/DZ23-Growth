@@ -28,8 +28,8 @@ import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
  *   espaços) em pos_sales.client_id, e a LGPD do PDV (20261213001800) casa a venda online só por `client_id = id::text` — a
  *   observação dessa venda não era redigida na anonimização do titular.
  *   1. Entrada: a venda online (SaleV2Service, POST /api/pos/v2/sales) recusa com 422 POS_SALE_INVALID em pt-BR o cliente que não
- *      é o id de uma pessoa DA EMPRESA; a venda offline sincronizada (POST /api/pos/v2/devices/:id/sales) fica `recusada` GUARDADA
- *      no servidor com o motivo (o dinheiro dela já entrou no aparelho: nada some). O id certo em maiúsculas/espaços grava minúsculo.
+ *      é o id de uma pessoa DA EMPRESA; a venda offline sincronizada (POST /api/pos/v2/devices/:id/sales) entrava `recusada` GUARDADA
+ *      (a partir da FIX-O14C a offline, já paga no aparelho, entra sem cliente com o aviso `cliente_removido`). O id certo em maiúsculas/espaços grava minúsculo.
  *   2. Legado (vendas gravadas antes da validação): a migração 20261213002000 faz a LGPD casar por lower(btrim(client_id)).
  *   3. A 002000: SECURITY DEFINER, dono dz23_migrator, search_path=pg_catalog, EXECUTE só para dz23_app; up → down → up.
  */
@@ -142,7 +142,7 @@ describeWithDatabase('FIX-O13C: cliente da venda do PDV é o id da pessoa da emp
     expect(after).toEqual(before);
   }, 120_000);
 
-  it('o id da pessoa em maiúsculas e com espaços grava minúsculo (online e offline); offline com texto livre fica recusada GUARDADA com o motivo', async () => {
+  it('o id da pessoa em maiúsculas e com espaços grava minúsculo (online e offline); offline com texto livre entra sem cliente, com aviso (FIX-O14C)', async () => {
     const titular = await party(A, 'Cliente SINTETICO Maiúsculas', '86288366757');
     const sold = await online(`  ${titular.toUpperCase()}  `);
     const synced = await offline(` ${titular.toUpperCase()} `);
@@ -150,12 +150,12 @@ describeWithDatabase('FIX-O13C: cliente da venda do PDV é o id da pessoa da emp
     const stored = await rows<{ client: string }>('SELECT client_id AS client FROM public.pos_sales WHERE id = ANY($1::uuid[]) ORDER BY id', [[sold.id, synced.saleId]]);
     expect(stored).toEqual([{ client: titular }, { client: titular }]);
 
-    const refused = await offline(NAME, `Cliente ${NAME}.`);
-    expect(refused).toMatchObject({ state: 'recusada', saleId: null, reason: { code: 'POS_SALE_INVALID' } });
-    expect(String(refused.reason?.message)).toMatch(/^Cliente não encontrado nesta empresa/u);
-    const [kept] = await rows<{ state: string; code: string; client: string }>(
-      "SELECT state, reason_code AS code, payload ->> 'clientId' AS client FROM public.pos_offline_sales WHERE id = $1", [refused.offlineSaleId]);
-    expect(kept).toEqual({ state: 'recusada', code: 'POS_SALE_INVALID', client: NAME });
+    // FIX-O14C (R3-B-04): a venda offline já paga NÃO é mais recusada por cliente desconhecido: entra sem cliente, com o aviso, sem o texto.
+    const unknown = await offline(NAME, `Cliente ${NAME}.`);
+    expect(unknown).toMatchObject({ state: 'aceita', conflicts: [{ kind: 'cliente_removido' }] });
+    const [kept] = await rows<{ state: string; client: string | null; sale: string | null }>(
+      "SELECT o.state, o.payload ->> 'clientId' AS client, s.client_id AS sale FROM public.pos_offline_sales o JOIN public.pos_sales s ON s.id = o.sale_id WHERE o.id = $1", [unknown.offlineSaleId]);
+    expect(kept).toEqual({ state: 'aceita', client: null, sale: null });
   }, 120_000);
 
   it('venda legada (gravada antes da validação) com o id em maiúsculas/espaços: a anonimização acha e redige a observação, sem mudar a venda', async () => {

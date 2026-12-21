@@ -162017,7 +162017,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o 201 sem os saldos resultantes (resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
+        "description": "Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o 201 sem os saldos resultantes (resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.",
         "security": [
           {
             "bearerAuth": []
@@ -162279,11 +162279,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito com o estoque gravado (saldo insuficiente, chave reusada, prévia velha, estorno repetido, concorrência)",
+            "description": "409: Conflito com o estoque gravado (saldo insuficiente, chave reusada, prévia velha, estorno repetido, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito com o estoque gravado (saldo insuficiente, chave reusada, prévia velha, estorno repetido, concorrência)",
+                  "description": "409: Conflito com o estoque gravado (saldo insuficiente, chave reusada, prévia velha, estorno repetido, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
                   "type": "object",
                   "required": [
                     "success",
@@ -162324,7 +162324,8 @@
                             "INVENTORY_DEFAULT_LOCATION_MISSING",
                             "INVENTORY_RESERVATION_MISMATCH",
                             "INVENTORY_LEDGER_INCONSISTENT",
-                            "INVENTORY_PREVIEW_STALE"
+                            "INVENTORY_PREVIEW_STALE",
+                            "INVENTORY_COUNT_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -164775,7 +164776,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
+        "description": "Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.",
         "security": [
           {
             "bearerAuth": []
@@ -165038,11 +165039,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência)",
+            "description": "409: Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência)",
+                  "description": "409: Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
                   "type": "object",
                   "required": [
                     "success",
@@ -165087,7 +165088,8 @@
                             "INVENTORY_RESERVATION_CONFLICT",
                             "INVENTORY_RESERVATION_CLOSED",
                             "INVENTORY_RESERVATION_OWNED_BY_DOCUMENT",
-                            "INVENTORY_BLOCK_ALREADY_RELEASED"
+                            "INVENTORY_BLOCK_ALREADY_RELEASED",
+                            "INVENTORY_COUNT_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -165951,7 +165953,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
+        "description": "Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.",
         "security": [
           {
             "bearerAuth": []
@@ -166214,11 +166216,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência)",
+            "description": "409: Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência)",
+                  "description": "409: Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
                   "type": "object",
                   "required": [
                     "success",
@@ -166263,7 +166265,8 @@
                             "INVENTORY_RESERVATION_CONFLICT",
                             "INVENTORY_RESERVATION_CLOSED",
                             "INVENTORY_RESERVATION_OWNED_BY_DOCUMENT",
-                            "INVENTORY_BLOCK_ALREADY_RELEASED"
+                            "INVENTORY_BLOCK_ALREADY_RELEASED",
+                            "INVENTORY_COUNT_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -168235,7 +168238,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey, previewHash }. Saída e entrada na MESMA transação, pelo mesmo valor; lote e validade acompanham; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
+        "description": "Corpo { idempotencyKey, previewHash }. Saída e entrada na MESMA transação, pelo mesmo valor; lote e validade acompanham; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito de origem ou de destino, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.",
         "parameters": [
           {
             "schema": {
@@ -168509,11 +168512,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (saldo insuficiente, estado, prévia velha, chave reusada, depósito inativo, concorrência)",
+            "description": "409: Conflito (saldo insuficiente, estado, prévia velha, chave reusada, depósito inativo, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (saldo insuficiente, estado, prévia velha, chave reusada, depósito inativo, concorrência)",
+                  "description": "409: Conflito (saldo insuficiente, estado, prévia velha, chave reusada, depósito inativo, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
                   "type": "object",
                   "required": [
                     "success",
@@ -168556,7 +168559,8 @@
                             "INVENTORY_LEDGER_INCONSISTENT",
                             "INVENTORY_PREVIEW_STALE",
                             "INVENTORY_TRANSFER_STATE",
-                            "INVENTORY_TRANSFER_IDEMPOTENCY_CONFLICT"
+                            "INVENTORY_TRANSFER_IDEMPOTENCY_CONFLICT",
+                            "INVENTORY_COUNT_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -174810,7 +174814,7 @@
         "tags": [
           "Estoque"
         ],
-        "description": "Corpo { idempotencyKey, previewHash, extraCostCents }. Consumos (FEFO nos com lote; vencido não sai) e o acabado (Σ consumos + adicional) na MESMA transação; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.",
+        "description": "Corpo { idempotencyKey, previewHash, extraCostCents }. Consumos (FEFO nos com lote; vencido não sai) e o acabado (Σ consumos + adicional) na MESMA transação; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito (componente ou acabado no depósito da ordem), quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.",
         "parameters": [
           {
             "schema": {
@@ -175085,11 +175089,11 @@
             }
           },
           "409": {
-            "description": "409: Conflito (saldo insuficiente, estado, prévia velha, chave reusada, sem ficha vigente, concorrência)",
+            "description": "409: Conflito (saldo insuficiente, estado, prévia velha, chave reusada, sem ficha vigente, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Conflito (saldo insuficiente, estado, prévia velha, chave reusada, sem ficha vigente, concorrência)",
+                  "description": "409: Conflito (saldo insuficiente, estado, prévia velha, chave reusada, sem ficha vigente, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)",
                   "type": "object",
                   "required": [
                     "success",
@@ -175135,7 +175139,8 @@
                             "BOM_IDEMPOTENCY_CONFLICT",
                             "PRODUCTION_BOM_MISSING",
                             "PRODUCTION_ORDER_STATE",
-                            "PRODUCTION_IDEMPOTENCY_CONFLICT"
+                            "PRODUCTION_IDEMPOTENCY_CONFLICT",
+                            "INVENTORY_COUNT_IN_PROGRESS"
                           ]
                         },
                         "message": {
@@ -185954,7 +185959,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "stockEffects: quantidade do estoque e custo informado (no previewHash) e o custo médio ESTIMADO na posição de agora (fora do hash, recalculado no confirm). pendingDivergenceIds: divergências que pedem aceite; canAcceptDivergences: se quem pede pode aceitar (purchases.approve). Custo só para quem vê custo (R-F5-08).",
+        "description": "stockEffects: quantidade do estoque e custo informado (no previewHash) e o custo médio ESTIMADO na posição de agora (fora do hash, recalculado no confirm). pendingDivergenceIds: divergências que pedem aceite; canAcceptDivergences: se quem pede pode aceitar (purchases.approve). Custo só para quem vê custo (R-F5-08). FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, o efeito de produto em contagem cega em qualquer depósito vem sem estimatedAverageCost, com blindCount: true, e o topo com blindCountActive: true. FIX-O14A (R3-B-01, aviso que não bloqueia e fica fora do hash): recebimento manual em rascunho ou conferência, sem nota, cujo fornecedor (mesmo CNPJ, 90 dias) já teve nota que entrou por XML ANTES de ele ser aberto → enteredNotesBefore (nota, chave, emissão, enteredBy; receiptId/purchaseOrderId só se alcançáveis; totalCents só para quem vê custo) e hiddenEnteredNotesBefore (quantas ficaram de fora do seu alcance); mesma mercadoria → cancelar; outra compra → pode confirmar.",
         "parameters": [
           {
             "schema": {
@@ -186229,7 +186234,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { previewHash, idempotencyKey, acceptedDivergenceIds }. Na mesma transação: razão de estoque (um movimento purchase_receipt por item, lote novo pelo newLot) e pedido (quantidade recebida e situação). Aceitar divergência exige purchases.approve; divergência sem aceite → 409 com a lista; mesma chave → 200 com o mesmo resultado (replayed). FIX-O11A (REQ-F5-011, caminho inverso): recebimento manual cujo fornecedor tem nota recebida que JÁ virou conta a pagar pela tela da F4 e ainda não tem recebimento ligado (emitida até 90 dias antes ou depois) → 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE com details.openNotes [{ id, accessKey, issuedAt, payableDocumentId, totalCents? }] — nada entra no estoque e nenhuma conta nasce. O caminho: POST /api/purchases/receipt-note-links com confirm (confirma e liga, a conta é a da nota) ou, se for outra compra, POST /api/purchases/receipt-note-dismissals (purchases.approve). FIX-O13A (R2-M-01): recebimento manual em conferência, sem pedido e sem nota, cujo fornecedor teve nota que JÁ entrou por XML depois da abertura deste recebimento (emitida até 90 dias antes ou depois) → 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED com details.enteredNotes [{ id, accessKey, issuedAt, enteredBy, xmlReceiptId, purchaseOrderId, totalCents? }], cancelPath e dismissPath — nada entra no estoque e nenhuma conta nasce (seria o dobro). O caminho: cancelar este recebimento (a mercadoria já entrou pela nota) ou, se for outra compra, POST /api/purchases/receipt-note-dismissals (purchases.approve). O 403 (editar o recebimento; aceitar divergência) vem antes de qualquer trava (T-O12-02).",
+        "description": "Corpo { previewHash, idempotencyKey, acceptedDivergenceIds }. Na mesma transação: razão de estoque (um movimento purchase_receipt por item, lote novo pelo newLot) e pedido (quantidade recebida e situação). Aceitar divergência exige purchases.approve; divergência sem aceite → 409 com a lista; mesma chave → 200 com o mesmo resultado (replayed). FIX-O11A (REQ-F5-011, caminho inverso): recebimento manual cujo fornecedor tem nota recebida que JÁ virou conta a pagar pela tela da F4 e ainda não tem recebimento ligado (emitida até 90 dias antes ou depois) → 409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE com details.openNotes [{ id, accessKey, issuedAt, payableDocumentId, totalCents? }] — nada entra no estoque e nenhuma conta nasce. O caminho: POST /api/purchases/receipt-note-links com confirm (confirma e liga, a conta é a da nota) ou, se for outra compra, POST /api/purchases/receipt-note-dismissals (purchases.approve). FIX-O13A (R2-M-01): recebimento manual em conferência, sem pedido e sem nota, cujo fornecedor teve nota que JÁ entrou por XML depois da abertura deste recebimento (emitida até 90 dias antes ou depois) → 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED com details.enteredNotes [{ id, accessKey, issuedAt, enteredBy, receiptId?, purchaseOrderId?, totalCents? }] (FIX-O14A, R3-B-05: receiptId e purchaseOrderId só quando o recebimento e o pedido da entrada por XML estão ao seu alcance; details.hiddenEnteredNoteRefs conta as notas com referência oculta), cancelPath e dismissPath — nada entra no estoque e nenhuma conta nasce (seria o dobro). O caminho: cancelar este recebimento (a mercadoria já entrou pela nota) ou, se for outra compra, POST /api/purchases/receipt-note-dismissals (purchases.approve). O 403 (editar o recebimento; aceitar divergência) vem antes de qualquer trava (T-O12-02). FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, o movimento de produto em contagem cega em qualquer depósito sai sem companyQtyMilli, companyValueCents e averageUnitCost, com blindCount: true.",
         "parameters": [
           {
             "schema": {
@@ -186487,11 +186492,11 @@
             }
           },
           "409": {
-            "description": "409: Prévia velha, divergência sem aceite (com a lista em details.divergences), outra entrada no pedido depois da conferência, recebimento já confirmado com outra chave, recusa do razão, ou (FIX-O11A) nota do fornecedor que já virou conta pela F4 sem recebimento ligado (details.openNotes; ligar pelo receipt-note-links com confirm)",
+            "description": "409: Prévia velha, divergência sem aceite (com a lista em details.divergences), outra entrada no pedido depois da conferência, recebimento já confirmado com outra chave, recusa do razão, ou (FIX-O11A) nota do fornecedor que já virou conta pela F4 sem recebimento ligado (details.openNotes; ligar pelo receipt-note-links com confirm), ou (FIX-O13A) PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED: nota do mesmo fornecedor que já entrou no estoque pela entrada por XML depois de este recebimento manual ser aberto (details.enteredNotes com cada nota; receiptId/purchaseOrderId só quando estão ao seu alcance, FIX-O14A R3-B-05, e details.hiddenEnteredNoteRefs conta as notas com referência oculta; saídas: details.cancelPath, ou details.dismissPath com \"é outra compra\" por quem aprova compras)",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "409: Prévia velha, divergência sem aceite (com a lista em details.divergences), outra entrada no pedido depois da conferência, recebimento já confirmado com outra chave, recusa do razão, ou (FIX-O11A) nota do fornecedor que já virou conta pela F4 sem recebimento ligado (details.openNotes; ligar pelo receipt-note-links com confirm)",
+                  "description": "409: Prévia velha, divergência sem aceite (com a lista em details.divergences), outra entrada no pedido depois da conferência, recebimento já confirmado com outra chave, recusa do razão, ou (FIX-O11A) nota do fornecedor que já virou conta pela F4 sem recebimento ligado (details.openNotes; ligar pelo receipt-note-links com confirm), ou (FIX-O13A) PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED: nota do mesmo fornecedor que já entrou no estoque pela entrada por XML depois de este recebimento manual ser aberto (details.enteredNotes com cada nota; receiptId/purchaseOrderId só quando estão ao seu alcance, FIX-O14A R3-B-05, e details.hiddenEnteredNoteRefs conta as notas com referência oculta; saídas: details.cancelPath, ou details.dismissPath com \"é outra compra\" por quem aprova compras)",
                   "type": "object",
                   "required": [
                     "success",
@@ -187133,7 +187138,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?: [{ xmlItem (nItem), productId, orderLineId? (ausente = a linha do pedido do mesmo produto, unidade e fator; null = nenhuma), conversionFactor4 (×10⁴; \"CX com 12\" = 120000), saveLink? (grava o vínculo fornecedor × cProd × uCom), newLot? { code, expiresOn?, manufacturedOn? } (produto com lote e XML sem rastro) }] — sem escolha vale a sugestão. }. Devolve, por item, a sugestão de vínculo (vinculo_salvo > gtin > codigo_fornecedor > pedido > nenhum), a quantidade do estoque convertida, o custo de aquisição do XML rateado (vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST) e o custo médio ESTIMADO (fora do hash, R-F5-04); itens sem produto (bloqueiam), divergências com o pedido (regras da C2), a conta a pagar que a nota já tem e o previewHash. Custo só para quem vê custo (R-F5-08). Não grava nada. JUNCAO-O13 (aviso da R2-M-01, fora do hash): manualReceiptsInReview [{ id, status (rascunho | em_conferencia), openedAt, purchaseOrderId }] lista os recebimentos manuais ainda abertos, sem nota, do fornecedor emitente (que a pessoa vê; hiddenManualReceiptsInReview conta os demais) — se esta nota entrar agora, o confirm deles recusa com 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED (entrada e conta em dobro). Confira se a mercadoria é a mesma antes de dar entrada. Com pedido na entrada e no recebimento, o recebimento não aparece (o pedido já confere).",
+        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?: [{ xmlItem (nItem), productId, orderLineId? (ausente = a linha do pedido do mesmo produto, unidade e fator; null = nenhuma), conversionFactor4 (×10⁴; \"CX com 12\" = 120000), saveLink? (grava o vínculo fornecedor × cProd × uCom), newLot? { code, expiresOn?, manufacturedOn? } (produto com lote e XML sem rastro) }] — sem escolha vale a sugestão. }. Devolve, por item, a sugestão de vínculo (vinculo_salvo > gtin > codigo_fornecedor > pedido > nenhum), a quantidade do estoque convertida, o custo de aquisição do XML rateado (vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST) e o custo médio ESTIMADO (fora do hash, R-F5-04); itens sem produto (bloqueiam), divergências com o pedido (regras da C2), a conta a pagar que a nota já tem e o previewHash. Custo só para quem vê custo (R-F5-08). Não grava nada. JUNCAO-O13 (aviso da R2-M-01, fora do hash): manualReceiptsInReview [{ id, status (rascunho | em_conferencia), openedAt, purchaseOrderId }] lista os recebimentos manuais ainda abertos, sem nota, do fornecedor emitente (que a pessoa vê; hiddenManualReceiptsInReview conta os demais) — se esta nota entrar agora, o confirm deles recusa com 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED (entrada e conta em dobro). Confira se a mercadoria é a mesma antes de dar entrada. Com pedido na entrada e no recebimento, o recebimento não aparece (o pedido já confere). FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, o item de produto em contagem cega em qualquer depósito sai sem o custo médio estimado (blindCount: true) e o topo traz blindCountActive: true.",
         "security": [
           {
             "bearerAuth": []
@@ -187543,7 +187548,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?, previewHash, idempotencyKey (16 a 128), acceptedDivergenceIds? }. Numa transação: a nota travada, o recebimento de origem xml (C2) com as linhas e o custo do XML, o razão (purchase_receipt por linha, lote do rastro), o pedido e a entrada da nota (uma por chave de acesso, entre a entrada por XML e a importação de produtos F2-I2). A conta a pagar que a nota já tem é reaproveitada; a C3 não cria título. Mesma chave e corpo → 200 com o mesmo resultado (replayed).",
+        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?, previewHash, idempotencyKey (16 a 128), acceptedDivergenceIds? }. Numa transação: a nota travada, o recebimento de origem xml (C2) com as linhas e o custo do XML, o razão (purchase_receipt por linha, lote do rastro), o pedido e a entrada da nota (uma por chave de acesso, entre a entrada por XML e a importação de produtos F2-I2). A conta a pagar que a nota já tem é reaproveitada; a C3 não cria título. Mesma chave e corpo → 200 com o mesmo resultado (replayed). FIX-O14A (R3-M-02): para quem não aprova inventário, o movimento de produto em contagem cega sai sem companyQtyMilli, companyValueCents e averageUnitCost, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -189199,7 +189204,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Query productIds (UUIDs separados por vírgula, 1 a 100). Por produto: lastPurchaseCostCents e lastPurchaseAt (último recebimento confirmado, mais novo; só exibição) e averageUnitCost (custo médio da empresa, do razão de estoque, 4 casas). Produto de outra empresa fica de fora. Sem permissão de ver custo (R-F5-08): só os ids.",
+        "description": "Query productIds (UUIDs separados por vírgula, 1 a 100). Por produto: lastPurchaseCostCents e lastPurchaseAt (último recebimento confirmado, mais novo; só exibição) e averageUnitCost (custo médio da empresa, do razão de estoque, 4 casas). Produto de outra empresa fica de fora. Sem permissão de ver custo (R-F5-08): só os ids. FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, produto em contagem cega em qualquer depósito sai sem averageUnitCost (o último custo de compra fica), com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -189986,7 +189991,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receiptId, lines, reason?, previewHash, idempotencyKey (16 a 128) }. lines: [{ receiptLineId (linha do recebimento confirmado), qtyMilli (milésimos na unidade do estoque) }], cada linha uma vez. Na mesma transação: razão de estoque (um purchase_return por linha, pelo custo da entrada, limitado ao valor em estoque) e título (abatimento na parcela em aberto da conta do recebimento pelo valor efetivo; o resto vira crédito do fornecedor). Mesma chave e corpo → 200 com o mesmo (replayed); outro corpo → 409.",
+        "description": "Corpo { receiptId, lines, reason?, previewHash, idempotencyKey (16 a 128) }. lines: [{ receiptLineId (linha do recebimento confirmado), qtyMilli (milésimos na unidade do estoque) }], cada linha uma vez. Na mesma transação: razão de estoque (um purchase_return por linha, pelo custo da entrada, limitado ao valor em estoque) e título (abatimento na parcela em aberto da conta do recebimento pelo valor efetivo; o resto vira crédito do fornecedor). Mesma chave e corpo → 200 com o mesmo (replayed); outro corpo → 409. FIX-O14A (R3-M-01): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -190718,7 +190723,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receiptId, lines }. lines: [{ receiptLineId (linha do recebimento confirmado), qtyMilli (milésimos na unidade do estoque) }], cada linha uma vez. Devolve o já devolvido e o disponível de cada linha, o valor pelo custo da entrada e a diferença ESTIMADOS (fora do previewHash; recalculados na confirmação; só para quem vê custo), o abatimento e o crédito do fornecedor estimados e fiscalNote (a NF-e de devolução de compra chega em fase futura). Não grava nada.",
+        "description": "Corpo { receiptId, lines }. lines: [{ receiptLineId (linha do recebimento confirmado), qtyMilli (milésimos na unidade do estoque) }], cada linha uma vez. Devolve o já devolvido e o disponível de cada linha, o valor pelo custo da entrada e a diferença ESTIMADOS (fora do previewHash; recalculados na confirmação; só para quem vê custo), o abatimento e o crédito do fornecedor estimados e fiscalNote (a NF-e de devolução de compra chega em fase futura). Não grava nada. FIX-O14A (R3-M-01, contagem cega): para quem não aprova inventário, a linha de produto em contagem cega no depósito do recebimento sai sem availableQtyMilli e insufficientStock (blindCount: true); em contagem em qualquer depósito da empresa, sem estimatedValueCents e estimatedCostDifferenceCents da linha e, por somarem esses estimados, sem os totais estimados, o abatimento e o crédito estimados do cabeçalho; o topo traz blindCountActive: true. O previewHash não muda.",
         "security": [
           {
             "bearerAuth": []
@@ -204852,7 +204857,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Corpo { deviceId, clientSaleId, terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents, name? }], discountCents, payments: [{ method, amountCents }], changeCents, offline: { soldAt } }. Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, reason? }. Exige caixa: criar.",
+        "description": "Corpo { deviceId, clientSaleId, terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents, name? }], discountCents, payments: [{ method, amountCents }], changeCents, offline: { soldAt } }. Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, reason? }. FIX-O14C (R3-B-04): venda já paga com clientId que não existe mais nesta empresa (excluído, de outra empresa ou texto livre) é aceita SEM cliente (client_id nulo; o texto digitado não é gravado) e conflicts ganha { kind: cliente_removido }, sem dado nenhum do cliente; a venda online com cliente inválido continua 422 POS_SALE_INVALID. Exige caixa: criar.",
         "parameters": [
           {
             "schema": {

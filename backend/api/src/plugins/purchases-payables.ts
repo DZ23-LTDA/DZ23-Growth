@@ -120,7 +120,7 @@ const schemas = {
     description: 'FIX-O10B (M-03). Corpo { receivedDocumentId, receiptIds (1 a 50), reason (10 a 500) }. Só purchases.approve. FIX-O11A: também vale no caminho inverso — o recebimento manual (em conferência) que a nota com conta da F4 segura (409 PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE no confirm) pode ser marcado; depois ele confirma com a conta dele. FIX-O13A: idem para o recebimento em conferência segurado por nota que já entrou por XML (409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED). A nota cujo fornecedor tem recebimento manual confirmado sem nota (até 90 dias antes ou depois da emissão) não entra por XML (409 PURCHASE_XML_OPEN_MANUAL_RECEIPT) nem vira conta pela F4 (409 FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT): o caminho certo é ligar a nota ao recebimento (receipt-note-links). Se a nota é de OUTRA compra, esta rota grava a decisão por par nota × recebimento (repetir não duplica) e a trilha purchases.receipt_note.dismiss. Resposta: dismissedReceiptIds (gravados agora) e remainingOpenReceiptIds (os que ainda seguram a nota, só os visíveis).',
     response: { 200: ok('Decisão gravada (ou já existia)'), 400: E400, 401: E401, 403: E403_RECORD, 404: E404_DISMISS, 409: E409_DISMISS, 422: E422_DISMISS, 503: E503 } },
   costs: { tags, security, summary: 'Custo de compra dos produtos',
-    description: 'Query productIds (UUIDs separados por vírgula, 1 a 100). Por produto: lastPurchaseCostCents e lastPurchaseAt (último recebimento confirmado, mais novo; só exibição) e averageUnitCost (custo médio da empresa, do razão de estoque, 4 casas). Produto de outra empresa fica de fora. Sem permissão de ver custo (R-F5-08): só os ids.',
+    description: 'Query productIds (UUIDs separados por vírgula, 1 a 100). Por produto: lastPurchaseCostCents e lastPurchaseAt (último recebimento confirmado, mais novo; só exibição) e averageUnitCost (custo médio da empresa, do razão de estoque, 4 casas). Produto de outra empresa fica de fora. Sem permissão de ver custo (R-F5-08): só os ids. FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, produto em contagem cega em qualquer depósito sai sem averageUnitCost (o último custo de compra fica), com blindCount: true.',
     response: { 200: ok('Custos'), 400: E400, 401: E401, 403: E403_READ, 422: E422_COSTS } },
   alerts: { tags, security, summary: 'Alertas de alta do custo de compra (sino)',
     description: 'Query limit (1 a 100, padrão 50). "Custo de <produto> subiu X%" (mais de 10 % sobre o último custo), um por recebimento e produto, mais novos primeiro (created_at, id). Unidade de negócio: o dono vê todas; os outros, os sem unidade e os das suas unidades. count = total dos alertas visíveis (mesmo recorte), independente de limit. Sem permissão de ver custo: lista vazia e count 0.',
@@ -140,7 +140,9 @@ export async function registerPurchasePayablesRoutes(app: FastifyInstance, depen
     services = {
       link: new ReceiptNoteLinkService<unknown>({ backend: { receipts, entries: dependencies.entries ?? (new PostgresXmlEntryRepository() as XmlEntryRepository<unknown>), payables,
         openReceipts: dependencies.openReceipts ?? (new PostgresOpenManualReceiptStore() as OpenManualReceiptStore<unknown>) }, ...(dependencies.now ? { now: dependencies.now } : {}) }),
-      costs: new PurchaseCostQueryService<unknown>({ backend: { repository: payablesBackend.repository, ledger: receiptBackend.ledger, transaction: (scope, work) => receiptBackend.transaction(scope, work) } }),
+      // FIX-O14A (R3-M-02): a porta das contagens cegas do recebimento (sem ela, `null` = falha fechada).
+      costs: new PurchaseCostQueryService<unknown>({ backend: { repository: payablesBackend.repository, ledger: receiptBackend.ledger,
+        blindCounts: typeof receiptBackend.blindCounts === 'function' ? receiptBackend.blindCounts : null, transaction: (scope, work) => receiptBackend.transaction(scope, work) } }),
     };
     return services;
   };

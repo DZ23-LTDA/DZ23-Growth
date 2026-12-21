@@ -67,6 +67,12 @@ export interface InventoryProductionBackend<Tx> {
 export interface ProductionAccess {
   /** O depósito está ao alcance da pessoa (empresa e unidades dela). OBRIGATÓRIO (FIX-F5-O4, B2): sem ele, nada é visível. */
   visible: (locationId: string) => boolean;
+  /**
+   * FIX-O14B (R3-B-03, Ruling R-O14B-01): conferência da conclusão, na MESMA transação, depois da trava da ordem e ANTES de
+   * gravar — lança para recusar (a rota recusa a quem não aprova inventário componente ou acabado em contagem cega no depósito
+   * da ordem). Padrão: nada a conferir.
+   */
+  beforePost?: (tx: unknown, touched: ReadonlyArray<{ locationId: string; productIds: string[] }>) => Promise<void>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -305,6 +311,7 @@ export class InventoryProductionService<Tx> {
         if (productionPreviewHash(row, extraCostCents) !== input.previewHash) {
           throw new InventoryLedgerError('INVENTORY_PREVIEW_STALE', 'A ordem de produção mudou depois da prévia. Abra a prévia de novo e confirme com os dados atuais.');
         }
+        if (access.beforePost) await access.beforePost(tx, [{ locationId: row.locationId, productIds: [row.productId, ...row.items.map((item) => item.productId)] }]);
         // T2 → T5 e T7 (movimentos) dentro do post; consumos e acabado na MESMA chamada (ADR-0007 §2.9 (f)).
         const requests = productionMovementRequests(row, extraCostCents);
         const posted = await this.backend.ledger.post(tx, ctx.scope, ctx.actorId, requests, { audit: this.ledgerAudit(ctx), roundedToZero: roundedToZeroOf(row) });

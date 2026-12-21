@@ -45,8 +45,14 @@ describe(`migração ${name}`, () => {
     expect(sql).toContain(`REVOKE ALL ON FUNCTION ${FUNCTION}() FROM PUBLIC;`);
     expect(withoutComments(sql)).not.toContain('SECURITY DEFINER');
     expect(sql).toContain('CREATE TRIGGER trg_purchase_receipts_a_note_entered_by_xml BEFORE UPDATE OF status ON public.purchase_receipts');
-    // Ordem alfabética: antes de trg_purchase_receipts_guard (a guarda geral da tabela).
-    expect('trg_purchase_receipts_a_note_entered_by_xml' < 'trg_purchase_receipts_guard').toBe(true);
+    // Ordem alfabética: antes da guarda geral da tabela. JUNÇÃO O14 (T-O13-02): os DOIS nomes são lidos do SQL (esta migração e
+    // a 000500, que criou a guarda geral), não literais do teste — renomear o gatilho no SQL derruba a conferência.
+    const triggerOn = (text: string, timing: string) => [...withoutComments(text).matchAll(new RegExp(`CREATE TRIGGER (\\w+) ${timing}[^;]*?ON public\\.purchase_receipts`, 'gu'))].map((match) => match[1]!);
+    const [newGuard] = triggerOn(sql, 'BEFORE UPDATE OF status');
+    const [generalGuard] = triggerOn(read(new URL('20261213000500_f5_recebimentos.sql', scriptsDir)), 'BEFORE INSERT OR UPDATE');
+    expect(newGuard).toBeDefined();
+    expect(generalGuard).toBe('trg_purchase_receipts_guard');
+    expect(newGuard! < generalGuard!, `${newGuard} precisa vir antes de ${generalGuard}`).toBe(true);
     expect(withoutComments(sql)).not.toMatch(/NEW\.(tenant|company)_key/u);
     expect(sql).toContain("RAISE EXCEPTION 'PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED' USING ERRCODE = '23514'");
   });

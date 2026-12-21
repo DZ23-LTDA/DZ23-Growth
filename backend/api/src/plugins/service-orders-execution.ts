@@ -18,8 +18,10 @@ import {
   serviceOrderErrorStatus,
 } from '../service-orders/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { blindScopeFrom, postgresBlindScopeSource, withBlindShortage } from './inventory-blind-count.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { BlindScopeSource } from './inventory-blind-count.js';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { AppointmentContext, AppointmentErrorCode } from '../appointments/appointment.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -57,6 +59,8 @@ export type ServiceOrderExecutionPluginDependencies = {
   clock?: ServiceOrderClock;
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, a escrita é recusada (503). */
   audit?: AuditSink;
+  /** FIX-O14B (R3-B-02): as contagens cegas ativas (o mesmo da rota da OS). Padrão: Postgres; `backend` injetado sem ela = falha fechada. */
+  blindScope?: BlindScopeSource;
 };
 
 class ServiceOrderExecutionValidationError extends Error {
@@ -263,6 +267,11 @@ export async function registerServiceOrderExecutionRoutes(app: FastifyInstance, 
   });
   const execution = createServiceOrderExecutionModule(module, deps);
   const sink = dependencies.audit ?? auditSinkOf(app);
+  // FIX-O14B (R3-B-02): o apontamento lançado vira item da OS em execução e os ganchos reconciliam as peças (podem reservar):
+  // o 409 de falta de quem não aprova inventário, com o produto em contagem cega, vem sem o disponível (como na rota da OS).
+  const blindSource = dependencies.blindScope ?? (dependencies.backend ? undefined : postgresBlindScopeSource(app.database));
+  const hidingStock = <T>(request: FastifyRequest, work: () => Promise<T>): Promise<T> =>
+    withBlindShortage(work, () => blindScopeFrom(blindSource, request, resolveWorkspaceRecordScope(request.membershipContext)));
 
   const contextOf = async (request: FastifyRequest, action: AccessAction): Promise<{ ctx: ServiceOrderContext; access: EffectiveAccess | null }> => {
     const session = sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
@@ -349,7 +358,7 @@ export async function registerServiceOrderExecutionRoutes(app: FastifyInstance, 
     const { id } = parse(idParams, request.params);
     const body = parse(manualBody, request.body);
     const { ctx } = await contextOf(request, 'edit');
-    const result = await execution.labor.manual(ctx, id, body);
+    const result = await hidingStock(request, () => execution.labor.manual(ctx, id, body));
     reply.code(result.replayed ? 200 : 201);
     return successResponse(result, request.id);
   });
@@ -361,7 +370,7 @@ export async function registerServiceOrderExecutionRoutes(app: FastifyInstance, 
     const { id, entryId } = parse(entryParams, request.params);
     const body = parse(stopBody, request.body);
     const { ctx } = await contextOf(request, 'edit');
-    return successResponse(await execution.labor.stop(ctx, id, entryId, body), request.id);
+    return successResponse(await hidingStock(request, () => execution.labor.stop(ctx, id, entryId, body)), request.id);
   });
 
   app.post('/api/service-orders/:id/labor/:entryId/cancel', {
@@ -371,6 +380,6 @@ export async function registerServiceOrderExecutionRoutes(app: FastifyInstance, 
     const { id, entryId } = parse(entryParams, request.params);
     const body = parse(cancelBody, request.body);
     const { ctx, access } = await contextOf(request, 'edit');
-    return successResponse(await execution.labor.cancel(ctx, id, entryId, body, canApprove(request, access)), request.id);
+    return successResponse(await hidingStock(request, () => execution.labor.cancel(ctx, id, entryId, body, canApprove(request, access))), request.id);
   });
 }

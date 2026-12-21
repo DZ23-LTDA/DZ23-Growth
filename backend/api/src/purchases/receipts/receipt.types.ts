@@ -176,15 +176,43 @@ export interface ReceiptStockEffect {
   estimatedAverageCost: string;
 }
 
+/**
+ * O efeito como a prévia devolve: sem custo para quem não vê custo (R-F5-08) e, FIX-O14A (R3-M-02), sem o custo médio estimado
+ * quando o produto está em contagem cega e quem pede não aprova inventário (`blindCount: true`).
+ */
+export type ReceiptStockEffectView = Pick<ReceiptStockEffect, 'lineId' | 'productId' | 'qtyMilli'> & Partial<Pick<ReceiptStockEffect, 'valueCents' | 'estimatedAverageCost'>>
+  & { blindCount?: true };
+
+/** FIX-O14A (R3-B-05, R3-B-01): a nota que entrou por XML como sai na API — recebimento e pedido só para quem os alcança. */
+export interface ReceiptEnteredNoteView {
+  id: string;
+  accessKey: string;
+  issuedAt: string | null;
+  enteredBy: 'entrada_xml';
+  receiptId?: string | null;
+  purchaseOrderId?: string | null;
+  totalCents?: number;
+}
+
 export interface ReceiptPreview {
   receipt: Receipt;
-  stockEffects: ReceiptStockEffect[];
+  stockEffects: ReceiptStockEffectView[];
   previewHash: string;
   /** R-F5-08: false → `valueCents`, `estimatedAverageCost` e os valores do recebimento são omitidos. */
   costVisible: boolean;
   /** Divergências que precisam de aceite (purchases.approve) antes do confirm. */
   pendingDivergenceIds: string[];
   canAcceptDivergences: boolean;
+  /** FIX-O14A (R3-M-02): alguma linha saiu sem o custo médio estimado por contagem cega ativa. */
+  blindCountActive?: true;
+  /**
+   * FIX-O14A (R3-B-01, só aviso, fora do hash): notas do mesmo fornecedor que JÁ entraram por XML antes da abertura deste
+   * recebimento manual (rascunho/em conferência) — confirmar pode dar a mesma mercadoria e a mesma conta duas vezes. O confirm não
+   * recusa (decisão da FIX-O13A); a pessoa confere, cancela ou segue. Só as referências que alcança; `hiddenEnteredNotesBefore`
+   * conta as notas com recebimento/pedido fora do alcance. Ausente: não se aplica (outra origem/situação ou sem a porta).
+   */
+  enteredNotesBefore?: ReceiptEnteredNoteView[];
+  hiddenEnteredNotesBefore?: number;
 }
 
 export interface ReceiptConfirmInput {
@@ -210,8 +238,10 @@ export interface ConfirmedMovement {
 }
 
 /** FIX-F5-O3 (B1, R-F5-08): o movimento como sai para quem não pode ver custo (sem valor do movimento, valor e custo médio da empresa). */
-export type ConfirmedMovementView = Omit<ConfirmedMovement, 'valueCents' | 'companyValueCents' | 'averageUnitCost'>
-  & Partial<Pick<ConfirmedMovement, 'valueCents' | 'companyValueCents' | 'averageUnitCost'>>;
+export type ConfirmedMovementView = Omit<ConfirmedMovement, 'valueCents' | 'companyQtyMilli' | 'companyValueCents' | 'averageUnitCost'>
+  & Partial<Pick<ConfirmedMovement, 'valueCents' | 'companyQtyMilli' | 'companyValueCents' | 'averageUnitCost'>>
+  /** FIX-O14A: sem a posição da empresa (quantidade, valor, custo médio) por contagem cega ativa do produto. */
+  & { blindCount?: true };
 
 export interface ReceiptConfirmResult {
   receipt: Receipt;
@@ -249,6 +279,12 @@ export interface ReceiptPayablePort<Tx> {
    * outras travas do confirm. Ausente: nenhuma conferência.
    */
   enteredNotes?(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; purchaseOrderId: string | null; openedAt: string; at: string }):
+    Promise<ReceiptEnteredNote[]>;
+  /**
+   * FIX-O14A (R3-B-01, só aviso): o complemento de `enteredNotes` — as notas do fornecedor que entraram por XML ANTES (ou junto)
+   * da abertura do recebimento manual (`openedAt`), mesma janela e mesmas exclusões. Leitura SEM trava (prévia). Ausente: sem aviso.
+   */
+  enteredNotesBefore?(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; purchaseOrderId: string | null; openedAt: string; at: string }):
     Promise<ReceiptEnteredNote[]>;
 }
 

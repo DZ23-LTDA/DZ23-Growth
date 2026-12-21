@@ -26,6 +26,7 @@ import {
 import { DivergencesPanel } from "./DivergencesPanel";
 import { EnteredNotePanel } from "./EnteredNotePanel";
 import { OpenNotePayablePanel } from "./OpenNotePayablePanel";
+import { BLIND_COUNT_HIDDEN, BlindCountNote, EnteredNotesBeforeWarning } from "./BlindCountParts";
 import { centsToInput, formatAverageCost, formatCents, formatCentsOrDash, formatDateBR, formatQty, parseMoneyToCents, qtyToInput } from "./format";
 import { useCancelReceipt, useConfirmReceipt, useOrder, useReceipt, useReceiptPreview, useSaveReceiptLines } from "./hooks";
 import { RECEIPT_STATUS_LABEL } from "./labels";
@@ -340,7 +341,9 @@ function PreviewSection({ receipt, preview, accepted, onToggle, productName, uni
     { id: "qty", header: "Entra no estoque", cell: (effect) => `${formatQty(effect.qtyMilli)} ${unitOf(effect.productId) ?? ""}`.trim() },
     ...(preview.costVisible ? [
       { id: "value", header: "Custo da entrada", cell: (effect: ReceiptPreview["stockEffects"][number]) => formatCentsOrDash(effect.valueCents), className: "text-right" },
-      { id: "avg", header: "Custo médio depois", cell: (effect: ReceiptPreview["stockEffects"][number]) => <span>{formatAverageCost(effect.estimatedAverageCost)}<EstimatedTag /></span>, className: "text-right" },
+      // FIX-O14A (R3-M-02): produto em contagem cega — o servidor omitiu o estimado; a tela só diz que está oculto.
+      { id: "avg", header: "Custo médio depois", cell: (effect: ReceiptPreview["stockEffects"][number]) => (effect.blindCount && effect.estimatedAverageCost === undefined
+        ? <span>{BLIND_COUNT_HIDDEN}</span> : <span>{formatAverageCost(effect.estimatedAverageCost)}<EstimatedTag /></span>), className: "text-right" },
     ] : []),
   ];
   return (
@@ -348,6 +351,9 @@ function PreviewSection({ receipt, preview, accepted, onToggle, productName, uni
       <h3 className="text-sm font-semibold">O que vai acontecer</h3>
       <DataTable label="Efeito no estoque" columns={columns} rows={preview.stockEffects} getRowId={(effect) => effect.lineId} state="ready" emptyState={<p className="text-sm text-muted-foreground">Nada para dar entrada.</p>} />
       {preview.costVisible ? <p className="text-xs text-muted-foreground">O custo médio é estimado agora e recalculado na confirmação: o valor real aparece no resultado.</p> : <p className="text-xs text-muted-foreground">O seu perfil não vê custos: as quantidades entram normalmente.</p>}
+      {preview.blindCountActive ? <BlindCountNote /> : null}
+      {/* FIX-O14A (R3-B-01): a nota deste fornecedor já entrou por XML antes da abertura — só aviso, o servidor deixa confirmar. */}
+      <EnteredNotesBeforeWarning notes={preview.enteredNotesBefore} hidden={preview.hiddenEnteredNotesBefore} />
       <DivergencesPanel divergences={receipt.divergences} pendingIds={preview.pendingDivergenceIds} canAccept={preview.canAcceptDivergences} accepted={accepted} onToggle={onToggle} describeLine={lineName} />
       {!pendingAll ? <p role="alert" className="text-xs font-medium text-danger">Há divergência sem aceite. Aceite cada uma para poder confirmar.</p> : null}
       <Button type="button" disabled={!pendingAll || preview.stockEffects.length === 0} onClick={onConfirm}>Confirmar entrada no estoque</Button>
@@ -403,6 +409,7 @@ function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpen
           <li>Dinheiro: a conta a pagar do fornecedor é criada ou ligada à nota pelo servidor.</li>
           <li>Para desfazer: só pela devolução de compra, depois de confirmado.</li>
         </ul>
+        <EnteredNotesBeforeWarning notes={preview.enteredNotesBefore} hidden={preview.hiddenEnteredNotesBefore} />
         {/* FIX-O11A: a nota do fornecedor já virou conta pela F4 — a tela leva a confirmar e ligar (uma conta só) ou a "outra compra". */}
         {error?.serverCode === "PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE" && error.openNotes.length > 0 ? (
           <OpenNotePayablePanel
@@ -434,6 +441,8 @@ function ConfirmDialog({ receipt, preview, productName, unitOf, accepted, onOpen
 }
 
 function movementCost(movement: ConfirmedMovement): string {
+  // FIX-O14A: produto em contagem cega — o servidor omitiu a posição e o custo médio da empresa.
+  if (movement.blindCount && movement.averageUnitCost === undefined) return BLIND_COUNT_HIDDEN;
   return movement.averageUnitCost ? formatAverageCost(movement.averageUnitCost) : "—";
 }
 

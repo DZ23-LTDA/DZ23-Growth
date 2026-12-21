@@ -267,7 +267,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   app.post('/api/pos/v2/devices/:id/sales', {
     schema: doc('Envia uma venda da fila offline',
       'Corpo { deviceId, clientSaleId, terminalId, shiftId, items: [{ productId, qtyMilli, unitPriceCents, discountCents, name? }], discountCents, payments: [{ method, amountCents }], changeCents, offline: { soldAt } }. '
-      + 'Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, reason? }. Exige caixa: criar.', write),
+      + 'Chave pos-v2:<deviceId>:<clientSaleId> (a mesma da venda online). Resposta { state: aceita | pendencia_estoque | recusada, saleId, replayed, conflicts, reason? }. FIX-O14C (R3-B-04): venda já paga com clientId que não existe mais nesta empresa (excluído, de outra empresa ou texto livre) é aceita SEM cliente (client_id nulo; o texto digitado não é gravado) e conflicts ganha { kind: cliente_removido }, sem dado nenhum do cliente; a venda online com cliente inválido continua 422 POS_SALE_INVALID. Exige caixa: criar.', write),
     preValidation: accessFirst(create),
   }, async (request) => {
     const id = idOf(request);

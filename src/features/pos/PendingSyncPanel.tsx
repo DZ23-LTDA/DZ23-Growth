@@ -34,6 +34,8 @@ function conflictText(conflict: OfflineConflict): string {
       return `${plural(conflict.productIds.length, "produto saiu", "produtos saíram")} do catálogo: entrou com o nome gravado no aparelho, sem baixa.`;
     case "relogio_divergente":
       return `Relógio do aparelho fora do turno: a venda ficou com a data ${formatDateTimeBR(conflict.businessSoldAt)}.`;
+    case "cliente_removido":
+      return "O cliente informado não existe mais nesta empresa: a venda entrou sem cliente (o dinheiro já tinha sido recebido).";
   }
 }
 

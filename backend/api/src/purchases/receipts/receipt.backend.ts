@@ -1,3 +1,4 @@
+import { postgresCompanyBlindCounts } from '../../inventory/counts/blind-counts.repository.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../../inventory/ledger/index.js';
 import { inMemoryPurchaseBackend, postgresPurchaseBackend } from '../purchases.backend.js';
 import { InMemoryReceiptCatalogReader, InMemoryReceiptRepository, PostgresReceiptCatalogReader, PostgresReceiptRepository } from './receipt.repository.js';
@@ -5,6 +6,7 @@ import { InMemoryReceiptCatalogReader, InMemoryReceiptRepository, PostgresReceip
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { InMemoryStockLedgerRepository, LedgerSqlClient, StockLedgerPort } from '../../inventory/ledger/index.js';
 import type { InMemoryPurchaseBackend, PurchaseBackend } from '../purchases.backend.js';
+import type { BlindCount, PurchaseBlindCountsReader } from '../purchase-blind-count.js';
 import type { PurchaseScope } from '../purchases.types.js';
 import type { ReceiptCatalogReader, ReceiptRepository } from './receipt.repository.js';
 
@@ -18,6 +20,13 @@ export interface ReceiptBackend<Tx = unknown> {
   readonly receipts: ReceiptRepository<Tx>;
   readonly catalog: ReceiptCatalogReader<Tx>;
   readonly ledger: StockLedgerPort<Tx>;
+  /**
+   * FIX-O14A (R3-M-01/R3-M-02): as contagens cegas ativas de TODOS os depósitos da empresa, na mesma `tx` (só leitura). As prévias
+   * de compra (devolução, recebimento, entrada por XML), o 201 do confirm e a rota de custos cortam o que deixaria achar o saldo
+   * de quem não aprova inventário. Obrigatória (como a `blindCounts` do estoque, FIX-O12B); se faltar em tempo de execução, quem
+   * não aprova recebe tudo oculto (falha fechada, `purchaseBlindScope`).
+   */
+  blindCounts: PurchaseBlindCountsReader<Tx>;
   transaction<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
@@ -29,12 +38,15 @@ export function postgresReceiptBackend(database: DatabaseService, ledger?: Stock
     receipts: new PostgresReceiptRepository(),
     catalog: new PostgresReceiptCatalogReader(),
     ledger: ledger ?? new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository()),
+    blindCounts: (tx, scope) => postgresCompanyBlindCounts(tx, scope),
     transaction: (scope, work) => purchases.transaction(scope, work),
   };
 }
 
 export type InMemoryReceiptBackend = ReceiptBackend<unknown> & {
   readonly purchases: InMemoryPurchaseBackend;
+  /** FIX-O14A: trocável no teste (`f.backend.blindCounts = async () => [...]`). */
+  blindCounts: PurchaseBlindCountsReader<unknown>;
   readonly receipts: InMemoryReceiptRepository;
   readonly catalog: InMemoryReceiptCatalogReader;
 };
@@ -44,7 +56,9 @@ export type InMemoryReceiptBackend = ReceiptBackend<unknown> & {
  * memória (que desfaz o estoque); se o trabalho falha, pedidos, cotações, alçada e recebimentos voltam ao que eram (o
  * ROLLBACK do banco). Uma transação só (nada aninhado), como no Postgres.
  */
-export function inMemoryReceiptBackend(options: { purchases?: InMemoryPurchaseBackend; ledgerRepository: InMemoryStockLedgerRepository; ledger: StockLedgerPort<unknown> }): InMemoryReceiptBackend {
+export function inMemoryReceiptBackend(options: { purchases?: InMemoryPurchaseBackend; ledgerRepository: InMemoryStockLedgerRepository; ledger: StockLedgerPort<unknown>;
+  /** FIX-O14A: as contagens cegas ativas da empresa (padrão: nenhuma). */
+  blindCounts?: (scope: PurchaseScope) => Promise<BlindCount[]> }): InMemoryReceiptBackend {
   const purchases = options.purchases ?? inMemoryPurchaseBackend();
   const receipts = new InMemoryReceiptRepository();
   let queue: Promise<unknown> = Promise.resolve();
@@ -65,6 +79,7 @@ export function inMemoryReceiptBackend(options: { purchases?: InMemoryPurchaseBa
     receipts,
     catalog: new InMemoryReceiptCatalogReader(),
     ledger: options.ledger,
+    blindCounts: async (_tx, scope) => (options.blindCounts ? options.blindCounts(scope) : []),
     transaction: <T>(_scope: PurchaseScope, work: (tx: unknown) => Promise<T>): Promise<T> => {
       const run = queue.then(() => options.ledgerRepository.transaction(() => unitOfWork(work)));
       queue = run.catch(() => undefined);

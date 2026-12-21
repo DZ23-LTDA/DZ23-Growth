@@ -3,10 +3,12 @@ import { AccessDeniedError, accessDeniedMessage } from '../../access-control/req
 import { canViewInventoryCost } from '../../inventory/ledger/index.js';
 import { averageUnitCostDisplay } from '../../../../shared/src/inventory-math.js';
 import { purchaseViewIsOwnOnly } from '../purchase-access.js';
+import { purchaseBlindScope } from '../purchase-blind-count.js';
 import { PurchasePayableError } from './payable.errors.js';
 import { costAlertMessage } from './cost-update.service.js';
 
 import type { StockLedgerPort } from '../../inventory/ledger/index.js';
+import type { PurchaseBlindCountsReader } from '../purchase-blind-count.js';
 import type { PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { PurchasePayableRepository } from './payable.repository.js';
 
@@ -26,8 +28,12 @@ export interface ProductPurchaseCostView {
   productId: string;
   lastPurchaseCostCents?: number | null;
   lastPurchaseAt?: string | null;
-  /** Custo médio da empresa (valor ÷ quantidade do razão), 4 casas, só exibição. */
+  /**
+   * Custo médio da empresa (valor ÷ quantidade do razão), 4 casas, só exibição. FIX-O14A (R3-M-02): ausente quando o produto está
+   * em contagem cega e quem pede não aprova inventário (`blindCount: true`).
+   */
   averageUnitCost?: string | null;
+  blindCount?: true;
 }
 
 export interface CostAlertView {
@@ -46,6 +52,11 @@ export interface CostAlertView {
 export interface PurchaseCostQueryBackend<Tx> {
   readonly repository: PurchasePayableRepository<Tx>;
   readonly ledger: StockLedgerPort<Tx>;
+  /**
+   * FIX-O14A (R3-M-02): as contagens cegas ativas da empresa. O plugin SEMPRE liga (a do recebimento); `null` = ligada sem leitor
+   * → falha fechada (quem não aprova não recebe o custo médio). Ausente (composição direta antiga, sem o plugin): sem recorte.
+   */
+  readonly blindCounts?: PurchaseBlindCountsReader<Tx> | null;
   transaction<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
@@ -68,10 +79,16 @@ export class PurchaseCostQueryService<Tx = unknown> {
     const scope = { tenantId: ctx.scope.tenantId, companyId: ctx.scope.companyId };
     const items = await this.deps.backend.transaction(scope, async (tx) => {
       const last = await this.deps.backend.repository.lastPurchases(tx, scope, ids);
+      // FIX-O14A (R3-M-02): V/Q da empresa com o estimado (V + c)/(Q + q) deixaria achar Q durante a contagem cega.
+      const blind = this.deps.backend.blindCounts === undefined ? null : await purchaseBlindScope(tx, ctx, this.deps.backend.blindCounts);
       const result: ProductPurchaseCostView[] = [];
       for (const productId of ids) {
         if (!last.has(productId)) continue; // produto de outra empresa ou inexistente: fica de fora (igual ao inexistente)
         const purchase = last.get(productId) ?? null;
+        if (blind?.hidesCompany(productId)) {
+          result.push({ productId, lastPurchaseCostCents: purchase?.costCents ?? null, lastPurchaseAt: purchase?.at ?? null, blindCount: true });
+          continue;
+        }
         const position = await this.deps.backend.ledger.position(tx, scope, productId);
         result.push({
           productId, lastPurchaseCostCents: purchase?.costCents ?? null, lastPurchaseAt: purchase?.at ?? null,

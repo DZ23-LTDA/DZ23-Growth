@@ -21,6 +21,7 @@ import {
   type XmlPreviewLine,
 } from "./api";
 import { DivergencesPanel } from "./DivergencesPanel";
+import { BLIND_COUNT_HIDDEN, BlindCountNote } from "./BlindCountParts";
 import { formatAverageCost, formatCents, formatCentsOrDash, formatDateBR, formatQty } from "./format";
 import { useConfirmXmlEntry, useOrders, useXmlEntryPreview, useXmlEntryStatus } from "./hooks";
 import { ItemMatchRow, type XmlChoiceDraft } from "./ItemMatchRow";
@@ -220,7 +221,9 @@ function ConfirmStep({ preview, accepted, onToggle, productName, unitOf, onBack,
     { id: "qty", header: "Entra no estoque", cell: (line) => `${formatQty(line.qtyStockMilli)} ${unitOf(line.chosen.productId ?? "") ?? ""}`.trim() },
     ...(preview.costVisible ? [
       { id: "cost", header: "Custo da linha", cell: (line: XmlPreviewLine) => formatCentsOrDash(line.costCents), className: "text-right" },
-      { id: "avg", header: "Custo médio depois", cell: (line: XmlPreviewLine) => <span>{formatAverageCost(line.estimatedAverageCost)}<EstimatedTag /></span>, className: "text-right" },
+      // FIX-O14A (R3-M-02): produto em contagem cega — o servidor omitiu o estimado; a tela só diz que está oculto.
+      { id: "avg", header: "Custo médio depois", cell: (line: XmlPreviewLine) => (line.blindCount && line.estimatedAverageCost === undefined
+        ? <span>{BLIND_COUNT_HIDDEN}</span> : <span>{formatAverageCost(line.estimatedAverageCost)}<EstimatedTag /></span>), className: "text-right" },
     ] : []),
   ];
   const payable = preview.payable.existingDocumentId
@@ -233,6 +236,7 @@ function ConfirmStep({ preview, accepted, onToggle, productName, unitOf, onBack,
       <h3 className="text-sm font-semibold">O que vai acontecer</h3>
       <DataTable label="Efeito no estoque" columns={columns} rows={preview.lines} getRowId={(line) => line.lineId} state="ready" emptyState={null} />
       {preview.costVisible ? <p className="text-xs text-muted-foreground">O custo médio é estimado agora e recalculado na confirmação: o valor real aparece no resultado.</p> : null}
+      {preview.blindCountActive ? <BlindCountNote /> : null}
       {preview.totals ? <p className="text-sm">{`Total das mercadorias ${formatCents(preview.totals.goodsCents)} · custo total da entrada ${formatCents(preview.totals.totalCostCents)}`}</p> : null}
       <p className="rounded-md border border-border bg-muted p-3 text-sm">{payable}</p>
       <ManualReceiptsInReviewWarning preview={preview} />

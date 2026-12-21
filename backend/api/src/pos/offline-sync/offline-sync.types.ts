@@ -22,7 +22,9 @@ export type OfflineConflict =
   | { kind: 'preco'; productId: string; catalogCents: number; chargedCents: number; divergenceCents: number }
   | { kind: 'estoque'; productIds: string[] }
   | { kind: 'catalogo_ausente'; productIds: string[] }
-  | { kind: 'relogio_divergente'; declaredSoldAt: string; businessSoldAt: string };
+  | { kind: 'relogio_divergente'; declaredSoldAt: string; businessSoldAt: string }
+  /** FIX-O14C: o cliente informado não existe mais nesta empresa; a venda entrou sem cliente (sem guardar o texto digitado). */
+  | { kind: 'cliente_removido' };
 
 /** Linha da venda offline: o nome gravado no aparelho serve para o item que saiu do catálogo (ADR-0008 §2.8). */
 export type OfflineSaleItemInput = PosSaleV2ItemInput & { name?: string | undefined };

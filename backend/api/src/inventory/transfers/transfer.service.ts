@@ -50,6 +50,12 @@ export interface InventoryTransferBackend<Tx> {
 export interface TransferAccess {
   /** O depósito está ao alcance da pessoa (empresa e unidades dela). Padrão: todos. */
   visible?: (locationId: string) => boolean;
+  /**
+   * FIX-O14B (R3-B-03, Ruling R-O14B-01): conferência da conclusão, na MESMA transação, depois da trava do documento e ANTES
+   * de gravar — lança para recusar (a rota recusa a quem não aprova inventário o produto em contagem cega na origem ou no
+   * destino). Recebe os produtos de cada depósito tocado. Padrão: nada a conferir.
+   */
+  beforePost?: (tx: unknown, touched: ReadonlyArray<{ locationId: string; productIds: string[] }>) => Promise<void>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -215,6 +221,10 @@ export class InventoryTransferService<Tx> implements TransferService {
         }
         if (row.status !== 'rascunho') throw new InventoryTransferError('INVENTORY_TRANSFER_STATE', undefined, { status: row.status });
         if (transferPreviewHash(row) !== input.previewHash) throw new InventoryLedgerError('INVENTORY_PREVIEW_STALE', 'A transferência mudou depois da prévia. Abra a prévia de novo e confirme com os dados atuais.');
+        if (access.beforePost) {
+          const productIds = row.items.map((item) => item.productId);
+          await access.beforePost(tx, [{ locationId: row.fromLocationId, productIds }, { locationId: row.toLocationId, productIds }]);
+        }
         // T2 → T5 e T7 (movimentos) dentro do post; saída e entrada na mesma chamada.
         const posted = await this.backend.ledger.post(tx, ctx.scope, ctx.actorId, transferMovementRequests(row));
         const value = sumValue(posted, 'transfer_out');

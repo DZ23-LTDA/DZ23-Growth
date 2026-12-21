@@ -10,7 +10,7 @@ import {
   INVENTORY_LEDGER_ERROR_CODES, InMemoryInventoryReconciliationSource, InMemoryStockLedgerRepository, InventoryLedgerError, PostgresInventoryReconciliationSource,
   PostgresStockLedgerRepository, StockLedgerService, canViewInventoryCost, inventoryLedgerErrorStatus, reconcileCompanyInventory, stockRequestFingerprint,
 } from '../inventory/ledger/index.js';
-import { blindScopeFor as sharedBlindScopeFor, postgresBlindCounts, withBlindShortage, withoutFields } from './inventory-blind-count.js';
+import { blindScopeFor as sharedBlindScopeFor, postgresBlindCounts, refuseDuringBlindCount, withBlindShortage, withoutFields } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -165,6 +165,9 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
   'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY), ou a unidade está fora do seu acesso');
 const E404 = errorEnvelope(404, codesWith(404), 'Produto, depósito ou movimento não encontrado nesta empresa (ou de unidade fora do seu acesso)');
 const E409 = errorEnvelope(409, codesWith(409), 'Conflito com o estoque gravado (saldo insuficiente, chave reusada, prévia velha, estorno repetido, concorrência)');
+// JUNÇÃO O14 (FIX-O14B, Ruling R-O14B-01): a escrita manual de quem não aprova inventário é recusada antes de gravar durante a contagem cega.
+const E409_BLIND_WRITE = errorEnvelope(409, [...codesWith(409), 'INVENTORY_COUNT_IN_PROGRESS'],
+  'Conflito com o estoque gravado (saldo insuficiente, chave reusada, prévia velha, estorno repetido, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)');
 const E422 = errorEnvelope(422, codesWith(422), 'Regra do movimento (lote, valor, quantidade, origem)');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha de auditoria não respondeu; nada foi gravado');
 const security = [{ bearerAuth: [] }];
@@ -180,8 +183,8 @@ const schemas = {
     tags, security, summary: 'Movimento manual (idempotente)',
     description: 'Corpo { idempotencyKey (16–128), kind (entry | output | adjustment), productId, locationId, lotId?, newLot?, qtyMilli, valueCents (obrigatório na entrada), '
       + 'direction (obrigatório no ajuste: in | out), reason }. Exige estoque: criar. FIX-O13B (R2-M-02): com contagem cega ativa, quem não aprova inventário recebe o 201 sem os saldos resultantes '
-      + '(resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
-    response: write,
+      + '(resultingLocationOnHandMilli se em contagem no depósito; resultingCompanyQtyMilli, lowStock e resultingValueCents se em contagem em algum depósito), com blindCount: true no movimento e blindCountActive: true. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.',
+    response: { ...write, 409: E409_BLIND_WRITE },
   },
   preview: { tags, security, params, summary: 'Prévia do estorno de movimento manual', description: 'Exige estoque: aprovar. O valor é ESTIMADO e fica fora do previewHash.', response: { ...read, 404: E404, 409: E409 } },
   reverse: {
@@ -385,6 +388,9 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     const { posted, blind } = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const locations = await visibleLocations(request, session, 'workspace:data:write', tx);
       if (!locations.some((location) => location.id === body.locationId.toLowerCase())) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');
+      // FIX-O14B (R3-B-03, Ruling R-O14B-01): produto em contagem cega NESTE depósito → quem não aprova não lança (409 antes
+      // de tentar: sem "coube/não coube" e sem o rateio por lote na resposta).
+      refuseDuringBlindCount(await blindScopeFor(request, session, tx, [body.locationId.toLowerCase()]), body.locationId, [body.productId]);
       const requestBody: StockMovementRequest = {
         kind: body.kind, productId: body.productId, locationId: body.locationId, lotId: body.lotId ?? null,
         ...(body.newLot ? { newLot: { code: body.newLot.code, ...(body.newLot.expiresOn ? { expiresOn: body.newLot.expiresOn } : {}), ...(body.newLot.manufacturedOn ? { manufacturedOn: body.newLot.manufacturedOn } : {}) } } : {}),
@@ -401,7 +407,10 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
         })), tx);
       }
       // FIX-O13B (R2-M-02, c): o recorte lido na MESMA transação, depois de gravar (a contagem aberta até aqui conta).
-      return { posted: movements, blind: await blindScopeFor(request, session, tx, locations.map((location) => location.id)) };
+      const blind = await blindScopeFor(request, session, tx, locations.map((location) => location.id));
+      // FIX-O14B: contagem aberta no meio deste pedido (depois da conferência acima) → recusa e desfaz (nada gravado, nada lido).
+      for (const row of movements) refuseDuringBlindCount(blind, row.locationId, [row.productId]);
+      return { posted: movements, blind };
     }), () => backend.transaction(session.scope, (tx) => blindScopeFor(request, session, tx, [body.locationId.toLowerCase()])));
     const replayed = posted.every((movement) => movement.replayed);
     const views = posted.map((movement) => blindPosted(blind, movement, movementView(movement, canCost)));

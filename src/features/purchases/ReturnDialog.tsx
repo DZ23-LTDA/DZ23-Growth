@@ -14,6 +14,7 @@ import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { parseQuantity } from "../../../backend/shared/src/quantity";
 
+import { BLIND_COUNT_HIDDEN, BlindCountNote } from "./BlindCountParts";
 import { purchaseErrorInfo, type PurchaseErrorInfo, type Receipt, type ReturnConfirmResult, type ReturnLineBody, type ReturnPreview, type ReturnPreviewLine } from "./api";
 import { formatCents, formatCentsOrDash, formatQty } from "./format";
 import { useConfirmReturn, usePreviewReturn, useReceipt } from "./hooks";
@@ -157,7 +158,8 @@ function PreviewSection({ preview, productName, unitOf, reason, onReason, canCon
   canConfirm: boolean;
   onConfirm: () => void;
 }) {
-  const blocked = preview.lines.some((line) => line.insufficientStock);
+  // FIX-O14A (R3-M-01): linha em contagem cega vem SEM "insuficiente" — não bloqueia aqui; se faltar, a confirmação recusa (409).
+  const blocked = preview.lines.some((line) => line.insufficientStock === true);
   const columns: DataTableColumn<ReturnPreviewLine>[] = [
     { id: "product", header: "Produto", cell: (line) => productName(line.productId) },
     { id: "qty", header: "Devolvendo", cell: (line) => `${formatQty(line.qtyMilli)} ${unitOf(line.productId) ?? ""}`.trim() },
@@ -167,17 +169,19 @@ function PreviewSection({ preview, productName, unitOf, reason, onReason, canCon
       header: "Disponível agora",
       cell: (line) => (
         <span>
-          {formatQty(line.availableQtyMilli)}
+          {line.availableQtyMilli === undefined ? BLIND_COUNT_HIDDEN : formatQty(line.availableQtyMilli)}
           {line.insufficientStock ? <span role="alert" className="block text-xs font-medium text-danger">Sem estoque suficiente: parte já saiu do estoque.</span> : null}
         </span>
       ),
     },
-    ...(preview.costVisible ? [{ id: "value", header: "Valor pelo custo da entrada", cell: (line: ReturnPreviewLine) => <span>{formatCentsOrDash(line.estimatedValueCents)}<EstimatedTag /></span>, className: "text-right" }] : []),
+    ...(preview.costVisible ? [{ id: "value", header: "Valor pelo custo da entrada", cell: (line: ReturnPreviewLine) => (line.blindCount && line.estimatedValueCents === undefined
+      ? <span>{BLIND_COUNT_HIDDEN}</span> : <span>{formatCentsOrDash(line.estimatedValueCents)}<EstimatedTag /></span>), className: "text-right" }] : []),
   ];
   return (
     <section aria-label="Prévia da devolução" className="space-y-3">
       <h3 className="text-sm font-semibold">O que vai acontecer</h3>
       <DataTable label="Efeito da devolução" columns={columns} rows={preview.lines} getRowId={(line) => line.receiptLineId} state="ready" emptyState={null} />
+      {preview.blindCountActive ? <BlindCountNote /> : null}
       {preview.costVisible ? (
         <dl className="divide-y divide-border rounded-md border border-border px-3">
           <DetailRow label="Valor que sai do estoque">{<span>{formatCentsOrDash(preview.estimatedValueCents)}<EstimatedTag /></span>}</DetailRow>

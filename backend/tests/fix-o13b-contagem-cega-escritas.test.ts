@@ -22,6 +22,9 @@ import type { AccessTestMember, HttpMethod } from './helpers/access-members.js';
  *   (d) prévia da produção sem o disponível do componente em contagem.
  * Quem aprova (e o dono) vê tudo; o produto fora da contagem segue igual. Sem a porta das contagens cegas, quem não aprova
  * recebe tudo oculto (falha fechada, como na FIX-O12B). Dados SINTETICOS.
+ * FIX-O14B (R3-B-03, Ruling R-O14B-01): a escrita no MESMO depósito da contagem passou a ser recusada antes de tentar (409
+ * INVENTORY_COUNT_IN_PROGRESS, coberto em `fix-o14b-contagem-cega-recusa.test.ts`). O recorte desta correção continua valendo
+ * quando o produto está em contagem em OUTRO depósito (a quantidade da EMPRESA some): os casos abaixo contam no OUTRO.
  */
 const scope = { tenantId: ACCESS_TEST_TENANT, companyId: ACCESS_TEST_COMPANY };
 const P = '10000000-0000-4000-8000-000000013b01'; // em contagem cega no PRINCIPAL
@@ -29,6 +32,7 @@ const Q = '10000000-0000-4000-8000-000000013b02'; // fora da contagem
 const BOLO = '10000000-0000-4000-8000-000000013b03';
 const MAIN = '20000000-0000-4000-8000-000000013b01';
 const BACK = '20000000-0000-4000-8000-000000013b02';
+const OTHER = '20000000-0000-4000-8000-000000013b03'; // FIX-O14B: contagem em outro depósito (some a quantidade da empresa)
 const KEY = (label: string) => `chave-o13b-${label}-0123456789`;
 type Blind = Array<{ locationId: string; productIds: string[] | null }>;
 
@@ -50,6 +54,7 @@ async function buildFixture(blind: Blind, options: { withoutPort?: boolean } = {
     for (const [productId, name] of [[P, 'Leite'], [Q, 'Queijo'], [BOLO, 'Bolo']] as const) repository.seedProduct(scope, { productId, name: `${name} SINTETICO` });
     repository.seedLocation(scope, { id: MAIN, code: 'PRINCIPAL', isDefaultForSales: true });
     repository.seedLocation(scope, { id: BACK, code: 'FUNDOS' });
+    repository.seedLocation(scope, { id: OTHER, code: 'OUTRO' });
   }
   holdsMemory.seedOnHand(scope, { locationId: MAIN, productId: P, lotId: null }, 37_000);
   holdsMemory.seedOnHand(scope, { locationId: MAIN, productId: Q, lotId: null }, 5_000);
@@ -100,7 +105,7 @@ function expectBlindShortage(body: ErrorBody, code = 'INVENTORY_INSUFFICIENT_STO
 
 describe('FIX-O13B (R2-M-02): contagem cega nas escritas e prévias do estoque', () => {
   it('(b)+(c) movimento manual: quem conta não lê o disponível no 409 nem o saldo resultante no 201; fora da contagem segue igual', async () => {
-    const { send } = await buildFixture([{ locationId: MAIN, productIds: [P] }]);
+    const { send } = await buildFixture([{ locationId: OTHER, productIds: [P] }]);
     const refused = await send('atendente-1', 'POST', '/api/inventory/v2/movements', OUTPUT(P, 999_999_000, 'mov-p-grande'));
     expect(refused.statusCode, refused.body).toBe(409);
     expectBlindShortage(refused.json() as ErrorBody);
@@ -109,7 +114,12 @@ describe('FIX-O13B (R2-M-02): contagem cega nas escritas e prévias do estoque',
     expect(posted.statusCode, posted.body).toBe(201);
     const movement = (posted.json() as { data: { movements: Array<Record<string, unknown>> } }).data.movements[0]!;
     expect(movement).toMatchObject({ blindCount: true, productId: P, qtyMilli: 1_000 });
-    for (const field of ['resultingCompanyQtyMilli', 'resultingLocationOnHandMilli', 'lowStock', 'resultingValueCents']) expect(movement[field], field).toBeUndefined();
+    for (const field of ['resultingCompanyQtyMilli', 'lowStock', 'resultingValueCents']) expect(movement[field], field).toBeUndefined();
+    // FIX-O14B: o depósito do movimento não está em contagem — o saldo dele continua; no depósito em contagem, a escrita é recusada.
+    expect(movement.resultingLocationOnHandMilli).toBe(36_000);
+    const counted = await send('atendente-1', 'POST', '/api/inventory/v2/movements', { ...OUTPUT(P, 1_000, 'mov-p-outro'), locationId: OTHER });
+    expect(counted.statusCode, counted.body).toBe(409);
+    expect((counted.json() as ErrorBody).error.code).toBe('INVENTORY_COUNT_IN_PROGRESS');
 
     // Produto fora da contagem: o número continua (409 com o disponível; 201 com o saldo).
     const otherRefused = await send('atendente-1', 'POST', '/api/inventory/v2/movements', OUTPUT(Q, 999_999_000, 'mov-q-grande'));
@@ -134,7 +144,7 @@ describe('FIX-O13B (R2-M-02): contagem cega nas escritas e prévias do estoque',
   });
 
   it('(b) reserva e bloqueio: o 409 de quem conta vem sem o disponível; o outro produto mostra', async () => {
-    const { send } = await buildFixture([{ locationId: MAIN, productIds: [P] }]);
+    const { send } = await buildFixture([{ locationId: OTHER, productIds: [P] }]);
     const reserve = await send('atendente-1', 'POST', '/api/inventory/v2/reservations', { idempotencyKey: KEY('res-p'), productId: P, locationId: MAIN, qtyMilli: 999_999_000, reason: 'Separado SINTETICO' });
     expect(reserve.statusCode, reserve.body).toBe(409);
     expectBlindShortage(reserve.json() as ErrorBody);
@@ -172,7 +182,7 @@ describe('FIX-O13B (R2-M-02): contagem cega nas escritas e prévias do estoque',
   });
 
   it('(b) transferência e produção concluídas sem saldo: o 409 de quem conta não traz o disponível', async () => {
-    const { send } = await buildFixture([{ locationId: MAIN, productIds: [P] }]);
+    const { send } = await buildFixture([{ locationId: OTHER, productIds: [P] }]);
     const created = await send('atendente-1', 'POST', '/api/inventory/v2/transfers', { idempotencyKey: KEY('transf-grande'), fromLocationId: MAIN, toLocationId: BACK, items: [{ productId: P, qtyMilli: 999_999_000 }] });
     const id = (created.json() as { data: { transfer: { id: string } } }).data.transfer.id;
     const hash = ((await send('atendente-1', 'GET', `/api/inventory/v2/transfers/${id}/preview`)).json() as { data: { previewHash: string } }).data.previewHash;
@@ -213,7 +223,8 @@ describe('FIX-O13B (R2-M-02): contagem cega nas escritas e prévias do estoque',
   });
 
   it('contagem do depósito inteiro esconde todos os produtos dele; sem contagem, nada muda', async () => {
-    const whole = await buildFixture([{ locationId: MAIN, productIds: null }]);
+    // FIX-O14B: depósito inteiro em contagem em OUTRO depósito — a quantidade da empresa de todo produto some no 409.
+    const whole = await buildFixture([{ locationId: OTHER, productIds: null }]);
     const refused = await whole.send('atendente-1', 'POST', '/api/inventory/v2/movements', OUTPUT(Q, 999_999_000, 'mov-inteiro'));
     expectBlindShortage(refused.json() as ErrorBody);
 
@@ -226,10 +237,12 @@ describe('FIX-O13B (R2-M-02): contagem cega nas escritas e prévias do estoque',
 
   it('falha fechada (como a FIX-O12B): backend sem a porta das contagens cegas esconde de quem não aprova; quem aprova vê', async () => {
     const { send } = await buildFixture([], { withoutPort: true });
+    // FIX-O14B: sem a porta, tudo conta como em contagem — a escrita de quem não aprova é recusada antes de tentar.
     const refused = await send('atendente-1', 'POST', '/api/inventory/v2/movements', OUTPUT(Q, 999_999_000, 'mov-sem-porta'));
-    expectBlindShortage(refused.json() as ErrorBody);
+    expect((refused.json() as ErrorBody).error.code).toBe('INVENTORY_COUNT_IN_PROGRESS');
+    expect(refused.body).not.toMatch(/availableQtyMilli/u);
     const reserve = await send('atendente-1', 'POST', '/api/inventory/v2/reservations', { idempotencyKey: KEY('res-sem-porta'), productId: P, locationId: MAIN, qtyMilli: 999_999_000, reason: 'Separado SINTETICO' });
-    expectBlindShortage(reserve.json() as ErrorBody);
+    expect((reserve.json() as ErrorBody).error.code).toBe('INVENTORY_COUNT_IN_PROGRESS');
     const created = await send('atendente-1', 'POST', '/api/inventory/v2/transfers', { idempotencyKey: KEY('transf-sem-porta'), fromLocationId: MAIN, toLocationId: BACK, items: [{ productId: Q, qtyMilli: 1_000 }] });
     const id = (created.json() as { data: { transfer: { id: string } } }).data.transfer.id;
     const hidden = (await send('atendente-1', 'GET', `/api/inventory/v2/transfers/${id}/preview`)).json() as { data: { lines: Array<Record<string, unknown>> } };

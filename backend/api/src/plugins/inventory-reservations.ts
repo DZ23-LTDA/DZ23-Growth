@@ -7,7 +7,7 @@ import {
   INVENTORY_HOLD_ERROR_CODES, InventoryBlockService, InventoryReservationService, inventoryHoldErrorStatus, manualReservationOwner, postgresHoldBackend, toInventoryBlock,
   toInventoryReservation,
 } from '../inventory/reservations/index.js';
-import { blindScopeFor, withBlindShortage } from './inventory-blind-count.js';
+import { blindScopeFor, refuseDuringBlindCount, withBlindShortage } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -109,6 +109,9 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
   'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY), ou a unidade está fora do seu acesso');
 const E404 = errorEnvelope(404, codesWith(404), 'Produto, depósito, reserva ou bloqueio não encontrado nesta empresa (ou de unidade fora do seu acesso)');
 const E409 = errorEnvelope(409, codesWith(409), 'Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência)');
+// JUNÇÃO O14 (FIX-O14B, Ruling R-O14B-01): a escrita manual de quem não aprova inventário é recusada antes de gravar durante a contagem cega.
+const E409_BLIND_WRITE = errorEnvelope(409, [...codesWith(409), 'INVENTORY_COUNT_IN_PROGRESS'],
+  'Conflito (disponível insuficiente, chave reusada com outro corpo, reserva de documento, já liberado, depósito inativo, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)');
 const E422 = errorEnvelope(422, codesWith(422), 'Regra do pedido (lote, quantidade, validade, motivo)');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha de auditoria não respondeu; nada foi gravado');
 const security = [{ bearerAuth: [] }];
@@ -122,8 +125,8 @@ const schemas = {
   reserve: {
     tags, security, summary: 'Reserva manual (idempotente)',
     description: 'Corpo { idempotencyKey (16–128), productId, locationId, lotId? (obrigatório em produto com lote), qtyMilli, expiresAt? (ISO com fuso, no futuro), reason }. '
-      + 'Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
-    response: write,
+      + 'Disponível = em mãos − reservado − bloqueado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.',
+    response: { ...write, 409: E409_BLIND_WRITE },
   },
   releaseReservation: {
     tags, security, params, summary: 'Libera reserva manual',
@@ -133,8 +136,8 @@ const schemas = {
   listBlocks: { tags, security, summary: 'Bloqueios do estoque', description: 'Exige estoque: ver. Cada bloqueio com a liberação (se houver).', response: read },
   block: {
     tags, security, summary: 'Bloqueia quantidade (idempotente)',
-    description: 'Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
-    response: write,
+    description: 'Corpo { idempotencyKey, productId, locationId, lotId?, qtyMilli, reason }. Bloqueado não sai por venda. Exige estoque: editar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.',
+    response: { ...write, 409: E409_BLIND_WRITE },
   },
   releaseBlock: {
     tags, security, params, summary: 'Libera bloqueio (linha nova, uma vez só)',
@@ -204,6 +207,9 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
     const result = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const visible = await visibility(request, session, 'workspace:data:write', tx);
       if (!visible(body.locationId)) throw new InventoryLedgerError('INVENTORY_LOCATION_NOT_FOUND');
+      // FIX-O14B (R3-B-03, Ruling R-O14B-01): produto em contagem cega no depósito → quem não aprova não reserva (409 antes de
+      // tentar: reservas sucessivas decrescentes não acham mais o disponível).
+      refuseDuringBlindCount(await blindScopeFor(request, backend.blindCounts, tx, session.scope, [body.locationId.toLowerCase()]), body.locationId, [body.productId]);
       // Repetição da mesma chave, inclusive depois de liberada: a mesma reserva (outro corpo → 409).
       const earlier = await reservations.findManual(tx, session.scope, owner);
       if (earlier) {
@@ -250,6 +256,10 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
     const body = blockBody.parse(request.body ?? {});
     const result = await withBlindShortage(() => backend.transaction(session.scope, async (tx) => {
       const visible = await visibility(request, session, 'workspace:data:write', tx);
+      // FIX-O14B: idem no bloqueio (depósito fora do alcance segue para o 404 do serviço, sem dizer nada da contagem).
+      if (visible(body.locationId)) {
+        refuseDuringBlindCount(await blindScopeFor(request, backend.blindCounts, tx, session.scope, [body.locationId.toLowerCase()]), body.locationId, [body.productId]);
+      }
       return blocks.block(tx, session.scope, session.actorId, {
         productId: body.productId, locationId: body.locationId, lotId: body.lotId ?? null, qtyMilli: body.qtyMilli, reason: body.reason,
       }, body.idempotencyKey, visible, auditOptions(request));

@@ -96,7 +96,9 @@ describe('FIX-O13A R2-M-01: nota que entrou por XML ANTES do confirm do recebime
     expect(await f.documentsOf('compra', draft.id)).toHaveLength(1);
   });
 
-  it('não seguram: outro fornecedor, nota fora da janela de 90 dias, nota ligada a recebimento manual (vínculo) e o recebimento cancelado', async () => {
+  // JUNÇÃO O14 (T-O13-03): o título agora diz só o que o corpo prova; o vínculo tem o `it` próprio abaixo e o recebimento
+  // cancelado ganhou o seu (a saída cancelPath do 409).
+  it('não seguram: outro fornecedor e nota fora da janela de 90 dias (dentro da janela, a mesma nota segura)', async () => {
     const f = await scenario();
     await f.xmlEntry();
     await expect(f.confirm(await f.inReview({ supplierPartyId: P.supplierB }))).resolves.toMatchObject({ replayed: false });
@@ -105,6 +107,22 @@ describe('FIX-O13A R2-M-01: nota que entrou por XML ANTES do confirm do recebime
     await expect(f.confirm(await f.inReview())).resolves.toMatchObject({ replayed: false });
     f.documents.update(XP.docCx, { issuedAt: '2027-03-01T12:00:00.000Z' });
     expect(await errorOf(f.confirm(await f.inReview()))).toMatchObject({ code: 'PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED' });
+  });
+
+  it('recebimento cancelado (a saída cancelPath do 409): cancela com a nota já entrada, não confirma mais (estado, não a nota) e nada entra nem nasce conta', async () => {
+    // A entrada por XML não tem "cancelado": o recebimento de origem xml nasce confirmado e só se corrige pela devolução de compra.
+    // O cancelado da regra é o recebimento MANUAL: é a saída que o 409 aponta quando a mercadoria já entrou pela nota.
+    const f = await scenario();
+    const draft = await f.inReview();
+    await f.xmlEntry();
+    expect(await errorOf(f.confirm(draft))).toMatchObject({ code: 'PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED', details: { cancelPath: `/api/purchases/receipts/${draft.id}/cancel` } });
+    const stockBefore = f.ledgerRepository.movements(PURCHASE_SCOPE).length;
+    expect(await f.receipts.cancel(f.ctx('comprador-1'), draft.id, 'A mercadoria já entrou pela nota (teste SINTETICO).')).toMatchObject({ status: 'cancelado' });
+    const again = await errorOf(f.confirm(draft));
+    expect(again).toMatchObject({ code: 'PURCHASE_RECEIPT_STATUS_INVALID', statusCode: 409 });
+    expect(again.details?.enteredNotes).toBeUndefined();
+    expect(f.ledgerRepository.movements(PURCHASE_SCOPE)).toHaveLength(stockBefore);
+    expect(await f.documentsOf('compra', draft.id)).toEqual([]);
   });
 
   it('recebimento manual aberto DEPOIS da entrada por XML é outra compra: a nota já tinha entrado e não segura o confirm', async () => {

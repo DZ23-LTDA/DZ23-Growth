@@ -62,10 +62,15 @@ export interface PurchaseReturnPreviewLine {
   receivedQtyMilli: number;
   alreadyReturnedQtyMilli: number;
   qtyMilli: number;
-  /** Disponível no depósito × lote da entrada agora (em mãos − reservado − bloqueado). */
-  availableQtyMilli: number;
-  /** A confirmação vai recusar (409 INVENTORY_INSUFFICIENT_STOCK) se nada mudar. */
-  insufficientStock: boolean;
+  /**
+   * Disponível no depósito × lote da entrada agora (em mãos − reservado − bloqueado). FIX-O14A (R3-M-01): ausente quando o produto
+   * está em contagem cega no depósito e quem pede não aprova inventário (`blindCount: true`).
+   */
+  availableQtyMilli?: number;
+  /** A confirmação vai recusar (409 INVENTORY_INSUFFICIENT_STOCK) se nada mudar. Ausente junto com `availableQtyMilli`. */
+  insufficientStock?: boolean;
+  /** FIX-O14A: a linha perdeu campos pela contagem cega (disponível e/ou estimados). */
+  blindCount?: true;
   /** Custo (só para quem vê custo, R-F5-08), ESTIMADO na posição de agora; fora do hash. */
   entryValueCents?: number;
   desiredValueCents?: number;
@@ -91,6 +96,8 @@ export interface PurchaseReturnPreview {
     estimatedSupplierCreditCents?: number;
   };
   fiscalNote: PurchaseReturnFiscalNote;
+  /** FIX-O14A (R3-M-01): alguma linha saiu sem número por contagem cega ativa (os totais estimados saem junto quando é na empresa). */
+  blindCountActive?: true;
 }
 
 export interface PurchaseReturnLine {

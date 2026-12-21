@@ -8,6 +8,7 @@ import { computeDivergences, estimateStockEffects } from '../receipts/receipt-ma
 import { purchaseFingerprint } from '../purchase-fingerprint.js';
 import { isOpenManualReceiptDbError } from '../payables/open-manual-receipts.js';
 import { isConcurrencyFailure } from '../purchases.errors.js';
+import { NO_BLIND_SCOPE, purchaseBlindScope } from '../purchase-blind-count.js';
 import { DEFAULT_FACTOR4, orderLineFor, suggestMatch } from './item-matching.js';
 import { readNfeItems } from './xml-items.js';
 import { buildXmlLines, xmlItemCosts, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
@@ -16,6 +17,7 @@ import { XmlEntryConflict } from './xml-entry.repository.js';
 
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { OpenManualReceiptStore } from '../payables/open-manual-receipts.js';
+import type { BlindScope } from '../purchase-blind-count.js';
 import type { PurchaseOrderRecord } from '../orders/order.types.js';
 import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { PurchaseReceiptService } from '../receipts/receipt.service.js';
@@ -108,8 +110,12 @@ export interface XmlEntryPreviewLine {
   icmsStCents?: number;
   /** Custo de aquisição INFORMADO (do XML, rateado): entra no hash. */
   costCents?: number;
-  /** Custo médio da empresa depois da entrada, ESTIMADO na posição de agora (fora do hash, R-F5-04). */
+  /**
+   * Custo médio da empresa depois da entrada, ESTIMADO na posição de agora (fora do hash, R-F5-04). FIX-O14A (R3-M-02): ausente
+   * quando o produto está em contagem cega e quem pede não aprova inventário (`blindCount: true`).
+   */
   estimatedAverageCost?: string;
+  blindCount?: true;
 }
 
 export interface XmlEntryPreview {
@@ -137,6 +143,8 @@ export interface XmlEntryPreview {
    */
   manualReceiptsInReview: Array<{ id: string; status: 'rascunho' | 'em_conferencia'; openedAt: string; purchaseOrderId: string | null }>;
   hiddenManualReceiptsInReview: number;
+  /** FIX-O14A (R3-M-02): alguma linha saiu sem o custo médio estimado por contagem cega ativa. */
+  blindCountActive?: true;
 }
 
 export interface XmlEntryConfirmResult {
@@ -190,6 +198,8 @@ type Prepared = {
   lotMissing: Set<string>;
   divergences: Divergence[];
   positions: Map<string, { qtyMilli: number; valueCents: number }>;
+  /** FIX-O14A (R3-M-02): o recorte da contagem cega de quem pede (só na prévia; o confirm não mostra o estimado). */
+  blind: BlindScope;
   previewHash: string;
   /** JUNCAO-O13: só na prévia (aviso; vazio na confirmação). */
   inReview: { visible: XmlEntryPreview['manualReceiptsInReview']; hidden: number };
@@ -388,6 +398,11 @@ export class PurchaseXmlEntryService<Tx = unknown> {
           ...(line ? { costCents: line.costCents, estimatedAverageCost: estimates.get(line.id) ?? '0.0000' } : {}),
         };
         if (!costVisible) for (const field of COST_FIELDS) delete row[field];
+        // FIX-O14A (R3-M-02): (V + c) / (Q + q) com o custo médio atual deixaria achar Q — o produto em contagem cega sai sem o estimado.
+        if (line && prepared.blind.hidesCompany(line.productId)) {
+          delete row.estimatedAverageCost;
+          row.blindCount = true;
+        }
         lines.push(row);
       }
     }
@@ -415,6 +430,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       previewHash: prepared.previewHash,
       manualReceiptsInReview: prepared.inReview.visible,
       hiddenManualReceiptsInReview: prepared.inReview.hidden,
+      ...(prepared.lines.some((line) => prepared.blind.hidesCompany(line.productId)) ? { blindCountActive: true as const } : {}),
     };
   }
 
@@ -534,9 +550,11 @@ export class PurchaseXmlEntryService<Tx = unknown> {
         supplierPartyId: supplier.partyId, locationId: location.id, header: parsed.header, lines, unmatchedItems: unmatched, divergences,
       });
       const inReview = mode === 'preview' ? await this.manualReceiptsInReview(tx, ctx, document.id, order?.id ?? null) : { visible: [], hidden: 0 };
+      // FIX-O14A (R3-M-02): lido na mesma transação da posição (falha fechada sem a porta: tudo oculto para quem não aprova).
+      const blind = mode === 'preview' ? await purchaseBlindScope(tx, ctx, receipts.backend.blindCounts) : NO_BLIND_SCOPE;
       return {
         document, xmlSha256: document.xmlFile!.sha256, items: parsed.items, header: parsed.header, supplier, order, location, receiptId, suggestions, choices, lines,
-        unmatched, lotMissing, divergences, positions, previewHash, inReview,
+        unmatched, lotMissing, divergences, positions, previewHash, inReview, blind,
       };
     });
   }

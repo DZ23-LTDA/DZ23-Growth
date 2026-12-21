@@ -19,7 +19,8 @@ import type { EnsuredPayable, ReceiptPayableBackend } from './receipt-payable.se
  *   `ensurePayable` → a conta a pagar (uma por recebimento, uma por nota);
  *   `afterConfirm`  → o último custo de compra e o alerta de alta (todo recebimento confirmado);
  *   `openNotePayables` → FIX-O11A: as notas com conta da F4 em aberto para o recebimento manual (o confirm recusa);
- *   `enteredNotes`     → FIX-O13A: as notas do fornecedor que já entraram por XML (o confirm do recebimento manual recusa).
+ *   `enteredNotes`     → FIX-O13A: as notas do fornecedor que já entraram por XML (o confirm do recebimento manual recusa);
+ *   `enteredNotesBefore` → FIX-O14A: as que entraram por XML ANTES da abertura do recebimento manual (só aviso na prévia).
  * Junção (`app.ts`): a MESMA porta vai para `purchaseReceipts.payable` e `purchaseXmlEntry.payable`.
  * FIX-O12C (T-O11-09): a loja `openReceipts` é OBRIGATÓRIA — sem ela a guarda "uma conta por compra" do caminho inverso
  * ficava desligada em silêncio (`[]`). Montar a porta sem a loja é erro de configuração (falha fechada, na montagem).
@@ -57,6 +58,12 @@ export class PurchaseReceiptEffects<Tx = unknown> implements ReceiptPayablePort<
   async enteredNotes(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; purchaseOrderId: string | null; openedAt: string; at: string }):
     Promise<ReceiptEnteredNote[]> {
     return this.openReceipts.enteredNotesFor(tx, scope, input, { lock: true });
+  }
+
+  /** FIX-O14A (R3-B-01): o aviso da prévia do recebimento manual (notas que entraram por XML antes da abertura), sem trava. */
+  async enteredNotesBefore(tx: Tx, scope: PurchaseScope, input: { receiptId: string; supplierPartyId: string; purchaseOrderId: string | null; openedAt: string; at: string }):
+    Promise<ReceiptEnteredNote[]> {
+    return this.openReceipts.enteredNotesBeforeFor ? this.openReceipts.enteredNotesBeforeFor(tx, scope, input) : [];
   }
 }
 

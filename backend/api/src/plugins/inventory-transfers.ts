@@ -5,7 +5,7 @@ import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-wr
 import { successResponse } from '../core/responses.js';
 import { INVENTORY_LEDGER_ERROR_CODES, canViewInventoryCost, inventoryLedgerErrorStatus } from '../inventory/ledger/index.js';
 import { INVENTORY_TRANSFER_ERROR_CODES, InventoryTransferService, inventoryTransferErrorStatus, postgresTransferBackend } from '../inventory/transfers/index.js';
-import { blindPreviewLine, blindScopeFor, withBlindShortage } from './inventory-blind-count.js';
+import { blindPreviewLine, blindScopeFor, blindWriteGuard, withBlindShortage } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -102,6 +102,9 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
   'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY), ou a unidade está fora do seu acesso');
 const E404 = errorEnvelope(404, codesWith(404), 'Transferência, depósito, produto ou lote não encontrado nesta empresa (ou de unidade fora do seu acesso)');
 const E409 = errorEnvelope(409, codesWith(409), 'Conflito (saldo insuficiente, estado, prévia velha, chave reusada, depósito inativo, concorrência)');
+// JUNÇÃO O14 (FIX-O14B, Ruling R-O14B-01): a escrita manual de quem não aprova inventário é recusada antes de gravar durante a contagem cega.
+const E409_BLIND_WRITE = errorEnvelope(409, [...codesWith(409), 'INVENTORY_COUNT_IN_PROGRESS'],
+  'Conflito (saldo insuficiente, estado, prévia velha, chave reusada, depósito inativo, concorrência); ou INVENTORY_COUNT_IN_PROGRESS (contagem cega do produto no depósito, para quem não aprova inventário: nada é gravado; details { locationId, productIds, blindCount: true }, sem número)');
 const E422 = errorEnvelope(422, codesWith(422), 'Regra da transferência (mesmo depósito, linhas, lote, quantidade)');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha de auditoria não respondeu; nada foi gravado');
 const security = [{ bearerAuth: [] }];
@@ -125,8 +128,8 @@ const schemas = {
   },
   complete: {
     tags, security, params, summary: 'Conclui a transferência',
-    description: 'Corpo { idempotencyKey, previewHash }. Saída e entrada na MESMA transação, pelo mesmo valor; lote e validade acompanham; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true.',
-    response: write,
+    description: 'Corpo { idempotencyKey, previewHash }. Saída e entrada na MESMA transação, pelo mesmo valor; lote e validade acompanham; sem saldo, 409 e nada é gravado. Exige estoque: criar. FIX-O13B (R2-M-02, contagem cega): para quem não aprova inventário, o 409 INVENTORY_INSUFFICIENT_STOCK/INVENTORY_LOT_EXPIRED de produto em contagem cega vem com mensagem genérica e details sem availableQtyMilli/expiredQtyMilli, com blindCount: true. FIX-O14B (R3-B-03, Ruling R-O14B-01): com contagem cega ativa (aberta, contando ou em revisão) do produto no depósito de origem ou de destino, quem não aprova inventário recebe 409 INVENTORY_COUNT_IN_PROGRESS ANTES de gravar (mensagem pt-BR: a operação fica parada até a contagem terminar; esperar ou pedir a quem aprova o inventário; details { locationId, productIds, blindCount: true }, sem número nenhum). Quem aprova inventário e o dono seguem normalmente.',
+    response: { ...write, 409: E409_BLIND_WRITE },
   },
   cancel: { tags, security, params, summary: 'Cancela o rascunho', description: 'Corpo { reason, idempotencyKey? }. Só rascunho. Exige estoque: excluir.', response: write },
 } as const;
@@ -242,7 +245,9 @@ export async function registerInventoryTransferRoutes(app: FastifyInstance, depe
     const body = completeBody.parse(request.body ?? {});
     const canCost = await costVisible(request, 'create');
     const { visible } = await visibility(request, session, 'workspace:data:write');
-    const result = await withBlindShortage(() => service.complete(contextOf(request, session), id, { previewHash: body.previewHash, idempotencyKey: body.idempotencyKey }, { visible }),
+    // FIX-O14B (R3-B-03, Ruling R-O14B-01): produto em contagem cega na origem ou no destino → quem não aprova não conclui.
+    const beforePost = blindWriteGuard(request, backend.blindCounts, session.scope);
+    const result = await withBlindShortage(() => service.complete(contextOf(request, session), id, { previewHash: body.previewHash, idempotencyKey: body.idempotencyKey }, { visible, beforePost }),
       () => blindOf(request, session));
     return reply.status(result.replayed ? 200 : 201).send(successResponse({
       transfer: transferView(result.transfer, canCost),

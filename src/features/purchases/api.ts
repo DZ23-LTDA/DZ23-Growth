@@ -292,6 +292,23 @@ export interface ReceiptStockEffect {
   valueCents?: number;
   /** Custo médio da empresa depois da entrada, ESTIMADO na posição de agora ("11.0000"); o real vem na confirmação. */
   estimatedAverageCost?: string;
+  /** FIX-O14A (R3-M-02): o produto está em contagem cega e o seu perfil não aprova inventário — o servidor omitiu o custo médio estimado. */
+  blindCount?: true;
+}
+
+/**
+ * FIX-O14A (R3-B-01): nota do mesmo fornecedor que JÁ entrou no estoque pela entrada por XML ANTES de este recebimento manual ser
+ * aberto. Só aviso (o servidor não recusa): confirmar pode dar a mesma mercadoria e a mesma conta duas vezes. `receiptId` ausente:
+ * o recebimento da nota está fora do que o seu perfil vê.
+ */
+export interface EnteredNoteBefore {
+  id: string;
+  accessKey: string;
+  issuedAt: string | null;
+  enteredBy: "entrada_xml";
+  receiptId?: string | null;
+  purchaseOrderId?: string | null;
+  totalCents?: number;
 }
 
 export interface ReceiptPreview {
@@ -301,6 +318,12 @@ export interface ReceiptPreview {
   costVisible: boolean;
   pendingDivergenceIds: string[];
   canAcceptDivergences: boolean;
+  /** FIX-O14A (R3-M-02): alguma linha veio sem o custo médio estimado por contagem cega. */
+  blindCountActive?: true;
+  /** FIX-O14A (R3-B-01): aviso do servidor, fora do hash. Ausente em servidor antigo ou quando não se aplica. */
+  enteredNotesBefore?: EnteredNoteBefore[];
+  /** Notas do aviso cujo recebimento/pedido está fora do que o seu perfil vê. */
+  hiddenEnteredNotesBefore?: number;
 }
 
 export interface ConfirmedMovement {
@@ -312,6 +335,8 @@ export interface ConfirmedMovement {
   valueCents?: number;
   /** Custo médio REAL depois da entrada (null na repetição). */
   averageUnitCost?: string | null;
+  /** FIX-O14A: produto em contagem cega — o servidor omitiu a posição e o custo médio da empresa. */
+  blindCount?: true;
 }
 
 export interface ReceiptConfirmResult {
@@ -358,6 +383,8 @@ export interface XmlPreviewLine {
   lotMissing: boolean;
   costCents?: number;
   estimatedAverageCost?: string;
+  /** FIX-O14A (R3-M-02): produto em contagem cega — sem o custo médio estimado. */
+  blindCount?: true;
 }
 
 export interface XmlEntryPreview {
@@ -382,6 +409,8 @@ export interface XmlEntryPreview {
    */
   manualReceiptsInReview?: ManualReceiptInReview[];
   hiddenManualReceiptsInReview?: number;
+  /** FIX-O14A (R3-M-02): alguma linha veio sem o custo médio estimado por contagem cega. */
+  blindCountActive?: true;
 }
 
 export interface ManualReceiptInReview { id: string; status: "rascunho" | "em_conferencia"; openedAt: string; purchaseOrderId: string | null }
@@ -421,8 +450,11 @@ export interface ReturnPreviewLine {
   receivedQtyMilli: number;
   alreadyReturnedQtyMilli: number;
   qtyMilli: number;
-  availableQtyMilli: number;
-  insufficientStock: boolean;
+  /** FIX-O14A (R3-M-01): ausentes quando o produto está em contagem cega no depósito e o seu perfil não aprova inventário. */
+  availableQtyMilli?: number;
+  insufficientStock?: boolean;
+  /** FIX-O14A: a linha veio sem o disponível e/ou sem os estimados por contagem cega. */
+  blindCount?: true;
   entryValueCents?: number;
   desiredValueCents?: number;
   estimatedValueCents?: number;
@@ -441,6 +473,8 @@ export interface ReturnPreview {
   estimatedCostDifferenceCents?: number;
   finance: { payableDocumentId: string | null; financeWired: boolean; estimatedAbatementCents?: number; estimatedSupplierCreditCents?: number };
   fiscalNote: FiscalNotePending;
+  /** FIX-O14A (R3-M-01): alguma linha veio sem número por contagem cega (os totais estimados saem junto). */
+  blindCountActive?: true;
 }
 
 export interface PurchaseReturn {

@@ -15,8 +15,10 @@ import {
   serviceOrderErrorStatus,
 } from '../service-orders/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { blindScopeFrom, postgresBlindScopeSource, withBlindShortage } from './inventory-blind-count.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { BlindScopeSource } from './inventory-blind-count.js';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type {
@@ -63,6 +65,12 @@ export type ServiceOrderPluginDependencies = {
   /** Trilha. Padrão: `app.auditTrail`. Sem trilha, a escrita é recusada (503). */
   audit?: AuditSink;
   logger?: ServiceOrderLogger;
+  /**
+   * FIX-O14B (R3-B-02): contagens cegas ativas para o 409 da peça (reserva na execução, baixa na conclusão) de quem não aprova
+   * inventário vir sem o disponível. Padrão: Postgres; com `backend` injetado e sem esta porta, quem não aprova recebe o 409
+   * sempre genérico (falha fechada).
+   */
+  blindScope?: BlindScopeSource;
 };
 
 class ServiceOrderValidationError extends Error {
@@ -352,6 +360,14 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     logger: dependencies.logger ?? { warn: (payload, message) => app.log.warn(payload, message) },
   });
   const sink = dependencies.audit ?? auditSinkOf(app);
+  /**
+   * FIX-O14B (R3-B-02): a peça da OS reserva na execução e baixa na conclusão (ganchos do estoque, na transação da OS). O 409 de
+   * falta de quem não aprova inventário, com o produto em contagem cega, vem como o da FIX-O13B: mesmo código, mensagem
+   * genérica, sem o disponível. A OS segue funcionando (Ruling R-O10C: fora da recusa do R-O14B-01).
+   */
+  const blindSource = dependencies.blindScope ?? (dependencies.backend ? undefined : postgresBlindScopeSource(app.database));
+  const hidingStock = <T>(request: FastifyRequest, work: () => Promise<T>): Promise<T> =>
+    withBlindShortage(work, () => blindScopeFrom(blindSource, request, resolveWorkspaceRecordScope(request.membershipContext)));
 
   const contextOf = async (request: FastifyRequest, action: AccessAction): Promise<ServiceOrderContext> => {
     const session = sessionOf(request, action === 'view' ? 'workspace:data:read' : 'workspace:data:write');
@@ -435,7 +451,8 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
   app.patch('/api/service-orders/:id', { schema: schema('Editar ordem de serviço', 'Só até a execução, com expectedVersion (versão velha → 409 SERVICE_ORDER_CONCURRENT_UPDATE).', ERRORS.update), preValidation: gate('service_orders', 'edit') }, async (request) => {
     const { id } = parse(idParams, request.params);
     const { expectedVersion, ...patch } = parse(patchBody, request.body);
-    return successResponse({ order: await module.orders.update(await contextOf(request, 'edit'), id, patch, expectedVersion) }, request.id);
+    const ctx = await contextOf(request, 'edit');
+    return successResponse({ order: await hidingStock(request, () => module.orders.update(ctx, id, patch, expectedVersion)) }, request.id);
   });
 
   app.get('/api/service-orders/:id/events', { schema: schema('Linha do tempo da ordem de serviço', 'Eventos em ordem (seq).', ERRORS.events), preValidation: gate('service_orders', 'view') }, async (request) => {
@@ -447,13 +464,15 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
   app.post('/api/service-orders/:id/transition', { schema: schema('Mudar o estado da ordem de serviço', 'agendada, em_execucao, aguardando_aceite, concluida (com aceite, se a empresa exigir) ou voltar para execução com motivo.', ERRORS.transition), preValidation: gate('service_orders', 'edit') }, async (request) => {
     const { id } = parse(idParams, request.params);
     const { to, ...input } = parse(transitionBody, request.body);
-    return successResponse(await module.orders.transition(await contextOf(request, 'edit'), id, to, input), request.id);
+    const ctx = await contextOf(request, 'edit');
+    return successResponse(await hidingStock(request, () => module.orders.transition(ctx, id, to, input)), request.id);
   });
 
   app.post('/api/service-orders/:id/cancel', { schema: schema('Cancelar ordem de serviço', 'Com motivo (3–500). Exige ordens de serviço: excluir.', ERRORS.cancel), preValidation: gate('service_orders', 'delete') }, async (request) => {
     const { id } = parse(idParams, request.params);
     const body = parse(cancelBody, request.body);
-    return successResponse(await module.orders.cancel(await contextOf(request, 'delete'), id, body), request.id);
+    const ctx = await contextOf(request, 'delete');
+    return successResponse(await hidingStock(request, () => module.orders.cancel(ctx, id, body)), request.id);
   });
 
   app.put('/api/service-orders/:id/checklist', { schema: schema('Responder o checklist', 'Respostas pelo tipo de cada item do modelo; só até a execução.', ERRORS.checklist), preValidation: gate('service_orders', 'edit') }, async (request) => {
@@ -492,10 +511,11 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
   app.post('/api/service-orders/:id/acceptance', { bodyLimit: 2 * 1024 * 1024, config: ACCEPTANCE_RATE_LIMIT, schema: schema('Aceite do cliente', 'Nome, CPF/CNPJ opcional (com dígito verificador), traço PNG (até 512 KiB, base64) ou nome digitado, e o SHA-256 do resumo. Conclui a OS. Até 10 por minuto.', ERRORS.accept), preValidation: gate('service_orders', 'edit') }, async (request) => {
     const { id } = parse(idParams, request.params);
     const body = parse(acceptanceBody, request.body);
-    return successResponse(await module.acceptance.accept(await contextOf(request, 'edit'), id, {
+    const ctx = await contextOf(request, 'edit');
+    return successResponse(await hidingStock(request, () => module.acceptance.accept(ctx, id, {
       signerName: body.signerName, signerDocument: body.signerDocument ?? null, contentSha256: body.contentSha256,
       ...(body.signaturePngBase64 ? { signaturePng: decodeBase64(body.signaturePngBase64) } : {}),
       ...(body.idempotencyKey ? { idempotencyKey: body.idempotencyKey } : {}),
-    }), request.id);
+    })), request.id);
   });
 }

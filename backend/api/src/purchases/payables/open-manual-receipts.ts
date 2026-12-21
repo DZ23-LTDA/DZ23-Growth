@@ -98,6 +98,13 @@ export interface OpenManualReceiptStore<Tx> {
    */
   enteredNotesFor(tx: Tx, scope: PurchaseScope, input: EnteredNotesInput, options?: { lock?: boolean }): Promise<EnteredNote[]>;
   /**
+   * FIX-O14A (R3-B-01, só aviso da prévia do recebimento manual): o COMPLEMENTO de `enteredNotesFor` — as notas do fornecedor que
+   * entraram por XML ANTES (ou junto) da abertura do recebimento manual (o recebimento de origem xml nasceu até `openedAt`). Mesma
+   * janela de 90 dias, mesmo fornecedor, mesma regra do pedido e do "outra compra". O confirm NÃO recusa por elas ("aberto depois
+   * é outra compra", decisão da FIX-O13A); a tela avisa. Leitura sem trava. Mais antigas primeiro.
+   */
+  enteredNotesBeforeFor?(tx: Tx, scope: PurchaseScope, input: EnteredNotesInput): Promise<EnteredNote[]>;
+  /**
    * JUNCAO-O13 (sugestão (b) da R2-M-01, só aviso): os recebimentos manuais AINDA ABERTOS (rascunho ou em conferência, sem nota)
    * do fornecedor emitente da nota — se a nota entrar por XML agora, o confirm deles passa a recusar (409
    * PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED). Mesma regra de `enteredNotesFor` lida do lado da nota: emitida até 90 dias antes ou
@@ -221,6 +228,15 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
   }
 
   async enteredNotesFor(tx: DatabaseTransaction, scope: PurchaseScope, input: EnteredNotesInput, options: { lock?: boolean } = {}): Promise<EnteredNote[]> {
+    return this.enteredNotesSide(tx, scope, input, 'after', options);
+  }
+
+  async enteredNotesBeforeFor(tx: DatabaseTransaction, scope: PurchaseScope, input: EnteredNotesInput): Promise<EnteredNote[]> {
+    return this.enteredNotesSide(tx, scope, input, 'before', {});
+  }
+
+  /** `after`: entrada por XML DEPOIS da abertura (segura o confirm); `before`: até a abertura (só aviso, sem trava). */
+  private async enteredNotesSide(tx: DatabaseTransaction, scope: PurchaseScope, input: EnteredNotesInput, side: 'after' | 'before', options: { lock?: boolean }): Promise<EnteredNote[]> {
     if (!UUID.test(input.receiptId) || !UUID.test(input.supplierPartyId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return [];
     if (input.purchaseOrderId !== null && !UUID.test(input.purchaseOrderId)) return [];
     if (Number.isNaN(Date.parse(input.openedAt))) return [];
@@ -245,7 +261,7 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
           ON e.tenant_id = d.tenant_key AND e.company_id = d.company_key AND e.received_fiscal_document_id = d.id AND e.kind = 'entrada_xml'
         JOIN public.purchase_receipts AS xr ON xr.tenant_id = e.tenant_id AND xr.company_id = e.company_id AND xr.id = e.receipt_id
         ${window}
-         AND xr.created_at > ${input.openedAt}::timestamptz
+         ${side === 'after' ? sql`AND xr.created_at > ${input.openedAt}::timestamptz` : sql`AND xr.created_at <= ${input.openedAt}::timestamptz`}
          AND NOT EXISTS (SELECT 1 FROM public.purchase_note_receipt_dismissals AS n
                           WHERE n.tenant_id = ${scope.tenantId} AND n.company_id = ${scope.companyId} AND n.received_fiscal_document_id = d.id
                             AND n.receipt_id = ${input.receiptId}::uuid)
@@ -369,6 +385,14 @@ export class InMemoryOpenManualReceiptStore implements OpenManualReceiptStore<un
   }
 
   async enteredNotesFor(_tx: unknown, scope: PurchaseScope, input: EnteredNotesInput): Promise<EnteredNote[]> {
+    return this.enteredNotesSide(scope, input, 'after');
+  }
+
+  async enteredNotesBeforeFor(_tx: unknown, scope: PurchaseScope, input: EnteredNotesInput): Promise<EnteredNote[]> {
+    return this.enteredNotesSide(scope, input, 'before');
+  }
+
+  private async enteredNotesSide(scope: PurchaseScope, input: EnteredNotesInput, side: 'after' | 'before'): Promise<EnteredNote[]> {
     if (!this.sources.enteredNotes) return [];
     const supplier = ((await this.sources.partyDocument(scope, input.supplierPartyId)) ?? '').toUpperCase();
     if (supplier === '') return [];
@@ -378,7 +402,7 @@ export class InMemoryOpenManualReceiptStore implements OpenManualReceiptStore<un
     for (const note of await this.sources.enteredNotes(scope)) {
       if (note.emitterCnpj.toUpperCase() !== supplier) continue;
       if (input.purchaseOrderId !== null && note.purchaseOrderId !== null) continue;
-      if (Date.parse(note.enteredAt) <= Date.parse(input.openedAt)) continue;
+      if ((Date.parse(note.enteredAt) <= Date.parse(input.openedAt)) === (side === 'after')) continue;
       const reference = note.issuedAt ? Date.parse(note.issuedAt) : now;
       if (at < reference - WINDOW_MS || at > reference + WINDOW_MS) continue;
       if (this.dismissals.has(`${scopeKey(scope)}\u0000${note.id}\u0000${input.receiptId}`)) continue;

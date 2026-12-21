@@ -4,6 +4,8 @@ import { MAX_QTY_MILLI } from '../../../../shared/src/quantity.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { availabilityKey, canViewInventoryCost, withoutCostFields } from '../../inventory/ledger/index.js';
+import { withBlindShortage } from '../../plugins/inventory-blind-count.js';
+import { hideBlindFields, purchaseBlindScope } from '../purchase-blind-count.js';
 import { purchaseViewIsOwnOnly } from '../purchase-access.js';
 import { purchaseFingerprint } from '../purchase-fingerprint.js';
 import { isConcurrencyFailure } from '../purchases.errors.js';
@@ -192,8 +194,12 @@ export class PurchaseReturnService<Tx = unknown> {
         positions.set(productId, { qtyMilli: position.qtyMilli, valueCents: position.valueCents });
       }
       const costVisible = canViewInventoryCost(ctx.access);
+      // FIX-O14A (R3-M-01): lido DEPOIS do 404 (prepare) — recebimento fora do alcance nunca revela nada da contagem.
+      const blind = await purchaseBlindScope(tx, ctx, this.backend.receipts.blindCounts);
       let estimatedValue = 0;
       let estimatedDifference = 0;
+      let companyHidden = false;
+      let locationHidden = false;
       const previewLines = items.map((item): PurchaseReturnPreviewLine => {
         const line = item.receiptLine;
         const availableQtyMilli = Math.max(0, available.get(availabilityKey(line.productId, receipt.locationId, line.lotId)) ?? 0);
@@ -210,14 +216,24 @@ export class PurchaseReturnService<Tx = unknown> {
         }
         estimatedValue += value;
         estimatedDifference += desired - value;
-        return {
+        const shown: PurchaseReturnPreviewLine = {
           receiptLineId: line.id, productId: line.productId, lotId: line.lotId, receivedQtyMilli: line.stockQtyMilli, alreadyReturnedQtyMilli: item.returned.qtyMilli,
           qtyMilli: item.input.qtyMilli, availableQtyMilli, insufficientStock: availableQtyMilli < item.input.qtyMilli,
           ...(costVisible ? { entryValueCents: line.costCents, desiredValueCents: desired, estimatedValueCents: value, estimatedCostDifferenceCents: desired - value } : {}),
         };
+        // FIX-O14A (R3-M-01): em contagem cega NO DEPÓSITO do recebimento → sem disponível e sem "insuficiente" (repetir a prévia
+        // mudando a quantidade acharia o número); em contagem na EMPRESA → sem os estimados, que vêm da posição (mesma regra de
+        // `blindPreviewLine` do estoque). O previewHash não muda: nenhum destes campos entra nele.
+        const atLocation = blind.hides(receipt.locationId, line.productId);
+        const atCompany = blind.hidesCompany(line.productId);
+        locationHidden ||= atLocation;
+        companyHidden ||= atCompany;
+        return hideBlindFields(shown, atLocation || atCompany, [...(atLocation ? ['availableQtyMilli', 'insufficientStock'] as const : []),
+          ...(atCompany ? ['estimatedValueCents', 'estimatedCostDifferenceCents'] as const : [])]);
       });
       const finance: PurchaseReturnPreview['finance'] = { payableDocumentId: receipt.payableDocumentId, financeWired: this.finance !== undefined };
-      if (this.finance && costVisible) {
+      // FIX-O14A: os totais estimados (valor, diferença, abatimento e crédito) somam os estimados das linhas — saem junto.
+      if (this.finance && costVisible && !companyHidden) {
         const open = receipt.payableDocumentId ? await this.finance.openCents(tx, scope, receipt.payableDocumentId) : 0;
         const abatement = Math.min(estimatedValue, open);
         finance.estimatedAbatementCents = abatement;
@@ -225,7 +241,8 @@ export class PurchaseReturnService<Tx = unknown> {
       }
       return {
         receiptId: receipt.id, supplierPartyId: receipt.supplierPartyId, locationId: receipt.locationId, businessUnitId: receipt.businessUnitId, lines: previewLines, previewHash,
-        costVisible, ...(costVisible ? { estimatedValueCents: estimatedValue, estimatedCostDifferenceCents: estimatedDifference } : {}), finance, fiscalNote: fiscalNote(),
+        costVisible, ...(costVisible && !companyHidden ? { estimatedValueCents: estimatedValue, estimatedCostDifferenceCents: estimatedDifference } : {}), finance, fiscalNote: fiscalNote(),
+        ...(locationHidden || companyHidden ? { blindCountActive: true as const } : {}),
       };
     });
   }
@@ -247,6 +264,16 @@ export class PurchaseReturnService<Tx = unknown> {
     }
     const fingerprint = purchaseFingerprint({ kind: 'purchase-return-confirm:v1', receiptId, lines, reason, previewHash: input.previewHash });
     const scope = scopeOf(ctx.scope);
+    // FIX-O14A (R3-M-01, por coerência com o estoque): o 409 INVENTORY_INSUFFICIENT_STOCK do razão leva o disponível; para quem não
+    // aprova inventário, com o produto em contagem cega, sai o mesmo código sem o número (o recorte é lido numa transação nova:
+    // a da escrita já desfez tudo).
+    return withBlindShortage(() => this.confirmWork(ctx, { receiptId, lines, key, reason, fingerprint, previewHash: input.previewHash, scope }),
+      () => this.run(ctx.scope, (tx) => purchaseBlindScope(tx, ctx, this.backend.receipts.blindCounts)));
+  }
+
+  private confirmWork(ctx: PurchaseActorContext, input: { receiptId: string; lines: PurchaseReturnLineInput[]; key: string; reason: string | null; fingerprint: string;
+    previewHash: string; scope: PurchaseScope }): Promise<PurchaseReturnConfirmResult> {
+    const { receiptId, lines, key, reason, fingerprint, scope } = input;
     return this.run(ctx.scope, async (tx) => {
       const existing = await this.backend.returns.findByIdempotencyKey(tx, ctx.scope, key, ctx.actorId);
       if (existing) return this.replay(ctx, existing, fingerprint);

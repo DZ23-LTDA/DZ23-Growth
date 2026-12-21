@@ -4,7 +4,6 @@ import { AccessDeniedError, accessDeniedMessage } from '../../access-control/req
 import { expandKitComponents, isInventoryLedgerError } from '../../inventory/ledger/index.js';
 import { buildPosOutboxEffectKey } from '../pos.integration-outbox.js';
 import {
-  POS_SALE_CLIENT_NOT_FOUND_MESSAGE,
   SaleV2Error,
   SaleV2Service,
   canonicalJson,
@@ -122,6 +121,8 @@ interface Prepared {
   roundedToZero: RoundedToZeroComponent[];
   missing: string[];
   conflicts: OfflineConflict[];
+  /** FIX-O14C: o cliente que vale na venda (nulo = consumidor final ou cliente que não existe mais nesta empresa). */
+  clientId: string | null;
   businessSoldAt: string;
   inventoryKey: string;
   financeKey: string;
@@ -290,9 +291,9 @@ export class OfflineSyncService<Tx = unknown> {
       if (prior.fingerprint !== null && prior.fingerprint !== envelope.fingerprint) return refuse('POS_IDEMPOTENCY_CONFLICT', undefined, where);
       return this.linkExisting(ctx, envelope, prior.saleId, { terminalId: terminal.id, shift });
     }
-    // FIX-O13C (H-01): texto livre ou pessoa de fora da empresa no cliente → recusada GUARDADA com o motivo (o corpo fica no servidor
-    // para o gerente decidir; nada some). Nunca grava nome ou documento em pos_sales.client_id.
-    if (!clientKnown) return refuse('POS_SALE_INVALID', POS_SALE_CLIENT_NOT_FOUND_MESSAGE, where);
+    // FIX-O14C (R3-B-04): a venda offline já foi paga no aparelho; cliente que não existe mais (excluído, mesclado, de outra empresa
+    // ou texto livre) NÃO derruba a venda: entra sem cliente, com o aviso `cliente_removido`. O texto digitado nunca é gravado (nem em
+    // pos_sales.client_id, nem no corpo guardado, nem no aviso). A venda ONLINE continua 422 (o caixa limpa o cliente).
     let totals: ReturnType<typeof computeSaleTotals>;
     let payments: ReturnType<typeof checkPayments>;
     try {
@@ -312,16 +313,20 @@ export class OfflineSyncService<Tx = unknown> {
     }
     const businessSoldAt = this.businessSoldAt(envelope.soldAt, window);
     if (businessSoldAt !== envelope.soldAt) conflicts.push({ kind: 'relogio_divergente', declaredSoldAt: envelope.soldAt, businessSoldAt });
+    const declaredClient = normalizedClientId(input.clientId);
+    const clientDropped = declaredClient !== null && !clientKnown;
+    if (clientDropped) conflicts.push({ kind: 'cliente_removido' });
+    const stored: Envelope = clientDropped ? { ...envelope, payload: { ...envelope.payload, clientId: null } } : envelope;
     const saleId = randomUUID();
     const unit = shift.businessUnitId ?? undefined;
     const prepared: Prepared = {
       key, fingerprint: envelope.fingerprint, saleId, device, terminal, shift, totals, payments, lines: catalog.lines, physical: catalog.physical,
-      roundedToZero: catalog.roundedToZero(saleId), missing: catalog.missing, conflicts, businessSoldAt,
+      roundedToZero: catalog.roundedToZero(saleId), missing: catalog.missing, conflicts, businessSoldAt, clientId: clientDropped ? null : declaredClient,
       inventoryKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'inventory' }),
       financeKey: buildPosOutboxEffectKey({ ...ctx.scope, ...(unit ? { businessUnitId: unit } : {}), saleId, integration: 'finance' }),
     };
     try {
-      return await this.run(ctx.scope, (tx) => this.writeSale(tx, ctx, input, envelope, prepared));
+      return await this.run(ctx.scope, (tx) => this.writeSale(tx, ctx, input, stored, prepared));
     } catch (error) {
       if (error instanceof Refusal) return refuse(error.code, error.message, where);
       const refusal = businessRefusal(error);
@@ -376,7 +381,7 @@ export class OfflineSyncService<Tx = unknown> {
     const vendor = trimmed(input.vendor);
     await repository.insertSale(tx, scope, {
       id: prepared.saleId, shiftId: shift.id, terminalId: prepared.terminal.id, businessUnitId: saleUnit,
-      clientId: normalizedClientId(input.clientId), vendor, observations: trimmed(input.observations),
+      clientId: prepared.clientId, vendor, observations: trimmed(input.observations),
       subtotalCents: prepared.totals.subtotalCents, discountCents: prepared.totals.discountCents, totalCents: prepared.totals.totalCents,
       changeCents: prepared.payments.changeCents,
       items: prepared.lines.map(({ item, product, priceDivergenceCents }) => {
@@ -397,7 +402,7 @@ export class OfflineSyncService<Tx = unknown> {
     await effects.recordFinance(tx, {
       scope, businessUnitId: saleUnit, saleId: prepared.saleId, effectKey: prepared.financeKey,
       payments: prepared.payments.net.map((payment) => ({ method: payment.method, amount: reais(payment.amountCents) })),
-      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: normalizedClientId(input.clientId),
+      total: reais(prepared.totals.totalCents), actorId: ctx.actorId, clientId: prepared.clientId,
     });
     await repository.insertOutbox(tx, scope, [
       {
@@ -409,7 +414,7 @@ export class OfflineSyncService<Tx = unknown> {
           lowStockProductIds: [...new Set(posted.filter((movement) => movement.lowStock).map((movement) => movement.productId))],
         },
       },
-      { businessUnitId: saleUnit, saleId: prepared.saleId, integration: 'finance', effectKey: prepared.financeKey, payload: { origin: 'pdv', totalCents: prepared.totals.totalCents, clientId: normalizedClientId(input.clientId) } },
+      { businessUnitId: saleUnit, saleId: prepared.saleId, integration: 'finance', effectKey: prepared.financeKey, payload: { origin: 'pdv', totalCents: prepared.totals.totalCents, clientId: prepared.clientId } },
     ]);
     await repository.registerSalesSync(tx, scope, { saleId: prepared.saleId, action: 'espelhar', actorId: ctx.actorId, businessUnitId: saleUnit });
     await repository.finishClaim(tx, scope, claim.claimId, prepared.saleId);

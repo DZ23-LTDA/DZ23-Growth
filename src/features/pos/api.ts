@@ -228,7 +228,8 @@ export type OfflineConflict =
   | { kind: "preco"; productId: string; catalogCents: number; chargedCents: number; divergenceCents: number }
   | { kind: "estoque"; productIds: string[] }
   | { kind: "catalogo_ausente"; productIds: string[] }
-  | { kind: "relogio_divergente"; declaredSoldAt: string; businessSoldAt: string };
+  | { kind: "relogio_divergente"; declaredSoldAt: string; businessSoldAt: string }
+  | { kind: "cliente_removido" };
 
 export interface OfflineSaleView {
   id: string;

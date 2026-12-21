@@ -12,6 +12,7 @@ import { PurchaseError, isConcurrencyFailure } from '../purchases.errors.js';
 import { PurchaseRepositoryConflict } from '../orders/order.types.js';
 import { nextPurchaseOrderStatus } from '../orders/order-state.js';
 import { isNoteEnteredByXmlDbError, isOpenNotePayableDbError } from '../payables/open-manual-receipts.js';
+import { hideBlindFields, purchaseBlindScope } from '../purchase-blind-count.js';
 import {
   assertReceiptTotals, checkOrderReceiving, computeDivergences, computeReceiptLines, estimateStockEffects, receiptPreviewHash, shapeStockEffects,
 } from './receipt-math.js';
@@ -24,7 +25,7 @@ import type { PurchaseActorContext, PurchaseOrderStatus, PurchaseReadContext, Pu
 import type { ReceiptBackend } from './receipt.backend.js';
 import type {
   ConfirmedMovement, ConfirmedMovementView, ConfirmedReceipt, Divergence, PurchaseReceiptStatus, Receipt, ReceiptConfirmInput, ReceiptConfirmResult, ReceiptHeaderCosts, ReceiptLine, ReceiptLineInput,
-  ReceiptEnteredNote, ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
+  ReceiptEnteredNote, ReceiptEnteredNoteView, ReceiptOpenNotePayable, ReceiptPayablePort, ReceiptPreview, ReceiptRecord, ReceiptStartInput, XmlReceiptDraft,
 } from './receipt.types.js';
 
 /**
@@ -61,6 +62,8 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
 const LOT_PATTERN = /^[\p{L}\p{N}._/-]{1,60}$/u;
 const DEFAULT_LIMIT = 50;
 const ZERO_HEADER: ReceiptHeaderCosts = Object.freeze({ freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 });
+/** FIX-O14A: a posição da empresa depois da entrada (o que deixaria achar o saldo em contagem cega). */
+const BLIND_COMPANY_FIELDS = ['companyQtyMilli', 'companyValueCents', 'averageUnitCost'] as const;
 
 const invalid = (message: string, details?: Record<string, unknown>) => new PurchaseReceiptError('PURCHASE_RECEIPT_INVALID', message, details);
 const scopeOf = (scope: PurchaseScope): PurchaseScope => ({ tenantId: scope.tenantId, companyId: scope.companyId });
@@ -203,6 +206,36 @@ export class PurchaseReceiptService<Tx = unknown> {
     const order = await this.backend.purchases.orders.find(tx, ctx.scope, id);
     if (!order || !this.orderVisible(ctx, order)) throw new PurchaseError('PURCHASE_ORDER_NOT_FOUND');
     return order;
+  }
+
+  /**
+   * FIX-O14A (R3-B-05, R3-B-01): as notas que entraram por XML como a pessoa pode ver — a nota (chave de acesso, emissão) sempre;
+   * o recebimento de origem xml e o pedido da entrada SÓ quando ela os alcança (mesma regra do `get` e do pedido: unidade e "só os
+   * seus"); os demais vêm sem esses campos e são contados em `hidden` (como `manualReceiptsInReview` da prévia do XML).
+   */
+  private async enteredNotesView(tx: Tx, ctx: PurchaseReadContext, notes: readonly ReceiptEnteredNote[]): Promise<{ notes: ReceiptEnteredNoteView[]; hidden: number }> {
+    const receiptIds = notes.flatMap((note) => (note.receiptId ? [note.receiptId] : []));
+    const reachable = receiptIds.length > 0 ? await this.visibleByIds(tx, ctx, receiptIds) : new Set<string>();
+    const orders = new Map<string, boolean>();
+    for (const orderId of [...new Set(notes.flatMap((note) => (note.purchaseOrderId ? [note.purchaseOrderId] : [])))].sort()) {
+      const order = await this.backend.purchases.orders.find(tx, ctx.scope, orderId);
+      orders.set(orderId, order !== null && order !== undefined && this.orderVisible(ctx, order));
+    }
+    const costVisible = canViewInventoryCost(ctx.access);
+    let hidden = 0;
+    const shown = notes.map((note): ReceiptEnteredNoteView => {
+      const receiptVisible = note.receiptId !== null && reachable.has(note.receiptId);
+      const orderVisible = note.purchaseOrderId !== null && orders.get(note.purchaseOrderId) === true;
+      if ((note.receiptId !== null && !receiptVisible) || (note.purchaseOrderId !== null && !orderVisible)) hidden += 1;
+      return {
+        id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, enteredBy: 'entrada_xml',
+        // null continua null (não há o que esconder); o id fora do alcance some (e conta em `hidden`).
+        ...(note.receiptId === null || receiptVisible ? { receiptId: note.receiptId } : {}),
+        ...(note.purchaseOrderId === null || orderVisible ? { purchaseOrderId: note.purchaseOrderId } : {}),
+        ...(costVisible && note.totalCents !== null ? { totalCents: note.totalCents } : {}),
+      };
+    });
+    return { notes: shown, hidden };
   }
 
   private async run<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T> {
@@ -445,11 +478,12 @@ export class PurchaseReceiptService<Tx = unknown> {
       }
       // A entrada por XML é só inserção e trava a nota antes: com as notas travadas no T0, a leitura continua valendo.
       if (enteredLocked.entered.length > 0) {
-        const costVisible = canViewInventoryCost(ctx.access);
+        // FIX-O14A (R3-B-05): o recebimento e o pedido da entrada só para quem os alcança; os demais só contam (a nota segue listada).
+        const view = await this.enteredNotesView(tx, ctx, enteredLocked.entered);
         throw new PurchaseReceiptError('PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED', undefined, {
           receiptId: before.id,
-          enteredNotes: enteredLocked.entered.map((note) => ({ id: note.id, accessKey: note.accessKey, issuedAt: note.issuedAt, enteredBy: 'entrada_xml',
-            receiptId: note.receiptId, purchaseOrderId: note.purchaseOrderId, ...(costVisible && note.totalCents !== null ? { totalCents: note.totalCents } : {}) })),
+          enteredNotes: view.notes,
+          hiddenEnteredNoteRefs: view.hidden,
           cancelPath: `/api/purchases/receipts/${before.id}/cancel`, dismissPath: '/api/purchases/receipt-note-dismissals',
         });
       }
@@ -546,6 +580,9 @@ export class PurchaseReceiptService<Tx = unknown> {
     }
     // F5-C4: depois da conta, o último custo de compra (todo recebimento confirmado, com ou sem conta nova).
     if (this.payable?.afterConfirm) await this.payable.afterConfirm(tx, ctx, confirmedFor());
+    // FIX-O14A (vizinho do R3-M-02): a posição da EMPRESA depois da entrada (quantidade, valor e custo médio) dá o saldo de antes
+    // (Q = depois − entrada). Produto em contagem cega em qualquer depósito, para quem não aprova inventário: sem esses campos.
+    const blind = await purchaseBlindScope(tx, ctx, this.backend.blindCounts);
     return {
       receipt: toView(confirmed),
       orderStatus,
@@ -554,7 +591,7 @@ export class PurchaseReceiptService<Tx = unknown> {
         lineId: before.lines[index]!.id, movementId: movement.id, productId: movement.productId, lotId: movement.lotId, qtyMilli: movement.qtyMilli,
         valueCents: movement.valueCents, companyQtyMilli: movement.resulting.companyQtyMilli, companyValueCents: movement.resulting.companyValueCents,
         averageUnitCost: averageUnitCostDisplay({ qtyMilli: movement.resulting.companyQtyMilli, valueCents: movement.resulting.companyValueCents }),
-      })), canViewInventoryCost(ctx.access)),
+      })), canViewInventoryCost(ctx.access)).map((movement) => hideBlindFields(movement, blind.hidesCompany(movement.productId), BLIND_COMPANY_FIELDS)),
     };
   }
 
@@ -731,13 +768,38 @@ export class PurchaseReceiptService<Tx = unknown> {
         positions.set(productId, { qtyMilli: position.qtyMilli, valueCents: position.valueCents });
       }
       const costVisible = canViewInventoryCost(ctx.access);
-      const effects = shapeStockEffects(estimateStockEffects(receipt.lines, positions), costVisible) as ReceiptPreview['stockEffects'];
+      // FIX-O14A (R3-M-02): o custo médio ESTIMADO é (V + c) / (Q + q) sobre a posição da empresa — com o custo médio atual (ou
+      // duas linhas do mesmo produto) dá para achar Q. Produto em contagem cega em qualquer depósito, para quem não aprova
+      // inventário: a linha sai sem o estimado (`blindCount: true`). O previewHash não muda (o estimado já está fora dele).
+      const blind = await purchaseBlindScope(tx, ctx, this.backend.blindCounts);
+      const shaped = shapeStockEffects(estimateStockEffects(receipt.lines, positions), costVisible);
+      const effects = shaped.map((effect) => hideBlindFields(effect, blind.hidesCompany(effect.productId), ['estimatedAverageCost'])) as ReceiptPreview['stockEffects'];
+      const blindCountActive = receipt.lines.some((line) => blind.hidesCompany(line.productId));
+      const warning = await this.enteredNotesBefore(tx, ctx, record);
       return {
         receipt, stockEffects: effects, previewHash: receiptPreviewHash(receipt), costVisible,
         pendingDivergenceIds: receipt.divergences.filter((item) => item.blocking && item.acceptedAt === null).map((item) => item.id),
         canAcceptDivergences: this.canAccept(ctx, receipt),
+        ...(blindCountActive ? { blindCountActive: true as const } : {}),
+        ...(warning ? { enteredNotesBefore: warning.notes, hiddenEnteredNotesBefore: warning.hidden } : {}),
       };
     });
+  }
+
+  /**
+   * FIX-O14A (R3-B-01, só aviso): a ordem que sobrou do M-03 — a nota do fornecedor entrou por XML ANTES de este recebimento
+   * manual ser aberto (o confirm não segura: "aberto depois é outra compra", decisão da FIX-O13A). A prévia do recebimento
+   * manual aberto (rascunho/em conferência, sem nota) lista essas notas (mesma regra de `enteredNotesFor` sem a condição da
+   * abertura: mesmo fornecedor, 90 dias, par não marcado como "outra compra", pedido nos dois não segura), só com o que a pessoa
+   * alcança; fora do hash, não bloqueia. `null` = não se aplica (sem porta, outra origem ou situação).
+   */
+  private async enteredNotesBefore(tx: Tx, ctx: PurchaseReadContext, record: ReceiptRecord): Promise<{ notes: ReceiptEnteredNoteView[]; hidden: number } | null> {
+    const read = this.payable?.enteredNotesBefore?.bind(this.payable);
+    if (!read || record.source !== 'manual' || record.receivedFiscalDocumentId !== null) return null;
+    if (record.status !== 'rascunho' && record.status !== 'em_conferencia') return null;
+    const notes = await read(tx, scopeOf(ctx.scope), { receiptId: record.id, supplierPartyId: record.supplierPartyId, purchaseOrderId: record.purchaseOrderId,
+      openedAt: record.createdAt, at: this.now().toISOString() });
+    return this.enteredNotesView(tx, ctx, notes);
   }
 
   async list(ctx: PurchaseReadContext, query: ReceiptListQueryInput = {}): Promise<{ items: Receipt[]; total: number; partial: boolean }> {

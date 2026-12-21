@@ -1086,7 +1086,10 @@ export interface InventoryErrorInfo {
 
 const GENERIC = "Não foi possível concluir. Tente de novo.";
 const OFFLINE = "Sem conexão com o servidor. Confira a internet e tente de novo.";
-export const STALE_MESSAGE = "Isto mudou depois da prévia. Conferimos de novo: veja a prévia atualizada e confirme se ainda é o que você quer.";
+/** FIX-O14B (Ruling R-O14B-01): reserva, bloqueio, movimento manual, transferência e produção parados durante a contagem cega. */
+export const COUNT_IN_PROGRESS_MESSAGE = "Este produto está em contagem cega neste depósito. A operação fica parada até a contagem terminar. "
+  + "Espere o fim da contagem ou peça a quem aprova o inventário.";
+export const STALE_MESSAGE ="Isto mudou depois da prévia. Conferimos de novo: veja a prévia atualizada e confirme se ainda é o que você quer.";
 
 export function serverCodeOf(error: unknown): string | undefined {
   if (!(error instanceof ApiError)) return undefined;
@@ -1099,6 +1102,10 @@ export function inventoryErrorInfo(error: unknown): InventoryErrorInfo {
   const serverCode = serverCodeOf(error);
   const base = serverCode ? { serverCode } : {};
   if (serverCode === "INVENTORY_PREVIEW_STALE") return { ...base, stale: true, message: STALE_MESSAGE };
+  if (serverCode === "INVENTORY_COUNT_IN_PROGRESS") {
+    // FIX-O14B (Ruling R-O14B-01): o texto do servidor já explica em pt-BR; sem ele, o mesmo recado daqui. Nunca um número.
+    return { ...base, stale: false, message: /contagem cega/iu.test(error.message) ? error.message : COUNT_IN_PROGRESS_MESSAGE };
+  }
   if (serverCode === "INVENTORY_INSUFFICIENT_STOCK") {
     const available = error.details?.availableQtyMilli;
     const tail = typeof available === "number" ? ` Disponível: ${formatQty(available)}.` : "";
