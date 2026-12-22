@@ -106,6 +106,7 @@
     "oci-keymanagement": "2.138.0",
     "oci-secrets": "^2.138.0",
     "oci-vault": "^2.138.0",
+    "pdf-lib": "^1.17.1",
     "pg": "^8.22.0",
     "pino": "^9.7.0",
     "redis": "^6.1.0",

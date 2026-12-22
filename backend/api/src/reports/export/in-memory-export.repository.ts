@@ -50,6 +50,7 @@ class InMemoryReportExportRepository implements ReportExportRepository<InMemoryE
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))[0];
     if (!candidate) return null;
     candidate.status = 'gerando';
+    candidate.attempts += 1;
     candidate.updatedAt = input.now.toISOString();
     candidate.updatedBy = input.actor;
     return copy(candidate);
@@ -60,7 +61,7 @@ class InMemoryReportExportRepository implements ReportExportRepository<InMemoryE
     if (!row || !scoped(row, scope) || row.status !== 'gerando') return false;
     Object.assign(row, {
       status: 'pronto', rowCount: values.rowCount, byteSize: values.byteSize, sha256: values.sha256, storageKey: values.storageKey,
-      expiresAt: values.expiresAt, finishedAt: values.finishedAt, errorCode: null, updatedAt: values.finishedAt, updatedBy: values.actor,
+      expiresAt: values.expiresAt, finishedAt: values.finishedAt, accessScope: values.accessScope, errorCode: null, updatedAt: values.finishedAt, updatedBy: values.actor,
     });
     return true;
   }
@@ -132,7 +133,7 @@ export class InMemoryReportExportBackend implements ReportExportBackend<InMemory
       definitionId: null, definitionVersion: null, filters: { preset: 'personalizado', from: '2026-12-01', to: '2026-12-31', granularity: 'dia' },
       filtersHash: 'f'.repeat(64), format: 'csv', status: input.status, rowCount: 1, byteSize: 10, sha256: 'e'.repeat(64),
       storageKey: `tenants/${input.tenantId}/companies/${input.companyId}/reports/exports/${id}.csv`, expiresAt: input.expiresAt ?? '2099-01-01T00:00:00.000Z',
-      idempotencyKey: null, requestFingerprint: null, errorCode: null, finishedAt: '2026-12-21T12:00:00.000Z', createdAt: '2026-12-21T12:00:00.000Z',
+      idempotencyKey: null, requestFingerprint: null, errorCode: null, finishedAt: '2026-12-21T12:00:00.000Z', accessScope: null, attempts: 0, createdAt: '2026-12-21T12:00:00.000Z',
       updatedAt: '2026-12-21T12:00:00.000Z', createdBy: input.requestedBy, updatedBy: null,
     };
     this.store.set(id, copy(row));

@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 
+import { retentionTermOf } from '../../privacy/retention/retention-policy.js';
 import { centsToDecimalString, dateToBrString } from './cells.js';
 import { writeCsv } from './csv-writer.js';
+import { pdfInputOf, writePdf } from './pdf-writer.js';
 import { writeXlsx } from './xlsx-writer.js';
 
 import type { Period, ReconciliationLine } from '../types.js';
@@ -16,23 +18,25 @@ import type { ExportColumn } from './cells.js';
  * - Conteúdo determinístico: o mesmo documento gera os mesmos bytes e o mesmo SHA-256 (gravado na linha e na trilha).
  * - O arquivo traz, além das linhas, o período, "gerado em", "dados até", o fuso, "parcial pelo seu acesso", a
  *   conferência (total do relatório × fonte, diferença) e as limitações. Dinheiro em texto só por `centsToDecimalString`.
- * - PDF: a E2 entrega `writePdf`; o formato entra aqui pela junção (README da D2).
+ * - PDF (E2): `writePdf`, com os totais do relatório, a empresa, a conferência e as limitações.
  */
 
-export type ReportExportFormat = 'csv' | 'xlsx';
-export const REPORT_EXPORT_FORMATS: readonly ReportExportFormat[] = Object.freeze(['csv', 'xlsx'] as const);
+export type ReportExportFormat = 'csv' | 'xlsx' | 'pdf';
+export const REPORT_EXPORT_FORMATS: readonly ReportExportFormat[] = Object.freeze(['csv', 'xlsx', 'pdf'] as const);
 
 export const EXPORT_CONTENT_TYPES: Readonly<Record<ReportExportFormat, string>> = Object.freeze({
   csv: 'text/csv; charset=utf-8',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pdf: 'application/pdf',
 });
 
 /** Decisão 12: na hora até 5.000 linhas; acima, pedido em segundo plano. */
 export const EXPORT_SYNC_MAX_ROWS = 5_000;
 /** Teto do worker (o volume do H2): acima, o pedido falha pedindo período menor. */
 export const EXPORT_ASYNC_MAX_ROWS = 50_000;
-/** O arquivo vence em 7 dias (PEND-94) e a rotina `limpeza-exportacoes` apaga o objeto. */
-export const EXPORT_TTL_MS = 7 * 86_400_000;
+/** O arquivo vence no prazo da classe 20 da matriz de guarda (7 dias, PEND-94) e a rotina `limpeza-exportacoes` apaga o objeto. */
+export const EXPORT_RETENTION_DAYS = retentionTermOf('exportacao_relatorio', 'dias');
+export const EXPORT_TTL_MS = EXPORT_RETENTION_DAYS * 86_400_000;
 /** Link assinado de 5 minutos, entregue só depois de conferir o acesso de novo. */
 export const EXPORT_DOWNLOAD_TTL_SECONDS = 300;
 /** Mesmo teto do banco para os filtros gravados no pedido (20261222000400). */
@@ -87,6 +91,10 @@ export interface ExportDocument {
   restricted: string[];
   columns: ExportColumn[];
   rows: Array<Record<string, unknown>>;
+  /** Totais do relatório, por chave de coluna ou métrica (`null` = sem base ou restrito). Só o PDF os mostra. */
+  totals?: Record<string, number | null>;
+  /** Nome da empresa, lido no mesmo retrato do relatório. Só o PDF o mostra. */
+  companyName?: string | null;
   reconciliation: ReconciliationLine[];
   limitations: string[];
 }
@@ -119,11 +127,13 @@ function aboutLines(doc: ExportDocument): string[] {
 }
 
 /** Gera os bytes do arquivo no formato pedido, com o hash e o tamanho. */
-export function renderReportExport(format: ReportExportFormat, doc: ExportDocument): RenderedExport {
+export async function renderReportExport(format: ReportExportFormat, doc: ExportDocument): Promise<RenderedExport> {
   let body: Uint8Array;
   if (format === 'csv') {
     const text = writeCsv(doc.columns, doc.rows, { title: `${doc.title} — ${periodText(doc)}`, footer: aboutLines(doc) });
     body = new Uint8Array(Buffer.from(text, 'utf8'));
+  } else if (format === 'pdf') {
+    body = await writePdf(pdfInputOf(doc, { companyName: doc.companyName ?? null }));
   } else {
     body = writeXlsx([
       { name: 'Relatório', columns: doc.columns, rows: doc.rows },

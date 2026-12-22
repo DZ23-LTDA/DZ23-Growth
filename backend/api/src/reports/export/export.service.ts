@@ -5,16 +5,18 @@ import { AccessDeniedError, accessDeniedMessage } from '../../access-control/req
 import { AuditWriteError } from '../../audit-trail/audit-writer.js';
 import { buildContentDisposition } from '../../storage/validation/file-content-validation.js';
 import { MAX_REPORT_PAGE_SIZE, ReportEngineError, assertReportResult, reportOwnOnly, reportRunContextOf, reportScopeOf, resolveBaseFilters } from '../engine/index.js';
+import { coversExportAccess, exportAccessScopeOf } from './access-scope.js';
 import {
   EXPORT_ASYNC_MAX_ROWS, EXPORT_CONTENT_TYPES, EXPORT_DOWNLOAD_TTL_SECONDS, EXPORT_MAX_FILTERS_BYTES, EXPORT_SYNC_MAX_ROWS, EXPORT_TTL_MS,
   REPORT_EXPORT_FORMATS, canonicalJson, exportFileName, exportObjectKey, renderReportExport, sha256Hex,
 } from './export-files.js';
+import { withHiddenCells } from './hidden-cells.js';
 
 import type { AccessTarget } from '../../access-control/access-policy.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent, AuditRequest, AuditSink } from '../../audit-trail/audit-trail.service.js';
 import type { AnyLibraryReport, MetricLookup, ReportReadExecutor, ReportScope } from '../engine/index.js';
-import type { ReportResult } from '../types.js';
+import type { ReportResult, ReportRunContext } from '../types.js';
 import type { ExportDocument, RenderedExport, ReportExportFormat } from './export-files.js';
 import type { ExportScope, ExportStatus, ReportExportBackend, ReportExportRow } from './export.repository.js';
 
@@ -29,10 +31,12 @@ import type { ExportScope, ExportStatus, ReportExportBackend, ReportExportRow } 
  * - Em segundo plano (`requestExport` → `generatePending`): pedido idempotente (`pendente`, trilha
  *   `reports.export.requested`); a rotina `exportacoes-pendentes` pega um pedido por vez (`FOR UPDATE SKIP LOCKED`) e gera
  *   com o acesso de quem pediu RECONFERIDO NA HORA (saiu da empresa ou perdeu o acesso → `falhou: REPORT_EXPORT_SEM_ACESSO`).
+ *   Falha passageira (banco, armazenamento, trilha) deixa o pedido para a próxima janela; depois de `EXPORT_MAX_ATTEMPTS`
+ *   tentativas → `falhou: REPORT_EXPORT_DESISTIU` (nenhum pedido fica `gerando` para sempre).
  * - Lista e detalhe: as próprias; quem tem relatórios: autorizar (sem "só os seus") vê todas da empresa. Outra pessoa ou
  *   outra empresa → o mesmo 404 do inexistente.
- * - Download: confere inquilino, empresa, quem pediu (ou autorizar) e o acesso ao relatório DE NOVO; vencido → 410; só então
- *   o link assinado de 5 min e a trilha `reports.export.downloaded`.
+ * - Download: confere inquilino, empresa, quem pediu (ou autorizar) e o acesso ao relatório DE NOVO; vencido → 410; o acesso de agora
+ *   tem de cobrir o recorte com que o arquivo foi gerado (`access-scope.ts`; senão 403 ACCESS_SCOPE_DENIED); só então o link assinado de 5 min e a trilha `reports.export.downloaded`.
  * - Vencimento: 7 dias; a rotina `limpeza-exportacoes` apaga o objeto, marca `expirado` e grava `reports.export.expired`.
  * - Armazenamento fora do ar/sem configuração → 503 `REPORT_EXPORT_STORAGE_UNAVAILABLE` (na rotina: tenta de novo).
  */
@@ -48,10 +52,11 @@ export type ReportExportServiceErrorCode =
   | 'REPORT_EXPORT_STORAGE_UNAVAILABLE'
   | 'REPORT_EXPORT_SEM_ACESSO'
   | 'REPORT_EXPORT_SOURCE_GONE'
+  | 'REPORT_EXPORT_DESISTIU'
   | 'REPORT_IDEMPOTENCY_CONFLICT';
 
 const ERRORS: Readonly<Record<ReportExportServiceErrorCode, { status: number; message: string }>> = Object.freeze({
-  REPORT_EXPORT_FORMAT_INVALID: { status: 400, message: 'Formato de exportação fora da lista. Use csv (planilha simples) ou xlsx (Excel).' },
+  REPORT_EXPORT_FORMAT_INVALID: { status: 400, message: 'Formato de exportação fora da lista. Use csv (planilha simples), xlsx (Excel) ou pdf (para ler e imprimir).' },
   REPORT_EXPORT_REQUEST_INVALID: {
     status: 400,
     message: 'Pedido de exportação fora do formato. Confira a fonte, o formato, os filtros e a chave de repetição (16 a 128 caracteres, sem espaço).',
@@ -73,6 +78,7 @@ const ERRORS: Readonly<Record<ReportExportServiceErrorCode, { status: number; me
   },
   REPORT_EXPORT_SEM_ACESSO: { status: 403, message: 'Quem pediu a exportação não tem mais acesso a este relatório; o arquivo não foi gerado.' },
   REPORT_EXPORT_SOURCE_GONE: { status: 404, message: 'O relatório desta exportação não existe mais; o arquivo não foi gerado.' },
+  REPORT_EXPORT_DESISTIU: { status: 503, message: 'O arquivo não pôde ser gerado depois de várias tentativas. Peça a exportação de novo; se continuar, avise o suporte.' },
   REPORT_IDEMPOTENCY_CONFLICT: { status: 409, message: 'Essa chave de repetição já foi usada num pedido diferente. Gere outra chave para um pedido novo.' },
 });
 
@@ -144,6 +150,8 @@ export interface ReportExportServiceDeps<Tx> {
   reports: readonly AnyLibraryReport[];
   metricLookup?: MetricLookup;
   clock: () => Date;
+  /** Nome da empresa no cabeçalho do PDF, lido na transação do relatório. Sem ele, o PDF sai sem a linha da empresa. */
+  companyName?: (tx: ReportRunContext['tx'], scope: ExportScope) => Promise<string | null>;
   /** Fonte "personalizado" (junção da D1). Sem ela, todo relatório personalizado é o mesmo 404 do inexistente. */
   definitions?: DefinitionExportResolver;
   /** Módulo ligado na empresa (só na API; a rotina não confere). */
@@ -152,12 +160,16 @@ export interface ReportExportServiceDeps<Tx> {
   statementTimeoutMs?: number;
   workerStatementTimeoutMs?: number;
   ids?: () => string;
+  /** Milissegundos decorridos num relógio que só anda para a frente (padrão: `performance.now`). */
+  elapsedMs?: () => number;
 }
 
 export const EXPORT_GENERATE_SYSTEM_ACTOR = 'sistema:exportacoes-pendentes';
 export const EXPORT_CLEANUP_SYSTEM_ACTOR = 'sistema:limpeza-exportacoes';
 /** Um `gerando` parado há mais que isto (o processo caiu no meio) volta a ser pego. */
 export const EXPORT_STALE_GENERATING_MS = 15 * 60_000;
+/** Tentativas da rotina num pedido (uma a cada 15 min: cerca de 2 h 30) antes de desistir dele. */
+export const EXPORT_MAX_ATTEMPTS = 10;
 export const EXPORT_WORKER_STATEMENT_TIMEOUT_MS = 120_000;
 
 const VIEW_REPORTS: AccessTarget = { resource: 'reports', action: 'view' };
@@ -167,7 +179,7 @@ const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{2,80}$/u;
 /** Erros de que a rotina não se recupera tentando de novo: o pedido vira `falhou` com o código. */
 const PERMANENT_CODES: ReadonlySet<string> = new Set([
-  'REPORT_EXPORT_SEM_ACESSO', 'REPORT_EXPORT_SOURCE_GONE', 'REPORT_EXPORT_TOO_LARGE', 'REPORT_EXPORT_FORMAT_INVALID', 'REPORT_QUERY_INVALID',
+  'REPORT_EXPORT_SEM_ACESSO', 'REPORT_EXPORT_SOURCE_GONE', 'REPORT_EXPORT_DESISTIU', 'REPORT_EXPORT_TOO_LARGE', 'REPORT_EXPORT_FORMAT_INVALID', 'REPORT_QUERY_INVALID',
   'REPORT_PAGE_INVALID', 'REPORT_PERIOD_INVALID', 'REPORT_PERIOD_TOO_LONG', 'REPORT_TIMEOUT', 'REPORT_ENGINE_CONTRACT', 'REPORT_VALUE_UNSAFE',
   'REPORT_EXPORT_CELL_TYPE', 'REPORT_EXPORT_META_INVALID', 'REPORT_EXPORT_ZIP_ENTRY', 'REPORT_METRIC_NOT_FOUND',
 ]);
@@ -180,6 +192,9 @@ function codeOf(error: unknown, fallback = 'REPORT_EXPORT_FAILED'): string {
 const notFoundExport = () => new ReportExportServiceError('REPORT_EXPORT_NOT_FOUND');
 const notFoundReport = () => new ReportEngineError('REPORT_NOT_FOUND');
 const denied = (code: 'ACCESS_ACTION_DENIED' | 'ACCESS_OWN_ONLY' | 'ACCESS_SCOPE_DENIED') => new AccessDeniedError(code, accessDeniedMessage(code, VIEW_REPORTS));
+const WIDER_FILE_MESSAGE = 'Este arquivo foi gerado com um acesso maior que o seu de agora. Exporte o relatório de novo para baixar o que você pode ver.';
+/** A fonte não existe (ou não é visível) para a pessoa; falha do banco não é isto e sobe como veio. */
+const isMissingSource = (error: unknown): boolean => error instanceof ReportEngineError && error.code === 'REPORT_NOT_FOUND';
 
 /** A visão para a API: nunca a chave do objeto, a chave de idempotência nem o escopo. Vencido pelo relógio aparece `expirado`. */
 export function exportViewOf(row: ReportExportRow, now: Date): ReportExportView {
@@ -200,15 +215,16 @@ function refOf(row: ReportExportRow): ExportSourceRef {
     : { kind: 'biblioteca', reportKey: row.reportKey ?? '' };
 }
 
-function documentOf(result: ReportResult<unknown>, rows: readonly unknown[]): ExportDocument {
+function documentOf(result: ReportResult<unknown>, rows: readonly unknown[], companyName: string | null): ExportDocument {
   const records = rows.map((row) => {
     if (typeof row !== 'object' || row === null || Array.isArray(row)) throw new ReportEngineError('REPORT_ENGINE_CONTRACT', { reason: 'linha_nao_objeto' });
-    return row as Record<string, unknown>;
+    return withHiddenCells(row as Record<string, unknown>);
   });
   return {
     title: result.title, reportKey: result.reportKey, period: result.period, timeZone: result.timeZone, generatedAt: result.generatedAt,
     dataAsOf: result.dataAsOf, partial: result.partial, restricted: [...result.restricted],
     columns: result.columns.map((column) => ({ key: column.key, label: column.label, kind: column.kind })), rows: records,
+    totals: { ...result.totals }, companyName,
     reconciliation: result.reconciliation.map((line) => ({ ...line })), limitations: [...result.limitations],
   };
 }
@@ -222,10 +238,12 @@ function periodOfRow(row: ReportExportRow): { from: string; to: string } {
 export class ReportExportService<Tx> {
   private readonly now: () => Date;
   private readonly ids: () => string;
+  private readonly elapsedMs: () => number;
 
   constructor(private readonly deps: ReportExportServiceDeps<Tx>) {
     this.now = deps.clock;
     this.ids = deps.ids ?? (() => randomUUID());
+    this.elapsedMs = deps.elapsedMs ?? (() => performance.now());
   }
 
   /* -------------------------------- na hora -------------------------------- */
@@ -238,13 +256,13 @@ export class ReportExportService<Tx> {
     await this.assertCanExport(ctx.scope, source.report, 'exportar');
     const filters = this.normalizeFilters(ctx.scope, source.report, rawQuery);
     const collected = await this.collect(source.report, ctx.scope, filters, EXPORT_SYNC_MAX_ROWS, 'REPORT_EXPORT_TOO_LARGE_SYNC', this.deps.statementTimeoutMs);
-    const rendered = renderReportExport(chosen, documentOf(collected.result, collected.rows));
+    const rendered = await renderReportExport(chosen, documentOf(collected.result, collected.rows, collected.companyName));
     const now = this.now();
     const id = this.ids();
     const storageKey = exportObjectKey({ tenantId: ctx.scope.tenantId, companyId: ctx.scope.companyId, exportId: id, format: chosen });
     const row = this.newRow(ctx.scope, source, filters, chosen, now, id, {
       status: 'pronto', rowCount: rendered.rowCount, byteSize: rendered.byteSize, sha256: rendered.sha256, storageKey,
-      expiresAt: new Date(now.getTime() + EXPORT_TTL_MS).toISOString(), finishedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + EXPORT_TTL_MS).toISOString(), finishedAt: now.toISOString(), accessScope: exportAccessScopeOf(ctx.scope),
     });
     await this.put(storageKey, rendered);
     try {
@@ -304,20 +322,24 @@ export class ReportExportService<Tx> {
     });
   }
 
-  /** Rotina `exportacoes-pendentes`: gera os pedidos de UMA empresa, um por transação. */
   /**
+   * Rotina `exportacoes-pendentes`: gera os pedidos de UMA empresa, um por transação.
    * `failed` conta os pedidos que não foram gerados nesta rodada; `retried` é a parte deles que continua `gerando` para nova
    * tentativa (falha que não é do pedido: armazenamento, banco, trilha) — a rotina degrada a saúde por esses.
+   * O pedido é marcado com a hora em que foi PEGO (começo da rodada + tempo decorrido): numa rodada longa, outra rotina não o
+   * toma por parado antes dos 15 minutos.
    */
   async generatePending(job: ExportJobInput): Promise<{ processed: number; failed: number; retried: number; codes: string[] }> {
     const report = { processed: 0, failed: 0, retried: 0, codes: [] as string[] };
     const scope = { tenantId: job.scope.tenantId, companyId: job.scope.companyId };
     const repository = this.deps.backend.repository;
     const limit = job.limit ?? 20;
+    const started = this.elapsedMs();
     for (let index = 0; index < limit; index += 1) {
       if (index > 0 && job.checkpoint) await job.checkpoint();
+      const claimedAt = new Date(job.now.getTime() + Math.max(0, this.elapsedMs() - started));
       const claimed = await this.deps.backend.transaction(scope, (tx) => repository.claimNext(tx, scope, {
-        now: job.now, staleBefore: new Date(job.now.getTime() - EXPORT_STALE_GENERATING_MS), actor: EXPORT_GENERATE_SYSTEM_ACTOR,
+        now: claimedAt, staleBefore: new Date(claimedAt.getTime() - EXPORT_STALE_GENERATING_MS), actor: EXPORT_GENERATE_SYSTEM_ACTOR,
       }));
       if (!claimed) break;
       const outcome = await this.generateOne(job, claimed);
@@ -333,14 +355,14 @@ export class ReportExportService<Tx> {
 
   /* --------------------------------- leitura --------------------------------- */
 
-  async list(ctx: ExportContext, options: { limit?: number } = {}): Promise<{ items: ReportExportView[] }> {
+  async list(ctx: ExportContext, options: { limit?: number } = {}): Promise<{ items: ReportExportView[]; timeZone: string }> {
     this.assertView(ctx.scope);
     const all = this.seesAll(ctx.scope);
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
     const now = this.now();
     const rows = await this.deps.backend.transaction(ctx.scope, (tx) => this.deps.backend.repository.list(tx, ctx.scope,
       { limit, ...(all ? {} : { requestedBy: ctx.scope.actorId }) }));
-    return { items: rows.map((row) => exportViewOf(row, now)) };
+    return { items: rows.map((row) => exportViewOf(row, now)), timeZone: ctx.scope.timeZone };
   }
 
   async get(ctx: ExportContext, id: string): Promise<{ export: ReportExportView }> {
@@ -349,7 +371,7 @@ export class ReportExportService<Tx> {
   }
 
   /** Link assinado de 5 min, depois de conferir de novo o acesso ao relatório. Grava `reports.export.downloaded`. */
-  async download(ctx: ExportContext, id: string): Promise<{ url: string; expiresInSeconds: number; export: ReportExportView }> {
+  async download(ctx: ExportContext, id: string): Promise<{ url: string; expiresInSeconds: number; expiresAt: string; export: ReportExportView }> {
     const row = await this.visibleRow(ctx.scope, id);
     const now = this.now();
     if (row.status === 'expirado' || (row.status === 'pronto' && row.expiresAt !== null && row.expiresAt <= now.toISOString())) {
@@ -357,8 +379,12 @@ export class ReportExportService<Tx> {
     }
     if (row.status !== 'pronto' || row.storageKey === null) throw new ReportExportServiceError('REPORT_EXPORT_NOT_READY', { status: row.status });
     // O acesso ao relatório é conferido DE NOVO (pode ter mudado desde a exportação): sem ele, 403.
-    const source = await this.resolveSource(ctx.scope, refOf(row)).catch(() => { throw denied('ACCESS_ACTION_DENIED'); });
+    const source = await this.resolveSource(ctx.scope, refOf(row)).catch((error: unknown) => {
+      throw isMissingSource(error) ? denied('ACCESS_ACTION_DENIED') : error;
+    });
     await this.assertCanExport(ctx.scope, source.report, 'baixar');
+    // O arquivo é uma foto do acesso de quem pediu: quem vê menos hoje não o baixa.
+    if (!coversExportAccess(ctx.scope, row.accessScope, row.requestedBy)) throw new AccessDeniedError('ACCESS_SCOPE_DENIED', WIDER_FILE_MESSAGE);
     const format = REPORT_EXPORT_FORMATS.find((candidate) => candidate === row.format);
     const fileName = format ? exportFileName({ reportKey: row.reportKey ?? 'personalizado', period: periodOfRow(row), format }) : `relatorio-${row.id}`;
     let url: string;
@@ -375,7 +401,7 @@ export class ReportExportService<Tx> {
       summary: `Arquivo da exportação ${row.format.toUpperCase()} baixado (link de ${EXPORT_DOWNLOAD_TTL_SECONDS / 60} minutos).`,
       after: { ...this.sourceFields(row), sha256: row.sha256, byteSize: row.byteSize, rowCount: row.rowCount },
     }, tx));
-    return { url, expiresInSeconds: EXPORT_DOWNLOAD_TTL_SECONDS, export: exportViewOf(row, now) };
+    return { url, expiresInSeconds: EXPORT_DOWNLOAD_TTL_SECONDS, expiresAt: new Date(now.getTime() + EXPORT_DOWNLOAD_TTL_SECONDS * 1000).toISOString(), export: exportViewOf(row, now) };
   }
 
   /** Rotina `limpeza-exportacoes`: apaga o objeto de cada pronto vencido, marca `expirado` e grava a trilha. */
@@ -423,19 +449,25 @@ export class ReportExportService<Tx> {
   private async generateOne(job: ExportJobInput, row: ReportExportRow): Promise<{ ok: true } | { ok: false; retry: boolean; code: string }> {
     const scope = { tenantId: row.tenantId, companyId: row.companyId };
     try {
+      // Passou do teto sem terminar (o processo caiu em todas): não executa de novo o que o derruba.
+      if (row.attempts > EXPORT_MAX_ATTEMPTS) throw new ReportExportServiceError('REPORT_EXPORT_DESISTIU');
       const resolved = await job.requesterAccess(scope, row.requestedBy);
       if (!resolved) throw new ReportExportServiceError('REPORT_EXPORT_SEM_ACESSO');
       const requester = reportScopeOf({
         ...scope, actorId: row.requestedBy, access: resolved.access, memberBusinessUnitIds: resolved.businessUnitIds, timeZone: job.scope.timeZone, now: job.now,
       });
-      const source = await this.resolveSource(requester, refOf(row)).catch(() => { throw new ReportExportServiceError('REPORT_EXPORT_SOURCE_GONE'); });
-      await this.assertCanExport(requester, source.report, 'baixar').catch(() => { throw new ReportExportServiceError('REPORT_EXPORT_SEM_ACESSO'); });
+      const source = await this.resolveSource(requester, refOf(row)).catch((error: unknown) => {
+        throw isMissingSource(error) ? new ReportExportServiceError('REPORT_EXPORT_SOURCE_GONE') : error;
+      });
+      await this.assertCanExport(requester, source.report, 'baixar').catch((error: unknown) => {
+        throw error instanceof AccessDeniedError ? new ReportExportServiceError('REPORT_EXPORT_SEM_ACESSO') : error;
+      });
       const format = REPORT_EXPORT_FORMATS.find((candidate) => candidate === row.format);
       if (!format) throw new ReportExportServiceError('REPORT_EXPORT_FORMAT_INVALID');
       if (row.filters === null) throw new ReportEngineError('REPORT_QUERY_INVALID', { reason: 'pedido_sem_filtros' });
       const collected = await this.collect(source.report, requester, row.filters, EXPORT_ASYNC_MAX_ROWS, 'REPORT_EXPORT_TOO_LARGE',
         this.deps.workerStatementTimeoutMs ?? EXPORT_WORKER_STATEMENT_TIMEOUT_MS, job.now);
-      const rendered = renderReportExport(format, documentOf(collected.result, collected.rows));
+      const rendered = await renderReportExport(format, documentOf(collected.result, collected.rows, collected.companyName));
       const storageKey = exportObjectKey({ ...scope, exportId: row.id, format });
       await this.put(storageKey, rendered);
       const finishedAt = job.now.toISOString();
@@ -444,24 +476,29 @@ export class ReportExportService<Tx> {
       await this.deps.backend.transaction(scope, async (tx) => {
         const marked = await this.deps.backend.repository.markReady(tx, scope, row.id, {
           rowCount: rendered.rowCount, byteSize: rendered.byteSize, sha256: rendered.sha256, storageKey, expiresAt: ready.expiresAt, finishedAt,
-          actor: EXPORT_GENERATE_SYSTEM_ACTOR,
+          accessScope: exportAccessScopeOf(requester), actor: EXPORT_GENERATE_SYSTEM_ACTOR,
         });
         if (!marked) throw new ReportEngineError('REPORT_ENGINE_CONTRACT', { reason: 'pedido_mudou_de_estado' });
         await this.audit(job.audit, { ...this.createdEvent(ready, 'segundo_plano'), actorKind: 'system', actorId: EXPORT_GENERATE_SYSTEM_ACTOR }, tx);
       });
       return { ok: true };
     } catch (error) {
-      const code = codeOf(error);
-      // Fica `gerando`; volta a ser pego depois da janela (sem laço apertado).
-      if (!PERMANENT_CODES.has(code)) return { ok: false, retry: true, code };
-      await this.deps.backend.transaction(scope, async (tx) => {
-        if (!(await this.deps.backend.repository.markFailed(tx, scope, row.id, { errorCode: code, finishedAt: job.now.toISOString(), actor: EXPORT_GENERATE_SYSTEM_ACTOR }))) return;
+      const cause = codeOf(error);
+      // Falha passageira: fica `gerando` e volta a ser pego depois da janela (sem laço apertado), até o teto de tentativas.
+      if (!PERMANENT_CODES.has(cause) && row.attempts < EXPORT_MAX_ATTEMPTS) return { ok: false, retry: true, code: cause };
+      const code = PERMANENT_CODES.has(cause) ? cause : 'REPORT_EXPORT_DESISTIU';
+      const failed = await this.deps.backend.transaction(scope, async (tx) => {
+        if (!(await this.deps.backend.repository.markFailed(tx, scope, row.id, { errorCode: code, finishedAt: job.now.toISOString(), actor: EXPORT_GENERATE_SYSTEM_ACTOR }))) return false;
         await this.audit(job.audit, {
           action: 'reports.export.failed', resource: 'report_exports', recordId: row.id, scope, actorKind: 'system', actorId: EXPORT_GENERATE_SYSTEM_ACTOR,
           summary: `Exportação em segundo plano não gerada (${code}).`,
-          after: { ...this.sourceFields(row), errorCode: code },
+          after: { ...this.sourceFields(row), errorCode: code, ...(cause === code ? {} : { cause }) },
         }, tx);
-      }).catch(() => undefined);
+        return true;
+      }).catch(() => false);
+      // Uma tentativa anterior pode ter guardado o arquivo e caído antes de fechar a linha: sem linha pronta, ninguém o apagaria.
+      const format = REPORT_EXPORT_FORMATS.find((candidate) => candidate === row.format);
+      if (failed && format) await this.deps.storage.deleteObject(exportObjectKey({ ...scope, exportId: row.id, format })).catch(() => undefined);
       return { ok: false, retry: false, code };
     }
   }
@@ -544,7 +581,7 @@ export class ReportExportService<Tx> {
 
   /** Todas as linhas do período numa transação só (o motor: READ ONLY REPEATABLE READ, tempo-limite, uma conexão). */
   private async collect(report: AnyLibraryReport, scope: ReportScope, filters: Record<string, unknown>, maxRows: number,
-    tooLarge: 'REPORT_EXPORT_TOO_LARGE_SYNC' | 'REPORT_EXPORT_TOO_LARGE', statementTimeoutMs: number | undefined, now?: Date): Promise<{ result: ReportResult<unknown>; rows: unknown[] }> {
+    tooLarge: 'REPORT_EXPORT_TOO_LARGE_SYNC' | 'REPORT_EXPORT_TOO_LARGE', statementTimeoutMs: number | undefined, now?: Date): Promise<{ result: ReportResult<unknown>; rows: unknown[]; companyName: string | null }> {
     const { base, rest } = resolveBaseFilters(filters, scope.today);
     const parsed = report.filters.safeParse({ ...rest, ...base, comparison: 'nenhuma', page: 1, pageSize: MAX_REPORT_PAGE_SIZE });
     if (!parsed.success) throw new ReportEngineError('REPORT_QUERY_INVALID', { reason: 'filtros_do_relatorio' });
@@ -558,9 +595,10 @@ export class ReportExportService<Tx> {
       const head = await report.run(ctx, first);
       assertReportResult(head, expected);
       const rows: unknown[] = [...head.rows];
+      const companyName = (await this.deps.companyName?.(ctx.tx, scope)) ?? null;
       if (head.page === null) {
         if (rows.length > maxRows) throw new ReportExportServiceError(tooLarge, { limit: maxRows });
-        return { result: head, rows };
+        return { result: head, rows, companyName };
       }
       const total = head.page.total;
       if (total > maxRows) throw new ReportExportServiceError(tooLarge, { limit: maxRows, rows: total });
@@ -571,7 +609,7 @@ export class ReportExportService<Tx> {
         rows.push(...next.rows);
         if (rows.length > maxRows) throw new ReportExportServiceError(tooLarge, { limit: maxRows });
       }
-      return { result: head, rows };
+      return { result: head, rows, companyName };
     });
   }
 
@@ -594,14 +632,14 @@ export class ReportExportService<Tx> {
 
   private newRow(scope: ReportScope, source: ResolvedSource, filters: Record<string, unknown>, format: ReportExportFormat, now: Date, id: string,
     state: Pick<ReportExportRow, 'status' | 'rowCount' | 'byteSize' | 'sha256' | 'storageKey' | 'expiresAt' | 'finishedAt'>
-      & Partial<Pick<ReportExportRow, 'idempotencyKey' | 'requestFingerprint'>>): ReportExportRow {
+      & Partial<Pick<ReportExportRow, 'idempotencyKey' | 'requestFingerprint' | 'accessScope'>>): ReportExportRow {
     return {
       id, tenantId: scope.tenantId, companyId: scope.companyId, requestedBy: scope.actorId,
       sourceKind: source.definitionId === null ? 'biblioteca' : 'personalizado', reportKey: source.reportKey, definitionId: source.definitionId,
       definitionVersion: source.definitionVersion, filters, filtersHash: sha256Hex(canonicalJson(filters)), format, errorCode: null,
       idempotencyKey: state.idempotencyKey ?? null, requestFingerprint: state.requestFingerprint ?? null,
       status: state.status, rowCount: state.rowCount, byteSize: state.byteSize, sha256: state.sha256, storageKey: state.storageKey,
-      expiresAt: state.expiresAt, finishedAt: state.finishedAt, createdAt: now.toISOString(), updatedAt: now.toISOString(), createdBy: scope.actorId, updatedBy: null,
+      expiresAt: state.expiresAt, finishedAt: state.finishedAt, accessScope: state.accessScope ?? null, attempts: 0, createdAt: now.toISOString(), updatedAt: now.toISOString(), createdBy: scope.actorId, updatedBy: null,
     };
   }
 

@@ -5,7 +5,7 @@ import { AccessDeniedError, accessDeniedMessage } from '../access-control/requir
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { ReportEngineError, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf } from '../reports/engine/index.js';
-import { postgresReportExportBackend } from '../reports/export/export.repository.js';
+import { postgresExportCompanyName, postgresReportExportBackend } from '../reports/export/export.repository.js';
 import { ReportExportService, ReportExportServiceError } from '../reports/export/export.service.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
 import { buildContentDisposition } from '../storage/validation/file-content-validation.js';
@@ -16,17 +16,18 @@ import type { AccessTarget } from '../access-control/access-policy.js';
 import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { AnyLibraryReport, ReportReadExecutor, ReportScopeDependencies } from '../reports/engine/index.js';
 import type { ReportExportBackend } from '../reports/export/export.repository.js';
-import type { DefinitionExportResolver, ExportContext, ExportSourceRef, ReportExportStorage } from '../reports/export/export.service.js';
+import type { DefinitionExportResolver, ExportContext, ExportSourceRef, ReportExportServiceDeps, ReportExportStorage } from '../reports/export/export.service.js';
 
 /**
  * F6-D2 (REQ-F6-014, REQ-F6-016, REQ-F6-017, REQ-F6-030, REQ-F6-037, REQ-F6-054): exportação de relatórios.
  *
- *   GET  /api/reports/library/:key/export?format=csv|xlsx&...   na hora (até 5.000 linhas; acima → 422 REPORT_EXPORT_TOO_LARGE_SYNC)
+ *   GET  /api/reports/library/:key/export?format=csv|xlsx|pdf&...   na hora (até 5.000 linhas; acima → 422 REPORT_EXPORT_TOO_LARGE_SYNC)
  *   GET  /api/reports/definitions/:id/export?format=...          relatório personalizado (D1; junção do resolvedor)
  *   POST /api/reports/exports                                     pedido em segundo plano (202, idempotente)
  *   GET  /api/reports/exports                                     as próprias (relatórios: autorizar → todas da empresa)
  *   GET  /api/reports/exports/:id                                 detalhe (de outra pessoa/empresa → o mesmo 404)
- *   GET  /api/reports/exports/:id/download                        302 para a URL assinada de 5 min, depois de conferir o acesso de novo
+ *   GET  /api/reports/exports/:id/download                        302 para a URL assinada de 5 min, depois de conferir o acesso de novo;
+ *                                                                 `?modo=link` devolve a mesma URL em JSON (a tela: o fetch não segue o 302 para outra origem)
  *
  * Ordem (ADR-0009 §2.6), no `preValidation`, ANTES de ler consulta/corpo: sessão (401) → empresa ativa da sessão
  * (`companyId` de outra → 403 WORKSPACE_RECORD_COMPANY_DENIED) → RBAC de leitura → relatórios: ver (403). Na biblioteca,
@@ -49,6 +50,8 @@ export type ReportsExportsPluginDependencies = {
   metricCatalog?: readonly MetricDefinition[];
   /** Relatório personalizado como fonte (junção da D1). Sem ele, `/definitions/:id/export` → 404. */
   definitions?: DefinitionExportResolver;
+  /** Nome da empresa no cabeçalho do PDF. Padrão: Postgres, na transação do relatório (com `executor` trocado, nenhum). */
+  companyName?: ReportExportServiceDeps<unknown>['companyName'];
   statementTimeoutMs?: number;
 };
 
@@ -76,14 +79,18 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
 const FILE = {
-  description: 'Arquivo (CSV: text/csv com BOM, separador ";" e CRLF; XLSX: planilha). Cabeçalhos: content-disposition (anexo), x-dz23-export-id e x-dz23-export-sha256.',
+  description: 'Arquivo (CSV: text/csv com BOM, separador ";" e CRLF; XLSX: planilha; PDF: A4 paisagem). Cabeçalhos: content-disposition (anexo), x-dz23-export-id e x-dz23-export-sha256.',
   content: {
     'text/csv': { schema: { type: 'string' } },
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': { schema: { type: 'string', format: 'binary' } },
+    'application/pdf': { schema: { type: 'string', format: 'binary' } },
   },
 } as const;
+const LINK = {
+  description: '{ url, expiresInSeconds, expiresAt }: o link assinado e quando ele vence (só com ?modo=link)', type: 'object', additionalProperties: true,
+} as const;
 const E400 = errorEnvelope(400, ['REPORT_EXPORT_FORMAT_INVALID', 'REPORT_EXPORT_REQUEST_INVALID', 'REPORT_QUERY_INVALID', 'REPORT_PAGE_INVALID'],
-  'Formato fora da lista (csv | xlsx), pedido ou filtro fora do formato');
+  'Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'Sem relatórios: ver, fonte restrita, acesso ao relatório perdido (no download) ou empresa que não é a da sessão');
@@ -97,7 +104,7 @@ const security = [{ bearerAuth: [] }];
 const tags = ['Relatórios'];
 const keyParams = { type: 'object', properties: { key: { type: 'string' } } } as const;
 const idParams = { type: 'object', properties: { id: { type: 'string' } } } as const;
-const SYNC = 'Consulta: format (csv | xlsx; pdf entra com a E2) e os mesmos filtros da execução do relatório (preset, from, to, granularity e os do relatório; '
+const SYNC = 'Consulta: format (csv | xlsx | pdf) e os mesmos filtros da execução do relatório (preset, from, to, granularity e os do relatório; '
   + 'página e comparação são ignoradas: o arquivo leva todas as linhas do período). Até 5.000 linhas; acima → 422 REPORT_EXPORT_TOO_LARGE_SYNC com a próxima ação. '
   + 'Grava a exportação (7 dias) e a trilha reports.export.created com o SHA-256 do arquivo, sem conteúdo.';
 
@@ -112,14 +119,14 @@ const schemas = {
   },
   request: {
     tags, security, summary: 'Pede uma exportação em segundo plano',
-    description: 'Corpo: { source: { kind: "biblioteca", reportKey } | { kind: "personalizado", definitionId, definitionVersion? }, format: "csv" | "xlsx", '
+    description: 'Corpo: { source: { kind: "biblioteca", reportKey } | { kind: "personalizado", definitionId, definitionVersion? }, format: "csv" | "xlsx" | "pdf", '
       + 'filters?: { preset, from, to, granularity, ...filtros do relatório }, idempotencyKey?: 16–128 }. O período é gravado em datas fixas. Devolve 202 '
       + '{ export, replayed } — a mesma chave com o mesmo corpo devolve o mesmo pedido; com outro corpo → 409. O worker:relatorios gera com o acesso de quem pediu, reconferido.',
     response: { 202: ok('{ export, replayed }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
   },
   list: {
-    tags, security, summary: 'Exportações', description: 'As próprias (mais novas primeiro); relatórios: autorizar → todas da empresa. Consulta: limit (1–200, padrão 50). Itens sem a chave do objeto.',
-    response: { 200: ok('{ items: ReportExport[] }'), 401: E401, 403: E403 },
+    tags, security, summary: 'Exportações', description: 'As próprias (mais novas primeiro); relatórios: autorizar → todas da empresa. Consulta: limit (1–200, padrão 50). Itens sem a chave do objeto. timeZone é o fuso da empresa, para escrever as datas.',
+    response: { 200: ok('{ items: ReportExport[], timeZone }'), 401: E401, 403: E403 },
   },
   get: {
     tags, security, params: idParams, summary: 'Uma exportação', description: 'De outra pessoa (sem autorizar) ou de outra empresa → o mesmo 404.',
@@ -127,8 +134,8 @@ const schemas = {
   },
   download: {
     tags, security, params: idParams, summary: 'Baixa o arquivo de uma exportação',
-    description: 'Confere inquilino, empresa, quem pediu (ou autorizar) e o acesso ao relatório DE NOVO; vencido → 410. Grava reports.export.downloaded e responde 302 para a URL assinada (5 minutos).',
-    response: { 302: { description: 'Redireciona para o arquivo (URL assinada de 5 minutos)', type: 'null' }, 401: E401, 403: E403, 404: E404, 409: E409, 410: E410, 503: E503 },
+    description: 'Confere inquilino, empresa, quem pediu (ou autorizar) e o acesso ao relatório DE NOVO; vencido → 410. O acesso de agora tem de cobrir o de quando o arquivo foi gerado (unidades, centros de custo, contas, "só os seus", ver custo); senão 403 ACCESS_SCOPE_DENIED: exporte de novo. Grava reports.export.downloaded e responde 302 para a URL assinada (5 minutos). Consulta: modo=link → a mesma conferência e a mesma trilha, e { url, expiresInSeconds, expiresAt } em JSON (200) para o navegador abrir; outro valor de modo → 400.',
+    response: { 200: LINK, 302: { description: 'Redireciona para o arquivo (URL assinada de 5 minutos)', type: 'null' }, 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 410: E410, 503: E503 },
   },
 } as const;
 
@@ -181,12 +188,14 @@ export async function registerReportsExportsRoutes(app: FastifyInstance, depende
     }
   });
   const storage = dependencies.storage ?? (app.hasDecorator('storage') ? app.storage : unavailableStorage);
+  const companyName = dependencies.companyName ?? (dependencies.executor ? undefined : postgresExportCompanyName);
   const service = new ReportExportService<unknown>({
     backend: dependencies.backend ?? postgresReportExportBackend(app.database),
     storage,
     executor: dependencies.executor ?? postgresReportReadExecutor(app.database),
     reports,
     clock: now,
+    ...(companyName ? { companyName } : {}),
     moduleEnabled,
     ...(dependencies.metricCatalog ? { metricLookup: metricLookupOf(dependencies.metricCatalog) } : {}),
     ...(dependencies.definitions ? { definitions: dependencies.definitions } : {}),
@@ -281,7 +290,13 @@ export async function registerReportsExportsRoutes(app: FastifyInstance, depende
     successResponse(await service.get(await contextOf(request), paramOf(request, 'id')), request.id));
 
   app.get('/api/reports/exports/:id/download', { schema: schemas.download, preValidation: accessFirst.reportsView }, async (request, reply) => {
+    const modo = (request.query as Record<string, unknown> | undefined)?.modo;
+    if (modo !== undefined && modo !== 'link') throw new ReportExportServiceError('REPORT_EXPORT_REQUEST_INVALID', { field: 'modo' });
     const opened = await service.download(await contextOf(request), paramOf(request, 'id'));
+    if (modo === 'link') {
+      return reply.code(200).header('cache-control', 'no-store')
+        .send(successResponse({ url: opened.url, expiresInSeconds: opened.expiresInSeconds, expiresAt: opened.expiresAt }, request.id));
+    }
     return reply.code(302).header('cache-control', 'no-store').header('location', opened.url).send();
   });
 }

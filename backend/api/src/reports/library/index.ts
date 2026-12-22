@@ -6,6 +6,7 @@ import { inventoryReport } from './inventory.report.js';
 import { kpisReport } from './kpis.report.js';
 import { purchasesReport } from './purchases.report.js';
 import { salesReport } from './sales.report.js';
+import { stockMovementsReport } from './stock-movements.report.js';
 
 import type { AnyLibraryReport } from '../engine/index.js';
 
@@ -25,6 +26,7 @@ export const REPORTS_LIBRARY: readonly AnyLibraryReport[] = Object.freeze<AnyLib
   cashFlowReport,
   salesReport,
   inventoryReport,
+  stockMovementsReport,
   kpisReport,
   // cada tarefa C* entrega a sua linha, ex.: purchasesReport,
 ]);

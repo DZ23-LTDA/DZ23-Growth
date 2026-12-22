@@ -1,4 +1,4 @@
-import { businessToday, zonedInstant } from '../../../shared/src/business-date.js';
+import { businessToday, instantOfLocalText, zonedInstant } from '../../../shared/src/business-date.js';
 import { sumCents as addCents } from '../../../shared/src/money.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
 import { dashboardResources, isDashboardLedgerResource } from './dashboard.types.js';
@@ -412,26 +412,34 @@ type BusinessDay = { today: string; timeZone: string };
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
 const TASK_DUE_KEYS = ['dueAt', 'dueDate', 'deadline'] as const;
 /**
+ * Instante do prazo. FIX-F6-W4: a hora sem fuso escrito é a da empresa (antes, a do servidor), a mesma regra do resumo operacional
+ * dos relatórios (`isTaskOverdue`). Data pura = a meia-noite UTC, só para ordenar; quem decide é o dia da empresa.
+ */
+function taskDueInstant(record: DashboardRecord, timeZone?: string): number | undefined {
+  if (DATE_ONLY.test(string(record, ...TASK_DUE_KEYS))) return dateFrom(record, ...TASK_DUE_KEYS);
+  return instantOfLocalText(string(record, ...TASK_DUE_KEYS), timeZone);
+}
+/**
  * Dia do prazo da tarefa no calendário da empresa: data pura (AAAA-MM-DD) é o próprio dia; instante vira o dia no fuso da empresa
  * (antes era o dia UTC: das 21h às 24h de Brasília o prazo de amanhã contava como "hoje").
  */
 function taskDueDay(record: DashboardRecord, timeZone: string): string {
   const raw = string(record, ...TASK_DUE_KEYS);
   if (DATE_ONLY.test(raw)) return raw;
-  const value = dateFrom(record, ...TASK_DUE_KEYS);
+  const value = taskDueInstant(record, timeZone);
   return value === undefined ? '' : zonedDay(new Date(value), timeZone);
 }
 /** Vencida: data pura antes do dia da empresa (não à meia-noite UTC); instante antes de agora. */
 function taskOverdue(record: DashboardRecord, now: Date, day: BusinessDay): boolean {
   const raw = string(record, ...TASK_DUE_KEYS);
   if (DATE_ONLY.test(raw)) return raw < day.today;
-  return (dateFrom(record, ...TASK_DUE_KEYS) ?? Number.MAX_SAFE_INTEGER) < now.getTime();
+  return (taskDueInstant(record, day.timeZone) ?? Number.MAX_SAFE_INTEGER) < now.getTime();
 }
 
 function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapshot | undefined, automations: DashboardRecord[], now: Date, day: BusinessDay | undefined): DashboardAttentionItem[] {
   const nowMs = now.getTime();
   const taskItems = tasks.flatMap((record): DashboardAttentionItem[] => {
-    const dueAt = dateFrom(record, ...TASK_DUE_KEYS);
+    const dueAt = taskDueInstant(record, day?.timeZone);
     if (closedTaskStatuses.has(status(record)) || dueAt === undefined || dueAt >= nowMs) return [];
     // JUNÇÃO O15 (O15D): prazo de data pura só vence depois do dia da empresa (não à meia-noite UTC, 21h de Brasília); sem o
     // fuso lido, a tarefa de data pura não entra na atenção (nunca "atrasada" no dia errado).

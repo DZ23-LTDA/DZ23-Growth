@@ -239,6 +239,9 @@ import { InMemoryDefinitionsRepository } from '../../api/src/reports/builder/in-
 import { InMemoryViewsRepository } from '../../api/src/reports/views/index.js';
 import type { ReportsExportsPluginDependencies } from '../../api/src/plugins/reports-exports.js';
 import { InMemoryReportExportBackend } from '../../api/src/reports/export/in-memory-export.repository.js';
+import type { ReportsSchedulesPluginDependencies } from '../../api/src/plugins/reports-schedules.js';
+import { InMemoryReportScheduleBackend } from '../../api/src/reports/schedules/index.js';
+import type { CustomerHealthPluginDependencies } from '../../api/src/plugins/customer-health.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -399,6 +402,8 @@ export type BuildTestAppOptions = {
   reportsOperationalSummary?: OperationalSummaryPluginDependencies;
   reportsBuilder?: ReportsBuilderPluginDependencies;
   reportsExports?: ReportsExportsPluginDependencies;
+  reportsSchedules?: ReportsSchedulesPluginDependencies;
+  customerHealth?: CustomerHealthPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -865,6 +870,10 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.reportsBuilder ?? {}) },
     // F6-D2: exportações sem banco: pedidos em memória, fuso padrão e transação que recusa; o teste da rota passa as dependências dele.
     { backend: new InMemoryReportExportBackend(), timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.reportsExports ?? {}) },
+    // F6-E1: envios agendados sem banco: agendamentos em memória e fuso padrão.
+    { backend: new InMemoryReportScheduleBackend(), timeZoneOf: async () => 'America/Sao_Paulo', ...(options.reportsSchedules ?? {}) },
+    // F6-I2: saúde do cliente sem banco: fuso padrão e transação que recusa; o teste da rota passa o leitor e o executor dele.
+    { timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.customerHealth ?? {}) },
   );
 
   return {

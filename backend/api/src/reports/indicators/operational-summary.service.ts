@@ -1,3 +1,4 @@
+import { instantOfLocalText } from '../../../../shared/src/business-date.js';
 import { ratioBp } from '../../../../shared/src/report-compare.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { workspaceAccessTarget } from '../../access-control/require-access.js';
@@ -97,15 +98,16 @@ function existingDateOnly(value: string): boolean {
 
 /**
  * Tarefa atrasada (regra do Início e da T-O18-03): prazo de data pura (AAAA-MM-DD de um dia que existe) atrasa se for
- * ANTES do dia de hoje da empresa; prazo com horário atrasa se o instante já passou; vazio ou inválido nunca atrasa.
+ * ANTES do dia de hoje da empresa; prazo com horário atrasa se o instante já passou (sem fuso escrito, a hora é a da empresa,
+ * nunca a do servidor: FIX-F6-W4); vazio ou inválido nunca atrasa. `timeZone` ausente = o padrão da empresa (Brasília).
  */
-export function isTaskOverdue(due: unknown, clock: { today: BusinessDate; nowMs: number }): boolean {
+export function isTaskOverdue(due: unknown, clock: { today: BusinessDate; nowMs: number; timeZone?: string }): boolean {
   if (typeof due !== 'string') return false;
   const raw = due.trim();
   if (raw === '') return false;
   if (DATE_ONLY.test(raw)) return existingDateOnly(raw) && raw < clock.today;
-  const instant = Date.parse(raw);
-  return Number.isFinite(instant) && instant < clock.nowMs;
+  const instant = instantOfLocalText(raw, clock.timeZone);
+  return instant !== undefined && instant < clock.nowMs;
 }
 
 function isOpenTask(record: OperationalTaskRecord): boolean {
@@ -190,7 +192,7 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
         const visible = all.filter((record) => decideAccess(actorId, access, workspaceAccessTarget('tasks', { ...record }, 'view')).allowed);
         partial ||= visible.length < all.length;
         const open = visible.filter(isOpenTask);
-        const clock = { today: ctx.today, nowMs: Date.parse(ctx.generatedAt) };
+        const clock = { today: ctx.today, nowMs: Date.parse(ctx.generatedAt), timeZone: ctx.timeZone };
         blocks.tarefas = { openCount: open.length, overdueCount: open.filter((record) => isTaskOverdue(record.dueAt, clock)).length };
         break;
       }

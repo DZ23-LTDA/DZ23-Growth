@@ -11,6 +11,7 @@ import {
 } from '../api/src/reports/export/export-jobs.js';
 import { ReportExportService } from '../api/src/reports/export/export.service.js';
 import { InMemoryReportExportBackend } from '../api/src/reports/export/in-memory-export.repository.js';
+import { SCHEDULED_DELIVERIES_EVERY_MS, SCHEDULED_DELIVERIES_JOB } from '../api/src/reports/schedules/delivery.job.js';
 import { FINANCE_JOBS } from '../api/src/scheduler/finance-jobs.js';
 import { isFinanceJobDegraded } from '../api/src/scheduler/finance-job-degraded.js';
 import { resetFinanceWorkerHealth } from '../api/src/scheduler/finance-worker.runtime.js';
@@ -88,11 +89,13 @@ function contados(calls: string[]): ReportsJob[] {
 }
 
 describe('F6-D2: rotinas do worker de relatórios', () => {
-  it('as duas rotinas, com nome e horário, sem colidir com as do financeiro, do fiscal e de operações', () => {
-    expect(REPORTS_JOBS.map((job) => job.name)).toEqual([REPORTS_PENDING_EXPORTS_JOB, REPORTS_EXPORT_CLEANUP_JOB]);
+  it('as três rotinas, com nome e horário, sem colidir com as do financeiro, do fiscal e de operações', () => {
+    expect(REPORTS_JOBS.map((job) => job.name)).toEqual([REPORTS_PENDING_EXPORTS_JOB, REPORTS_EXPORT_CLEANUP_JOB, SCHEDULED_DELIVERIES_JOB]);
     expect(REPORTS_PENDING_EXPORTS_JOB).toBe('exportacoes-pendentes');
     expect(REPORTS_EXPORT_CLEANUP_JOB).toBe('limpeza-exportacoes');
-    const [pendentes, limpeza] = REPORTS_JOBS;
+    expect(SCHEDULED_DELIVERIES_JOB).toBe('envio-agendado-relatorios');
+    const [pendentes, limpeza, envios] = REPORTS_JOBS;
+    expect(envios).toMatchObject({ everyMs: SCHEDULED_DELIVERIES_EVERY_MS });
     expect(pendentes).toMatchObject({ everyMs: 60_000 });
     expect(pendentes!.oncePerBusinessDay).toBeUndefined();
     expect(limpeza).toMatchObject({ oncePerBusinessDay: true, notBeforeHour: 3, notBeforeMinuteOfDay: 3 * 60 + 30 });
@@ -107,7 +110,7 @@ describe('F6-D2: rotinas do worker de relatórios', () => {
     const clock = { now: new Date('2026-12-22T06:29:00.000Z') }; // 03:29 em São Paulo; 02:29 em Manaus
     const worker = runtime(contados(calls), clock);
     await worker.tick();
-    expect(calls.sort()).toEqual(['exportacoes-pendentes:empresa-a', 'exportacoes-pendentes:empresa-b']);
+    expect(calls.sort()).toEqual(['envio-agendado-relatorios:empresa-a', 'envio-agendado-relatorios:empresa-b', 'exportacoes-pendentes:empresa-a', 'exportacoes-pendentes:empresa-b']);
     calls.length = 0;
     clock.now = new Date('2026-12-22T06:30:00.000Z'); // 03:30 em São Paulo
     await worker.tick();
@@ -115,7 +118,7 @@ describe('F6-D2: rotinas do worker de relatórios', () => {
     calls.length = 0;
     clock.now = new Date('2026-12-22T07:31:00.000Z'); // 04:31 em SP (já rodou hoje); 03:31 em Manaus
     await worker.tick();
-    expect(calls.sort()).toEqual(['exportacoes-pendentes:empresa-a', 'exportacoes-pendentes:empresa-b', 'limpeza-exportacoes:empresa-b']);
+    expect(calls.sort()).toEqual(['envio-agendado-relatorios:empresa-a', 'envio-agendado-relatorios:empresa-b', 'exportacoes-pendentes:empresa-a', 'exportacoes-pendentes:empresa-b', 'limpeza-exportacoes:empresa-b']);
     calls.length = 0;
     clock.now = new Date('2026-12-22T07:31:30.000Z'); // menos de um minuto depois: nada
     await worker.tick();

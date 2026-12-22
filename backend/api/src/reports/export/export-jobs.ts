@@ -10,7 +10,7 @@ import { definitionExportResolver } from '../builder/definition-export.js';
 import { postgresReportReadExecutor } from '../engine/index.js';
 import { REPORTS_LIBRARY } from '../library/index.js';
 import { postgresDefinitionsRepository } from '../views/index.js';
-import { postgresReportExportBackend } from './export.repository.js';
+import { postgresExportCompanyName, postgresReportExportBackend } from './export.repository.js';
 import { ReportExportService } from './export.service.js';
 
 import type { FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
@@ -121,6 +121,7 @@ export function defaultReportExportJobRuntime(ctx: FinanceJobContext): ReportExp
     executor: postgresReportReadExecutor(ctx.database),
     reports: REPORTS_LIBRARY,
     clock: () => ctx.now,
+    companyName: postgresExportCompanyName,
     // F6-D2 J13 (JUNCAO-W4): pedido de relatório personalizado gerado pela definição da D1, com o acesso de quem pediu.
     definitions: definitionExportResolver({
       repository: postgresDefinitionsRepository(ctx.database),

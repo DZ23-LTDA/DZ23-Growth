@@ -178867,13 +178867,13 @@
         }
       }
     },
-    "/api/reports/datasets": {
+    "/api/reports/indicators/customer-health": {
       "get": {
-        "summary": "Conjuntos de dados do construtor",
+        "summary": "Saúde do cliente (Estimativa, calculada no servidor)",
         "tags": [
           "Relatórios"
         ],
-        "description": "Os conjuntos que o perfil pode usar e com o módulo ligado: dimensões, medidas (com a métrica do catálogo) e filtros em lista fechada. Nada de SQL.",
+        "description": "Consulta: page (a partir de 1), pageSize (1 a 200; padrão 50), faixa (critico | em_risco | neutro | saudavel | promotor) e busca (parte do nome, sem diferenciar acento). Devolve { customerHealth } com estimate: true; items (do menor para o maior: score inteiro de 0 a 100, faixa, calculatedScore, manualOverride e os fatores engajamento, financeiro, atendimento e recencia com value, weight, neutral e restricted), total e pageCount do filtro, summary da carteira inteira (customerCount, averageScore, faixas), config (pesos inteiros e limites da empresa), limitations, restricted (fontes fora do acesso de quem vê) e partial. Fator sem dado vale 50. Só leitura.",
         "security": [
           {
             "bearerAuth": []
@@ -178881,11 +178881,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Leitura",
+            "description": "Saúde do cliente",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Leitura",
+                  "description": "Saúde do cliente",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -178893,11 +178893,11 @@
             }
           },
           "400": {
-            "description": "400: Pedido fora do formato, definição fora da lista fechada do conjunto, filtro ou página inválidos",
+            "description": "400: Campo desconhecido ou fora do formato na consulta",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "400: Pedido fora do formato, definição fora da lista fechada do conjunto, filtro ou página inválidos",
+                  "description": "400: Campo desconhecido ou fora do formato na consulta",
                   "type": "object",
                   "required": [
                     "success",
@@ -178924,10 +178924,7 @@
                         "code": {
                           "type": "string",
                           "enum": [
-                            "REPORT_REQUEST_INVALID",
-                            "REPORT_DEFINITION_INVALID",
-                            "REPORT_QUERY_INVALID",
-                            "REPORT_PAGE_INVALID"
+                            "REPORT_QUERY_INVALID"
                           ]
                         },
                         "message": {
@@ -178947,6 +178944,214 @@
                       "format": "date-time"
                     }
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não vê clientes ou relatórios, falta a permissão de leitura de dados da empresa ou a empresa pedida não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não vê clientes ou relatórios, falta a permissão de leitura de dados da empresa ou a empresa pedida não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A leitura demorou demais: tente de novo em instantes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A leitura demorou demais: tente de novo em instantes",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_TIMEOUT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/datasets": {
+      "get": {
+        "summary": "Conjuntos de dados do construtor",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Os conjuntos que o perfil pode usar e com o módulo ligado: dimensões, medidas (com a métrica do catálogo) e filtros em lista fechada. Nada de SQL.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Leitura",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Leitura",
+                  "type": "object",
+                  "additionalProperties": true
                 }
               }
             }
@@ -179045,178 +179250,6 @@
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
                             "REPORT_DATASET_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404: Não encontrado nesta empresa (ou privado de outra pessoa): a mesma resposta",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "404: Não encontrado nesta empresa (ou privado de outra pessoa): a mesma resposta",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_DEFINITION_NOT_FOUND",
-                            "REPORT_VIEW_NOT_FOUND",
-                            "REPORT_NOT_FOUND"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "422: Período impossível ou longo demais",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "422: Período impossível ou longo demais",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_PERIOD_INVALID",
-                            "REPORT_PERIOD_TOO_LONG"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "503: O relatório demorou demais, ou a trilha de auditoria não respondeu (nada foi gravado)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "503: O relatório demorou demais, ou a trilha de auditoria não respondeu (nada foi gravado)",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_TIMEOUT",
-                            "AUDIT_WRITE_FAILED"
                           ]
                         },
                         "message": {
@@ -180120,65 +180153,6 @@
               }
             }
           },
-          "400": {
-            "description": "400: Pedido fora do formato, definição fora da lista fechada do conjunto, filtro ou página inválidos",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "400: Pedido fora do formato, definição fora da lista fechada do conjunto, filtro ou página inválidos",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_REQUEST_INVALID",
-                            "REPORT_DEFINITION_INVALID",
-                            "REPORT_QUERY_INVALID",
-                            "REPORT_PAGE_INVALID"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "401": {
             "description": "401: Sem sessão",
             "content": {
@@ -180273,178 +180247,6 @@
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
                             "REPORT_DATASET_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404: Não encontrado nesta empresa (ou privado de outra pessoa): a mesma resposta",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "404: Não encontrado nesta empresa (ou privado de outra pessoa): a mesma resposta",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_DEFINITION_NOT_FOUND",
-                            "REPORT_VIEW_NOT_FOUND",
-                            "REPORT_NOT_FOUND"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "422: Período impossível ou longo demais",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "422: Período impossível ou longo demais",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_PERIOD_INVALID",
-                            "REPORT_PERIOD_TOO_LONG"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "503: O relatório demorou demais, ou a trilha de auditoria não respondeu (nada foi gravado)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "503: O relatório demorou demais, ou a trilha de auditoria não respondeu (nada foi gravado)",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_TIMEOUT",
-                            "AUDIT_WRITE_FAILED"
                           ]
                         },
                         "message": {
@@ -183166,65 +182968,6 @@
               }
             }
           },
-          "400": {
-            "description": "400: Pedido fora do formato, definição fora da lista fechada do conjunto, filtro ou página inválidos",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "400: Pedido fora do formato, definição fora da lista fechada do conjunto, filtro ou página inválidos",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_REQUEST_INVALID",
-                            "REPORT_DEFINITION_INVALID",
-                            "REPORT_QUERY_INVALID",
-                            "REPORT_PAGE_INVALID"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "401": {
             "description": "401: Sem sessão",
             "content": {
@@ -183319,178 +183062,6 @@
                             "AUTH_PERMISSION_DENIED",
                             "WORKSPACE_RECORD_COMPANY_DENIED",
                             "REPORT_DATASET_DENIED"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "404: Não encontrado nesta empresa (ou privado de outra pessoa): a mesma resposta",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "404: Não encontrado nesta empresa (ou privado de outra pessoa): a mesma resposta",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_DEFINITION_NOT_FOUND",
-                            "REPORT_VIEW_NOT_FOUND",
-                            "REPORT_NOT_FOUND"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "422: Período impossível ou longo demais",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "422: Período impossível ou longo demais",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_PERIOD_INVALID",
-                            "REPORT_PERIOD_TOO_LONG"
-                          ]
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "details": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      }
-                    },
-                    "requestId": {
-                      "type": "string"
-                    },
-                    "timestamp": {
-                      "type": "string",
-                      "format": "date-time"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "503: O relatório demorou demais, ou a trilha de auditoria não respondeu (nada foi gravado)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "503: O relatório demorou demais, ou a trilha de auditoria não respondeu (nada foi gravado)",
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        false
-                      ]
-                    },
-                    "data": {
-                      "nullable": true
-                    },
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "additionalProperties": true,
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "REPORT_TIMEOUT",
-                            "AUDIT_WRITE_FAILED"
                           ]
                         },
                         "message": {
@@ -186255,7 +185826,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Consulta: format (csv | xlsx; pdf entra com a E2) e os mesmos filtros da execução do relatório (preset, from, to, granularity e os do relatório; página e comparação são ignoradas: o arquivo leva todas as linhas do período). Até 5.000 linhas; acima → 422 REPORT_EXPORT_TOO_LARGE_SYNC com a próxima ação. Grava a exportação (7 dias) e a trilha reports.export.created com o SHA-256 do arquivo, sem conteúdo.",
+        "description": "Consulta: format (csv | xlsx | pdf) e os mesmos filtros da execução do relatório (preset, from, to, granularity e os do relatório; página e comparação são ignoradas: o arquivo leva todas as linhas do período). Até 5.000 linhas; acima → 422 REPORT_EXPORT_TOO_LARGE_SYNC com a próxima ação. Grava a exportação (7 dias) e a trilha reports.export.created com o SHA-256 do arquivo, sem conteúdo.",
         "parameters": [
           {
             "schema": {
@@ -186273,7 +185844,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Arquivo (CSV: text/csv com BOM, separador \";\" e CRLF; XLSX: planilha). Cabeçalhos: content-disposition (anexo), x-dz23-export-id e x-dz23-export-sha256.",
+            "description": "Arquivo (CSV: text/csv com BOM, separador \";\" e CRLF; XLSX: planilha; PDF: A4 paisagem). Cabeçalhos: content-disposition (anexo), x-dz23-export-id e x-dz23-export-sha256.",
             "content": {
               "text/csv": {
                 "schema": {
@@ -186285,15 +185856,21 @@
                   "type": "string",
                   "format": "binary"
                 }
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
           "400": {
-            "description": "400: Formato fora da lista (csv | xlsx), pedido ou filtro fora do formato",
+            "description": "400: Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "400: Formato fora da lista (csv | xlsx), pedido ou filtro fora do formato",
+                  "description": "400: Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato",
                   "type": "object",
                   "required": [
                     "success",
@@ -186657,7 +186234,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Consulta: format (csv | xlsx; pdf entra com a E2) e os mesmos filtros da execução do relatório (preset, from, to, granularity e os do relatório; página e comparação são ignoradas: o arquivo leva todas as linhas do período). Até 5.000 linhas; acima → 422 REPORT_EXPORT_TOO_LARGE_SYNC com a próxima ação. Grava a exportação (7 dias) e a trilha reports.export.created com o SHA-256 do arquivo, sem conteúdo.",
+        "description": "Consulta: format (csv | xlsx | pdf) e os mesmos filtros da execução do relatório (preset, from, to, granularity e os do relatório; página e comparação são ignoradas: o arquivo leva todas as linhas do período). Até 5.000 linhas; acima → 422 REPORT_EXPORT_TOO_LARGE_SYNC com a próxima ação. Grava a exportação (7 dias) e a trilha reports.export.created com o SHA-256 do arquivo, sem conteúdo.",
         "parameters": [
           {
             "schema": {
@@ -186675,7 +186252,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Arquivo (CSV: text/csv com BOM, separador \";\" e CRLF; XLSX: planilha). Cabeçalhos: content-disposition (anexo), x-dz23-export-id e x-dz23-export-sha256.",
+            "description": "Arquivo (CSV: text/csv com BOM, separador \";\" e CRLF; XLSX: planilha; PDF: A4 paisagem). Cabeçalhos: content-disposition (anexo), x-dz23-export-id e x-dz23-export-sha256.",
             "content": {
               "text/csv": {
                 "schema": {
@@ -186687,15 +186264,21 @@
                   "type": "string",
                   "format": "binary"
                 }
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           },
           "400": {
-            "description": "400: Formato fora da lista (csv | xlsx), pedido ou filtro fora do formato",
+            "description": "400: Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "400: Formato fora da lista (csv | xlsx), pedido ou filtro fora do formato",
+                  "description": "400: Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato",
                   "type": "object",
                   "required": [
                     "success",
@@ -187059,7 +186642,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Corpo: { source: { kind: \"biblioteca\", reportKey } | { kind: \"personalizado\", definitionId, definitionVersion? }, format: \"csv\" | \"xlsx\", filters?: { preset, from, to, granularity, ...filtros do relatório }, idempotencyKey?: 16–128 }. O período é gravado em datas fixas. Devolve 202 { export, replayed } — a mesma chave com o mesmo corpo devolve o mesmo pedido; com outro corpo → 409. O worker:relatorios gera com o acesso de quem pediu, reconferido.",
+        "description": "Corpo: { source: { kind: \"biblioteca\", reportKey } | { kind: \"personalizado\", definitionId, definitionVersion? }, format: \"csv\" | \"xlsx\" | \"pdf\", filters?: { preset, from, to, granularity, ...filtros do relatório }, idempotencyKey?: 16–128 }. O período é gravado em datas fixas. Devolve 202 { export, replayed } — a mesma chave com o mesmo corpo devolve o mesmo pedido; com outro corpo → 409. O worker:relatorios gera com o acesso de quem pediu, reconferido.",
         "security": [
           {
             "bearerAuth": []
@@ -187079,11 +186662,11 @@
             }
           },
           "400": {
-            "description": "400: Formato fora da lista (csv | xlsx), pedido ou filtro fora do formato",
+            "description": "400: Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "400: Formato fora da lista (csv | xlsx), pedido ou filtro fora do formato",
+                  "description": "400: Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato",
                   "type": "object",
                   "required": [
                     "success",
@@ -187502,7 +187085,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "As próprias (mais novas primeiro); relatórios: autorizar → todas da empresa. Consulta: limit (1–200, padrão 50). Itens sem a chave do objeto.",
+        "description": "As próprias (mais novas primeiro); relatórios: autorizar → todas da empresa. Consulta: limit (1–200, padrão 50). Itens sem a chave do objeto. timeZone é o fuso da empresa, para escrever as datas.",
         "security": [
           {
             "bearerAuth": []
@@ -187510,11 +187093,11 @@
         ],
         "responses": {
           "200": {
-            "description": "{ items: ReportExport[] }",
+            "description": "{ items: ReportExport[], timeZone }",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "{ items: ReportExport[] }",
+                  "description": "{ items: ReportExport[], timeZone }",
                   "type": "object",
                   "additionalProperties": true
                 }
@@ -187877,7 +187460,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Confere inquilino, empresa, quem pediu (ou autorizar) e o acesso ao relatório DE NOVO; vencido → 410. Grava reports.export.downloaded e responde 302 para a URL assinada (5 minutos).",
+        "description": "Confere inquilino, empresa, quem pediu (ou autorizar) e o acesso ao relatório DE NOVO; vencido → 410. O acesso de agora tem de cobrir o de quando o arquivo foi gerado (unidades, centros de custo, contas, \"só os seus\", ver custo); senão 403 ACCESS_SCOPE_DENIED: exporte de novo. Grava reports.export.downloaded e responde 302 para a URL assinada (5 minutos). Consulta: modo=link → a mesma conferência e a mesma trilha, e { url, expiresInSeconds, expiresAt } em JSON (200) para o navegador abrir; outro valor de modo → 400.",
         "parameters": [
           {
             "schema": {
@@ -187895,10 +187478,78 @@
         ],
         "responses": {
           "200": {
-            "description": "Default Response"
+            "description": "{ url, expiresInSeconds, expiresAt }: o link assinado e quando ele vence (só com ?modo=link)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ url, expiresInSeconds, expiresAt }: o link assinado e quando ele vence (só com ?modo=link)",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
           },
           "302": {
             "description": "Redireciona para o arquivo (URL assinada de 5 minutos)"
+          },
+          "400": {
+            "description": "400: Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Formato fora da lista (csv | xlsx | pdf), pedido ou filtro fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_EXPORT_REQUEST_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "description": "401: Sem sessão",
@@ -188221,6 +187872,3892 @@
                             "REPORT_EXPORT_STORAGE_UNAVAILABLE",
                             "REPORT_TIMEOUT",
                             "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/schedules": {
+      "post": {
+        "summary": "Cria um envio agendado",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Corpo: { name (1–120), source: { kind: \"biblioteca\", reportKey } | { kind: \"personalizado\", definitionId }, format: \"csv\" | \"xlsx\" | \"pdf\", filters?: { preset, granularity, ...filtros do relatório }, frequency: \"diaria\" | \"semanal\" | \"mensal\", weekday? (1 = segunda a 7 = domingo; só na semanal), monthDay? (1–28; só na mensal), localTime \"HH:MM\", recipients: ids de 1 a 20 membros ativos, idempotencyKey? (16–128) }. Nasce aguardando autorização; nada é enviado antes dela. Mesma chave e corpo → 200 replayed.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ schedule, replayed? }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ schedule, replayed? }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "{ schedule, replayed: false }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ schedule, replayed: false }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido, formato, filtro ou página fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido, formato, filtro ou página fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_REQUEST_INVALID",
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_PREVIEW_STALE",
+                            "REPORT_SCHEDULE_STATE_INVALID",
+                            "REPORT_CONCURRENT_UPDATE",
+                            "REPORT_IDEMPOTENCY_CONFLICT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_RECIPIENT_INVALID",
+                            "REPORT_SCHEDULE_RECIPIENTS_LIMIT",
+                            "REPORT_PERIOD_INVALID",
+                            "REPORT_PERIOD_TOO_LONG"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Envios agendados",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Leitura",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Leitura",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/schedules/{id}": {
+      "get": {
+        "summary": "Um envio agendado",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "De outra pessoa (sem ser destinatária nem autorizar) ou de outra empresa → o mesmo 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Leitura",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Leitura",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Altera um envio agendado",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Corpo { expectedVersion, name?, format?, filters?, frequency?, weekday?, monthDay?, localTime?, recipients?, definitionVersion? }. A fonte não muda. Grava versão nova e volta a aguardar autorização.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ schedule, replayed? }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ schedule, replayed? }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido, formato, filtro ou página fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido, formato, filtro ou página fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_REQUEST_INVALID",
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_PREVIEW_STALE",
+                            "REPORT_SCHEDULE_STATE_INVALID",
+                            "REPORT_CONCURRENT_UPDATE",
+                            "REPORT_IDEMPOTENCY_CONFLICT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_RECIPIENT_INVALID",
+                            "REPORT_SCHEDULE_RECIPIENTS_LIMIT",
+                            "REPORT_PERIOD_INVALID",
+                            "REPORT_PERIOD_TOO_LONG"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Encerra um envio agendado",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Definitivo; nada é apagado. Encerrar de novo devolve o mesmo (replayed).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ schedule, replayed? }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ schedule, replayed? }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido, formato, filtro ou página fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido, formato, filtro ou página fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_REQUEST_INVALID",
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_PREVIEW_STALE",
+                            "REPORT_SCHEDULE_STATE_INVALID",
+                            "REPORT_CONCURRENT_UPDATE",
+                            "REPORT_IDEMPOTENCY_CONFLICT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_RECIPIENT_INVALID",
+                            "REPORT_SCHEDULE_RECIPIENTS_LIMIT",
+                            "REPORT_PERIOD_INVALID",
+                            "REPORT_PERIOD_TOO_LONG"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/schedules/{id}/authorization/preview": {
+      "post": {
+        "summary": "Prévia da autorização",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Só dono e administrador. Devolve { previewHash, resumo: fonte, filtros, formato, frequência, próximas 3 ocorrências e destinatários }.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ schedule, replayed? }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ schedule, replayed? }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido, formato, filtro ou página fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido, formato, filtro ou página fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_REQUEST_INVALID",
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_PREVIEW_STALE",
+                            "REPORT_SCHEDULE_STATE_INVALID",
+                            "REPORT_CONCURRENT_UPDATE",
+                            "REPORT_IDEMPOTENCY_CONFLICT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_RECIPIENT_INVALID",
+                            "REPORT_SCHEDULE_RECIPIENTS_LIMIT",
+                            "REPORT_PERIOD_INVALID",
+                            "REPORT_PERIOD_TOO_LONG"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/schedules/{id}/authorize": {
+      "post": {
+        "summary": "Autoriza o envio agendado",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Corpo { previewHash }. Mudou depois da prévia → 409 REPORT_PREVIEW_STALE. Só dono e administrador.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ schedule, replayed? }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ schedule, replayed? }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido, formato, filtro ou página fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido, formato, filtro ou página fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_REQUEST_INVALID",
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_PREVIEW_STALE",
+                            "REPORT_SCHEDULE_STATE_INVALID",
+                            "REPORT_CONCURRENT_UPDATE",
+                            "REPORT_IDEMPOTENCY_CONFLICT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_RECIPIENT_INVALID",
+                            "REPORT_SCHEDULE_RECIPIENTS_LIMIT",
+                            "REPORT_PERIOD_INVALID",
+                            "REPORT_PERIOD_TOO_LONG"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/schedules/{id}/pause": {
+      "post": {
+        "summary": "Pausa o envio agendado",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "O dono do agendamento ou quem autoriza.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ schedule, replayed? }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ schedule, replayed? }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido, formato, filtro ou página fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido, formato, filtro ou página fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_REQUEST_INVALID",
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_PREVIEW_STALE",
+                            "REPORT_SCHEDULE_STATE_INVALID",
+                            "REPORT_CONCURRENT_UPDATE",
+                            "REPORT_IDEMPOTENCY_CONFLICT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_RECIPIENT_INVALID",
+                            "REPORT_SCHEDULE_RECIPIENTS_LIMIT",
+                            "REPORT_PERIOD_INVALID",
+                            "REPORT_PERIOD_TOO_LONG"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/schedules/{id}/resume": {
+      "post": {
+        "summary": "Retoma o envio agendado",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Só com a mesma configuração autorizada; editado durante a pausa → 409 (peça nova autorização). O que venceu na pausa não é enviado.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ schedule, replayed? }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ schedule, replayed? }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido, formato, filtro ou página fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido, formato, filtro ou página fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_REQUEST_INVALID",
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Prévia velha, situação que não permite a ação, versão velha ou chave reusada com outro corpo",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_PREVIEW_STALE",
+                            "REPORT_SCHEDULE_STATE_INVALID",
+                            "REPORT_CONCURRENT_UPDATE",
+                            "REPORT_IDEMPOTENCY_CONFLICT"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "422: Destinatário que não é membro ativo, menos de 1 ou mais de 20 destinatários, ou período inválido",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_RECIPIENT_INVALID",
+                            "REPORT_SCHEDULE_RECIPIENTS_LIMIT",
+                            "REPORT_PERIOD_INVALID",
+                            "REPORT_PERIOD_TOO_LONG"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha de auditoria não respondeu: nada foi gravado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/schedules/{id}/deliveries": {
+      "get": {
+        "summary": "Entregas do envio agendado",
+        "tags": [
+          "Relatórios"
+        ],
+        "description": "Consulta: page, pageSize (1–100). Situações: enviada, pulada (sem_acesso, sem_provedor, sem_contato, ocorrencia_perdida), falhou e incerta (nunca reenviada). Quem só recebe vê só as próprias.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Leitura",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Leitura",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido, formato, filtro ou página fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido, formato, filtro ou página fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_REQUEST_INVALID",
+                            "REPORT_EXPORT_FORMAT_INVALID",
+                            "REPORT_QUERY_INVALID",
+                            "REPORT_PAGE_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação (autorizar é só do dono e do administrador), o envio é de outra pessoa, ou a empresa não é a da sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Envio ou relatório inexistente, sem acesso ou de outra empresa (a mesma resposta)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "REPORT_SCHEDULE_NOT_FOUND",
+                            "REPORT_NOT_FOUND"
                           ]
                         },
                         "message": {

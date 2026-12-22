@@ -162,6 +162,8 @@ import { registerReportsLibraryRoutes, type ReportsLibraryPluginDependencies } f
 import { registerOperationalSummaryRoutes, type OperationalSummaryPluginDependencies } from './plugins/reports-operational-summary.js';
 import { DATASET_WORKSPACE_MODULE, registerReportsBuilderRoutes, type ReportsBuilderPluginDependencies } from './plugins/reports-builder.js';
 import { registerReportsExportsRoutes, type ReportsExportsPluginDependencies } from './plugins/reports-exports.js';
+import { registerReportsSchedulesRoutes, type ReportsSchedulesPluginDependencies } from './plugins/reports-schedules.js';
+import { registerCustomerHealthRoutes, type CustomerHealthPluginDependencies } from './plugins/customer-health.js';
 import { definitionExportResolver } from './reports/builder/definition-export.js';
 import { postgresDefinitionsRepository } from './reports/views/index.js';
 import { registerPurchasePayablesRoutes, type PurchasePayablesPluginDependencies } from './plugins/purchases-payables.js';
@@ -495,6 +497,10 @@ export async function buildApp(
   reportsBuilder: ReportsBuilderPluginDependencies = {},
   // F6-D2: exportação de relatórios (na hora, em segundo plano e download conferido). App de teste: pedidos em memória. Padrão: Postgres + app.storage.
   reportsExports: ReportsExportsPluginDependencies = {},
+  // F6-E1: envios agendados de relatórios. App de teste: agendamentos em memória. Padrão: Postgres.
+  reportsSchedules: ReportsSchedulesPluginDependencies = {},
+  // F6-I2: saúde do cliente calculada no servidor (só leitura, Estimativa). App de teste: leitor e transação do teste. Padrão: Postgres.
+  customerHealth: CustomerHealthPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -938,6 +944,7 @@ export async function buildApp(
   await registerInventoryAnalyticsRoutes(app, inventoryAnalytics);
   await registerReportsLibraryRoutes(app, reportsLibrary);
   await registerOperationalSummaryRoutes(app, reportsOperationalSummary);
+  await registerCustomerHealthRoutes(app, customerHealth);
   await registerReportsBuilderRoutes(app, reportsBuilder);
   // F6-D2 J13 (JUNCAO-W4): o relatório personalizado da D1 como fonte da exportação, lido no MESMO repositório de definições do
   // construtor (Postgres em produção; o de memória no app de teste). O teste pode trocar o resolvedor por `reportsExports.definitions`.
@@ -948,6 +955,15 @@ export async function buildApp(
       ...(reportsBuilder.datasets ? { datasets: reportsBuilder.datasets } : {}),
     }),
     ...reportsExports,
+  });
+  // F6-E1: o relatório personalizado vem do mesmo repositório de definições do construtor.
+  await registerReportsSchedulesRoutes(app, {
+    definitions: definitionExportResolver({
+      repository: reportsBuilder.definitions ?? postgresDefinitionsRepository(app.database),
+      workspaceModuleOf: (dataset) => DATASET_WORKSPACE_MODULE[dataset.module],
+      ...(reportsBuilder.datasets ? { datasets: reportsBuilder.datasets } : {}),
+    }),
+    ...reportsSchedules,
   });
   await registerPurchaseOrdersRoutes(app, purchases);
   await registerPurchaseQuotationsRoutes(app, purchases);

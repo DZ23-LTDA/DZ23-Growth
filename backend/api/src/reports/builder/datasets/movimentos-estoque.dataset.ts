@@ -1,9 +1,11 @@
 import { sql } from 'drizzle-orm';
 
+import { decideAccess } from '../../../access-control/access-policy.js';
 import { canViewInventoryCost } from '../../../inventory/ledger/cost-visibility.js';
 import { companyWideDatasetAccess, unitScopeCondition, unitsWithinScope, uuidInFilter, textInFilter, valuesOf, visibleUnitIds } from '../compile.js';
 
-import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure } from '../dataset.types.js';
+import type { SQL } from 'drizzle-orm';
+import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetScope } from '../dataset.types.js';
 
 /*
  * F6-B3 — conjunto `movimentos_estoque` (REQ-F6-010, REQ-F6-036; ADR-0007; ADR-0009 §2.6): o razão de estoque
@@ -14,6 +16,9 @@ import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure } from '.
  * movimento, como `requireCompanyWideAccess`). Unidade pela coluna do movimento: dono vê todas; os demais só sem unidade
  * + as do seu acesso (lista vazia = só sem unidade). Valor do movimento = custo: só para quem vê custo (R-F5-08/R-F5-20,
  * `canViewInventoryCost`); pedido sem permissão → 403 REPORT_DATASET_DENIED na compilação.
+ * Contagem cega (FIX-O11A; FIX-F6-W4): a soma dos movimentos é o saldo. Enquanto houver contagem cega ativa, quem não aprova
+ * inventário não recebe os movimentos do produto em contagem (em QUALQUER depósito da empresa; depósito inteiro em contagem
+ * esconde todos), como no extrato do estoque (`blindScopeOf`). A linha sai inteira: nem o total nem outra linha a deixam deduzir.
  */
 
 const MOVEMENT_TYPES = Object.freeze([
@@ -25,6 +30,13 @@ const BASE_JOINS = sql`FROM public.inventory_stock_movements AS m
   LEFT JOIN public.inventory_locations AS l ON l.tenant_id = m.tenant_id AND l.company_id = m.company_id AND l.id = m.location_id
   LEFT JOIN public.catalog_items AS p ON p.tenant_id = m.tenant_id AND p.company_id = m.company_id AND p.id = m.product_id`;
 
+/** Sem os produtos em contagem cega ativa, para quem não aprova inventário; o dono e quem aprova veem tudo. */
+function blindCountCondition(scope: DatasetScope): SQL | null {
+  if (decideAccess(scope.actorId, scope.access, { resource: 'inventory', action: 'approve' }).allowed) return null;
+  return sql`NOT EXISTS (SELECT 1 FROM public.inventory_counts AS c WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
+        AND c.blind AND c.status IN ('aberta', 'contando', 'em_revisao') AND (c.product_ids IS NULL OR m.product_id = ANY (c.product_ids)))`;
+}
+
 export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
   key: 'movimentos_estoque',
   label: 'Movimentos do estoque',
@@ -32,9 +44,10 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
   access: (actorId, access) => companyWideDatasetAccess(actorId, access, 'inventory'),
   base: (scope) => {
     const unit = unitScopeCondition(sql`m.business_unit_id`, scope);
+    const blind = blindCountCondition(scope);
     return sql`${BASE_JOINS}
       CROSS JOIN LATERAL (SELECT (m.created_at AT TIME ZONE ${scope.timeZone})::date AS business_date) AS bd
-      WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId}${unit ? sql` AND ${unit}` : sql``}`;
+      WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId}${unit ? sql` AND ${unit}` : sql``}${blind ? sql` AND ${blind}` : sql``}`;
   },
   periodColumn: () => sql`bd.business_date`,
   periodGrain: 'dia',
@@ -72,6 +85,7 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
     'Valor = custo do movimento pelo custo médio do razão (ADR-0007); só aparece para quem vê custo.',
     'Quantidade com sinal: entrada soma, saída subtrai; a soma do período é a variação, não o saldo numa data.',
     'Quem não é dono vê só movimentos sem unidade e os das suas unidades.',
+    'Durante uma contagem cega, os produtos em contagem ficam fora para quem não aprova inventário.',
   ]),
   partial: (scope) => visibleUnitIds(scope) !== 'all',
 });

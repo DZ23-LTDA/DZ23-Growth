@@ -119,6 +119,34 @@ export function zonedInstant(date: string, minutes: number, timeZone: string = D
   return new Date(guess);
 }
 
+const LOCAL_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?$/iu;
+
+/** Dia que existe no calendário (2026-02-30 não existe). */
+function isCivilDate(date: string): boolean {
+  const match = ISO_DATE.exec(date);
+  if (!match) return false;
+  const instant = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return instant.toISOString().slice(0, 10) === date;
+}
+
+/**
+ * FIX-F6-W4: instante (ms) de um texto ISO com dia E hora. Com fuso escrito (`Z`, `-03:00`) vale ele; SEM fuso, a hora é a do
+ * relógio da empresa — `Date.parse` leria no fuso do servidor, e a resposta mudaria com a máquina. Só o dia, texto fora do
+ * formato, dia ou hora que não existe → `undefined`.
+ */
+export function instantOfLocalText(text: string, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): number | undefined {
+  const match = LOCAL_DATE_TIME.exec(text.trim());
+  if (!match) return undefined;
+  const [, date, hour, minute, second = '0', fraction = '0', offset] = match as unknown as [string, string, string, string, string?, string?, string?];
+  if (!isCivilDate(date) || Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59) return undefined;
+  const minutes = Number(hour) * 60 + Number(minute);
+  const rest = Number(second) * 1000 + Number(fraction.padEnd(3, '0').slice(0, 3));
+  if (offset === undefined) return zonedInstant(date, minutes, timeZone).getTime() + rest;
+  const digits = offset.slice(1).replace(':', '');
+  const shift = offset.toUpperCase() === 'Z' ? 0 : (offset.startsWith('-') ? -1 : 1) * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2)));
+  return Date.parse(`${date}T00:00:00.000Z`) + (minutes - shift) * 60_000 + rest;
+}
+
 /** Milissegundos de `now` até a próxima meia-noite do relógio da empresa (sempre ≥ 1). */
 export function msUntilNextBusinessDay(now: Date, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): number {
   const today = businessDateOf(now, timeZone);

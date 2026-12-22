@@ -108,7 +108,7 @@ async function buildFixture(options: { empty?: boolean } = {}) {
 }
 
 describe('F6-D1: fragmento de acesso', () => {
-  it('cobre as 16 rotas, todas por perfil de relatórios (nenhuma pública)', () => {
+  it('cobre as 17 rotas, todas por perfil de relatórios (nenhuma pública)', () => {
     expect(reportsBuilderRouteAccess.name).toBe('f6-relatorios-construtor');
     expect(Object.keys(reportsBuilderRouteAccess.routes).sort()).toEqual([
       `DELETE ${DEF}/:id`, `DELETE ${VIEWS}/:id`, `GET ${DATASETS}`, `GET ${DEF}`, `GET ${DEF}/:id`, `GET ${DEF}/:id/run`,

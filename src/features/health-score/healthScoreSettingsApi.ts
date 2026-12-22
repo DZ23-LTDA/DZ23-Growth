@@ -1,14 +1,66 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { runtime } from "@/config/runtime";
+import { keepWithinCompany } from "@/features/keep-within-company";
 import { useTenant } from "@/hooks/useTenant";
 import { api } from "@/lib/api";
 import {
   DEFAULT_HEALTH_CONFIG,
-  useHealthScoreStore,
+  type HealthBand,
   type HealthScoreConfig,
+  type LegacyHealthSettings,
+  type StoredHealthWeights,
 } from "@/stores/healthScoreStore";
 
+/**
+ * F6-I2: saúde do cliente. A conta vem pronta do servidor (`useCustomerHealth`); os pesos e os ajustes manuais são da
+ * EMPRESA, gravados no registro que já existia (`/api/health-score-settings`, com trilha). Nada fica no navegador.
+ */
 const recordType = "health_score_settings";
+const CUSTOMER_HEALTH_KEY = "customer-health";
+
+export type HealthFactorKey = "engajamento" | "financeiro" | "atendimento" | "recencia";
+
+export interface CustomerHealthFactor {
+  key: HealthFactorKey;
+  label: string;
+  value: number;
+  weight: number;
+  neutral: boolean;
+  restricted: boolean;
+  detail: string;
+}
+
+export interface CustomerHealthItem {
+  customerId: string;
+  customerName: string;
+  score: number;
+  faixa: HealthBand;
+  calculatedScore: number;
+  manualOverride: number | null;
+  factors: CustomerHealthFactor[];
+  estimate: true;
+  limitations: string[];
+}
+
+export interface CustomerHealth {
+  estimate: true;
+  items: CustomerHealthItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
+  summary: { customerCount: number; averageScore: number | null; faixas: Record<HealthBand, number> };
+  /** Pesos inteiros (30 = 30%), já como a conta os usa. */
+  config: { weights: Record<HealthFactorKey, number> };
+  limitations: string[];
+  restricted: string[];
+  partial: boolean;
+}
+
+export interface CustomerHealthFilters {
+  page: number;
+  faixa?: HealthBand;
+  busca?: string;
+}
 
 export type HealthScoreSettings = {
   id?: string;
@@ -25,6 +77,16 @@ type ApiRecord = {
   thresholds?: unknown;
   overrides?: unknown;
 };
+
+/** Nome de cada fator no registro gravado (o atendimento se chamava "suporte"). */
+const STORED_KEY: Record<HealthFactorKey, keyof StoredHealthWeights> = {
+  engajamento: "engajamento",
+  financeiro: "financeiro",
+  atendimento: "suporte",
+  recencia: "recencia",
+};
+
+const QUIET = { retry: false, skipGlobalErrorHandler: true } as const;
 
 const defaults = (): HealthScoreSettings => ({
   config: {
@@ -63,11 +125,30 @@ export function normalizeHealthScoreSettings(record: ApiRecord | undefined): Hea
   };
 }
 
+async function loadCustomerHealth(filters: CustomerHealthFilters): Promise<CustomerHealth> {
+  const response = await api.get<ApiEnvelope<{ customerHealth: CustomerHealth }>>("/api/reports/indicators/customer-health", {
+    query: { page: filters.page, ...(filters.faixa ? { faixa: filters.faixa } : {}), ...(filters.busca ? { busca: filters.busca } : {}) },
+    ...QUIET,
+  });
+  return response.data.customerHealth;
+}
+
+/** A saúde da carteira, calculada no servidor com o acesso de quem vê. */
+export function useCustomerHealth(filters: CustomerHealthFilters, options: { enabled: boolean }) {
+  const companyId = useTenant().tenant.company.id;
+  return useQuery({
+    queryKey: [CUSTOMER_HEALTH_KEY, companyId, filters] as const,
+    queryFn: () => loadCustomerHealth(filters),
+    enabled: options.enabled && Boolean(companyId),
+    placeholderData: keepWithinCompany(companyId),
+    retry: false,
+  });
+}
+
 async function loadSettings(): Promise<HealthScoreSettings> {
   const response = await api.get<ApiEnvelope<ApiList<ApiRecord>>>("/api/health-score-settings", {
     query: { page: 1, pageSize: 1 },
-    retry: false,
-    skipGlobalErrorHandler: true,
+    ...QUIET,
   });
   return normalizeHealthScoreSettings(response.data.items[0]);
 }
@@ -80,58 +161,63 @@ async function saveSettings(settings: HealthScoreSettings): Promise<HealthScoreS
     overrides: settings.overrides,
   };
   const response = settings.id
-    ? await api.patch<ApiEnvelope<ApiRecord>>(`/api/health-score-settings/${encodeURIComponent(settings.id)}`, body, { retry: false, skipGlobalErrorHandler: true })
-    : await api.post<ApiEnvelope<ApiRecord>>("/api/health-score-settings", body, { retry: false, skipGlobalErrorHandler: true });
+    ? await api.patch<ApiEnvelope<ApiRecord>>(`/api/health-score-settings/${encodeURIComponent(settings.id)}`, body, QUIET)
+    : await api.post<ApiEnvelope<ApiRecord>>("/api/health-score-settings", body, QUIET);
   return normalizeHealthScoreSettings(response.data);
 }
 
-export function useHealthScoreSettings() {
+/** Gravação da configuração da empresa; depois de gravar, a conta é pedida de novo ao servidor. */
+export function useHealthScoreSettings(options: { enabled: boolean }) {
   const companyId = useTenant().tenant.company.id;
   const queryClient = useQueryClient();
-  const localConfig = useHealthScoreStore((state) => state.config);
-  const localOverrides = useHealthScoreStore((state) => state.overrides);
-  const localSetWeight = useHealthScoreStore((state) => state.setWeight);
-  const localSetOverride = useHealthScoreStore((state) => state.setOverride);
-  const localReset = useHealthScoreStore((state) => state.resetConfig);
   const queryKey = ["health-score-settings", companyId] as const;
   const query = useQuery({
     queryKey,
     queryFn: loadSettings,
-    enabled: runtime.USE_REST_API && Boolean(companyId),
+    enabled: options.enabled && Boolean(companyId),
     staleTime: 60_000,
   });
-  const effective = runtime.USE_REST_API ? query.data ?? defaults() : { config: localConfig, overrides: localOverrides };
   const mutation = useMutation({
     mutationFn: saveSettings,
-    onSuccess: (saved) => queryClient.setQueryData(queryKey, saved),
+    onSuccess: async (saved) => {
+      queryClient.setQueryData(queryKey, saved);
+      await queryClient.invalidateQueries({ queryKey: [CUSTOMER_HEALTH_KEY, companyId] });
+    },
   });
 
-  const persist = (next: HealthScoreSettings) => mutation.mutateAsync(next);
+  /** Sem a configuração lida, não grava: gravar o padrão por cima apagaria os ajustes da empresa. */
+  const change = async (next: (current: HealthScoreSettings) => HealthScoreSettings): Promise<void> => {
+    if (!query.data) throw new Error("A configuração da empresa ainda não foi lida. Atualize a página e tente de novo.");
+    await mutation.mutateAsync(next(query.data));
+  };
 
   return {
-    config: effective.config,
-    overrides: effective.overrides,
-    isLoading: query.isLoading,
+    ready: query.data !== undefined,
+    /** Já existe registro da empresa (gravar é editar); senão, a primeira gravação cria. */
+    exists: query.data?.id !== undefined,
     isSaving: mutation.isPending,
-    error: query.error ?? mutation.error,
-    setWeight: (key: string, value: number) => {
-      if (!runtime.USE_REST_API) return localSetWeight(key, value);
-      return persist({
-        ...effective,
-        config: { ...effective.config, weights: { ...effective.config.weights, [key]: value } },
-      });
-    },
-    setOverride: (contactId: string, score: number | null) => {
-      if (!runtime.USE_REST_API) return localSetOverride(contactId, score);
-      const overrides = { ...effective.overrides };
-      if (score === null) delete overrides[contactId];
-      else overrides[contactId] = Math.max(0, Math.min(100, score));
-      return persist({ ...effective, overrides });
-    },
-    resetConfig: () => {
-      if (!runtime.USE_REST_API) return localReset();
-      return persist({ ...effective, config: defaults().config });
-    },
+    loadError: query.error,
+    /** `percent`: inteiro de 0 a 100; o registro guarda a fração. */
+    setWeight: (key: HealthFactorKey, percent: number) =>
+      change((current) => ({
+        ...current,
+        config: { ...current.config, weights: { ...current.config.weights, [STORED_KEY[key]]: percent / 100 } },
+      })),
+    setOverride: (customerId: string, score: number | null) =>
+      change((current) => {
+        const overrides = { ...current.overrides };
+        if (score === null) delete overrides[customerId];
+        else overrides[customerId] = score;
+        return { ...current, overrides };
+      }),
+    resetConfig: () => change((current) => ({ ...current, config: defaults().config })),
+    /** Traz os pesos antigos do navegador; ajuste que a empresa já gravou prevalece. */
+    importLegacy: (legacy: LegacyHealthSettings) =>
+      change((current) => ({
+        ...current,
+        config: { ...current.config, weights: { ...legacy.weights } },
+        overrides: { ...legacy.overrides, ...current.overrides },
+      })),
   };
 }
 

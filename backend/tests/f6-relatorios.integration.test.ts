@@ -291,6 +291,8 @@ describeWithDatabase('F6-B1: tabelas dos relatórios (migração 20261221000200,
       for (const table of APPEND_ONLY) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       for (const table of DELETE_ORDER) await admin.query(`DELETE FROM public.${table}`);
       for (const table of APPEND_ONLY) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      // F6-E1: as reservas da entrega (20261222000500) dependem destas tabelas: o down delas roda antes, como na ordem reversa.
+      await admin.query(read(new URL('down/20261222000500_f6_reservas_entrega.sql', scriptsDir)));
       await admin.query(downSql);
       for (const table of TABLES) expect((await admin.query('SELECT to_regclass($1) AS t', [`public.${table}`])).rows[0].t, table).toBeNull();
       for (const fn of ['dz23_private.report_reject_mutation()', 'dz23_private.report_schedule_recipients_limit()']) {

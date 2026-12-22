@@ -14,6 +14,7 @@ import { serviceOrderAcceptanceAnonymizer } from '../api/src/service-orders/acce
 import { ANONYMIZED_SIGNER_NAME, createServiceOrderModule, postgresServiceOrderBackend } from '../api/src/service-orders/index.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
+import { forgetPurgedServiceOrderMedia } from './helpers/guarda-os-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { MemoryServiceOrderStorage, serviceOrderContext, syntheticJpeg, syntheticPng } from './helpers/service-order-sintetico.js';
 
@@ -144,6 +145,7 @@ describeWithDatabase('FIX-PEND-88: guarda de 5 anos e expurgo do traço e das fo
     // transação, comando a comando, fica na guarda do próprio arquivo e no teste estático.)
     await admin.query('BEGIN');
     try {
+      await forgetPurgedServiceOrderMedia(admin);
       await admin.query(DOWN);
       expect(await objects()).toBe(0);
       await admin.query(UP);
@@ -254,10 +256,10 @@ describeWithDatabase('FIX-PEND-88: guarda de 5 anos e expurgo do traço e das fo
     const b2 = await closedOrder(B, pb, 'Cliente SINTETICO Isola', '2020-02-01T12:00:00.000Z');
     const foreign = b2.attachments[0]!.id;
     expect(await errorText(database.withTenantScope(A, (tx) => tx.execute(sql`
-      SELECT dz23_private.f6_service_order_media_purge(${A.tenantId}, ${A.companyId}, ${foreign}::uuid, '2025-03-10'::date, 'sistema:teste')`))))
+      SELECT dz23_private.f6_service_order_media_purge(${A.tenantId}, ${A.companyId}, ${foreign}::uuid, '2025-03-10'::date, ${MEDIA_RETENTION_SYSTEM_ACTOR})`))))
       .toMatch(/SERVICE_ORDER_MEDIA_PURGE_NOT_FOUND/u);
     expect(await errorText(database.withTenantScope(A, (tx) => tx.execute(sql`
-      SELECT dz23_private.f6_service_order_media_purge(${B.tenantId}, ${B.companyId}, ${foreign}::uuid, '2025-03-10'::date, 'sistema:teste')`))))
+      SELECT dz23_private.f6_service_order_media_purge(${B.tenantId}, ${B.companyId}, ${foreign}::uuid, '2025-03-10'::date, ${MEDIA_RETENTION_SYSTEM_ACTOR})`))))
       .toMatch(/SERVICE_ORDER_MEDIA_PURGE_SCOPE_MISMATCH/u);
     // O app de A não enxerga o anexo de B (RLS).
     const seen = await database.withTenantScope(A, (tx) => tx.execute(sql`SELECT count(*)::int AS n FROM public.service_order_attachments WHERE id = ${foreign}::uuid`));
@@ -268,7 +270,7 @@ describeWithDatabase('FIX-PEND-88: guarda de 5 anos e expurgo do traço e das fo
     const pa = await party(A, 'Cliente SINTETICO Recente', '71428793860');
     const recent = await closedOrder(A, pa, 'Cliente SINTETICO Recente', '2024-06-01T12:00:00.000Z');
     const notDue = await database.withTenantScope(A, (tx) => tx.execute(sql`
-      SELECT dz23_private.f6_service_order_media_purge(${A.tenantId}, ${A.companyId}, ${recent.attachments[0]!.id}::uuid, '2025-03-10'::date, 'sistema:teste') AS ok`));
+      SELECT dz23_private.f6_service_order_media_purge(${A.tenantId}, ${A.companyId}, ${recent.attachments[0]!.id}::uuid, '2025-03-10'::date, ${MEDIA_RETENTION_SYSTEM_ACTOR}) AS ok`));
     expect((notDue.rows[0] as { ok: boolean }).ok).toBe(false);
     expect((await attachmentsOf(A, recent.orderId))[0]!.object_key).not.toBeNull();
   }, 120_000);

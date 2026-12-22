@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
-import { accessWithOwnerFilter, hasCompanyWide, isOwnOnly, textInFilter, uuidInFilter } from '../compile.js';
+import { decideAccess } from '../../../access-control/access-policy.js';
+import { accessWithOwnerFilter, isOwnOnly, textInFilter, uuidInFilter } from '../compile.js';
 
 import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure } from '../dataset.types.js';
 
@@ -10,8 +11,8 @@ import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure } from '.
  * entra pelos meses (competência entre o mês do início e o do fim do período).
  *
  * Acesso = o do relatório de contratos (C3): `contracts.view`; "só os seus" → só os contratos do dono (`c.owner_id`).
- * O VALOR faturado exige também `finance_receivables.view` da empresa inteira (C3: "livre para o faturado"); sem ele a
- * medida é recusada com 403 REPORT_DATASET_DENIED (a contagem de cobranças continua). Contratos não têm unidade de
+ * O VALOR faturado exige também contas a receber da empresa inteira, a mesma decisão do relatório de contratos
+ * (`financeVisibleFor`, R-F6-11): sem "só os seus" e sem centro de custo ou conta restritos (FIX-F6-W4). Sem isso a medida é recusada com 403 REPORT_DATASET_DENIED (a contagem de cobranças continua). Contratos não têm unidade de
  * negócio (limitação escrita).
  */
 
@@ -47,7 +48,10 @@ export const CONTRATOS_DATASET: Dataset = Object.freeze<Dataset>({
       key: 'valor_faturado', metricKey: 'contratos_faturado', label: 'Faturado na competência', kind: 'centavos',
       // numeric(14,2) × 100 é exato.
       aggregate: { fn: 'sum', expr: sql`(b.amount * 100)::bigint` },
-      requires: { allowed: (scope) => hasCompanyWide(scope.access, 'finance_receivables'), reason: 'finance_receivables' },
+      requires: {
+        allowed: (scope) => decideAccess(scope.actorId, scope.access, { resource: 'finance_receivables', action: 'view', record: {} }).allowed,
+        reason: 'finance_receivables',
+      },
     },
     { key: 'cobrancas_quantidade', metricKey: 'contratos_cobrancas_quantidade', label: 'Cobranças geradas', kind: 'inteiro', aggregate: { fn: 'count', expr: sql`b.id` } },
   ]),

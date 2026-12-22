@@ -238,7 +238,7 @@ describeWithDatabase('F3-GUARDA: matriz por classe e expurgo ao fim da guarda (P
 
   /* --------------------------------------------- política --------------------------------------------- */
 
-  it('a tabela da política (versão vigente) é igual ao catálogo do TypeScript; o mapa fonte → classe também', async () => {
+  it('a tabela da política (todas as versões) é igual ao catálogo do TypeScript; o mapa fonte → classe também', async () => {
     const rows = await asApp<Record<string, unknown>>(scopeA, sql`
       SELECT policy_class, class_number, version, title, reference_fact, rule, amount, follows_linked, extended_hold, legal_basis, after_period, value_origin, a_validar,
              validated_by, validated_at
@@ -340,7 +340,7 @@ describeWithDatabase('F3-GUARDA: matriz por classe e expurgo ao fim da guarda (P
     const before = { records: await records(scopeA), ledger: await ledgerFingerprint(), audit: await auditFingerprint() };
     const counts = await purge(scopeA, 'simular');
     expect(counts).toMatchObject({
-      mode: 'simular', policyVersion: 1, remaining: 0,
+      mode: 'simular', policyVersion: RETENTION_POLICY_VERSION, remaining: 0,
       // T1 e L1 venceram; João (processo) e Pedro (título reaberto) estão travados.
       retentionRecords: { expired: 2, held: 2, postponed: 0, eliminated: 0 },
       // I1 venceu; I2 (linha conciliada com o T2) segue o título: adiado.

@@ -7,7 +7,8 @@
  * o documento de quem aceitou — e são apagados DE VERDADE no fim do prazo: o objeto no armazenamento e a referência no banco
  * (`object_key` → nulo, `purged_at`/`purged_by`; a linha do anexo fica com id, tipo, tamanho e SHA-256, prova do que existiu).
  * QUAIS vencem é do banco (migração 20261222000200: `dz23_private.f6_service_order_media_due`): fechamento = a última passagem para
- * concluída, faturada ou cancelada; prazo = a data desse instante NO FUSO DA EMPRESA + 5 anos; processo registrado para o cliente
+ * concluída, faturada ou cancelada; prazo = a data desse instante NO FUSO DA EMPRESA + o prazo da classe 19 na matriz de guarda (5 anos;
+ * lido da tabela desde a 20261222000600, que também fixa o autor em `purged_by`); processo registrado para o cliente
  * (privacy_legal_holds em aberto) segura o prazo. O "hoje" é o da empresa (`ctx.today`); o banco recusa "hoje" além do hoje real dela.
  *
  * Por anexo vencido:
@@ -27,6 +28,7 @@ import { sql } from 'drizzle-orm';
 
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../../audit-trail/index.js';
 import { ConfigService } from '../../config/config.service.js';
+import { retentionTermOf } from '../../privacy/retention/retention-policy.js';
 import { FinanceJobDegradedError } from '../../scheduler/finance-job-degraded.js';
 import { workerAuditRequest } from '../../scheduler/operations-worker.runtime.js';
 import { StorageService } from '../../storage/index.js';
@@ -40,10 +42,14 @@ import type { ServiceOrderAttachmentKind, ServiceOrderScope } from '../service-o
 export const MEDIA_RETENTION_JOB = 'expurgo-midia-os';
 export const MEDIA_RETENTION_EVERY_MS = 24 * 60 * 60_000;
 export const MEDIA_RETENTION_NOT_BEFORE_HOUR = 4;
-/** Anos de guarda depois do fechamento da OS (a regra vive no banco; aqui só para o texto). */
-export const MEDIA_RETENTION_YEARS = 5;
+/**
+ * Anos de guarda depois do fechamento da OS: o prazo vigente da classe 19 (`ordem_servico`) do catálogo, o mesmo que o banco lê de
+ * `privacy_retention_policies` para decidir o vencimento (FIX-GUARDA-19). Aqui só para o texto e a trilha.
+ */
+export const MEDIA_RETENTION_YEARS = retentionTermOf('ordem_servico', 'meses') / 12;
 /** Teto de anexos por empresa e rodada (o resto fica para a próxima rodada). */
 export const MEDIA_RETENTION_MAX_PER_ROUND = 500;
+/** O banco só aceita este autor (20261222000600): mudar aqui exige migração. */
 export const MEDIA_RETENTION_SYSTEM_ACTOR = 'sistema:expurgo-midia-os';
 
 /** Um anexo vencido, como o banco devolve. */

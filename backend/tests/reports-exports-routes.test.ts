@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { z } from 'zod';
 
@@ -86,7 +88,7 @@ afterEach(async () => {
   while (fixtures.length) await fixtures.pop()!.close();
 });
 
-async function montar(options: { storage?: ReportExportStorage | null; override?: (member: AccessTestMember) => EffectiveAccess | undefined; empty?: boolean } = {}) {
+async function montar(options: { timeZone?: string; storage?: ReportExportStorage | null; override?: (member: AccessTestMember) => EffectiveAccess | undefined; empty?: boolean } = {}) {
   const backend = new InMemoryReportExportBackend();
   const storage = new MemoriaArmazenamento();
   const executor: ReportReadExecutor = {
@@ -95,7 +97,7 @@ async function montar(options: { storage?: ReportExportStorage | null; override?
     },
   };
   const deps: ReportsExportsPluginDependencies = {
-    reports: [RELATORIO] satisfies AnyLibraryReport[], backend, executor, now: () => NOW, timeZoneOf: async () => 'America/Sao_Paulo',
+    reports: [RELATORIO] satisfies AnyLibraryReport[], backend, executor, now: () => NOW, timeZoneOf: async () => options.timeZone ?? 'America/Sao_Paulo',
     metricCatalog: CATALOGO, moduleEnabled: async () => true,
     ...(options.storage === null ? {} : { storage: options.storage ?? storage }),
   };
@@ -173,9 +175,20 @@ describe('F6-D2: exportação na hora', () => {
     expect(JSON.stringify(eventos)).not.toContain('Cliente SINTETICO');
   });
 
-  it('formato fora da lista (pdf ainda sem o escritor) → 400 REPORT_EXPORT_FORMAT_INVALID', async () => {
-    const { send } = await montar();
+  it('PDF na hora (F6-E2): 200 application/pdf, nome .pdf, hash no cabeçalho igual ao do arquivo e objeto .pdf guardado', async () => {
+    const { send, storage } = await montar();
     const response = await send('dono-1', 'GET', `${LIB}/sintetico_vendas/export?format=pdf&${DEZEMBRO}`);
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toBe('application/pdf');
+    expect(String(response.headers['content-disposition'])).toContain('relatorio-sintetico_vendas-2026-12-01-a-2026-12-31.pdf');
+    expect(response.rawPayload.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    expect(response.headers['x-dz23-export-sha256']).toBe(createHash('sha256').update(response.rawPayload).digest('hex'));
+    expect([...storage.objects.keys()][0]).toMatch(/\.pdf$/u);
+  });
+
+  it('formato fora da lista → 400 REPORT_EXPORT_FORMAT_INVALID', async () => {
+    const { send } = await montar();
+    const response = await send('dono-1', 'GET', `${LIB}/sintetico_vendas/export?format=ods&${DEZEMBRO}`);
     expect(response.statusCode).toBe(400);
     expect(errorCode(response.body)).toBe('REPORT_EXPORT_FORMAT_INVALID');
   });
@@ -235,6 +248,72 @@ describe('F6-D2: lista, detalhe e download conferido', () => {
     expect(download.headers.location).toBe(`https://armazenamento.sintetico.test/tenants/${ACCESS_TEST_TENANT}/companies/${ACCESS_TEST_COMPANY}/reports/exports/${id}.csv`);
     expect(storage.urls.at(-1)).toMatchObject({ ttlSeconds: 300 });
     expect(trilha().map((event) => event.action)).toEqual(['reports.export.created', 'reports.export.downloaded']);
+  });
+
+  it('download com modo=link (JUNCAO-F6-W5): 200 com o MESMO link em JSON, o vencimento e a mesma trilha do 302, sem guardar em cache', async () => {
+    const { send, storage, trilha } = await montar();
+    const sync = await send('leitura-1', 'GET', `${LIB}/sintetico_vendas/export?format=csv&${DEZEMBRO}`);
+    const id = String(sync.headers['x-dz23-export-id']);
+    const redirect = await send('leitura-1', 'GET', `${EXPORTS}/${id}/download`);
+    const link = await send('leitura-1', 'GET', `${EXPORTS}/${id}/download?modo=link`);
+    expect(link.statusCode).toBe(200);
+    expect(link.headers['cache-control']).toBe('no-store');
+    expect(link.headers.location).toBeUndefined();
+    expect(JSON.parse(link.body).data).toEqual({ url: redirect.headers.location, expiresInSeconds: 300, expiresAt: '2026-12-21T15:05:00.000Z' });
+    expect(storage.urls[1]).toEqual(storage.urls[0]);
+    const baixados = trilha().filter((event) => event.action === 'reports.export.downloaded');
+    expect(baixados).toHaveLength(2);
+    expect(baixados[1]).toMatchObject({ actorId: baixados[0]!.actorId, recordId: id, companyId: ACCESS_TEST_COMPANY });
+    expect(baixados[1]!.after).toEqual(baixados[0]!.after);
+    expect(JSON.stringify(baixados)).not.toContain('armazenamento.sintetico.test');
+  });
+
+  it('modo=link recusa exatamente como o 302: sem relatórios: ver, de outra pessoa, de outra empresa, acesso perdido, vencida e pendente', async () => {
+    let perdeu = false;
+    const { send, backend, storage, trilha } = await montar({
+      override: (member) => {
+        if (!perdeu || member !== 'leitura-1') return undefined;
+        const base = preset('leitura-1');
+        return { ...base, grants: base.grants.filter((grant) => grant.resource !== 'sales') };
+      },
+    });
+    const sync = await send('leitura-1', 'GET', `${LIB}/sintetico_vendas/export?format=csv&${DEZEMBRO}`);
+    const minha = String(sync.headers['x-dz23-export-id']);
+    const empresa = { tenantId: ACCESS_TEST_TENANT, companyId: ACCESS_TEST_COMPANY, requestedBy: 'dono-1', reportKey: 'sintetico_vendas' };
+    const daOutra = backend.seed({ ...OUTRA_EMPRESA, requestedBy: 'dono-1', reportKey: 'sintetico_vendas', status: 'pronto' });
+    const vencida = backend.seed({ ...empresa, status: 'pronto', expiresAt: '2026-12-20T00:00:00.000Z' });
+    const pendente = backend.seed({ ...empresa, status: 'pendente' });
+    perdeu = true;
+    const casos = [
+      ['vendedor-1', minha, 403, 'ACCESS_ACTION_DENIED'], ['financeiro-1', minha, 404, 'REPORT_EXPORT_NOT_FOUND'], ['dono-1', daOutra.id, 404, 'REPORT_EXPORT_NOT_FOUND'],
+      ['leitura-1', minha, 403, 'ACCESS_ACTION_DENIED'], ['dono-1', vencida.id, 410, 'REPORT_EXPORT_EXPIRED'], ['dono-1', pendente.id, 409, 'REPORT_EXPORT_NOT_READY'],
+    ] as const;
+    for (const [actor, id, status, code] of casos) {
+      const redirect = await send(actor, 'GET', `${EXPORTS}/${id}/download`);
+      const link = await send(actor, 'GET', `${EXPORTS}/${id}/download?modo=link`);
+      expect([link.statusCode, errorCode(link.body)], `${actor} ${code}`).toEqual([status, code]);
+      expect(JSON.parse(link.body).error).toEqual(JSON.parse(redirect.body).error);
+    }
+    expect(storage.urls).toEqual([]);
+    expect(trilha().filter((event) => event.action === 'reports.export.downloaded')).toEqual([]);
+  });
+
+  it('modo fora da lista → 400 REPORT_EXPORT_REQUEST_INVALID, sem link nem trilha (nunca cai calado no 302)', async () => {
+    const { send, storage, trilha } = await montar();
+    const sync = await send('leitura-1', 'GET', `${LIB}/sintetico_vendas/export?format=csv&${DEZEMBRO}`);
+    const id = String(sync.headers['x-dz23-export-id']);
+    for (const query of ['modo=outro', 'modo=', 'modo=link&modo=link']) {
+      const response = await send('leitura-1', 'GET', `${EXPORTS}/${id}/download?${query}`);
+      expect([response.statusCode, errorCode(response.body)], query).toEqual([400, 'REPORT_EXPORT_REQUEST_INVALID']);
+    }
+    expect((await send('vendedor-1', 'GET', `${EXPORTS}/${id}/download?modo=outro`)).statusCode).toBe(403);
+    expect(storage.urls).toEqual([]);
+    expect(trilha().map((event) => event.action)).toEqual(['reports.export.created']);
+  });
+
+  it('a lista informa o fuso da empresa (JUNCAO-F6-W5)', async () => {
+    const { send } = await montar({ timeZone: 'America/Manaus' });
+    expect(JSON.parse((await send('dono-1', 'GET', EXPORTS)).body).data).toEqual({ items: [], timeZone: 'America/Manaus' });
   });
 
   it('outro usuário da mesma empresa não vê nem baixa a minha (404); o dono (autorizar) vê na lista e baixa', async () => {

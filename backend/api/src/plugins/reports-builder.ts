@@ -117,6 +117,8 @@ const security = [{ bearerAuth: [] }];
 const tags = ['Relatórios'];
 const params = { type: 'object', properties: { id: { type: 'string' } } } as const;
 const read = { 200: ok('Leitura'), 400: E400, 401: E401, 403: E403, 404: E404, 422: E422, 503: E503 };
+/** Lista sem id, período nem definição: nada a validar além da sessão, da empresa e do perfil (FIX-F6-W4). */
+const list = { 200: ok('Leitura'), 401: E401, 403: E403 };
 const write = { 200: ok('O mesmo de antes (repetição)'), 201: ok('Gravado'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 };
 
 const schema = (summary: string, description: string, response: Record<number, unknown>, withParams = false) => ({
@@ -214,7 +216,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
   /* Conjuntos ---------------------------------------------------------------------------------- */
 
   app.get('/api/reports/datasets', {
-    schema: schema('Conjuntos de dados do construtor', 'Os conjuntos que o perfil pode usar e com o módulo ligado: dimensões, medidas (com a métrica do catálogo) e filtros em lista fechada. Nada de SQL.', read),
+    schema: schema('Conjuntos de dados do construtor', 'Os conjuntos que o perfil pode usar e com o módulo ligado: dimensões, medidas (com a métrica do catálogo) e filtros em lista fechada. Nada de SQL.', list),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
     const scope = await scopeOf(request);
@@ -243,7 +245,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
   });
 
   app.get('/api/reports/definitions', {
-    schema: schema('Relatórios personalizados', 'Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados.', read),
+    schema: schema('Relatórios personalizados', 'Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados.', list),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => successResponse({ items: await definitions.list(await scopeOf(request)) }, request.id));
 
@@ -289,7 +291,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
   /* Visões ------------------------------------------------------------------------------------- */
 
   app.get('/api/reports/views', {
-    schema: schema('Visões salvas', 'As próprias e as compartilhadas com a empresa, sem as arquivadas.', read),
+    schema: schema('Visões salvas', 'As próprias e as compartilhadas com a empresa, sem as arquivadas.', list),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => successResponse({ items: await views.list(await scopeOf(request)) }, request.id));
 

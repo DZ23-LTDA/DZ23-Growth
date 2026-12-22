@@ -436,19 +436,19 @@ describe('F6-D2: arquivos (funções puras)', () => {
     expect(canonicalJson({ b: 1, a: { d: [2, 1], c: 'x' } })).toBe('{"a":{"c":"x","d":[2,1]},"b":1}');
   });
 
-  it('o mesmo documento gera os mesmos bytes (CSV e XLSX determinísticos)', () => {
+  it('o mesmo documento gera os mesmos bytes (CSV, XLSX e PDF determinísticos)', async () => {
     const doc = {
       title: 'SINTETICO', reportKey: 'sintetico_vendas', period: { from: '2026-12-01', to: '2026-12-31' }, timeZone: 'America/Sao_Paulo',
       generatedAt: '2026-12-21T15:00:00.000Z', dataAsOf: '2026-12-21T14:59:59.000Z', partial: false, restricted: [],
       columns: [{ key: 'valor', label: 'Valor', kind: 'centavos' as const }], rows: [{ valor: -123456 }], reconciliation: [], limitations: [],
     };
-    for (const format of ['csv', 'xlsx'] as const) {
-      const one = renderReportExport(format, doc);
-      const two = renderReportExport(format, doc);
+    for (const format of ['csv', 'xlsx', 'pdf'] as const) {
+      const one = await renderReportExport(format, doc);
+      const two = await renderReportExport(format, doc);
       expect(one.sha256).toBe(two.sha256);
       expect(one.rowCount).toBe(1);
       expect(one.byteSize).toBe(one.body.byteLength);
     }
-    expect(Buffer.from(renderReportExport('csv', doc).body).toString('utf8')).toContain('\r\n-1234,56\r\n');
+    expect(Buffer.from((await renderReportExport('csv', doc)).body).toString('utf8')).toContain('\r\n-1234,56\r\n');
   });
 });

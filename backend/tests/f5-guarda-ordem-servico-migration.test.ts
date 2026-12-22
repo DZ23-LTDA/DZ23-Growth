@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { RETENTION_POLICIES, retentionPolicy } from '../api/src/privacy/retention/retention-policy.js';
+import { RETENTION_POLICIES } from '../api/src/privacy/retention/retention-policy.js';
 import { SERVICE_ORDER_RETENTION_CLASS } from '../api/src/service-orders/index.js';
 import { F5_DOWN_GUARD, F5_DOWN_MARKER } from './helpers/f5-down-transacao.js';
 
@@ -66,17 +66,18 @@ describe('junção F5 onda 1: classe de guarda ordem_servico (migração 000360,
     expect(up).toContain("RAISE EXCEPTION 'DZ23_F5_GUARDA_OS_ALREADY_SEEDED'");
   });
 
-  it('a semente da classe 19 é igual à política ordem_servico do catálogo, campo a campo, e é a classe dos anexos da OS', () => {
+  it('a semente da classe 19 é igual à v1 da política ordem_servico do catálogo, campo a campo, e é a classe dos anexos da OS', () => {
     const start = up.indexOf('INSERT INTO public.privacy_retention_policies');
     const seed = up.slice(start, up.indexOf(';\n', start));
     expect(seed).toContain('(policy_class, class_number, version, title, reference_fact, rule, amount, follows_linked, extended_hold, legal_basis, after_period, value_origin, a_validar, created_by)');
     const rows = [...seed.matchAll(/^\s*\((.*)\),?$/gmu)].map((match) => sqlValues(match[1]!));
-    const policy = retentionPolicy('ordem_servico');
+    // FIX-GUARDA-19: esta migração semeia a v1 (histórico); a v2 é da 20261222000600.
+    const policy = RETENTION_POLICIES.find((item) => item.policyClass === 'ordem_servico' && item.version === 1)!;
     expect(rows).toEqual([[
       policy.policyClass, policy.classNumber, policy.version, policy.title, policy.referenceFact, policy.rule, policy.amount,
       policy.followsLinked, policy.extendedHold, policy.legalBasis, policy.afterPeriod, policy.valueOrigin, policy.aValidar, 'migracao:20261213000360',
     ]]);
-    expect(RETENTION_POLICIES.filter((item) => item.classNumber > 9)).toEqual([policy]);
+    expect(RETENTION_POLICIES.filter((item) => item.classNumber === 19 && item.version === 1)).toEqual([policy]);
     expect(policy).toMatchObject({ classNumber: 19, rule: 'indeterminado', amount: null, aValidar: true });
     expect(policy.legalBasis).toMatch(/PEND-85/u);
     expect(policy.legalBasis.length).toBeLessThanOrEqual(300);

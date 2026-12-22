@@ -1,10 +1,12 @@
 import { sql } from 'drizzle-orm';
 
 import { recordAuditInForeignTransaction } from '../../audit-trail/audit-writer.js';
+import { parseExportAccessScope } from './access-scope.js';
 
 import type { AuditEvent, AuditRequest, AuditSink } from '../../audit-trail/audit-trail.service.js';
 import type { DatabaseService } from '../../database/database.service.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
+import type { ExportAccessScope } from './access-scope.js';
 
 /**
  * F6-D2 (REQ-F6-016, REQ-F6-037; ADR-0009 §2.8): o repositório dos pedidos de exportação (`report_exports`, B1 + a coluna
@@ -15,8 +17,15 @@ import type { DatabaseTransaction } from '../../database/connection/client.js';
  * (B1): nunca troca dono, fonte, filtros nem chave de idempotência, e nunca apaga (vencer = `expirado`).
  *
  * A rotina pega UM pedido por transação com `FOR UPDATE SKIP LOCKED` e o passa a `gerando`: duas instâncias do worker
- * nunca pegam o mesmo; um `gerando` parado há mais de 15 min (processo caiu) volta a ser pego.
+ * nunca pegam o mesmo; um `gerando` parado há mais de 15 min (processo caiu) volta a ser pego. Cada vez conta em `attempts`
+ * (20261222000700), para o pedido que nunca termina parar de voltar.
  */
+
+/** Nome da empresa para o cabeçalho do PDF (E2), na transação de leitura do relatório (nenhuma conexão nova). */
+export async function postgresExportCompanyName(tx: DatabaseTransaction, scope: { tenantId: string; companyId: string }): Promise<string | null> {
+  const rows = (await tx.execute(sql`SELECT name FROM public.companies WHERE tenant_id = ${scope.tenantId} AND id::text = ${scope.companyId} LIMIT 1`)).rows as Array<{ name: string }>;
+  return rows[0]?.name ?? null;
+}
 
 export type ExportStatus = 'pendente' | 'gerando' | 'pronto' | 'falhou' | 'expirado';
 export type ExportSourceKind = 'biblioteca' | 'personalizado';
@@ -45,6 +54,10 @@ export interface ReportExportRow {
   requestFingerprint: string | null;
   errorCode: string | null;
   finishedAt: string | null;
+  /** O recorte de acesso com que o arquivo foi gerado (20261222000700); `null` sem arquivo ou em arquivo anterior. */
+  accessScope: ExportAccessScope | null;
+  /** Quantas vezes a rotina pegou o pedido. */
+  attempts: number;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -58,6 +71,7 @@ export interface ReadyValues {
   storageKey: string;
   expiresAt: string;
   finishedAt: string;
+  accessScope: ExportAccessScope;
   actor: string;
 }
 
@@ -75,7 +89,7 @@ export interface ReportExportRepository<Tx> {
   get(tx: Tx, scope: ExportScope, id: string): Promise<ReportExportRow | null>;
   /** Mais novos primeiro (`created_at DESC, id DESC`); `requestedBy` ausente = todas da empresa. */
   list(tx: Tx, scope: ExportScope, filter: { requestedBy?: string; limit: number }): Promise<ReportExportRow[]>;
-  /** Pega o próximo pendente (ou `gerando` parado desde antes de `staleBefore`) e o marca `gerando`. */
+  /** Pega o próximo pendente (ou `gerando` parado desde antes de `staleBefore`) e o marca `gerando`, contando a tentativa. */
   claimNext(tx: Tx, scope: ExportScope, input: { now: Date; staleBefore: Date; actor: string }): Promise<ReportExportRow | null>;
   markReady(tx: Tx, scope: ExportScope, id: string, values: ReadyValues): Promise<boolean>;
   markFailed(tx: Tx, scope: ExportScope, id: string, values: { errorCode: string; finishedAt: string; actor: string }): Promise<boolean>;
@@ -99,7 +113,7 @@ export interface ReportExportBackend<Tx> {
 
 const COLUMNS = sql.raw(`id::text AS id, tenant_id, company_id, requested_by, source_kind, report_key, definition_id::text AS definition_id,
   definition_version, filters, filters_hash, format, status, row_count, byte_size::text AS byte_size, sha256, storage_key, expires_at, idempotency_key,
-  request_fingerprint, error_code, finished_at, created_at, updated_at, created_by, updated_by`);
+  request_fingerprint, error_code, finished_at, access_scope, attempts, created_at, updated_at, created_by, updated_by`);
 
 function rowsOf(result: unknown): Array<Record<string, unknown>> {
   const rows = (result as { rows?: unknown }).rows;
@@ -142,6 +156,8 @@ function toRow(raw: Record<string, unknown>): ReportExportRow {
     requestFingerprint: text(raw.request_fingerprint),
     errorCode: text(raw.error_code),
     finishedAt: iso(raw.finished_at),
+    accessScope: parseExportAccessScope(raw.access_scope),
+    attempts: integer(raw.attempts) ?? 0,
     createdAt: iso(raw.created_at) ?? new Date(0).toISOString(),
     updatedAt: iso(raw.updated_at) ?? new Date(0).toISOString(),
     createdBy: String(raw.created_by),
@@ -160,11 +176,11 @@ export class PostgresReportExportRepository implements ReportExportRepository<Da
     const result = await tx.execute(sql`
       INSERT INTO public.report_exports (id, tenant_id, company_id, requested_by, source_kind, report_key, definition_id, definition_version, filters,
         filters_hash, format, status, row_count, byte_size, sha256, storage_key, expires_at, idempotency_key, request_fingerprint, error_code, finished_at,
-        created_at, updated_at, created_by, updated_by)
+        access_scope, attempts, created_at, updated_at, created_by, updated_by)
       VALUES (${row.id}::uuid, ${row.tenantId}, ${row.companyId}, ${row.requestedBy}, ${row.sourceKind}, ${row.reportKey}, ${row.definitionId}::uuid,
         ${row.definitionVersion}, ${row.filters === null ? null : JSON.stringify(row.filters)}::jsonb, ${row.filtersHash}, ${row.format}, ${row.status},
         ${row.rowCount}, ${row.byteSize}, ${row.sha256}, ${row.storageKey}, ${row.expiresAt}::timestamptz, ${row.idempotencyKey}, ${row.requestFingerprint},
-        ${row.errorCode}, ${row.finishedAt}::timestamptz, ${row.createdAt}::timestamptz, ${row.updatedAt}::timestamptz, ${row.createdBy}, ${row.updatedBy})
+        ${row.errorCode}, ${row.finishedAt}::timestamptz, ${row.accessScope === null ? null : JSON.stringify(row.accessScope)}::jsonb, ${row.attempts}, ${row.createdAt}::timestamptz, ${row.updatedAt}::timestamptz, ${row.createdBy}, ${row.updatedBy})
       ON CONFLICT ON CONSTRAINT report_exports_idempotency_key DO NOTHING
       RETURNING id::text AS id
     `);
@@ -199,7 +215,7 @@ export class PostgresReportExportRepository implements ReportExportRepository<Da
   async claimNext(tx: DatabaseTransaction, scope: ExportScope, input: { now: Date; staleBefore: Date; actor: string }): Promise<ReportExportRow | null> {
     return first(await tx.execute(sql`
       UPDATE public.report_exports
-         SET status = 'gerando', updated_at = ${input.now.toISOString()}::timestamptz, updated_by = ${input.actor}
+         SET status = 'gerando', attempts = attempts + 1, updated_at = ${input.now.toISOString()}::timestamptz, updated_by = ${input.actor}
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
          AND id = (
            SELECT id FROM public.report_exports
@@ -217,7 +233,7 @@ export class PostgresReportExportRepository implements ReportExportRepository<Da
       UPDATE public.report_exports
          SET status = 'pronto', row_count = ${values.rowCount}, byte_size = ${values.byteSize}, sha256 = ${values.sha256}, storage_key = ${values.storageKey},
              expires_at = ${values.expiresAt}::timestamptz, finished_at = ${values.finishedAt}::timestamptz, error_code = NULL,
-             updated_at = ${values.finishedAt}::timestamptz, updated_by = ${values.actor}
+             access_scope = ${JSON.stringify(values.accessScope)}::jsonb, updated_at = ${values.finishedAt}::timestamptz, updated_by = ${values.actor}
        WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${id}::uuid AND status = 'gerando'
       RETURNING id::text AS id
     `);

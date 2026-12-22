@@ -1,180 +1,222 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
-import { DEFAULT_HEALTH_CONFIG, type HealthContext } from "@/stores/healthScoreStore";
+import { ApiError } from "@/lib/http/ApiError";
+import { useHealthScoreStore } from "@/stores/healthScoreStore";
+import { expectNoAxeViolations } from "@/test/axe";
 import type { Tenant } from "@/types/tenant";
-import type { AccessResource } from "../../backend/shared/src/access-control";
+import type { FakeAccessOptions } from "@/test/access";
 
 /**
- * T-O19-03 (R9-O-04): a tela de Saúde do cliente liga o fuso da empresa ao cálculo. Só a rede e os dados são trocados
- * (o hook do fuso, o QueryClient e o `computeSnapshot` reais rodam; o `computeSnapshot` só é espionado para ver o que a
- * tela lhe entrega). Empresa em Manaus, 23h30 de 21/12 (= 22/12 03:30Z): tarefa com prazo 21/12 ainda não atrasou.
- * T-O19-02: a leitura do fuso não depende de `settings.view` (a rota é de qualquer membro).
+ * F6-I2 (REQ-F6-039, REQ-F6-041): a tela mostra o que o servidor calculou, com o selo "Estimativa" e as limitações, e não
+ * calcula nada. Ajuste manual, pesos e filtros continuam. Só a rede é trocada; os hooks e o QueryClient são os reais.
+ * Os números do servidor falso NÃO fecham entre si de propósito: se a tela recalculasse, apareceria outro número.
  */
-let allowed: AccessResource[] = [];
-let taskRows: Array<Record<string, unknown>> = [];
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+let access: FakeAccessOptions = {};
 
-const companyGet = vi.hoisted(() => vi.fn());
-const computeSnapshotSpy = vi.hoisted(() => vi.fn());
-
-vi.mock("@/services/company-settings.service", () => ({ CompanySettingsApiClient: { get: companyGet } }));
+vi.mock("@/lib/api", () => ({ api: http }));
+vi.mock("sonner", () => ({ toast }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/features/access/useAccess", async () => {
   const { fakeAccess } = await import("@/test/access");
-  return { useAccess: () => fakeAccess({ allow: allowed }) };
-});
-vi.mock("@/features/parties/lookups", () => ({
-  usePartyClients: () => ({ data: [{ id: "c-1", name: "Padaria Sol", status: "Ativo", tags: [], createdAt: "2026-12-15T00:00:00.000Z" }] }),
-}));
-vi.mock("@/features/crm/lookups", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@/features/crm/lookups")>();
-  return { ...original, useOpportunityOptions: () => ({ data: [] }) };
-});
-vi.mock("@/services/hooks", () => ({
-  useTasks: () => ({ data: taskRows }),
-  useFinance: () => ({ data: [] }),
-  useWhatsapp: () => ({ data: [] }),
-}));
-vi.mock("@/features/health-score/healthScoreSettingsApi", async () => {
-  const { DEFAULT_HEALTH_CONFIG: config } = await import("@/stores/healthScoreStore");
-  const settings = {
-    config,
-    overrides: {},
-    isLoading: false,
-    isSaving: false,
-    error: null,
-    setWeight: vi.fn(),
-    setOverride: vi.fn(),
-    resetConfig: vi.fn(),
-  };
-  return { useHealthScoreSettings: () => settings };
-});
-vi.mock("@/stores/healthScoreStore", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@/stores/healthScoreStore")>();
-  computeSnapshotSpy.mockImplementation(original.computeSnapshot);
-  return { ...original, computeSnapshot: computeSnapshotSpy };
+  return { useAccess: () => fakeAccess(access) };
 });
 
 import { HealthScorePage } from "./HealthScorePage";
 
 const TENANT: TenantContextValue = { tenant: { company: { id: "empresa-1" } } as Tenant, tenants: [], switchTenant: async () => undefined };
-const MANAUS_23H30 = "2026-12-22T03:30:00.000Z";
-const SEM_SETTINGS: AccessResource[] = ["customers", "sales"];
-const COM_SETTINGS: AccessResource[] = ["customers", "sales", "settings"];
-const CLIENTE = { id: "c-1", name: "Padaria Sol", status: "Ativo", tags: [], createdAt: "2026-12-15T00:00:00.000Z" };
+const HEALTH_URL = "/api/reports/indicators/customer-health";
+const SETTINGS_URL = "/api/health-score-settings";
 
-const tarefa = (dueAt: string) => ({ id: "t1", title: "Ligar", status: "Pendente", clientId: "c-1", dueAt });
-const relogio = (iso: string) => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date(iso)); };
+const factor = (key: string, label: string, value: number, weight: number, extra: Record<string, unknown> = {}) =>
+  ({ key, label, value, weight, neutral: false, restricted: false, detail: "Detalhe SINTETICO", ...extra });
+const cliente = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+  customerId: id, customerName: name, score: 37, faixa: "em_risco", calculatedScore: 37, manualOverride: null, estimate: true,
+  limitations: ["Atendimento sem dado: vale 50 (neutro)."],
+  factors: [factor("engajamento", "Engajamento", 91, 30), factor("financeiro", "Financeiro", 12, 30), factor("atendimento", "Atendimento", 50, 20, { neutral: true, detail: "Sem dado" }), factor("recencia", "Recência", 83, 20)],
+  ...extra,
+});
+const saude = (extra: Record<string, unknown> = {}) => ({
+  estimate: true, items: [cliente("c-1", "Padaria Sol SINTETICO"), cliente("c-2", "Oficina Lua SINTETICO", { score: 20, faixa: "critico", calculatedScore: 66, manualOverride: 20 })],
+  total: 120, page: 1, pageSize: 50, pageCount: 3,
+  summary: { customerCount: 140, averageScore: 71, faixas: { critico: 11, em_risco: 22, neutro: 33, saudavel: 44, promotor: 30 } },
+  config: { weights: { engajamento: 30, financeiro: 30, atendimento: 20, recencia: 20 }, thresholds: { critical: 25, atRisk: 50, neutral: 70, healthy: 85 } },
+  limitations: ["Estimativa. Atendimento medido pelo prazo de resposta das conversas; o DZ23 não tem NPS.", "Fator sem dado vale 50 (neutro)."],
+  restricted: [], partial: false, timeZone: "America/Sao_Paulo", today: "2026-12-21", generatedAt: "2026-12-21T15:00:00.000Z", dataAsOf: "2026-12-21T15:00:00.000Z",
+  ...extra,
+});
+const REGISTRO = {
+  id: "cfg-1", recordType: "health_score_settings", weights: { engajamento: 0.3, financeiro: 0.3, suporte: 0.2, recencia: 0.2 },
+  thresholds: { critical: 25, atRisk: 50, neutral: 70, healthy: 85 }, overrides: { "c-2": 20 },
+};
+
+let health: () => Promise<unknown>;
+let settings: () => Promise<unknown>;
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
-    <QueryClientProvider client={client}>
-      <TenantContext.Provider value={TENANT}>
-        <HealthScorePage />
-      </TenantContext.Provider>
-    </QueryClientProvider>,
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <TenantContext.Provider value={TENANT}>
+          <HealthScorePage />
+        </TenantContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>,
   );
 }
 
-/** Nota de "Recência" do cartão do cliente. */
-function recencia(): number {
-  const rotulo = screen.getByText("Recência", { selector: "p" });
-  return Number(within(rotulo.parentElement!).getByText(/^\d+(\.\d+)?$/).textContent);
-}
+const healthQueries = () => http.get.mock.calls.filter(([url]) => url === HEALTH_URL).map(([, options]) => (options as { query: Record<string, unknown> }).query);
+const cartao = async (name: string) => (await screen.findByText(name)).closest("li")!;
 
-/** O contexto que a tela entregou ao `computeSnapshot` na última chamada. */
-function ultimoContexto(): HealthContext {
-  const chamadas = computeSnapshotSpy.mock.calls;
-  return chamadas[chamadas.length - 1]![3] as HealthContext;
-}
-
-/** A nota de recência que o cálculo real dá, sem tarefa nenhuma (o que "não atrasou" deve mostrar). */
-function recenciaSemTarefa(): number {
-  const original = computeSnapshotSpy.getMockImplementation() as typeof import("@/stores/healthScoreStore").computeSnapshot;
-  const snapshot = original(CLIENTE, DEFAULT_HEALTH_CONFIG, undefined, { tasks: [], invoices: [], threads: [], columns: [] });
-  return snapshot.factors.find((factor) => factor.key === "recencia")!.score;
-}
-
-describe("Saúde do cliente: fuso da empresa ligado ao cálculo (T-O19-03)", () => {
+describe("Saúde do cliente (F6-I2)", () => {
   beforeEach(() => {
-    companyGet.mockReset();
-    computeSnapshotSpy.mockClear();
-    allowed = COM_SETTINGS;
-    taskRows = [];
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    useHealthScoreStore.setState({ legacySettings: null });
+    access = {};
+    health = async () => ({ data: { customerHealth: saude() } });
+    settings = async () => ({ data: { items: [REGISTRO] } });
+    http.get.mockImplementation((url: string) => (url === HEALTH_URL ? health() : settings()));
+    http.patch.mockImplementation(async (_url: string, body: Record<string, unknown>) => ({ data: { ...REGISTRO, ...body } }));
+    http.post.mockImplementation(async (_url: string, body: Record<string, unknown>) => ({ data: { id: "cfg-novo", ...body } }));
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
+  it("mostra o selo Estimativa, as limitações e os números do servidor como vieram", async () => {
+    const { container } = renderPage();
+    const card = await cartao("Padaria Sol SINTETICO");
+    expect(within(card).getByText("37")).toBeInTheDocument();
+    expect(within(card).getByText("Estimativa")).toBeInTheDocument();
+    for (const value of ["91", "12", "50", "83"]) expect(within(card).getByText(value)).toBeInTheDocument();
+    expect(within(card).getByText("Atendimento sem dado: vale 50 (neutro).")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Saúde do cliente" })).toBeInTheDocument();
+    const painel = screen.getByRole("region", { name: "Limitações desta estimativa" });
+    expect(within(painel).getByText(/o DZ23 não tem NPS/u)).toBeInTheDocument();
+    expect(within(painel).getByText("Fator sem dado vale 50 (neutro).")).toBeInTheDocument();
+    expect(screen.getByText("71")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Crítico: 11 clientes" })).toBeInTheDocument();
+    expect(screen.getByText("Clientes (120)")).toBeInTheDocument();
+    await expectNoAxeViolations(container);
   });
 
-  it("empresa em Manaus, 23h30 de 21/12: passa timeZone e timeZonePending=false e a tarefa de 21/12 não conta atraso", async () => {
-    relogio(MANAUS_23H30);
-    companyGet.mockResolvedValue({ businessTimezone: "America/Manaus" });
-    taskRows = [tarefa("2026-12-21")];
+  it("filtro por faixa e busca vão ao servidor e voltam para a primeira página", async () => {
     renderPage();
-
-    await waitFor(() => expect(ultimoContexto().timeZone).toBe("America/Manaus"));
-    expect(ultimoContexto().timeZonePending).toBe(false);
-    expect(recencia()).toBe(recenciaSemTarefa());
+    await cartao("Padaria Sol SINTETICO");
+    fireEvent.click(screen.getByRole("button", { name: "Próxima" }));
+    await waitFor(() => expect(healthQueries().at(-1)).toMatchObject({ page: 2 }));
+    fireEvent.click(screen.getByRole("button", { name: "Crítico: 11 clientes" }));
+    await waitFor(() => expect(healthQueries().at(-1)).toMatchObject({ page: 1, faixa: "critico" }));
+    expect(screen.getByRole("button", { name: "Crítico: 11 clientes" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Buscar cliente pelo nome" }), { target: { value: "sol" } });
+    await waitFor(() => expect(healthQueries().at(-1)).toMatchObject({ page: 1, faixa: "critico", busca: "sol" }));
+    fireEvent.click(screen.getByRole("button", { name: "Crítico: 11 clientes" }));
+    await waitFor(() => expect(healthQueries().at(-1)).not.toHaveProperty("faixa"));
   });
 
-  it("empresa em Brasília no mesmo instante: a tarefa de 21/12 já atrasou (a conta muda só pelo fuso)", async () => {
-    relogio(MANAUS_23H30);
-    companyGet.mockResolvedValue({ businessTimezone: "America/Sao_Paulo" });
-    taskRows = [tarefa("2026-12-21")];
+  it("ajuste manual: grava na configuração da empresa sem perder os outros e pede a conta de novo", async () => {
     renderPage();
-
-    await waitFor(() => expect(ultimoContexto().timeZone).toBe("America/Sao_Paulo"));
-    expect(ultimoContexto().timeZonePending).toBe(false);
-    expect(recencia()).toBe(recenciaSemTarefa() - 10);
+    await cartao("Padaria Sol SINTETICO");
+    const before = healthQueries().length;
+    const input = screen.getByRole("spinbutton", { name: "Ajustar pontuação de Padaria Sol SINTETICO" });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: "90" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(http.patch).toHaveBeenCalledWith(`${SETTINGS_URL}/cfg-1`, expect.objectContaining({ overrides: { "c-1": 90, "c-2": 20 } }), expect.anything()));
+    await waitFor(() => expect(healthQueries().length).toBeGreaterThan(before));
+    expect(toast.success).toHaveBeenCalled();
   });
 
-  it("fuso ainda carregando: passa timeZonePending=true e a tarefa de data pura não conta como atrasada", async () => {
-    relogio(MANAUS_23H30);
-    companyGet.mockImplementation(() => new Promise(() => undefined));
-    taskRows = [tarefa("2026-12-21")];
+  it("sair do campo sem mudar nada não grava; Limpar tira só aquele ajuste", async () => {
     renderPage();
-
-    await waitFor(() => expect(companyGet).toHaveBeenCalled());
-    expect(ultimoContexto().timeZonePending).toBe(true);
-    expect(ultimoContexto().timeZone ?? null).toBeNull();
-    expect(recencia()).toBe(recenciaSemTarefa());
+    await cartao("Oficina Lua SINTETICO");
+    const input = screen.getByRole("spinbutton", { name: "Ajustar pontuação de Oficina Lua SINTETICO" });
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(input).toHaveValue(20);
+    fireEvent.blur(input);
+    expect(http.patch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Limpar ajuste de Oficina Lua SINTETICO" }));
+    await waitFor(() => expect(http.patch).toHaveBeenCalledWith(`${SETTINGS_URL}/cfg-1`, expect.objectContaining({ overrides: {} }), expect.anything()));
   });
 
-  it("empresa sem fuso gravado: passa timeZone nulo, timeZonePending=false e vale o dia de Brasília", async () => {
-    relogio(MANAUS_23H30);
-    companyGet.mockResolvedValue({ businessTimezone: null });
-    taskRows = [tarefa("2026-12-21")];
+  it("pesos: a barra mostra o inteiro do servidor e grava a fração da empresa; restaurar volta ao padrão sem apagar ajustes", async () => {
     renderPage();
-
-    await waitFor(() => expect(ultimoContexto().timeZonePending).toBe(false));
-    expect(ultimoContexto().timeZone ?? null).toBeNull();
-    expect(recencia()).toBe(recenciaSemTarefa() - 10);
+    await cartao("Padaria Sol SINTETICO");
+    const slider = screen.getByRole("slider", { name: "Peso de Atendimento" });
+    await waitFor(() => expect(slider).toHaveAttribute("aria-valuenow", "20"));
+    await waitFor(() => expect(slider).not.toHaveAttribute("data-disabled"));
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    await waitFor(() => expect(http.patch).toHaveBeenCalledWith(`${SETTINGS_URL}/cfg-1`, expect.objectContaining({ weights: { engajamento: 0.3, financeiro: 0.3, suporte: 0.25, recencia: 0.2 } }), expect.anything()));
+    const restore = screen.getByRole("button", { name: "Restaurar pesos" });
+    await waitFor(() => expect(restore).toBeEnabled());
+    fireEvent.click(restore);
+    await waitFor(() => expect(http.patch).toHaveBeenLastCalledWith(`${SETTINGS_URL}/cfg-1`, expect.objectContaining({ weights: REGISTRO.weights, overrides: { "c-2": 20 } }), expect.anything()));
   });
 
-  it("leitura com erro: vale o dia de Brasília e a tela segue de pé", async () => {
-    relogio(MANAUS_23H30);
-    companyGet.mockRejectedValue(new Error("falhou"));
-    taskRows = [tarefa("2026-12-21")];
+  it("gravação recusada: avisa com a mensagem do servidor", async () => {
+    http.patch.mockRejectedValue(new ApiError({ code: "forbidden", httpStatus: 403, message: "Você só pode editar registros seus nos relatórios." }));
     renderPage();
-
-    await waitFor(() => expect(ultimoContexto().timeZonePending).toBe(false));
-    expect(ultimoContexto().timeZone ?? null).toBeNull();
-    expect(recencia()).toBe(recenciaSemTarefa() - 10);
+    await cartao("Oficina Lua SINTETICO");
+    const clear = screen.getByRole("button", { name: "Limpar ajuste de Oficina Lua SINTETICO" });
+    await waitFor(() => expect(clear).toBeEnabled());
+    fireEvent.click(clear);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Não foi possível atualizar a pontuação", { description: "Você só pode editar registros seus nos relatórios." }));
   });
 
-  it("T-O19-02: quem não tem settings.view lê o fuso da empresa do mesmo jeito", async () => {
-    relogio(MANAUS_23H30);
-    allowed = SEM_SETTINGS;
-    companyGet.mockResolvedValue({ businessTimezone: "America/Manaus" });
-    taskRows = [tarefa("2026-12-21")];
+  it("quem não edita relatórios vê tudo, mas não muda pesos nem ajustes", async () => {
+    access = { denyActions: [["reports", "edit"], ["reports", "create"]] };
     renderPage();
+    await cartao("Padaria Sol SINTETICO");
+    expect(screen.getByRole("spinbutton", { name: "Ajustar pontuação de Padaria Sol SINTETICO" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Restaurar pesos" })).toBeDisabled();
+    expect(screen.getByText(/Só quem edita relatórios muda os pesos/u)).toBeInTheDocument();
+  });
 
-    await waitFor(() => expect(companyGet).toHaveBeenCalled());
-    await waitFor(() => expect(ultimoContexto().timeZone).toBe("America/Manaus"));
-    expect(recencia()).toBe(recenciaSemTarefa());
+  it("pesos antigos do navegador são oferecidos uma vez; os ajustes já gravados na empresa prevalecem", async () => {
+    useHealthScoreStore.setState({ legacySettings: { weights: { engajamento: 0.5, financeiro: 0.3, suporte: 0.1, recencia: 0.1 }, overrides: { "c-1": 80, "c-2": 99 } } });
+    renderPage();
+    const bring = await screen.findByRole("button", { name: "Trazer meus pesos" });
+    await waitFor(() => expect(bring).toBeEnabled());
+    fireEvent.click(bring);
+    await waitFor(() => expect(http.patch).toHaveBeenCalledWith(`${SETTINGS_URL}/cfg-1`,
+      expect.objectContaining({ weights: { engajamento: 0.5, financeiro: 0.3, suporte: 0.1, recencia: 0.1 }, overrides: { "c-1": 80, "c-2": 20 } }), expect.anything()));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Trazer meus pesos" })).not.toBeInTheDocument());
+  });
+
+  it("sem acesso a clientes: não pede nada e diz o que falta", async () => {
+    access = { deny: ["customers"] };
+    renderPage();
+    expect(await screen.findByText("Sem permissão para ver esta tela")).toBeInTheDocument();
+    expect(healthQueries()).toHaveLength(0);
+  });
+
+  it("erro no servidor: mostra erro com Tentar de novo, nunca números", async () => {
+    health = async () => { throw new ApiError({ code: "server", httpStatus: 500, message: "falhou" }); };
+    renderPage();
+    const retry = await screen.findByRole("button", { name: "Tentar de novo" });
+    expect(screen.queryByText("71")).not.toBeInTheDocument();
+    health = async () => ({ data: { customerHealth: saude() } });
+    fireEvent.click(retry);
+    expect(await screen.findByText("Padaria Sol SINTETICO")).toBeInTheDocument();
+  });
+
+  it("carteira vazia: diz o próximo passo", async () => {
+    health = async () => ({ data: { customerHealth: saude({ items: [], total: 0, pageCount: 1, summary: { customerCount: 0, averageScore: null, faixas: { critico: 0, em_risco: 0, neutro: 0, saudavel: 0, promotor: 0 } } }) } });
+    renderPage();
+    expect(await screen.findByRole("link", { name: "Cadastrar cliente" })).toHaveAttribute("href", "/dashboard/contatos?novo=1");
+  });
+
+  it("varredura: nem a tela nem a store fazem conta", () => {
+    for (const file of ["src/pages/HealthScorePage.tsx", "src/stores/healthScoreStore.ts"]) {
+      const source = readFileSync(resolve(process.cwd(), file), "utf8");
+      expect(source, file).not.toMatch(/Math\.|\.reduce\(|toFixed|computeSnapshot|bandOf|useFinance|useTasks|useWhatsapp|usePartyClients|useOpportunityOptions/u);
+    }
   });
 });

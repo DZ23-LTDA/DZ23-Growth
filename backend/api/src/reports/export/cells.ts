@@ -9,6 +9,8 @@
  * - A proteção contra injeção de fórmula vale SÓ para texto: número negativo continua número.
  */
 
+import { HiddenCell } from './hidden-cells.js';
+
 export type ExportColumnKind = 'texto' | 'centavos' | 'milesimos' | 'inteiro' | 'pontos_base' | 'data' | 'dias';
 
 export interface ExportColumn {
@@ -168,6 +170,8 @@ function toSafeIntegerCell(raw: unknown, column: ExportColumn, rowNumber: number
  */
 export function normalizeCell(column: ExportColumn, raw: unknown, rowNumber: number): NormalizedCell {
   if (raw === null || raw === undefined) return null;
+  // F6-C7: contagem cega. O motivo sai como texto em qualquer tipo de coluna, nunca célula vazia nem número.
+  if (raw instanceof HiddenCell) return { kind: 'texto', text: raw.text };
   switch (column.kind) {
     case 'texto':
       if (typeof raw !== 'string') throw cellTypeError(column, rowNumber, 'texto');
