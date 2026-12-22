@@ -88,7 +88,8 @@ export const F4_SPECS = {
  */
 export const M9_CNAE = {
   transporte: { name: 'TRANSPORTADORA C SINTETICO LTDA', code: 4930202, description: 'Transporte rodoviário de carga, exceto produtos perigosos e mudanças, intermunicipal, interestadual e internacional', city: 'GOIANIA', ibge: 5208707, uf: 'GO', cep: '74003010' },
-  telecom: { name: 'TELECOM D SINTETICO LTDA', code: 6110803, description: 'Serviços de comunicação multimídia - SCM', city: 'SAO PAULO', ibge: 3550308, uf: 'SP', cep: '01310100' },
+  // JUNCAO-R27-W1: o emissor só emite NFCom em MG, MS, MT e RS (a fonte oficial não diz quem autoriza as outras UFs): a empresa é de Porto Alegre.
+  telecom: { name: 'TELECOM D SINTETICO LTDA', code: 6110803, description: 'Serviços de comunicação multimídia - SCM', city: 'PORTO ALEGRE', ibge: 4314902, uf: 'RS', cep: '90010000' },
   gas: { name: 'GAS CANALIZADO E SINTETICO LTDA', code: 3520402, description: 'Distribuição de combustíveis gasosos por redes urbanas', city: 'SAO PAULO', ibge: 3550308, uf: 'SP', cep: '01310100' },
   lojavirtual: { name: 'LOJA VIRTUAL F SINTETICO LTDA', code: 4791000, description: 'Comércio varejista pela internet (SINTETICO)', city: 'SAO PAULO', ibge: 3550308, uf: 'SP', cep: '01310100' },
 };
@@ -396,7 +397,7 @@ async function startSimulators({ focusToken, tenants, partnerWebhook }) {
 function issueRequests(simulators, cnpj) {
   const focus = simulators.focus.requests.filter((request) => request.method === 'POST' && /^\/v2\/(nfe|nfce|nfse|nfsen)$/u.test(request.path)
     && JSON.stringify(request.body ?? {}).includes(cnpj));
-  const openNotas = simulators.openNotas.requests.filter((request) => request.method === 'POST' && /^\/v2\/[a-z_]+\/documentos$/u.test(request.path)
+  const openNotas = simulators.openNotas.requests.filter((request) => request.method === 'POST' && /^\/v2\/[a-z_-]+\/documentos$/u.test(request.path)
     && JSON.stringify(request.body ?? {}).includes(cnpj));
   return {
     focus: focus.map((request) => ({ path: request.path, ref: request.query.ref ?? null })),
@@ -449,12 +450,6 @@ function startControlServer({ env, run, simulators, reference, logLines }) {
       return { reference: ref };
     },
     'POST /emissoes': async (body) => issueRequests(simulators, companyOf(body.company).cnpj),
-    /** F4-FIX-O15 (ONB-T29): o simulador do emissor passa a declarar (ou não) o RNTRC no cofre do estabelecimento da empresa. */
-    'POST /emissor/rntrc': async (body) => {
-      if (typeof body.configurado !== 'boolean') throw Object.assign(new Error('configurado (boolean) obrigatório'), { status: 400 });
-      simulators.openNotas.setRntrcConfigured(companyOf(body.company).cnpj, body.configurado);
-      return { configurado: body.configurado };
-    },
     /** Passo 6: algum segredo da empresa (senhas, chave do emissor, senha do certificado, CSC) ou da execução nos logs da API? Só os NOMES. */
     'POST /segredos-no-log': async (body) => {
       const company = companyOf(body.company);
@@ -556,10 +551,11 @@ export async function startF4Stack() {
     focusToken,
     partnerWebhook,
     // F4-M9 (ONB-181): só a loja virtual F está credenciada para a DC-e, no papel de emissão própria.
-    // F4-FIX-O15 (ONB-T29): só a transportadora C declara o RNTRC do transportador no cofre (o CNPJ do estabelecimento = o da empresa).
+    // JUNCAO-R27-W1: ninguém declara RNTRC no cofre, como o emissor de verdade: o do cadastro do estabelecimento vai no pedido.
     tenants: plan.map((item) => ({ apiKey: fiscal[item.key].openNotasKey, cnpj: item.cnpj, name: `Empresa F4 ${item.key} SINTETICO`,
-      ...(item.spec === 'lojavirtual' ? { dcePapeis: ['emissao_propria'] } : {}),
-      ...(item.spec === 'transporte' ? { rntrcConfigurado: [item.cnpj] } : {}) })),
+      // JUNCAO-R27-W1: a NFS-e Nacional sai com o serviço, o ISS e o regime da configuração do emissor; esta é a da empresa piloto (Rio, Simples).
+      ...(item.spec === 'nfsey' ? { configFiscal: [{ municipio_ibge: '3304557', codigo_tributacao_nacional: '010701', aliquota_iss: '0.0500', simples_nacional: true, regime_tributario: 1 }] } : {}),
+      ...(item.spec === 'lojavirtual' ? { dcePapeis: ['emissao_propria'] } : {}) })),
   });
   log('simuladores.ready', { focus: F4_PORTS.focus, openNotas: F4_PORTS.openNotas });
   const storage = await startObjectStorage();

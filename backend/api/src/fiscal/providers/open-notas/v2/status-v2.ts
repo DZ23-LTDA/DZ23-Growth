@@ -21,13 +21,10 @@ import type {
 } from '../../fiscal-provider.port.js';
 import { FISCAL_MODEL_INFO, modelHasAccessKey } from '../../../../../../shared/src/fiscal-document-models.js';
 
-export interface OpenNotasWarning {
-  code: 'APURADO_PELA_AUTORIDADE_DIVERGENTE';
-  tag: string;
-  dz23: number;
-  autoridade: number;
-  message: string;
-}
+export type OpenNotasWarning =
+  | { code: 'APURADO_PELA_AUTORIDADE_DIVERGENTE'; tag: string; dz23: number; autoridade: number; message: string }
+  /** R27-B0: dado que o DZ23 tem e o contrato do emissor não recebe; a nota sai sem ele. */
+  | { code: 'DADO_SEM_LUGAR_NO_EMISSOR'; tag: string; message: string };
 
 /** Resultado do adaptador v2: o `ProviderOutcome` da porta + avisos (sem mudar o estado). */
 export interface OpenNotasV2Outcome extends ProviderOutcome {

@@ -247,7 +247,7 @@ const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil de acesso não permite a ação (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)');
 const E404 = errorEnvelope(404, codesWith(404), 'Nota, origem ou estabelecimento não encontrado nesta empresa');
 // Junção O4: a emissão repassa os erros dos compositores do CT-e (M1) e da DC-e (M4).
-const E409 = errorEnvelope(409, [...codesWith(409), 'FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', 'FISCAL_CAPABILITY_UNAVAILABLE',
+const E409 = errorEnvelope(409, [...codesWith(409), 'FISCAL_RELEASE_BLOCKED', 'FISCAL_PROVIDER_NOT_CONNECTED', 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', 'FISCAL_CAPABILITY_UNAVAILABLE',
   'FISCAL_TRANSPORT_MODEL_MISMATCH', 'FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED', 'MDFE_RNTRC_NOT_CONFIGURED',
   // FIX-O16: o emissor não pôde ser perguntado agora (RNTRC do transportador; papel da DC-e) — falha fechada, mensagem própria.
   'FISCAL_TRANSPORT_EMITTER_UNAVAILABLE', 'MDFE_EMITTER_UNAVAILABLE', 'DCE_EMITTER_UNAVAILABLE'],

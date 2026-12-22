@@ -19,6 +19,7 @@ export const fiscalProfileRouteAccess: RouteAccessFragment = {
   routes: {
     'GET /api/fiscal/profile/:establishmentId/regime': deny([['fiscal_setup', 'view']]),
     'POST /api/fiscal/profile/:establishmentId/regime': deny([['fiscal_setup', 'edit']], VERSIONED),
+    'GET /api/fiscal/profile/:establishmentId/release': deny([['fiscal_setup', 'view']]),
     'POST /api/fiscal/profile/:establishmentId/activation/preview': deny([['fiscal_setup', 'approve']], APPROVE),
     'POST /api/fiscal/profile/:establishmentId/activation': deny([['fiscal_setup', 'approve']], APPROVE),
     'GET /api/fiscal/operation-rules': deny([['fiscal_setup', 'view']]),

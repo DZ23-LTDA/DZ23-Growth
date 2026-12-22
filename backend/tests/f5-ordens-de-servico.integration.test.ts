@@ -156,7 +156,7 @@ describeWithDatabase('F5-E1: ordens de serviço no PostgreSQL', () => {
     await admin.query('BEGIN');
     try {
       // Junção F5 onda 2: o agendamento da E2 (000400) aponta a OS; o down dela roda antes, nesta transação desfeita.
-      expect(await undoLaterF5Migrations(admin, '000350')).toEqual(['20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql']);
+      expect(await undoLaterF5Migrations(admin, '000350')).toEqual(['20261228000100_r27_preco_e_tributos.sql', '20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql']);
       // Esvazia só dentro da transação (o dono da tabela desliga os gatilhos de só-inserção; tudo volta no ROLLBACK).
       for (const table of TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       await admin.query(`TRUNCATE ${TABLES.map((table) => `public.${table}`).join(', ')}`);

@@ -3,7 +3,11 @@
  * lugar do prazo no TypeScript. O espelho no banco é a tabela `public.privacy_retention_policies` semeada pela migração
  * 20261203001800_f3_guarda_por_classe.sql, e a conta é `dz23_private.privacy_retention_until(...)`; os testes
  * `f3-guarda-migration.test.ts` (texto da semente = este catálogo) e `f3-guarda.integration.test.ts` (tabela e função no
- * Postgres = este catálogo e esta conta) provam que os dois lados são iguais.
+ * Postgres = este catálogo e esta conta) provam que os dois lados são iguais. A classe 19 v1 vem da 20261213000360; a 19 v2
+ * e a 20 (exportação de relatório), da 20261222000600_f6_guarda_classes_19_20.sql (FIX-GUARDA-19).
+ *
+ * O catálogo guarda o HISTÓRICO, como a tabela: versão nova = item novo, a antiga fica. Vigente = a maior versão da classe.
+ * As rotinas de limpeza leem o prazo daqui (`retentionTermOf`): `expurgo-midia-os` (classe 19) e `limpeza-exportacoes` (20).
  *
  * Os prazos são valores TÉCNICOS: nenhum foi validado por contador ou advogado (PEND-07). Onde a matriz diz "a validar",
  * vale o MÍNIMO legal citado nela e a origem fica marcada (`valueOrigin`): `minimo_legal`, `proposta_tecnica` (classe 4,
@@ -14,13 +18,15 @@
  * `extendedHold`; nas outras (aviso do provedor, log técnico) a trava não muda o prazo.
  */
 
-/** Versão da matriz semeada (nova versão = linha nova na tabela, nunca edição). */
-export const RETENTION_POLICY_VERSION = 1;
+/** Versão da matriz semeada: a maior entre as classes (nova versão = linha nova na tabela, nunca edição). */
+export const RETENTION_POLICY_VERSION = 2;
 
 export const RETENTION_POLICY_CLASSES = [
   'titulo', 'razao', 'extrato', 'aviso_provedor', 'nota_fiscal', 'contrato', 'cadastro', 'auditoria', 'log_tecnico',
   // Junção F5 onda 1 (F5-E1, PEND-85): classe 19 da matriz, semeada pela 20261213000360_f5_guarda_ordem_servico.sql.
   'ordem_servico',
+  // FIX-GUARDA-19 (F6): classe 20, semeada pela 20261222000600_f6_guarda_classes_19_20.sql.
+  'exportacao_relatorio',
 ] as const;
 export type RetentionPolicyClass = (typeof RETENTION_POLICY_CLASSES)[number];
 
@@ -30,7 +36,7 @@ export type RetentionPolicyClass = (typeof RETENTION_POLICY_CLASSES)[number];
  * - `maior_ligado`: o maior prazo entre os registros ligados. F3-FIX9 (item 13): sem nenhum ligado o prazo é NULO (não
  *   vence; falha fechada) até existir o prazo de inatividade da classe 7 (PEND-07) — antes vencia no dia seguinte ao fato.
  * - `indeterminado` (junção F5 onda 1): prazo ainda a validar com contador e advogado (PEND-85) — NÃO vence (`null`),
- *   com ou sem registro ligado, até a validação entrar como versão nova da classe.
+ *   com ou sem registro ligado, até a validação entrar como versão nova da classe. Hoje só a v1 da classe 19 (histórico).
  */
 export type RetentionRule = 'fim_do_ano' | 'dias' | 'meses' | 'maior_ligado' | 'indeterminado';
 export type RetentionAfterPeriod = 'anonimizar' | 'nao_apagar' | 'eliminar_arquivo' | 'eliminar_corpo' | 'a_definir' | 'eliminar';
@@ -38,7 +44,7 @@ export type RetentionValueOrigin = 'minimo_legal' | 'proposta_tecnica' | 'vincul
 
 export interface RetentionPolicy {
   policyClass: RetentionPolicyClass;
-  /** Número da classe na matriz (1–9 da F3; 19 = ordem de serviço, F5). */
+  /** Número da classe na matriz (1–9 da F3; 19 = ordem de serviço, F5; 20 = exportação de relatório, F6). */
   classNumber: number;
   version: number;
   title: string;
@@ -54,7 +60,7 @@ export interface RetentionPolicy {
   legalBasis: string;
   afterPeriod: RetentionAfterPeriod;
   valueOrigin: RetentionValueOrigin;
-  /** Valor técnico ainda sem validação de contador/jurídico (PEND-07). */
+  /** Valor ainda sem validação de contador/jurídico (PEND-07). */
   aValidar: boolean;
 }
 
@@ -133,12 +139,31 @@ export const RETENTION_POLICIES: readonly RetentionPolicy[] = Object.freeze([
   },
   {
     // Junção F5 onda 1 (F5-E1, PEND-85): anexos (fotos e traço), aceite, OS e linha do tempo. Enquanto a validar, não vence.
+    // Histórico: a vigente é a v2, abaixo.
     policyClass: 'ordem_servico', classNumber: 19, version: 1,
     title: 'Ordem de serviço (fotos, traço e aceite do cliente)',
     referenceFact: 'conclusao_faturamento_ou_cancelamento_da_os',
     rule: 'indeterminado', amount: null, followsLinked: false, extendedHold: true,
     legalBasis: 'LGPD art. 16, I; CDC arts. 26 e 27; CC art. 206, §5º, I (a validar) — ordem de serviço, fotos, traço e aceite: prazo a validar com contador e advogado (PEND-85); enquanto a validar, não expira. Proposta técnica: 31/12 do 5º ano depois da conclusão',
     afterPeriod: 'a_definir', valueOrigin: 'proposta_tecnica', aValidar: true,
+  },
+  {
+    // FIX-GUARDA-19 (PEND-85/PEND-88, decididas em 22/12/2026): 60 meses = 5 anos. Rotina `expurgo-midia-os`.
+    policyClass: 'ordem_servico', classNumber: 19, version: 2,
+    title: 'Ordem de serviço (fotos e traço da assinatura do cliente)',
+    referenceFact: 'fechamento_da_os',
+    rule: 'meses', amount: 60, followsLinked: false, extendedHold: true,
+    legalBasis: 'LGPD arts. 7º, VI, e 16; CDC art. 27 — fotos e traço da assinatura da OS: 5 anos depois do fechamento, na data da empresa, mesmo com o aceite anonimizado (decisão da dona, PEND-85 e PEND-88; a validar com advogado); depois o arquivo é apagado. A OS, o aceite e a linha do tempo não expiram',
+    afterPeriod: 'eliminar_arquivo', valueOrigin: 'proposta_tecnica', aValidar: true,
+  },
+  {
+    // FIX-GUARDA-19 (PEND-94): arquivo transitório. Rotina `limpeza-exportacoes`.
+    policyClass: 'exportacao_relatorio', classNumber: 20, version: 1,
+    title: 'Exportação de relatório (arquivo transitório)',
+    referenceFact: 'geracao_do_arquivo',
+    rule: 'dias', amount: 7, followsLinked: false, extendedHold: false,
+    legalBasis: 'LGPD arts. 6º, III, e 16 — arquivo de exportação de relatório: 7 dias depois de gerado (proposta técnica, PEND-94, a validar), sem obrigação própria de guarda; depois o arquivo é apagado e ficam só o pedido e a trilha, sem o conteúdo',
+    afterPeriod: 'eliminar_arquivo', valueOrigin: 'proposta_tecnica', aValidar: true,
   },
 ].map((policy) => Object.freeze(policy as RetentionPolicy)));
 
@@ -178,19 +203,32 @@ export interface RetentionDecision {
 }
 
 export class RetentionPolicyError extends Error {
-  constructor(readonly code: 'PRIVACY_RETENTION_DATE_INVALID' | 'PRIVACY_RETENTION_CLASS_UNKNOWN') {
+  constructor(readonly code: 'PRIVACY_RETENTION_DATE_INVALID' | 'PRIVACY_RETENTION_CLASS_UNKNOWN' | 'PRIVACY_RETENTION_RULE_MISMATCH') {
     super(code);
     this.name = 'RetentionPolicyError';
   }
 }
 
-const POLICY_BY_CLASS: ReadonlyMap<RetentionPolicyClass, RetentionPolicy> = new Map(RETENTION_POLICIES.map((policy) => [policy.policyClass, policy]));
+/** Vigente = a maior versão da classe (a mesma escolha de `privacy_retention_until`: ORDER BY version DESC LIMIT 1). */
+const POLICY_BY_CLASS: ReadonlyMap<RetentionPolicyClass, RetentionPolicy> = new Map(
+  [...RETENTION_POLICIES].sort((a, b) => a.version - b.version).map((policy) => [policy.policyClass, policy]),
+);
 
 /** A política vigente da classe. */
 export function retentionPolicy(policyClass: RetentionPolicyClass): RetentionPolicy {
   const policy = POLICY_BY_CLASS.get(policyClass);
   if (!policy) throw new RetentionPolicyError('PRIVACY_RETENTION_CLASS_UNKNOWN');
   return policy;
+}
+
+/**
+ * O prazo vigente da classe (dias, meses ou anos), para a rotina que apaga usar o MESMO valor do catálogo. A rotina diz a regra
+ * que sabe aplicar; se a classe mudar de regra, falha ao carregar em vez de apagar com o prazo errado.
+ */
+export function retentionTermOf(policyClass: RetentionPolicyClass, rule: 'dias' | 'meses' | 'fim_do_ano'): number {
+  const policy = retentionPolicy(policyClass);
+  if (policy.rule !== rule || policy.amount === null) throw new RetentionPolicyError('PRIVACY_RETENTION_RULE_MISMATCH');
+  return policy.amount;
 }
 
 /** A classe do registro de guarda pela fonte. */
@@ -244,11 +282,15 @@ function latest(dates: readonly string[]): string | null {
  * estendida) ou se um ligado está em guarda estendida.
  */
 export function retentionUntil(policyClass: RetentionPolicyClass, input: RetentionInput): RetentionDecision {
-  const policy = retentionPolicy(policyClass);
+  return retentionUntilOf(retentionPolicy(policyClass), input);
+}
+
+/** A mesma conta para uma versão específica (a que estava vigente quando o registro foi gravado). */
+export function retentionUntilOf(policy: RetentionPolicy, input: RetentionInput): RetentionDecision {
   const linked = input.linkedUntil ?? [];
   const holds = policy.extendedHold ? [...new Set(input.holds ?? [])] : [];
   const decision = (until: string | null): RetentionDecision => ({
-    policyClass, policyVersion: policy.version, legalBasis: policy.legalBasis, until, held: until === null, holds,
+    policyClass: policy.policyClass, policyVersion: policy.version, legalBasis: policy.legalBasis, until, held: until === null, holds,
   });
   // Junção F5 onda 1 (PEND-85): prazo a validar — não vence, com ou sem ligado (o mesmo ramo da função do banco).
   // FIX-F5-O1: decide ANTES de validar a data do fato (OS ainda sem conclusão), na mesma ordem da função do banco.

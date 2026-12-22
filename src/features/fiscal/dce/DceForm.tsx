@@ -189,7 +189,7 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
                     <Field label={`Valor unitário do item ${index + 1} (R$)`}><Input inputMode="decimal" value={item.value} autoComplete="off" onChange={(event) => setItem(index, { value: event.target.value })} aria-invalid={invalid(`value-${index}`)} /></Field>
                     {error(`value-${index}`)}
                   </div>
-                  <Field label={`NCM do item ${index + 1} (opcional)`}><Input inputMode="numeric" value={item.ncm} maxLength={10} onChange={(event) => setItem(index, { ncm: event.target.value })} /></Field>
+                  <Field label={`NCM do item ${index + 1} (o emissor exige 2 ou 8 dígitos)`}><Input inputMode="numeric" value={item.ncm} maxLength={10} onChange={(event) => setItem(index, { ncm: event.target.value })} /></Field>
                 </div>
                 {items.length > 1 ? (
                   <Button type="button" size="sm" variant="outline" aria-label={`Remover o item ${index + 1}`} onClick={() => setItems((current) => current.filter((_, position) => position !== index))}><Trash2 aria-hidden="true" />Remover</Button>

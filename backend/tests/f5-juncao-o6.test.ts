@@ -196,7 +196,8 @@ describe('junção F5 onda 6: migrações e integrações', () => {
     // Junção O9: o corte do legado (001200, CUT) é o mais novo e sai primeiro na lista da 000300.
     // FIX-O10A (M-01): a 001400 (gatilho do depósito padrão do terminal) é a mais nova da lista da 000300: sai antes do corte.
     expect(helper).toContain("'000300': [LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
-    expect(helper).toContain("'000350': [OS_BILLING, OS_EXECUTION, AGENDA],");
+    // R27-A3: a 20261228000100 (composição de preço, FK para a OS) é a mais nova da lista da 000350: sai primeiro.
+    expect(helper).toContain("'000350': [PRICE_COMPOSITION, OS_BILLING, OS_EXECUTION, AGENDA],");
     expect(helper).toContain("'000500': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],");
     expect(helper).toContain("'000850': [OS_BILLING],");
     expect(helper).toContain("'000450': [LGPD_POS_CLIENT, LGPD_POS, POS_OFFLINE],");
@@ -207,7 +208,7 @@ describe('junção F5 onda 6: migrações e integrações', () => {
     expect(test('f5-recebimentos.integration.test.ts')).toContain("toEqual(['20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql'])");
     expect(test('f5-pdv-centavos-terminais.integration.test.ts')).toContain("toEqual(['20261213002000_f5_lgpd_pdv_cliente_texto.sql', '20261213001800_f5_lgpd_pdv_os.sql', '20261213001400_f5_terminal_deposito_da_unidade.sql', '20261213001200_f5_corte_legado.sql', '20261213001000_f5_sincronizacao_offline.sql', '20261213000750_f5_pdv_fingerprint.sql'");
     for (const file of ['f5-ordens-de-servico.integration.test.ts', 'f5-guarda-ordem-servico.integration.test.ts']) {
-      expect(test(file), file).toContain("toEqual(['20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql'])");
+      expect(test(file), file).toContain("toEqual(['20261228000100_r27_preco_e_tributos.sql', '20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql'])");
     }
     expect(test('f5-os-pecas-mao-de-obra.integration.test.ts')).toContain("expect(await undoLaterF5Migrations(admin, '000850')).toEqual(['20261213001050_f5_venda_origem_os.sql']);");
   });

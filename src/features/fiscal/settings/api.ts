@@ -7,6 +7,7 @@
  *   GET  /api/fiscal/v2/certificates/:establishmentId         metadados do A1 e situação do CSC (fiscal_setup: ver)
  *   POST /api/fiscal/v2/nfce-csc                              grava o CSC da NFC-e (fiscal_setup: editar)
  *   GET/POST /api/fiscal/profile/:establishmentId/regime      regime por vigência (ver / editar)
+ *   GET  /api/fiscal/profile/:establishmentId/release         estado da trava de emissão da Reforma (ver)
  *   POST /api/fiscal/profile/:establishmentId/activation[/preview]   produção e reserva Focus (aprovar)
  *   GET/POST /api/fiscal/operation-rules[/defaults]           regras por operação (ver / editar)
  *   GET/PUT  /api/fiscal/v2/delivery-settings/:establishmentId       envio automático (ver / aprovar)
@@ -212,13 +213,17 @@ export const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
 
 export type EmissionEnvironment = "homologacao" | "producao";
 
+/** CBS e IBS no Simples: `simples` = dentro da guia única; `simples_hibrido` = por fora, pelo regime regular; `regular` = demais regimes. */
+export const IBS_CBS_REGIMES = ["regular", "simples", "simples_hibrido"] as const;
+export type IbsCbsRegime = (typeof IBS_CBS_REGIMES)[number];
+
 export interface FiscalProfileVersion {
   id: string;
   establishmentId: string;
   regime: TaxRegime;
   crt: string;
   pisCofinsRegime: string;
-  ibsCbsRegime: string;
+  ibsCbsRegime: IbsCbsRegime;
   issRetentionDefault: boolean;
   nfceCscConfigured: boolean;
   fiscalProviderOverride: "focus_nfe" | null;
@@ -246,6 +251,123 @@ export interface RegimeChange {
   validFrom: string;
   reason: string;
   issRetentionDefault?: boolean;
+  /** R27-A5: só para o Simples; ausente = o servidor mantém a opção da data (ou o padrão do regime, se não havia). */
+  ibsCbsRegime?: IbsCbsRegime;
+  /** Id da versão que esta tela mostrava na data (`null` = nenhuma): se outra pessoa mudou, o servidor recusa com 409. */
+  expectedVersionId?: string | null;
+}
+
+/** Trava de emissão da Reforma para uma data e um contribuinte, como o servidor a lê do arquivo de liberação. */
+export interface ReleaseStatus {
+  on: string;
+  startsOn: string;
+  taxpayer: string | null;
+  state: "liberada" | "parcial" | "travada";
+  models: Array<{ model: string; label: string; open: boolean; gateId: string | null; message: string | null; nextStep: string | null }>;
+  message: string | null;
+  nextStep: string | null;
+}
+
+/** `option`: pergunta "e se a empresa escolher isto?", sem gravar. `null` = sem regime na data. */
+export async function getReleaseStatus(establishmentId: string, on: string, option: IbsCbsRegime | null): Promise<ReleaseStatus | null> {
+  const data = unwrap<{ release?: ReleaseStatus | null }>(
+    await api.get(`/api/fiscal/profile/${enc(establishmentId)}/release`, { query: { on, ...(option ? { ibsCbsRegime: option } : {}) }, skipGlobalErrorHandler: true }),
+  );
+  const release = data?.release;
+  if (release === null) return null;
+  // Resposta sem um estado conhecido não pode parecer "liberado".
+  if (!release || !["liberada", "parcial", "travada"].includes(release.state)) throw new ApiError({ code: "server", httpStatus: 502, message: "O servidor não disse se a emissão desta data está liberada. Tente de novo." });
+  return release;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * R27-A5 — opção do Simples por CBS e IBS fora da guia: semestres e prazos
+ *
+ * Fonte: Receita Federal, notícia de 17/04/2026 sobre a Resolução CGSN 186/2026 (aberta de novo em 22/12/2026;
+ * hash em evidencias/R27/A5/README.md). Diz: a opção feita em setembro de 2026 vale de janeiro a junho de 2027; sem ela o
+ * 1º semestre fica na guia única e há nova chance em março de 2027, para o 2º semestre. O texto da resolução não foi lido:
+ * por isso só 2027 é "confirmado"; os semestres seguintes aparecem com aviso, sem bloquear.
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Primeiro dia em que CBS e IBS cobram de verdade (o mesmo `vigoraDesde` do arquivo de liberação fiscal). Antes disso não há opção. */
+export const IBS_CBS_FIRST_DAY = "2027-01-01";
+/** Último ano cujos dois semestres a notícia da Receita confirma. */
+const IBS_CBS_CONFIRMED_YEAR = 2027;
+/** Quantos semestres a tela oferece de uma vez. */
+const SEMESTER_COUNT = 4;
+
+export interface OptionSemester {
+  /** Primeiro dia do semestre (AAAA-01-01 ou AAAA-07-01). */
+  start: string;
+  label: string;
+  /** Frase curta sob o rótulo ("já em vigor", "regra ainda não confirmada"); `null` = nada a dizer. */
+  hint: string | null;
+  /** Semestre em que o dia de hoje já está: a opção, se foi feita, já está valendo. */
+  inProgress: boolean;
+  /** `false` = a notícia da Receita não cobre este semestre; a tela avisa, não bloqueia. */
+  confirmed: boolean;
+}
+
+const semesterStartOf = (year: number, half: 1 | 2): string => `${year}-${half === 1 ? "01" : "07"}-01`;
+
+/** Os semestres que se pode escolher a partir de `today`: o semestre em curso (se for de 2027 em diante) e os seguintes. Nunca antes de 2027. */
+export function optionSemesters(today: string): OptionSemester[] {
+  const [yearText, monthText] = today.split("-");
+  const year = Number(yearText);
+  const half: 1 | 2 = Number(monthText) <= 6 ? 1 : 2;
+  const currentStart = semesterStartOf(year, half);
+  const result: OptionSemester[] = [];
+  let cursorYear = year;
+  let cursorHalf: 1 | 2 = half;
+  while (result.length < SEMESTER_COUNT) {
+    const start = semesterStartOf(cursorYear, cursorHalf);
+    if (start >= IBS_CBS_FIRST_DAY) {
+      const inProgress = start === currentStart;
+      const label = `${cursorHalf}º semestre de ${cursorYear} (a partir de ${start.slice(8, 10)}/${start.slice(5, 7)}/${start.slice(0, 4)})`;
+      const confirmed = cursorYear <= IBS_CBS_CONFIRMED_YEAR;
+      result.push({ start, label, hint: inProgress ? "já em vigor" : confirmed ? null : "regra ainda não confirmada", inProgress, confirmed });
+    }
+    if (cursorHalf === 1) cursorHalf = 2;
+    else {
+      cursorHalf = 1;
+      cursorYear += 1;
+    }
+  }
+  return result;
+}
+
+/** A versão do perfil que vale em `date` (vigência `validFrom` inclusiva, `validTo` exclusiva), na lista que o servidor devolveu. */
+export function versionOn(versions: readonly FiscalProfileVersion[], date: string): FiscalProfileVersion | null {
+  return [...versions].sort((a, b) => b.validFrom.localeCompare(a.validFrom)).find((version) => version.validFrom <= date && (version.validTo === null || date < version.validTo)) ?? null;
+}
+
+/** Regimes em que a pergunta existe: Simples, menos MEI (que fica sempre na guia) e os demais regimes. */
+export function asksIbsCbsOption(regime: TaxRegime): boolean {
+  return regime === "simples_nacional" || regime === "simples_excesso_sublimite";
+}
+
+export interface OptionRun {
+  regime: IbsCbsRegime;
+  validFrom: string;
+  /** Primeiro dia da versão seguinte (exclusivo); `null` = em aberto. */
+  validTo: string | null;
+}
+
+/** A opção de CBS e IBS ao longo do tempo, só nas versões do Simples, juntando versões vizinhas com a mesma opção. Da mais antiga para a mais nova. */
+export function optionRuns(versions: readonly FiscalProfileVersion[]): OptionRun[] {
+  const runs: OptionRun[] = [];
+  for (const version of [...versions].sort((a, b) => a.validFrom.localeCompare(b.validFrom))) {
+    if (!asksIbsCbsOption(version.regime)) continue;
+    const last = runs.at(-1);
+    if (last && last.regime === version.ibsCbsRegime && last.validTo === version.validFrom) last.validTo = version.validTo;
+    else runs.push({ regime: version.ibsCbsRegime, validFrom: version.validFrom, validTo: version.validTo });
+  }
+  return runs;
+}
+
+/** Assinatura da linha do tempo da opção: muda quando outra pessoa registra algo (usada para achar conflito antes de enviar). */
+export function optionSignature(versions: readonly FiscalProfileVersion[]): string {
+  return [...versions].sort((a, b) => a.validFrom.localeCompare(b.validFrom)).map((version) => `${version.id}|${version.validFrom}|${version.validTo ?? ""}|${version.regime}|${version.ibsCbsRegime}`).join(";");
 }
 
 export async function changeRegime(establishmentId: string, input: RegimeChange, idempotencyKey: string): Promise<FiscalProfileVersion> {

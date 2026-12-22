@@ -3,13 +3,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FocusProviderAdapter } from '../api/src/fiscal/providers/focus/focus-provider.adapter.js';
 import { translateDz23ToFocus } from '../api/src/fiscal/providers/focus/translate/index.js';
 import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/v2/client.js';
+import { toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/envelope.mapper.js';
 import { translateDz23ToOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/translate/index.js';
 import { FOCUS_SIMULATOR_DEFAULT_TOKEN, focusRequiredFieldProblems, startFocusNfeSimulator, type FocusNfeSimulator } from '../scripts/simuladores/focus-nfe-simulador.js';
-import { conferir } from '../scripts/simuladores/open-notas/envelope.js';
-import { modeloPorRota } from '../scripts/simuladores/open-notas/modelos/index.js';
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
 import { CNPJ_EMITENTE_SINTETICO, dz23Documento } from './fixtures/dz23-documento-fiscal.js';
 import { SINTETICO_CONNECTION_REF } from './helpers/fiscal-issuance-fakes.js';
+import { configFiscal, corpoPublico, semCampo, simuladorConfere } from './helpers/open-notas-contrato.js';
 
 import type { FocusTranslationContext } from '../api/src/fiscal/providers/focus/focus-envelope.js';
 import type { DocumentKind, ProviderContext } from '../api/src/fiscal/providers/index.js';
@@ -22,7 +22,6 @@ import type { DocumentKind, ProviderContext } from '../api/src/fiscal/providers/
  */
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre do corpo traduzido no teste
 const ONB_KEY = 'onb-SINTETICO-chave-tradutor-contrato';
-const ROUTE: Record<string, string> = { nfe: 'nfe', nfce: 'nfce', nfse: 'nfse-municipal', nfse_nacional: 'nfse-nacional' };
 const cityCtx: FocusTranslationContext = { cityName: async (city) => (city === '3550308' ? 'Sao Paulo' : null), rntrc: null };
 let sequence = 0;
 const reference = () => `TRAD${String(++sequence).padStart(28, '0')}`;
@@ -31,10 +30,19 @@ function documentFor(model: 'nfe' | 'nfce' | 'nfse' | 'nfse_nacional'): Json {
   return model === 'nfce' ? dz23Documento({ modelo: 'nfce', destinatario: 'nao_identificado' }) : dz23Documento({ modelo: model });
 }
 
+/** R27-B0: a NFS-e que o emissor consegue fazer — Simples Nacional, sem PIS/COFINS na nota (não há campo para eles no contrato). */
+const nfseDoSimples = () => dz23Documento({ modelo: 'nfse_nacional', simples: true, itens: [{ quantidade: '1', unitario: 150_000, pis: false, servico: { lc116: '0107', nbs: '115021000', issPpm: 20_000 } }] });
+
+/** Corpo público do documento do DZ23, pelo código do produto. */
+function publico(model: 'nfe' | 'nfce' | 'nfse_nacional'): Json {
+  const document = translateDz23ToOpenNotasV2(model === 'nfse_nacional' ? nfseDoSimples() : documentFor(model), model);
+  return corpoPublico(toOpenNotasV2(document, model, { reference: reference(), replaces: null, environment: 'simulacao' }), model, { configFiscal: configFiscal('3550308', true) });
+}
+
 describe('open_notas_br v2 (simulador endurecido) × tradutor do DZ23', () => {
   let simulator: OpenNotasSimulator;
   beforeAll(async () => {
-    simulator = await startOpenNotasSimulator({ tenants: [{ apiKey: ONB_KEY, cnpj: CNPJ_EMITENTE_SINTETICO }] });
+    simulator = await startOpenNotasSimulator({ tenants: [{ apiKey: ONB_KEY, cnpj: CNPJ_EMITENTE_SINTETICO, configFiscal: [{ municipio_ibge: '3550308', codigo_tributacao_nacional: '010701', aliquota_iss: '0.0200', simples_nacional: true, regime_tributario: 1 }] }] });
   });
   afterAll(async () => {
     await simulator.close();
@@ -44,30 +52,36 @@ describe('open_notas_br v2 (simulador endurecido) × tradutor do DZ23', () => {
     environment: 'simulacao', credential: { apiKey: ONB_KEY, connectionRef: SINTETICO_CONNECTION_REF },
   });
 
-  it.each(['nfe', 'nfce', 'nfse', 'nfse_nacional'] as const)('%s: o documento do DZ23 vai traduzido e é autorizado', async (model) => {
+  it.each(['nfe', 'nfce', 'nfse_nacional'] as const)('%s: o documento do DZ23 vai traduzido e é autorizado', async (model) => {
     const adapter = new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulator.url });
-    const outcome = await adapter.issue(ctx(), { type: model, reference: reference(), document: documentFor(model) });
+    const outcome = await adapter.issue(ctx(), { type: model, reference: reference(), document: model === 'nfse_nacional' ? nfseDoSimples() : documentFor(model) });
     expect(outcome).toMatchObject({ status: 'autorizada', environment: 'simulacao', authority: 'simulador' });
   });
 
-  it.each([
-    ['nfe', 'documento.det.0.prod.uCom'], ['nfe', 'documento.det.0.prod.NCM'], ['nfe', 'documento.det.0.imposto.PIS'], ['nfe', 'documento.pag'],
-    ['nfe', 'documento.dest'], ['nfe', 'documento.ide.tpNF'], ['nfe', 'documento.transp'], ['nfce', 'documento.ide.indPres'], ['nfse_nacional', 'documento.dCompet'],
-    ['nfse_nacional', 'documento.valores.trib.tribMun.tribISSQN'], ['nfse_nacional', 'emitente.regTrib'], ['nfse', 'documento.serv.cServ.xDescServ'],
-  ] as const)('%s sem %s: o simulador recusa (obrigatório no leiaute)', (model, path) => {
-    const body = translateDz23ToOpenNotasV2(documentFor(model), model) as Json;
-    const segments = path.split('.');
-    let node: Json = body;
-    for (const segment of segments.slice(0, -1)) node = node[segment];
-    delete node[segments.at(-1)!];
-    const regras = modeloPorRota(ROUTE[model]!)!.conferencias;
-    expect(() => conferir(body.documento, regras, body.emitente)).toThrow(expect.objectContaining({ codigo: 'PEDIDO_INVALIDO' }));
+  it('R27-B0: NFS-e municipal (sem motor) e NFS-e Nacional com PIS/COFINS (sem campo no contrato) são recusadas antes de sair, com o motivo', async () => {
+    const adapter = new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulator.url });
+    const emitidas = () => simulator.requests.filter((request) => request.method === 'POST').length;
+    const before = emitidas();
+    await expect(adapter.issue(ctx(), { type: 'nfse', reference: reference(), document: documentFor('nfse') })).rejects.toMatchObject({ providerCode: 'MODELO_SEM_MOTOR' });
+    await expect(adapter.issue(ctx(), { type: 'nfse_nacional', reference: reference(), document: documentFor('nfse_nacional') }))
+      .rejects.toMatchObject({ providerCode: 'PEDIDO_INVALIDO', details: expect.arrayContaining([expect.objectContaining({ campo: 'documento.valores.trib.tribFed' })]) });
+    expect(emitidas()).toBe(before);
   });
 
-  it('NF-e com o modelo trocado no ide: o simulador recusa pela regra do leiaute', () => {
+  it.each([
+    // R27-B0: os caminhos são os do contrato publicado (antes, os do envelope interno do DZ23).
+    ['nfe', 'itens.0.uCom'], ['nfe', 'itens.0.NCM'], ['nfe', 'itens.0.ICMS'], ['nfe', 'destinatario'], ['nfe', 'total'],
+    ['nfe', 'emitente.ie'], ['nfce', 'itens.0.CFOP'], ['nfse_nacional', 'valor'], ['nfse_nacional', 'descricao'], ['nfse_nacional', 'referencia'],
+  ] as const)('%s sem %s: o simulador recusa (obrigatório no contrato ou no leiaute)', (model, path) => {
+    const body = publico(model);
+    expect(() => simuladorConfere(body, model)).not.toThrow();
+    expect(() => simuladorConfere(semCampo(body, path), model)).toThrow();
+  });
+
+  it('NF-e com o modelo trocado no ide: recusada antes de sair (no contrato publicado o modelo é a rota, não um campo)', () => {
     const body = translateDz23ToOpenNotasV2(documentFor('nfe'), 'nfe') as Json;
     body.documento.ide.mod = '65';
-    expect(() => conferir(body.documento, modeloPorRota('nfe')!.conferencias, body.emitente)).toThrow(expect.objectContaining({ codigo: 'REGRA_LEIAUTE' }));
+    expect(() => corpoPublico(toOpenNotasV2(body, 'nfe', { reference: reference(), replaces: null, environment: 'simulacao' }), 'nfe')).toThrow(expect.objectContaining({ providerCode: 'PEDIDO_INVALIDO' }));
   });
 });
 

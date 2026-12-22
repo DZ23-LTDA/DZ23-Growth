@@ -89,4 +89,10 @@ describe('F4-G1: inspectFiscalXml', () => {
       expect(JSON.stringify((error as FiscalArchiveError).details ?? {})).not.toContain('CONTEUDO-SECRETO-SINTETICO');
     }
   });
+
+  it('JUNCAO-R27-W1: XML do ambiente de simulação do emissor de verdade (verAplic SIMULADOR-ONB) é simulado; nunca passa por nota de homologação', () => {
+    const xml = Buffer.from(nfeProcXml({ key: nfeKey, protocol: '135260000000123', tpAmb: '2' })).toString('utf8');
+    expect(inspectFiscalXml(bytes(xml)).simulated).toBe(false);
+    expect(inspectFiscalXml(bytes(xml.replace('<tpAmb>2</tpAmb>', '<tpAmb>2</tpAmb><verAplic>SIMULADOR-ONB</verAplic>'))).simulated).toBe(true);
+  });
 });

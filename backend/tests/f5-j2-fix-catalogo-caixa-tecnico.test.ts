@@ -63,7 +63,8 @@ describe('F5-J2-FIX: operador de caixa, técnico e estoquista veem o catálogo d
       { key: 'tecnico', resource: 'products', actions: ['view'], ownOnly: false },
       { key: 'estoquista', resource: 'products', actions: ['view'], ownOnly: false },
     ]);
-    const now = history.presetGrantRowsWithin(ACCESS_RESOURCES);
+    // F6-A1: a troca de reports (CHANGED_IN_F6A1) é da 20261221000100, não da F5-J2-FIX.
+    const now = history.presetGrantRowsBeforeF6(ACCESS_RESOURCES);
     const atF5A1 = history.presetGrantRowsAtF5A1(ACCESS_RESOURCES);
     expect(now.length - atF5A1.length).toBe(3);
     const differs = now.filter((row) => !atF5A1.some((old) => old.key === row.key && old.resource === row.resource

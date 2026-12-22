@@ -37,6 +37,8 @@ const fake = vi.hoisted(() => ({ situation: "loading" as "loading" | "empty" | "
  * (números de um painel) voltam o objeto zerado, como o servidor responde para uma empresa nova.
  */
 const EMPTY_OBJECTS: ReadonlyArray<readonly [RegExp, unknown]> = [
+  // F6-F1: empresa nova ou sem módulo ligado — o resumo operacional chega sem nenhum bloco.
+  [/\/api\/reports\/indicators\/operational-summary/u, { summary: { period: { from: "2026-12-01", to: "2026-12-21" }, timeZone: "America/Sao_Paulo", today: "2026-12-21", blocks: {}, restricted: [], partial: false, metrics: [], metricBases: {}, limitations: [], generatedAt: "2026-12-21T12:00:00.000Z", dataAsOf: "2026-12-21T12:00:00.000Z" } }],
   [/\/api\/inbox\/quality/u, { volume: 0, resolved: 0, slaBreaches: 0, reopened: 0, transferred: 0 }],
   // Conta nova: perfil sem o nome preenchido.
   [/\/api\/profile$/u, { name: "", email: "ana@empresa-a.test", phone: "", language: "pt-BR", timezone: "America/Sao_Paulo" }],

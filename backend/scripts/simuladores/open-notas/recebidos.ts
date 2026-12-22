@@ -1,5 +1,5 @@
 /**
- * F4-D3b: notas recebidas SINTÉTICAS do simulador v2 (ONB-220 a 224): por CNPJ do tenant, 3 documentos no mesmo cursor —
+ * F4-D3b, refeito na R27-B0 no formato que o emissor publica (`RecebidoOut`): 3 documentos SINTÉTICOS por CNPJ do tenant —
  * NF-e de um fornecedor, CT-e em que o tenant é tomador e NFS-e tomada (ADN). Emitente SINTÉTICO, chaves com DV válido
  * (44) ou na forma do XSD (50). Sem rede.
  */
@@ -9,23 +9,27 @@ import { chave44Sintetica, chave50Sintetica, escapeXml } from './prova.js';
 
 export interface Recebido {
   modelo: 'nfe' | 'cte' | 'nfse-nacional';
+  direcao: 'recebido' | 'tomado';
   chave: string;
   nsu: string;
-  emitente: { CNPJ: string; nome: string };
+  ambiente: 'homologacao';
+  interessado: string;
+  tipo: 'resumo' | 'completo';
+  situacao: 'autorizada' | 'cancelada' | 'denegada';
+  emitente: { documento: string; nome: string };
   emissao: string;
   valor_cents: number;
-  situacao: 'autorizada' | 'cancelada' | 'denegada';
-  tipo: 'resumo' | 'completo';
+  protocolo: string | null;
+  autorizado_em: string | null;
   manifestacao: string | null;
-  prazo_manifestacao: string | null;
+  manifestacao_em: string | null;
+  xml_completo: boolean;
 }
-
 /** Fornecedor SINTÉTICO (CNPJ válido de exemplo, nunca de empresa real conhecida). */
 export const FORNECEDOR_SINTETICO = '11444777000161';
 
-/** Emissão padrão (fixa) das notas recebidas SINTÉTICAS e os dias dela até o prazo da NF-e (08/03/2027 para a data padrão). */
+/** Emissão padrão (fixa) das notas recebidas SINTÉTICAS. */
 export const EMISSAO_RECEBIDOS_PADRAO = '2026-12-08T09:00:00-03:00';
-export const DIAS_ATE_PRAZO_NFE_SINTETICA = 90;
 
 /**
  * F5-J2B-FIX: a data de emissão vale a padrão, a menos que o ambiente do SIMULADOR traga `SIMULADOR_RECEBIDOS_EMISSAO`
@@ -38,28 +42,20 @@ export function emissaoDosRecebidos(env: NodeJS.ProcessEnv = process.env): strin
   return EMISSAO_RECEBIDOS_PADRAO;
 }
 
-export function recebidosSinteticos(): Recebido[] {
+export function recebidosSinteticos(interessado: string): Recebido[] {
   const emissao = emissaoDosRecebidos();
-  const prazoNfe = depoisDe(emissao, DIAS_ATE_PRAZO_NFE_SINTETICA);
+  const item = (modelo: Recebido['modelo'], chave: string, ordem: number, nome: string, valor: number, tipo: Recebido['tipo']): Recebido => ({
+    modelo, direcao: modelo === 'cte' ? 'tomado' : 'recebido', chave, nsu: `0000000000001${String(ordem).padStart(2, '0')}`, ambiente: 'homologacao', interessado, tipo,
+    situacao: 'autorizada', emitente: { documento: FORNECEDOR_SINTETICO, nome }, emissao, valor_cents: valor, protocolo: modelo === 'nfse-nacional' ? null : protocoloDaChave(chave),
+    autorizado_em: emissao, manifestacao: null, manifestacao_em: null, xml_completo: tipo === 'completo',
+  });
+  const chave = (mod: string, numero: number) => chave44Sintetica({ cUF: '52', dhEmi: emissao, cnpj: FORNECEDOR_SINTETICO, mod, serie: 1, numero, tpEmis: '1' });
   return [
-    {
-      modelo: 'nfe', chave: chave44Sintetica({ cUF: '52', dhEmi: emissao, cnpj: FORNECEDOR_SINTETICO, mod: '55', serie: 1, numero: 501, tpEmis: '1' }),
-      nsu: '000000000000101', emitente: { CNPJ: FORNECEDOR_SINTETICO, nome: 'Fornecedor SINTETICO Ltda' }, emissao, valor_cents: 123_456,
-      situacao: 'autorizada', tipo: 'resumo', manifestacao: null, prazo_manifestacao: prazoNfe,
-    },
-    {
-      modelo: 'cte', chave: chave44Sintetica({ cUF: '52', dhEmi: emissao, cnpj: FORNECEDOR_SINTETICO, mod: '57', serie: 1, numero: 77, tpEmis: '1' }),
-      nsu: '000000000000102', emitente: { CNPJ: FORNECEDOR_SINTETICO, nome: 'Transportadora SINTETICA Ltda' }, emissao, valor_cents: 45_000,
-      situacao: 'autorizada', tipo: 'completo', manifestacao: null, prazo_manifestacao: null,
-    },
-    {
-      modelo: 'nfse-nacional', chave: chave50Sintetica('9900001', FORNECEDOR_SINTETICO, 33, emissao),
-      nsu: '000000000000103', emitente: { CNPJ: FORNECEDOR_SINTETICO, nome: 'Prestador SINTETICO Ltda' }, emissao, valor_cents: 80_000,
-      situacao: 'autorizada', tipo: 'completo', manifestacao: null, prazo_manifestacao: null,
-    },
+    item('nfe', chave('55', 501), 1, 'Fornecedor SINTETICO Ltda', 123_456, 'resumo'),
+    item('cte', chave('57', 77), 2, 'Transportadora SINTETICA Ltda', 45_000, 'completo'),
+    item('nfse-nacional', chave50Sintetica('9900001', FORNECEDOR_SINTETICO, 33, emissao), 3, 'Prestador SINTETICO Ltda', 80_000, 'completo'),
   ];
 }
-
 const reais = (cents: number): string => `${Math.trunc(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
 
 /** Protocolo SINTÉTICO determinístico da chave (o mesmo XML a cada download: o X-Sha256 e a guarda do arquivo não mudam). */
@@ -82,7 +78,7 @@ function depoisDe(emissao: string, dias: number): string {
  */
 export function xmlRecebidoSintetico(item: Recebido, destinatarioCnpj: string): string {
   const marca = '<xObs>SIMULADOR-DZ23 SINTETICO - SEM VALOR FISCAL</xObs>';
-  const emit = `<emit><CNPJ>${escapeXml(item.emitente.CNPJ)}</CNPJ><xNome>${escapeXml(item.emitente.nome)}</xNome></emit>`;
+  const emit = `<emit><CNPJ>${escapeXml(item.emitente.documento)}</CNPJ><xNome>${escapeXml(item.emitente.nome)}</xNome></emit>`;
   const dest = `<CNPJ>${escapeXml(destinatarioCnpj)}</CNPJ><xNome>Destinatario SINTETICO</xNome>`;
   const valor = reais(item.valor_cents);
   const prot = (raiz: string, chaveTag: string) => `<${raiz} versao="4.00"><infProt><tpAmb>2</tpAmb><${chaveTag}>${item.chave}</${chaveTag}>`

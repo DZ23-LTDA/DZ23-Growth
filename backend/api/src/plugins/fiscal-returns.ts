@@ -151,7 +151,7 @@ const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil de acesso não permite devolver/complementar (notas fiscais: criar) ou ver a nota (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)');
 const E404 = errorEnvelope(404, [...returnCodes(404), ...issueCodes(404)], 'Nota original ou estabelecimento não encontrado nesta empresa');
-const E409 = errorEnvelope(409, [...returnCodes(409), ...issueCodes(409), 'FISCAL_PROVIDER_NOT_CONNECTED'],
+const E409 = errorEnvelope(409, [...returnCodes(409), ...issueCodes(409), 'FISCAL_RELEASE_BLOCKED', 'FISCAL_PROVIDER_NOT_CONNECTED'],
   'Conflito (nota não autorizada, modelo sem devolução, saldo excedido, prévia velha, chave reusada, emissor sem a finalidade)');
 const E422 = errorEnvelope(422, [...returnCodes(422), 'TAX_CALCULATION_GAPS', 'FISCAL_CALCULATION_DRAFT_MISSING'],
   'Falta regra de operação, o cálculo recusou ou o complemento não é suportado');

@@ -13,10 +13,12 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli, quantityToDecimalString } from '../../../../shared/src/quantity.js';
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { pageTotal, uuidList } from './sql-lists.js';
 import { InventoryLedgerError } from './stock-ledger.types.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { BusinessTimeZoneSource } from '../../companies/business-time-zone.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
 import type { InventoryScope, StockMovementKind, StockPosition } from './stock-ledger.types.js';
 
@@ -168,7 +170,8 @@ export interface LocationPair {
   productId: string;
 }
 
-export interface StockLedgerRepository<Tx> {
+/** `businessTimeZone` (FUSO-EMPRESA): o fuso da empresa na transação recebida, sem trava; sem ele (memória), o padrão. */
+export interface StockLedgerRepository<Tx> extends BusinessTimeZoneSource<Tx> {
   loadProducts(tx: Tx, scope: InventoryScope, productIds: readonly string[]): Promise<Map<string, LedgerProductRow>>;
   loadLocations(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<Map<string, LedgerLocationRow>>;
   loadLots(tx: Tx, scope: InventoryScope, lotIds: readonly string[]): Promise<Map<string, LedgerLotRow>>;
@@ -356,6 +359,10 @@ function sortLocationKeys<T extends LocationKey>(keys: readonly T[]): T[] {
 }
 
 export class PostgresStockLedgerRepository implements StockLedgerRepository<LedgerSqlClient> {
+  async businessTimeZone(tx: LedgerSqlClient, scope: InventoryScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   async loadProducts(tx: LedgerSqlClient, scope: InventoryScope, productIds: readonly string[]): Promise<Map<string, LedgerProductRow>> {
     const ids = [...new Set(productIds)].filter(isUuid);
     if (ids.length === 0) return new Map();

@@ -1,0 +1,10 @@
+{
+  "_comentario": "R27-B0: contrato público do open_notas_br guardado no DZ23. openapi.json.gz é o arquivo publicado, sem alteração (sha256 do arquivo aberto). O emissor é só leitura: para atualizar, exporte o commit novo, troque os dois arquivos, o openapi-v2.sha256 dos testes e rode a prova local.",
+  "repositorio": "open_notas_br",
+  "ramo": "main",
+  "commit": "042ca7c5b5a0163ff3375caefebd090afdc12857",
+  "arquivo": "openapi.json",
+  "bytes": 2447117,
+  "sha256": "288d71d9c58f27d5a4369a242442d4a2a39a4f6b70d612988893fb4df1516b1d",
+  "lido_em": "2026-12-22"
+}

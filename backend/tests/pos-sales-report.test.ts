@@ -229,12 +229,12 @@ describe('F5-R1: CSV venda a venda (gerado no servidor)', () => {
     expect(csv.filename).toBe('vendas-caixa-2026-12-01-a-2026-12-19.csv');
     const lines = csv.body.split('\r\n');
     expect(lines[0]).toBe(`\uFEFF${POS_SALES_REPORT_CSV_HEADER}`);
-    expect(POS_SALES_REPORT_CSV_HEADER).toBe('Data;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação');
+    expect(POS_SALES_REPORT_CSV_HEADER).toBe('Data;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação;Itens');
     expect(lines.slice(1, -1)).toEqual([
       // 13:00 UTC = 10:00 em Brasília. Texto que começa com "=" ganha apóstrofo e o que tem ";" ou aspas vai entre aspas.
-      `18/12/2026 10:00;v1;Ana SINTETICO;"'=HYPERLINK(""x"")";cli-1;Caixa 1 SINTETICO;turno-1;60,55;1,50;Concluída`,
-      '18/12/2026 12:30;v2;Beto SINTETICO;;;"Caixa 2; fundo";turno-2;13,10;0,00;Concluída',
-      '18/12/2026 13:00;v3;Ana SINTETICO;;;Caixa 1 SINTETICO;turno-1;36,00;0,00;Cancelada',
+      `18/12/2026 10:00;v1;Ana SINTETICO;"'=HYPERLINK(""x"")";cli-1;Caixa 1 SINTETICO;turno-1;60,55;1,50;Concluída;2`,
+      '18/12/2026 12:30;v2;Beto SINTETICO;;;"Caixa 2; fundo";turno-2;13,10;0,00;Concluída;2',
+      '18/12/2026 13:00;v3;Ana SINTETICO;;;Caixa 1 SINTETICO;turno-1;36,00;0,00;Cancelada;1',
     ]);
     expect(lines.at(-1)).toBe('');
   });

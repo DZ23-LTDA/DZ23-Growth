@@ -15,7 +15,6 @@ import type { FiscalProviderClientV2, ProviderContext } from '../api/src/fiscal/
  * open_notas_br (serv.cServ.cTribNac), sem entrar no cálculo (`previewHash` igual com e sem o código). Venda de serviço
  * confirmada → prévia → emissão com o compositor REAL e o adaptador REAL contra o simulador endurecido. SINTETICO.
  */
-type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON livre do corpo traduzido no teste
 const SCOPE = { tenantId: 'tenant-SINTETICO-ctrib', companyId: 'company-SINTETICO-ctrib' };
 const CNPJ_MATRIZ = '12345678000195';
 const ONB_KEY = 'onb-SINTETICO-chave-ctribnac-e2e-01';
@@ -43,7 +42,7 @@ describe('cTribNac do cadastro do serviço até a DPS (open_notas_br v2, simulad
     await simulator.close();
   });
 
-  it('serviço com LC 116, NBS e cTribNac → NFS-e Nacional autorizada com serv.cServ.cTribNac; o código não entra no previewHash', async () => {
+  it('serviço com LC 116, NBS e cTribNac: o código não entra no previewHash e é conferido com o do emissor; PIS/COFINS não tem campo no contrato → recusada antes de sair (R27-B0)', async () => {
     const h = await salesFiscalHarness(SCOPE, { providers: resolverFor(new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulator.url })) });
     h.establishments.set(MATRIZ, matrizSintetica({ companyId: SCOPE.companyId, stateRegistration: '110042490114', stateRegistrationUf: 'SP' }));
     const servico = await h.catalog.transaction((tx) => h.catalog.create(tx, SCOPE, {
@@ -59,9 +58,11 @@ describe('cTribNac do cadastro do serviço até a DPS (open_notas_br v2, simulad
     const after = await h.service.preview(h.actor(), origin, { type: 'nfse_nacional' });
     expect(after.previewHash).toBe(before.previewHash);
     const issued = await h.service.issue(h.actor(), origin, { type: 'nfse_nacional', previewHash: before.previewHash, idempotencyKey: 'chave-ctribnac-e2e-SINTETICO-01' });
-    expect(issued.document, JSON.stringify(issued.document.rejection)).toMatchObject({ type: 'nfse_nacional', status: 'autorizada' });
-    const posted = [...simulator.requests].reverse().find((request) => request.method === 'POST' && request.path.startsWith('/v2/nfse'));
-    expect((posted?.body as Json).documento.serv.cServ).toMatchObject({ cTribNac: '010701', cNBS: '115013000' });
+    // A empresa do cenário é do Lucro Presumido: a NFS-e leva PIS/COFINS, que o contrato publicado não recebe (pedido ONB-R27-17). A nota do
+    // Simples com o cTribNac do cadastro sai: `open-notas-contrato-publico.test.ts`.
+    expect(issued.document).toMatchObject({ type: 'nfse_nacional', status: 'erro_envio', rejection: { message: expect.stringContaining('tribFed') } });
+    expect(issued.document.rejection!.message).not.toContain('cTribNac');
+    expect(simulator.requests.some((request) => request.method === 'POST' && request.path.startsWith('/v2/nfse'))).toBe(false);
   });
 
   it('serviço sem cTribNac no cadastro: a NFS-e pelo open_notas_br continua recusada antes de sair, com o motivo e onde completar', async () => {

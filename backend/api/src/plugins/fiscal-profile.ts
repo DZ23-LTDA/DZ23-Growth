@@ -19,6 +19,7 @@ import {
   fiscalProfileErrorStatus,
   postgresFiscalProfileBackend,
 } from '../fiscal/profile/index.js';
+import { gateTaxpayerOf, productionReleaseGates, profileReleaseStatus } from '../fiscal/release-gates/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -33,6 +34,7 @@ import type { TaxClock } from '../fiscal/tax-rules/index.js';
  *
  *   GET  /api/fiscal/profile/:establishmentId/regime?on=&knownAt=        fiscal_setup: ver      perfil da data + linha do tempo
  *   POST /api/fiscal/profile/:establishmentId/regime                     fiscal_setup: editar   versão nova (idempotencyKey 16–128)
+ *   GET  /api/fiscal/profile/:establishmentId/release?on=&ibsCbsRegime=  fiscal_setup: ver      R27-A5: estado da trava da Reforma na data
  *   POST /api/fiscal/profile/:establishmentId/activation/preview         fiscal_setup: aprovar  o que vai acontecer + previewHash
  *   POST /api/fiscal/profile/:establishmentId/activation                 fiscal_setup: aprovar  liga produção/Focus (ponte, por modelo) com o previewHash
  *   GET  /api/fiscal/operation-rules?on=&knownAt=                        fiscal_setup: ver      regras vigentes na data
@@ -70,6 +72,7 @@ const CODE = z.string().max(20).nullable();
 const PPM = z.number().int().min(0).max(1_000_000);
 const establishmentParams = z.object({ establishmentId: UUID }).strict();
 const readQuery = z.object({ on: DATE.optional(), knownAt: z.string().max(40).optional() }).strict();
+const releaseQuery = z.object({ on: DATE, ibsCbsRegime: z.enum(IBS_CBS_REGIMES).optional() }).strict();
 const rulesQuery = z.object({ on: DATE, knownAt: z.string().max(40).optional() }).strict();
 
 const regimeBody = z.object({
@@ -81,6 +84,7 @@ const regimeBody = z.object({
   pisCofinsRegime: z.enum(PIS_COFINS_REGIMES).optional(),
   ibsCbsRegime: z.enum(IBS_CBS_REGIMES).optional(),
   issRetentionDefault: z.boolean().optional(),
+  expectedVersionId: UUID.nullable().optional(),
 }).strict();
 
 const activationFields = {
@@ -171,9 +175,16 @@ const schemas = {
   },
   changeRegime: {
     tags, security, params, summary: 'Muda o regime tributário a partir de uma data (versão nova)',
-    description: 'Corpo { idempotencyKey, regime, validFrom, reason, crt?, pisCofinsRegime?, ibsCbsRegime?, issRetentionDefault? }. Versões anteriores ficam; '
-      + 'notas de antes de validFrom não mudam. Exige configurações fiscais: editar.',
+    description: 'Corpo { idempotencyKey, regime, validFrom, reason, crt?, pisCofinsRegime?, ibsCbsRegime?, issRetentionDefault?, expectedVersionId? }. Versões anteriores ficam; '
+      + 'notas de antes de validFrom não mudam. CBS e IBS por fora (simples_hibrido): só Simples Nacional, sem MEI, de 1º de janeiro ou 1º de julho de 2027 em diante; '
+      + 'ausente, a opção da data continua. expectedVersionId (a versão que a pessoa viu nessa data; null = nenhuma) mudou → 409 FISCAL_PROFILE_VERSION_CONFLICT. Exige configurações fiscais: editar.',
     response: write,
+  },
+  readRelease: {
+    tags, security, params, summary: 'Estado da trava de emissão da Reforma Tributária na data',
+    description: 'Query on (AAAA-MM-DD, a data da operação) e ibsCbsRegime? (pergunta "e se", sem gravar). Diz, por modelo, se existe liberação para o contribuinte (open, gateId, '
+      + 'message, nextStep), o resumo e o estado: liberada, parcial ou travada. Só lê; a emissão confere de novo. Sem perfil na data: release null e missing. Exige configurações fiscais: ver.',
+    response: read,
   },
   previewActivation: {
     tags, security, params, summary: 'Prévia de ligar produção ou a Focus NFe (ponte) por modelo',
@@ -260,6 +271,16 @@ export async function registerFiscalProfileRoutes(app: FastifyInstance, dependen
     const { idempotencyKey, ...body } = regimeBody.parse(request.body);
     const result = await service.changeRegimeWithReplay(contextOf(request, session), establishmentId, exact(body), idempotencyKey);
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ profile: result.profile }, request.id));
+  });
+
+  app.get('/api/fiscal/profile/:establishmentId/release', { schema: schemas.readRelease, preValidation: accessFirst('view') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:read');
+    const establishmentId = establishmentOf(request);
+    const { on, ibsCbsRegime } = releaseQuery.parse(request.query ?? {});
+    const profile = await service.findAt(session.scope, establishmentId, on);
+    if (!profile) return successResponse({ release: null, missing: { code: 'FISCAL_PROFILE_MISSING', message: new FiscalProfileError('FISCAL_PROFILE_MISSING').message } }, request.id);
+    const taxpayer = gateTaxpayerOf(ibsCbsRegime === undefined ? profile : { ...profile, ibsCbsRegime });
+    return successResponse({ release: profileReleaseStatus(productionReleaseGates, taxpayer, on), missing: null }, request.id);
   });
 
   app.post('/api/fiscal/profile/:establishmentId/activation/preview', { schema: schemas.previewActivation, preValidation: accessFirst('approve') }, async (request) => {

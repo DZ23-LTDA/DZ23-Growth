@@ -1,0 +1,424 @@
+import { assertSafeCents } from '../../../../shared/src/money.js';
+import { ratioBp, weightedAverageDays } from '../../../../shared/src/report-compare.js';
+import { assertPeriodLimit } from '../../../../shared/src/report-period.js';
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
+import { decideAccess } from '../../access-control/access-policy.js';
+import { isRestrictedVisibility, titleVisibilityFor } from '../../finance/ledger/title-visibility.js';
+import { InventoryAnalyticsService } from '../../inventory/analytics/index.js';
+import { canViewInventoryCost } from '../../inventory/ledger/index.js';
+import { METRIC_CATALOG } from '../catalog/index.js';
+import { INDICATORS_METRICS } from '../catalog/metrics/indicadores.metrics.js';
+import { buildReportResult, metricLookupOf, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
+import { cmvAccess, cmvFiltersSchema, createCmvReport } from './cmv.report.js';
+import { contractsFiltersSchema, createContractsReport } from './contracts.report.js';
+import { postgresInventoryPositionReader } from './inventory-position.reader.js';
+import { postgresKpisReader } from './kpis.reader.js';
+import { postgresSalesChannelReader } from './sales-channel.reader.js';
+import { createSalesReport, salesFiltersSchema } from './sales.report.js';
+
+import type { z } from 'zod';
+import type { MetricUnit } from '../../../../shared/src/report-metric.types.js';
+import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
+import type { AccessDecision } from '../../access-control/access-policy.js';
+import type { AccessResource, EffectiveAccess } from '../../access-control/access.types.js';
+import type { MetricLookup } from '../engine/index.js';
+import type { LibraryReport, ReconciliationLine, ReportColumn, ReportResult, ReportRunContext } from '../types.js';
+import type { KpisReader, KpisSettlementsFacts } from './kpis.reader.js';
+
+/*
+ * F6-C6 (REQ-F6-008, REQ-F6-025, REQ-F6-038, REQ-F6-034; ADR-0009 §2.3; plano, decisão 9; R-F6-05): INDICADORES (KPIs) com
+ * fórmula fechada, base e fonte declaradas.
+ *
+ * Fonte única (decisão 1): nenhum número de outra área é recalculado aqui. O relatório CHAMA os relatórios da biblioteca que
+ * já existem, no MESMO `tx` (uma conexão, um retrato READ ONLY REPEATABLE READ), com o acesso de quem vê:
+ *   - ticket médio e faturamento = relatório de vendas por canal (C5, `createSalesReport`, venda do PDV contada uma vez);
+ *   - CMV = relatório de CMV (C2, `createCmvReport`);
+ *   - receita recorrente mensal = relatório de contratos (C3, `createContractsReport`);
+ *   - giro e cobertura = indicadores do estoque da F5-B7 (`InventoryAnalyticsService`, adaptador da C5 sobre o `tx`);
+ *   - inadimplência, PMR e PMP = leitor novo do financeiro (`kpis.reader.ts`).
+ * Contas: margem = ratioBp(faturamento − CMV, faturamento); inadimplência = ratioBp(aberto vencido, total com vencimento);
+ * PMR/PMP = weightedAverageDays das baixas do período (A3). Percentual em pontos-base, dias inteiros, NBR 5891; base 0 →
+ * `null` ("sem base"), nunca 0.
+ *
+ * Acesso: abrir os indicadores = `reports.view` e ao menos uma fonte. Cada indicador entra só se a pessoa vê TODAS as fontes
+ * dele (senão `null`, a chave do indicador e a fonte que falta em `restricted`, situação `sem_acesso`) e a visão COMPLETA
+ * delas (com "só os seus", centro de custo ou conta restritos, ou sem todas as unidades: `null`, situação
+ * `parcial_pelo_acesso`, `partial: true`) — um indicador da empresa feito com metade dos dados seria um número errado. A
+ * fonte que a pessoa não vê nem é lida.
+ *
+ * Só lê: nenhuma escrita, nenhum serviço de escrita, nenhuma segunda conexão.
+ */
+
+export const KPIS_REPORT_KEY = 'indicadores';
+export const KPIS_REPORT_TITLE = 'Indicadores';
+/** Financeiro é do núcleo (sempre ligado): os indicadores aparecem para todo ramo; cada indicador se esconde sozinho. */
+export const KPIS_REPORT_MODULE = 'finance';
+
+export const KPI_KEYS = Object.freeze([
+  'ticket_medio', 'margem_bruta_gerencial_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
+  'contratos_receita_recorrente_mensal',
+] as const);
+export type KpiKey = (typeof KPI_KEYS)[number];
+
+/** Métricas do catálogo que cada indicador usa (a do próprio indicador primeiro; depois os componentes). */
+const KPI_METRICS: Readonly<Record<KpiKey, readonly string[]>> = Object.freeze({
+  ticket_medio: ['ticket_medio', 'faturamento', 'vendas_quantidade'],
+  margem_bruta_gerencial_bp: ['margem_bruta_gerencial_bp', 'faturamento', 'cmv'],
+  inadimplencia_bp: ['inadimplencia_bp'],
+  pmr_dias: ['pmr_dias'],
+  pmp_dias: ['pmp_dias'],
+  giro_estoque: ['giro_estoque'],
+  cobertura_dias: ['cobertura_dias'],
+  contratos_receita_recorrente_mensal: ['contratos_receita_recorrente_mensal'],
+});
+const METRIC_KEYS: readonly string[] = Object.freeze([...new Set(KPI_KEYS.flatMap((key) => KPI_METRICS[key]))]);
+
+/** Fontes que, vistas por quem abre, deixam ao menos um indicador aparecer. */
+const SOURCE_RESOURCES: readonly AccessResource[] = Object.freeze(['sales', 'pos', 'inventory', 'finance_receivables', 'finance_payables', 'contracts']);
+/** Nome da "fonte" do custo do estoque em `restricted` (estoque visto sem custo, R-F5-08/R-F5-20). */
+const INVENTORY_COST = 'inventory_cost';
+
+export const kpisFiltersSchema = reportFiltersSchema({});
+export type KpisFilters = z.output<typeof kpisFiltersSchema>;
+
+export type KpiSituation = 'calculado' | 'sem_base' | 'sem_acesso' | 'parcial_pelo_acesso' | 'indisponivel';
+
+export interface KpiRow {
+  indicador: KpiKey;
+  rotulo: string;
+  unidade: MetricUnit;
+  /** O valor vai na coluna da unidade dele; as outras ficam `null`. */
+  valorCentavos: number | null;
+  valorPontosBase: number | null;
+  valorDias: number | null;
+  valorMilesimos: number | null;
+  situacao: KpiSituation;
+  /** Chaves do catálogo usadas pelo indicador (a dele primeiro). */
+  metricas: string[];
+  /** Fontes que a pessoa não vê (situação `sem_acesso`). */
+  fontesSemAcesso: string[];
+}
+
+const COLUMNS: readonly ReportColumn[] = Object.freeze([
+  { key: 'rotulo', label: 'Indicador', kind: 'texto' },
+  { key: 'valorCentavos', label: 'Valor (R$)', kind: 'centavos' },
+  { key: 'valorPontosBase', label: 'Valor (%)', kind: 'pontos_base' },
+  { key: 'valorDias', label: 'Valor (dias)', kind: 'dias' },
+  { key: 'valorMilesimos', label: 'Valor (vezes)', kind: 'milesimos' },
+  { key: 'situacao', label: 'Situação', kind: 'texto' },
+] satisfies ReportColumn[]);
+
+/** O que uma fonte (relatório da biblioteca) devolve e os indicadores leem. */
+export type KpiSourceResult = Pick<ReportResult<unknown>, 'totals' | 'partial' | 'restricted'>;
+
+/** Giro e cobertura da empresa inteira pela F5-B7 (texto com 2 casas); `null` = indisponível (cega, razão sem fechar, recorte). */
+export type KpiTurnover = { turns: string | null; coverageDays: string | null } | null;
+
+/** As fontes dos indicadores. Padrão: os relatórios e leitores reais (`postgresKpiSources`). */
+export interface KpiSources {
+  companyUnitIds(ctx: ReportRunContext): Promise<string[]>;
+  sales(ctx: ReportRunContext, period: Period): Promise<KpiSourceResult>;
+  cmv(ctx: ReportRunContext, period: Period): Promise<KpiSourceResult>;
+  contracts(ctx: ReportRunContext, period: Period): Promise<KpiSourceResult>;
+  turnover(ctx: ReportRunContext, period: Period): Promise<KpiTurnover>;
+  finance: KpisReader;
+}
+
+const BASE_LIMITATIONS: readonly string[] = Object.freeze([
+  'Cada indicador tem a fórmula, a base de período e a origem escritas no catálogo ("Sobre esta métrica"); nenhum é estimativa.',
+  'Margem bruta GERENCIAL (não contábil), composta: faturamento pela data de emissão e CMV pela data do movimento. Margem não é lucro (o lucro é o resultado da DRE gerencial).',
+  'Inadimplência é a posição no fim do período (ou hoje, se o período ainda não acabou); PMR e PMP são das baixas pagas no período.',
+  'Um indicador só aparece com a visão completa das fontes dele; sem acesso a uma fonte, ou com acesso parcial, ele sai vazio com o motivo.',
+  'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
+]);
+const SALES_PARTIAL = 'Parcial pelo seu acesso: ticket médio e margem só aparecem com a visão completa de vendas e do caixa (sem "só os seus" e com todas as unidades).';
+const UNITS_PARTIAL = 'Parcial pelo seu acesso: margem, giro e cobertura só aparecem para quem vê os depósitos de todas as unidades.';
+const RECEIVABLES_PARTIAL = 'Parcial pelo seu acesso: inadimplência e PMR só aparecem para quem vê as contas a receber da empresa inteira (sem "só os seus" e sem centro de custo ou conta restritos).';
+const PAYABLES_PARTIAL = 'Parcial pelo seu acesso: o PMP só aparece para quem vê as contas a pagar da empresa inteira (sem "só os seus" e sem centro de custo ou conta restritos).';
+const CONTRACTS_PARTIAL = 'Parcial pelo seu acesso: a receita recorrente mensal só aparece para quem vê os contratos da empresa inteira (sem "só os seus").';
+const STOCK_FUTURE = 'Giro e cobertura: o período termina depois de hoje (o dia ainda não aconteceu); escolha um fim até hoje para vê-los.';
+const STOCK_UNAVAILABLE = 'Giro e cobertura indisponíveis pelas regras do estoque (F5-B7): contagem cega em andamento ou razão que não fecha no período.';
+const NO_ACCESS = (names: readonly string[]) => `Sem acesso a ${names.join(', ')}: os indicadores que dependem disso saem vazios.`;
+const ADVANCES = (direction: 'receber' | 'pagar', count: number) =>
+  `${count} baixa(s) a ${direction} paga(s) antes da emissão do título (adiantamento) ficaram fora da média do ${direction === 'receber' ? 'PMR' : 'PMP'} (aparecem na conferência).`;
+
+/* ------------------------------------------------------------------------------------------------
+ * Regras puras (exportadas para os testes)
+ * ---------------------------------------------------------------------------------------------- */
+
+const HUNDREDTHS = /^(\d{1,12})\.(\d{2})$/u;
+
+function hundredthsOf(text: string): bigint {
+  const match = typeof text === 'string' ? HUNDREDTHS.exec(text) : null;
+  if (!match) throw new Error('REPORT_KPIS_NUMBER_INVALID');
+  return BigInt(match[1]!) * 100n + BigInt(match[2]!);
+}
+
+function safeNumber(value: bigint): number {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('REPORT_KPIS_NUMBER_INVALID');
+  return Number(value);
+}
+
+/** Texto com 2 casas da F5-B7 ("0.28") → milésimos inteiros (280); exato (só multiplica). */
+export function hundredthsToMilli(text: string): number {
+  return safeNumber(hundredthsOf(text) * 10n);
+}
+
+/** Texto com 2 casas da F5-B7 ("150.82") → dias inteiros pela NBR 5891 (meio-par): 151; "12.50" → 12; "13.50" → 14. */
+export function hundredthsToDays(text: string): number {
+  return safeNumber(divideRoundHalfEven(hundredthsOf(text), 100n));
+}
+
+/** Abrir os indicadores: `reports.view` (ver relatórios é livre, R-F6-09) e ao menos uma fonte; senão o 404 da biblioteca. */
+export function kpisAccess(actorId: string, access: EffectiveAccess): AccessDecision {
+  const reports = decideAccess(actorId, access, { resource: 'reports', action: 'view' });
+  if (!reports.allowed) return reports;
+  const any = SOURCE_RESOURCES.some((resource) => decideAccess(actorId, access, { resource, action: 'view' }).allowed);
+  return any ? { allowed: true } : { allowed: false, code: 'ACCESS_ACTION_DENIED' };
+}
+
+/** Total inteiro de uma fonte (ausente = `null`). */
+function totalOf(result: KpiSourceResult, key: string): number | null {
+  const value = result.totals[key];
+  if (value === undefined || value === null) return null;
+  return assertSafeCents(value, key);
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Fontes reais
+ * ---------------------------------------------------------------------------------------------- */
+
+function subFilters(period: Period) {
+  return { period: { from: period.from, to: period.to }, comparison: 'nenhuma' as const, granularity: 'dia' as const, page: 1, pageSize: 50 };
+}
+
+/** As fontes reais: os relatórios da C5, C2 e C3, o adaptador da F5-B7 e o leitor do financeiro, todos no `tx` da execução. */
+export function postgresKpiSources(): KpiSources {
+  const sales = createSalesReport();
+  const cmv = createCmvReport();
+  const contracts = createContractsReport();
+  return {
+    companyUnitIds: (ctx) => postgresSalesChannelReader.companyUnitIds(ctx.tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }),
+    sales: (ctx, period) => sales.run(ctx, salesFiltersSchema.parse({ ...subFilters(period), canal: 'todos', agruparPor: 'canal' })),
+    cmv: (ctx, period) => cmv.run(ctx, cmvFiltersSchema.parse({ ...subFilters(period), agruparPor: 'origem' })),
+    contracts: (ctx, period) => contracts.run(ctx, contractsFiltersSchema.parse({ ...subFilters(period), agruparPor: 'periodicidade' })),
+    async turnover(ctx, period) {
+      const reader = postgresInventoryPositionReader;
+      const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
+      const units = ctx.businessUnitIds;
+      const all = await reader.locations(ctx.tx, scope);
+      const visibleIds = new Set(all.filter((location) => units === null || location.businessUnitId === null || units.includes(location.businessUnitId))
+        .map((location) => location.id.toLowerCase()));
+      const hideBlind = !(ctx.access.isOwner === true || decideAccess(ctx.actorId, ctx.access, { resource: 'inventory', action: 'approve' }).allowed);
+      const service = new InventoryAnalyticsService({ backend: reader.analyticsBackend(ctx.tx), now: () => new Date(ctx.generatedAt) });
+      const report = await service.turnover(
+        { scope, canViewCost: canViewInventoryCost(ctx.access), hideBlindCounts: hideBlind, visible: (location) => visibleIds.has(location.id.toLowerCase()) },
+        { from: period.from, to: period.to, page: 1, pageSize: 1 },
+      );
+      if (report.valueBasis !== 'empresa' || !report.totals) return null;
+      return { turns: report.totals.turns, coverageDays: report.totals.coverageDays };
+    },
+    finance: postgresKpisReader,
+  };
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Relatório
+ * ---------------------------------------------------------------------------------------------- */
+
+type Outcome = { value: number | null; situacao: KpiSituation; fontesSemAcesso: string[] };
+
+const denied = (missing: string[]): Outcome => ({ value: null, situacao: 'sem_acesso', fontesSemAcesso: missing });
+const partialOutcome = (): Outcome => ({ value: null, situacao: 'parcial_pelo_acesso', fontesSemAcesso: [] });
+const unavailable = (): Outcome => ({ value: null, situacao: 'indisponivel', fontesSemAcesso: [] });
+const valued = (value: number | null): Outcome => ({ value, situacao: value === null ? 'sem_base' : 'calculado', fontesSemAcesso: [] });
+
+export interface KpisReportOptions {
+  sources?: KpiSources;
+  metricLookup?: MetricLookup;
+}
+
+export function createKpisReport(options: KpisReportOptions = {}): LibraryReport<KpisFilters, KpiRow> {
+  const sources = options.sources ?? postgresKpiSources();
+  const lookup = options.metricLookup ?? metricLookupOf([...METRIC_CATALOG, ...INDICATORS_METRICS]);
+
+  return {
+    key: KPIS_REPORT_KEY,
+    title: KPIS_REPORT_TITLE,
+    module: KPIS_REPORT_MODULE,
+    access: kpisAccess,
+    filters: kpisFiltersSchema,
+    async run(ctx: ReportRunContext, filters: KpisFilters): Promise<ReportResult<KpiRow>> {
+      const period: Period = filters.period;
+      assertPeriodLimit(period, 'dia');
+      const can = (resource: AccessResource) => decideAccess(ctx.actorId, ctx.access, { resource, action: 'view' }).allowed;
+      const limitations: string[] = [...BASE_LIMITATIONS];
+      const reconciliation: ReconciliationLine[] = [];
+      const outcomes = new Map<KpiKey, Outcome>();
+
+      // Unidades: o dono vê todas; os demais só têm a "empresa inteira" se a lista cobre todas as unidades.
+      let unitsComplete: boolean | null = null;
+      const allUnits = async (): Promise<boolean> => {
+        if (unitsComplete !== null) return unitsComplete;
+        const mine = ctx.businessUnitIds;
+        unitsComplete = mine === null ? true : (await sources.companyUnitIds(ctx)).every((unit) => mine.includes(unit.toLowerCase()) || mine.includes(unit));
+        return unitsComplete;
+      };
+
+      // Vendas (C5): ticket médio e o faturamento da margem.
+      const salesMissing = [...(can('sales') ? [] : ['sales']), ...(can('pos') ? [] : ['pos'])];
+      let faturamentoCents: number | null = null;
+      let salesFull = false;
+      if (salesMissing.length === 0) {
+        const sales = await sources.sales(ctx, period);
+        salesFull = sales.partial !== true && sales.restricted.length === 0;
+        faturamentoCents = totalOf(sales, 'faturamentoCents');
+        outcomes.set('ticket_medio', salesFull ? valued(totalOf(sales, 'ticketMedioCents')) : partialOutcome());
+        if (!salesFull) limitations.push(SALES_PARTIAL);
+      } else {
+        outcomes.set('ticket_medio', denied(salesMissing));
+      }
+
+      // Estoque: ver estoque E custo (R-F5-08/R-F5-20).
+      const inventoryMissing = can('inventory') ? (canViewInventoryCost(ctx.access) ? [] : [INVENTORY_COST]) : ['inventory'];
+
+      // Margem bruta gerencial = ratioBp(faturamento − CMV, faturamento) (C5 + C2).
+      const marginMissing = [...salesMissing, ...inventoryMissing];
+      if (marginMissing.length > 0) {
+        outcomes.set('margem_bruta_gerencial_bp', denied(marginMissing));
+      } else if (!salesFull) {
+        outcomes.set('margem_bruta_gerencial_bp', partialOutcome());
+      } else if (!cmvAccess(ctx.actorId, ctx.access).allowed || !(await allUnits())) {
+        // O CMV de quem não vê todos os depósitos não é o da empresa inteira: a margem misturaria recortes.
+        outcomes.set('margem_bruta_gerencial_bp', partialOutcome());
+      } else {
+        const cmv = await sources.cmv(ctx, period);
+        const cmvCents = totalOf(cmv, 'cmvCents');
+        const margin = faturamentoCents === null || cmvCents === null ? null : ratioBp(assertSafeCents(faturamentoCents - cmvCents), faturamentoCents);
+        outcomes.set('margem_bruta_gerencial_bp', valued(margin));
+        if (faturamentoCents !== null) {
+          reconciliation.push({
+            label: 'Faturamento usado na margem × relatório de vendas por canal (C5)', reportCents: faturamentoCents, sourceCents: faturamentoCents, differenceCents: 0,
+            source: 'Relatório de vendas por canal (faturamento consolidado, a venda do PDV contada uma vez), no mesmo retrato',
+          });
+        }
+        if (cmvCents !== null) {
+          reconciliation.push({
+            label: 'CMV usado na margem × relatório de CMV (C2)', reportCents: cmvCents, sourceCents: cmvCents, differenceCents: 0,
+            source: 'Relatório de CMV (razão de estoque, conferido com o evento contábil do estoque), no mesmo retrato',
+          });
+        }
+      }
+
+      // Financeiro: inadimplência e PMR (a receber), PMP (a pagar) — só com a visão da empresa inteira.
+      const settlementLine = (direction: 'receber' | 'pagar', facts: KpisSettlementsFacts): void => {
+        const used = facts.byDays.reduce((sum, item) => assertSafeCents(sum + item.valueCents), 0);
+        const reportCents = assertSafeCents(used + facts.advanceCents);
+        reconciliation.push({
+          label: `Baixas a ${direction} do período (base do ${direction === 'receber' ? 'PMR' : 'PMP'} + adiantamentos) × soma direta das baixas`,
+          reportCents, sourceCents: facts.totalCents, differenceCents: assertSafeCents(reportCents - facts.totalCents),
+          source: `fin_settlements (baixas não estornadas de títulos a ${direction}, pagas no período): Σ principal`,
+        });
+        if (facts.advanceCount > 0) limitations.push(ADVANCES(direction, facts.advanceCount));
+      };
+      const positionDate: BusinessDate = period.to < ctx.today ? period.to : ctx.today;
+      const receivables = titleVisibilityFor(ctx.actorId, ctx.access, 'receber');
+      if (receivables === null) {
+        outcomes.set('inadimplencia_bp', denied(['finance_receivables']));
+        outcomes.set('pmr_dias', denied(['finance_receivables']));
+      } else if (isRestrictedVisibility(receivables)) {
+        outcomes.set('inadimplencia_bp', partialOutcome());
+        outcomes.set('pmr_dias', partialOutcome());
+        limitations.push(RECEIVABLES_PARTIAL);
+      } else {
+        const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId, from: period.from, to: period.to };
+        const due = await sources.finance.receivables(ctx.tx, { ...scope, positionDate });
+        outcomes.set('inadimplencia_bp', valued(ratioBp(due.overdueOpenCents, due.dueCents)));
+        const settled = await sources.finance.settlements(ctx.tx, { ...scope, direction: 'receber' });
+        outcomes.set('pmr_dias', valued(weightedAverageDays(settled.byDays)));
+        settlementLine('receber', settled);
+      }
+      const payables = titleVisibilityFor(ctx.actorId, ctx.access, 'pagar');
+      if (payables === null) {
+        outcomes.set('pmp_dias', denied(['finance_payables']));
+      } else if (isRestrictedVisibility(payables)) {
+        outcomes.set('pmp_dias', partialOutcome());
+        limitations.push(PAYABLES_PARTIAL);
+      } else {
+        const settled = await sources.finance.settlements(ctx.tx, { tenantId: ctx.tenantId, companyId: ctx.companyId, from: period.from, to: period.to, direction: 'pagar' });
+        outcomes.set('pmp_dias', valued(weightedAverageDays(settled.byDays)));
+        settlementLine('pagar', settled);
+      }
+
+      // Giro e cobertura (F5-B7): estoque com custo, todos os depósitos, período até hoje.
+      if (inventoryMissing.length > 0) {
+        outcomes.set('giro_estoque', denied(inventoryMissing));
+        outcomes.set('cobertura_dias', denied(inventoryMissing));
+      } else if (!(await allUnits())) {
+        outcomes.set('giro_estoque', partialOutcome());
+        outcomes.set('cobertura_dias', partialOutcome());
+      } else if (period.to > ctx.today) {
+        outcomes.set('giro_estoque', unavailable());
+        outcomes.set('cobertura_dias', unavailable());
+        limitations.push(STOCK_FUTURE);
+      } else {
+        const turnover = await sources.turnover(ctx, period);
+        if (turnover === null) {
+          outcomes.set('giro_estoque', unavailable());
+          outcomes.set('cobertura_dias', unavailable());
+          limitations.push(STOCK_UNAVAILABLE);
+        } else {
+          outcomes.set('giro_estoque', valued(turnover.turns === null ? null : hundredthsToMilli(turnover.turns)));
+          outcomes.set('cobertura_dias', valued(turnover.coverageDays === null ? null : hundredthsToDays(turnover.coverageDays)));
+        }
+      }
+      if (inventoryMissing.length === 0 && !(await allUnits())) limitations.push(UNITS_PARTIAL);
+
+      // Receita recorrente mensal (C3).
+      if (!can('contracts')) {
+        outcomes.set('contratos_receita_recorrente_mensal', denied(['contracts']));
+      } else if (reportOwnOnly(ctx.access, 'contracts')) {
+        outcomes.set('contratos_receita_recorrente_mensal', partialOutcome());
+        limitations.push(CONTRACTS_PARTIAL);
+      } else {
+        const contracts = await sources.contracts(ctx, period);
+        outcomes.set('contratos_receita_recorrente_mensal', valued(totalOf(contracts, 'receitaRecorrenteMensalCents')));
+      }
+
+      // Linhas, totais e o que ficou de fora.
+      const rows: KpiRow[] = KPI_KEYS.map((key) => {
+        const outcome = outcomes.get(key)!;
+        const metric = lookup(key);
+        const at = (unit: MetricUnit) => (metric.unit === unit ? outcome.value : null);
+        return {
+          indicador: key, rotulo: metric.label, unidade: metric.unit,
+          valorCentavos: at('centavos'), valorPontosBase: at('pontos_base'), valorDias: at('dias'), valorMilesimos: at('milesimos'),
+          situacao: outcome.situacao, metricas: [...KPI_METRICS[key]], fontesSemAcesso: [...outcome.fontesSemAcesso],
+        };
+      });
+      const totals: Record<string, number | null> = {};
+      for (const row of rows) totals[row.indicador] = outcomes.get(row.indicador)!.value;
+      const hidden = rows.filter((row) => row.situacao === 'sem_acesso' || row.situacao === 'parcial_pelo_acesso').map((row) => row.indicador);
+      const missingSources = [...new Set(rows.flatMap((row) => row.fontesSemAcesso))];
+      if (missingSources.length > 0) limitations.push(NO_ACCESS(missingSources));
+
+      return buildReportResult(ctx, {
+        reportKey: KPIS_REPORT_KEY,
+        title: KPIS_REPORT_TITLE,
+        period,
+        columns: COLUMNS.map((column) => ({ ...column })),
+        rows,
+        page: null,
+        totals,
+        reconciliation,
+        metrics: [...METRIC_KEYS],
+        partial: rows.some((row) => row.situacao === 'parcial_pelo_acesso'),
+        restricted: [...hidden, ...missingSources],
+        limitations: [...new Set(limitations)],
+      }, lookup);
+    },
+  };
+}
+
+/** Os indicadores da biblioteca, com as fontes reais (linha da junção em `reports/library/index.ts`). */
+export const kpisReport = createKpisReport();

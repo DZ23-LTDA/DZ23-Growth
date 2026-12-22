@@ -158,6 +158,9 @@ export class FiscalReceivedService<Tx = unknown> {
     const pending = await this.deps.backend.transaction(scope, (tx) => this.repository.pendingXml(tx, scope, establishment.id, RECEIVED_XML_RETRY_LIMIT));
     await this.downloadXmls(ctx, resolved, pending, report);
 
+    // JUNCAO-R27-W1: o emissor só busca na SEFAZ quando alguém pede; sem isto a lista fica vazia para sempre.
+    const sync = await resolved.client.synchronize?.(resolved.context) ?? { nextAllowedAt: null, failures: [] };
+
     const maxPages = Math.max(1, Math.min(options.maxPages ?? RECEIVED_MAX_PAGES_PER_RUN, RECEIVED_MAX_PAGES_PER_RUN));
     let reachedEnd = false;
     for (let page = 0; page < maxPages; page += 1) {
@@ -204,9 +207,9 @@ export class FiscalReceivedService<Tx = unknown> {
         // Só DEPOIS de gravar a página: o cursor avança (no fim da fila fica no último ponto conhecido).
         const next: ReceivedCursor = {
           ...fresh,
-          cursor: result.nextCursor ?? fresh.cursor,
+          cursor: result.nextCursor ?? result.resumeCursor ?? fresh.cursor,
           lastCheckedAt: at,
-          nextAllowedAt: lastPage ? new Date(Date.parse(at) + RECEIVED_MIN_INTERVAL_MS).toISOString() : at,
+          nextAllowedAt: lastPage ? new Date(Math.max(Date.parse(at) + RECEIVED_MIN_INTERVAL_MS, sync.nextAllowedAt ? Date.parse(sync.nextAllowedAt) : 0)).toISOString() : at,
           complete: lastPage && result.complete,
           gapCount: result.gaps,
           lastErrorCode: null,
@@ -237,6 +240,11 @@ export class FiscalReceivedService<Tx = unknown> {
       }
     }
     if (!reachedEnd) report.complete = false;
+    // O que o emissor já tinha foi gravado acima; a busca que falhou aparece como erro e volta com o recuo, nunca como "nada novo".
+    if (sync.failures.length > 0) {
+      await this.recordError(scope, establishment.id, resolved.providerId, sync.failures[0]!.code);
+      throw new FiscalReceivedError('FISCAL_RECEIVED_SOURCE_UNAVAILABLE', { providerCode: sync.failures[0]!.code, models: sync.failures.map((item) => item.model) });
+    }
 
     if (report.ignoredWithoutRecipient > 0) {
       this.deps.logger?.warn?.({ event: 'fiscal.received.without_recipient', establishmentId: establishment.id, count: report.ignoredWithoutRecipient },

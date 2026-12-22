@@ -54,6 +54,10 @@ const upSql = read(new URL('20261213000100_f5_recursos_de_acesso.sql', scriptsDi
 const downSql = read(new URL('down/20261213000100_f5_recursos_de_acesso.sql', scriptsDir));
 // F5-J2-FIX: a migração seguinte que mexe no mesmo quadro; o down dela roda antes do desta no ciclo.
 const catalogFixDownSql = read(new URL('down/20261213001300_f5_catalogo_caixa_tecnico.sql', scriptsDir));
+// F6-A1: a 20261221000100 (depois da 001300) troca reports do financeiro e do contador; o down dela roda antes de todos.
+const f6AccessDownSql = read(new URL('down/20261221000100_f6_acesso_relatorios.sql', scriptsDir));
+// FIX-PEND-89: a 20261222000300 (depois da F6-A1) dá service_orders [view, edit] ao atendente; o down dela roda antes de todos.
+const fixPend89DownSql = read(new URL('down/20261222000300_fix_pend_89_atendente_agenda_os.sql', scriptsDir));
 
 type PgError = { code?: string; message?: string };
 type GrantRow = { preset_key: string; resource: string; actions: string[]; own_only: boolean };
@@ -405,6 +409,8 @@ describeWithDatabase('F5-A1: ordens de serviço e presets de caixa, técnico e e
       // dele vale para o banco inteiro: a empresa "legacy" deste arquivo ficou montada à mão no quadro da F4 (estado que
       // nenhuma migração real deixa depois da F5-A1) e sai nesta transação (desfeita no fim).
       await admin.query('DELETE FROM access_profiles WHERE company_id = $1', [companies.legacy]);
+      await admin.query(fixPend89DownSql);
+      await admin.query(f6AccessDownSql);
       await admin.query(catalogFixDownSql);
       expect(await matrix(companies.a)).toEqual(f5a1Matrix());
       await admin.query(downSql);

@@ -17,6 +17,7 @@ import { AccessDeniedError, accessDeniedMessage } from '../../access-control/req
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { toFiscalDocumentView } from '../issuance/issuance.service.js';
 import { isLiveFiscalStatus } from '../issuance/state-machine.js';
+import { gateFactDateOf, gateTaxpayerOf, productionReleaseGates, screenRelease } from '../release-gates/index.js';
 import { allowedOriginTypes, buildOriginDraft, originPayloadOf } from './origin-composer.js';
 import { linkFromPayload } from './origin-links.repository.js';
 import { FiscalOriginError, ORIGIN_DOCUMENT_TYPES, groupOfType } from './origin.types.js';
@@ -140,7 +141,14 @@ export class OriginFiscalService<Tx = unknown> {
     const draft = await buildOriginDraft(this.deps.drafts, scope, snapshot, input.type, establishmentId);
     const preview = await this.deps.preview.preview(scope, {
       establishmentId, model: input.type as OriginDocumentType, purpose: 'normal', factDate: snapshot.factDate, draft,
+    }).catch((error: unknown) => {
+      // JUNCAO-R27-W1: sem isto a pessoa seria mandada cadastrar regra para uma nota que a trava recusa de qualquer jeito.
+      screenRelease(productionReleaseGates, { origin: snapshot, model: input.type as OriginDocumentType, purpose: 'normal' });
+      throw error;
     });
+    // R27-A1: nota que a trava vai recusar avisa já na prévia, antes do botão de confirmar.
+    const release = productionReleaseGates.screen({ factDate: gateFactDateOf(snapshot), model: input.type, purpose: 'normal',
+      taxpayer: gateTaxpayerOf(preview.input.emitter.profile) });
     const payload = originPayloadOf(snapshot);
     const establishment = await this.deps.drafts.establishment(scope, establishmentId);
     const issuer = await this.describeIssuer(scope, input.type as OriginDocumentType, establishmentId);
@@ -158,7 +166,8 @@ export class OriginFiscalService<Tx = unknown> {
       installments: payload.installments,
       serviceCompetenceDate: payload.serviceCompetenceDate,
       preview: {
-        model: preview.model, purpose: preview.purpose, rules: preview.rules, warnings: preview.warnings, totals: preview.result.totals,
+        model: preview.model, purpose: preview.purpose, rules: preview.rules,
+        warnings: release.open ? preview.warnings : [`${release.message} ${release.nextStep}`, ...preview.warnings], totals: preview.result.totals,
         items: preview.items.map((item) => ({ ...item, description: descriptions.get(item.itemId) ?? null })),
       },
     };

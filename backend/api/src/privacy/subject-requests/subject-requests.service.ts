@@ -103,7 +103,7 @@ const LINKED_RESOURCE_NAMES: Readonly<Record<string, string>> = {
 export function linkedAnonymizationResponseText(linked: readonly LinkedAnonymizationResult[]): string[] {
   return linked.filter((item) => item.anonymized > 0).map((item) => {
     if (item.resource === 'service_orders') {
-      return `Ordens de serviço: ${item.anonymized} aceite(s) do cliente com nome e documento trocados pelo rótulo; a ordem de serviço, as fotos e o resumo aceito ficam guardados pelo prazo legal de guarda de documentos (prazo ainda em validação).`;
+      return `Ordens de serviço: ${item.anonymized} aceite(s) do cliente com nome e documento trocados pelo rótulo; a ordem de serviço e o resumo aceito ficam guardados; as fotos e o traço da assinatura ficam guardados por 5 anos depois do fechamento da ordem de serviço (CDC art. 27) e então são apagados.`;
     }
     const name = Object.prototype.hasOwnProperty.call(LINKED_RESOURCE_NAMES, item.resource) ? LINKED_RESOURCE_NAMES[item.resource] : undefined;
     return name === undefined

@@ -1,0 +1,75 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "@/lib/http/ApiError";
+import { expectNoAxeViolations } from "@/test/axe";
+
+import { SINTETICO_ESTIMATE_METRIC, SINTETICO_METRIC, renderWithProviders } from "./test-utils";
+
+const getMetricDefinition = vi.hoisted(() => vi.fn());
+vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), getMetricDefinition }));
+
+import { MetricInfoButton, MetricInfoPanel } from "./MetricInfoPanel";
+
+beforeEach(() => {
+  getMetricDefinition.mockReset();
+});
+
+describe("MetricInfoPanel — 'Sobre esta métrica'", () => {
+  it("mostra origem, fórmula, período, atualização e limitações da métrica do catálogo", async () => {
+    getMetricDefinition.mockResolvedValue(SINTETICO_METRIC);
+    const { baseElement } = renderWithProviders(<MetricInfoPanel metricKey="vendas_faturamento" open onOpenChange={() => undefined} />);
+
+    const panel = await screen.findByRole("dialog", { name: "Sobre esta métrica" });
+    await within(panel).findByText("Faturamento SINTETICO");
+    expect(getMetricDefinition).toHaveBeenCalledWith("vendas_faturamento");
+
+    expect(within(panel).getByRole("heading", { name: "De onde vem" })).toBeInTheDocument();
+    expect(within(panel).getByText(/sales_orders/u)).toBeInTheDocument();
+    expect(within(panel).getByText(/total_cents/u)).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { name: "Como é calculada" })).toBeInTheDocument();
+    expect(within(panel).getByText(/Soma do total das vendas confirmadas/u)).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { name: "Período" })).toBeInTheDocument();
+    expect(within(panel).getByText(/data de emissão/iu)).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { name: "Atualização" })).toBeInTheDocument();
+    expect(within(panel).getByText(/na hora em que você abre/iu)).toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { name: "Limitações" })).toBeInTheDocument();
+    expect(within(panel).getByText("Não inclui venda ainda não confirmada.")).toBeInTheDocument();
+    expect(within(panel).queryByText("Estimativa")).toBeNull();
+    await expectNoAxeViolations(baseElement);
+  });
+
+  it("métrica aproximada leva o selo 'Estimativa'; a composta lista a base de cada parte", async () => {
+    getMetricDefinition.mockResolvedValue(SINTETICO_ESTIMATE_METRIC);
+    renderWithProviders(<MetricInfoPanel metricKey="indicador_estimado" open onOpenChange={() => undefined} />);
+
+    const panel = await screen.findByRole("dialog", { name: "Sobre esta métrica" });
+    expect(await within(panel).findByText("Estimativa")).toBeInTheDocument();
+    expect(within(panel).getByText(/cada parte usa a sua base/iu)).toBeInTheDocument();
+    expect(within(panel).getByText(/vendas_faturamento/u)).toBeInTheDocument();
+    expect(within(panel).getByText(/cmv_total/u)).toBeInTheDocument();
+  });
+
+  it("métrica que o perfil não revela (404) diz isso, sem inventar texto", async () => {
+    getMetricDefinition.mockRejectedValue(new ApiError({ code: "not_found", httpStatus: 404, message: "Métrica não encontrada." }));
+    renderWithProviders(<MetricInfoPanel metricKey="nao_existe" open onOpenChange={() => undefined} />);
+
+    const panel = await screen.findByRole("dialog", { name: "Sobre esta métrica" });
+    expect(await within(panel).findByText(/não está disponível para o seu perfil/iu)).toBeInTheDocument();
+  });
+
+  it("fechado, não pede nada ao servidor", () => {
+    renderWithProviders(<MetricInfoPanel metricKey="vendas_faturamento" open={false} onOpenChange={() => undefined} />);
+    expect(getMetricDefinition).not.toHaveBeenCalled();
+  });
+
+  it("o botão 'Sobre esta métrica' leva o nome da métrica e abre pelo teclado", async () => {
+    const onOpen = vi.fn();
+    renderWithProviders(<MetricInfoButton metricKey="vendas_faturamento" label="Faturamento" onOpen={onOpen} />);
+    const button = screen.getByRole("button", { name: "Sobre esta métrica: Faturamento" });
+    button.focus();
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("vendas_faturamento"));
+  });
+});

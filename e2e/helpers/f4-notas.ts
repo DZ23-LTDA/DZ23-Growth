@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { dbSelect, openRoute, runFiscalWorker, type F4Company } from "./f4-aceite";
+import { dbSelect, issueRequests, openRoute, runFiscalWorker, type F4Company } from "./f4-aceite";
 
 /**
  * F4-J2 — a nota pela tela (reaproveitável pela M9): prévia, confirmação, situação, detalhe, arquivos, cancelamento e o
@@ -21,6 +21,22 @@ export async function confirmIssue(page: Page, dialog: Locator, expected: RegExp
   await expect(progress).toContainText(expected, { timeout: 60_000 });
   const href = await progress.getByRole("link", { name: "Abrir a nota" }).getAttribute("href");
   return /\/dashboard\/fiscal\/([0-9a-f-]{36})/u.exec(href ?? "")![1]!;
+}
+
+/**
+ * JUNCAO-R27-W1 — "Confirmar e emitir" num caso que o emissor de verdade não faz: a tela mostra a recusa com o que fazer e nada chega ao emissor
+ * (contado pela porta de controle da pilha da F4; a da F5 não tem essa contagem e passa `null`). Devolve o texto mostrado.
+ */
+export async function expectIssueRefused(page: Page, company: F4Company | null, dialog: Locator, message: RegExp): Promise<string> {
+  const sent = async () => (company ? (await issueRequests(page, company)).openNotas.length : 0);
+  const before = await sent();
+  await dialog.getByRole("button", { name: "Confirmar e emitir" }).click();
+  // Com a nota já registrada a recusa vem na situação; antes disso, no aviso de erro da prévia.
+  const shown = dialog.getByRole("alert").or(dialog.getByRole("status", { name: "Situação da nota" })).filter({ hasText: message }).first();
+  await expect(shown).toBeVisible({ timeout: 60_000 });
+  await expect(dialog).not.toContainText("Autorizada");
+  expect(await sent(), "nada chegou ao emissor").toBe(before);
+  return shown.innerText();
 }
 
 export async function openNote(page: Page, documentId: string) {
@@ -84,6 +100,24 @@ export async function runSettlementCheckUntil(page: Page, company: F4Company, do
       "SELECT state FROM public.fiscal_settlement_links WHERE fiscal_document_id = $1 ORDER BY fin_document_id", [documentId]);
     return rows.map((row) => row.state).join(",");
   }, { message: `vínculo nota × recebimento da nota ${documentId} no estado ${state}`, intervals: [0, 1_000, 2_000, 5_000], timeout: 180_000 }).toBe(state);
+  return rounds;
+}
+
+/**
+ * JUNCAO-R27-W1: roda a rotina `emissao-automatica` até o cursor dela passar do último recebimento da empresa; devolve quantas
+ * rodadas foram precisas. Mesmo motivo de `runSettlementCheckUntil`: com transação de escrita aberta em qualquer banco do mesmo
+ * Postgres, a rodada termina sem ler o recebimento e a próxima lê. Só espera a leitura; quantas notas saíram quem confere é o teste.
+ */
+export async function runAutoIssuePastSettlement(page: Page, company: F4Company, now: () => string): Promise<number> {
+  let rounds = 0;
+  await expect.poll(async () => {
+    rounds += 1;
+    await runFiscalWorker(page, company, "emissao-automatica", now());
+    const rows = await dbSelect<{ passou: boolean }>(page, company,
+      `SELECT COALESCE((SELECT max(last_seq) FROM public.accounting_event_cursors WHERE consumer = 'fiscal'), 0)
+         >= (SELECT max(seq) FROM public.accounting_events WHERE event_type = 'finance.settlement.created') AS passou`);
+    return rows[0]?.passou === true;
+  }, { message: "a emissão automática leu o último recebimento", intervals: [0, 1_000, 2_000, 5_000], timeout: 180_000 }).toBe(true);
   return rounds;
 }
 

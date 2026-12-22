@@ -2,13 +2,14 @@
  * F2-C2: documentos de venda (orçamento, pedido e venda), compartilhados entre o backend e o front.
  *
  * Dinheiro em centavos inteiros (`Cents`), percentuais em pontos-base (`Bp`; 1000 = 10 %),
- * quantidades em texto decimal com até 4 casas ("0.5"), datas em `AAAA-MM-DD`. Sem import: o front
- * importa este arquivo pelo caminho relativo.
+ * quantidades em texto decimal com até 4 casas ("0.5"), datas em `AAAA-MM-DD`. Só import de tipo: o
+ * front importa este arquivo pelo caminho relativo.
  *
  * Os estados e as transições também estão no banco (migração 20261202000700_f2_documentos_de_venda.sql,
  * `dz23_private.sales_transition_allowed` e o CHECK de status); o teste estático confere que são os
  * mesmos.
  */
+import type { CommissionTaxBase, PriceTaxMode } from './price-tax.js';
 
 export const SALES_DOCUMENT_KINDS = ['orcamento', 'pedido', 'venda'] as const;
 export type SalesDocumentKind = (typeof SALES_DOCUMENT_KINDS)[number];
@@ -130,6 +131,8 @@ export interface SalesTotals {
   discountCents: number;
   freightCents: number;
   otherCostsCents: number;
+  /** R27: total menos o combinado (tributos por fora; na NFS-e pode ser até -3 centavos por item). Ausente quando é 0. */
+  taxesOnTopCents?: number;
   totalCents: number;
 }
 
@@ -167,6 +170,8 @@ export interface SalesDocument {
   contractId?: string;
   ownerId: string;
   approvedDiscountBy?: string;
+  /** R27: o preço combinado já tem CBS e IBS (`inclui`) ou eles somam por cima (`sem`). Ausente = `inclui`. */
+  priceTaxMode?: PriceTaxMode;
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
@@ -190,6 +195,10 @@ export interface SalesSettings {
   defaultInstallments: number;
   defaultIntervalDays: number;
   quoteFooter?: string;
+  /** R27: o preço cadastrado já tem CBS e IBS? Ausente = `inclui`. */
+  priceTaxMode?: PriceTaxMode;
+  /** R27: base da comissão. Ausente = `combinado`. */
+  commissionTaxBase?: CommissionTaxBase;
 }
 
 export const DEFAULT_SALES_SETTINGS: Readonly<SalesSettings> = Object.freeze({

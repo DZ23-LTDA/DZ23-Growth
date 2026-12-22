@@ -379,7 +379,7 @@ function focusNfce(): ProviderDocument {
 describe('F4-E5: simulador open_notas_br (4680)', () => {
   let simulator: OpenNotasSimulator;
   beforeAll(async () => {
-    simulator = await startOpenNotasSimulator({ tenants: [{ apiKey: ONB_KEY, cnpj: CNPJ_SINTETICO }] });
+    simulator = await startOpenNotasSimulator({ tenants: [{ apiKey: ONB_KEY, cnpj: CNPJ_SINTETICO, pedidosEmAberto: ['404_declara_nao_processado'] }] });
   });
   afterAll(async () => {
     await simulator.close();
@@ -390,7 +390,7 @@ describe('F4-E5: simulador open_notas_br (4680)', () => {
     credential: { apiKey: ONB_KEY, connectionRef: SINTETICO_CONNECTION_REF },
   })), (type) => documentoV2(type));
 
-  it('MDF-e em contingência offline fica em_contingencia até a autorização normal', async () => {
+  it('MDF-e em contingência fica em_contingencia até a autorização normal (R27-B0: o contrato não diz a modalidade)', async () => {
     const h = onb();
     simulator.forceRule(h.referenceOf('e5-onb-conting-mdfe', 'mdfe'), 'CONTING');
     const { document } = await h.issue('e5-onb-conting-mdfe', 'mdfe');
@@ -401,7 +401,7 @@ describe('F4-E5: simulador open_notas_br (4680)', () => {
     const after = await h.get(document.id);
     expect(after.status).toBe('autorizada');
     expect(after.timeline.filter((event) => event.kind === 'contingencia').map((event) => event.result)).toEqual(['registrado', 'sucesso']);
-    expect(after.timeline.find((event) => event.kind === 'contingencia')!.message).toContain('offline');
+    expect(after.timeline.find((event) => event.kind === 'contingencia')!.message).toContain('modalidade não informada pelo emissor');
   });
 
   it('modelo sem contingência no emissor (NFS-e Nacional): o cenário não inventa contingência', async () => {
@@ -411,7 +411,7 @@ describe('F4-E5: simulador open_notas_br (4680)', () => {
     expect(document.status).toBe('autorizada');
   });
 
-  it('AMBIGUO: incerta → a autoridade não recebeu → reemissão com a MESMA referência e o mesmo número', async () => {
+  it('AMBIGUO: incerta → a autoridade não recebeu → erro_envio → nova tentativa com referência nova que substitui a primeira, no mesmo número (R27-B0)', async () => {
     const h = onb();
     const reference = h.referenceOf('e5-onb-ambiguo', 'nfe');
     simulator.forceRule(reference, 'AMBIGUO');
@@ -421,11 +421,13 @@ describe('F4-E5: simulador open_notas_br (4680)', () => {
     expect((await h.get(document.id)).status).toBe('erro_envio');
     const transmissions = simulator.transmissions;
     const again = await h.issue('e5-onb-ambiguo', 'nfe');
-    expect(again.document).toMatchObject({ id: document.id, reference, attempt: 1, status: 'autorizada' });
+    // No emissor de verdade a referência que terminou em erro_envio (217) não transmite de novo: o DZ23 abre a tentativa 2, que a substitui.
+    expect(again.document).toMatchObject({ attempt: 2, status: 'autorizada' });
+    expect(again.document.reference).not.toBe(reference);
     expect(simulator.transmissions).toBe(transmissions + 1);
-    const posts = simulator.requests.filter((item) => item.method === 'POST' && item.path === '/v2/nfe/documentos' && item.headers['idempotency-key'] === reference);
-    expect(posts).toHaveLength(2);
-    expect(posts[1]!.body).toEqual(posts[0]!.body);
+    const posts = simulator.requests.filter((item) => item.method === 'POST' && item.path === '/v2/nfe/documentos');
+    expect(posts.filter((item) => item.headers['idempotency-key'] === reference)).toHaveLength(1);
+    expect(posts.at(-1)!.body).toMatchObject({ referencia: again.document.reference, substitui_referencia: reference });
   });
 
   it('PERDIDO: o pedido não chegou → incerta → "não encontrado" → reemissão com a MESMA referência', async () => {

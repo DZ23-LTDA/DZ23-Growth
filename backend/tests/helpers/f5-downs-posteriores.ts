@@ -46,6 +46,7 @@ import type { Client } from 'pg';
  *   000300 e 000450 (pela 001800)  ← 002000 (FIX-O13C, H-01: CREATE OR REPLACE das duas funções da LGPD do PDV da 001800). Sai ANTES
  *                                    da 001800 (volta o texto da 001800; o down/ da 001800 depois apaga as funções). O down/ não
  *                                    recusa por dado.
+ *   000350 (ordens de serviço, E1) ← 20261228000100 (R27-A3: a composição de preço aponta FK para a OS). É a mais nova: sai primeiro.
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -235,12 +236,27 @@ const LGPD_POS: LaterDown = { migration: '20261213001800_f5_lgpd_pdv_os.sql', ta
 const NOTE_ENTERED_BY_XML_GUARD: LaterDown = { migration: '20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', table: 'public.purchase_receipts', prepare: [] };
 // FIX-O13C (H-01): a 002000 troca (CREATE OR REPLACE) as duas funções da LGPD do PDV da 001800; o down/ volta o texto da 001800.
 const LGPD_POS_CLIENT: LaterDown = { migration: '20261213002000_f5_lgpd_pdv_cliente_texto.sql', table: 'public.pos_offline_sales', prepare: [] };
+// R27-A3: a 20261228000100 aponta FK da composição de preço para a OS (000350). O down/ recusa com composição, escolha, tributo por
+// fora ou total a pagar gravados: nesta transação (desfeita no fim) os gatilhos saem e o dado sai antes.
+const PRICE_COMPOSITION: LaterDown = {
+  migration: '20261228000100_r27_preco_e_tributos.sql',
+  table: 'public.fiscal_price_compositions',
+  prepare: [
+    ...['fiscal_price_composition_lines', 'fiscal_price_compositions', 'sales_documents', 'sales_contracts', 'price_lists', 'fiscal_documents'].map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    'DELETE FROM public.fiscal_price_composition_lines', 'DELETE FROM public.fiscal_price_compositions WHERE version > 1', 'DELETE FROM public.fiscal_price_compositions',
+    "UPDATE public.sales_documents SET total = total - taxes_on_top_cents::numeric * 0.01, taxes_on_top_cents = 0, price_tax_mode = 'inclui' WHERE taxes_on_top_cents <> 0 OR price_tax_mode <> 'inclui'",
+    "UPDATE public.sales_contracts SET price_tax_mode = 'inclui' WHERE price_tax_mode <> 'inclui'", 'UPDATE public.price_lists SET price_tax_mode = NULL WHERE price_tax_mode IS NOT NULL',
+    "UPDATE public.sales_settings SET price_tax_mode = 'inclui', commission_tax_base = 'combinado' WHERE price_tax_mode <> 'inclui' OR commission_tax_base <> 'combinado'",
+    'UPDATE public.fiscal_documents SET payable_cents = NULL, expected_net_cents = document_cents - withheld_cents WHERE payable_cents IS NOT NULL',
+    ...['sales_documents', 'sales_contracts', 'price_lists', 'fiscal_documents'].map((table) => `ALTER TABLE public.${table} ENABLE TRIGGER USER`),
+  ],
+};
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
   '000200': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
   '000250': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
   '000300': [LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
-  '000350': [OS_BILLING, OS_EXECUTION, AGENDA],
+  '000350': [PRICE_COMPOSITION, OS_BILLING, OS_EXECUTION, AGENDA],
   '000450': [LGPD_POS_CLIENT, LGPD_POS, POS_OFFLINE],
   '000500': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
   '000850': [OS_BILLING],

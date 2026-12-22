@@ -5,6 +5,7 @@ import { buildNfgasDocument } from '../api/src/fiscal/gas/index.js';
 import { buildNfcomDocument } from '../api/src/fiscal/telecom/nfcom-document.builder.js';
 import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/index.js';
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
+import { nfgasCompleta } from './helpers/open-notas-contrato.js';
 import { BARCODE } from './helpers/utility-fixtures.js';
 
 import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
@@ -18,6 +19,9 @@ type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-ex
 
 const SP = { logradouro: 'Rua SINTETICO', numero: '1', complemento: null, bairro: 'Centro', municipioIbge: '3550308', uf: 'SP', cep: '01001000', pais: 'BR' };
 const GO = { ...SP, municipioIbge: '5208707', uf: 'GO', cep: '74000000' };
+/** JUNCAO-R27-W1: a NFCom só sai de MG, MS, MT e RS; o que chega à chave é provado com elas, e SP e GO seguem na NFGas. */
+const RS = { ...SP, municipioIbge: '4314902', uf: 'RS', cep: '90010000' };
+const MG = { ...SP, municipioIbge: '3106200', uf: 'MG', cep: '30110000' };
 type Address = typeof SP;
 
 function nfcomInput(emitterAddress: Address, cMunFG = emitterAddress.municipioIbge) {
@@ -97,7 +101,7 @@ describe('FIX-O15 2c: chave sintética do simulador segue a UF do emitente', () 
     environment: 'simulacao', credential: { apiKey: API_KEY, baseUrl: simulator.url } });
   const adapter = () => new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulator.url });
   const issue = async (type: 'nfcom' | 'nfgas', document: unknown) => {
-    const outcome = await adapter().issue(ctx(), { type, reference: ref(), document: document as Record<string, unknown> });
+    const outcome = await adapter().issue(ctx(), { type, reference: ref(), document: type === 'nfgas' ? nfgasCompleta(document) : document as Record<string, unknown> });
     expect(outcome.status).toBe('autorizada');
     return outcome.accessKey!;
   };
@@ -107,26 +111,27 @@ describe('FIX-O15 2c: chave sintética do simulador segue a UF do emitente', () 
     return copy;
   };
 
-  it('NFCom e NFGas de emitente em SP (com o cUF do compositor) saem com chave começando por 35', async () => {
-    expect((await issue('nfcom', buildNfcomDocument(nfcomInput(SP)))).slice(0, 2)).toBe('35');
+  it('NFCom de emitente no RS e NFGas de emitente em SP (com o cUF do compositor) saem com a chave da UF (43 e 35)', async () => {
+    expect((await issue('nfcom', buildNfcomDocument(nfcomInput(RS)))).slice(0, 2)).toBe('43');
     expect((await issue('nfgas', buildNfgasDocument(nfgasInput(SP)))).slice(0, 2)).toBe('35');
   });
 
-  it('documento sem ide.cUF: a chave usa a UF do endereço do emitente (SP → 35, GO → 52), não 52 fixo', async () => {
-    expect((await issue('nfcom', withoutCuf(buildNfcomDocument(nfcomInput(SP))))).slice(0, 2)).toBe('35');
+  it('documento sem ide.cUF: a chave usa a UF do endereço do emitente (NFCom: RS → 43, MG → 31; NFGas: SP → 35, GO → 52), não 52 fixo', async () => {
+    expect((await issue('nfcom', withoutCuf(buildNfcomDocument(nfcomInput(RS))))).slice(0, 2)).toBe('43');
     expect((await issue('nfgas', withoutCuf(buildNfgasDocument(nfgasInput(SP))))).slice(0, 2)).toBe('35');
-    expect((await issue('nfcom', withoutCuf(buildNfcomDocument(nfcomInput(GO))))).slice(0, 2)).toBe('52');
+    expect((await issue('nfcom', withoutCuf(buildNfcomDocument(nfcomInput(MG))))).slice(0, 2)).toBe('31');
+    expect((await issue('nfgas', withoutCuf(buildNfgasDocument(nfgasInput(GO))))).slice(0, 2)).toBe('52');
   });
 
-  it('documento sem ide.cUF e sem município do emitente: cai nos 2 primeiros dígitos do ide.cMunFG', async () => {
+  it('documento sem ide.cUF e sem município do emitente: recusado antes de sair (R27-B0: o contrato exige o município; antes a chave saía pelo ide.cMunFG)', async () => {
     const document = withoutCuf(buildNfcomDocument(nfcomInput(SP)));
     delete document.emitente.enderEmit.cMun;
-    expect((await issue('nfcom', document)).slice(0, 2)).toBe('35');
+    await expect(issue('nfcom', document)).rejects.toMatchObject({ providerCode: 'PEDIDO_INVALIDO', details: expect.arrayContaining([expect.objectContaining({ campo: 'emitente.enderEmit.cMun' })]) });
   });
 
-  it('com ide.cUF presente, o simulador usa o informado', async () => {
-    const document = structuredClone(buildNfcomDocument(nfcomInput(SP))) as Json;
-    document.documento.ide.cUF = '41';
-    expect((await issue('nfcom', document)).slice(0, 2)).toBe('41');
+  it('R27-B0: o contrato não recebe o cUF: a UF da chave é a do endereço do emitente', async () => {
+    const document = structuredClone(buildNfcomDocument(nfcomInput(RS))) as Json;
+    expect(document.documento.ide.cUF).toBe('43');
+    expect((await issue('nfcom', document)).slice(0, 2)).toBe('43');
   });
 });

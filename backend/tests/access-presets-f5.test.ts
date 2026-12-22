@@ -15,7 +15,7 @@ import {
   PRE_F5_ACCESS_RESOURCES,
   PRE_F5_PRESET_PROFILE_KEYS,
   presetGrantRowsBeforeF5,
-  presetGrantRowsWithin,
+  presetGrantRowsBeforeF6,
 } from './helpers/access-matrix-history.js';
 
 /*
@@ -72,7 +72,9 @@ const EXPECTED_F5: Readonly<Record<PresetProfileKey, Expected>> = {
   atendente: {
     // R-F5-05 (coordenador): remarca e cancela horário como na F4.
     calendar: { actions: ['view', 'create', 'edit'] },
-    service_orders: { actions: ['view'] },
+    // FIX-PEND-89 (decisão da dona, 22/12/2026; migração 20261222000300): Editar as OS para AGENDAR (agendar exige editar a OS
+    // e criar na agenda). Na F5-A1 era só ver (CHANGED_IN_FIX_PEND_89 no histórico).
+    service_orders: { actions: ['view', 'edit'] },
   },
   contador: {
     purchases: { actions: ['view'] },
@@ -203,9 +205,9 @@ describe('F5-A1: ordens de serviço e presets de caixa, técnico e estoquista', 
     expect(grant('estoquista', 'purchases')?.actions).not.toContain('approve');
   });
 
-  it('atendente edita a agenda (remarca e cancela, R-F5-05) e só vê as OS', () => {
+  it('atendente edita a agenda (remarca e cancela, R-F5-05) e, desde a FIX-PEND-89, edita as OS para agendá-las (sem abrir, cancelar nem faturar)', () => {
     expect(grant('atendente', 'calendar')).toEqual({ resource: 'calendar', actions: ['view', 'create', 'edit'], ownOnly: false });
-    expect(grant('atendente', 'service_orders')).toEqual({ resource: 'service_orders', actions: ['view'], ownOnly: false });
+    expect(grant('atendente', 'service_orders')).toEqual({ resource: 'service_orders', actions: ['view', 'edit'], ownOnly: false });
   });
 
   it('R-F5-06: vendedor abre, vende e fecha só o PRÓPRIO turno (pos ver/criar/editar só os seus), sem cancelar venda nem reabrir', () => {
@@ -229,7 +231,8 @@ describe('F5-A1: ordens de serviço e presets de caixa, técnico e estoquista', 
     const before = [...matrix.matchAll(/\('(\w+)', '(\w+)', ARRAY\[([^\]]*)\]::text\[\], (true|false)\)/gu)]
       .map((match) => ({ key: match[1]!, resource: match[2]!, actions: [...match[3]!.matchAll(/'([^']*)'/gu)].map((item) => item[1]!), ownOnly: match[4] === 'true' }));
     expect(before.length).toBeGreaterThan(100);
-    const now = presetGrantRowsWithin(PRE_F5_ACCESS_RESOURCES);
+    // F6-A1: a troca de reports do financeiro e do contador (CHANGED_IN_F6A1) é da F6, não da F5.
+    const now = presetGrantRowsBeforeF6(PRE_F5_ACCESS_RESOURCES);
     const removed: string[] = [];
     const restricted: string[] = [];
     for (const old of before) {
@@ -272,7 +275,7 @@ describe('F5-A1: ordens de serviço e presets de caixa, técnico e estoquista', 
     ]);
     // A matriz de antes da F5 (só os 8 perfis, só os recursos de antes) difere da atual exatamente nesses pontos.
     const before = presetGrantRowsBeforeF5(PRE_F5_ACCESS_RESOURCES);
-    const now = presetGrantRowsWithin(PRE_F5_ACCESS_RESOURCES).filter((row) => (PRE_F5_PRESET_PROFILE_KEYS as readonly string[]).includes(row.key));
+    const now = presetGrantRowsBeforeF6(PRE_F5_ACCESS_RESOURCES).filter((row) => (PRE_F5_PRESET_PROFILE_KEYS as readonly string[]).includes(row.key));
     const differs = now.filter((row) => !before.some((old) => old.key === row.key && old.resource === row.resource
       && JSON.stringify(old.actions) === JSON.stringify(row.actions) && old.ownOnly === row.ownOnly));
     expect(differs.map((row) => `${row.key}.${row.resource}`).sort()).toEqual([

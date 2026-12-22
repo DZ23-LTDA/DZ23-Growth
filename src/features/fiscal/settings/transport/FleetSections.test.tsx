@@ -276,6 +276,14 @@ describe("CarrierSection — RNTRC do transportador por estabelecimento (FIX-O9 
     expect(within(missing).queryByText(/o CT-e e o MDF-e voltam/u)).toBeNull();
   });
 
+  it("JUNCAO-R27-W1: com o RNTRC cadastrado, diz que ele vai no pedido e não assusta com o cofre do emissor (que não o guarda)", async () => {
+    fake.forced.set(`GET ${carrierPath}`, () => ok({ settings: settings("87654321", { rntrcEmitterUnavailable: true }) }));
+    renderFiscal(<CarrierSection establishment={ESTABLISHMENT} />);
+    const section = await screen.findByRole("region", { name: "Transportador (RNTRC)" });
+    expect(await within(section).findByText(/^Este número vai no CT-e e no MDF-e de Matriz/u)).toBeInTheDocument();
+    expect(within(section).queryByText(/cofre dele/u)).toBeNull();
+  });
+
   it("limpar o RNTRC manda nulo; sem permissão de editar, só lê", async () => {
     const user = userEvent.setup();
     fake.forced.set(`GET ${carrierPath}`, () => ok({ settings: settings("87654321") }));

@@ -1,16 +1,16 @@
 /**
  * F4-D3b (DEC-69): simulador LOCAL do `open_notas_br` na porta 4680 — o emissor principal do DZ23 em modo `simulacao`
- * (ONB-070), para TODOS os modelos com motor, no contrato v2 de `planos/open-notas-br-requisitos-dz23.md`:
+ * (ONB-070), para TODOS os modelos que o DZ23 emite, no contrato v2 que o emissor PUBLICA (R27-B0; `open-notas/contrato/`):
  *
- *   GET  /v2/version                                   (sem chave) versão do contrato (`contrato_dz23: 2`)
- *   GET  /v2/capacidades                               por modelo; NF3e, NFAg, BP-e e GTV-e com `motor: false`
+ *   GET  /v2/version                                   (sem chave) versão do contrato (`contrato: 2`)
+ *   GET  /v2/capacidades                               por modelo; NFS-e municipal, NF3e, NFAg, BP-e e GTV-e com `motor_v2: false`
  *   POST /v2/{modelo}/documentos                       emitir (Idempotency-Key = referencia)
  *   GET  /v2/{modelo}/documentos/{ref}                 estado com prova (sem ir à "autoridade")
  *   POST /v2/{modelo}/documentos/{ref}/reconsultar     pergunta à "autoridade" (nunca reenvia)
  *   GET  /v2/{modelo}/documentos/{ref}/xml | /pdf      XML com X-Sha256 · PDF com a faixa de simulação
  *   POST|GET /v2/{modelo}/documentos/{ref}/eventos     eventos do modelo · linha do tempo
  *   GET  /v2/{modelo}/documentos/{ref}/eventos/{tipo}/{seq}/xml
- *   POST /v2/{modelo}/inutilizacoes · GET /v2/{modelo}/series/{serie} · GET /v2/{modelo}/status-servico
+ *   POST /v2/{modelo}/inutilizacoes · GET /v2/{modelo}/series/{serie} · GET /v1/me/config-fiscal
  *   GET  /v2/recebidos · POST /v2/recebidos/sincronizar · POST /v2/recebidos/{chave}/manifestacao · GET .../xml
  *
  * e, ao lado, as rotas `/v1` do piloto da D3 (NFS-e Nacional, API 0.7.0 — `open-notas/v1-nfse-nacional.ts`), que o
@@ -29,9 +29,9 @@ import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { criarRotasV1, problemV1, sendJson, type TenantSimulado } from './open-notas/v1-nfse-nacional.js';
+import { criarRotasV1, problemV1, sendJson, type ConfigFiscalSimulada, type PedidoEmAberto, type TenantSimulado } from './open-notas/v1-nfse-nacional.js';
 import { REGRAS_TESTE, type RegraTeste } from './open-notas/regras-teste.js';
-import { criarRotasV2, problema, versaoV2 } from './open-notas/v2.js';
+import { configsFiscais, criarRotasV2, problema, versaoV2 } from './open-notas/v2.js';
 import type { AvisoSimulado } from './open-notas/webhook.js';
 import { redactSimulatorHeaders } from './redigir-cabecalhos.js';
 
@@ -39,6 +39,10 @@ export const OPEN_NOTAS_SIM_DEFAULT_API_KEY = 'onb-SINTETICO-simulador-dz23-0001
 /** CNPJ SINTÉTICO válido do tenant padrão. */
 export const OPEN_NOTAS_SIM_DEFAULT_CNPJ = '11222333000181';
 export const OPEN_NOTAS_SIM_PORT = 4680;
+/** Configuração fiscal SINTÉTICA do tenant (o código do serviço e o ISS da NFS-e Nacional são do emissor). */
+export const OPEN_NOTAS_SIM_DEFAULT_CONFIG_FISCAL: readonly ConfigFiscalSimulada[] = Object.freeze([
+  Object.freeze({ municipio_ibge: '5208707', codigo_tributacao_nacional: '010701', aliquota_iss: '0.0200' }),
+]);
 /** v2 aceita corpo até 1 MiB (ONB-074). */
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_DELAY_MS = 60_000;
@@ -81,7 +85,11 @@ export interface OpenNotasSimulatorOptions {
   host?: string;
   /** `dcePapeis` (F4-M9, ONB-181): papéis credenciados da DC-e que `/v2/capacidades` declara para o tenant. */
   /** `rntrcConfigurado` (F4-FIX-O15, ONB-T29): CNPJs dos estabelecimentos com o RNTRC do transportador no cofre do serviço. */
-  tenants?: Array<{ apiKey: string; cnpj: string; name?: string; dcePapeis?: readonly string[]; rntrcConfigurado?: readonly string[] }>;
+  tenants?: Array<{ apiKey: string; cnpj: string; name?: string; dcePapeis?: readonly string[]; rntrcConfigurado?: readonly string[];
+    /** R27-B0: configuração fiscal da NFS-e por município (padrão: Goiânia, 010701, ISS 2 %, regime normal). */
+    configFiscal?: readonly ConfigFiscalSimulada[];
+    /** R27-B0: pedidos ainda em aberto no emissor, ligados só pelo teste do caminho futuro. */
+    pedidosEmAberto?: readonly PedidoEmAberto[] }>;
   /** Atraso do cenário ...LENTO (padrão 20 s). */
   slowDelayMs?: number;
   /** Segredo do aviso (ONB-060); sem segredo, o simulador não gera aviso. */
@@ -98,6 +106,7 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
   for (const tenant of options.tenants ?? [{ apiKey: OPEN_NOTAS_SIM_DEFAULT_API_KEY, cnpj: OPEN_NOTAS_SIM_DEFAULT_CNPJ }]) {
     tenants.set(tenant.apiKey, { apiKey: tenant.apiKey, cnpj: tenant.cnpj.toUpperCase(), name: tenant.name ?? 'Empresa SINTETICO', id: randomUUID(), nextNumber: 1,
       rntrcConfigurado: new Set((tenant.rntrcConfigurado ?? []).map((cnpj) => cnpj.toUpperCase())),
+      configFiscal: tenant.configFiscal ?? OPEN_NOTAS_SIM_DEFAULT_CONFIG_FISCAL, pedidosEmAberto: new Set(tenant.pedidosEmAberto ?? []),
       ...(tenant.dcePapeis ? { dcePapeis: Object.freeze([...tenant.dcePapeis]) } : {}) });
   }
   const requests: OpenNotasSimulatorRequest[] = [];
@@ -154,6 +163,7 @@ export async function startOpenNotasSimulator(options: OpenNotasSimulatorOptions
       return sendJson(response, forced.status, forced.body);
     }
 
+    if (method === 'GET' && path === '/v1/me/config-fiscal') return sendJson(response, 200, configsFiscais(tenant));
     if (path.startsWith('/v1/')) {
       if (v1.handle({ tenant, method, path, url, headers, body, rawBody, request, response })) return undefined;
       return sendJson(response, 404, problemV1(404, 'Not Found'));

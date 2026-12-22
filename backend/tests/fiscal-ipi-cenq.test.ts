@@ -9,10 +9,9 @@ import { focusNfeInputOf } from '../api/src/fiscal/providers/focus/translate/nfe
 import { toFocusPayload } from '../api/src/fiscal/providers/focus/focus-payload.mapper.js';
 import { FiscalTranslationError } from '../api/src/fiscal/providers/translation/dz23-document.js';
 import { nfeViewOf } from '../api/src/fiscal/providers/translation/nfe-view.js';
-import { conferir, Recusa } from '../scripts/simuladores/open-notas/envelope.js';
-import { conferenciasNfe } from '../scripts/simuladores/open-notas/modelos/nfe.js';
 import { focusRequiredFieldProblems } from '../scripts/simuladores/focus-nfe-simulador.js';
 import { dz23Documento } from './fixtures/dz23-documento-fiscal.js';
+import { corpoPublico, simuladorConfere } from './helpers/open-notas-contrato.js';
 import {
   calculate,
   engine,
@@ -147,16 +146,17 @@ describe('tradutores: IPITrib / IPINT com o cEnq', () => {
 
 describe('simuladores: cEnq com 3 dígitos e na faixa do CST', () => {
   it('open_notas_br: recusa IPI sem cEnq, com cEnq fora do formato ou fora da faixa do CST (REGRA_LEIAUTE)', () => {
-    const body = envelope(docWithIpi({ cEnq: '999' }));
-    expect(() => conferir(body.documento, conferenciasNfe('nfe'), body.emitente)).not.toThrow();
+    // R27-B0: o simulador confere o corpo publicado pelo emissor.
+    const body = corpoPublico(envelope(docWithIpi({ cEnq: '999' })), 'nfe');
+    expect(() => simuladorConfere(body, 'nfe')).not.toThrow();
     const semCEnq = structuredClone(body);
-    delete semCEnq.documento.det[0].imposto.IPI.cEnq;
-    expect(() => conferir(semCEnq.documento, conferenciasNfe('nfe'), body.emitente)).toThrow(Recusa);
-    const foraDaFaixa = envelope(docWithIpi({ untaxedCst: '52', cEnq: '301' }));
-    foraDaFaixa.documento.det[0].imposto.IPI.cEnq = '101';
+    delete semCEnq.itens[0].IPI.cEnq;
+    expect(() => simuladorConfere(semCEnq, 'nfe')).toThrow();
+    const foraDaFaixa = corpoPublico(envelope(docWithIpi({ untaxedCst: '52', cEnq: '301' })), 'nfe');
+    foraDaFaixa.itens[0].IPI.cEnq = '101';
     let error: unknown;
     try {
-      conferir(foraDaFaixa.documento, conferenciasNfe('nfe'), foraDaFaixa.emitente);
+      simuladorConfere(foraDaFaixa, 'nfe');
     } catch (caught) {
       error = caught;
     }

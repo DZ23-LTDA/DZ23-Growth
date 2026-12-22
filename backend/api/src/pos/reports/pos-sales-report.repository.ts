@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli } from '../../../../shared/src/quantity.js';
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { POS_PAYMENT_METHODS } from '../sales-v2/sale-v2.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -15,7 +16,7 @@ import type {
  * `pos_cash_registers` = turno e `pos_terminals`). Uma transação da empresa e das unidades da sessão (`withTenantScope`, dz23_app com
  * RLS); só SELECT, nenhuma trava, nenhuma escrita. Dinheiro SEMPRE pelas colunas `*_cents` (bigint); quantidade em milésimos inteiros.
  * O recorte de unidade é explícito (além do RLS): sem unidade sempre; com unidade só as da lista; lista vazia = só as sem unidade.
- * O período são dias no fuso da empresa (Brasília): `[from 00:00, to + 1 dia 00:00)` convertidos para instante no próprio banco, o
+ * O período são dias no fuso da empresa (`companies.timezone`): `[from 00:00, to + 1 dia 00:00)` convertidos para instante no próprio banco, o
  * que mantém o índice por `created_at`.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -48,6 +49,10 @@ function method(value: unknown): PosPaymentMethod {
 
 export class PostgresPosSalesReportReader implements PosSalesReportReader {
   constructor(private readonly database: DatabaseService) {}
+
+  businessTimeZone(scope: PosSalesReportScope): Promise<string> {
+    return this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, (tx) => readCompanyTimeZone(tx, scope));
+  }
 
   async read(scope: PosSalesReportScope, query: PosSalesReportReadQuery): Promise<PosSalesReportReadResult> {
     // Id fora do formato nunca existe: 404 sem ir ao banco.

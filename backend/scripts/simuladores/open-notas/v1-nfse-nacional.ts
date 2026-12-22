@@ -31,6 +31,20 @@ const SIM_VERSION = '0.7.0-simulador-dz23';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const CANCEL_REASONS: Readonly<Record<string, string>> = Object.freeze({ 1: 'Erro na Emissão', 2: 'Serviço não Prestado', 9: 'Outros' });
 
+export type PedidoEmAberto = '404_declara_nao_processado';
+
+/** Campos de `TenantFiscalConfigOut` que o teste muda; o resto vem com o padrão do emissor. */
+export interface ConfigFiscalSimulada {
+  municipio_ibge: string;
+  codigo_tributacao_nacional?: string;
+  /** Fração em texto (`0.0200` = 2 %), como o emissor publica. */
+  aliquota_iss?: string | null;
+  simples_nacional?: boolean;
+  optante_mei?: boolean;
+  inscricao_municipal?: string | null;
+  aderente_emissor_nacional?: boolean;
+}
+
 export interface TenantSimulado {
   apiKey: string;
   cnpj: string;
@@ -48,6 +62,10 @@ export interface TenantSimulado {
    * `/v2/capacidades` declara `transportador.rntrcConfigurado[<CNPJ>] = true` só para eles (sim/não; o número nunca sai).
    */
   rntrcConfigurado: Set<string>;
+  /** R27-B0: o que o emissor guarda para a NFS-e (`GET /v1/me/config-fiscal`), por município. */
+  configFiscal: ReadonlyArray<ConfigFiscalSimulada>;
+  /** R27-B0: pedidos do DZ23 ainda não atendidos pelo emissor, que o teste liga para provar o caminho futuro. */
+  pedidosEmAberto: ReadonlySet<PedidoEmAberto>;
 }
 
 type Status = 'pending' | 'processing' | 'authorized' | 'rejected' | 'error' | 'cancelled';

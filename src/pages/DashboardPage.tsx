@@ -80,7 +80,7 @@ const PERIOD_LABELS: Record<DashboardPeriodKey, string> = {
 
 /** Nome de cada indicador no CSV exportado. */
 const METRIC_LABEL: Record<DashboardMetricKey, string> = {
-  revenue_received: "Receita recebida",
+  revenue_received: "Recebido no período",
   receivables_open: "Contas a receber",
   open_deals: "Oportunidades abertas",
   contacts_created: "Novos contatos",

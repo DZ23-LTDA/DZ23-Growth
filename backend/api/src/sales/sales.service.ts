@@ -2,10 +2,12 @@ import { hkdfSync, randomUUID } from 'node:crypto';
 
 import { and, eq, isNull } from 'drizzle-orm';
 
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { MoneyError, multiplyQuantity } from '../../../shared/src/money.js';
 import { SALE_CONFIRMED_EDITABLE_FIELDS, SALES_CANCELLED_STATUSES, SALES_EDITABLE_STATUSES, SALES_LIMITS } from '../../../shared/src/sales.js';
 import { auditTrail } from '../audit-trail/audit-trail.schema.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { readPosMirrorMarker } from '../commissions/pos-commission.bridge.js';
 import { LEDGER_SALES_FINANCE_REF_FIELDS as SALES_FINANCE_REF_FIELDS, createLedgerFinanceRefs } from '../finance/ledger-finance-refs.js';
 import { DrizzlePartiesRepository, numericToCents } from '../parties/parties.repository.js';
@@ -176,6 +178,8 @@ export interface SalesStore<Tx = unknown> {
   creditOverridden?(scope: SalesScope, saleId: string): Promise<boolean>;
   /** Na memória (sem trilha consultável): anota a venda liberada. No Postgres a trilha já guarda. */
   noteCreditOverride?(scope: SalesScope, saleId: string): void;
+  /** FUSO-EMPRESA: o fuso da empresa — na transação `tx`, quando há uma aberta (nunca outra conexão). Sem ele (memória), o padrão. */
+  businessTimeZone?(scope: SalesScope, tx?: Tx): Promise<string>;
   /** F4-H1: notas fiscais da venda (mostrar a nota e travar a venda com nota viva). Sem ela, nenhuma trava fiscal. */
   readonly fiscal?: SaleFiscalView<Tx>;
 }
@@ -190,6 +194,7 @@ export function postgresSalesStore(database: DatabaseService, repository: SalesR
     nextNumber: (tx, scope, kind) => sequences.next(tx, scope, kind),
     auditTransaction: (tx) => tx,
     fiscal: postgresSaleFiscalView(database),
+    businessTimeZone: (scope, tx) => (tx ? readCompanyTimeZone(tx, scope) : database.withTenantScope(scope, (own) => readCompanyTimeZone(own, scope))),
     async lockPartyCredit(tx, scope, partyId) {
       if (!isUuid(partyId)) return null;
       const [row] = await tx.select({ creditLimit: partiesTable.creditLimit, creditStatus: partiesTable.creditStatus })
@@ -371,11 +376,16 @@ export type SalesServiceOptions<Tx> = {
   receivables: ReceivablesPort<Tx>;
   commissions: CommissionsPort<Tx>;
   inventory: InventoryPort<Tx>;
-  /** Data de hoje (AAAA-MM-DD) no fuso de Brasília. */
+  /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de agora no fuso da EMPRESA (`store.businessTimeZone`). */
   today?: () => string;
 };
 
-/** Hoje em America/Sao_Paulo (AAAA-MM-DD). */
+/** FUSO-EMPRESA: o fuso da empresa pelo armazenamento de Vendas (na transação aberta, se houver). */
+export async function salesTimeZoneOf<Tx>(store: Pick<SalesStore<Tx>, 'businessTimeZone'>, scope: SalesScope, tx?: Tx): Promise<string> {
+  return store.businessTimeZone ? store.businessTimeZone(scope, tx) : DEFAULT_BUSINESS_TIME_ZONE;
+}
+
+/** Hoje em America/Sao_Paulo (AAAA-MM-DD): só para contratos recorrentes (ver o README da FUSO-EMPRESA) e testes. */
 export function todayInBrazil(now: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
   const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
@@ -439,15 +449,18 @@ export class SalesService<Tx = unknown> {
   private readonly receivables: ReceivablesPort<Tx>;
   private readonly commissions: CommissionsPort<Tx>;
   private readonly inventory: InventoryPort<Tx>;
-  private readonly today: () => string;
 
-  constructor(options: SalesServiceOptions<Tx>) {
+  constructor(private readonly options: SalesServiceOptions<Tx>) {
     this.store = options.store;
     this.lookups = options.lookups;
     this.receivables = options.receivables;
     this.commissions = options.commissions;
     this.inventory = options.inventory;
-    this.today = options.today ?? (() => todayInBrazil());
+  }
+
+  /** O dia de negócio da empresa: a emissão de documento sem data informada. */
+  private async todayOf(scope: SalesScope, tx?: Tx): Promise<string> {
+    return this.options.today?.() ?? businessToday(new Date(), await salesTimeZoneOf(this.store, scope, tx));
   }
 
   get(scope: SalesScope, id: string): Promise<SalesDocument | null> {
@@ -564,7 +577,7 @@ export class SalesService<Tx = unknown> {
       const settings = await this.store.repository.getSettings(scope, tx);
       const prepared = await this.prepareNew(context, 'venda', input, settings, {
         id, origin: input.origin ?? 'manual', ...(input.sourceDocumentId ? { sourceDocumentId: input.sourceDocumentId } : {}),
-      });
+      }, tx);
       return await this.confirmSale(tx, context, prepared, input.overrideCreditLimit === true);
     } catch (error) {
       throw translateSalesError(error);
@@ -1015,6 +1028,8 @@ export class SalesService<Tx = unknown> {
     command: SalesDocumentCommand,
     settings: SalesSettings,
     extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; serviceOrderId?: string; inheritedApproval?: string; referencePricing?: boolean },
+    /** A transação aberta de quem chama (o fuso é lido nela). */
+    tx?: Tx,
   ): Promise<Prepared> {
     const { scope, actorId } = context;
     const party = await this.customer(scope, command.partyId);
@@ -1023,7 +1038,7 @@ export class SalesService<Tx = unknown> {
     context.authorize(ownerId, 'create');
     await this.assertFinanceRefs(context, command);
 
-    const issueDate = command.issueDate ?? this.today();
+    const issueDate = command.issueDate ?? await this.todayOf(scope, tx);
     const priceList = await this.priceListFor(scope, command.priceListId, party);
     const { items, referenceUnitCents } = await this.lines(scope, command.items, priceList, issueDate);
     const computed = computeTotals({
@@ -1100,7 +1115,9 @@ export class SalesService<Tx = unknown> {
     targetId: string,
   ): Promise<Prepared> {
     const command = commandFromDocument(source);
-    command.issueDate = input.issueDate ?? this.today();
+    // Sem data informada: hoje (o dia da empresa, em `prepareNew`), nunca a data da origem.
+    if (input.issueDate === undefined) delete command.issueDate;
+    else command.issueDate = input.issueDate;
     delete command.validUntil;
     if (input.installments !== undefined) command.installments = input.installments;
     return this.prepareNew(context, kind, command, settings, {

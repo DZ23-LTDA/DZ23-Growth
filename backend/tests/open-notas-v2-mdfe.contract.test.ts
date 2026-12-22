@@ -62,10 +62,12 @@ describe('contrato v2: MDF-e contra o simulador 4680', () => {
     expect(document.protocol).toMatch(/^9\d{14}$/u);
     expect(document).toMatchObject({ environment: 'simulacao', authority: 'simulador', legallyValid: false });
     const post = simulator.requests.filter((request) => request.method === 'POST' && request.path === '/v2/mdfe/documentos').at(-1);
-    const body = post?.body as { documento: Record<string, Record<string, unknown>> };
-    expect(body.documento.tot).toMatchObject({ qNFe: 2, cUnid: '01' });
-    expect(JSON.stringify(body.documento)).not.toMatch(/"(imp|ICMS|IBSCBS)"/u);
-    expect(JSON.stringify(body.documento.infDoc)).toContain(NFE_1);
+    // R27-B0: no contrato publicado o emissor conta as notas e só recebe o peso em kg.
+    const body = post?.body as { valor_carga: string; peso: string; descargas: Array<{ chaves_nfe: string[] }> };
+    expect(body).toMatchObject({ valor_carga: '15000.00', peso: '12500.5000' });
+    expect(body.descargas.flatMap((item) => item.chaves_nfe)).toHaveLength(2);
+    expect(JSON.stringify(body)).not.toMatch(/"(imp|icms|ibscbs)"/iu);
+    expect(JSON.stringify(body.descargas)).toContain(NFE_1);
   });
 
   it('incluir condutor (110114) → evento registrado com protocolo; encerrar (110112) → encerrado com protocolo; consulta = encerrado', async () => {
@@ -76,7 +78,7 @@ describe('contrato v2: MDF-e contra o simulador 4680', () => {
     expect(added.event).toMatchObject({ kind: 'inclusao_condutor', result: 'registrado' });
     expect(added.event.protocol).toMatch(/^9\d{14}$/u);
     const sent = simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/eventos')).at(-1);
-    expect(sent?.body).toMatchObject({ tipo: 'inclusao_condutor', dados: { CPF: CPF_2 } });
+    expect(sent?.body).toMatchObject({ tipo: 'inclusao_condutor', dados: { cpf: CPF_2 } });
 
     const today = brasiliaDate(new Date());
     const input = { uf: 'GO', cityIbge: APARECIDA, closedOn: today };
@@ -95,7 +97,7 @@ describe('contrato v2: MDF-e contra o simulador 4680', () => {
     expect(direct?.code).toBeTruthy();
   });
 
-  it('carregamento posterior: MDF-e sem documentos → inclusão de DF-e (110115) com protocolo → encerramento', async () => {
+  it('carregamento posterior: o emissor ainda não faz → recusado antes de sair, com o motivo (R27-B0; antes o nosso simulador aceitava)', async () => {
     const harness = simulatorHarness();
     const fleet = await seedFleet(harness.manifests);
     const today = brasiliaDate(new Date());
@@ -103,19 +105,27 @@ describe('contrato v2: MDF-e contra o simulador 4680', () => {
       ...carregamentoPosteriorInput({ tractor: fleet.tractor.id, driver: fleet.driver1.id }, { factDate: today }), idempotencyKey: `manifesto-contrato-${++seq}-SINTETICO`,
     });
     const preview = await previewMdfeIssue(harness.manifests, manifestCtx(), manifest.id);
+    const before = simulator.requests.length;
     const { document } = await harness.issuance.issue(fiscalCtx(), {
       origin: preview.origin, type: 'mdfe', establishmentId: preview.establishmentId, previewHash: preview.previewHash, idempotencyKey: `emissao-contrato-${seq}-SINTETICO`,
     });
-    expect(document.status).toBe('autorizada');
-    const post = simulator.requests.filter((request) => request.method === 'POST' && request.path === '/v2/mdfe/documentos').at(-1);
-    expect((post?.body as { documento: { ide: Record<string, unknown> } }).documento.ide.indCarregaPosterior).toBe('1');
-    const input = { loadingCityIbge: APARECIDA, cityIbge: GOIANIA, keys: [NFE_1] };
-    const dfePreview = await harness.events.previewAddDocuments(fiscalCtx(), document.id, input);
-    const added = await harness.events.addDocuments(fiscalCtx(), document.id, { ...input, previewHash: dfePreview.previewHash, idempotencyKey: 'contrato-incluir-dfe-SINTETICO' });
-    expect(added.event).toMatchObject({ kind: 'inclusao_dfe', result: 'registrado' });
-    expect(added.event.protocol).toMatch(/^9\d{14}$/u);
+    expect(document).toMatchObject({ status: 'erro_envio', rejection: { message: expect.stringContaining('carregamento posterior') } });
+    expect(simulator.requests.length).toBe(before);
+  });
+
+  it('inclusão de DF-e (110115) → evento com protocolo, nos nomes do contrato → encerramento', async () => {
+    // O evento é do MDF-e com carregamento posterior, que o emissor ainda não faz: aqui vai direto ao adaptador, com os dados que o serviço monta.
+    const harness = simulatorHarness();
+    const { document } = await issueMdfe(harness);
+    const today = brasiliaDate(new Date());
+    const added = await harness.adapter.registerEvent(context(document.establishmentId), {
+      type: 'mdfe', reference: document.reference, kind: 'inclusao_dfe', idempotencyKey: 'contrato-incluir-dfe-SINTETICO',
+      data: { nProt: document.protocol, cMunCarrega: APARECIDA, xMunCarrega: 'Aparecida de Goiania', infDoc: [{ cMunDescarga: GOIANIA, xMunDescarga: 'Goiania', chNFe: NFE_1 }] },
+    });
+    expect(added.status).toBe('registrado');
+    expect(added.protocol).toMatch(/^9\d{14}$/u);
     const sent = simulator.requests.filter((request) => request.method === 'POST' && request.path.endsWith('/eventos')).at(-1);
-    expect(sent?.body).toMatchObject({ tipo: 'inclusao_dfe', dados: { nProt: document.protocol, cMunCarrega: APARECIDA, infDoc: [{ cMunDescarga: GOIANIA, chNFe: NFE_1 }] } });
+    expect(sent?.body).toMatchObject({ tipo: 'inclusao_dfe', dados: { municipio_carregamento_ibge: APARECIDA, documentos: [{ municipio_descarga_ibge: GOIANIA, chave_nfe: NFE_1 }] } });
     const close = { uf: 'GO', cityIbge: GOIANIA, closedOn: today };
     const closePreview = await harness.events.previewClose(fiscalCtx(), document.id, close);
     const closed = await harness.events.close(fiscalCtx(), document.id, { ...close, previewHash: closePreview.previewHash, idempotencyKey: 'contrato-encerrar-dfe-SINTETICO' });
@@ -126,6 +136,6 @@ describe('contrato v2: MDF-e contra o simulador 4680', () => {
     const adapter = new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: 'http://127.0.0.1:4680' });
     expect(adapter.capabilities().byModel.mdfe?.voidNumbers.available).toBe(false);
     expect(adapter.capabilities().byModel.mdfe?.events).toEqual(expect.arrayContaining(['encerramento', 'inclusao_condutor']));
-    expect(modeloSimulado.inutilizacao).toBe(false);
+    expect(modeloSimulado.servicosDeNumero).toBe(false);
   });
 });

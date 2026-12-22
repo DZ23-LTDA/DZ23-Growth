@@ -1,0 +1,11 @@
+{
+  "formato": "dz23-liberacao-fiscal/1",
+  "observacao": [
+    "Trava da Reforma Tributária (R-27-01, R-27-05). Documento com data do fato a partir de vigoraDesde só sai se houver uma linha em liberacoes para o contribuinte, o modelo, o modo de preço, a finalidade e o emissor. O que não está aqui está travado.",
+    "Só o coordenador muda este arquivo, num commit próprio, com a prova citada em evidencia. Não existe variável de ambiente, tela, permissão nem dado no banco que abra.",
+    "Formato de uma linha: { contribuinte, modelo, modoPreco (null no Simples da guia única e no MEI; inclui ou sem nos demais), finalidades: [], emissores: [], evidencia, liberadoEm (AAAA-MM-DD), condicoesAceitas (opcional) }."
+  ],
+  "vigoraDesde": "2027-01-01",
+  "modelos": ["nfe", "nfce", "nfse", "nfse_nacional", "cte", "cteos", "cte_simplificado", "mdfe", "dce", "nfcom", "nfgas"],
+  "liberacoes": []
+}

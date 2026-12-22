@@ -146,6 +146,8 @@ export interface ProviderContext {
   establishmentId?: string;
   /** CNPJ do emitente (14 posições; alfanumérico quando a NT oficial da chave for aplicada). */
   emitterCnpj: string;
+  /** R27-B0: UF do estabelecimento emitente (o open_notas_br a exige na inutilização). */
+  emitterUf?: string;
   environment: FiscalEnvironment;
   credential: ProviderCredential;
   requestId?: string;

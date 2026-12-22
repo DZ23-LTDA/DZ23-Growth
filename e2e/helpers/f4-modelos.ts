@@ -133,6 +133,8 @@ export async function expectDialogClosed(dialog: Locator, what: string) {
 /** Notas fiscais: abre a aba do modelo (ou o item de "Mais tipos") e devolve a página. */
 export async function openFiscalModel(page: Page, label: string) {
   await openRoute(page, FISCAL_PATH);
+  // As abas dependem do ramo (vem do servidor): contar antes de elas aparecerem mandaria procurar o modelo em "Mais tipos".
+  await expect(page.getByRole("tablist").first()).toBeVisible();
   const tab = page.getByRole("tab", { name: label, exact: true });
   if (await tab.count()) {
     await tab.click();

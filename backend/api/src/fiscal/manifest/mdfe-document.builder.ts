@@ -59,8 +59,8 @@ function documentOf(party: Pick<ManifestPartySnapshot, 'documentKind' | 'documen
 
 /**
  * Confere o que o leiaute exige e o manifesto sozinho não garante. Lança 409/422 com a fonte; nada é enviado.
- * `provider` (FIX-O10, item 5; FIX-O11): o emissor do MDF-e — pelo open_notas_br (padrão) só o cofre dele vale para o RNTRC
- * do prestador; pela Focus, o cadastro do estabelecimento no DZ23 ou o RNTRC da conexão da Focus (não o cofre do open_notas_br).
+ * `provider` (FIX-O10, item 5; FIX-O11): o emissor do MDF-e — pelo open_notas_br (padrão), o RNTRC do prestador no cadastro do
+ * DZ23 (vai no pedido, JUNCAO-R27-W1) ou no cofre que ele declarar; pela Focus, o cadastro do estabelecimento no DZ23 ou o RNTRC da conexão da Focus (não o cofre do open_notas_br).
  */
 export function assertMdfeComposable(payload: MdfeOriginPayload, provider: FiscalProviderId = 'open_notas_br'): void {
   const out: ManifestProblem[] = [];

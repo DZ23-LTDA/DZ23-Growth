@@ -8,8 +8,9 @@
  *   (`fiscal_setup.carrier.rntrc`). O mesmo valor de novo não grava nem registra nada.
  * - Quem lê: a emissão pela Focus (`router.ts`, dependência `carrier`, só nos modelos de transporte) usa o RNTRC do cadastro
  *   do estabelecimento; sem ele, continua o da conexão da Focus (compatibilidade com o cadastro antigo, global da empresa).
- * - Portão do CT-e e do MDF-e (FIX-O10, item 5; FIX-O11; FIX-O15/R-F4-31): pelo open_notas_br só vale o cofre DELE (ONB-073) — o
- *   tradutor manda `rodo` vazio, NÃO leva o RNTRC do cadastro. O "tem no cofre" é lido NA HORA das capacidades do emissor
+ * - JUNCAO-R27-W1: o contrato publicado do open_notas_br exige o RNTRC no pedido e o emissor de verdade nunca declara cofre nenhum; o
+ *   roteador põe o do cadastro no pedido, então `rntrcRegistered` libera o portão também por ele.
+ * - Portão do CT-e e do MDF-e (FIX-O10, item 5; FIX-O11; FIX-O15/R-F4-31), sem o cadastro: o "tem no cofre" é lido NA HORA das capacidades do emissor
  *   (`/v2/capacidades`, `transportador.rntrcConfigurado[<CNPJ do estabelecimento>]`, pedido ONB-T29: `liveOpenNotasRntrc`);
  *   ausente, erro ou outro emissor = não configurado. Pela Focus valem o cadastro do DZ23 (`rntrcRegistered`) ou o RNTRC da
  *   conexão da Focus, e o cofre do open_notas_br não conta (`rntrcSatisfied`).
@@ -154,7 +155,7 @@ export interface CarrierRntrcFlags {
    * o emissor declara NA HORA; a origem lida do banco traz sempre `false` (a coluna não é mais lida).
    */
   rntrcConfigured: boolean;
-  /** O RNTRC está no cadastro do estabelecimento no DZ23 (só a Focus o usa). */
+  /** O RNTRC está no cadastro do estabelecimento no DZ23 (vai no pedido pelos dois emissores). */
   rntrcRegistered?: boolean;
   /** FIX-O11: a conexão da Focus da empresa tem RNTRC (reserva da Focus; só sim/não, lido na hora pelo portão). */
   focusConnectionRntrc?: boolean;
@@ -162,13 +163,13 @@ export interface CarrierRntrcFlags {
 
 /**
  * O RNTRC do transportador está disponível para o emissor ESCOLHIDO? (FIX-O10 item 5; FIX-O11: mede o que o emissor usa)
- * - open_notas_br (ou qualquer outro): só o cofre dele (o tradutor manda `rodo` vazio);
+ * - open_notas_br (ou qualquer outro): o cadastro do estabelecimento, que vai no pedido (JUNCAO-R27-W1), ou o cofre que ele declarar;
  * - Focus: o cadastro do estabelecimento OU o RNTRC da conexão da Focus (a ordem do `withCarrier` do roteador); o cofre do
  *   open_notas_br NÃO conta (a Focus não o lê).
  */
 export function rntrcSatisfied(carrier: CarrierRntrcFlags, emitter: FiscalProviderId): boolean {
   if (emitter === 'focus_nfe') return carrier.rntrcRegistered === true || carrier.focusConnectionRntrc === true;
-  return carrier.rntrcConfigured;
+  return carrier.rntrcRegistered === true || carrier.rntrcConfigured;
 }
 
 /**

@@ -1,0 +1,1797 @@
+{
+  "formato": "dz23-r27-valores/1",
+  "SINTETICO": true,
+  "descricao": "R27-K1 (REQ-R27-003): valores exatos da linha R27. ICMS, ISS, DIFAL e FCP são configuração SINTETICO de teste, não lei. CBS e IBS de 2027: ver fontes. Gerado por evidencias/R27/K1/gerar-valores.py, sem usar código do DZ23. Não edite à mão. V01 a V33: seção 5 do plano; V34 a V40: três impostos na base (R-27-09).",
+  "premissa": "A base do ICMS NÃO inclui CBS nem IBS. São Paulo e Paraná entendem o contrário a partir de 2027 (evidencias/R27/K1/PERGUNTAS.md, pergunta e). Se a regra mudar, os casos com ICMS mudam.",
+  "unidades": "dinheiro em centavos; alíquota em partes por milhão (ppm); margem em pontos-base (bp)",
+  "arredondamento": "nbr5891-half-even-v1",
+  "fontes": [
+    {
+      "tributo": "cbs",
+      "ppm": 104000,
+      "ato": "Resolução do Senado 61/2026, art. 1º (10,5 %) menos 0,1 ponto (LC 214/2025, art. 347)",
+      "sha256": "5e097cd805addcc17842e45c402cfd98af0d8a16c61f6d767b988204a891d4e6"
+    },
+    {
+      "tributo": "ibs_uf e ibs_mun",
+      "ppm": 500,
+      "ato": "LC 214/2025, art. 344",
+      "sha256": "47186cb30222cfc59a822b6126d2529a78d1df7590fb61c1c5780f1e22d7fbd5"
+    }
+  ],
+  "casos": {
+    "V01": {
+      "caso": "produto de 1.000,00, preço sem imposto",
+      "linhas": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 100000,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 100000,
+          "dentroCents": [
+            18000
+          ],
+          "baseCents": 82000,
+          "calculadoCents": {
+            "cbs": 8528,
+            "ibs_uf": 41,
+            "ibs_mun": 41
+          },
+          "tributoCents": {
+            "cbs": 8528,
+            "ibs_uf": 41,
+            "ibs_mun": 41
+          },
+          "ajustados": [],
+          "pagaCents": 108610,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V02": {
+      "caso": "produto de 1.000,00, preço com imposto dentro",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 100000,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 92072,
+          "dentroCents": [
+            16573
+          ],
+          "baseCents": 75499,
+          "calculadoCents": {
+            "cbs": 7852,
+            "ibs_uf": 38,
+            "ibs_mun": 38
+          },
+          "tributoCents": {
+            "cbs": 7852,
+            "ibs_uf": 38,
+            "ibs_mun": 38
+          },
+          "ajustados": [],
+          "pagaCents": 100000,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V03": {
+      "caso": "produto de 50,00, não fecha: falta 1 centavo",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 5000,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 4603,
+          "dentroCents": [
+            829
+          ],
+          "baseCents": 3774,
+          "calculadoCents": {
+            "cbs": 392,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "tributoCents": {
+            "cbs": 393,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "ajustados": [
+            "cbs"
+          ],
+          "pagaCents": 5000,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V04": {
+      "caso": "produto de 13,26, faltam 2 centavos",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 1326,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 1220,
+          "dentroCents": [
+            220
+          ],
+          "baseCents": 1000,
+          "calculadoCents": {
+            "cbs": 104,
+            "ibs_uf": 0,
+            "ibs_mun": 0
+          },
+          "tributoCents": {
+            "cbs": 104,
+            "ibs_uf": 1,
+            "ibs_mun": 1
+          },
+          "ajustados": [
+            "ibs_uf",
+            "ibs_mun"
+          ],
+          "pagaCents": 1326,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V05": {
+      "caso": "2 x 500,00 com descontos e frete, imposto dentro",
+      "itens": {
+        "quantidade": 2,
+        "unitarioCents": 50000,
+        "descontoLinhaCents": 5000,
+        "descontoVendaCents": 9500,
+        "freteCents": 3000
+      },
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 88500,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 81485,
+          "dentroCents": [
+            14667
+          ],
+          "baseCents": 66818,
+          "calculadoCents": {
+            "cbs": 6949,
+            "ibs_uf": 33,
+            "ibs_mun": 33
+          },
+          "tributoCents": {
+            "cbs": 6949,
+            "ibs_uf": 33,
+            "ibs_mun": 33
+          },
+          "ajustados": [],
+          "pagaCents": 88500,
+          "foraCents": 0
+        }
+      ],
+      "nota": [
+        {
+          "vProdCents": 92074,
+          "vDescCents": 13351,
+          "vFreteCents": 2762
+        }
+      ]
+    },
+    "V06": {
+      "caso": "o mesmo da V05, preço sem imposto",
+      "itens": {
+        "quantidade": 2,
+        "unitarioCents": 50000,
+        "descontoLinhaCents": 5000,
+        "descontoVendaCents": 9500,
+        "freteCents": 3000
+      },
+      "linhas": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 88500,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 88500,
+          "dentroCents": [
+            15930
+          ],
+          "baseCents": 72570,
+          "calculadoCents": {
+            "cbs": 7547,
+            "ibs_uf": 36,
+            "ibs_mun": 36
+          },
+          "tributoCents": {
+            "cbs": 7547,
+            "ibs_uf": 36,
+            "ibs_mun": 36
+          },
+          "ajustados": [],
+          "pagaCents": 96119,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V07": {
+      "caso": "serviço de 1.000,00, preço sem imposto",
+      "linhas": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 100000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 100000,
+          "dentroCents": [
+            5000
+          ],
+          "baseCents": 95000,
+          "calculadoCents": {
+            "cbs": 9880,
+            "ibs_uf": 48,
+            "ibs_mun": 48
+          },
+          "tributoCents": {
+            "cbs": 9880,
+            "ibs_uf": 48,
+            "ibs_mun": 48
+          },
+          "ajustados": [],
+          "pagaCents": 109976,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V08": {
+      "caso": "serviço de 1.000,00, imposto dentro",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 100000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 90930,
+          "dentroCents": [
+            4546
+          ],
+          "baseCents": 86384,
+          "calculadoCents": {
+            "cbs": 8984,
+            "ibs_uf": 43,
+            "ibs_mun": 43
+          },
+          "tributoCents": {
+            "cbs": 8984,
+            "ibs_uf": 43,
+            "ibs_mun": 43
+          },
+          "ajustados": [],
+          "pagaCents": 100000,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V09": {
+      "caso": "serviço de 90,00 em NFS-e: sobra 1 centavo para o cliente",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "desconta",
+          "combinadoCents": 9000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 8183,
+          "dentroCents": [
+            409
+          ],
+          "baseCents": 7774,
+          "calculadoCents": {
+            "cbs": 808,
+            "ibs_uf": 4,
+            "ibs_mun": 4
+          },
+          "tributoCents": {
+            "cbs": 808,
+            "ibs_uf": 4,
+            "ibs_mun": 4
+          },
+          "ajustados": [],
+          "pagaCents": 8999,
+          "foraCents": 1
+        }
+      ]
+    },
+    "V10": {
+      "caso": "contrato de 1.500,00, imposto dentro",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 150000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 136394,
+          "dentroCents": [
+            6820
+          ],
+          "baseCents": 129574,
+          "calculadoCents": {
+            "cbs": 13476,
+            "ibs_uf": 65,
+            "ibs_mun": 65
+          },
+          "tributoCents": {
+            "cbs": 13476,
+            "ibs_uf": 65,
+            "ibs_mun": 65
+          },
+          "ajustados": [],
+          "pagaCents": 150000,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V11": {
+      "caso": "contrato de 1.500,00 mais impostos",
+      "linhas": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 150000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 150000,
+          "dentroCents": [
+            7500
+          ],
+          "baseCents": 142500,
+          "calculadoCents": {
+            "cbs": 14820,
+            "ibs_uf": 71,
+            "ibs_mun": 71
+          },
+          "tributoCents": {
+            "cbs": 14820,
+            "ibs_uf": 71,
+            "ibs_mun": 71
+          },
+          "ajustados": [],
+          "pagaCents": 164962,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V12": {
+      "caso": "três itens com reduções de 0, 60 e 100 %; desconto 100,00 e frete 10,00",
+      "produtosCents": [
+        50000,
+        30000,
+        20000
+      ],
+      "rateioDescontoCents": [
+        5000,
+        3000,
+        2000
+      ],
+      "rateioFreteCents": [
+        500,
+        300,
+        200
+      ],
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 45500,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 41893,
+          "dentroCents": [
+            7541
+          ],
+          "baseCents": 34352,
+          "calculadoCents": {
+            "cbs": 3573,
+            "ibs_uf": 17,
+            "ibs_mun": 17
+          },
+          "tributoCents": {
+            "cbs": 3573,
+            "ibs_uf": 17,
+            "ibs_mun": 17
+          },
+          "ajustados": [],
+          "pagaCents": 45500,
+          "foraCents": 0
+        },
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 27300,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 41600,
+            "ibs_uf": 200,
+            "ibs_mun": 200
+          },
+          "semImpostoCents": 26392,
+          "dentroCents": [
+            4751
+          ],
+          "baseCents": 21641,
+          "calculadoCents": {
+            "cbs": 900,
+            "ibs_uf": 4,
+            "ibs_mun": 4
+          },
+          "tributoCents": {
+            "cbs": 900,
+            "ibs_uf": 4,
+            "ibs_mun": 4
+          },
+          "ajustados": [],
+          "pagaCents": 27300,
+          "foraCents": 0
+        },
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 18200,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 0,
+            "ibs_uf": 0,
+            "ibs_mun": 0
+          },
+          "semImpostoCents": 18200,
+          "dentroCents": [
+            3276
+          ],
+          "baseCents": 14924,
+          "calculadoCents": {
+            "cbs": 0,
+            "ibs_uf": 0,
+            "ibs_mun": 0
+          },
+          "tributoCents": {
+            "cbs": 0,
+            "ibs_uf": 0,
+            "ibs_mun": 0
+          },
+          "ajustados": [],
+          "pagaCents": 18200,
+          "foraCents": 0
+        }
+      ],
+      "nota": [
+        {
+          "vProdCents": 46037,
+          "vDescCents": 4604,
+          "vFreteCents": 460
+        },
+        {
+          "vProdCents": 29002,
+          "vDescCents": 2900,
+          "vFreteCents": 290
+        },
+        {
+          "vProdCents": 20000,
+          "vDescCents": 2000,
+          "vFreteCents": 200
+        }
+      ],
+      "linhasSem": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 45500,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 45500,
+          "dentroCents": [
+            8190
+          ],
+          "baseCents": 37310,
+          "calculadoCents": {
+            "cbs": 3880,
+            "ibs_uf": 19,
+            "ibs_mun": 19
+          },
+          "tributoCents": {
+            "cbs": 3880,
+            "ibs_uf": 19,
+            "ibs_mun": 19
+          },
+          "ajustados": [],
+          "pagaCents": 49418,
+          "foraCents": 0
+        },
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 27300,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 41600,
+            "ibs_uf": 200,
+            "ibs_mun": 200
+          },
+          "semImpostoCents": 27300,
+          "dentroCents": [
+            4914
+          ],
+          "baseCents": 22386,
+          "calculadoCents": {
+            "cbs": 931,
+            "ibs_uf": 4,
+            "ibs_mun": 4
+          },
+          "tributoCents": {
+            "cbs": 931,
+            "ibs_uf": 4,
+            "ibs_mun": 4
+          },
+          "ajustados": [],
+          "pagaCents": 28239,
+          "foraCents": 0
+        },
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 18200,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 0,
+            "ibs_uf": 0,
+            "ibs_mun": 0
+          },
+          "semImpostoCents": 18200,
+          "dentroCents": [
+            3276
+          ],
+          "baseCents": 14924,
+          "calculadoCents": {
+            "cbs": 0,
+            "ibs_uf": 0,
+            "ibs_mun": 0
+          },
+          "tributoCents": {
+            "cbs": 0,
+            "ibs_uf": 0,
+            "ibs_mun": 0
+          },
+          "ajustados": [],
+          "pagaCents": 18200,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V13": {
+      "caso": "três itens de 33,33 e frete de 10,00",
+      "produtosCents": [
+        3333,
+        3333,
+        3333
+      ],
+      "rateioFreteCents": [
+        334,
+        333,
+        333
+      ],
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 3667,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 3377,
+          "dentroCents": [
+            608
+          ],
+          "baseCents": 2769,
+          "calculadoCents": {
+            "cbs": 288,
+            "ibs_uf": 1,
+            "ibs_mun": 1
+          },
+          "tributoCents": {
+            "cbs": 288,
+            "ibs_uf": 1,
+            "ibs_mun": 1
+          },
+          "ajustados": [],
+          "pagaCents": 3667,
+          "foraCents": 0
+        },
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 3666,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 3376,
+          "dentroCents": [
+            608
+          ],
+          "baseCents": 2768,
+          "calculadoCents": {
+            "cbs": 288,
+            "ibs_uf": 1,
+            "ibs_mun": 1
+          },
+          "tributoCents": {
+            "cbs": 288,
+            "ibs_uf": 1,
+            "ibs_mun": 1
+          },
+          "ajustados": [],
+          "pagaCents": 3666,
+          "foraCents": 0
+        },
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 3666,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 3376,
+          "dentroCents": [
+            608
+          ],
+          "baseCents": 2768,
+          "calculadoCents": {
+            "cbs": 288,
+            "ibs_uf": 1,
+            "ibs_mun": 1
+          },
+          "tributoCents": {
+            "cbs": 288,
+            "ibs_uf": 1,
+            "ibs_mun": 1
+          },
+          "ajustados": [],
+          "pagaCents": 3666,
+          "foraCents": 0
+        }
+      ],
+      "linhasSem": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 3667,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 3667,
+          "dentroCents": [
+            660
+          ],
+          "baseCents": 3007,
+          "calculadoCents": {
+            "cbs": 313,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "tributoCents": {
+            "cbs": 313,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "ajustados": [],
+          "pagaCents": 3984,
+          "foraCents": 0
+        },
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 3666,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 3666,
+          "dentroCents": [
+            660
+          ],
+          "baseCents": 3006,
+          "calculadoCents": {
+            "cbs": 313,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "tributoCents": {
+            "cbs": 313,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "ajustados": [],
+          "pagaCents": 3983,
+          "foraCents": 0
+        },
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 3666,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 3666,
+          "dentroCents": [
+            660
+          ],
+          "baseCents": 3006,
+          "calculadoCents": {
+            "cbs": 313,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "tributoCents": {
+            "cbs": 313,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "ajustados": [],
+          "pagaCents": 3983,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V14": {
+      "caso": "V02 em 3 parcelas",
+      "base": "V02",
+      "totalCents": 100000,
+      "parcelasCents": [
+        33334,
+        33333,
+        33333
+      ],
+      "baixasCents": [
+        [
+          30691,
+          2643
+        ],
+        [
+          30691,
+          2642
+        ],
+        [
+          30690,
+          2643
+        ]
+      ]
+    },
+    "V15": {
+      "caso": "V01 em 3 parcelas",
+      "base": "V01",
+      "totalCents": 108610,
+      "parcelasCents": [
+        36204,
+        36203,
+        36203
+      ],
+      "baixasCents": [
+        [
+          33334,
+          2870
+        ],
+        [
+          33333,
+          2870
+        ],
+        [
+          33333,
+          2870
+        ]
+      ]
+    },
+    "V16": {
+      "caso": "sinal de 300,00 na V02",
+      "base": "V02",
+      "totalCents": 100000,
+      "pagosCents": [
+        30000
+      ],
+      "baixasCents": [
+        [
+          27622,
+          2378
+        ]
+      ],
+      "restaCents": 70000
+    },
+    "V17": {
+      "caso": "venda mista: produto da V02 mais serviço de 500,00",
+      "base": "V02",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 50000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 45464,
+          "dentroCents": [
+            2273
+          ],
+          "baseCents": 43191,
+          "calculadoCents": {
+            "cbs": 4492,
+            "ibs_uf": 22,
+            "ibs_mun": 22
+          },
+          "tributoCents": {
+            "cbs": 4492,
+            "ibs_uf": 22,
+            "ibs_mun": 22
+          },
+          "ajustados": [],
+          "pagaCents": 50000,
+          "foraCents": 0
+        }
+      ],
+      "titulo": {
+        "totalCents": 150000,
+        "produtosCents": 92072,
+        "servicosCents": 45464,
+        "tributosCents": 12464
+      },
+      "nfeCents": 100000,
+      "nfseCents": 50000
+    },
+    "V18": {
+      "caso": "venda mista: produto da V01 mais serviço de 500,00",
+      "base": "V01",
+      "linhas": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 50000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 50000,
+          "dentroCents": [
+            2500
+          ],
+          "baseCents": 47500,
+          "calculadoCents": {
+            "cbs": 4940,
+            "ibs_uf": 24,
+            "ibs_mun": 24
+          },
+          "tributoCents": {
+            "cbs": 4940,
+            "ibs_uf": 24,
+            "ibs_mun": 24
+          },
+          "ajustados": [],
+          "pagaCents": 54988,
+          "foraCents": 0
+        }
+      ],
+      "titulo": {
+        "totalCents": 163598,
+        "produtosCents": 100000,
+        "servicosCents": 50000,
+        "tributosCents": 13598
+      },
+      "nfeCents": 108610,
+      "nfseCents": 54988
+    },
+    "V19": {
+      "caso": "V02 vendida em 3 unidades, devolvida de 1 em 1",
+      "base": "V02",
+      "vendidas": 3,
+      "devolucoes": [
+        {
+          "abateCents": 33334,
+          "semImpostoCents": 30691,
+          "cbsCents": 2617,
+          "ibsUfCents": 13,
+          "ibsMunCents": 13
+        },
+        {
+          "abateCents": 33332,
+          "semImpostoCents": 30690,
+          "cbsCents": 2618,
+          "ibsUfCents": 12,
+          "ibsMunCents": 12
+        },
+        {
+          "abateCents": 33334,
+          "semImpostoCents": 30691,
+          "cbsCents": 2617,
+          "ibsUfCents": 13,
+          "ibsMunCents": 13
+        }
+      ]
+    },
+    "V20": {
+      "caso": "V01 vendida em 3 unidades, devolvida de 1 em 1",
+      "base": "V01",
+      "vendidas": 3,
+      "devolucoes": [
+        {
+          "abateCents": 36204,
+          "semImpostoCents": 33333,
+          "cbsCents": 2843,
+          "ibsUfCents": 14,
+          "ibsMunCents": 14
+        },
+        {
+          "abateCents": 36202,
+          "semImpostoCents": 33334,
+          "cbsCents": 2842,
+          "ibsUfCents": 13,
+          "ibsMunCents": 13
+        },
+        {
+          "abateCents": 36204,
+          "semImpostoCents": 33333,
+          "cbsCents": 2843,
+          "ibsUfCents": 14,
+          "ibsMunCents": 14
+        }
+      ]
+    },
+    "V21": {
+      "caso": "cancelamento da V01 e da V02",
+      "estornos": [
+        {
+          "base": "V01",
+          "estornaCents": 108610,
+          "tributosEstornadosCents": 8610,
+          "saldoTributosCents": 0
+        },
+        {
+          "base": "V02",
+          "estornaCents": 100000,
+          "tributosEstornadosCents": 7928,
+          "saldoTributosCents": 0
+        }
+      ]
+    },
+    "V22": {
+      "caso": "orçamento de 1.000,00 feito em 10/12/2026",
+      "orcadoEm": "2026-12-10",
+      "fechamentos": [
+        {
+          "fatoEm": "2026-12-31",
+          "composicao": null,
+          "pagaCents": 100000
+        },
+        {
+          "fatoEm": "2027-01-04",
+          "composicao": "V02",
+          "pagaCents": 100000
+        }
+      ]
+    },
+    "V23": {
+      "caso": "contrato de 1.500,00 na virada",
+      "competencias": [
+        {
+          "competencia": "2026-12",
+          "composicao": null,
+          "boletoCents": 150000
+        },
+        {
+          "competencia": "2027-01",
+          "composicao": "V10",
+          "boletoCents": 150000
+        }
+      ]
+    },
+    "V24": {
+      "caso": "ordem de serviço: 200,00 de serviço e 300,00 de peça, imposto dentro",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 20000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 18185,
+          "dentroCents": [
+            909
+          ],
+          "baseCents": 17276,
+          "calculadoCents": {
+            "cbs": 1797,
+            "ibs_uf": 9,
+            "ibs_mun": 9
+          },
+          "tributoCents": {
+            "cbs": 1797,
+            "ibs_uf": 9,
+            "ibs_mun": 9
+          },
+          "ajustados": [],
+          "pagaCents": 20000,
+          "foraCents": 0
+        },
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 30000,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 27622,
+          "dentroCents": [
+            4972
+          ],
+          "baseCents": 22650,
+          "calculadoCents": {
+            "cbs": 2356,
+            "ibs_uf": 11,
+            "ibs_mun": 11
+          },
+          "tributoCents": {
+            "cbs": 2356,
+            "ibs_uf": 11,
+            "ibs_mun": 11
+          },
+          "ajustados": [],
+          "pagaCents": 30000,
+          "foraCents": 0
+        }
+      ],
+      "pagaCents": 50000
+    },
+    "V25": {
+      "caso": "a mesma ordem de serviço, sem imposto",
+      "linhas": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 20000,
+          "dentroPpm": [
+            50000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 20000,
+          "dentroCents": [
+            1000
+          ],
+          "baseCents": 19000,
+          "calculadoCents": {
+            "cbs": 1976,
+            "ibs_uf": 10,
+            "ibs_mun": 10
+          },
+          "tributoCents": {
+            "cbs": 1976,
+            "ibs_uf": 10,
+            "ibs_mun": 10
+          },
+          "ajustados": [],
+          "pagaCents": 21996,
+          "foraCents": 0
+        },
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 30000,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 30000,
+          "dentroCents": [
+            5400
+          ],
+          "baseCents": 24600,
+          "calculadoCents": {
+            "cbs": 2558,
+            "ibs_uf": 12,
+            "ibs_mun": 12
+          },
+          "tributoCents": {
+            "cbs": 2558,
+            "ibs_uf": 12,
+            "ibs_mun": 12
+          },
+          "ajustados": [],
+          "pagaCents": 32582,
+          "foraCents": 0
+        }
+      ],
+      "pagaCents": 54578
+    },
+    "V26": {
+      "caso": "comissão de 5 %",
+      "percentualPpm": 50000,
+      "bases": [
+        {
+          "base": "V01",
+          "combinadoCents": 100000,
+          "comissaoCombinadoCents": 5000,
+          "semCbsIbsCents": 100000,
+          "comissaoSemCbsIbsCents": 5000
+        },
+        {
+          "base": "V02",
+          "combinadoCents": 100000,
+          "comissaoCombinadoCents": 5000,
+          "semCbsIbsCents": 92072,
+          "comissaoSemCbsIbsCents": 4604
+        }
+      ]
+    },
+    "V27": {
+      "caso": "caixa: 89,95 + 199,90, dinheiro 150,00 e PIX 150,00",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 8995,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 8283,
+          "dentroCents": [
+            1491
+          ],
+          "baseCents": 6792,
+          "calculadoCents": {
+            "cbs": 706,
+            "ibs_uf": 3,
+            "ibs_mun": 3
+          },
+          "tributoCents": {
+            "cbs": 706,
+            "ibs_uf": 3,
+            "ibs_mun": 3
+          },
+          "ajustados": [],
+          "pagaCents": 8995,
+          "foraCents": 0
+        },
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 19990,
+          "dentroPpm": [
+            180000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 18404,
+          "dentroCents": [
+            3313
+          ],
+          "baseCents": 15091,
+          "calculadoCents": {
+            "cbs": 1569,
+            "ibs_uf": 8,
+            "ibs_mun": 8
+          },
+          "tributoCents": {
+            "cbs": 1570,
+            "ibs_uf": 8,
+            "ibs_mun": 8
+          },
+          "ajustados": [
+            "cbs"
+          ],
+          "pagaCents": 19990,
+          "foraCents": 0
+        }
+      ],
+      "recebido": {
+        "dinheiroCents": 15000,
+        "pixCents": 15000
+      },
+      "trocoCents": 1015,
+      "vNFCents": 26687,
+      "vNFTotCents": 28985
+    },
+    "V28": {
+      "caso": "V02 em parcela única, cliente paga 400,00",
+      "base": "V02",
+      "pagosCents": [
+        40000
+      ],
+      "baixasCents": [
+        [
+          36829,
+          3171
+        ]
+      ],
+      "saldoCents": 60000,
+      "saldoPartesCents": [
+        55243,
+        4757
+      ]
+    },
+    "V29": {
+      "caso": "renegocia o saldo da V28 em 2 x 300,00",
+      "base": "V28",
+      "parcelasCents": [
+        30000,
+        30000
+      ],
+      "baixasCents": [
+        [
+          27622,
+          2378
+        ],
+        [
+          27621,
+          2379
+        ]
+      ]
+    },
+    "V30": {
+      "caso": "margem da V02 com custo de 600,00",
+      "base": "V02",
+      "receitaCents": 92072,
+      "cmvCents": 60000,
+      "lucroBrutoCents": 32072,
+      "margemBp": 3483
+    },
+    "V31": {
+      "caso": "conferência da nota com o recebido",
+      "conferencias": [
+        {
+          "base": "V01",
+          "notaCents": 108610,
+          "recebidoCents": 108610,
+          "pendenteCents": 0
+        },
+        {
+          "base": "V01",
+          "notaCents": 108610,
+          "recebidoCents": 100000,
+          "pendenteCents": 8610
+        },
+        {
+          "base": "V02",
+          "notaCents": 100000,
+          "recebidoCents": 100000,
+          "pendenteCents": 0
+        }
+      ]
+    },
+    "V32": {
+      "caso": "Simples na guia única (CRT 1) e MEI (CRT 4), 1.000,00",
+      "fatos": [
+        {
+          "regime": "simples_guia_unica",
+          "crt": 1,
+          "fatoEm": "2026-12-31",
+          "pagaCents": 100000,
+          "composicao": null,
+          "informaGIBSCBS": false,
+          "informaIBSCBS": false
+        },
+        {
+          "regime": "simples_guia_unica",
+          "crt": 1,
+          "fatoEm": "2027-01-01",
+          "pagaCents": 100000,
+          "composicao": null,
+          "informaGIBSCBS": false,
+          "informaIBSCBS": true
+        },
+        {
+          "regime": "mei",
+          "crt": 4,
+          "fatoEm": "2026-12-31",
+          "pagaCents": 100000,
+          "composicao": null,
+          "informaGIBSCBS": false,
+          "informaIBSCBS": false
+        },
+        {
+          "regime": "mei",
+          "crt": 4,
+          "fatoEm": "2027-01-01",
+          "pagaCents": 100000,
+          "composicao": null,
+          "informaGIBSCBS": false,
+          "informaIBSCBS": false
+        }
+      ]
+    },
+    "V33": {
+      "caso": "devolução em 2027 de venda de 2026",
+      "vendaEm": "2026-12-15",
+      "devolucaoEm": "2027-01-10",
+      "vendaCents": 100000,
+      "abateCents": 100000,
+      "cbsIbsPorForaCents": 0
+    },
+    "V34": {
+      "caso": "ICMS 7 % + DIFAL 13,5 % + FCP 2 %, 1.000,00 sem imposto",
+      "linhas": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 100000,
+          "dentroPpm": [
+            70000,
+            135000,
+            20000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 100000,
+          "dentroCents": [
+            7000,
+            13500,
+            2000
+          ],
+          "baseCents": 77500,
+          "calculadoCents": {
+            "cbs": 8060,
+            "ibs_uf": 39,
+            "ibs_mun": 39
+          },
+          "tributoCents": {
+            "cbs": 8060,
+            "ibs_uf": 39,
+            "ibs_mun": 39
+          },
+          "ajustados": [],
+          "pagaCents": 108138,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V35": {
+      "caso": "os três impostos, 1.000,00 com imposto dentro",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 100000,
+          "dentroPpm": [
+            70000,
+            135000,
+            20000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 92475,
+          "dentroCents": [
+            6473,
+            12484,
+            1850
+          ],
+          "baseCents": 71668,
+          "calculadoCents": {
+            "cbs": 7453,
+            "ibs_uf": 36,
+            "ibs_mun": 36
+          },
+          "tributoCents": {
+            "cbs": 7453,
+            "ibs_uf": 36,
+            "ibs_mun": 36
+          },
+          "ajustados": [],
+          "pagaCents": 100000,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V36": {
+      "caso": "o total CAI quando o valor sem imposto sobe 1 centavo",
+      "linhas": [
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 16774,
+          "dentroPpm": [
+            70000,
+            135000,
+            20000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 16774,
+          "dentroCents": [
+            1174,
+            2264,
+            335
+          ],
+          "baseCents": 13001,
+          "calculadoCents": {
+            "cbs": 1352,
+            "ibs_uf": 7,
+            "ibs_mun": 7
+          },
+          "tributoCents": {
+            "cbs": 1352,
+            "ibs_uf": 7,
+            "ibs_mun": 7
+          },
+          "ajustados": [],
+          "pagaCents": 18140,
+          "foraCents": 0
+        },
+        {
+          "modo": "sem",
+          "residuo": "tributo",
+          "combinadoCents": 16775,
+          "dentroPpm": [
+            70000,
+            135000,
+            20000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 16775,
+          "dentroCents": [
+            1174,
+            2265,
+            336
+          ],
+          "baseCents": 13000,
+          "calculadoCents": {
+            "cbs": 1352,
+            "ibs_uf": 6,
+            "ibs_mun": 6
+          },
+          "tributoCents": {
+            "cbs": 1352,
+            "ibs_uf": 6,
+            "ibs_mun": 6
+          },
+          "ajustados": [],
+          "pagaCents": 18139,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V37": {
+      "caso": "os três impostos, 181,40 com imposto dentro: a busca pelo maior valor erra por 1 centavo",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 18140,
+          "dentroPpm": [
+            70000,
+            135000,
+            20000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 16774,
+          "dentroCents": [
+            1174,
+            2264,
+            335
+          ],
+          "baseCents": 13001,
+          "calculadoCents": {
+            "cbs": 1352,
+            "ibs_uf": 7,
+            "ibs_mun": 7
+          },
+          "tributoCents": {
+            "cbs": 1352,
+            "ibs_uf": 7,
+            "ibs_mun": 7
+          },
+          "ajustados": [],
+          "pagaCents": 18140,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V38": {
+      "caso": "os três impostos, faltam 2 centavos",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 6978,
+          "dentroPpm": [
+            70000,
+            135000,
+            20000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 6452,
+          "dentroCents": [
+            452,
+            871,
+            129
+          ],
+          "baseCents": 5000,
+          "calculadoCents": {
+            "cbs": 520,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "tributoCents": {
+            "cbs": 520,
+            "ibs_uf": 3,
+            "ibs_mun": 3
+          },
+          "ajustados": [
+            "ibs_uf",
+            "ibs_mun"
+          ],
+          "pagaCents": 6978,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V39": {
+      "caso": "os três impostos com redução de 60 %, 273,00 com imposto dentro",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "tributo",
+          "combinadoCents": 27300,
+          "dentroPpm": [
+            70000,
+            135000,
+            20000
+          ],
+          "aliquotasPpm": {
+            "cbs": 41600,
+            "ibs_uf": 200,
+            "ibs_mun": 200
+          },
+          "semImpostoCents": 26440,
+          "dentroCents": [
+            1851,
+            3569,
+            529
+          ],
+          "baseCents": 20491,
+          "calculadoCents": {
+            "cbs": 852,
+            "ibs_uf": 4,
+            "ibs_mun": 4
+          },
+          "tributoCents": {
+            "cbs": 852,
+            "ibs_uf": 4,
+            "ibs_mun": 4
+          },
+          "ajustados": [],
+          "pagaCents": 27300,
+          "foraCents": 0
+        }
+      ]
+    },
+    "V40": {
+      "caso": "o preço da V38 em documento que não aceita ajuste: o cliente paga 2 centavos a menos",
+      "linhas": [
+        {
+          "modo": "inclui",
+          "residuo": "desconta",
+          "combinadoCents": 6978,
+          "dentroPpm": [
+            70000,
+            135000,
+            20000
+          ],
+          "aliquotasPpm": {
+            "cbs": 104000,
+            "ibs_uf": 500,
+            "ibs_mun": 500
+          },
+          "semImpostoCents": 6452,
+          "dentroCents": [
+            452,
+            871,
+            129
+          ],
+          "baseCents": 5000,
+          "calculadoCents": {
+            "cbs": 520,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "tributoCents": {
+            "cbs": 520,
+            "ibs_uf": 2,
+            "ibs_mun": 2
+          },
+          "ajustados": [],
+          "pagaCents": 6976,
+          "foraCents": 2
+        }
+      ]
+    }
+  }
+}

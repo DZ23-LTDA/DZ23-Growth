@@ -92,8 +92,11 @@ export interface RegimeChangeInput {
   /** Ausente: o padrão do regime (`profileDefaultsFor`). */
   crt?: Crt;
   pisCofinsRegime?: PisCofinsRegime;
+  /** R27-A5: ausente, dentro do Simples (menos o MEI) mantém a opção da versão que cobre a data; nos demais, o padrão do regime. */
   ibsCbsRegime?: IbsCbsRegime;
   issRetentionDefault?: boolean;
+  /** R27-A5: id da versão que cobria `validFrom` na tela da pessoa (`null` = não havia). Mudou → 409. Ausente: não confere. */
+  expectedVersionId?: string | null;
 }
 
 /** Ação sensível (regra 6): ligar/desligar produção ou a reserva Focus. Ao menos um dos dois. */
@@ -207,6 +210,7 @@ export type FiscalProfileErrorCode =
   | 'FISCAL_PROFILE_ESTABLISHMENT_NOT_FOUND'
   | 'FISCAL_PROFILE_IDEMPOTENCY_CONFLICT'
   | 'FISCAL_PROFILE_UNCHANGED'
+  | 'FISCAL_PROFILE_VERSION_CONFLICT'
   | 'FISCAL_ACTIVATION_EMPTY'
   | 'FISCAL_PREVIEW_STALE'
   | 'FISCAL_KNOWN_AT_INVALID'
@@ -230,6 +234,10 @@ const ERRORS: Readonly<Record<FiscalProfileErrorCode, { status: number; message:
     message: 'Esta chave de envio já foi usada com outros dados. Atualize a tela e envie de novo (uma chave nova é gerada).',
   },
   FISCAL_PROFILE_UNCHANGED: { status: 409, message: 'Nada muda com este pedido: o perfil já está assim nesta data e nas vigências seguintes. Escolha outra configuração ou outra data.' },
+  FISCAL_PROFILE_VERSION_CONFLICT: {
+    status: 409,
+    message: 'O regime ou a opção de CBS e IBS desta data mudou enquanto você preenchia. Nada foi gravado: confira a situação atual e confirme de novo.',
+  },
   FISCAL_ACTIVATION_EMPTY: { status: 400, message: 'Informe o que ligar ou desligar: o ambiente de emissão, a Focus NFe (ponte) ou os modelos que saem por ela.' },
   FISCAL_PREVIEW_STALE: {
     status: 409,

@@ -56,7 +56,7 @@ export interface CteComposerOptions {
   taxes?: TransportTaxPort;
   /**
    * FIX-O10 (5) + FIX-O11: o emissor do modelo no estabelecimento (a MESMA escolha do roteador). Decide o portão do RNTRC:
-   * pelo open_notas_br só o cofre dele vale (o tradutor manda `rodo` vazio); pela Focus, o cadastro do DZ23 ou o RNTRC da
+   * pelo open_notas_br, o cadastro do DZ23 (vai no pedido) ou o cofre que ele declarar; pela Focus, o cadastro do DZ23 ou o RNTRC da
    * conexão da Focus (o cofre do open_notas_br não conta). Sem ele, vale o emissor padrão (open_notas_br) — falha fechada.
    */
   emitter?: FiscalEmitterChoice;

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { OPEN_NOTAS_V2_MODELS, OpenNotasV2Error, toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/index.js';
-import { conferir, Recusa } from '../scripts/simuladores/open-notas/envelope.js';
-import { MODELOS_SIMULADOS } from '../scripts/simuladores/open-notas/modelos/index.js';
+import { RecusaDeFormato } from '../scripts/simuladores/open-notas/envelope.js';
+import { corpoPublico, semCampo, simuladorConfere } from './helpers/open-notas-contrato.js';
 import { clone, documentoV2 } from './fixtures/open-notas/documentos-v2.js';
 
 /*
@@ -19,6 +19,15 @@ const CAMPOS = {
   nfce: ['ide.natOp', 'ide.mod', 'ide.tpNF', 'ide.idDest', 'ide.cMunFG', 'ide.tpEmis', 'ide.finNFe', 'ide.indFinal', 'ide.indPres'],
   nfcom: ['ide.mod', 'ide.cMunFG', 'ide.finNFCom', 'ide.tpFat'],
   nfgas: ['ide.mod', 'ide.cMunFG', 'ide.finNFGas', 'ide.tpFat'],
+} as const;
+
+/**
+ * R27-B0: o que o contrato PUBLICADO exige do `ide` (o resto ele tem com padrão ou preenche: `mod`, `cMunFG`, `tpEmis`, `tpFat`...). Quem exige todos
+ * os campos do leiaute é o cliente do DZ23 (testes acima), antes de montar o corpo público.
+ */
+const CAMPOS_PUBLICOS = {
+  // NF-e e NFC-e: o contrato tem padrão para tudo do `ide` (até `natOp`); só o cliente do DZ23 garante que nada saia no padrão.
+  nfe: [], nfce: [], nfcom: ['documento.ide.cMunFG'], nfgas: ['documento.ide.cMunFG'],
 } as const;
 
 function semIde(type: keyof typeof CAMPOS) {
@@ -52,16 +61,18 @@ describe('ide obrigatório no contrato v2 (cliente do DZ23)', () => {
 });
 
 describe('ide obrigatório no simulador do open_notas_br', () => {
-  it.each(Object.keys(CAMPOS) as Array<keyof typeof CAMPOS>)('%s: `ide: {}` é recusado com 422 e cada campo que falta', (type) => {
-    const modelo = MODELOS_SIMULADOS.find((entry) => entry.tipo === type)!;
-    let error: unknown;
-    try {
-      conferir(semIde(type).documento, modelo.conferencias, { xNome: 'Emitente SINTETICO', IE: '1', CRT: '3', enderEmit: { cMun: '5208707', UF: 'GO' } });
-    } catch (caught) {
-      error = caught;
+  it.each(Object.keys(CAMPOS) as Array<keyof typeof CAMPOS>)('%s: `ide: {}` o corpo público completo passa e, sem o campo que o contrato exige, é recusado com 422', (type) => {
+    const corpo = corpoPublico(toOpenNotasV2(documentoV2(type), type, { reference: REF, replaces: null, environment: 'simulacao' }), type);
+    expect(() => simuladorConfere(corpo, type)).not.toThrow();
+    for (const campo of CAMPOS_PUBLICOS[type]) {
+      let error: unknown;
+      try {
+        simuladorConfere(semCampo(corpo, campo), type);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error, campo).toBeInstanceOf(RecusaDeFormato);
+      expect((error as RecusaDeFormato).campos.map((item) => item.loc.join('.')), campo).toContain(`body.${campo}`);
     }
-    expect(error).toBeInstanceOf(Recusa);
-    const campos = (error as Recusa).detalhes.map((detail) => detail.campo);
-    expect(campos).toEqual(expect.arrayContaining([...CAMPOS[type]]));
   });
 });

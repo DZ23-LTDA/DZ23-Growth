@@ -6,8 +6,9 @@
  * `serviceOrderAcceptanceAnonymizer`: DENTRO da transação do pedido (o Tx do pedido é o mesmo do backend da OS — no
  * Postgres, `DatabaseTransaction` com o escopo da empresa): um só COMMIT, nenhuma segunda conexão. Não lê nem grava
  * arquivo: o armazenamento do módulo aqui recusa qualquer uso (falha fechada).
- * FIX-O11D (REQ-F5-121): o traço da assinatura e as fotos da OS NÃO são apagados aqui — a decisão é a PEND-88 (dona + advogado) e
- * se pluga em `AcceptanceService.anonymizeCustomerInTransaction` (ver o comentário lá); por isso o armazenamento segue recusado.
+ * FIX-O11D (REQ-F5-121) e FIX-PEND-88 (decisão da dona de 22/12/2026): o traço da assinatura e as fotos da OS NÃO são apagados aqui —
+ * ficam guardados 5 anos depois do fechamento da OS e quem os apaga no fim do prazo é a rotina `expurgo-midia-os`
+ * (`attachments/media-retention.job.ts`); por isso o armazenamento segue recusado.
  * FIX-F5-O1: a variante com transação própria (só serve ao app de teste em memória, em que o Tx do pedido e o da OS são de
  * lojas diferentes) saiu da produção para `backend/tests/helpers/service-order-anonimizador-memoria.ts`.
  */

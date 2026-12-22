@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { translateDz23ToFocus } from '../api/src/fiscal/providers/focus/translate/index.js';
 import { OPEN_NOTAS_V2_MODELS } from '../api/src/fiscal/providers/open-notas/v2/models/index.js';
 import { translateDz23ToOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/translate/index.js';
-import { conferir } from '../scripts/simuladores/open-notas/envelope.js';
-import { conferenciasNfe } from '../scripts/simuladores/open-notas/modelos/nfe.js';
+import { toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/envelope.mapper.js';
 import { dz23Documento } from './fixtures/dz23-documento-fiscal.js';
+import { corpoPublico, simuladorConfere } from './helpers/open-notas-contrato.js';
 
 import type { ProviderDocument } from '../api/src/fiscal/providers/fiscal-provider.port.js';
 
@@ -24,11 +24,13 @@ const tax = (tipo: string, cst: string | null, baseCents: number, aliquotaPpm: n
 
 /** Envelope v2 conferido como o open_notas_br confere (modelo do cliente do DZ23 e simulador). */
 function openNotas(doc: Json): Json {
-  const documento = translateDz23ToOpenNotasV2(doc, 'nfe').documento as Json;
+  const envelope = translateDz23ToOpenNotasV2(doc, 'nfe');
+  const documento = envelope.documento as Json;
   const provider = { documento } as unknown as ProviderDocument;
   OPEN_NOTAS_V2_MODELS.nfe.build(provider);
   OPEN_NOTAS_V2_MODELS.nfe.assertTotals(provider);
-  conferir(documento, conferenciasNfe('nfe'), { xNome: 'Emitente SINTETICO', IE: '1', CRT: '3', enderEmit: { cMun: '5208707', UF: 'GO' } });
+  // R27-B0: o simulador confere o corpo PUBLICADO pelo emissor, que sai deste envelope.
+  simuladorConfere(corpoPublico(toOpenNotasV2(envelope, 'nfe', { reference: 'L'.repeat(32), replaces: null, environment: 'simulacao' }), 'nfe'), 'nfe');
   return documento;
 }
 

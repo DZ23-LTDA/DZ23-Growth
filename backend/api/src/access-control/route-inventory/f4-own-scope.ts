@@ -17,6 +17,7 @@ export const F4_VIEW_OWN_SCOPE: Readonly<Record<string, F4OwnScope>> = Object.fr
   'GET /api/establishments': 'empresa',
   'GET /api/establishments/:id': 'empresa',
   'GET /api/fiscal/profile/:establishmentId/regime': 'empresa',
+  'GET /api/fiscal/profile/:establishmentId/release': 'empresa',
   'GET /api/fiscal/operation-rules': 'empresa',
   'GET /api/fiscal/v2/certificates/:establishmentId': 'empresa',
   'POST /api/fiscal/simulation': 'empresa',

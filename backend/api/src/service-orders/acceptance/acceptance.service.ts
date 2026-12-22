@@ -155,8 +155,9 @@ export class ServiceOrderAcceptanceService<Tx> {
     if (orderIds.length === 0) return { anonymized: 0 };
     const at = this.core.now();
     const anonymized = await this.repository.anonymizeAcceptances(tx, ctx, orderIds, ANONYMIZED_SIGNER_NAME, at);
-    // PEND-88 (dona + advogado): apagar ou não o traço da assinatura e as fotos destas OS se pluga AQUI (mesma transação, depois do
-    // nome/documento). Até a decisão, traço e fotos ficam guardados (classe ordem_servico) e a exportação do titular os lista.
+    // FIX-PEND-88 (decisão da dona de 22/12/2026; CDC art. 27; LGPD art. 7º, VI e art. 16): aqui só nome e documento. O traço da
+    // assinatura e as fotos destas OS ficam guardados por 5 anos depois do fechamento da OS e quem os apaga, no fim do prazo, é a rotina
+    // `expurgo-midia-os` (objeto e referência); até lá a exportação do titular os lista.
     for (const orderId of orderIds) await this.core.recordEvent(tx, ctx, orderId, ctx.actorId, { kind: 'aceite_anonimizado', at });
     await ctx.audit({
       action: 'service_orders.acceptance_anonymized', resource: 'service_orders', recordId: partyId,

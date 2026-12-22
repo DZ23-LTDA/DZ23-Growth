@@ -14,6 +14,7 @@ import {
   getCertificateView,
   getDeliverySettings,
   getFiscalProfile,
+  getReleaseStatus,
   installDefaultRules,
   listAutoIssuePendings,
   listCompanyTaxRules,
@@ -31,6 +32,7 @@ import {
   type AutoIssuePendingsQuery,
   type AutoIssueScope,
   type EstablishmentInput,
+  type IbsCbsRegime,
   type OperationRuleSave,
   type RegimeChange,
 } from "./api";
@@ -57,6 +59,12 @@ export function useCertificateView(establishmentId: string) {
 export function useFiscalProfile(establishmentId: string, on: string) {
   const companyId = useFiscalCompanyId();
   return useQuery({ queryKey: fiscalKeys.profile(companyId, establishmentId, on), queryFn: () => getFiscalProfile(establishmentId, on), retry: false, enabled: establishmentId !== "" });
+}
+
+/** Estado da trava de emissão na data (`option`: "e se", antes de gravar). */
+export function useReleaseStatus(establishmentId: string, on: string, option: IbsCbsRegime | null) {
+  const companyId = useFiscalCompanyId();
+  return useQuery({ queryKey: fiscalKeys.releaseStatus(companyId, establishmentId, on, option), queryFn: () => getReleaseStatus(establishmentId, on, option), retry: false, enabled: establishmentId !== "" });
 }
 
 export function useOperationRulesList(on: string) {

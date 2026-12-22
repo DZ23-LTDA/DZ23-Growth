@@ -23,8 +23,8 @@ import type { LinkedPartyAnonymizer, PrivacyContext } from '../api/src/privacy/s
 
 /*
  * Junção da onda 1 da F5 no Postgres real (banco descartável dz23_f5_juncao1, migrações até a 20261213000360):
- *   - a classe de guarda `ordem_servico` (19) está na matriz global e NÃO vence enquanto a validar (PEND-85), no SQL como
- *     no TypeScript; o app (dz23_app) não muda a política;
+ *   - a classe de guarda `ordem_servico` (19) está na matriz global: a v1 (a validar, não vence, PEND-85) fica como histórico e a
+ *     v2 (5 anos, FIX-GUARDA-19, 20261222000600) é a vigente; o app (dz23_app) não muda a política;
  *   - down/ da 000360 recusa com anexo de OS sob a classe; sem anexo, tira a classe, volta o CHECK e a função (a classe
  *     some: PRIVACY_RETENTION_CLASS_UNKNOWN); a up volta tudo (numa transação desfeita no fim);
  *   - pedido do titular (F2-H3/F3-H1): anonimizar a pessoa anonimiza o aceite da OS dela NO MESMO COMMIT (nome → rótulo,
@@ -43,6 +43,9 @@ const read = (path: URL) => {
 };
 const upSql = read(new URL('20261213000360_f5_guarda_ordem_servico.sql', scriptsDir));
 const downSql = read(new URL('down/20261213000360_f5_guarda_ordem_servico.sql', scriptsDir));
+
+// FIX-GUARDA-19: a 20261222000600 semeia a v2 da classe 19 e a classe 20; o down/ dela roda antes do da 000360 (ordem inversa).
+const guarda19Down = read(new URL('down/20261222000600_f6_guarda_classes_19_20.sql', scriptsDir));
 
 const tenantId = randomUUID();
 const scope = { tenantId, companyId: randomUUID() };
@@ -142,10 +145,10 @@ describeWithDatabase('junção F5 onda 1: classe de guarda ordem_servico e LGPD 
     await admin.query('DELETE FROM public.tenants WHERE id::text = $1', [tenantId]);
   }
 
-  it('a classe ordem_servico (19) está na matriz, a validar, e não vence (sem ligado, com ligado e com trava); o app não muda a política', async () => {
+  it('a classe ordem_servico (19) está na matriz: v1 a validar guardada, v2 (5 anos) vigente, trava segura; o app não muda a política', async () => {
     const [policy] = await rows<Record<string, unknown>>(sql`
       SELECT class_number, version, rule, amount, follows_linked, extended_hold, after_period, value_origin, a_validar, validated_at
-        FROM public.privacy_retention_policies WHERE policy_class = 'ordem_servico'`);
+        FROM public.privacy_retention_policies WHERE policy_class = 'ordem_servico' AND version = 1`);
     expect(policy).toEqual({ class_number: 19, version: 1, rule: 'indeterminado', amount: null, follows_linked: false, extended_hold: true,
       after_period: 'a_definir', value_origin: 'proposta_tecnica', a_validar: true, validated_at: null });
     const [until] = await rows<{ alone: string | null; linked: string | null; held: string | null; titulo: string }>(sql`
@@ -153,12 +156,12 @@ describeWithDatabase('junção F5 onda 1: classe de guarda ordem_servico e LGPD 
              dz23_private.privacy_retention_until('ordem_servico', DATE '2015-01-10', ARRAY[DATE '2016-12-31'])::text AS linked,
              dz23_private.privacy_retention_until('ordem_servico', DATE '2015-01-10', NULL, true)::text AS held,
              dz23_private.privacy_retention_until('titulo', DATE '2020-06-15')::text AS titulo`);
-    expect(until).toEqual({ alone: null, linked: null, held: null, titulo: '2025-12-31' });
+    expect(until).toEqual({ alone: '2020-01-10', linked: '2020-01-10', held: null, titulo: '2025-12-31' });
     expect(await errorText(run((tx) => tx.execute(sql`UPDATE public.privacy_retention_policies SET rule = 'dias', amount = 1 WHERE policy_class = 'ordem_servico'`))))
       .toMatch(/permission denied/u);
     expect(await errorText(run((tx) => tx.execute(sql`INSERT INTO public.privacy_retention_policies (policy_class, class_number, version, title, reference_fact, rule, amount,
       follows_linked, extended_hold, legal_basis, after_period, value_origin, a_validar, created_by)
-      VALUES ('ordem_servico', 19, 2, 'x', 'x', 'indeterminado', NULL, false, true, 'x', 'a_definir', 'proposta_tecnica', true, 'app')`)))).toMatch(/permission denied/u);
+      VALUES ('ordem_servico', 19, 3, 'x', 'x', 'indeterminado', NULL, false, true, 'x', 'a_definir', 'proposta_tecnica', true, 'app')`)))).toMatch(/permission denied/u);
   });
 
   it('pedido do titular anonimiza o aceite da OS no MESMO COMMIT; o hash do aceite continua conferindo e a OS não muda', async () => {
@@ -216,22 +219,24 @@ describeWithDatabase('junção F5 onda 1: classe de guarda ordem_servico e LGPD 
   it('down/ da 000360 recusa com anexo de OS sob a classe; sem anexo tira a classe e a up volta (transação desfeita no fim)', async () => {
     expect(upSql).not.toBe('');
     const count = async () => Number((await admin.query<{ n: string }>('SELECT count(*)::text AS n FROM public.privacy_retention_policies')).rows[0]!.n);
-    expect(await count()).toBe(10);
+    expect(await count()).toBe(12);
     await admin.query('BEGIN');
     try {
       expect(await errorText(admin.query(downSql))).toMatch(/DZ23_F5_GUARDA_OS_DOWN_HAS_ROWS/u);
     } finally {
       await admin.query('ROLLBACK');
     }
-    expect(await count()).toBe(10);
+    expect(await count()).toBe(12);
     await admin.query('BEGIN');
     try {
       // Junção F5 onda 2: o agendamento da E2 (000400) aponta a OS (o TRUNCATE recusa); o down dela roda antes, nesta
       // transação desfeita.
-      expect(await undoLaterF5Migrations(admin, '000350')).toEqual(['20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql']);
+      expect(await undoLaterF5Migrations(admin, '000350')).toEqual(['20261228000100_r27_preco_e_tributos.sql', '20261213001050_f5_venda_origem_os.sql', '20261213000850_f5_os_pecas_mao_de_obra.sql', '20261213000400_f5_agenda.sql']);
       for (const table of OS_TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       await admin.query(`TRUNCATE ${OS_TABLES.map((table) => `public.${table}`).join(', ')}`);
       for (const table of OS_TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query(guarda19Down);
+      expect(await count()).toBe(10);
       await admin.query(downSql);
       expect(await count()).toBe(9);
       await admin.query('SAVEPOINT classe_some');
@@ -249,18 +254,25 @@ describeWithDatabase('junção F5 onda 1: classe de guarda ordem_servico e LGPD 
     }
   });
 
-  it('FIX-F5-O1: OS sem data do fato (não concluída) não vence e não estoura; as outras classes seguem exigindo a data', async () => {
-    const [until] = await rows<{ sem_data: string | null; fora: string | null }>(sql`
-      SELECT dz23_private.privacy_retention_until('ordem_servico', NULL)::text AS sem_data,
-             dz23_private.privacy_retention_until('ordem_servico', DATE '1800-01-01')::text AS fora`);
-    expect(until).toEqual({ sem_data: null, fora: null });
+  it('FIX-F5-O1: com a v1 vigente, OS sem data do fato não vence e não estoura; com prazo (v2 e as outras classes) a data é exigida', async () => {
+    await admin.query('BEGIN');
+    try {
+      await admin.query(guarda19Down);
+      const until = (await admin.query(`SELECT dz23_private.privacy_retention_until('ordem_servico', NULL)::text AS sem_data,
+        dz23_private.privacy_retention_until('ordem_servico', DATE '1800-01-01')::text AS fora`)).rows[0];
+      expect(until).toEqual({ sem_data: null, fora: null });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    // FIX-GUARDA-19: a v2 tem prazo; só se pergunta de OS fechada (a rotina ignora a que não tem fechamento registrado).
+    expect(await errorText(run((tx) => tx.execute(sql`SELECT dz23_private.privacy_retention_until('ordem_servico', NULL)`)))).toMatch(/PRIVACY_RETENTION_DATE_INVALID/u);
     expect(await errorText(run((tx) => tx.execute(sql`SELECT dz23_private.privacy_retention_until('titulo', NULL)`)))).toMatch(/PRIVACY_RETENTION_DATE_INVALID/u);
   });
 
   it('FIX-F5-O1: o down/ da 000360 recusa fora de transação explícita, sem mudar nada (gatilho de só-inserção segue ligado)', async () => {
     // FIX-F5-O2 (item 9): "fora de transação" = comando a comando (o marcador numa transação, o resto noutra), sem relógio.
     expect((await runDownStatementByStatement(admin, downSql)).message).toMatch(/DZ23_F5_GUARDA_OS_DOWN_NOT_IN_TRANSACTION/u);
-    expect(Number((await admin.query<{ n: string }>("SELECT count(*)::text AS n FROM public.privacy_retention_policies WHERE policy_class = 'ordem_servico'")).rows[0]!.n)).toBe(1);
+    expect(Number((await admin.query<{ n: string }>("SELECT count(*)::text AS n FROM public.privacy_retention_policies WHERE policy_class = 'ordem_servico'")).rows[0]!.n)).toBe(2);
     const trigger = await admin.query<{ enabled: string }>(
       "SELECT tgenabled AS enabled FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.privacy_retention_policies'::regclass AND tgname = 'trg_privacy_retention_policies_append_only'");
     expect(trigger.rows).toEqual([{ enabled: 'O' }]);

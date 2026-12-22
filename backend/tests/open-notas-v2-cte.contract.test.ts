@@ -50,23 +50,29 @@ describe('contrato v2: CT-e, CT-e OS e CT-e Simplificado contra o simulador 4680
     expect(document.legallyValid).toBe(false);
     expect(post?.path).toBe('/v2/cte/documentos');
     const body = post?.body as Tree;
-    expect(body.documento.ide.toma3).toEqual({ toma: '0' });
-    expect(body.documento.infCTeNorm.infDoc.infNFe).toHaveLength(2);
+    expect(body).toMatchObject({ papel_tomador: '0', valor_total: '1200.00', rntrc: '12345678' });
+    expect((body as unknown as { chaves_documentos: string[] }).chaves_documentos).toHaveLength(2);
     expect(body.calculo.id).toBe(document.calculationId);
     // A prestação fica "faturada" (nota viva) e não muda mais.
     harness.transport.repository.markLive({ tenantId: harness.transportCtx.tenantId, companyId: harness.transportCtx.companyId }, service.id);
     expect((await harness.services.get(harness.transportCtx, service.id)).status).toBe('faturada');
   });
 
-  it('CT-e OS → autorizada com chave modelo 67', async () => {
-    const { document, post } = await issue(osInput(), 'cteos');
+  it('CT-e OS de pessoas: o emissor exige o TAF e o fretamento, que o DZ23 não guarda → recusada antes de sair, com o motivo (R27-B0)', async () => {
+    const { document } = await issue(osInput(), 'cteos');
+    expect(document).toMatchObject({ status: 'erro_envio', rejection: { message: expect.stringContaining('fretamento') } });
+    expect(simulator.requests.some((request) => request.path === '/v2/cteos/documentos')).toBe(false);
+  });
+
+  it('CT-e OS de valores → autorizada com chave modelo 67', async () => {
+    const { document, post } = await issue(osInput({ osService: 'transporte_valores' }), 'cteos');
     expect(document.status).toBe('autorizada');
     expect(document.accessKey!.slice(20, 22)).toBe('67');
     expect(document.protocol).toMatch(/^\d{15}$/u);
     expect(post?.path).toBe('/v2/cteos/documentos');
     const body = post?.body as Tree;
-    expect(body.documento.infCTeNorm.infServico.xDescServ).toBe('Fretamento SINTETICO');
-    expect(body.documento.infCTeNorm.infCarga).toBeUndefined();
+    expect(body).toMatchObject({ descricao_servico: 'Fretamento SINTETICO', tipo_servico: '7' });
+    expect(body).not.toHaveProperty('carga');
   });
 
   it('CT-e Simplificado → autorizada (modelo 57, tpCTe 5, uma entrega por destinatário)', async () => {
@@ -75,9 +81,8 @@ describe('contrato v2: CT-e, CT-e OS e CT-e Simplificado contra o simulador 4680
     expect(document.accessKey!.slice(20, 22)).toBe('57');
     expect(post?.path).toBe('/v2/cte-simplificado/documentos');
     const body = post?.body as Tree;
-    expect(body.documento.ide.tpCTe).toBe('5');
-    expect(body.documento.det).toHaveLength(2);
-    expect(body.documento.total).toMatchObject({ vTPrest_cents: 90_001, vTRec_cents: 90_001 });
+    expect(body).toMatchObject({ tipo_cte: '5', valor_total: '900.01', valor_receber: '900.01' });
+    expect((body as unknown as { entregas: unknown[] }).entregas).toHaveLength(2);
   });
 
   it('...REJ → rejeitada com o motivo da autoridade', async () => {

@@ -21,6 +21,7 @@ export const fiscalKeys = {
   settingsEstablishments: (companyId: string) => ["fiscal", companyId, "settings", "establishments"] as const,
   certificateView: (companyId: string, establishmentId: string) => ["fiscal", companyId, "settings", "certificate", establishmentId] as const,
   profile: (companyId: string, establishmentId: string, on: string) => ["fiscal", companyId, "settings", "profile", establishmentId, on] as const,
+  releaseStatus: (companyId: string, establishmentId: string, on: string, option: string | null) => ["fiscal", companyId, "settings", "release", establishmentId, on, option] as const,
   operationRules: (companyId: string, on: string) => ["fiscal", companyId, "settings", "operation-rules", on] as const,
   deliverySettings: (companyId: string, establishmentId: string) => ["fiscal", companyId, "settings", "delivery", establishmentId] as const,
   // F4-H2: emissão automática, as pendências dela (também o aviso do sino) e as regras tributárias da empresa.

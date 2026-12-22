@@ -21,7 +21,7 @@ import { createLocation, createProduct, manualEntry } from "./helpers/f5-cadastr
 import { localInput, newServiceOrder, pick, schedule } from "./helpers/f5-os";
 import { CUSTOMER_NAME, createCompanyCustomer, createService, saleDialog } from "./helpers/f4-comercio";
 import { RULES_CENARIO_3, configureFiscal, connectSecrets } from "./helpers/f4-fiscal-setup";
-import { SIMULATION_SEAL, confirmIssue, previewDialog } from "./helpers/f4-notas";
+import { SIMULATION_SEAL, confirmIssue, expectIssueRefused, previewDialog } from "./helpers/f4-notas";
 
 /**
  * F5-J2 passo 4 — "OS → agenda → peças/mão de obra → cobrança → documento fiscal" (GOAL §11), tudo local e de verdade.
@@ -30,8 +30,9 @@ import { SIMULATION_SEAL, confirmIssue, previewDialog } from "./helpers/f4-notas
  * o técnico Lucas às 09:00 de amanhã; outro agendamento do Lucas às 09:30 (outra OS) é recusado com a mensagem do conflito. O técnico,
  * no celular (390 px), inicia a execução (a peça fica reservada), faz o checklist, tira 1 foto, aponta 95 min de mão de obra e colhe o
  * aceite: a alternativa por teclado ("Digitar nome como aceite") funciona e o cliente assina na tela. O aceite conclui a OS e consome a
- * peça pelo custo médio. A dona fatura → venda de origem OS + conta a receber; "Emitir nota" na venda → NFS-e (simulação) para o
- * serviço e a mão de obra e NF-e para a peça; a OS mostra "Faturada" com o link da venda.
+ * peça pelo custo médio. A dona fatura → venda de origem OS + conta a receber; "Emitir nota" na venda → NF-e para a peça; a NFS-e da
+ * prefeitura do serviço e da mão de obra não tem emissor (JUNCAO-R27-W1, medido no emissor de verdade): a tela diz para emitir no site da
+ * prefeitura e nada sai; a OS mostra "Faturada" com o link da venda.
  *
  * Valores (centavos): P1 entra 10 un por 100 000 (médio R$ 100,00) → a peça consumida sai por 10 000 → 9 un / 90 000. OS: peça
  * 15 000 + serviço 8 000 + mão de obra 95 min × R$ 120,00/h = 19 000 → total 42 000 (conta a receber 42 000).
@@ -54,7 +55,7 @@ async function stockOf(page: Page, company: F5Company, sku: string) {
   return rows[0] ?? null;
 }
 
-test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento → NFS-e e NF-e", () => {
+test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento → NF-e e o aviso da NFS-e", () => {
   test.skip(!F5_ENABLED, F5_SKIP_REASON);
 
   test("OS agendada sem conflito, executada pelo técnico no celular, aceite na tela, peça pelo custo médio, faturada e com as notas", async ({ browser, page: probe }, testInfo) => {
@@ -169,6 +170,7 @@ test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento →
     });
 
     let saleUrl = "";
+    let serviceNote = "";
     await test.step("dona fatura: venda de origem OS + conta a receber de R$ 420,00", async () => {
       await owner.goto(orderUrl);
       await owner.getByRole("button", { name: "Faturar" }).click();
@@ -190,7 +192,7 @@ test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento →
       expect(receivable).toEqual([{ total: "42000", origin: expect.any(String) }]);
     });
 
-    await test.step("\"Emitir nota\" na venda: NFS-e (simulação) dos serviços e NF-e da peça; a OS mostra \"Faturada\" com o link", async () => {
+    await test.step("\"Emitir nota\" na venda: a NFS-e da prefeitura avisa o que fazer e não sai; a NF-e da peça sai; a OS mostra \"Faturada\" com o link", async () => {
       await owner.goto(saleUrl);
       const sale = owner.getByRole("dialog", { name: /^Venda nº \d+$/u });
       await expect(sale).toBeVisible();
@@ -202,8 +204,9 @@ test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento →
       await model.selectOption({ label: "NFS-e — serviços (prefeitura)" });
       const nfse = previewDialog(owner, "NFS-e");
       await expect(nfse).toContainText(SIMULATION_SEAL);
-      await confirmIssue(owner, nfse);
-      await nfse.getByRole("button", { name: "Fechar" }).first().click();
+      await expect(nfse.getByRole("note").filter({ hasText: "A NFS-e municipal ainda não tem emissor" })).toContainText("emita no site da prefeitura");
+      serviceNote = await expectIssueRefused(owner, null, nfse, /NFS-e municipal ainda não tem emissor/u);
+      expect(serviceNote).toContain("emita no site da prefeitura");
       await owner.goto(saleUrl);
       await owner.getByRole("dialog", { name: /^Venda nº \d+$/u }).getByRole("button", { name: "Emitir nota dos produtos" }).click();
       const nfe = previewDialog(owner, "NF-e");
@@ -215,14 +218,14 @@ test.describe("F5-J2 OS → agenda → peças e mão de obra → faturamento →
       await expect(owner.getByRole("region", { name: "Faturamento" }).or(owner.locator("section").filter({ hasText: "Faturamento" })).first()
         .getByRole("link", { name: /^Ver a venda \d+ e a nota$/u })).toBeVisible();
       const notes = await dbSelect<{ type: string; status: string }>(owner, company, "SELECT type, canonical_status AS status FROM public.fiscal_documents ORDER BY type");
-      // F5-J2D (triagem T9 a): o tipo E a situação gravada no banco (a tela já mostrou "Autorizada" nas duas).
-      expect(notes).toEqual([{ type: "nfe", status: "autorizada" }, { type: "nfse", status: "autorizada" }]);
+      // F5-J2D (triagem T9 a): o tipo E a situação gravada no banco. A NFS-e não saiu: nenhuma nota de serviço fica como autorizada.
+      expect(notes).toEqual([{ type: "nfe", status: "autorizada" }]);
     });
 
     const logs = await expectCleanLogs(owner, company);
     const closed = await closeActors([dono, tecnico], testInfo, company, "os");
     await saveEvidence(testInfo, "os-agenda-cobranca-nota", closed.files, {
-      os: orderNumber, totalCentavos: 42_000, maoDeObra: { minutos: 95, centavos: 19_000 }, pecaConsumida: { qtyMilli: 1_000, centavos: 10_000 },
+      os: orderNumber, totalCentavos: 42_000, maoDeObra: { minutos: 95, centavos: 19_000 }, notaDoServico: { modelo: "nfse", naoSaiu: serviceNote }, pecaConsumida: { qtyMilli: 1_000, centavos: 10_000 },
       estoqueP1: "9 un / 90 000", logs: { linhas: logs.secrets.linhas }, ...closed.summary,
     });
   });

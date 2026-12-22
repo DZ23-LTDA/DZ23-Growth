@@ -10,11 +10,12 @@
 import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli, quantityToDecimalString } from '../../../../shared/src/quantity.js';
-import { companyTimeZoneSql } from '../../companies/business-time-zone.js';
+import { companyTimeZoneSql, readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { createPostgresServiceOrderExecution } from '../execution/postgres-execution.js';
 import { SERVICE_ORDER_STATUSES } from '../service-order.types.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { BusinessTimeZoneSource } from '../../companies/business-time-zone.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type {
   ChecklistItemType,
@@ -120,7 +121,8 @@ export interface AttachmentRow {
   mimeType: ServiceOrderPhotoMimeType;
   sha256: string;
   sizeBytes: number;
-  objectKey: string;
+  /** FIX-PEND-88: nulo depois do expurgo ao fim da guarda (5 anos depois do fechamento da OS): o arquivo não existe mais. */
+  objectKey: string | null;
   createdBy: string;
   createdAt: string;
   removedAt: string | null;
@@ -155,7 +157,8 @@ export interface OrderListResult {
   counts: Record<ServiceOrderStatus, number>;
 }
 
-export interface ServiceOrderRepository<Tx> {
+/** `businessTimeZone` (FUSO-EMPRESA): o fuso da empresa na transação da OS, sem trava (mão de obra e faturamento). */
+export interface ServiceOrderRepository<Tx> extends BusinessTimeZoneSource<Tx> {
   findRequest(tx: Tx, scope: ServiceOrderScope, keyHash: string): Promise<RequestRow | null>;
   /** Grava a chave da requisição; a chave repetida estoura a unicidade (o serviço refaz e cai no replay). */
   insertRequest(tx: Tx, scope: ServiceOrderScope, row: RequestRow): Promise<void>;
@@ -305,7 +308,7 @@ type ItemDbRow = {
 };
 
 type AttachmentDbRow = {
-  id: string; service_order_id: string; kind: string; mime_type: string; sha256: string; size_bytes: string; object_key: string; created_by: string;
+  id: string; service_order_id: string; kind: string; mime_type: string; sha256: string; size_bytes: string; object_key: string | null; created_by: string;
   created_at: string; removed_at: string | null; removed_by: string | null;
 };
 
@@ -326,6 +329,10 @@ type AnswerDbRow = {
 };
 
 export class PostgresServiceOrderRepository implements ServiceOrderRepository<DatabaseTransaction> {
+  async businessTimeZone(tx: DatabaseTransaction, scope: ServiceOrderScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
+  }
+
   private async rows<T>(tx: DatabaseTransaction, query: SQL): Promise<T[]> {
     return (await tx.execute(query)).rows as T[];
   }

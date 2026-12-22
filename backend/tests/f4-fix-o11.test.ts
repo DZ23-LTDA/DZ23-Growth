@@ -17,7 +17,7 @@ import type { FiscalProviderRuntime } from '../api/src/fiscal/providers/runtime.
 
 /*
  * F4-FIX-O11: o portão do RNTRC (CT-e e MDF-e de prestador) mede o que o emissor ESCOLHIDO vai de fato usar (dados SINTETICOS).
- *   - open_notas_br (ou emissor desconhecido): só o cofre do open_notas_br (ONB-073), como antes;
+ *   - open_notas_br (ou emissor desconhecido): o cadastro do DZ23, que vai no pedido (JUNCAO-R27-W1), ou o cofre que ele declarar (ONB-073);
  *   - Focus: o cadastro do DZ23 por estabelecimento OU o RNTRC guardado na conexão da Focus (a mesma ordem do roteador ao
  *     montar o corpo); o cofre do open_notas_br NÃO conta (a Focus não o lê).
  *   (a) Focus + cofre vazio + cadastro vazio + RNTRC só na conexão da Focus → passa (antes recusava);
@@ -36,7 +36,8 @@ describe('FIX-O11: rntrcSatisfied mede a fonte do emissor escolhido', () => {
   it.each([
     // [emissor, cofre do open_notas_br, cadastro do DZ23, conexão da Focus, passa?]
     ['open_notas_br', true, false, false, true],
-    ['open_notas_br', false, true, true, false],
+    ['open_notas_br', false, true, false, true],
+    ['open_notas_br', false, false, true, false],
     ['focus_nfe', true, false, false, false],
     ['focus_nfe', false, true, false, true],
     ['focus_nfe', false, false, true, true],
@@ -84,14 +85,16 @@ describe('FIX-O11: CT-e — portão pelo emissor escolhido', () => {
     expect(focus.focusConnectionHasRntrc).not.toHaveBeenCalled();
   });
 
-  it('open_notas_br: só o cofre vale; a conexão da Focus nunca é perguntada nem conta', async () => {
+  it('open_notas_br: vale o cadastro ou o cofre (JUNCAO-R27-W1); a conexão da Focus nunca é perguntada nem conta', async () => {
     const open = choice('open_notas_br', true);
     expect(await compose(await originWith({ rntrcConfigured: true }), open)).toBe('ok');
-    expect(await compose(await originWith({ rntrcConfigured: false, rntrcRegistered: true }), open)).toBe('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
+    expect(await compose(await originWith({ rntrcConfigured: false, rntrcRegistered: true }), open)).toBe('ok');
+    expect(await compose(await originWith({ rntrcConfigured: false }), open)).toBe('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
     expect(open.focusConnectionHasRntrc).not.toHaveBeenCalled();
     // Sem saber o emissor: vale o padrão (open_notas_br).
     expect(await compose(await originWith({ rntrcConfigured: true }))).toBe('ok');
-    expect(await compose(await originWith({ rntrcConfigured: false, rntrcRegistered: true }))).toBe('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
+    expect(await compose(await originWith({ rntrcConfigured: false, rntrcRegistered: true }))).toBe('ok');
+    expect(await compose(await originWith({ rntrcConfigured: false }))).toBe('FISCAL_TRANSPORT_RNTRC_NOT_CONFIGURED');
   });
 });
 

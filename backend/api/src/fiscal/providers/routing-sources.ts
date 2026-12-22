@@ -76,6 +76,7 @@ export interface RoutingEstablishmentRow {
   active: boolean;
   isHeadOffice: boolean;
   timeZone: string;
+  uf?: string | null;
 }
 
 export interface EstablishmentRowsSource {
@@ -96,7 +97,8 @@ export interface FiscalEstablishmentsSource extends FiscalRoutingEstablishments 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 export function establishmentsFromBackend(backend: EstablishmentRowsSource): FiscalEstablishmentsSource {
-  const view = (row: RoutingEstablishmentRow) => ({ id: row.id, cnpj: row.cnpj, active: row.active, timeZone: row.timeZone, isHeadOffice: row.isHeadOffice });
+  const view = (row: RoutingEstablishmentRow) => ({ id: row.id, cnpj: row.cnpj, active: row.active, timeZone: row.timeZone, isHeadOffice: row.isHeadOffice,
+    ...(row.uf ? { uf: row.uf } : {}) });
   const list = (scope: FiscalRoutingScope) => backend.transaction(scope, (tx) => backend.repository.list(tx, scope));
   return {
     async find(scope, establishmentId) {

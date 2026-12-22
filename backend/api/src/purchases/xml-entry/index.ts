@@ -8,8 +8,8 @@ export { MAX_XML_ITEMS, purchaseUnitOf, readNfeItems, xmlMoneyCents } from './xm
 export type { XmlDocumentFacts, XmlHeader, XmlItem, XmlLot, XmlReadResult } from './xml-items.js';
 export { DEFAULT_FACTOR4, linkKey, orderLineFor, skuKey, suggestMatch } from './item-matching.js';
 export type { MatchCandidates, MatchOrderLine, MatchReason, MatchSuggestion, SavedLink } from './item-matching.js';
-export { buildXmlLines, xmlItemCosts, xmlLineId, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
-export type { XmlEntryLine, XmlLineChoice, XmlPreviewHashInput } from './xml-entry-lines.js';
+export { buildXmlLines, xmlItemCosts, xmlItemCredits, xmlLineId, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
+export type { XmlCostItem, XmlEntryLine, XmlLineChoice, XmlPreviewHashInput } from './xml-entry-lines.js';
 export {
   InMemoryReceivedDocuments, MAX_RECEIVED_XML_BYTES, PostgresReceivedDocumentReader, sha256Hex, storageXmlStore, verifiedXml,
 } from './received-document.reader.js';

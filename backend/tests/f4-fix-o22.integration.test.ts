@@ -14,6 +14,7 @@ import { validEnv } from './helpers/env.js';
 import { cancelledConsult } from './helpers/fiscal-cancellation-fakes.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver, syntheticOriginKind } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { eventoPublico } from './helpers/open-notas-contrato.js';
 
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -46,7 +47,7 @@ describeWithDatabase('F4-FIX-O22: chave do evento de cancelamento no PostgreSQL'
   const posted: string[] = [];
   /** Resposta do POST do evento (padrão: "processando" — sem prova, a nota fica pendente). */
   let postReply: Record<string, unknown> = { tipo: 'cancelamento', estado: 'processando' };
-  let eventos: unknown[] = [];
+  let eventos: Array<Record<string, unknown>> = [];
 
   beforeAll(async () => {
     await admin.connect();
@@ -70,7 +71,8 @@ describeWithDatabase('F4-FIX-O22: chave do evento de cancelamento no PostgreSQL'
       }
       if (request.method === 'GET' && /\/v2\/nfe\/documentos\/[^/]+\/eventos$/u.test(path)) {
         response.writeHead(200);
-        response.end(JSON.stringify({ eventos }));
+        // R27-B0: no contrato publicado a lista é um arranjo puro de eventos.
+        response.end(JSON.stringify(eventos.map(eventoPublico)));
         return;
       }
       if (request.method === 'GET' && /\/v2\/nfe\/documentos\/[^/]+$/u.test(path)) {

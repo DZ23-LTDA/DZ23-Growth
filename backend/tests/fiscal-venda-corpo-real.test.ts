@@ -67,28 +67,28 @@ describe('venda → NF-e/NFS-e com o corpo real traduzido (open_notas_br v2, sim
     const issued = await h.service.issue(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe', previewHash, idempotencyKey: KEY('nfe') });
     expect(issued.document).toMatchObject({ type: 'nfe', status: 'autorizada', environment: 'simulacao', totals: { documentCents: 150000 } });
     const received = lastPost(simulator.requests, '/v2/nfe/documentos');
-    expect(received.emitente).toMatchObject({ CNPJ: CNPJ_MATRIZ, IE: '110042490114', CRT: expect.any(String), enderEmit: { cMun: '3550308', UF: 'SP' } });
-    expect(received.documento.ide).toMatchObject({ mod: '55', finNFe: '1', tpNF: '1', idDest: '1', natOp: 'Venda de mercadoria SINTETICO' });
-    expect(received.documento.dest).toMatchObject({ CNPJ: '11222333000181', IE: '110042490114', indIEDest: '1', enderDest: { cMun: '3550308', UF: 'SP' } });
-    expect(received.documento.det.map((item: Json) => [item.prod.cProd, item.prod.uCom, item.imposto.ICMS.ICMS00?.vICMS_cents]))
-      .toEqual([['MESA', 'UN', 18000], ['CAD', 'UN', 9000]]);
-    expect(received.documento.total.ICMSTot.vNF_cents).toBe(150000);
-    expect(received.documento.pag.detPag.reduce((sum: number, item: Json) => sum + item.vPag_cents, 0)).toBe(150000);
+    // R27-B0: o corpo é o do contrato publicado pelo emissor.
+    expect(received.emitente).toMatchObject({ cnpj: CNPJ_MATRIZ, ie: '110042490114', crt: expect.any(String), codigo_municipio: '3550308', municipio: 'São Paulo', uf: 'SP' });
+    expect(received).toMatchObject({ finNFe: '1', tpNF: '1', idDest: '1', natOp: 'Venda de mercadoria SINTETICO' });
+    expect(received.destinatario).toMatchObject({ documento: '11222333000181', IE: '110042490114', indIEDest: '1', codigo_municipio: '3550308', uf: 'SP' });
+    expect(received.itens.map((item: Json) => [item.cProd, item.uCom, item.ICMS.vICMS_cents])).toEqual([['MESA', 'UN', 18000], ['CAD', 'UN', 9000]]);
+    expect(received.total.vNF_cents).toBe(150000);
+    expect(received.pag.detPag.reduce((sum: number, item: Json) => sum + item.vPag_cents, 0)).toBe(150000);
   });
 
-  it('venda mista: a NF-e leva só os produtos; a NFS-e (sem o código nacional do serviço no DZ23) é recusada antes de sair, com o motivo', async () => {
+  it('venda mista: a NF-e leva só os produtos; a NFS-e municipal (sem emissor no contrato publicado) é recusada antes de sair, com o motivo', async () => {
     const h = await harnessWith(resolverFor(new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulator.url }), ONB_KEY));
     // Sem regra escolhida na venda: a ÚNICA regra vigente de cada modelo.
     const sale = await h.sale([{ itemId: h.mesa.id, quantity: '1', unitPriceCents: 100000 }, { itemId: h.suporte.id, quantity: '1', unitPriceCents: 150000 }]);
     const nfe = await h.service.preview(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe' });
     const issuedNfe = await h.service.issue(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe', previewHash: nfe.previewHash, idempotencyKey: KEY('mista-nfe') });
     expect(issuedNfe.document.status).toBe('autorizada');
-    expect(lastPost(simulator.requests, '/v2/nfe/documentos').documento.det).toHaveLength(1);
+    expect(lastPost(simulator.requests, '/v2/nfe/documentos').itens).toHaveLength(1);
     const posts = simulator.requests.filter((request) => request.method === 'POST').length;
     const nfse = await h.service.preview(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfse' });
     const issuedNfse = await h.service.issue(h.actor(), { kind: 'venda', id: sale.id }, { type: 'nfse', previewHash: nfse.previewHash, idempotencyKey: KEY('mista-nfse') });
-    expect(issuedNfse.document).toMatchObject({ type: 'nfse', status: 'erro_envio', rejection: { code: 'FISCAL_PROVIDER_REJECTED',
-      message: expect.stringContaining('FISCAL_TRANSLATION_DATA_MISSING') } });
+    expect(issuedNfse.document).toMatchObject({ type: 'nfse', status: 'erro_envio', rejection: { code: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE',
+      message: expect.stringContaining('NFS-e municipal ainda não tem emissor') } });
     expect(simulator.requests.filter((request) => request.method === 'POST')).toHaveLength(posts);
   });
 });

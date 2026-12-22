@@ -158,6 +158,14 @@ import { registerInventoryProductionRoutes, type InventoryProductionPluginDepend
 import { registerPurchaseXmlEntryRoutes, type PurchaseXmlEntryPluginDependencies } from './plugins/purchases-xml-entry.js';
 import { registerPosV2SalesRoutes, type PosV2SalesPluginDependencies } from './plugins/pos-v2-sales.js';
 import { registerInventoryAnalyticsRoutes, type InventoryAnalyticsPluginDependencies } from './plugins/inventory-analytics.js';
+import { registerReportsLibraryRoutes, type ReportsLibraryPluginDependencies } from './plugins/reports-library.js';
+import { registerOperationalSummaryRoutes, type OperationalSummaryPluginDependencies } from './plugins/reports-operational-summary.js';
+import { DATASET_WORKSPACE_MODULE, registerReportsBuilderRoutes, type ReportsBuilderPluginDependencies } from './plugins/reports-builder.js';
+import { registerReportsExportsRoutes, type ReportsExportsPluginDependencies } from './plugins/reports-exports.js';
+import { registerReportsSchedulesRoutes, type ReportsSchedulesPluginDependencies } from './plugins/reports-schedules.js';
+import { registerCustomerHealthRoutes, type CustomerHealthPluginDependencies } from './plugins/customer-health.js';
+import { definitionExportResolver } from './reports/builder/definition-export.js';
+import { postgresDefinitionsRepository } from './reports/views/index.js';
 import { registerPurchasePayablesRoutes, type PurchasePayablesPluginDependencies } from './plugins/purchases-payables.js';
 import { postgresPurchaseReceiptEffects } from './purchases/payables/index.js';
 import { registerServiceOrderExecutionRoutes, type ServiceOrderExecutionPluginDependencies } from './plugins/service-orders-execution.js';
@@ -481,6 +489,18 @@ export async function buildApp(
   posOverview: PosOverviewPluginDependencies = {},
   // F5-R1: relatório de vendas do caixa calculado no servidor (totais, cancelamentos, forma de pagamento, vendedor, produto e CSV). App de teste: leitor falso neutro. Padrão: Postgres.
   posReports: PosReportsPluginDependencies = {},
+  // F6-B2: biblioteca de relatórios e catálogo de métricas (só leitura). App de teste: biblioteca de teste e transação em memória. Padrão: Postgres.
+  reportsLibrary: ReportsLibraryPluginDependencies = {},
+  // F6-I1: resumo operacional dos Relatórios calculado no servidor (só leitura). App de teste: leitor e transação do teste. Padrão: Postgres.
+  reportsOperationalSummary: OperationalSummaryPluginDependencies = {},
+  // F6-D1: construtor, definições versionadas e visões salvas. App de teste: repositórios em memória. Padrão: Postgres.
+  reportsBuilder: ReportsBuilderPluginDependencies = {},
+  // F6-D2: exportação de relatórios (na hora, em segundo plano e download conferido). App de teste: pedidos em memória. Padrão: Postgres + app.storage.
+  reportsExports: ReportsExportsPluginDependencies = {},
+  // F6-E1: envios agendados de relatórios. App de teste: agendamentos em memória. Padrão: Postgres.
+  reportsSchedules: ReportsSchedulesPluginDependencies = {},
+  // F6-I2: saúde do cliente calculada no servidor (só leitura, Estimativa). App de teste: leitor e transação do teste. Padrão: Postgres.
+  customerHealth: CustomerHealthPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -922,6 +942,29 @@ export async function buildApp(
   await registerInventoryProductionRoutes(app, inventoryProduction);
   // F5 onda 5 (junção): indicadores de estoque (B7), leitura do razão v2 numa transação REPEATABLE READ READ ONLY.
   await registerInventoryAnalyticsRoutes(app, inventoryAnalytics);
+  await registerReportsLibraryRoutes(app, reportsLibrary);
+  await registerOperationalSummaryRoutes(app, reportsOperationalSummary);
+  await registerCustomerHealthRoutes(app, customerHealth);
+  await registerReportsBuilderRoutes(app, reportsBuilder);
+  // F6-D2 J13 (JUNCAO-W4): o relatório personalizado da D1 como fonte da exportação, lido no MESMO repositório de definições do
+  // construtor (Postgres em produção; o de memória no app de teste). O teste pode trocar o resolvedor por `reportsExports.definitions`.
+  await registerReportsExportsRoutes(app, {
+    definitions: definitionExportResolver({
+      repository: reportsBuilder.definitions ?? postgresDefinitionsRepository(app.database),
+      workspaceModuleOf: (dataset) => DATASET_WORKSPACE_MODULE[dataset.module],
+      ...(reportsBuilder.datasets ? { datasets: reportsBuilder.datasets } : {}),
+    }),
+    ...reportsExports,
+  });
+  // F6-E1: o relatório personalizado vem do mesmo repositório de definições do construtor.
+  await registerReportsSchedulesRoutes(app, {
+    definitions: definitionExportResolver({
+      repository: reportsBuilder.definitions ?? postgresDefinitionsRepository(app.database),
+      workspaceModuleOf: (dataset) => DATASET_WORKSPACE_MODULE[dataset.module],
+      ...(reportsBuilder.datasets ? { datasets: reportsBuilder.datasets } : {}),
+    }),
+    ...reportsSchedules,
+  });
   await registerPurchaseOrdersRoutes(app, purchases);
   await registerPurchaseQuotationsRoutes(app, purchases);
   // F5 onda 5 (junção): a conta a pagar e o último custo (C4) nascem no confirm da C2 e da C3 pela MESMA porta, na mesma

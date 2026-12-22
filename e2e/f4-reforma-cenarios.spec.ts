@@ -12,7 +12,6 @@ import {
   isoDay,
   login,
   openRoute,
-  runFiscalWorker,
   saveEvidence,
   selectByText,
   startTrace,
@@ -23,7 +22,7 @@ import {
 } from "./helpers/f4-aceite";
 import { CUSTOMER_NAME, MESA, createMesaSale, createSalesFixtures, saleDialog } from "./helpers/f4-comercio";
 import { SETTINGS_PATH, configureFiscal, connectSecrets } from "./helpers/f4-fiscal-setup";
-import { confirmIssue, noteField, openNote, previewDialog, receiveSaleInstallment } from "./helpers/f4-notas";
+import { confirmIssue, noteField, openNote, previewDialog, receiveSaleInstallment, runAutoIssuePastSettlement } from "./helpers/f4-notas";
 
 /**
  * F4-J2 passo 5 — Reforma Tributária (E2E-19, parte F4), com o catálogo oficial carregado pelos scripts do projeto:
@@ -128,7 +127,7 @@ test.describe("F4-J2 Reforma: 2026 com fonte, 2027 aguardando ato oficial, 23h30
       await page.keyboard.press("Escape");
       const id = await saleId(page, company, number);
       await receiveSaleInstallment(page, isMobile, number);
-      await runFiscalWorker(page, company, "emissao-automatica", EMITTED_AT_2330);
+      await runAutoIssuePastSettlement(page, company, () => EMITTED_AT_2330);
       const notes = await dbSelect<{ id: string; fact_date: string; canonical_status: string }>(page, company,
         "SELECT id, to_char(fact_date, 'YYYY-MM-DD') AS fact_date, canonical_status FROM public.fiscal_documents WHERE origin_kind = 'venda' AND origin_id = $1", [id]);
       expect(notes).toHaveLength(1);

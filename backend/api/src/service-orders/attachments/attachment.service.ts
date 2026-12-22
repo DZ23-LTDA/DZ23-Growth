@@ -10,6 +10,9 @@
  * Guarda: a foto está sob guarda quando a OS saiu da edição (aguardando aceite em diante) ou já tem aceite — apagar → 409
  * DOCUMENT_UNDER_LEGAL_RETENTION (o banco recusa também). Antes disso, apagar marca a remoção e apaga o objeto depois do
  * COMMIT (o objeto não faz parte de nenhum aceite).
+ *
+ * FIX-PEND-88: 5 anos depois do fechamento da OS a rotina `expurgo-midia-os` apaga o arquivo e o caminho (`objectKey` nulo); o link
+ * de download desse anexo devolve 404, como o inexistente.
  */
 import { createHash } from 'node:crypto';
 
@@ -130,8 +133,9 @@ export class ServiceOrderAttachmentService<Tx> {
     const attachment = await this.core.transaction(ctx, async (tx) => {
       const order = await this.core.loadVisible(tx, ctx, orderId, false);
       const row = await this.repository.findAttachment(tx, ctx, order.id, attachmentId);
-      if (!row || row.removedAt !== null) throw new ServiceOrderError('SERVICE_ORDER_ATTACHMENT_NOT_FOUND');
-      return row;
+      // FIX-PEND-88: arquivo apagado ao fim da guarda (sem caminho) → 404, igual ao inexistente.
+      if (!row || row.removedAt !== null || row.objectKey === null) throw new ServiceOrderError('SERVICE_ORDER_ATTACHMENT_NOT_FOUND');
+      return { ...row, objectKey: row.objectKey };
     });
     let url: string;
     try {

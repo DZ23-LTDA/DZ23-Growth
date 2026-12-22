@@ -23,7 +23,7 @@
  * `useFiscalRecheckProviders(() => router)` no worker).
  */
 import { DOCUMENT_KINDS } from './fiscal-provider.port.js';
-import { ProviderError } from './provider-errors.js';
+import { NFSE_MUNICIPAL_SEM_EMISSOR, ProviderError } from './provider-errors.js';
 
 import type { EmitterDeclaration } from './capability-error-code.js';
 import type {
@@ -53,6 +53,8 @@ export interface FiscalRoutingEstablishment {
   id: string;
   cnpj: string;
   active: boolean;
+  /** R27-B0: UF do cadastro (o open_notas_br a exige na inutilização). */
+  uf?: string | null;
 }
 
 export interface FiscalRoutingEstablishments {
@@ -185,17 +187,19 @@ export function createFiscalProviderRouter(deps: FiscalProviderRouterDeps): Fisc
     companyId: scope.companyId,
     establishmentId: establishment.id,
     emitterCnpj: establishment.cnpj,
+    ...(establishment.uf ? { emitterUf: establishment.uf } : {}),
     environment,
     credential,
   });
   // FIX-O9 (item 10): a Focus põe o RNTRC do emitente no corpo; o do cadastro do estabelecimento vence o da conexão.
+  // R27-B0: o contrato publicado do open_notas_br também recebe o RNTRC no pedido: o do cadastro vai na credencial dos dois emissores.
   // FIX-O10 (3): só os modelos de transporte leem o cadastro (NF-e, NFC-e, NFS-e etc. não dependem dele); erro na leitura
   // PROPAGA (falha fechada): nunca emitir CT-e/MDF-e com o RNTRC da conexão porque o do estabelecimento não pôde ser lido.
   // FIX-O11: o portão do CT-e/MDF-e (`rntrcSatisfied`) mede a Focus por esta MESMA ordem (cadastro, depois a conexão).
   const withCarrier = async (
-    scope: FiscalRoutingScope, providerId: FiscalProviderId, type: DocumentKind, establishmentId: string, credential: ProviderCredential,
+    scope: FiscalRoutingScope, type: DocumentKind, establishmentId: string, credential: ProviderCredential,
   ): Promise<ProviderCredential> => {
-    if (providerId !== 'focus_nfe' || !deps.carrier || !CARRIER_RNTRC_KINDS.has(type)) return credential;
+    if (!deps.carrier || !CARRIER_RNTRC_KINDS.has(type)) return credential;
     const rntrc = await deps.carrier.rntrc(scope, establishmentId);
     return rntrc ? { ...credential, registrations: { ...(credential.registrations ?? {}), rntrc } } : credential;
   };
@@ -217,13 +221,14 @@ export function createFiscalProviderRouter(deps: FiscalProviderRouterDeps): Fisc
         throw new ProviderError('FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE', {
           message: providerId === 'focus_nfe'
             ? `A ${PROVIDER_LABEL.focus_nfe} não emite o modelo "${input.type}": ele só sai pelo emissor fiscal (open_notas_br). Nada foi enviado; em Configurações fiscais, tire este modelo da lista da Focus NFe (ou desligue a ponte) para emiti-lo pelo open_notas_br.`
+            : input.type === 'nfse' ? NFSE_MUNICIPAL_SEM_EMISSOR
             : `O ${PROVIDER_LABEL.open_notas_br} não oferece o modelo "${input.type}" para esta empresa. Nada foi enviado.`,
         });
       }
       const credential = await deps.connections.credential(scope, providerId);
       if (!credential) throw notConnected(providerId, 'emitir');
       const environment: FiscalEnvironment = deps.providers.isSimulator(providerId) ? 'simulacao' : profile.emissionEnvironment;
-      return { client, providerId, environment, context: context(scope, establishment, environment, await withCarrier(scope, providerId, input.type, establishment.id, credential)) };
+      return { client, providerId, environment, context: context(scope, establishment, environment, await withCarrier(scope, input.type, establishment.id, credential)) };
     },
 
     async forDocument(scope, doc) {
@@ -244,7 +249,7 @@ export function createFiscalProviderRouter(deps: FiscalProviderRouterDeps): Fisc
       if (!credential) throw notConnected(doc.providerId, 'consultar');
       return {
         client, providerId: doc.providerId, environment: doc.environment,
-        context: context(scope, establishment, doc.environment, await withCarrier(scope, doc.providerId, doc.type, establishment.id, credential)),
+        context: context(scope, establishment, doc.environment, await withCarrier(scope, doc.type, establishment.id, credential)),
       };
     },
   };

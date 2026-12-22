@@ -5,10 +5,10 @@ import { FocusProviderAdapter } from '../api/src/fiscal/providers/focus/focus-pr
 import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/v2/client.js';
 import { OPEN_NOTAS_V2_MODELS } from '../api/src/fiscal/providers/open-notas/v2/models/index.js';
 import { startOpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
-import { conferirReferencias } from '../scripts/simuladores/open-notas/referencias.js';
-import { modeloPorRota } from '../scripts/simuladores/open-notas/modelos/index.js';
+import { toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/index.js';
 import { CNPJ_SINTETICO, chave44Sintetica, documentoV2 } from './fixtures/open-notas/documentos-v2.js';
 import { SINTETICO_CONNECTION_REF, SINTETICO_EST } from './helpers/fiscal-issuance-fakes.js';
+import { corpoPublico, simuladorConfere } from './helpers/open-notas-contrato.js';
 
 import type { OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
 import type { ProviderContext } from '../api/src/fiscal/providers/index.js';
@@ -72,15 +72,15 @@ describe('F4-E4: open_notas_br (adaptador e simulador)', () => {
     expect(() => OPEN_NOTAS_V2_MODELS.nfe!.build(documentoV2('nfe'))).not.toThrow();
   });
 
-  it('simulador recusa devolução sem referência e finalidade num modelo que não oferece', () => {
-    const nfe = modeloPorRota('nfe')!;
-    const nfce = modeloPorRota('nfce')!;
-    expect(() => conferirReferencias(nfe, { ide: { finNFe: '4' } })).toThrow(expect.objectContaining({ codigo: 'REFERENCIA_OBRIGATORIA' }));
-    expect(() => conferirReferencias(nfe, { ide: { finNFe: '2', NFref: [{ refNFe: '123' }] } })).toThrow(expect.objectContaining({ codigo: 'REFERENCIA_INVALIDA' }));
-    expect(() => conferirReferencias(nfce, { ide: { finNFe: '4', NFref: [{ refNFe: chave44Sintetica('65', 1) }] } }))
-      .toThrow(expect.objectContaining({ codigo: 'FINALIDADE_INDISPONIVEL' }));
-    expect(() => conferirReferencias(nfe, { ide: { finNFe: '4', NFref: [{ refNFe: chave44Sintetica('55', 1) }] } })).not.toThrow();
-    expect(() => conferirReferencias(nfe, { ide: { finNFe: '1' } })).not.toThrow();
+  it('simulador recusa devolução sem referência, referência fora da forma e finalidade num modelo que não oferece', () => {
+    const publico = (doc: Record<string, unknown>, type: 'nfe' | 'nfce') => corpoPublico(toOpenNotasV2(doc, type, { reference: REF, replaces: null, environment: 'simulacao' }), type);
+    const devolucao = publico(withReference('4', [chave44Sintetica('55', 1)]), 'nfe');
+    expect(() => simuladorConfere(devolucao, 'nfe')).not.toThrow();
+    expect(() => simuladorConfere(publico(documentoV2('nfe'), 'nfe'), 'nfe')).not.toThrow();
+    const { NFref: _referencias, ...semReferencia } = devolucao;
+    expect(() => simuladorConfere(semReferencia, 'nfe')).toThrow();
+    expect(() => simuladorConfere({ ...devolucao, NFref: ['123'] }, 'nfe')).toThrow();
+    expect(() => simuladorConfere({ ...publico(documentoV2('nfce'), 'nfce'), finNFe: '4', NFref: [chave44Sintetica('65', 1)] }, 'nfce')).toThrow();
   });
 });
 
@@ -96,7 +96,9 @@ describe('F4-E4: Focus (ponte) e catálogo de modelos', () => {
     const onb = new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: 'http://127.0.0.1:4680' }).capabilities().byModel;
     expect(modelActions(onb.nfe!, 'nfe', onb.nfe!)).toMatchObject({ returnNote: true, complementary: true });
     expect(modelActions(onb.nfce!, 'nfce', onb.nfe!)).toMatchObject({ returnNote: true, complementary: false });
-    expect(modelActions(onb.nfse!, 'nfse', onb.nfe!)).toMatchObject({ returnNote: false, complementary: false });
+    // R27-B0: a NFS-e municipal não tem emissor no contrato publicado; a do padrão nacional não tem devolução nem complementar.
+    expect(onb.nfse).toBeUndefined();
+    expect(modelActions(onb.nfse_nacional!, 'nfse_nacional', onb.nfe!)).toMatchObject({ returnNote: false, complementary: false });
     const focusNfe = new FocusProviderAdapter().capabilities().byModel.nfe!;
     expect(modelActions(focusNfe, 'nfe', focusNfe)).toMatchObject({ returnNote: true, complementary: true });
     expect(modelActions(null, 'nfe', onb.nfe!)).toMatchObject({ returnNote: false, complementary: false });
@@ -106,7 +108,7 @@ describe('F4-E4: Focus (ponte) e catálogo de modelos', () => {
     const onb = new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: 'http://127.0.0.1:4680' }).capabilities().byModel;
     const focus = new FocusProviderAdapter().capabilities().byModel;
     const none = { deliveryProof: false, cancelDeliveryProof: false, close: false, includeDriver: false, includeDfe: false };
-    expect(modelActions(onb.cte!, 'cte')).toMatchObject({ ...none, deliveryProof: true, cancelDeliveryProof: true });
+    expect(modelActions(onb.cte!, 'cte')).toMatchObject({ ...none, deliveryProof: false, cancelDeliveryProof: true });
     expect(modelActions(onb.mdfe!, 'mdfe')).toMatchObject({ ...none, close: true, includeDriver: true, includeDfe: true });
     expect(modelActions(onb.nfe!, 'nfe', onb.nfe!)).toMatchObject(none);
     // A Focus não documenta o cancelamento do comprovante de entrega (110181): a tela não oferece.

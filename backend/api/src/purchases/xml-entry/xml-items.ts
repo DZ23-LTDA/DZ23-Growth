@@ -17,6 +17,11 @@ import type { FiscalXmlNode, FiscalXmlTree } from '../../fiscal/archive/xml-insp
  *   a conta do custo não fecharia); frete, seguro, outras e desconto do TOTAL que não vieram por item ficam no cabeçalho
  *   (`header`, rateado depois pelo `allocatePurchaseCosts`), nunca somados duas vezes.
  * - Qualquer campo fora do formato → `valid: false` com o motivo (nada é sugerido nem entra).
+ * - FIX-PEND-78 (CPC 16): os tributos que podem virar crédito do comprador, só como vieram no documento — ICMS próprio
+ *   (`vICMS` do grupo ICMS normal; nos grupos `ICMSSN*` do fornecedor do Simples, o crédito permitido `vCredICMSSN`, nunca o
+ *   `vICMS` do ICMSSN900), `vPIS` do grupo `PIS` e `vCOFINS` do grupo `COFINS` (PIS-ST e COFINS-ST ficam fora). Nenhum é
+ *   conferido com o total (o SEFAZ já validou a nota autorizada; a nota não é recusada por eles). Quem decide se abatem é o
+ *   regime do estabelecimento (`acquisition-credits.ts`).
  */
 export const MAX_XML_ITEMS = 990;
 const MONEY = /^\d{1,13}(\.\d{1,2})?$/u;
@@ -58,6 +63,12 @@ export interface XmlItem {
   otherCents: number | null;
   ipiCents: number;
   icmsStCents: number;
+  /** FIX-PEND-78: ICMS próprio destacado (`vICMS`) ou crédito do Simples (`vCredICMSSN`); 0 sem o campo. */
+  icmsCents: number;
+  /** FIX-PEND-78: `PIS/<grupo>/vPIS` (0 sem o campo). */
+  pisCents: number;
+  /** FIX-PEND-78: `COFINS/<grupo>/vCOFINS` (0 sem o campo). */
+  cofinsCents: number;
   lots: XmlLot[];
 }
 
@@ -149,6 +160,29 @@ function icmsSt(tree: FiscalXmlTree, imposto: FiscalXmlNode | undefined): number
   return xmlMoneyCents(found[0]!.text.trim() || null, 'vICMSST');
 }
 
+/** Um valor que aparece no máximo uma vez dentro do grupo (repetido → nota recusada; ausente → 0). */
+function single(tree: FiscalXmlTree, group: FiscalXmlNode | undefined, name: string): number {
+  if (!group) return 0;
+  const found = tree.descendants(group, name);
+  if (found.length === 0) return 0;
+  if (found.length > 1) throw new XmlFieldError(`${name}_repetido`);
+  return xmlMoneyCents(found[0]!.text.trim() || null, name);
+}
+
+/**
+ * FIX-PEND-78: o ICMS que o comprador pode creditar como veio no item. Grupo `ICMSSN*` (emitente do Simples, LC 123/2006 art. 23
+ * § 1º): só o `vCredICMSSN`. Demais grupos: o `vICMS` próprio (nunca `vICMSST`, `vICMSDeson`, `vICMSMono`, `vICMSEfet`…: outro nome).
+ */
+function icmsOwn(tree: FiscalXmlTree, imposto: FiscalXmlNode | undefined): number {
+  const icms = tree.child(imposto, 'ICMS');
+  if (!icms) return 0;
+  const groups = tree.children(icms);
+  if (groups.length > 1) throw new XmlFieldError('ICMS_grupo_repetido');
+  const group = groups[0];
+  if (!group) return 0;
+  return group.name.startsWith('ICMSSN') ? single(tree, group, 'vCredICMSSN') : single(tree, group, 'vICMS');
+}
+
 function ipi(tree: FiscalXmlTree, imposto: FiscalXmlNode | undefined): number {
   const trib = tree.child(tree.child(imposto, 'IPI'), 'IPITrib');
   const value = tree.childText(trib, 'vIPI');
@@ -206,6 +240,9 @@ function readItem(tree: FiscalXmlTree, det: FiscalXmlNode): XmlItem {
     otherCents: optionalMoney(text('vOutro'), 'vOutro'),
     ipiCents: ipi(tree, imposto),
     icmsStCents: icmsSt(tree, imposto),
+    icmsCents: icmsOwn(tree, imposto),
+    pisCents: single(tree, tree.child(imposto, 'PIS'), 'vPIS'),
+    cofinsCents: single(tree, tree.child(imposto, 'COFINS'), 'vCOFINS'),
     lots: lotsOf(tree, product),
   };
   if (item.discountCents > item.productCents) throw new XmlFieldError('vDesc_maior_que_vProd');

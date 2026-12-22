@@ -21,7 +21,9 @@
  */
 import { hkdfSync } from 'node:crypto';
 
-import { InventoryLedgerError, saoPauloEndOfDay, saoPauloToday } from '../ledger/index.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
+import { InventoryLedgerError, businessEndOfDay } from '../ledger/index.js';
 import { balanceKeyOf, insufficientHold, positiveQtyMilli, resolveHoldTargets, UUID_PATTERN } from './hold-target.js';
 import { InventoryHoldError, RESERVATION_OWNER_KINDS } from './reservation.types.js';
 
@@ -33,7 +35,7 @@ import type {
 export interface ReservationServiceDeps {
   /** Relógio (validade, liberação, expiração). Padrão: agora. */
   now?: () => Date;
-  /** Data de negócio (AAAA-MM-DD) para lote vencido. Padrão: hoje em America/Sao_Paulo a partir de `now`. */
+  /** Dia fixo (AAAA-MM-DD) para lote vencido, para teste. Sem ele: o dia de `now` no fuso da EMPRESA, lido na transação recebida. */
   today?: () => string;
 }
 
@@ -86,11 +88,9 @@ export function manualReservationOwner(actorId: string, idempotencyKey: string):
 
 export class InventoryReservationService<Tx> implements ReservationPort<Tx> {
   private readonly now: () => Date;
-  private readonly today: () => string;
 
-  constructor(private readonly repository: InventoryHoldRepository<Tx>, deps: ReservationServiceDeps = {}) {
+  constructor(private readonly repository: InventoryHoldRepository<Tx>, private readonly deps: ReservationServiceDeps = {}) {
     this.now = deps.now ?? (() => new Date());
-    this.today = deps.today ?? (() => saoPauloToday(this.now));
   }
 
   async reserve(tx: Tx, scope: InventoryScope, actorId: string, input: ReserveInput, options: HoldOptions<Tx> = {}): Promise<ReserveResult> {
@@ -186,12 +186,14 @@ export class InventoryReservationService<Tx> implements ReservationPort<Tx> {
     }
 
     /* ---- 0. leituras (sem trava) ---- */
-    const targets = await resolveHoldTargets(this.repository, tx, scope, items, { today: this.today(), refuseExpired: true });
-    // FIX-F5-O3b (R1): reserva por lote expira no fim do dia da validade do lote — o menor entre o prazo pedido e a validade.
+    // FUSO-EMPRESA: o dia só decide em reserva por lote (sem lote, o fuso nem é lido).
+    const timeZone = items.some((item) => item.lotId !== null) ? await businessTimeZoneOf(this.repository, tx, scope) : DEFAULT_BUSINESS_TIME_ZONE;
+    const targets = await resolveHoldTargets(this.repository, tx, scope, items, { refuseExpiredOn: this.deps.today?.() ?? businessToday(this.now(), timeZone) });
+    // FIX-F5-O3b (R1): reserva por lote expira no fim do dia (da empresa) da validade do lote — o menor entre o prazo pedido e a validade.
     // Assim a rotina `reservas-expiradas` libera o lote vencido antes do faturamento (a venda cai no FEFO de outro lote).
     for (const item of items) {
       const lotExpiresOn = targets[item.index]!.lot?.expiresOn ?? null;
-      const lotEnd = lotExpiresOn === null ? null : saoPauloEndOfDay(lotExpiresOn);
+      const lotEnd = lotExpiresOn === null ? null : businessEndOfDay(lotExpiresOn, timeZone);
       if (lotEnd !== null && (item.expiresAt === null || Date.parse(lotEnd) < Date.parse(item.expiresAt))) item.expiresAt = lotEnd;
     }
 

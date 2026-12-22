@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { NO_ACQUISITION_CREDIT, acquisitionCreditRules, recoverableCredits } from '../../../../shared/src/acquisition-credits.js';
 import { allocateProportionally } from '../../../../shared/src/money.js';
 import { PurchaseCostError, allocatePurchaseCosts } from '../../../../shared/src/purchase-cost.js';
 import { InventoryMathError, multiplyQty } from '../../../../shared/src/quantity.js';
@@ -7,16 +8,17 @@ import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { purchaseFingerprint } from '../purchase-fingerprint.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 
+import type { AcquisitionCreditRules, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
 import type { Divergence, ReceiptLot } from '../receipts/receipt.types.js';
 import type { XmlHeader, XmlItem } from './xml-items.js';
 
 /**
  * F5-C3: contas puras da entrada por XML (sem banco), provadas em `purchase-xml-items.test.ts`/`purchase-xml-entry-service`.
  *
- * - Custo de aquisição por ITEM do XML = `allocatePurchaseCosts` (A5; decisão 6 do plano, PEND-78) com os valores DO XML:
- *   vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST — frete/seguro/outras do item quando o item traz, senão a parte
- *   do cabeçalho (o que o total da nota tem a mais que a soma dos itens), rateada pelo líquido. Σ custos = vNF − (o que não
- *   é custo: nada na F5) — exato, pelo maior resto.
+ * - Custo de aquisição por ITEM do XML = `allocatePurchaseCosts` (A5; decisão 6 do plano; FIX-PEND-78) com os valores DO XML:
+ *   vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST − crédito recuperável pelo regime (CPC 16) — frete/seguro/outras do
+ *   item quando o item traz, senão a parte do cabeçalho (o que o total da nota tem a mais que a soma dos itens), rateada pelo
+ *   líquido. Σ custos = vNF − Σ créditos recuperáveis — exato, pelo maior resto.
  * - Item com mais de um lote (`rastro`) vira UMA linha por lote; produto, desconto, IPI, ST e custo do item são repartidos
  *   pelas quantidades dos lotes (`allocateProportionally`: soma exata; o desconto nunca passa do produto da linha).
  * - Quantidade de estoque = `multiplyQty(qtdComercial, fator4)` ("CX com 12" = 120000: 2 CX → 24,000 UN); o VALOR não
@@ -72,18 +74,32 @@ export function xmlLineId(receiptId: string, itemNumber: number, lotIndex: numbe
   return deterministicUuid(`purchase-xml-receipt-line:v1|${receiptId}|${itemNumber}|${lotIndex}`);
 }
 
-/** Os valores de um item da nota que entram no custo de aquisição (o XML da C3 e a importação F2-I2 usam os mesmos). */
-export type XmlCostItem = Pick<XmlItem, 'itemNumber' | 'productCents' | 'discountCents' | 'freightCents' | 'insuranceCents' | 'otherCents' | 'ipiCents' | 'icmsStCents'>;
+/**
+ * Os valores de um item da nota que entram no custo de aquisição (o XML da C3 e a importação F2-I2 usam os mesmos). FIX-PEND-78:
+ * ICMS, PIS e COFINS do item são opcionais (a importação F2-I2 não os lê; ausentes = 0, nada abatido).
+ */
+export type XmlCostItem = Pick<XmlItem, 'itemNumber' | 'productCents' | 'discountCents' | 'freightCents' | 'insuranceCents' | 'otherCents' | 'ipiCents' | 'icmsStCents'>
+  & Partial<Pick<XmlItem, 'icmsCents' | 'pisCents' | 'cofinsCents'>>;
+
+/** FIX-PEND-78: o crédito recuperável de cada item pelo regime (centavos do XML, sem rateio). Sem regras = nada abatido. */
+export function xmlItemCredits(items: readonly XmlCostItem[], rules: AcquisitionCreditRules = acquisitionCreditRules(NO_ACQUISITION_CREDIT)): Map<number, RecoverableCredits> {
+  return new Map(items.map((item) => [item.itemNumber, recoverableCredits(rules, { icmsCents: item.icmsCents ?? 0, pisCents: item.pisCents ?? 0, cofinsCents: item.cofinsCents ?? 0 })]));
+}
 
 /**
  * Custo de aquisição de cada item do XML (centavos), pela regra da A5 com os valores do próprio XML. FIX-F5-O4 (M3): a
  * importação de produtos da NF-e da F2-I2 usa ESTA função (a mesma nota pelos dois caminhos dá o mesmo custo).
+ * FIX-PEND-78 (CPC 16): `rules` = as regras do regime do estabelecimento que recebe a nota; o crédito recuperável do item sai do
+ * custo depois do rateio. Sem `rules` (importação F2-I2, que desde a F5-L1 não grava estoque) → nada abatido.
  */
-export function xmlItemCosts(items: readonly XmlCostItem[], header: Pick<XmlHeader, 'freightCents' | 'insuranceCents' | 'otherCents' | 'discountCents'>): Map<number, number> {
+export function xmlItemCosts(items: readonly XmlCostItem[], header: Pick<XmlHeader, 'freightCents' | 'insuranceCents' | 'otherCents' | 'discountCents'>,
+  rules?: AcquisitionCreditRules): Map<number, number> {
   try {
+    const credits = xmlItemCredits(items, rules);
     const costs = allocatePurchaseCosts(items.map((item) => ({
       lineId: String(item.itemNumber), productCents: item.productCents, discountCents: item.discountCents, freightCents: item.freightCents,
       insuranceCents: item.insuranceCents, otherCents: item.otherCents, ipiCents: item.ipiCents, icmsStCents: item.icmsStCents,
+      recoverableCreditCents: credits.get(item.itemNumber)!.totalCents,
     })), { freightCents: header.freightCents, insuranceCents: header.insuranceCents, otherCents: header.otherCents, discountCents: header.discountCents });
     return new Map(costs.map((cost) => [Number(cost.lineId), cost.costCents]));
   } catch (error) {

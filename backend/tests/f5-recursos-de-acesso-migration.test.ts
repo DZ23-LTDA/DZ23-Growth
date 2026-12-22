@@ -14,7 +14,7 @@ import {
   PRE_F5_PRESET_PROFILE_KEYS,
   presetGrantCountsAtF5A1,
   presetGrantRowsAtF5A1,
-  presetGrantRowsWithin,
+  presetGrantRowsBeforeFixPend89,
 } from './helpers/access-matrix-history.js';
 import { F5_DOWN_GUARD, F5_DOWN_MARKER } from './helpers/f5-down-transacao.js';
 
@@ -198,7 +198,8 @@ describe(`migração ${name}`, () => {
     expect(quotedList(block(check, 'expected_presets text[] := ARRAY[', ']::text[]'))).toEqual([...PRESET_PROFILE_KEYS]);
     // Quadro da F5 de cada perfil pronto igual a presets.ts (perfil sem a concessão no quadro não pode tê-la).
     const area = block(check, 'LEFT JOIN (VALUES', ') AS expected_area(preset_key, resource, actions, own_only)');
-    expect(grantRows(area)).toEqual(presetGrantRowsWithin(F5_AREA));
+    // FIX-PEND-89: a 20261222000300 (depois desta, imutável) mudou service_orders do atendente; o quadro da F5 é o de antes.
+    expect(grantRows(area)).toEqual(presetGrantRowsBeforeFixPend89(F5_AREA));
     expect(quotedList(block(check, 'CROSS JOIN (VALUES', ') AS area(resource)'))).toEqual([...F5_AREA]);
     expect(check).toContain('function_row.proowner = v_migrator');
     expect(check).toContain("'search_path=pg_catalog' = ANY (function_row.proconfig)");

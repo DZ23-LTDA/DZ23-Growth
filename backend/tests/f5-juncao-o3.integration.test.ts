@@ -9,7 +9,7 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { createLedgerReceivablesAdapter } from '../api/src/finance/ledger-receivables.adapter.js';
 import { provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
-import { PostgresInventoryReconciliationSource, PostgresStockLedgerRepository, StockLedgerService, findDivergences, saoPauloToday } from '../api/src/inventory/ledger/index.js';
+import { PostgresInventoryReconciliationSource, PostgresStockLedgerRepository, StockLedgerService, findDivergences } from '../api/src/inventory/ledger/index.js';
 import { LotService, PostgresLotRepository } from '../api/src/inventory/lots/index.js';
 import { InventoryReservationService, PostgresInventoryHoldRepository, postgresReservationExpiryRuntime, runExpiredReservations } from '../api/src/inventory/reservations/index.js';
 import { createSalesInventoryWithReservations } from '../api/src/inventory/sales-inventory.wiring.js';
@@ -20,6 +20,7 @@ import { postgresPurchaseBackend } from '../api/src/purchases/purchases.backend.
 import { postgresReceiptBackend } from '../api/src/purchases/receipts/receipt.backend.js';
 import { PurchaseReceiptService } from '../api/src/purchases/receipts/receipt.service.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../api/src/sales/sales.service.js';
+import { businessToday } from '../shared/src/business-date.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createCatalogProduct, createKitComponent, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -428,7 +429,7 @@ describeWithDatabase('junção F5 onda 3: Vendas × PDV × recebimento × transf
   it('FIX-F5-O3b (R1): reserva de lote que vence amanhã expira no fim do dia da validade; a rotina libera e a venda faturada sai por outro lote (sem outro lote: 409)', async () => {
     // Relógio da prova: 13/12 15h (UTC) → 15/12 12h. Razão, reservas, rotina e adaptador no MESMO relógio (o real fica fora).
     const r1 = { at: new Date('2026-12-13T15:00:00.000Z') };
-    const today = () => saoPauloToday(() => r1.at);
+    const today = () => businessToday(r1.at);
     const r1Ledger = new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository(), { today });
     const r1Inventory = createSalesInventoryWithReservations({ now: () => r1.at, ledger: r1Ledger });
     const r1Sales = () => new SalesService<DatabaseTransaction>({
@@ -489,7 +490,7 @@ describeWithDatabase('junção F5 onda 3: Vendas × PDV × recebimento × transf
 
   it('FIX-F5-O3c (B5/B6): validade do lote com reserva não alonga (409); parte das reservas expira e o pedido repõe só o que falta, pelo FEFO, sem duplicar', async () => {
     const o3c = { at: new Date('2026-12-13T15:00:00.000Z') };
-    const today = () => saoPauloToday(() => o3c.at);
+    const today = () => businessToday(o3c.at);
     const o3cLedger = new StockLedgerService<LedgerSqlClient>(new PostgresStockLedgerRepository(), { today });
     const o3cInventory = createSalesInventoryWithReservations({ now: () => o3c.at, ledger: o3cLedger });
     const o3cSales = () => new SalesService<DatabaseTransaction>({

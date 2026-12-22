@@ -1,5 +1,5 @@
 {
-  "_comentario": "F4-D3b: retrato do contrato DZ23 -> open_notas_br v2 (planos/open-notas-br-requisitos-dz23.md, fora do repositório). Rotas da ONB-003, modelos da ONB-003, estados da ONB-030 e códigos de erro da ONB-080. O sha256 é o do arquivo do contrato em 10/12/2026; quando o open_notas_br publicar o /v2, o sha256 do openapi.json vai para openapi-v2.sha256.",
+  "_comentario": "F4-D3b: retrato do contrato DZ23 -> open_notas_br v2 (planos/open-notas-br-requisitos-dz23.md, fora do repositório). Rotas da ONB-003, modelos da ONB-003, estados da ONB-030 e códigos de erro da ONB-080. O sha256 é o do arquivo do contrato em 10/12/2026; quando o open_notas_br publicar o /v2, o sha256 do openapi.json vai para openapi-v2.sha256. R27-B0: publicado (commit 042ca7c5); o contrato que vale é scripts/simuladores/open-notas/contrato/openapi.json.gz, conferido em open-notas-contrato-publico.test.ts. A NFS-e municipal segue nas rotas do adaptador, mas o emissor não tem motor dela no /v2.",
   "contrato": "planos/open-notas-br-requisitos-dz23.md",
   "sha256": "1f6e034b927b23d5e1f6d2f1b15d834db6556db21dda764cca2a58e357b74102",
   "lido_em": "2026-12-10",
@@ -20,7 +20,9 @@
     "GET /v2/recebidos",
     "POST /v2/recebidos/sincronizar",
     "POST /v2/recebidos/{chave}/manifestacao",
-    "GET /v2/recebidos/{chave}/xml"
+    "GET /v2/recebidos/{chave}/xml",
+    "POST /v2/{modelo}/documentos/{referencia}/eventos/{idempotencia}/reconsultar",
+    "GET /v1/me/config-fiscal"
   ],
   "modelos": ["nfe", "nfce", "nfse-nacional", "nfse-municipal", "cte", "cteos", "cte-simplificado", "mdfe", "dce", "nfcom", "nfgas"],
   "modelos_sem_motor": ["nf3e", "nfag", "bpe", "gtve"],

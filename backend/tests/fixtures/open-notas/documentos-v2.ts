@@ -4,7 +4,8 @@
  * soma exata dos itens. Os números foram conferidos à mão pela NBR 5891 (empate para o par), por exemplo
  * 150075 × 20000 ppm = 3001,5 → 3002 e 9990 × 250000 ppm = 2497,5 → 2498.
  *
- * Nenhum dado real: CNPJ, chaves, nomes e códigos são SINTETICOS (municípios da faixa 99xxxxx não existem no IBGE).
+ * Nenhum dado real: CNPJ, chaves, nomes e códigos são SINTETICOS. R27-B0: os municípios são reais (Goiânia e Brasília), porque o contrato
+ * publicado do emissor exige o NOME do município e o DZ23 o tira da tabela do IBGE; e cada documento traz o que o contrato exige.
  */
 import { accessKeyCheckDigit } from '../../../shared/src/fiscal-keys.js';
 import type { DocumentKind } from '../../../api/src/fiscal/providers/index.js';
@@ -12,7 +13,13 @@ import type { DocumentKind } from '../../../api/src/fiscal/providers/index.js';
 export const CNPJ_SINTETICO = '11222333000181';
 export const CNPJ_SINTETICO_B = '12ABC34501DE35';
 export const CALCULO_ID_SINTETICO = '3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b';
-export const MUNICIPIO_SINTETICO = '9900001';
+/** Goiânia (o endereço é SINTÉTICO; o município tem de existir na tabela do IBGE). */
+export const MUNICIPIO_SINTETICO = '5208707';
+/** Brasília: destino das viagens. */
+export const MUNICIPIO_DESTINO = '5300108';
+
+/** Porto Alegre: a NFCom só tem autorizador na fonte oficial em MG, MS, MT e RS (medido no emissor de verdade, JUNCAO-R27-W1). */
+export const MUNICIPIO_NFCOM = '4314902';
 
 type Doc = Record<string, unknown>;
 
@@ -22,8 +29,11 @@ export function chave44Sintetica(model: string, numero: number, cnpj = CNPJ_SINT
   return `${base}${accessKeyCheckDigit(base)}`;
 }
 
+const ENDERECO: Doc = { xLgr: 'Rua SINTETICA', nro: '10', xBairro: 'Centro', cMun: MUNICIPIO_SINTETICO, CEP: '74000000', UF: 'GO' };
+
 function emitente(cnpj: string, model: DocumentKind): Doc {
-  const base: Doc = { CNPJ: cnpj, xNome: 'Empresa SINTETICO Ltda', IE: '100000000', CRT: '3', enderEmit: { cMun: MUNICIPIO_SINTETICO, UF: 'GO' } };
+  if (model === 'dce') return { CNPJ: cnpj, xNome: 'Empresa SINTETICO Ltda' };
+  const base: Doc = { CNPJ: cnpj, xNome: 'Empresa SINTETICO Ltda', IE: '100000000', ...(model === 'mdfe' || model === 'nfgas' ? {} : { CRT: '3' }), enderEmit: { ...ENDERECO, ...(model === 'nfcom' ? { cMun: MUNICIPIO_NFCOM, UF: 'RS', CEP: '90010000' } : {}) } };
   // DPS v1.02 (TCRegTrib): situação no Simples e regime especial do prestador.
   return model === 'nfse' || model === 'nfse_nacional' ? { ...base, regTrib: { opSimpNac: '1', regEspTrib: '0' } } : base;
 }
@@ -45,6 +55,7 @@ function nfeItem(nItem: number, vProd: number, pICMS: number, vICMS: number, vPI
           vBC_cents: vProd,
           gIBSUF: { pIBSUF_ppm: 1_000, vIBSUF_cents: vIBSUF },
           gIBSMun: { pIBSMun_ppm: 0, vIBSMun_cents: 0 },
+          vIBS_cents: vIBSUF,
           gCBS: { pCBS_ppm: 9_000, vCBS_cents: vCBS },
         },
       },
@@ -57,7 +68,7 @@ function nfeDocumento(model: 'nfe' | 'nfce'): Doc {
   return {
     ide: { natOp: 'Venda SINTETICA', mod: model === 'nfe' ? '55' : '65', serie: '1', tpNF: '1', idDest: '1', cMunFG: MUNICIPIO_SINTETICO, tpEmis: '1', finNFe: '1',
       indFinal: '1', indPres: '1', cUF: '52' },
-    ...(model === 'nfe' ? { dest: { CNPJ: CNPJ_SINTETICO_B, xNome: 'Cliente SINTETICO', indIEDest: '9' } } : {}),
+    ...(model === 'nfe' ? { dest: { CNPJ: CNPJ_SINTETICO_B, xNome: 'Cliente SINTETICO', indIEDest: '9', enderDest: { ...ENDERECO } } } : {}),
     det: [nfeItem(1, 10_000, 170_000, 1_700, 165, 760, 10, 90), nfeItem(2, 5_050, 120_000, 606, 83, 384, 5, 45)],
     total: {
       ICMSTot: {
@@ -99,25 +110,26 @@ function nfseDocumento(municipal: boolean): Doc {
 function cteDocumento(model: 'cte' | 'cteos' | 'cte_simplificado'): Doc {
   const ide = {
     CFOP: '5353', natOp: 'Prestacao SINTETICA', serie: '1', tpCTe: model === 'cte_simplificado' ? '5' : '0',
-    tpServ: model === 'cteos' ? '6' : '0', modal: '01', cMunIni: MUNICIPIO_SINTETICO, UFIni: 'GO', cMunFim: '9900003', UFFim: 'DF', cUF: '52',
+    tpServ: model === 'cteos' ? '6' : '0', modal: '01', cMunIni: MUNICIPIO_SINTETICO, UFIni: 'GO', cMunFim: MUNICIPIO_DESTINO, UFFim: 'DF', cUF: '52',
+    ...(model === 'cte_simplificado' ? {} : { indIEToma: '1' }), ...(model === 'cteos' ? {} : { retira: '1' }),
   };
   const icms = { ICMS00: { CST: '00', vBC_cents: 120_000, pICMS_ppm: 120_000, vICMS_cents: 14_400 } };
   const ibsCbs = { CST: '000', cClassTrib: '000001', gIBSCBS: { vBC_cents: 120_000, gIBSUF: { pIBSUF_ppm: 1_000, vIBSUF_cents: 120 }, gIBSMun: { pIBSMun_ppm: 0, vIBSMun_cents: 0 }, gCBS: { pCBS_ppm: 9_000, vCBS_cents: 1_080 } } };
   const vPrest = { vTPrest_cents: 120_000, vRec_cents: 120_000, Comp: [{ xNome: 'FRETE VALOR', vComp_cents: 120_000 }] };
-  const toma = { CNPJ: CNPJ_SINTETICO_B, xNome: 'Tomador SINTETICO', enderToma: { xLgr: 'Rua SINTETICA', nro: '1', xBairro: 'Centro', cMun: MUNICIPIO_SINTETICO, UF: 'GO' } };
+  const toma = { CNPJ: CNPJ_SINTETICO_B, xNome: 'Tomador SINTETICO', enderToma: { ...ENDERECO } };
   if (model === 'cteos') {
-    return { ide, toma, vPrest, imp: { ICMS: icms, IBSCBS: ibsCbs }, infCTeNorm: { infServico: { xDescServ: 'Transporte de pessoas SINTETICO' } } };
+    return { ide, toma, vPrest, imp: { ICMS: icms, IBSCBS: ibsCbs }, infCTeNorm: { infServico: { xDescServ: 'Transporte SINTETICO' }, infModal: { rodoOS: { TAF: '123456789012', infFretamento: { tpFretamento: '2' } } } } };
   }
   const carga = { vCarga_cents: 500_000, proPred: 'Produtos SINTETICOS', infQ: [{ cUnid: '01', tpMed: 'PESO BRUTO', qCarga_dec: '100.0000' }] };
   if (model === 'cte_simplificado') {
     return {
       ide, toma: { toma: '4', indIEToma: '1', ...toma }, infCarga: carga, imp: { ICMS: icms },
-      det: [{ cMunIni: MUNICIPIO_SINTETICO, cMunFim: '9900003', vPrest_cents: 120_000, vRec_cents: 120_000, IBSCBS: ibsCbs, infNFe: [{ chNFe: chave44Sintetica('55', 7) }] }],
-      infModal: { rodo: {} }, total: { vTPrest_cents: 120_000, vTRec_cents: 120_000 },
+      det: [{ cMunIni: MUNICIPIO_SINTETICO, cMunFim: MUNICIPIO_DESTINO, vPrest_cents: 120_000, vRec_cents: 120_000, IBSCBS: ibsCbs, infNFe: [{ chNFe: chave44Sintetica('55', 7) }] }],
+      infModal: { rodo: { RNTRC: '12345678' } }, total: { vTPrest_cents: 120_000, vTRec_cents: 120_000 },
     };
   }
   return {
-    ide: { ...ide, toma3: { toma: '0' } }, vPrest, imp: { ICMS: icms, IBSCBS: ibsCbs },
+    ide: { ...ide, toma3: { toma: '0' } }, rem: { CNPJ: CNPJ_SINTETICO_B, xNome: 'Remetente SINTETICO', enderReme: { ...ENDERECO } }, vPrest, imp: { ICMS: icms, IBSCBS: ibsCbs },
     infCTeNorm: { infCarga: carga, infDoc: { infNFe: [{ chave: chave44Sintetica('55', 7) }] }, infModal: { rodo: { RNTRC: '12345678' } } },
   };
 }
@@ -127,7 +139,7 @@ function mdfeDocumento(): Doc {
     ide: { tpEmit: '2', modal: '1', serie: '1', UFIni: 'GO', UFFim: 'DF', cUF: '52', infMunCarrega: [{ cMunCarrega: MUNICIPIO_SINTETICO, xMunCarrega: 'Municipio SINTETICO' }] },
     infModal: { rodo: { veicTracao: { placa: 'SIM0A00', tara: 10_000, capKG: 20_000, tpRod: '02', tpCar: '02', UF: 'GO', condutor: [{ xNome: 'Condutor SINTETICO', CPF: '52998224725' }] } } },
     infDoc: {
-      infMunDescarga: [{ cMunDescarga: '9900003', xMunDescarga: 'Destino SINTETICO', infCTe: [{ chCTe: chave44Sintetica('57', 11) }], infNFe: [{ chNFe: chave44Sintetica('55', 12) }] }],
+      infMunDescarga: [{ cMunDescarga: MUNICIPIO_DESTINO, xMunDescarga: 'Destino SINTETICO', infCTe: [{ chCTe: chave44Sintetica('57', 11) }], infNFe: [{ chNFe: chave44Sintetica('55', 12) }] }],
     },
     tot: { qCTe: 1, qNFe: 1, vCarga_cents: 500_000, cUnid: '01', qCarga_dec: '100.0000' },
   };
@@ -140,8 +152,9 @@ function dceDocumento(): Doc {
       CPF: '11144477735', xNome: 'Remetente SINTETICO',
       enderEmit: { xLgr: 'Rua SINTETICO', nro: '1', xBairro: 'Bairro SINTETICO', cMun: MUNICIPIO_SINTETICO, xMun: 'Municipio SINTETICO', UF: 'GO', CEP: '74000000' },
     },
-    dest: { CPF: '52998224725', xNome: 'Destinatario SINTETICO' },
-    det: [{ prod: { xProd: 'Livro SINTETICO', qCom_dec: '2.0000', vUnCom_cents: 3_000, vProd_cents: 6_000 } }],
+    dest: { CPF: '52998224725', xNome: 'Destinatario SINTETICO', enderDest: { ...ENDERECO } },
+    EmpEmisProp: { CNPJ: CNPJ_SINTETICO, xNome: 'Empresa SINTETICO Ltda' },
+    det: [{ prod: { xProd: 'Livro SINTETICO', NCM: '49', qCom_dec: '2.0000', vUnCom_cents: 3_000, vProd_cents: 6_000 } }],
     total: { vDC_cents: 6_000 },
     transp: { modTrans: '0' },
   };
@@ -150,11 +163,11 @@ function dceDocumento(): Doc {
 /** F4-M5: NFCom com os grupos 1-1 do leiaute que o DZ23 monta (MOC NFCom 1.00a Anexo I). */
 function nfcomDocumento(): Doc {
   return {
-    ide: { serie: '1', mod: '62', cMunFG: MUNICIPIO_SINTETICO, finNFCom: '0', tpFat: '0', cUF: '52' },
+    ide: { serie: '1', mod: '62', cMunFG: MUNICIPIO_NFCOM, finNFCom: '0', tpFat: '0', cUF: '43' },
     dest: { xNome: 'Assinante SINTETICO', CPF: '52998224725', indIEDest: '9',
-      enderDest: { xLgr: 'Rua SINTETICA', nro: '10', xBairro: 'Centro', cMun: MUNICIPIO_SINTETICO, CEP: '74000000', UF: 'GO' } },
+      enderDest: { ...ENDERECO } },
     assinante: { iCodAssinante: 'ASS-SINT-1', tpAssinante: '3', tpServUtil: '4', nContrato: 'CT-SINT-1', dContratoIni: '2026-01-01' },
-    gFat: { CompetFat: '202612', dVencFat: '2027-01-10' },
+    gFat: { CompetFat: '202612', dVencFat: '2027-01-10', codBarras: '83600000002000000000000000000000000000000000' },
     det: [{
       nItem: 1,
       prod: { cProd: 'PLANO-SINT', xProd: 'Internet SINTETICA', cClass: '0100101', uMed: '4', qFaturada_dec: '1.0000', vItem_cents: 9_990, vProd_cents: 9_990 },
@@ -180,8 +193,8 @@ function nfgasDocumento(): Doc {
     vIBS_cents: 15, gCBS: { pCBS_ppm: 9_000, vCBS_cents: 135 } } };
   return {
     ide: { serie: '1', mod: '76', cMunFG: MUNICIPIO_SINTETICO, finNFGas: '0', tpFat: '1', cUF: '52' },
-    dest: { xNome: 'Condominio SINTETICO', CNPJ: CNPJ_SINTETICO_B, enderDest: { xLgr: 'Rua SINTETICA', nro: '10', xBairro: 'Centro', cMun: MUNICIPIO_SINTETICO, CEP: '74000000', UF: 'GO' } },
-    instalacao: { idInstalacao: 'INST-SINT-1', tpInstalacao: '1', nContrato: 'CT-SINT-2', tpClasse: '03' },
+    dest: { xNome: 'Condominio SINTETICO', CNPJ: CNPJ_SINTETICO_B, enderDest: { ...ENDERECO } },
+    instalacao: { idInstalacao: 'INST-SINT-1', tpInstalacao: '1', nContrato: 'CT-SINT-2', tpClasse: '03', latGPS: '-16.686891', longGPS: '-49.264794' },
     gMed: [{ nMed: '01', idEqp: 'MED-SINT-1', dMedAnt: '2026-11-10', vMedAnt_dec: '100.0000', dMedAtu: '2026-12-10', vMedAtu_dec: '140.0000', tpEqp: '1', tpMedidor: '3' }],
     det: [{
       nItem: 1,
@@ -202,7 +215,8 @@ function nfgasDocumento(): Doc {
         vIBS_cents: 15 }, gCBS: { vDif_cents: 0, vDevTrib_cents: 0, vCBS_cents: 135 } },
       vTotDFe_cents: 20_000,
     },
-    gFat: { CompetFat: '202612', dVencFat: '2027-01-10', dProxLeitura: '2027-01-10', codBarras: '83600000002000000000000000000000000000000000' },
+    gFat: { CompetFat: '202612', dVencFat: '2027-01-10', dProxLeitura: '2027-01-10', codBarras: '83600000002000000000000000000000000000000000', codBanco: '001', codAgencia: '1234' },
+    gAgencia: { nomeAgenciaAtend: 'Agencia SINTETICA', gHistCons: [{ xHistorico: 'Consumo em m3', gCons: [{ CompetFat: '202611', uMed: '1', qtdDias: '30', consumo_dec: '48.0000', vFat_cents: 24_960 }], medMensal_dec: '48.0000' }] },
   };
 }
 const BODIES: Readonly<Record<DocumentKind, () => Doc>> = {
@@ -228,6 +242,8 @@ export function documentoV2(model: DocumentKind, options: { cnpj?: string; subst
     emitente: emitente(cnpj, model),
     documento: BODIES[model](),
   };
+  // Na DC-e, quem assina é o próprio emitente do envelope (emissão própria).
+  if (model === 'dce') (doc.documento as { EmpEmisProp: Doc }).EmpEmisProp.CNPJ = cnpj;
   if (options.substitui !== undefined) doc.substitui_referencia = options.substitui;
   if (model === 'nfse_nacional' || model === 'nfse') {
     doc.conferencia_dz23 = options.conferencia ?? { vBC_cents: 150_075, vISSQN_cents: 3_002 };

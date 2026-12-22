@@ -7,11 +7,9 @@ import { toOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/envelop
 import { translateDz23ToOpenNotasV2 } from '../api/src/fiscal/providers/open-notas/v2/translate/index.js';
 import { translateDz23ToFocus } from '../api/src/fiscal/providers/focus/translate/index.js';
 import { FiscalTranslationError } from '../api/src/fiscal/providers/translation/dz23-document.js';
-import { conferir, Recusa } from '../scripts/simuladores/open-notas/envelope.js';
-import { conferenciasNfe } from '../scripts/simuladores/open-notas/modelos/nfe.js';
-import { conferenciasNfse } from '../scripts/simuladores/open-notas/modelos/nfse-nacional.js';
 import { focusRequiredFieldProblems } from '../scripts/simuladores/focus-nfe-simulador.js';
 import { dz23Documento } from './fixtures/dz23-documento-fiscal.js';
+import { configFiscal, corpoPublico, simuladorConfere } from './helpers/open-notas-contrato.js';
 
 import type { PartiesRepositoryError, PartyInput } from '../api/src/parties/index.js';
 import type { DocumentKind } from '../api/src/fiscal/providers/index.js';
@@ -119,7 +117,9 @@ describe('NF-e para o exterior', () => {
       idEstrangeiro: 'NIF-US 123456', xNome: 'Cliente Pessoa SINTETICO', indIEDest: '9', email: 'cliente@sintetico.invalid',
       enderDest: { xLgr: 'Main Street SINTETICO', nro: '10', xBairro: 'Downtown', cMun: '9999999', xMun: 'EXTERIOR', UF: 'EX', cPais: '2496', xPais: 'ESTADOS UNIDOS' },
     });
-    expect(() => conferir(body.documento, conferenciasNfe('nfe'), body.emitente)).not.toThrow();
+    const corpo = corpoPublico(body, 'nfe');
+    expect(corpo).toMatchObject({ idDest: '3', destinatario: { idEstrangeiro: 'NIF-US 123456', codigo_municipio: '9999999', municipio: 'EXTERIOR', uf: 'EX' } });
+    expect(() => simuladorConfere(corpo, 'nfe')).not.toThrow();
   });
 
   it('sem NIF, com o motivo no cadastro: idEstrangeiro vazio (o leiaute aceita); sem NIF nem motivo, ou sem o país BACEN: recusa com o campo', () => {
@@ -143,7 +143,7 @@ describe('NF-e para o exterior', () => {
   it('simuladores: NF-e para o exterior sem cPais (open_notas_br) ou sem codigo_pais_destinatario (Focus) é recusada', async () => {
     const body = envelope(exportDoc(), 'nfe');
     delete body.documento.dest.enderDest.cPais;
-    expect(() => conferir(body.documento, conferenciasNfe('nfe'), body.emitente)).toThrow(Recusa);
+    expect(() => simuladorConfere(corpoPublico(body, 'nfe'), 'nfe')).toThrow();
     const focusBody = await focus(exportDoc());
     delete focusBody.codigo_pais_destinatario;
     expect(focusRequiredFieldProblems('nfe', focusBody).map((problem) => problem.campo)).toContain('codigo_pais_destinatario');
@@ -157,18 +157,17 @@ describe('NFS-e Nacional (DPS) para tomador no exterior', () => {
       NIF: 'NIF-US 123456', xNome: 'Cliente Pessoa SINTETICO', email: 'cliente@sintetico.invalid',
       end: { endExt: { cPais: 'US', cEndPost: '10001', xCidade: 'New York', xEstProvReg: 'NY' }, xLgr: 'Main Street SINTETICO', nro: '10', xBairro: 'Downtown' },
     });
-    expect(() => conferir(body.documento, conferenciasNfse(false), body.emitente)).not.toThrow();
+    // R27-B0: a NFS-e do contrato publicado não tem campo para o tomador no exterior: recusada antes de sair, nunca sem o dado.
+    expect(() => corpoPublico(body, 'nfse_nacional', { configFiscal: configFiscal('3550308', false) }))
+      .toThrow(expect.objectContaining({ providerCode: 'PEDIDO_INVALIDO', details: expect.arrayContaining([expect.objectContaining({ campo: expect.stringContaining('documento.toma') })]) }));
   });
 
-  it('sem NIF, o motivo vai em cNaoNIF; sem a cidade: recusa; simulador recusa endExt incompleto; Focus recusa o tomador no exterior', async () => {
+  it('sem NIF, o motivo vai em cNaoNIF; sem a cidade: recusa; Focus recusa o tomador no exterior', async () => {
     expect(envelope(exportDoc({ modelo: 'nfse_nacional', nif: null, motivo: '2' }), 'nfse_nacional').documento.toma.cNaoNIF).toBe('2');
     const noCity = exportDoc({ modelo: 'nfse_nacional' });
     noCity.identificacao.destinatario.endereco.cidade = null;
     expect(failure(() => translateDz23ToOpenNotasV2(noCity, 'nfse_nacional'))).toMatchObject({ reason: 'FISCAL_TRANSLATION_DATA_MISSING',
       field: 'identificacao.destinatario.endereco.cidade' });
-    const body = envelope(exportDoc({ modelo: 'nfse_nacional' }), 'nfse_nacional');
-    delete body.documento.toma.end.endExt.xEstProvReg;
-    expect(() => conferir(body.documento, conferenciasNfse(false), body.emitente)).toThrow(Recusa);
     const municipal = exportDoc({ modelo: 'nfse_nacional' });
     municipal.modelo = 'nfse';
     expect((await failureAsync(() => translateDz23ToFocus(municipal, 'nfse', { cityName: async () => 'Sao Paulo', rntrc: null }))).reason)

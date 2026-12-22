@@ -16,6 +16,7 @@ import {
   OpenNotasV2Adapter,
   OpenNotasV2Error,
   createOpenNotasProvider,
+  toOpenNotasV2,
   type OpenNotasV2Outcome,
 } from '../api/src/fiscal/providers/open-notas/index.js';
 import { FISCAL_MODEL_INFO } from '../shared/src/fiscal-document-models.js';
@@ -30,12 +31,14 @@ import {
   clone,
   documentoV2,
 } from './fixtures/open-notas/documentos-v2.js';
+import { buscarRecebidas, corpoPublico } from './helpers/open-notas-contrato.js';
 
 /*
  * F4-D3b (DEC-69, REQ-F4-101/102/103/121): teste de CONTRATO do adaptador v2 do `open_notas_br` (motor principal de
  * TODOS os modelos) contra o simulador local na porta 4680 (`scripts/simuladores/open-notas-simulador.ts`), que
  * implementa o contrato `/v2` de `planos/open-notas-br-requisitos-dz23.md` (ONB-002 a ONB-091). O DZ23 só usa a API
  * pública do contrato. Dados SINTÉTICOS; nenhuma rede real (o serviço real só com OPEN_NOTAS_BR_SANDBOX_URL).
+ * R27-B0: o corpo e as respostas são os do contrato que o emissor PUBLICA (`scripts/simuladores/open-notas/contrato/openapi.json.gz`).
  * Regras de teste pelo FINAL da referência: ...REJ, ...DENEG, ...PROC, ...LENTO, ...QUEDA, ...AMBIGUO, ...CONTING.
  */
 const API_KEY = 'onb-SINTETICO-chave-empresa-a-v2-0001';
@@ -65,14 +68,15 @@ async function providerErrorOf(promise: Promise<unknown>): Promise<ProviderError
   throw new Error('esperava ProviderError');
 }
 
-const MODELS_WITH_ENGINE = [...DOCUMENT_KINDS];
+/** A NFS-e municipal não tem motor no contrato publicado (só na `/v1` do emissor). */
+const MODELS_WITH_ENGINE = DOCUMENT_KINDS.filter((type) => type !== 'nfse');
 
 describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680', () => {
   let simulator: OpenNotasSimulator;
 
   beforeAll(async () => {
     simulator = await startOpenNotasSimulator({
-      tenants: [{ apiKey: API_KEY, cnpj: CNPJ_SINTETICO }, { apiKey: API_KEY_B, cnpj: CNPJ_SINTETICO_B }],
+      tenants: [{ apiKey: API_KEY, cnpj: CNPJ_SINTETICO, pedidosEmAberto: ['404_declara_nao_processado'] }, { apiKey: API_KEY_B, cnpj: CNPJ_SINTETICO_B, pedidosEmAberto: ['404_declara_nao_processado'] }],
       slowDelayMs: 1_500,
       webhookSecret: WEBHOOK_SECRET,
     });
@@ -105,22 +109,32 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
       expect(outcome.protocol).toMatch(new RegExp(`^9\\d{${info.protocolDigits! - 1}}$`, 'u'));
     }
     if (type === 'nfse_nacional') expect(outcome.accessKey).toHaveLength(50);
-    if (type === 'nfse') expect(outcome.verificationCode).toBeTruthy();
     const post = lastPost(type)!;
     expect(post.headers['idempotency-key']).toBe(reference);
     expect(post.headers['x-api-key']).toBe(simulatorSecretFingerprint(API_KEY));
     expect(post.body).toMatchObject({
-      referencia: reference, substitui_referencia: null, ambiente: 'simulacao',
+      referencia: reference, ambiente: 'simulacao',
       calculo: { motor: 'fiscal-engine:v1', arredondamento: 'nbr5891-half-even-v1' },
     });
+    // Primeira tentativa: o campo nem vai (no contrato, ausente é o mesmo que null).
+    expect(post.body).not.toHaveProperty('substitui_referencia');
+  });
+
+  it('nfse (municipal): sem motor no contrato → MODELO_SEM_MOTOR antes de sair, e fora das capacidades', async () => {
+    const before = simulator.requests.length;
+    const error = await providerErrorOf(adapter().issue(ctx(), { type: 'nfse', reference: ref(), document: documentoV2('nfse') }));
+    expect(error).toMatchObject({ providerCode: 'MODELO_SEM_MOTOR', mayHaveReachedProvider: false });
+    expect(error.message).toContain('NFS-e municipal');
+    expect(simulator.requests.length).toBe(before);
+    expect(adapter().capabilities().byModel.nfse).toBeUndefined();
   });
 
   it('NF-e: envia tributos em centavos e ppm (nunca decimal) e recebe autorizado com prova', async () => {
     const outcome = await adapter().issue(ctx(), { type: 'nfe', reference: ref(), document: documentoV2('nfe') });
     expect(outcome.status).toBe('autorizada');
-    const body = lastPost('nfe')!.body as { documento: { det: Array<{ imposto: { ICMS: { ICMS00: Record<string, unknown> } } }>; total: { ICMSTot: Record<string, unknown> } } };
-    expect(body.documento.det[0]!.imposto.ICMS.ICMS00).toMatchObject({ vBC_cents: 10_000, pICMS_ppm: 170_000, vICMS_cents: 1_700 });
-    expect(body.documento.total.ICMSTot.vNF_cents).toBe(15_050);
+    const body = lastPost('nfe')!.body as { itens: Array<{ ICMS: Record<string, unknown> }>; total: Record<string, unknown> };
+    expect(body.itens[0]!.ICMS).toMatchObject({ CST: '00', vBC_cents: 10_000, pICMS_ppm: 170_000, vICMS_cents: 1_700 });
+    expect(body.total.vNF_cents).toBe(15_050);
     expect(JSON.stringify(body)).not.toMatch(/"(vBC|pICMS|vICMS|vNF)":/u);
   });
 
@@ -164,7 +178,8 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     expect(retry.raw.substitui_referencia).toBe(rejectedRef);
     const old = await adapter().consult(ctx(), { type: 'nfe', reference: rejectedRef });
     expect(old.status).toBe('rejeitada');
-    expect(old.raw.substituida_por).toBe(retryRef);
+    // O contrato liga as duas pela nova (`substitui_referencia`); a antiga não aponta para a frente.
+    expect(old.raw).not.toHaveProperty('substituida_por');
   });
 
   it('substitui_referencia de documento autorizado → TENTATIVA_ANTERIOR_NAO_FINAL', async () => {
@@ -176,7 +191,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     expect(simulator.transmissions).toBe(transmissions);
   });
 
-  it('AMBIGUO → situacao_incerta; reconsulta diz não existe; reenvio com a MESMA referência', async () => {
+  it('AMBIGUO → situacao_incerta; reconsulta diz não existe (217); a mesma referência não transmite de novo; a nova, que a substitui, sai', async () => {
     const reference = ref('AMBIGUO');
     const first = await adapter().issue(ctx(), { type: 'nfe', reference, document: documentoV2('nfe') });
     expect(first.status).toBe('situacao_incerta');
@@ -188,12 +203,14 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
       `POST /v2/nfe/documentos/${reference}/reconsultar`,
     ]);
     expect(consulted.status).toBe('erro_envio');
-    expect((consulted.raw.erro as Record<string, unknown>).reenvio_mesma_referencia).toBe(true);
+    expect(consulted.raw.rejeicao).toMatchObject({ cStat: '217' });
     const transmissions = simulator.transmissions;
-    const resent = await adapter().issue(ctx(), { type: 'nfe', reference, document: documentoV2('nfe') });
+    expect((await adapter().issue(ctx(), { type: 'nfe', reference, document: documentoV2('nfe') })).status).toBe('erro_envio');
+    expect(simulator.transmissions).toBe(transmissions);
+    const resent = await adapter().issue(ctx(), { type: 'nfe', reference: ref(), document: documentoV2('nfe'), replacesReference: reference });
     expect(resent.status).toBe('autorizada');
     expect(simulator.transmissions).toBe(transmissions + 1);
-    // ONB-021: o open_notas_br reusa o mesmo número (e a mesma chave) reservados na 1ª transmissão.
+    // ONB-022: a tentativa nova reaproveita o número que não virou nota.
     expect(resent.number).toBe(String(consulted.raw.numero));
   });
 
@@ -208,13 +225,15 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     // O simulador (o "outro lado") confere igual e recusa sem transmitir quando o pedido chega direto.
     const transmissions = simulator.transmissions;
     const reference = ref();
+    const corpo = corpoPublico(toOpenNotasV2(documentoV2('nfe'), 'nfe', { reference, replaces: null, environment: 'simulacao' }), 'nfe');
+    corpo.total.vProd_cents = 15_051;
     const direct = await fetch(`${simulator.url}/v2/nfe/documentos`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': API_KEY, 'idempotency-key': reference },
-      body: JSON.stringify({ referencia: reference, substitui_referencia: null, ambiente: 'simulacao', calculo: { id: '3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b', motor: 'fiscal-engine:v1', arredondamento: 'nbr5891-half-even-v1' }, dhEmi: document.dhEmi, emitente: document.emitente, documento: document.documento }),
+      body: JSON.stringify(corpo),
     });
     expect(direct.status).toBe(422);
-    expect(await direct.json()).toMatchObject({ codigo: 'TOTAL_DIVERGENTE', retryable: false });
+    expect(await direct.json()).toMatchObject({ codigo: 'TOTAL_DIVERGENTE' });
     expect(simulator.transmissions).toBe(transmissions);
   });
 
@@ -235,23 +254,33 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     ]));
   });
 
-  it('NFS-e nacional: manda cTribNac, cNBS e pAliq do DZ23 e lê apurado_pela_autoridade', async () => {
+  it('NFS-e nacional: confere cTribNac e alíquota do DZ23 com os do emissor; o que não tem campo vira aviso', async () => {
     const outcome = await adapter().issue(ctx(), { type: 'nfse_nacional', reference: ref(), document: documentoV2('nfse_nacional') });
     expect(outcome.status).toBe('autorizada');
-    const body = lastPost('nfse_nacional')!.body as { documento: { serv: { cServ: Record<string, unknown> }; valores: { trib: { tribMun: Record<string, unknown> } } } };
-    expect(body.documento.serv.cServ).toMatchObject({ cTribNac: '010701', cNBS: '115021000' });
-    expect(body.documento.valores.trib.tribMun.pAliq_ppm).toBe(20_000);
-    expect(JSON.stringify(body)).not.toContain('conferencia_dz23');
-    expect(outcome.raw.apurado_pela_autoridade).toEqual({ vBC_cents: 150_075, vISSQN_cents: 3_002 });
-    expect((outcome as OpenNotasV2Outcome).warnings).toEqual([]);
+    // O contrato tira serviço, ISS e regime da configuração da empresa no emissor: o DZ23 a lê e só emite se for a mesma.
+    const body = lastPost('nfse_nacional')!.body as Record<string, unknown>;
+    expect(body).toMatchObject({ valor: '1500.75', competencia: '2026-12', municipio_ibge: '5208707' });
+    expect(JSON.stringify(body)).not.toMatch(/conferencia_dz23|cTribNac|pAliq/u);
+    expect(outcome.warnings).toEqual([expect.objectContaining({ code: 'DADO_SEM_LUGAR_NO_EMISSOR', tag: 'documento.serv.cServ.cNBS' })]);
+    expect(outcome.raw.avisos_dz23).toEqual([expect.objectContaining({ campo: 'documento.serv.cServ.cNBS' })]);
+    const outro = clone(documentoV2('nfse_nacional')) as { documento: { serv: { cServ: Record<string, unknown> } } } & Record<string, unknown>;
+    outro.documento.serv.cServ.cTribNac = '010801';
+    const error = await providerErrorOf(adapter().issue(ctx(), { type: 'nfse_nacional', reference: ref(), document: outro }));
+    expect((error as OpenNotasV2Error).details).toEqual(expect.arrayContaining([expect.objectContaining({ campo: 'documento.serv.cServ.cTribNac' })]));
   });
 
-  it('divergência apurada pela autoridade não muda o estado e gera aviso', async () => {
-    const outcome = await adapter().issue(ctx(), {
+  it('divergência apurada pela autoridade não muda o estado e gera aviso (o contrato publicado ainda não a informa: resposta montada)', async () => {
+    const original = globalThis.fetch;
+    const comApurado: typeof fetch = async (url, init) => {
+      const response = await original(url, init);
+      if (init?.method !== 'POST') return response;
+      return new Response(JSON.stringify({ ...await response.json() as object, apurado_pela_autoridade: { vBC_cents: 150_075, vISSQN_cents: 3_002 } }), { status: response.status, headers: { 'content-type': 'application/json' } });
+    };
+    const outcome = await new OpenNotasV2Adapter({ mode: 'simulador', baseUrl: simulator.url, fetch: comApurado }).issue(ctx(), {
       type: 'nfse_nacional', reference: ref(), document: documentoV2('nfse_nacional', { conferencia: { vBC_cents: 150_075, vISSQN_cents: 3_000 } }),
     }) as OpenNotasV2Outcome;
     expect(outcome.status).toBe('autorizada');
-    expect(outcome.warnings).toEqual([expect.objectContaining({ code: 'APURADO_PELA_AUTORIDADE_DIVERGENTE', tag: 'vISSQN_cents', dz23: 3_000, autoridade: 3_002 })]);
+    expect(outcome.warnings.filter((item) => item.code === 'APURADO_PELA_AUTORIDADE_DIVERGENTE')).toEqual([expect.objectContaining({ tag: 'vISSQN_cents', dz23: 3_000, autoridade: 3_002 })]);
   });
 
   it('baixa XML com X-Sha256 igual ao hash do corpo', async () => {
@@ -299,21 +328,21 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     expect(error.code).toBe('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
   });
 
-  it('capacidades: a Focus (ponte) e o open_notas_br declaram cte, mdfe, nfcom, nfgas, dce; o open_notas_br declara os 11 modelos e o /v2/capacidades lista os sem motor', async () => {
+  it('capacidades: a Focus (ponte) e o open_notas_br declaram cte, mdfe, nfcom, nfgas, dce; o open_notas_br declara os 10 modelos com motor e o /v2/capacidades lista os sem motor', async () => {
     const focus = new FocusProviderAdapter({ fetch: (async () => new Response('{}')) as typeof fetch }).capabilities();
     const open = adapter().capabilities();
-    // F4-FOCUS-PONTE: a Focus é a ponte escolhida por modelo; o padrão continua o open_notas_br (roteador), com os 11 modelos.
+    // F4-FOCUS-PONTE: a Focus é a ponte escolhida por modelo; o padrão continua o open_notas_br (roteador), com os 10 modelos que têm motor no contrato (a NFS-e municipal não tem).
     for (const type of ['cte', 'mdfe', 'nfcom', 'nfgas', 'dce'] as const) {
       expect(focus.documentTypes).toContain(type);
       expect(open.documentTypes).toContain(type);
       expect(open.byModel[type]).toBeDefined();
     }
-    expect([...open.documentTypes].sort()).toEqual([...DOCUMENT_KINDS].sort());
+    expect([...open.documentTypes].sort()).toEqual([...MODELS_WITH_ENGINE].sort());
     expect(open.byModel.mdfe!.events).toEqual(expect.arrayContaining(['cancelamento', 'encerramento', 'inclusao_condutor']));
     expect(open.byModel.cte!.voidNumbers.available).toBe(false);
     const live = await adapter().loadCapabilities(ctx());
-    expect([...live.capabilities.documentTypes].sort()).toEqual([...DOCUMENT_KINDS].sort());
-    expect(live.withoutEngine.sort()).toEqual(['bpe', 'gtve', 'nf3e', 'nfag']);
+    expect([...live.capabilities.documentTypes].sort()).toEqual([...MODELS_WITH_ENGINE].sort());
+    expect(live.withoutEngine.sort()).toEqual(['bpe', 'gtve', 'nf3e', 'nfag', 'nfse-municipal']);
   });
 
   it('modelo sem motor no provedor → 501 MODELO_SEM_MOTOR em toda rota (nunca rota que finge funcionar)', async () => {
@@ -370,7 +399,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     const driver = await adapter().registerEvent(ctx(), { type: 'mdfe', reference, kind: 'inclusao_condutor', idempotencyKey: `${reference}-cond-1`, data: { xNome: 'Condutor 2 SINTETICO', CPF: '11144477735' } });
     expect(driver).toMatchObject({ status: 'registrado', sequence: 1 });
     expect(driver.protocol).toMatch(/^9\d{14}$/u);
-    const closed = await adapter().registerEvent(ctx(), { type: 'mdfe', reference, kind: 'encerramento', idempotencyKey: `${reference}-enc-1`, data: { cUF: '53', cMun: '9900003', dtEnc: '2026-12-10' } });
+    const closed = await adapter().registerEvent(ctx(), { type: 'mdfe', reference, kind: 'encerramento', idempotencyKey: `${reference}-enc-1`, data: { cUF: '53', cMun: '5300108', dtEnc: '2026-12-10' } });
     expect(closed.status).toBe('registrado');
     const after = await adapter().consult(ctx(), { type: 'mdfe', reference });
     expect(after.status).toBe('autorizada');
@@ -392,7 +421,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     expect((missing as OpenNotasV2Error).providerCode).toBe('EVENTO_INEXISTENTE_NO_MODELO');
   });
 
-  it('cancelamento: prova do evento 110111 → cancelada; CT-e fora do prazo de 168 h → EVENTO_FORA_DO_PRAZO; XML do evento por rota', async () => {
+  it('cancelamento: prova do evento 110111 → cancelada; CT-e fora do prazo de 168 h → recusado pela autoridade (501); XML do evento por rota', async () => {
     const reference = ref();
     await adapter().issue(ctx(), { type: 'nfce', reference, document: documentoV2('nfce') });
     const cancelled = await adapter().cancel(ctx(), { type: 'nfce', reference, justification: 'Cancelamento SINTETICO por erro de digitacao', eventKey: eventKeyOf(reference) });
@@ -407,16 +436,17 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     try {
       // FIX-O21 (V1): o pedido leva a chave do evento e a reconsulta lê com ela (a recusa só vale para o pedido dela).
       const eventKey = 'canc-00112233445566778899aabbccddeeff';
-      const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification: 'Cancelamento SINTETICO fora do prazo legal', eventKey }));
-      expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_FORA_DO_PRAZO');
+      // R27-B0: no transporte quem recusa o prazo é a autoridade (cStat 501): evento recusado, a nota segue autorizada.
+      expect(await adapter().cancel(ctx(), { type: 'cte', reference: old, justification: 'Cancelamento SINTETICO fora do prazo legal', eventKey }))
+        .toMatchObject({ status: 'rejeitado', rejection: { code: '501' }, documentStatus: 'autorizada' });
       // FIX-O18 (R3): a recusa da autoridade fica na listagem de eventos no formato que a reconsulta do DZ23 lê.
       expect(await adapter().cancellationEvent(ctx(), { type: 'cte', reference: old, eventKey })).toMatchObject({ status: 'rejeitado', rejection: { code: '501' } });
     } finally {
       simulator.advanceClock(-169 * 3_600_000);
     }
-    // Registrado: o item da listagem não traz o documento (a chave da nota para conferir a prova) → incerto, falha fechada; quem
-    // conclui "cancelada" é a consulta do documento (`prova_evento`). Documento sem evento de cancelamento → null.
-    expect(await adapter().cancellationEvent(ctx(), { type: 'nfce', reference })).toMatchObject({ status: 'situacao_incerta' });
+    // R27-B0: a listagem não traz o documento nem, na NFC-e, a chave na prova: o DZ23 os lê na rota do documento e no XML do evento e só
+    // então conclui. Documento sem evento de cancelamento → null.
+    expect(await adapter().cancellationEvent(ctx(), { type: 'nfce', reference })).toMatchObject({ status: 'registrado', protocol: cancelled.protocol });
     const intact = ref();
     await adapter().issue(ctx(), { type: 'nfce', reference: intact, document: documentoV2('nfce') });
     expect(await adapter().cancellationEvent(ctx(), { type: 'nfce', reference: intact })).toBeNull();
@@ -428,8 +458,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     simulator.advanceClock(169 * 3_600_000);
     try {
       for (const justification of ['Cancelamento SINTETICO fora do prazo legal', 'Segunda tentativa SINTETICO de cancelamento fora do prazo']) {
-        const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification, eventKey: eventKeyOf(old, justification) }));
-        expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_FORA_DO_PRAZO');
+        expect(await adapter().cancel(ctx(), { type: 'cte', reference: old, justification, eventKey: eventKeyOf(old, justification) })).toMatchObject({ status: 'rejeitado', rejection: { code: '501' } });
       }
       const listed = await adapter().listEvents(ctx(), { type: 'cte', reference: old });
       expect(listed.map((item) => [item.tipo, item.estado, item.nSeqEvento])).toEqual([['cancelamento', 'rejeitado', 1], ['cancelamento', 'rejeitado', 2]]);
@@ -444,8 +473,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     simulator.advanceClock(169 * 3_600_000);
     try {
       const firstKey = 'canc-0123456789abcdef0123456789abcdef';
-      const error = await providerErrorOf(adapter().cancel(ctx(), { type: 'cte', reference: old, justification: 'Cancelamento SINTETICO fora do prazo legal', eventKey: firstKey }));
-      expect((error as OpenNotasV2Error).providerCode).toBe('EVENTO_FORA_DO_PRAZO');
+      expect(await adapter().cancel(ctx(), { type: 'cte', reference: old, justification: 'Cancelamento SINTETICO fora do prazo legal', eventKey: firstKey })).toMatchObject({ status: 'rejeitado' });
       const lastEvent = simulator.requests.filter((item) => item.method === 'POST' && item.path.endsWith('/eventos')).at(-1);
       expect(lastEvent?.headers['idempotency-key']).toBe(firstKey);
       expect((await adapter().listEvents(ctx(), { type: 'cte', reference: old })).map((item) => item.idempotencia)).toEqual([firstKey]);
@@ -470,10 +498,11 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
     expect(inspectFiscalXml(eventXml)).toMatchObject({ kind: 'evento', accessKey: issued.accessKey, protocol: cancelled.protocol, environment: '2', simulated: true });
   });
 
-  it('recebidos: NF-e, CT-e (tomador) e NFS-e tomada no mesmo cursor; manifestação só na NF-e', async () => {
+  it('recebidos (JUNCAO-R27-W1): sem `modelo` o emissor lista só NF-e, e só depois de mandado buscar; a NF-e é manifestada (o CT-e está em open-notas-received.contract)', async () => {
+    await buscarRecebidas(simulator.url, API_KEY);
     const page = await adapter().listReceived(ctx(), { cnpj: CNPJ_SINTETICO, cursor: null });
-    expect(page.items).toHaveLength(3);
-    expect(page.items.map((item) => item.accessKey.length).sort()).toEqual([44, 44, 50]);
+    expect(page.items).toHaveLength(1);
+    expect(page.items.map((item) => item.accessKey.length).sort()).toEqual([44]);
     expect(page.nextCursor).toBeNull();
     const nfe = page.items.find((item) => item.accessKey.length === 44 && item.accessKey.slice(20, 22) === '55')!;
     const manifest = await adapter().manifest(ctx(), { accessKey: nfe.accessKey, kind: 'ciencia' });
@@ -528,7 +557,7 @@ describe('contrato v2 open_notas_br (todos os modelos) contra o simulador 4680',
   it('createOpenNotasProvider: contrato 2 é o padrão (adaptador v2 multi-modelo); contrato 1 mantém o piloto da D3', () => {
     const v2 = createOpenNotasProvider({ NODE_ENV: 'development', OPEN_NOTAS_BR_MODE: 'simulador' });
     expect(v2).toBeInstanceOf(OpenNotasV2Adapter);
-    expect(v2!.capabilities().documentTypes).toHaveLength(11);
+    expect(v2!.capabilities().documentTypes).toHaveLength(10);
     const v1 = createOpenNotasProvider({ NODE_ENV: 'development', OPEN_NOTAS_BR_MODE: 'simulador', OPEN_NOTAS_BR_CONTRACT: 1 });
     expect(v1!.capabilities().documentTypes).toEqual(['nfse_nacional']);
   });

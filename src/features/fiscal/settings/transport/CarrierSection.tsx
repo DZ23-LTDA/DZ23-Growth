@@ -41,8 +41,8 @@ function EmitterRntrcStatus({ settings, onRetry, retrying }: { settings: Carrier
 
 /**
  * F4-M8a + FIX-O9 (e) — transportador (RNTRC). O RNTRC (registro do transportador na ANTT, 8 dígitos) é cadastrado POR
- * ESTABELECIMENTO no servidor (`/api/fiscal/v2/carrier-settings/:establishmentId`, com a trilha de auditoria): a emissão pela Focus
- * usa este número; o emissor principal pode tê-lo no cofre dele. A tela só lê e grava o que o servidor confere: o formato (8
+ * ESTABELECIMENTO no servidor (`/api/fiscal/v2/carrier-settings/:establishmentId`, com a trilha de auditoria) e vai no pedido do CT-e e do
+ * MDF-e (JUNCAO-R27-W1); só sem ele importa o que o emissor diz ter guardado. A tela só lê e grava o que o servidor confere: o formato (8
  * dígitos) é validado lá e a mensagem dele aparece como veio. Sem RNTRC, o CT-e volta com o aviso e nada é enviado; no MDF-e, só o
  * de quem presta o serviço de transporte (emitente prestador) precisa dele — o MDF-e de carga própria sai sem RNTRC.
  */
@@ -95,7 +95,11 @@ export function CarrierSection({ establishment }: { establishment: SectionEstabl
           ) : (
             <p>{`Nenhum RNTRC cadastrado para ${establishment.name}.`}</p>
           )}
-          <EmitterRntrcStatus settings={query.data} onRetry={() => void query.refetch()} retrying={query.isFetching} />
+          {query.data.rntrc ? (
+            <p>Este número vai no CT-e e no MDF-e de {establishment.name}.</p>
+          ) : (
+            <EmitterRntrcStatus settings={query.data} onRetry={() => void query.refetch()} retrying={query.isFetching} />
+          )}
           {!query.data.rntrc && !query.data.rntrcConfiguredAtEmitter && !query.data.rntrcEmitterUnavailable ? (
             <p className="text-muted-foreground">Sem o RNTRC, o CT-e volta com o aviso e nada é enviado. O MDF-e é conferido com o emissor dele na hora de emitir.</p>
           ) : null}

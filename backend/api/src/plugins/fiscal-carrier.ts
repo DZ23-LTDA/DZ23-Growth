@@ -83,7 +83,7 @@ const schemas = {
   get: {
     tags, security, params: paramsSchema, summary: 'RNTRC do transportador do estabelecimento',
     description: 'Devolve { settings: { establishmentId, rntrc (8 dígitos ou null), rntrcConfiguredAtEmitter, rntrcEmitterUnavailable, updatedAt, '
-      + 'updatedByName } }. A emissão pela Focus usa este RNTRC (sem ele, o da conexão da Focus). rntrcConfiguredAtEmitter = o emissor do CT-e '
+      + 'updatedByName } }. O CT-e e o MDF-e levam este RNTRC no pedido ao emissor (pela Focus, sem ele, vale o da conexão da Focus). rntrcConfiguredAtEmitter = o emissor do CT-e '
       + 'deste estabelecimento (open_notas_br) declara agora, nas capacidades dele, ter o RNTRC no cofre (só sim/não). rntrcEmitterUnavailable = '
       + 'não foi possível perguntar a esse emissor agora (fora do ar ou conexão recusada): a situação não é "não", é "não foi possível confirmar". '
       + 'Exige configurações fiscais: ver.',

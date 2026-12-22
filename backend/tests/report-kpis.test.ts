@@ -1,0 +1,337 @@
+import { describe, expect, it } from 'vitest';
+
+import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
+import { INDICATORS_METRICS } from '../api/src/reports/catalog/metrics/indicadores.metrics.js';
+import { validateCatalog } from '../api/src/reports/catalog/validate-catalog.js';
+import { assertLibrary, metricLookupOf, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
+import {
+  KPI_KEYS, KPIS_REPORT_KEY, createKpisReport, hundredthsToDays, hundredthsToMilli, kpisAccess, kpisReport,
+} from '../api/src/reports/library/kpis.report.js';
+
+import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
+import type { DatabaseTransaction } from '../api/src/database/connection/client.js';
+import type { ReportReadExecutor } from '../api/src/reports/engine/index.js';
+import type { KpisReader, KpisReceivablesQuery, KpisSettlementsQuery } from '../api/src/reports/library/kpis.reader.js';
+import type { KpiRow, KpiSources } from '../api/src/reports/library/kpis.report.js';
+import type { Period } from '../api/src/reports/types.js';
+
+/*
+ * F6-C6 (REQ-F6-008, REQ-F6-025, REQ-F6-038, REQ-F6-034): indicadores com fórmula fechada, base e fonte declaradas. Fontes
+ * falsas (as mesmas formas que os relatórios da C2, C3 e C5 devolvem) e leitor falso do financeiro com o cenário fechado do
+ * plano; a soma de verdade no Postgres está em `f6-relatorio-indicadores.integration.test.ts`.
+ *
+ * Cenário fechado (empresa A, 2026-12-01..2026-12-21): faturamento 62000 em 2 vendas; CMV 3300; títulos a receber com
+ * vencimento no período 100000, dos quais vencidos e em aberto 15000; baixas a receber 30000 em 10 dias e 70000 em 40 dias;
+ * baixas a pagar 20000 em 15 dias e 20000 em 45 dias. Esperado: ticket médio 31000; margem bruta gerencial 9468 bp
+ * (58700 ÷ 62000 = 94,677 %); inadimplência 1500 bp; PMR 31; PMP 30.
+ */
+
+const fakeTx = {} as unknown as DatabaseTransaction;
+const NOW = new Date('2026-12-21T15:00:00.000Z');
+const AS_OF = new Date('2026-12-21T14:59:59.000Z');
+const CATALOG = [...METRIC_CATALOG, ...INDICATORS_METRICS.filter((metric) => !METRIC_CATALOG.some((existing) => existing.key === metric.key))];
+const LOOKUP = metricLookupOf(CATALOG);
+const UNIT_1 = 'c0000000-0000-4000-8000-0000000000c1';
+
+const OWNER: EffectiveAccess = { profileId: 'dono', profileName: 'Dono', isOwner: true, grants: [], scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+const access = (grants: EffectiveAccess['grants'], scopes: EffectiveAccess['scopes'] = { bankAccountIds: 'all', costCenterIds: 'all' }): EffectiveAccess => ({
+  profileId: 'teste', profileName: 'Perfil SINTETICO', isOwner: false, grants, scopes,
+});
+const view = (resource: EffectiveAccess['grants'][number]['resource'], ownOnly = false) => ({ resource, actions: ['view' as const], ownOnly });
+/** Financeiro: relatórios, contas a receber e a pagar, vendas e caixa; SEM estoque. */
+const FINANCEIRO = access([view('reports'), view('finance_receivables'), view('finance_payables'), view('bank_accounts'), view('sales'), view('pos'), view('contracts')]);
+/** Gerente com tudo o que os indicadores leem, inclusive custo do estoque (estoque: editar revela custo, R-F5-08). */
+const GERENTE = access([view('reports'), view('finance_receivables'), view('finance_payables'), view('sales'), view('pos'), view('contracts'),
+  { resource: 'inventory', actions: ['view', 'edit'], ownOnly: false }]);
+/** Financeiro restrito ao centro de custo CC1. */
+const FINANCEIRO_CC = access([view('reports'), view('finance_receivables'), view('finance_payables')], { bankAccountIds: 'all', costCenterIds: ['cc1'] });
+/** Sem relatórios: os indicadores não abrem (o mesmo 404 da biblioteca). */
+const SEM_RELATORIOS = access([view('finance_receivables'), view('sales')]);
+/** Só relatórios, sem nenhuma fonte dos indicadores. */
+const SO_RELATORIOS = access([view('reports')]);
+/** Estoque sem custo (vendedor): giro e margem não aparecem. */
+const ESTOQUE_SEM_CUSTO = access([view('reports'), view('inventory'), view('sales'), view('pos')]);
+
+const inScenario = (period: Period) => period.from === '2026-12-01';
+
+type Calls = Record<'sales' | 'cmv' | 'contracts' | 'turnover' | 'receivables' | 'settlements' | 'units', number>;
+
+function scenario(overrides: Partial<{
+  faturamentoCents: number; vendas: number; ticketMedioCents: number | null; cmvCents: number; salesPartial: boolean; salesRestricted: string[];
+  units: string[]; turnover: { turns: string | null; coverageDays: string | null } | null; recurringCents: number;
+  dueCents: number; overdueOpenCents: number; receivable: Array<{ days: number; valueCents: number }>; payable: Array<{ days: number; valueCents: number }>;
+  advanceCents: number;
+}> = {}): { sources: KpiSources; calls: Calls; queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> } {
+  const calls: Calls = { sales: 0, cmv: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, units: 0 };
+  const queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> = [];
+  const o = {
+    faturamentoCents: 62000, vendas: 2, ticketMedioCents: 31000 as number | null, cmvCents: 3300, salesPartial: false, salesRestricted: [] as string[], units: [] as string[],
+    turnover: { turns: '0.28', coverageDays: '150.82' } as { turns: string | null; coverageDays: string | null } | null, recurringCents: 71333,
+    dueCents: 100000, overdueOpenCents: 15000, receivable: [{ days: 10, valueCents: 30000 }, { days: 40, valueCents: 70000 }],
+    payable: [{ days: 15, valueCents: 20000 }, { days: 45, valueCents: 20000 }], advanceCents: 0, ...overrides,
+  };
+  const finance: KpisReader = {
+    async receivables(_tx, query) {
+      calls.receivables += 1;
+      queries.push(query);
+      return inScenario(query) ? { dueCents: o.dueCents, overdueOpenCents: o.overdueOpenCents } : { dueCents: 0, overdueOpenCents: 0 };
+    },
+    async settlements(_tx, query) {
+      calls.settlements += 1;
+      queries.push(query);
+      if (!inScenario(query)) return { byDays: [], advanceCents: 0, advanceCount: 0, totalCents: 0 };
+      const byDays = query.direction === 'receber' ? o.receivable : o.payable;
+      const totalCents = byDays.reduce((sum, item) => sum + item.valueCents, 0) + o.advanceCents;
+      return { byDays: byDays.map((item) => ({ ...item })), advanceCents: o.advanceCents, advanceCount: o.advanceCents > 0 ? 1 : 0, totalCents };
+    },
+  };
+  const sources: KpiSources = {
+    async companyUnitIds() {
+      calls.units += 1;
+      return [...o.units];
+    },
+    async sales(_ctx, period) {
+      calls.sales += 1;
+      const on = inScenario(period);
+      return {
+        totals: { faturamentoCents: on ? o.faturamentoCents : 40000, vendas: on ? o.vendas : 1, ticketMedioCents: on ? o.ticketMedioCents : 40000 },
+        partial: o.salesPartial, restricted: [...o.salesRestricted],
+      };
+    },
+    async cmv(_ctx, period) {
+      calls.cmv += 1;
+      return { totals: { cmvCents: inScenario(period) ? o.cmvCents : 0 }, partial: false, restricted: [] };
+    },
+    async contracts(_ctx, period) {
+      calls.contracts += 1;
+      return { totals: { receitaRecorrenteMensalCents: inScenario(period) ? o.recurringCents : 68333 }, partial: false, restricted: [] };
+    },
+    async turnover() {
+      calls.turnover += 1;
+      return o.turnover;
+    },
+    finance,
+  };
+  return { sources, calls, queries };
+}
+
+type Viewer = { access?: EffectiveAccess; units?: string[]; actorId?: string };
+
+async function execute(sources: KpiSources, query: Record<string, unknown> = {}, viewer: Viewer = {}) {
+  const executor: ReportReadExecutor = { async run(_input, work) { return work({ tx: fakeTx, dataAsOf: AS_OF }); } };
+  const report = createKpisReport({ sources, metricLookup: LOOKUP });
+  const scope = reportScopeOf({
+    tenantId: 'tenant-sintetico', companyId: 'empresa-a-sintetico', actorId: viewer.actorId ?? 'u-teste', access: viewer.access ?? OWNER,
+    memberBusinessUnitIds: viewer.units ?? [], timeZone: 'America/Sao_Paulo', now: NOW,
+  });
+  return runReport(report, scope, query, { executor, now: () => NOW, metricLookup: LOOKUP });
+}
+
+const rowOf = (rows: KpiRow[], key: string): KpiRow => {
+  const row = rows.find((item) => item.indicador === key);
+  if (!row) throw new Error(`linha ${key} ausente`);
+  return row;
+};
+
+describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
+  it('chave, título, módulo e as métricas novas passam no validateCatalog com o catálogo inteiro', () => {
+    const report = createKpisReport({ sources: scenario().sources });
+    expect(report.key).toBe(KPIS_REPORT_KEY);
+    expect(report.key).toBe('indicadores');
+    expect(report.title).toBe('Indicadores');
+    expect(report.module).toBe('finance');
+    expect(() => assertLibrary([report])).not.toThrow();
+    expect(() => assertLibrary([report, kpisReport])).toThrow(/REPORT_LIBRARY_DUPLICATE/u);
+    expect(validateCatalog(CATALOG)).toEqual([]);
+    expect(KPI_KEYS).toEqual(['ticket_medio', 'margem_bruta_gerencial_bp', 'inadimplencia_bp', 'pmr_dias', 'pmp_dias', 'giro_estoque', 'cobertura_dias',
+      'contratos_receita_recorrente_mensal']);
+  });
+
+  it('ticket médio → 31000 (faturamento 62000 ÷ 2 vendas, do relatório de vendas da C5)', async () => {
+    const result = await execute(scenario().sources);
+    expect(result.period).toEqual({ from: '2026-12-01', to: '2026-12-21' });
+    expect(result.totals.ticket_medio).toBe(31000);
+    expect(rowOf(result.rows, 'ticket_medio')).toMatchObject({ valorCentavos: 31000, situacao: 'calculado', unidade: 'centavos' });
+  });
+
+  it('margem bruta gerencial → 9468 bp (58700 ÷ 62000 = 94,677 %), composta: faturamento por emissão e CMV por movimento', async () => {
+    const result = await execute(scenario().sources);
+    expect(result.totals.margem_bruta_gerencial_bp).toBe(9468);
+    expect(rowOf(result.rows, 'margem_bruta_gerencial_bp')).toMatchObject({ valorPontosBase: 9468, situacao: 'calculado', unidade: 'pontos_base' });
+    expect(result.metricBases.margem_bruta_gerencial_bp).toBe('composta');
+    expect(result.metricBases.faturamento).toBe('emissao');
+    expect(result.metricBases.cmv).toBe('movimento');
+  });
+
+  it('inadimplência → 1500 bp (15000 em aberto vencido ÷ 100000 com vencimento no período), posição no fim do período', async () => {
+    const { sources, queries } = scenario();
+    const result = await execute(sources);
+    expect(result.totals.inadimplencia_bp).toBe(1500);
+    expect(result.metricBases.inadimplencia_bp).toBe('posicao');
+    expect(queries.find((query) => 'positionDate' in query)).toMatchObject({ from: '2026-12-01', to: '2026-12-21', positionDate: '2026-12-21' });
+  });
+
+  it('PMR → 31 (30000 em 10 dias e 70000 em 40 dias) e PMP → 30 (20000 em 15 dias e 20000 em 45 dias), base caixa', async () => {
+    const result = await execute(scenario().sources);
+    expect(result.totals.pmr_dias).toBe(31);
+    expect(result.totals.pmp_dias).toBe(30);
+    expect(rowOf(result.rows, 'pmr_dias')).toMatchObject({ valorDias: 31, situacao: 'calculado' });
+    expect(rowOf(result.rows, 'pmp_dias')).toMatchObject({ valorDias: 30, situacao: 'calculado' });
+    expect(result.metricBases.pmr_dias).toBe('caixa');
+    expect(result.metricBases.pmp_dias).toBe('caixa');
+  });
+
+  it('giro e cobertura pelo adaptador da F5-B7: "0.28" → 280 milésimos; "150.82" dias → 151 (NBR 5891); receita recorrente mensal da C3', async () => {
+    const result = await execute(scenario().sources);
+    expect(result.totals.giro_estoque).toBe(280);
+    expect(result.totals.cobertura_dias).toBe(151);
+    expect(result.totals.contratos_receita_recorrente_mensal).toBe(71333);
+    expect(rowOf(result.rows, 'giro_estoque')).toMatchObject({ valorMilesimos: 280, unidade: 'milesimos' });
+  });
+
+  it('conversões puras: centésimos em texto → milésimos e → dias inteiros pela NBR 5891 (meio-par)', () => {
+    expect(hundredthsToMilli('0.28')).toBe(280);
+    expect(hundredthsToMilli('12.05')).toBe(12050);
+    expect(hundredthsToMilli('0.00')).toBe(0);
+    expect(hundredthsToDays('150.82')).toBe(151);
+    expect(hundredthsToDays('12.50')).toBe(12);
+    expect(hundredthsToDays('13.50')).toBe(14);
+    expect(hundredthsToDays('12.49')).toBe(12);
+    expect(() => hundredthsToMilli('1.2')).toThrow(/REPORT_KPIS_NUMBER_INVALID/u);
+    expect(() => hundredthsToDays('abc')).toThrow(/REPORT_KPIS_NUMBER_INVALID/u);
+    expect(() => hundredthsToDays('-1.00')).toThrow(/REPORT_KPIS_NUMBER_INVALID/u);
+  });
+
+  it('sem vendas a margem é sem base (null), o ticket também; nunca 0 nem infinito', async () => {
+    const result = await execute(scenario({ faturamentoCents: 0, vendas: 0, ticketMedioCents: null, cmvCents: 0 }).sources);
+    expect(result.totals.margem_bruta_gerencial_bp).toBeNull();
+    expect(result.totals.ticket_medio).toBeNull();
+    expect(rowOf(result.rows, 'margem_bruta_gerencial_bp')).toMatchObject({ valorPontosBase: null, situacao: 'sem_base' });
+    expect(result.restricted).not.toContain('margem_bruta_gerencial_bp');
+  });
+
+  it('sem título com vencimento e sem baixa no período: inadimplência, PMR e PMP sem base (null)', async () => {
+    const result = await execute(scenario({ dueCents: 0, overdueOpenCents: 0, receivable: [], payable: [] }).sources);
+    expect(result.totals).toMatchObject({ inadimplencia_bp: null, pmr_dias: null, pmp_dias: null });
+    expect(rowOf(result.rows, 'pmr_dias').situacao).toBe('sem_base');
+  });
+
+  it('financeiro sem inventory vê margem null e restricted inventory (giro e cobertura também); os do financeiro aparecem', async () => {
+    const { sources, calls } = scenario();
+    const result = await execute(sources, {}, { access: FINANCEIRO });
+    expect(result.totals).toMatchObject({ margem_bruta_gerencial_bp: null, giro_estoque: null, cobertura_dias: null, ticket_medio: 31000, inadimplencia_bp: 1500,
+      pmr_dias: 31, pmp_dias: 30, contratos_receita_recorrente_mensal: 71333 });
+    expect(result.restricted).toEqual(expect.arrayContaining(['margem_bruta_gerencial_bp', 'giro_estoque', 'cobertura_dias', 'inventory']));
+    expect(rowOf(result.rows, 'margem_bruta_gerencial_bp')).toMatchObject({ situacao: 'sem_acesso', fontesSemAcesso: ['inventory'] });
+    // A fonte que a pessoa não vê nem é lida.
+    expect(calls.cmv).toBe(0);
+    expect(calls.turnover).toBe(0);
+  });
+
+  it('estoque sem custo (vendedor com relatórios): margem e giro restritos pelo custo', async () => {
+    const result = await execute(scenario().sources, {}, { access: ESTOQUE_SEM_CUSTO });
+    expect(result.totals.margem_bruta_gerencial_bp).toBeNull();
+    expect(result.totals.giro_estoque).toBeNull();
+    expect(result.restricted).toEqual(expect.arrayContaining(['inventory_cost', 'margem_bruta_gerencial_bp', 'giro_estoque']));
+    expect(result.totals.ticket_medio).toBe(31000);
+    expect(result.totals.inadimplencia_bp).toBeNull();
+    expect(result.restricted).toEqual(expect.arrayContaining(['finance_receivables', 'finance_payables']));
+  });
+
+  it('vendas parciais ("só os seus" ou sem o caixa): ticket e margem saem null com o motivo, partial', async () => {
+    const result = await execute(scenario({ salesPartial: true, salesRestricted: ['canal_pdv'] }).sources, {}, { access: GERENTE });
+    expect(result.totals.ticket_medio).toBeNull();
+    expect(result.totals.margem_bruta_gerencial_bp).toBeNull();
+    expect(rowOf(result.rows, 'ticket_medio').situacao).toBe('parcial_pelo_acesso');
+    expect(result.partial).toBe(true);
+    expect(result.limitations.join(' ')).toMatch(/visão completa/u);
+  });
+
+  it('membro sem todas as unidades: margem, giro e cobertura null (o CMV dele não é o da empresa inteira)', async () => {
+    const { sources } = scenario({ units: [UNIT_1] });
+    const result = await execute(sources, {}, { access: GERENTE, units: [] });
+    expect(result.totals.margem_bruta_gerencial_bp).toBeNull();
+    expect(result.totals.giro_estoque).toBeNull();
+    expect(rowOf(result.rows, 'giro_estoque').situacao).toBe('parcial_pelo_acesso');
+    expect(result.totals.ticket_medio).toBe(31000);
+  });
+
+  it('gerente com todas as unidades e custo vê margem 9468, giro e cobertura', async () => {
+    const result = await execute(scenario({ units: [UNIT_1] }).sources, {}, { access: GERENTE, units: [UNIT_1] });
+    expect(result.totals).toMatchObject({ margem_bruta_gerencial_bp: 9468, giro_estoque: 280, cobertura_dias: 151 });
+    expect(result.restricted).toEqual([]);
+    expect(result.partial).toBe(false);
+  });
+
+  it('financeiro restrito a centro de custo: inadimplência, PMR e PMP null (parcial), nada lido do financeiro', async () => {
+    const { sources, calls } = scenario();
+    const result = await execute(sources, {}, { access: FINANCEIRO_CC });
+    expect(result.totals).toMatchObject({ inadimplencia_bp: null, pmr_dias: null, pmp_dias: null });
+    expect(rowOf(result.rows, 'inadimplencia_bp').situacao).toBe('parcial_pelo_acesso');
+    expect(result.restricted).toEqual(expect.arrayContaining(['inadimplencia_bp', 'pmr_dias', 'pmp_dias']));
+    expect(calls.receivables + calls.settlements).toBe(0);
+    expect(result.partial).toBe(true);
+  });
+
+  it('giro indisponível na F5-B7 (contagem cega, razão sem fechar): null com situação indisponível', async () => {
+    const result = await execute(scenario({ turnover: null }).sources);
+    expect(result.totals.giro_estoque).toBeNull();
+    expect(rowOf(result.rows, 'giro_estoque').situacao).toBe('indisponivel');
+  });
+
+  it('cada indicador traz as chaves das métricas usadas (todas no catálogo, a do próprio indicador primeiro)', async () => {
+    const result = await execute(scenario().sources);
+    expect(result.rows.map((row) => row.indicador)).toEqual([...KPI_KEYS]);
+    expect(rowOf(result.rows, 'ticket_medio').metricas).toEqual(['ticket_medio', 'faturamento', 'vendas_quantidade']);
+    expect(rowOf(result.rows, 'margem_bruta_gerencial_bp').metricas).toEqual(['margem_bruta_gerencial_bp', 'faturamento', 'cmv']);
+    expect(rowOf(result.rows, 'inadimplencia_bp').metricas).toEqual(['inadimplencia_bp']);
+    expect(rowOf(result.rows, 'pmr_dias').metricas).toEqual(['pmr_dias']);
+    expect(rowOf(result.rows, 'contratos_receita_recorrente_mensal').metricas).toEqual(['contratos_receita_recorrente_mensal']);
+    for (const row of result.rows) {
+      expect(row.metricas[0]).toBe(row.indicador);
+      for (const key of row.metricas) {
+        expect(result.metrics).toContain(key);
+        expect(() => LOOKUP(key)).not.toThrow();
+      }
+    }
+  });
+
+  it('conferência: faturamento e CMV da margem iguais aos relatórios da C5 e da C2; baixas da base do PMR/PMP × soma direta (com o adiantamento)', async () => {
+    const result = await execute(scenario({ advanceCents: 5000 }).sources);
+    const lines = result.reconciliation.map((line) => [line.label, line.reportCents, line.sourceCents, line.differenceCents]);
+    expect(lines).toEqual([
+      ['Faturamento usado na margem × relatório de vendas por canal (C5)', 62000, 62000, 0],
+      ['CMV usado na margem × relatório de CMV (C2)', 3300, 3300, 0],
+      ['Baixas a receber do período (base do PMR + adiantamentos) × soma direta das baixas', 105000, 105000, 0],
+      ['Baixas a pagar do período (base do PMP + adiantamentos) × soma direta das baixas', 45000, 45000, 0],
+    ]);
+    expect(result.limitations.join(' ')).toMatch(/adiantamento/u);
+    expect(result.totals.pmr_dias).toBe(31);
+  });
+
+  it('comparação com o período anterior: margem sem base em nov (sem CMV) entra pela comparação do motor; nada vira 0', async () => {
+    const result = await execute(scenario().sources, { comparison: 'periodo_anterior' });
+    expect(result.comparison.mode).toBe('periodo_anterior');
+    expect(result.totalsComparison?.ticket_medio).toMatchObject({ currentCents: 31000, previousCents: 40000, deltaCents: -9000 });
+    // Nov: sem baixa nem vencimento → null; fica fora da comparação.
+    expect(result.totalsComparison?.pmr_dias).toBeUndefined();
+  });
+
+  it('acesso: sem relatórios → ACCESS_ACTION_DENIED (404 da biblioteca); só relatórios sem nenhuma fonte → ACCESS_ACTION_DENIED; financeiro abre', () => {
+    expect(kpisAccess('u', SEM_RELATORIOS)).toEqual({ allowed: false, code: 'ACCESS_ACTION_DENIED' });
+    expect(kpisAccess('u', SO_RELATORIOS)).toEqual({ allowed: false, code: 'ACCESS_ACTION_DENIED' });
+    expect(kpisAccess('u', FINANCEIRO)).toEqual({ allowed: true });
+    expect(kpisAccess('u', OWNER)).toEqual({ allowed: true });
+  });
+
+  it('período longo demais (mais de 366 dias) é recusado antes de ler', async () => {
+    const { sources, calls } = scenario();
+    await expect(execute(sources, { preset: 'personalizado', from: '2025-01-01', to: '2026-12-21' })).rejects.toMatchObject({ code: 'REPORT_PERIOD_TOO_LONG' });
+    expect(calls.sales + calls.receivables).toBe(0);
+  });
+
+  it('nenhum rótulo de indicador usa "lucro": margem não é lucro', () => {
+    for (const metric of INDICATORS_METRICS) expect(metric.label).not.toMatch(/lucro/iu);
+    expect(INDICATORS_METRICS.find((metric) => metric.key === 'margem_bruta_gerencial_bp')?.label).toBe('Margem bruta gerencial');
+  });
+});

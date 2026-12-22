@@ -432,7 +432,7 @@ function collectFacts(summary: DashboardSummary): Facts {
   const METRIC_LABELS: Record<DashboardMetricKey, [string, string]> = {
     contacts_created: ['contato criado', 'contatos criados'],
     open_deals: ['oportunidade aberta', 'oportunidades abertas'],
-    revenue_received: ['de receita recebida', 'de receita recebida'],
+    revenue_received: ['recebidos no período', 'recebidos no período'],
     receivables_open: ['em contas a receber', 'em contas a receber'],
     tasks_open: ['tarefa aberta', 'tarefas abertas'],
     automations_configured: ['automação configurada', 'automações configuradas'],

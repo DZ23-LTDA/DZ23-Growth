@@ -43,10 +43,26 @@ describe('F4-D5: replacesReference do pedido vira substitui_referencia (open_not
     expect(lastPost()!.body).toMatchObject({ referencia: retryRef, substitui_referencia: rejectedRef });
   });
 
-  it('replacesReference null na 1ª tentativa → substitui_referencia null', async () => {
+  it('replacesReference null na 1ª tentativa → sem substitui_referencia (R27-B0: ausente no contrato é o mesmo que null)', async () => {
     const reference = ref();
     await adapter().issue(ctx, { type: 'nfe', reference, document: documentoV2('nfe'), replacesReference: null });
-    expect(lastPost()!.body).toMatchObject({ referencia: reference, substitui_referencia: null });
+    expect(lastPost()!.body).toMatchObject({ referencia: reference });
+    expect(lastPost()!.body).not.toHaveProperty('substitui_referencia');
+  });
+
+  it('JUNCAO-R27-W1: a anterior nunca chegou ao emissor → a nota corrigida sai com a mesma referência, sem o vínculo, uma vez só', async () => {
+    const neverArrived = ref();
+    const retryRef = ref();
+    const before = simulator.transmissions;
+    const retry = await adapter().issue(ctx, { type: 'nfe', reference: retryRef, document: documentoV2('nfe'), replacesReference: neverArrived });
+    expect(retry.status).toBe('autorizada');
+    expect(lastPost()!.body).toMatchObject({ referencia: retryRef });
+    expect(lastPost()!.body).not.toHaveProperty('substitui_referencia');
+    expect(simulator.transmissions).toBe(before + 1);
+    // Outra recusa 422 com o vínculo não é repetida: a anterior existe e está autorizada.
+    const posts = simulator.requests.length;
+    await expect(adapter().issue(ctx, { type: 'nfe', reference: ref(), document: documentoV2('nfe'), replacesReference: retryRef })).rejects.toBeInstanceOf(ProviderError);
+    expect(simulator.requests.length).toBe(posts + 1);
   });
 
   it('pedido e documento com tentativas substituídas diferentes → PEDIDO_INVALIDO e nada sai', async () => {

@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useFiscalAlerts } from "@/features/fiscal/hooks";
 import { useOperationsAlerts } from "@/features/home/useOperationsAlerts";
+import { useScheduleAlerts } from "@/features/reports/useScheduleAlerts";
 
 /** Preferências de notificação (não há central de avisos própria além dos avisos fiscais da F4). */
 export const NOTIFICATIONS_ROUTE = "/dashboard/configuracoes?section=notificacoes";
@@ -21,6 +22,8 @@ export const NOTIFICATIONS_ROUTE = "/dashboard/configuracoes?section=notificacoe
 const ALERTS_AVAILABLE_FROM: Phase = "F4";
 /** F5-H3: os avisos de estoque, compras e caixa entram com a F5 (as telas de destino entram no menu na virada J1). */
 const OPERATIONS_ALERTS_AVAILABLE_FROM: Phase = "F5";
+/** F6-F3: o aviso de envio agendado de relatório suspenso (o dono do envio vê o motivo e o que fazer) entra com a F6. */
+const REPORTS_ALERTS_AVAILABLE_FROM: Phase = "F6";
 
 const bellLabel = (count: number): string => (count === 0 ? "Notificações" : `Notificações, ${count} ${count === 1 ? "aviso" : "avisos"}`);
 
@@ -84,15 +87,16 @@ function FiscalAlertsMenu() {
  * F5-H3 — a partir da F5 o sino soma aos avisos fiscais os de estoque, compras e caixa (abaixo do mínimo, lote vencendo, pedido a
  * aprovar, nota sem entrada, turno longo, venda offline pendente, custo em alta). Cada fonte só é pedida a quem tem acesso a ela.
  */
-function OperationsAlertsMenu() {
+function OperationsAlertsMenu({ phase }: { phase: Phase }) {
   const fiscal = useFiscalAlerts({ enabled: true });
   const operations = useOperationsAlerts({ enabled: true });
-  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts]);
+  const reports = useScheduleAlerts({ enabled: isAvailable(REPORTS_ALERTS_AVAILABLE_FROM, phase) });
+  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts, ...reports.alerts]);
   const state: AlertsMenuState = {
     alerts,
-    loading: (fiscal.loading || operations.loading) && alerts.length === 0,
-    failed: [...fiscal.failed, ...operations.failed],
-    refetch: () => { fiscal.refetch(); operations.refetch(); },
+    loading: (fiscal.loading || operations.loading || reports.loading) && alerts.length === 0,
+    failed: [...fiscal.failed, ...operations.failed, ...reports.failed],
+    refetch: () => { fiscal.refetch(); operations.refetch(); reports.refetch(); },
   };
   return <AlertsMenu state={state} />;
 }
@@ -141,5 +145,5 @@ export interface NotificationsBellProps {
 
 export function NotificationsBell({ phase = CURRENT_PHASE }: NotificationsBellProps) {
   if (!isAvailable(ALERTS_AVAILABLE_FROM, phase)) return <BellLink />;
-  return isAvailable(OPERATIONS_ALERTS_AVAILABLE_FROM, phase) ? <OperationsAlertsMenu /> : <FiscalAlertsMenu />;
+  return isAvailable(OPERATIONS_ALERTS_AVAILABLE_FROM, phase) ? <OperationsAlertsMenu phase={phase} /> : <FiscalAlertsMenu />;
 }

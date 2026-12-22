@@ -2,6 +2,9 @@
  * F4-D3b (DEC-69): erros estáveis do contrato v2 do `open_notas_br` (ONB-080, `application/problem+json` com `codigo`,
  * `status`, `titulo`, `mensagem`, `proxima_acao`, `retryable`, `origem`, `pode_ter_sido_processada` e `detalhes`).
  *
+ * R27-B0: o contrato publicado chama os campos de `title` e `detail`, e a recusa de FORMATO (corpo fora do esquema) vem sem `codigo`, com
+ * `detail` em lista de campos: é `PEDIDO_INVALIDO` (nada foi processado), nunca situação incerta (R-27-22).
+ *
  * O DZ23 só lê o que o contrato publica: o código vira um `ProviderError` da porta (D1) — que fixa se o pedido pode ter
  * chegado ao provedor — e o código do provedor fica em `providerCode` (com `detalhes`) para a tela explicar o motivo.
  * `pode_ter_sido_processada: true` nunca vira erro: vira `situacao_incerta` (quem chama reconsulta antes de reenviar).
@@ -20,8 +23,16 @@ export interface OpenNotasV2ErrorDefinition {
   retryable: boolean;
   handling: OpenNotasV2ErrorHandling;
   message: string;
+  /** O código já diz que nada ficou na autoridade (só existe antes do envio, ou é a recusa dela): mesmo com HTTP 5xx, não é incerteza. */
+  neverSent?: true;
 }
 
+const unavailable = (http: number, message: string): OpenNotasV2ErrorDefinition => ({
+  http, retryable: false, handling: { kind: 'error', port: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE' }, message, neverSent: true,
+});
+const busy = (http: number, message: string): OpenNotasV2ErrorDefinition => ({
+  http, retryable: true, handling: { kind: 'error', port: 'FISCAL_PROVIDER_UNREACHABLE' }, message, neverSent: true,
+});
 const rejected = (http: number, message: string, retryable = false): OpenNotasV2ErrorDefinition => ({
   http, retryable, handling: { kind: 'error', port: 'FISCAL_PROVIDER_REJECTED' }, message,
 });
@@ -41,7 +52,24 @@ export const OPEN_NOTAS_V2_ERROR_CATALOG = Object.freeze({
   REGRA_LEIAUTE: rejected(422, 'O documento fere uma regra do leiaute oficial. Nada foi enviado à autoridade; corrija o dado indicado.'),
   LEIAUTE_INDISPONIVEL_NA_DATA: rejected(422, 'Não há leiaute oficial vigente para a data de emissão desta nota no open_notas_br.'),
   PEDIDO_INVALIDO: rejected(422, 'O pedido ao emissor fiscal está fora do formato do contrato. Nada foi enviado.'),
-  MODELO_SEM_MOTOR: { http: 501, retryable: false, handling: { kind: 'error', port: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE' }, message: 'Este modelo de documento ainda não tem emissor no open_notas_br.' },
+  MODELO_SEM_MOTOR: unavailable(501, 'Este modelo de documento ainda não tem emissor no open_notas_br.'),
+  TRANSMISSAO_NAO_DISPONIVEL: unavailable(501, 'O open_notas_br gera este documento, mas ainda não o transmite.'),
+  CONTINGENCIA_NAO_SUPORTADA: unavailable(501, 'O open_notas_br não faz a emissão em contingência.'),
+  LIMITADOR_INDISPONIVEL: busy(503, 'O open_notas_br não conseguiu contar a cota de emissão agora. Nada foi enviado; tente de novo em alguns minutos.'),
+  TRILHA_INDISPONIVEL: busy(503, 'O open_notas_br não conseguiu registrar o uso do certificado agora. Nada foi assinado nem enviado; tente de novo em alguns minutos.'),
+  DISTRIBUICAO_EM_ESPERA: busy(429, 'A autoridade mandou esperar antes da próxima leitura das notas recebidas. O DZ23 tenta de novo depois.'),
+  ESCOPO_INSUFICIENTE: { http: 403, retryable: false, handling: { kind: 'error', port: 'FISCAL_PROVIDER_CREDENTIAL_REJECTED' }, message: 'A chave do open_notas_br não tem permissão para esta operação. Nada foi enviado; gere uma chave com emissão e consulta.' },
+  CERTIFICADO_AMBIGUO: rejected(409, 'Há mais de um certificado A1 ativo no open_notas_br. Nada foi enviado; deixe só um ativo em Configurações fiscais.'),
+  CERTIFICADO_CADEIA_INVALIDA: rejected(422, 'O certificado A1 no open_notas_br não é de uma autoridade ICP-Brasil válida. Nada foi enviado; envie outro certificado.'),
+  CERTIFICADO_REVOGADO: rejected(422, 'O certificado A1 no open_notas_br foi revogado. Nada foi enviado; envie um certificado novo.'),
+  CNPJ_ALFANUMERICO_NAO_ACEITO: rejected(422, 'O leiaute oficial deste documento ainda não aceita CNPJ com letras. Nada foi enviado.'),
+  EVENTO_SEQUENCIA_EM_USO: rejected(409, 'A autoridade já tem um evento com esta sequência e o open_notas_br não prova que é o deste pedido. O evento não foi registrado por aqui; confira a nota na autoridade.'),
+  EVENTO_NAO_ENCONTRADO: rejected(404, 'O evento não foi localizado no open_notas_br.'),
+  NUMERO_EM_USO: rejected(409, 'Este número já foi usado na série no open_notas_br. Nada foi enviado.'),
+  MANIFESTACAO_RECUSADA: rejected(422, 'A autoridade recusou a manifestação desta nota.'),
+  RECEBIDO_SEM_XML_COMPLETO: rejected(409, 'O XML completo desta nota recebida ainda não foi distribuído. Dê ciência da operação e tente de novo depois.'),
+  DOCUMENTO_RECEBIDO_NAO_ENCONTRADO: rejected(404, 'A nota recebida não está na distribuição desta empresa no open_notas_br.'),
+  AUTORIZADOR_RECUSOU: { ...rejected(502, 'A autoridade respondeu e recusou o pedido.'), neverSent: true },
   CAPACIDADE_INDISPONIVEL: { http: 409, retryable: false, handling: { kind: 'error', port: 'FISCAL_PROVIDER_CAPABILITY_UNAVAILABLE' }, message: 'O open_notas_br ainda não faz esta operação para este modelo.' },
   EVENTO_INEXISTENTE_NO_MODELO: rejected(422, 'Este evento não existe para este modelo de documento (manual oficial do modelo).'),
   EVENTO_FORA_DO_PRAZO: rejected(409, 'O prazo oficial para este evento já passou.'),
@@ -134,20 +162,45 @@ function detailFrom(value: unknown): OpenNotasV2ErrorDetail | null {
   return out;
 }
 
-/** Lê o problema do contrato; corpo sem `codigo` → null (o chamador decide pelo HTTP). */
+/** 422 de formato do contrato: `detail` é a lista de campos (`loc`, `msg`, `type`) e não há `codigo`. */
+function formatProblem(body: Record<string, unknown>): OpenNotasV2Problem | null {
+  if (body.codigo !== undefined || body.status !== 422 || !Array.isArray(body.detail)) return null;
+  const details = body.detail.flatMap((item): OpenNotasV2ErrorDetail[] => {
+    if (!item || typeof item !== 'object') return [];
+    const { loc, msg } = item as { loc?: unknown; msg?: unknown };
+    const field = Array.isArray(loc) ? loc.filter((part) => part !== 'body').join('.') : '';
+    return [{ campo: field.slice(0, 200), problema: typeof msg === 'string' ? msg.slice(0, 200) : 'fora do formato do contrato' }];
+  });
+  const summary = details.slice(0, 3).map((item) => `${String(item.campo)} (${String(item.problema)})`).join('; ');
+  return {
+    code: 'PEDIDO_INVALIDO', message: `campos fora do formato do emissor: ${summary}${details.length > 3 ? ` e mais ${details.length - 3}` : ''}`.slice(0, MAX_MESSAGE), retryable: false,
+    mayHaveBeenProcessed: false, processedDeclared: false, details,
+  };
+}
+
+/** Lê o problema do contrato; corpo sem `codigo` (fora a recusa de formato) → null (o chamador decide pelo HTTP). */
 export function readOpenNotasV2Problem(body: Record<string, unknown> | null): OpenNotasV2Problem | null {
   if (!body) return null;
+  const format = formatProblem(body);
+  if (format) return format;
   const code = shortText(body.codigo, 60);
   if (!code || !/^[A-Z][A-Z0-9_]*$/u.test(code)) return null;
   const details = Array.isArray(body.detalhes) ? body.detalhes.map(detailFrom).filter((item): item is OpenNotasV2ErrorDetail => item !== null) : [];
   return {
     code,
-    message: shortText(body.mensagem, MAX_MESSAGE) ?? shortText(body.titulo, MAX_MESSAGE),
+    message: [body.mensagem, body.detail, body.titulo, body.title].map((text) => shortText(text, MAX_MESSAGE)).find((text) => text !== null) ?? null,
     retryable: typeof body.retryable === 'boolean' ? body.retryable : null,
     mayHaveBeenProcessed: body.pode_ter_sido_processada === true,
     processedDeclared: typeof body.pode_ter_sido_processada === 'boolean' ? body.pode_ter_sido_processada : null,
     details,
   };
+}
+
+/** O pedido com certeza não foi à autoridade: o emissor declarou, ou o código só existe antes do envio. */
+export function neverSent(problem: OpenNotasV2Problem): boolean {
+  if (problem.mayHaveBeenProcessed) return false;
+  const definition: OpenNotasV2ErrorDefinition | undefined = isCatalogCode(problem.code) ? OPEN_NOTAS_V2_ERROR_CATALOG[problem.code] : undefined;
+  return problem.processedDeclared === false || definition?.neverSent === true;
 }
 
 /**
@@ -156,14 +209,20 @@ export function readOpenNotasV2Problem(body: Record<string, unknown> | null): Op
  */
 export function handlingFor(problem: OpenNotasV2Problem, httpStatus?: number): OpenNotasV2ErrorHandling {
   if (problem.mayHaveBeenProcessed) return { kind: 'state', status: 'situacao_incerta' };
-  if (httpStatus !== undefined && httpStatus >= 500 && problem.processedDeclared !== false) return { kind: 'state', status: 'situacao_incerta' };
+  if (httpStatus !== undefined && httpStatus >= 500 && !neverSent(problem)) return { kind: 'state', status: 'situacao_incerta' };
   return isCatalogCode(problem.code) ? OPEN_NOTAS_V2_ERROR_CATALOG[problem.code].handling : { kind: 'error', port: 'FISCAL_PROVIDER_REJECTED' };
+}
+
+/** A regra (ou o total) que o emissor citou, para a mensagem dizer o que corrigir sem abrir os detalhes. */
+function citedRules(problem: OpenNotasV2Problem): string {
+  const cited = problem.details.slice(0, 2).map((item) => item.regra ?? item.tag).filter((item): item is string => typeof item === 'string');
+  return cited.length > 0 ? ` (${cited.join('; ')})` : '';
 }
 
 export function errorFromProblem(problem: OpenNotasV2Problem): OpenNotasV2Error {
   const handling = handlingFor(problem);
   return new OpenNotasV2Error(problem.code, {
-    ...(problem.message ? { message: `Motivo informado: ${problem.message}` } : {}),
+    ...(problem.message ? { message: `Motivo informado: ${problem.message}${citedRules(problem)}` } : {}),
     details: problem.details,
     ...(problem.retryable === null ? {} : { retryable: problem.retryable }),
     ...(handling.kind === 'error' ? { port: handling.port } : {}),

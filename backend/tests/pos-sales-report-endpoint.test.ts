@@ -178,8 +178,8 @@ describe('F5-R1: GET /api/pos/v2/reports/sales.csv', () => {
     expect(response.headers['content-disposition']).toBe('attachment; filename="vendas-caixa-2026-12-01-a-2026-12-19.csv"');
     expect(response.headers['cache-control']).toBe('no-store');
     expect(response.body.split('\r\n')).toEqual([
-      '\uFEFFData;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação',
-      `18/12/2026 10:00;v1;Vera SINTETICO;;;Caixa 1 SINTETICO;${SHIFT};10,00;0,00;Concluída`,
+      '\uFEFFData;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação;Itens',
+      `18/12/2026 10:00;v1;Vera SINTETICO;;;Caixa 1 SINTETICO;${SHIFT};10,00;0,00;Concluída;1`,
       '',
     ]);
   });
@@ -199,8 +199,9 @@ describe('F5-R1: fragmento de acesso e junção', () => {
       expect(posSalesReportRouteAccess.routes[route]).toMatchObject({ kind: 'profile', checks: [['pos', 'view']], probe: 'deny' });
       expect(F5_OWN_SCOPE[route]).toBe('dono');
     }
-    // Fecha a lista de fragmentos, logo depois da visão do caixa (H3).
-    expect(ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name).slice(-2)).toEqual(['f5-pdv-visao', 'f5-pdv-relatorio']);
+    // Fecha a lista de fragmentos da F5, logo depois da visão do caixa (H3); JUNCAO-F6-W2: a biblioteca de relatórios da F6 (B2) vem depois.
+    // JUNCAO-F6-W4: depois da biblioteca, os fragmentos da onda 4 (I1, D1, D2) e da onda 5 (E1, I2).
+    expect(ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name).slice(-8)).toEqual(['f5-pdv-visao', 'f5-pdv-relatorio', 'f6-relatorios-biblioteca', 'f6-indicadores', 'f6-relatorios-construtor', 'f6-relatorios-exportacoes', 'f6-relatorios-envios', 'f6-saude-cliente']);
   });
 
   it('o app de teste (app.ts real) registra GET e HEAD das duas rotas; o leitor padrão do app de teste é neutro (zero)', async () => {
@@ -215,7 +216,9 @@ describe('F5-R1: fragmento de acesso e junção', () => {
     const app = readFileSync(new URL('../api/src/app.ts', import.meta.url), 'utf8').replace(/\r\n/gu, '\n');
     const signature = app.slice(app.indexOf('export async function buildApp('), app.indexOf('): Promise<FastifyInstance> {'));
     const params = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
-    expect(params.slice(-2)).toEqual(['posOverview', 'posReports']);
+    // JUNCAO-F6-W2: posReports é o último parâmetro da F5; o da biblioteca de relatórios da F6 (B2) vem logo depois.
+    // JUNCAO-F6-W4: depois da biblioteca, os parâmetros da onda 4 (I1, D1, D2) e da onda 5 (E1, I2).
+    expect(params.slice(-8)).toEqual(['posOverview', 'posReports', 'reportsLibrary', 'reportsOperationalSummary', 'reportsBuilder', 'reportsExports', 'reportsSchedules', 'customerHealth']);
     const overview = app.indexOf('await registerPosOverviewRoutes(app, posOverview);');
     const reports = app.indexOf('await registerPosReportsRoutes(app, posReports);');
     expect(overview).toBeGreaterThan(-1);
