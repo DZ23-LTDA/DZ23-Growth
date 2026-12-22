@@ -232,6 +232,7 @@ import { fakeOfflineSync } from './pos-offline-sync-fake.js';
 import type { ServiceOrderBillingPluginDependencies } from '../../api/src/plugins/service-orders-billing.js';
 import type { PosOverviewPluginDependencies } from '../../api/src/plugins/pos-overview.js';
 import type { PosReportsPluginDependencies } from '../../api/src/plugins/pos-reports.js';
+import type { ReportsLibraryPluginDependencies } from '../../api/src/plugins/reports-library.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -388,6 +389,7 @@ export type BuildTestAppOptions = {
   posOverview?: PosOverviewPluginDependencies;
   /** F5-R1: relatório de vendas do caixa (padrão: leitor falso neutro — nenhuma venda — e nenhuma unidade da empresa). */
   posReports?: PosReportsPluginDependencies;
+  reportsLibrary?: ReportsLibraryPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -845,6 +847,8 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       ownerBusinessUnitIds: async () => [],
       ...(options.posReports ?? {}),
     },
+    // F6-B2: biblioteca sem banco (a real começa vazia): fuso padrão e transação que recusa; o teste da rota passa a biblioteca e o executor dele.
+    { timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.reportsLibrary ?? {}) },
   );
 
   return {

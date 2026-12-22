@@ -52,6 +52,20 @@ import {
  * F5-J2-FIX: a 20261213001300 dá products [view] ao operador de caixa, ao técnico e ao estoquista (leitor do Caixa,
  * serviço de mão de obra da OS, nome do produto na contagem e na conferência) e recria a função de provisionamento com a
  * matriz inteira.
+ *
+ * F6-A1 — significado das ações em `reports` (vale para todas as tarefas da F6); a 20261221000100 grava e recria a função:
+ * - view: abrir a biblioteca e o que foi compartilhado com a empresa (cada relatório ainda exige o acesso da fonte), salvar
+ *   visão privada, exportar o que vê (auditado), ver as próprias exportações e os envios de que é destinatário;
+ * - create: relatório personalizado, visão e pedido de envio agendado (nasce "aguardando autorização");
+ * - edit: editar o que criou (ownOnly) ou qualquer um (sem ownOnly); compartilhar com a empresa exige edit SEM ownOnly e
+ *   confirmação vinculada;
+ * - delete: arquivar (nunca apagar linha);
+ * - approve: autorizar envio agendado (confirmação vinculada), pausar/retomar envio de outro, ver todos os agendamentos;
+ * - ownOnly: só as próprias definições, visões, exportações e agendamentos. Uma concessão por recurso: o "só os seus" vale
+ *   para a concessão inteira — decisão sem registro (biblioteca, DRE) continua aberta; o que foi compartilhado com a
+ *   empresa é aberto pelo serviço da F6 sem passar o dono como registro.
+ * Presets (decisão 14; PEND-95 aceita): dono e administrador tudo; financeiro e contador view/create/edit/delete só os seus;
+ * somente_leitura view; os demais sem reports.
  */
 export type PresetProfile = {
   readonly name: string;
@@ -101,7 +115,8 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['purchases', VIEW_APPROVE],
     // F4-A1: emite, corrige e reconsulta; não cancela nem inutiliza.
     ['fiscal', VIEW_CREATE_EDIT],
-    ['reports', VIEW],
+    // F6-A1: cria relatório personalizado, visão e pedido de envio só seus; não compartilha com a empresa nem autoriza envio.
+    ['reports', VIEW_CREATE_EDIT_DELETE, true],
     ['audit', VIEW],
     ['documents', VIEW_CREATE],
     // F2-A2
@@ -174,7 +189,8 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['bank_accounts', VIEW],
     // F4-A1: carta de correção e reconsulta; não emite nem cancela.
     ['fiscal', VIEW_EDIT],
-    ['reports', VIEW],
+    // F6-A1: como o financeiro — relatórios, visões e pedidos de envio só seus; não compartilha nem autoriza envio.
+    ['reports', VIEW_CREATE_EDIT_DELETE, true],
     ['audit', VIEW],
     ['customers', VIEW],
     ['purchases', VIEW],

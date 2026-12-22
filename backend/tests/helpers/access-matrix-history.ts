@@ -17,6 +17,9 @@ import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS, type AccessResource, type Preset
  * PRE_F5_PRESET_PROFILE_KEYS (as funções "Before*" já descontam a F5).
  * F5-J2-FIX: a 20261213001300 dá products [view] ao operador de caixa, ao técnico e ao estoquista (ADDED_IN_F5J2FIX). Os testes da
  * 20261213000100 comparam com presetGrantRowsAtF5A1 / presetGrantCountsAtF5A1.
+ * F6-A1: a 20261221000100 troca reports do financeiro e do contador de [view] para [view, create, edit, delete] "só os
+ * seus" (CHANGED_IN_F6A1). As migrações de antes (imutáveis) não têm isso: comparam com presetGrantRowsBeforeF6 (e as
+ * funções "At*"/"Before*" já descontam a F6).
  */
 export const F2_ACCESS_RESOURCES = ['suppliers', 'commissions', 'credit_checks', 'data_imports', 'privacy_requests'] as const satisfies readonly AccessResource[];
 
@@ -98,9 +101,26 @@ function addedInF5J2Fix(row: { key: string; resource: string }): boolean {
   return ADDED_IN_F5J2FIX.some((added) => added.key === row.key && added.resource === row.resource);
 }
 
-/** Matriz como a 20261213000100 (F5-A1) gravou, dentro de um conjunto de recursos: a atual sem ADDED_IN_F5J2FIX. */
+/*
+ * F6-A1: o que a 20261221000100 muda em recurso que já existia (`before` é o que as migrações de antes gravaram; `after`,
+ * o quadro da F6). Financeiro e contador criam os próprios relatórios; só dono e administrador compartilham e autorizam.
+ */
+export const CHANGED_IN_F6A1: ReadonlyArray<{ key: PresetProfileKey; resource: AccessResource; before: GrantShape; after: GrantShape }> = [
+  { key: 'financeiro', resource: 'reports', before: { actions: ['view'], ownOnly: false }, after: { actions: ['view', 'create', 'edit', 'delete'], ownOnly: true } },
+  { key: 'contador', resource: 'reports', before: { actions: ['view'], ownOnly: false }, after: { actions: ['view', 'create', 'edit', 'delete'], ownOnly: true } },
+];
+
+/** Matriz de antes da F6-A1 (a da 20261213001300) dentro de um conjunto de recursos: a atual com CHANGED_IN_F6A1 desfeito. */
+export function presetGrantRowsBeforeF6(resources: readonly AccessResource[]): PresetGrantRow[] {
+  return presetGrantRowsWithin(resources).map((row) => {
+    const changed = CHANGED_IN_F6A1.find((change) => change.key === row.key && change.resource === row.resource);
+    return changed ? { ...row, actions: [...changed.before.actions], ownOnly: changed.before.ownOnly } : row;
+  });
+}
+
+/** Matriz como a 20261213000100 (F5-A1) gravou, dentro de um conjunto de recursos: a de antes da F6 sem ADDED_IN_F5J2FIX. */
 export function presetGrantRowsAtF5A1(resources: readonly AccessResource[]): PresetGrantRow[] {
-  return presetGrantRowsWithin(resources).filter((row) => !addedInF5J2Fix(row));
+  return presetGrantRowsBeforeF6(resources).filter((row) => !addedInF5J2Fix(row));
 }
 
 /** Contagem por perfil (os 11) como a 20261213000100 gravou. */

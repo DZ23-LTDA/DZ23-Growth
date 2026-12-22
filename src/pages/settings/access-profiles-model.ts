@@ -77,6 +77,9 @@ export const RESOURCE_DESCRIPTIONS: Readonly<Partial<Record<AccessResource, stri
   calendar: "Agendamentos. \"Só os próprios\" = os agendamentos em que a pessoa é o profissional.",
   service_orders:
     "Criar abre a OS; Editar executa (checklist, fotos, apontamento, peças e aceite); Excluir cancela; Aprovar fatura. \"Só os próprios\" = OS em que a pessoa é o técnico ou o vendedor.",
+  // F6-A1: o que cada ação libera nos relatórios.
+  reports:
+    "Ver abre a biblioteca e o que foi compartilhado com a empresa (cada relatório ainda pede o acesso da área de origem), salva visão própria e exporta o que vê; Criar faz relatório personalizado, visão e pedido de envio agendado; Editar muda o que criou e, sem \"só os próprios\", compartilha com a empresa; Excluir arquiva; Aprovar autoriza o envio agendado. \"Só os próprios\" = os próprios relatórios, visões, exportações e envios.",
 };
 
 export const ACTION_LABELS: Readonly<Record<AccessAction, string>> = {

@@ -158,6 +158,7 @@ import { registerInventoryProductionRoutes, type InventoryProductionPluginDepend
 import { registerPurchaseXmlEntryRoutes, type PurchaseXmlEntryPluginDependencies } from './plugins/purchases-xml-entry.js';
 import { registerPosV2SalesRoutes, type PosV2SalesPluginDependencies } from './plugins/pos-v2-sales.js';
 import { registerInventoryAnalyticsRoutes, type InventoryAnalyticsPluginDependencies } from './plugins/inventory-analytics.js';
+import { registerReportsLibraryRoutes, type ReportsLibraryPluginDependencies } from './plugins/reports-library.js';
 import { registerPurchasePayablesRoutes, type PurchasePayablesPluginDependencies } from './plugins/purchases-payables.js';
 import { postgresPurchaseReceiptEffects } from './purchases/payables/index.js';
 import { registerServiceOrderExecutionRoutes, type ServiceOrderExecutionPluginDependencies } from './plugins/service-orders-execution.js';
@@ -481,6 +482,8 @@ export async function buildApp(
   posOverview: PosOverviewPluginDependencies = {},
   // F5-R1: relatório de vendas do caixa calculado no servidor (totais, cancelamentos, forma de pagamento, vendedor, produto e CSV). App de teste: leitor falso neutro. Padrão: Postgres.
   posReports: PosReportsPluginDependencies = {},
+  // F6-B2: biblioteca de relatórios e catálogo de métricas (só leitura). App de teste: biblioteca de teste e transação em memória. Padrão: Postgres.
+  reportsLibrary: ReportsLibraryPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -922,6 +925,7 @@ export async function buildApp(
   await registerInventoryProductionRoutes(app, inventoryProduction);
   // F5 onda 5 (junção): indicadores de estoque (B7), leitura do razão v2 numa transação REPEATABLE READ READ ONLY.
   await registerInventoryAnalyticsRoutes(app, inventoryAnalytics);
+  await registerReportsLibraryRoutes(app, reportsLibrary);
   await registerPurchaseOrdersRoutes(app, purchases);
   await registerPurchaseQuotationsRoutes(app, purchases);
   // F5 onda 5 (junção): a conta a pagar e o último custo (C4) nascem no confirm da C2 e da C3 pela MESMA porta, na mesma

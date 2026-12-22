@@ -15,7 +15,7 @@ import {
   PRE_F5_ACCESS_RESOURCES,
   PRE_F5_PRESET_PROFILE_KEYS,
   presetGrantRowsBeforeF5,
-  presetGrantRowsWithin,
+  presetGrantRowsBeforeF6,
 } from './helpers/access-matrix-history.js';
 
 /*
@@ -229,7 +229,8 @@ describe('F5-A1: ordens de serviço e presets de caixa, técnico e estoquista', 
     const before = [...matrix.matchAll(/\('(\w+)', '(\w+)', ARRAY\[([^\]]*)\]::text\[\], (true|false)\)/gu)]
       .map((match) => ({ key: match[1]!, resource: match[2]!, actions: [...match[3]!.matchAll(/'([^']*)'/gu)].map((item) => item[1]!), ownOnly: match[4] === 'true' }));
     expect(before.length).toBeGreaterThan(100);
-    const now = presetGrantRowsWithin(PRE_F5_ACCESS_RESOURCES);
+    // F6-A1: a troca de reports do financeiro e do contador (CHANGED_IN_F6A1) é da F6, não da F5.
+    const now = presetGrantRowsBeforeF6(PRE_F5_ACCESS_RESOURCES);
     const removed: string[] = [];
     const restricted: string[] = [];
     for (const old of before) {
@@ -272,7 +273,7 @@ describe('F5-A1: ordens de serviço e presets de caixa, técnico e estoquista', 
     ]);
     // A matriz de antes da F5 (só os 8 perfis, só os recursos de antes) difere da atual exatamente nesses pontos.
     const before = presetGrantRowsBeforeF5(PRE_F5_ACCESS_RESOURCES);
-    const now = presetGrantRowsWithin(PRE_F5_ACCESS_RESOURCES).filter((row) => (PRE_F5_PRESET_PROFILE_KEYS as readonly string[]).includes(row.key));
+    const now = presetGrantRowsBeforeF6(PRE_F5_ACCESS_RESOURCES).filter((row) => (PRE_F5_PRESET_PROFILE_KEYS as readonly string[]).includes(row.key));
     const differs = now.filter((row) => !before.some((old) => old.key === row.key && old.resource === row.resource
       && JSON.stringify(old.actions) === JSON.stringify(row.actions) && old.ownOnly === row.ownOnly));
     expect(differs.map((row) => `${row.key}.${row.resource}`).sort()).toEqual([

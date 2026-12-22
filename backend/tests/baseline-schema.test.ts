@@ -201,6 +201,8 @@ const FORWARD_MIGRATIONS = [
   '20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', // FIX-O13A (R2-M-01): fix-o13a-migracao.test.ts, fix-o13a-nota-xml-antes-do-recebimento.integration.test.ts
   '20261213002000_f5_lgpd_pdv_cliente_texto.sql', // FIX-O13C (H-01): f5-fix-o13c-lgpd-pdv-cliente.integration.test.ts
   '20261213002100_f5_lgpd_pdv_cliente_offline_legado.sql', // FIX-O15C (R4-B-03): fix-o15c-cliente-offline-recusada.test.ts, fix-o15c-cliente-offline-recusada.integration.test.ts
+  '20261221000100_f6_acesso_relatorios.sql', // F6-A1: access-presets-f6.test.ts, f6-acesso-relatorios-migration.test.ts, f6-acesso-relatorios.integration.test.ts
+  '20261221000200_f6_relatorios.sql', // F6-B1: f6-relatorios-migration.test.ts, f6-relatorios.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

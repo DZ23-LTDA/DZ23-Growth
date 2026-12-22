@@ -130,6 +130,16 @@ export async function requireAnyAccess(request: FastifyRequest, targets: readonl
 }
 
 /**
+ * FIX-F6-W1 (R-F6-01): registros de workspace que já eram do recurso `reports` antes da F6 — os relatórios salvos antigos e
+ * a configuração da saúde do cliente (uma por empresa). Na F6, "só os seus" em `reports` vale para as PRÓPRIAS definições,
+ * visões, exportações e agendamentos (tabelas `report_*`); `view` de `reports` continua livre (plano F6, significado das
+ * ações). Por isso VER estes registros decide só pela ação (sem o dono do registro), como antes da F6, quando financeiro e
+ * contador tinham `reports` [view] livre. Gravar (criar, editar, arquivar) continua pela regra do registro: "só os seus"
+ * só edita o que a pessoa criou.
+ */
+const VIEW_FREE_WORKSPACE_RESOURCES: ReadonlySet<WorkspaceRecordResource> = new Set<WorkspaceRecordResource>(['reports', 'health-score-settings']);
+
+/**
  * Alvo de acesso de um registro de workspace para uma ação. F3-C5: o financeiro antigo (títulos, categorias
  * e centros de custo em JSON) não tem mais alvo — `accessResourceFor` responde 410 RESOURCE_MOVED.
  */
@@ -137,6 +147,8 @@ export function workspaceAccessTarget(resource: WorkspaceRecordResource, record:
   const data = record ?? {};
   const target: AccessTarget = { resource: accessResourceFor(resource, data), action };
   if (!record) return target;
+  // FIX-F6-W1: ver um registro antigo de `reports` não depende do dono (o "só os seus" de reports é das peças da F6).
+  if (action === 'view' && VIEW_FREE_WORKSPACE_RESOURCES.has(resource)) return target;
   return {
     ...target,
     record: {
@@ -202,7 +214,8 @@ export async function workspaceListAccess(request: FastifyRequest, resource: Wor
   }
   const unrestricted = viewable.length === candidates.length && viewable.every((candidate) => {
     const grants = access.grants.filter((grant) => grant.resource === candidate && grant.actions.includes('view'));
-    if (grants.every((grant) => grant.ownOnly)) return false;
+    // FIX-F6-W1: nos registros antigos de `reports`, ver não depende de "só os seus" (veja VIEW_FREE_WORKSPACE_RESOURCES).
+    if (grants.every((grant) => grant.ownOnly) && !VIEW_FREE_WORKSPACE_RESOURCES.has(resource)) return false;
     if (!SCOPED.has(candidate)) return true;
     return access.scopes.bankAccountIds === 'all' && (candidate === 'bank_accounts' || access.scopes.costCenterIds === 'all');
   });
