@@ -11,8 +11,12 @@ export type ChannelKind = InboxChannel;
 export type ChannelMessageKind = 'text' | 'audio' | 'image' | 'document';
 export type ChannelDeliveryStatus = 'accepted' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'uncertain';
 
+/** F7-A2: identidades da pessoa no canal; o contato pode não ter telefone (BSUID). */
+export type ChannelIdentity = { kind: 'telefone' | 'bsuid' | 'usuario'; value: string };
+
 export type ChannelAddress = {
   externalId: string;
+  identities?: ChannelIdentity[];
   displayName?: string;
   email?: string;
   phone?: string;

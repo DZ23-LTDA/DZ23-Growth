@@ -1,3 +1,4 @@
+import { META_GRAPH_VERSION } from '../whatsapp/graph-version.js';
 import { IntegrationConnectionError } from './integration-connection.errors.js';
 
 import type { IntegrationCredentialSet, IntegrationValidationResult } from './integration-connection.types.js';
@@ -27,7 +28,7 @@ export async function validateMetaWhatsAppCredentials(
   const fetcher = options.fetch ?? fetch;
   const timeout = AbortSignal.timeout(options.timeoutMs ?? 8_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const version = options.apiVersion ?? 'v23.0';
+  const version = options.apiVersion ?? META_GRAPH_VERSION;
   const headers = { authorization: `Bearer ${credentials.accessToken}`, accept: 'application/json' };
   try {
     const [phoneResponse, numbersResponse] = await Promise.all([

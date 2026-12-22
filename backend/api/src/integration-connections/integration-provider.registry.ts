@@ -32,6 +32,7 @@ import {
   resolveOpenNotasMode,
   type OpenNotasMode,
 } from "../fiscal/providers/open-notas/open-notas.config.js";
+import { marketplaceIntegrationDefinitions } from "../marketplaces/connection-definitions.js";
 
 export interface IntegrationProviderDefinition {
   id: IntegrationProviderId;
@@ -411,6 +412,8 @@ export class IntegrationProviderRegistry {
         displayName: "Emissor fiscal (open_notas_br)",
         validate: openNotasValidator(options.openNotas, options.fetch, timeoutMs),
       },
+      // F7-A6: as sete lojas. Sem adaptador real, conectar responde 409 CONNECTION_REQUIRED (nada é gravado).
+      ...marketplaceIntegrationDefinitions(),
     ];
     this.definitions = new Map(definitions.map((item) => [item.id, item]));
   }

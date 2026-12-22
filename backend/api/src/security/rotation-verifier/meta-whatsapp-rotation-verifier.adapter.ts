@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { META_GRAPH_VERSION } from '../../whatsapp/graph-version.js';
 import { BoundedRotationVerifierAdapter, hashRotationVerifierAccount } from './rotation-verifier.runtime.js';
 import { requireProviderWebhookEvidence } from './provider-webhook-evidence.client.js';
 
@@ -73,7 +74,7 @@ function required(env: Readonly<Record<string, string | undefined>>, key: string
 }
 
 function normalizedVersion(value: string | undefined): string {
-  const version = value?.trim() || 'v23.0';
+  const version = value?.trim() || META_GRAPH_VERSION;
   if (!/^v\d{1,2}\.\d{1,2}$/u.test(version)) throw new Error('META_WHATSAPP_API_VERSION_INVALID');
   return version;
 }

@@ -3,6 +3,8 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type {
   NormalizedWhatsAppInboundEvent,
   NormalizedWhatsAppMessage,
+  NormalizedWhatsAppStatus,
+  NormalizedWhatsAppSystemEvent,
   WhatsAppMessageType,
 } from './whatsapp.types.js';
 
@@ -17,32 +19,43 @@ type MetaWebhookPayload = {
           display_phone_number?: string;
           phone_number_id?: string;
         };
-        contacts?: Array<{
-          wa_id?: string;
-          profile?: { name?: string };
-        }>;
+        contacts?: MetaWebhookContact[];
         messages?: MetaWebhookMessage[];
-        statuses?: Array<{
-          id?: string;
-          recipient_id?: string;
-          status?: string;
-          timestamp?: string;
-        }>;
+        statuses?: MetaWebhookStatus[];
       };
       field?: string;
     }>;
   }>;
 };
 
+type MetaWebhookContact = {
+  wa_id?: string;
+  user_id?: string;
+  profile?: { name?: string; username?: string };
+};
+
+type MetaWebhookStatus = {
+  id?: string;
+  recipient_id?: string;
+  recipient_user_id?: string;
+  status?: string;
+  timestamp?: string;
+  biz_opaque_callback_data?: string;
+  errors?: Array<{ code?: number | string }>;
+};
+
 type MetaWebhookMessage = {
   id?: string;
+  /** Telefone. Pode não vir: de quem adotou nome de usuário só vem `from_user_id` (BSUID). */
   from?: string;
+  from_user_id?: string;
   timestamp?: string;
   type?: string;
   text?: { body?: string };
   audio?: MetaWebhookMedia & { voice?: boolean };
   image?: MetaWebhookMedia;
   document?: MetaWebhookMedia & { filename?: string };
+  system?: { type?: string; wa_id?: string; user_id?: string; previous_user_id?: string };
 };
 
 type MetaWebhookMedia = {
@@ -79,33 +92,111 @@ export function normalizeMetaWhatsAppWebhook(rawBody: Buffer): NormalizedWhatsAp
         continue;
       }
 
-      const contact = value.contacts?.[0];
-      const messages = (value.messages ?? []).map(normalizeMessage).filter(Boolean) as NormalizedWhatsAppMessage[];
-      const statuses = (value.statuses ?? []).map((status) => ({
-        ...(status.id ? { messageId: status.id } : {}),
-        ...(status.recipient_id ? { recipientId: status.recipient_id } : {}),
-        ...(status.status ? { status: status.status } : {}),
-        ...(status.timestamp ? { timestamp: status.timestamp } : {}),
-      }));
-
-      events.push({
-        provider: 'meta_whatsapp',
-        channel: 'whatsapp',
+      const contacts = value.contacts ?? [];
+      const base = {
+        provider: 'meta_whatsapp' as const,
+        channel: 'whatsapp' as const,
         ...(payload.object ? { object: payload.object } : {}),
         ...(value.metadata?.phone_number_id ? { channelKey: value.metadata.phone_number_id } : {}),
         ...(value.metadata?.phone_number_id ? { phoneNumberId: value.metadata.phone_number_id } : {}),
         ...(value.metadata?.display_phone_number ? { displayPhoneNumber: value.metadata.display_phone_number } : {}),
         ...(entry.id ? { businessAccountId: entry.id } : {}),
-        ...(contact?.wa_id ? { contactWaId: contact.wa_id } : {}),
-        ...(contact?.profile?.name ? { contactName: contact.profile.name } : {}),
-        messages,
-        statuses,
         rawEventHash,
-      });
+      };
+
+      // F7-A2: um evento por pessoa. `contactWaId` vale para o evento inteiro (e a resposta sai para
+      // ele), então mensagens de pessoas diferentes não podem dividir o mesmo evento.
+      const bySender = new Map<string, NormalizedWhatsAppInboundEvent>();
+      const systemEvents: NormalizedWhatsAppInboundEvent[] = [];
+      let invalidMessages = 0;
+      for (const message of value.messages ?? []) {
+        const systemEvent = normalizeSystemEvent(message);
+        if (systemEvent) {
+          systemEvents.push({ ...base, messages: [], statuses: [], systemEvent });
+          continue;
+        }
+        const normalized = normalizeMessage(message);
+        if (!normalized) {
+          invalidMessages += 1;
+          continue;
+        }
+        const current = bySender.get(normalized.from);
+        if (current) {
+          current.messages.push(normalized);
+          continue;
+        }
+        bySender.set(normalized.from, {
+          ...base,
+          ...contactFields(contactOf(contacts, message)),
+          ...(normalized.senderUserId ? { senderUserId: normalized.senderUserId } : {}),
+          messages: [normalized],
+          statuses: [],
+        });
+      }
+
+      const statuses = (value.statuses ?? []).map(normalizeStatus);
+      const main = [...bySender.values()];
+      if (main.length === 0 && (systemEvents.length === 0 || statuses.length > 0 || invalidMessages > 0)) {
+        main.push({ ...base, ...contactFields(contacts[0]), messages: [], statuses: [] });
+      }
+      if (main[0]) {
+        main[0].statuses = statuses;
+        if (invalidMessages > 0) main[0].invalidMessages = invalidMessages;
+      }
+      events.push(...main, ...systemEvents);
     }
   }
 
   return events;
+}
+
+function identity(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 200 ? value.trim() : undefined;
+}
+
+/** O contato da mensagem; quando o aviso só traz um contato, é ele (como sempre foi). */
+function contactOf(contacts: MetaWebhookContact[], message: MetaWebhookMessage): MetaWebhookContact | undefined {
+  return contacts.find((contact) => (message.from !== undefined && contact.wa_id === message.from)
+    || (message.from_user_id !== undefined && contact.user_id === message.from_user_id))
+    ?? (contacts.length === 1 ? contacts[0] : undefined);
+}
+
+function contactFields(contact: MetaWebhookContact | undefined) {
+  return {
+    ...(contact?.wa_id ? { contactWaId: contact.wa_id } : {}),
+    ...(contact?.profile?.name ? { contactName: contact.profile.name } : {}),
+    ...(contact?.user_id ? { senderUserId: contact.user_id } : {}),
+    ...(contact?.profile?.username ? { username: contact.profile.username } : {}),
+  };
+}
+
+function normalizeStatus(status: MetaWebhookStatus): NormalizedWhatsAppStatus {
+  const errorCode = String(status.errors?.[0]?.code ?? '');
+  return {
+    ...(status.id ? { messageId: status.id } : {}),
+    ...(status.recipient_id ? { recipientId: status.recipient_id } : {}),
+    ...(status.recipient_user_id ? { recipientUserId: status.recipient_user_id } : {}),
+    ...(status.status ? { status: status.status } : {}),
+    ...(status.timestamp ? { timestamp: status.timestamp } : {}),
+    ...(/^\d{1,10}$/u.test(errorCode) ? { errorCode } : {}),
+    ...(status.biz_opaque_callback_data ? { callbackData: status.biz_opaque_callback_data } : {}),
+  };
+}
+
+function normalizeSystemEvent(message: MetaWebhookMessage): NormalizedWhatsAppSystemEvent | undefined {
+  const type = message.system?.type;
+  if (message.type !== 'system' || !message.id || (type !== 'user_changed_number' && type !== 'user_changed_user_id')) return undefined;
+  const waId = identity(message.system?.wa_id);
+  const userId = identity(message.system?.user_id);
+  const previousUserId = identity(message.system?.previous_user_id);
+  return {
+    eventId: message.id,
+    type,
+    ...(message.timestamp ? { timestamp: message.timestamp } : {}),
+    ...(waId ? { waId } : {}),
+    ...(userId ? { userId } : {}),
+    ...(previousUserId ? { previousUserId } : {}),
+  };
 }
 
 function parsePayload(rawBody: Buffer): MetaWebhookPayload {
@@ -121,14 +212,17 @@ function parsePayload(rawBody: Buffer): MetaWebhookPayload {
 }
 
 function normalizeMessage(message: MetaWebhookMessage): NormalizedWhatsAppMessage | undefined {
-  if (!message.id || !message.from) {
+  const senderUserId = identity(message.from_user_id);
+  const from = identity(message.from) ?? senderUserId;
+  if (!message.id || !from) {
     return undefined;
   }
 
   const type = messageType(message.type);
   return {
     messageId: message.id,
-    from: message.from,
+    from,
+    ...(senderUserId ? { senderUserId } : {}),
     ...(message.timestamp ? { timestamp: message.timestamp } : {}),
     type,
     ...(type === 'text' && message.text?.body ? { text: message.text.body } : {}),

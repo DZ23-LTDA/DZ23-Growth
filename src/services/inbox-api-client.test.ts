@@ -27,6 +27,13 @@ describe("InboxApiClient canonical contract", () => {
     const [loaded] = await InboxApiClient.listThreads();
     expect(loaded!.messages[0]).toMatchObject({ id: "m2", messageType: "image", mediaAssetId: "asset-9" });
   });
+  it("a conversation without a deadline is never late; one with a deadline keeps it (F7-A2, J-4)", async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...canonical, firstResponseDueAt: undefined }, { ...canonical, firstResponseDueAt: undefined, resolutionDueAt: "2026-07-02T10:00:00.000Z" }, canonical] });
+    const [semPrazo, resolucao, resposta] = await InboxApiClient.listThreads();
+    expect(new Date(semPrazo!.slaDueAt).getTime()).toBeGreaterThan(Date.now() + 100 * 365 * 86_400_000);
+    expect(resolucao!.slaDueAt).toBe("2026-07-02T10:00:00.000Z");
+    expect(resposta!.slaDueAt).toBe(canonical.firstResponseDueAt);
+  });
   it("persists changes with CAS and company scope instead of replacing aggregate JSON", async () => { vi.mocked(api.patch).mockResolvedValueOnce({ data: { ...canonical, status: "resolved", priority: "low", version: 4, unreadCount: 0 } }); await InboxApiClient.updateThread({ id: canonical.id, version: 3, customer: "Maria", channel: "WhatsApp", priority: "Baixa", status: "Resolvida", assignee: null, tags: [], unread: false, unreadCount: 0, slaDueAt: canonical.firstResponseDueAt, createdAt: canonical.createdAt, updatedAt: canonical.updatedAt, messages: [], notes: [] }); expect(api.patch).toHaveBeenCalledWith(`/api/inbox/conversations/${canonical.id}?companyId=company-1`, { expectedVersion: 3, status: "resolved", priority: "low", assigneeActorId: null, unreadCount: 0 }, { retry: false, skipGlobalErrorHandler: true }); });
   it("uses canonical scoped contracts for Sofia intelligence and quality", async () => {
     vi.mocked(api.post).mockResolvedValueOnce({ data: { action: "suggest" } });

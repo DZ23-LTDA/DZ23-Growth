@@ -98,6 +98,7 @@ export function createSofiaEnterpriseService(app: FastifyInstance, overrides: So
         }
         : {}),
       tenantLlmProvider,
+      ...(app.hasDecorator('companySettings') ? { ownSites: (scope: { tenantId: string; companyId: string }) => app.companySettings.ownSites(scope) } : {}),
       logger: app.log,
     },
   );

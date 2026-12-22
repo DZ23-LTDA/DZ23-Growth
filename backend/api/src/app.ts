@@ -164,6 +164,7 @@ import { DATASET_WORKSPACE_MODULE, registerReportsBuilderRoutes, type ReportsBui
 import { registerReportsExportsRoutes, type ReportsExportsPluginDependencies } from './plugins/reports-exports.js';
 import { registerReportsSchedulesRoutes, type ReportsSchedulesPluginDependencies } from './plugins/reports-schedules.js';
 import { registerCustomerHealthRoutes, type CustomerHealthPluginDependencies } from './plugins/customer-health.js';
+import { registerMessagingPolicyRoutes, type MessagingPolicyPluginDependencies } from './plugins/messaging-policy.js';
 import { definitionExportResolver } from './reports/builder/definition-export.js';
 import { postgresDefinitionsRepository } from './reports/views/index.js';
 import { registerPurchasePayablesRoutes, type PurchasePayablesPluginDependencies } from './plugins/purchases-payables.js';
@@ -501,6 +502,8 @@ export async function buildApp(
   reportsSchedules: ReportsSchedulesPluginDependencies = {},
   // F6-I2: saúde do cliente calculada no servidor (só leitura, Estimativa). App de teste: leitor e transação do teste. Padrão: Postgres.
   customerHealth: CustomerHealthPluginDependencies = {},
+  // F7-A3: consentimento e modelos de mensagem.
+  messagingPolicy: MessagingPolicyPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -945,6 +948,7 @@ export async function buildApp(
   await registerReportsLibraryRoutes(app, reportsLibrary);
   await registerOperationalSummaryRoutes(app, reportsOperationalSummary);
   await registerCustomerHealthRoutes(app, customerHealth);
+  await registerMessagingPolicyRoutes(app, messagingPolicy);
   await registerReportsBuilderRoutes(app, reportsBuilder);
   // F6-D2 J13 (JUNCAO-W4): o relatório personalizado da D1 como fonte da exportação, lido no MESMO repositório de definições do
   // construtor (Postgres em produção; o de memória no app de teste). O teste pode trocar o resolvedor por `reportsExports.definitions`.

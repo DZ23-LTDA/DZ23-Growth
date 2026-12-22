@@ -1,0 +1,113 @@
+/**
+ * F7-A5: a mesma guarda em memória, para testes e desenvolvimento sem banco. Uma família por vez e tudo ou nada, como a
+ * transação do Postgres. Nunca em produção (`createOAuthRepository` recusa).
+ */
+import type { OAuthFamily, OAuthGrantSummary, OAuthRepository } from './oauth.repository.js';
+import type { OAuthAuditEvent, OAuthClientRecord, OAuthCodeRecord, OAuthGrantRecord, OAuthScope, OAuthTokenRecord } from './types.js';
+
+interface State {
+  clients: OAuthClientRecord[];
+  grants: OAuthGrantRecord[];
+  codes: OAuthCodeRecord[];
+  tokens: OAuthTokenRecord[];
+  events: OAuthAuditEvent[];
+}
+
+const sameScope = (left: OAuthScope, right: OAuthScope) => left.tenantId === right.tenantId && left.companyId === right.companyId;
+
+export class InMemoryOAuthRepository implements OAuthRepository {
+  state: State = { clients: [], grants: [], codes: [], tokens: [], events: [] };
+  private queue: Promise<unknown> = Promise.resolve();
+
+  async findClient(scope: OAuthScope, clientId: string): Promise<OAuthClientRecord | undefined> {
+    return copy(this.state.clients.find((client) => sameScope(client, scope) && client.clientId === clientId));
+  }
+
+  async createClient(client: OAuthClientRecord, event: OAuthAuditEvent): Promise<void> {
+    this.state.clients.push(structuredClone(client));
+    this.state.events.push({ ...event });
+  }
+
+  async disableClient(scope: OAuthScope, id: string, input: Parameters<OAuthRepository['disableClient']>[2]): Promise<string[] | undefined> {
+    const client = this.state.clients.find((item) => sameScope(item, scope) && item.id === id);
+    if (!client) return undefined;
+    client.disabledAt ??= input.at;
+    this.state.events.push(input.event(client));
+    return this.state.grants.filter((grant) => sameScope(grant, scope) && grant.clientRef === id && !grant.revokedAt).map((grant) => grant.id);
+  }
+
+  async authorize({ client, grant, code, event }: Parameters<OAuthRepository['authorize']>[0]): Promise<boolean> {
+    let stored = this.state.clients.find((item) => sameScope(item, client) && item.clientId === client.clientId);
+    if (stored?.disabledAt || (!stored && client.kind === 'cadastrado')) return false;
+    if (!stored) this.state.clients.push(stored = structuredClone(client));
+    else if (client.kind === 'cimd') Object.assign(stored, { name: client.name, redirectUris: [...client.redirectUris], refreshAllowed: client.refreshAllowed });
+    this.state.grants.push({ ...structuredClone(grant), clientRef: stored.id });
+    this.state.codes.push(structuredClone(code));
+    this.state.events.push({ ...event });
+    return true;
+  }
+
+  async findCode(codeHash: string): Promise<OAuthCodeRecord | undefined> {
+    return copy(this.state.codes.find((code) => code.codeHash === codeHash));
+  }
+
+  async findToken(tokenHash: string): Promise<OAuthTokenRecord | undefined> {
+    return copy(this.state.tokens.find((token) => token.tokenHash === tokenHash));
+  }
+
+  async listGrants(scope: OAuthScope, userId?: string): Promise<OAuthGrantSummary[]> {
+    return this.state.grants
+      .filter((grant) => sameScope(grant, scope) && !grant.revokedAt && grant.lastUsedAt && (userId === undefined || grant.userId === userId))
+      .sort((left, right) => right.lastUsedAt!.getTime() - left.lastUsedAt!.getTime())
+      .map((grant) => ({ grant: structuredClone(grant), clientName: this.state.clients.find((client) => client.id === grant.clientRef)!.name }));
+  }
+
+  withFamily<T>(scope: OAuthScope, grantId: string, work: (family: OAuthFamily) => Promise<T>): Promise<T | undefined> {
+    const run = async () => {
+      const before = structuredClone(this.state);
+      const grant = this.state.grants.find((item) => sameScope(item, scope) && item.id === grantId);
+      const client = grant && this.state.clients.find((item) => item.id === grant.clientRef);
+      if (!grant || !client) return undefined;
+      try {
+        return await work(this.family(grant, client));
+      } catch (error) {
+        this.state = before;
+        throw error;
+      }
+    };
+    const result = this.queue.then(run);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  private family(grant: OAuthGrantRecord, client: OAuthClientRecord): OAuthFamily {
+    const { codes, tokens, events } = this.state;
+    const family = tokens.filter((token) => token.familyId === grant.id);
+    const revokeWhere = (at: Date, matches: (token: OAuthTokenRecord) => boolean) => {
+      for (const token of family) if (!token.revokedAt && matches(token)) token.revokedAt = at;
+    };
+    return {
+      grant: structuredClone(grant),
+      client: structuredClone(client),
+      code: async (codeHash) => copy(codes.find((code) => code.grantId === grant.id && code.codeHash === codeHash)),
+      token: async (tokenHash) => copy(family.find((token) => token.tokenHash === tokenHash)),
+      markCodeUsed: async (codeId, at) => { mark(codes.find((code) => code.id === codeId), at); },
+      markRefreshUsed: async (tokenId, at) => { mark(family.find((token) => token.id === tokenId && !token.revokedAt), at); },
+      revokeAccessTokens: async (at) => revokeWhere(at, (token) => token.kind === 'acesso'),
+      revokeToken: async (tokenId, at) => revokeWhere(at, (token) => token.id === tokenId),
+      insertToken: async (token) => { tokens.push(structuredClone(token)); },
+      touch: async (at) => { grant.lastUsedAt = at; },
+      revoke: async (at) => { grant.revokedAt ??= at; revokeWhere(at, () => true); },
+      audit: async (event) => { events.push({ ...event }); },
+    };
+  }
+}
+
+function mark(record: { usedAt: Date | null } | undefined, at: Date): void {
+  if (!record || record.usedAt) throw new Error('OAUTH_STATE_CONFLICT');
+  record.usedAt = at;
+}
+
+function copy<T>(value: T | undefined): T | undefined {
+  return value === undefined ? undefined : structuredClone(value);
+}

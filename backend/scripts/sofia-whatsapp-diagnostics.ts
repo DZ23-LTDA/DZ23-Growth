@@ -2,6 +2,8 @@ import { pathToFileURL } from 'node:url';
 
 import { Client } from 'pg';
 
+import { META_GRAPH_VERSION } from '../api/src/whatsapp/graph-version.js';
+
 type Provider = 'meta_whatsapp' | 'evolution';
 type ProviderSelection = Provider | 'all';
 type ChannelKeySource = 'explicit' | 'tenant_instance' | 'tenant_route' | 'runtime_default' | 'not_configured';
@@ -387,7 +389,7 @@ async function readMetaPhoneStatus(input: ProviderRuntimeInput): Promise<Instanc
     return { checked: false, open: null, state: 'not_configured' };
   }
 
-  const apiVersion = input.env.WHATSAPP_API_VERSION || input.env.META_API_VERSION || 'v23.0';
+  const apiVersion = input.env.WHATSAPP_API_VERSION || input.env.META_API_VERSION || META_GRAPH_VERSION;
   try {
     const response = await input.fetchImpl(
       `https://graph.facebook.com/${apiVersion}/${phoneNumberId}?fields=status`,

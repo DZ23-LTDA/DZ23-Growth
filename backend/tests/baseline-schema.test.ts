@@ -209,6 +209,9 @@ const FORWARD_MIGRATIONS = [
   '20261222000500_f6_reservas_entrega.sql', // F6-E1: f6-envios-migration.test.ts, f6-envios.integration.test.ts
   '20261222000600_f6_guarda_classes_19_20.sql', // FIX-GUARDA-19: f6-guarda-classes-19-20-migration.test.ts, f6-guarda-classes-19-20.integration.test.ts
   '20261222000700_f6_exportacoes_recorte_tentativas.sql', // FIX-F6-W4: f6-exportacao-recorte-migration.test.ts, f6-exportacao-recorte.integration.test.ts
+  '20270101000100_f7_vinculos_atendimento.sql', // F7-A1: f7-vinculos-atendimento-migration.test.ts, f7-vinculos-atendimento.integration.test.ts
+  '20270101000200_f7_politica_mensagens.sql', // F7-A3: f7-politica-mensagens-migration.test.ts, f7-politica-mensagens.integration.test.ts
+  '20270101000300_f7_oauth_servidor.sql', // F7-A5: f7-oauth-servidor-migration.test.ts, f7-oauth-servidor.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

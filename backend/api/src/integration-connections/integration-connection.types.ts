@@ -14,6 +14,14 @@ export const integrationProviderIds = [
   "stripe_connect",
   // F4-D5 (DEC-69): chave de API do emissor fiscal principal, por empresa (a URL do serviço vem do ambiente).
   "open_notas_br",
+  // F7-A6: lojas e marketplaces (GOAL §13). Os mesmos nomes de MARKETPLACE_IDS (marketplaces/marketplace.port.ts).
+  "mercado_livre",
+  "shopee",
+  "nuvemshop",
+  "tray",
+  "shopify",
+  "loja_integrada",
+  "hotmart",
 ] as const;
 
 export type IntegrationProviderId = (typeof integrationProviderIds)[number];

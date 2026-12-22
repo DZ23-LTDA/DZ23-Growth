@@ -1,3 +1,5 @@
+import { META_GRAPH_VERSION } from '../../../../whatsapp/graph-version.js';
+
 import type { ConfigService } from '../../../../config/config.service.js';
 import type { SofiaFetchedMedia, SofiaMediaFetcher, SofiaMediaInput } from './sofia-multimodal.types.js';
 
@@ -50,7 +52,7 @@ export class MetaWhatsAppMediaFetcher implements SofiaMediaFetcher {
       throw new SofiaMediaFetchError('WHATSAPP_ACCESS_TOKEN_REQUIRED', 'WhatsApp media access token is not configured.');
     }
 
-    const apiVersion = this.config.get('WHATSAPP_API_VERSION') ?? 'v23.0';
+    const apiVersion = this.config.get('WHATSAPP_API_VERSION') ?? META_GRAPH_VERSION;
     const baseUrl = 'https://graph.facebook.com';
     const metadataResponse = await this.fetchImpl(`${baseUrl}/${apiVersion}/${encodeURIComponent(mediaId)}`, {
       headers: { authorization: `Bearer ${accessToken}` },

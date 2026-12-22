@@ -134,7 +134,7 @@ const thread = (value: CanonicalConversation): InboxThread => ({
   ],
   unread: value.unreadCount > 0,
   unreadCount: value.unreadCount,
-  slaDueAt: value.firstResponseDueAt ?? value.resolutionDueAt ?? value.updatedAt,
+  slaDueAt: value.firstResponseDueAt ?? value.resolutionDueAt ?? "9999-12-31T23:59:59.999Z",
   createdAt: value.createdAt,
   updatedAt: value.updatedAt,
   messages: (value.messages ?? []).filter((item) => item.direction !== "internal").map(message),

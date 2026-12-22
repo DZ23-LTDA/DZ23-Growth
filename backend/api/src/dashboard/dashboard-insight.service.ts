@@ -1,3 +1,5 @@
+import { inlineUntrusted, maskForProvider } from '../ai/safety/index.js';
+
 import type {
   DashboardInsight,
   DashboardInsightAction,
@@ -393,7 +395,7 @@ function collectFacts(summary: DashboardSummary): Facts {
     return {
       kind: item.kind,
       severity: item.severity,
-      title: item.title,
+      title: inlineUntrusted(maskForProvider(item.title).text, 120),
       impact: item.impact,
       impactAmount: item.impactAmount,
       dueAt: item.dueAt,

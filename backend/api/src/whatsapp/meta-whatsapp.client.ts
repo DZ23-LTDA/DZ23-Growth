@@ -1,3 +1,5 @@
+import { META_GRAPH_VERSION } from './graph-version.js';
+
 import type {
   MetaWhatsAppClientConfig,
   MetaWhatsAppMediaMessageInput,
@@ -8,7 +10,7 @@ import type {
 
 type MetaMessagesResponse = {
   messaging_product?: string;
-  contacts?: Array<{ wa_id?: string }>;
+  contacts?: Array<{ wa_id?: string; user_id?: string }>;
   messages?: Array<{ id?: string }>;
 };
 
@@ -24,7 +26,8 @@ export class WhatsAppClientConfigurationError extends Error {
 export class WhatsAppClientRequestError extends Error {
   readonly statusCode: number;
 
-  constructor(readonly code: string, message: string, statusCode = 502) {
+  /** `providerCode` (F7-A2): código numérico da Meta, sem o texto dela. */
+  constructor(readonly code: string, message: string, statusCode = 502, readonly providerCode?: string) {
     super(message);
     this.name = 'WhatsAppClientRequestError';
     this.statusCode = statusCode;
@@ -38,7 +41,7 @@ export class MetaWhatsAppClient {
   private readonly fetchImpl: typeof fetch;
 
   constructor(private readonly config: MetaWhatsAppClientConfig) {
-    this.apiVersion = config.apiVersion ?? 'v23.0';
+    this.apiVersion = config.apiVersion ?? META_GRAPH_VERSION;
     this.graphApiBaseUrl = (config.graphApiBaseUrl ?? 'https://graph.facebook.com').replace(/\/+$/u, '');
     this.requestTimeoutMs = config.requestTimeoutMs ?? 8000;
     this.fetchImpl = config.fetch ?? fetch;
@@ -53,7 +56,7 @@ export class MetaWhatsAppClient {
     return this.sendMessage({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to: normalizeRecipient(input.to),
+      ...recipientOf(input.to),
       type: 'text',
       text: {
         body: input.text,
@@ -86,7 +89,7 @@ export class MetaWhatsAppClient {
 
     return this.sendMessage({
       messaging_product: 'whatsapp',
-      to: normalizeRecipient(input.to),
+      ...recipientOf(input.to),
       type: 'template',
       template: {
         name: input.name,
@@ -119,7 +122,7 @@ export class MetaWhatsAppClient {
 
     return this.sendMessage({
       messaging_product: 'whatsapp',
-      to: normalizeRecipient(input.to),
+      ...recipientOf(input.to),
       type,
       [type]: {
         ...media,
@@ -163,10 +166,12 @@ export class MetaWhatsAppClient {
       });
 
       if (!response.ok) {
+        const failure = sanitizeGraphError(await response.text());
         throw new WhatsAppClientRequestError(
           'WHATSAPP_GRAPH_REQUEST_FAILED',
-          sanitizeGraphError(await response.text()),
+          failure.message,
           response.status >= 400 && response.status < 500 ? 400 : 502,
+          failure.providerCode,
         );
       }
 
@@ -202,7 +207,20 @@ function mediaReference(input: MetaWhatsAppMediaMessageInput): { id: string } | 
   );
 }
 
+/**
+ * F7-A2: BSUID, a identidade de quem não mostra o telefone: país (2 letras), ponto e até 128 letras
+ * ou números; `BR.ENT.…` é o do grupo empresarial. A Meta exige o valor inteiro, sem alterar.
+ */
+const BUSINESS_SCOPED_USER_ID = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/u;
+
+/** A Meta usa `recipient` para BSUID e `to` para telefone; com os dois, `to` venceria. */
+function recipientOf(to: string): { to: string } | { recipient: string } {
+  const value = to.trim();
+  return BUSINESS_SCOPED_USER_ID.test(value) ? { recipient: value } : { to: normalizeRecipient(value) };
+}
+
 function assertRecipient(to: string): void {
+  if ('recipient' in recipientOf(to)) return;
   const normalized = normalizeRecipient(to);
   if (!/^\d{8,15}$/u.test(normalized)) {
     throw new WhatsAppClientConfigurationError('WHATSAPP_RECIPIENT_INVALID', 'WhatsApp recipient is invalid.');
@@ -224,17 +242,21 @@ function normalizeMessageResult(response: MetaMessagesResponse): MetaWhatsAppMes
     providerStatus: 'accepted',
     ...(response.messaging_product ? { whatsappBusinessAccountId: response.messaging_product } : {}),
     ...(response.contacts?.[0]?.wa_id ? { contactWaId: response.contacts[0].wa_id } : {}),
+    ...(response.contacts?.[0]?.user_id ? { contactUserId: response.contacts[0].user_id } : {}),
   };
 }
 
-function sanitizeGraphError(body: string): string {
+function sanitizeGraphError(body: string): { message: string; providerCode?: string } {
   try {
     const parsed = JSON.parse(body) as { error?: { code?: number; type?: string; message?: string } };
     const code = parsed.error?.code ? ` (${parsed.error.code})` : '';
     const type = parsed.error?.type ? `${parsed.error.type}` : 'WhatsApp Graph API error';
-    return `${type}${code}`;
+    return {
+      message: `${type}${code}`,
+      ...(typeof parsed.error?.code === 'number' ? { providerCode: String(parsed.error.code) } : {}),
+    };
   } catch {
-    return 'WhatsApp Graph API request failed.';
+    return { message: 'WhatsApp Graph API request failed.' };
   }
 }
 

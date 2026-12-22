@@ -1,47 +1,51 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
-import { inboxAuditEvents, inboxConversations, inboxMessages } from '../inbox/inbox.schema.js';
+import { inboxAuditEvents, inboxBusinessHours, inboxConversations, inboxHolidays, inboxMessages, inboxQueues } from '../inbox/inbox.schema.js';
 import { InboxError } from '../inbox/inbox.types.js';
+import { PostgresLinksStore, replaceChannelIdentity, resolveChannelContact } from '../inbox/links/links.repository.js';
+import { planReopen } from './conversation-reopen.js';
+import { nextDeliveryStatus } from './delivery-status.js';
+import type { ReopenTrigger } from './conversation-reopen.js';
+import type { ChannelDeliveryStatus } from './omnichannel.types.js';
 import type { OmnichannelRepository, OutboundDispatchBegin, OutboundDispatchLeaseStore } from './omnichannel.repository.js';
 import { inboxChannelDeliveryEvents, inboxChannelOutbox, inboxContacts } from './omnichannel.schema.js';
 
+/** F7-A1 (J-3): identidades do contato; roda sempre na transação de quem chama. */
+const channelLinks = new PostgresLinksStore();
+
+/**
+ * JUNCAO-W1 (F7): qual das conversas do contato recebe a mensagem. Depois de uma junção há duas, e a Meta manda a hora em segundos
+ * inteiros: o empate precisa cair sempre na mesma, senão a pessoa troca de conversa a cada mensagem.
+ */
+const currentConversationFirst = [sql`(${inboxConversations.status} = 'resolved')`, desc(inboxConversations.updatedAt), desc(inboxConversations.createdAt), inboxConversations.id];
+
 export class DrizzleOmnichannelRepository implements OmnichannelRepository, OutboundDispatchLeaseStore {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService, private readonly now: () => Date = () => new Date()) {}
 
   async createOutboundConversation(input: Parameters<OmnichannelRepository['createOutboundConversation']>[0]) {
     return this.database.withTenantScope(input.conversation, async (tx) => {
-      const lockKey = `${input.conversation.tenantId}:${input.conversation.companyId}:${input.conversation.channel}:${input.recipient.externalId}`;
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
       const now = input.conversation.createdAt;
-      await tx.insert(inboxContacts).values({
-        id: input.contactId,
-        tenantId: input.conversation.tenantId,
-        companyId: input.conversation.companyId,
-        channel: input.conversation.channel,
-        externalId: input.recipient.externalId,
-        displayName: input.recipient.displayName,
-        email: input.recipient.email ?? null,
-        phone: input.recipient.phone ?? null,
-        createdAt: now,
-        updatedAt: now,
-      }).onConflictDoNothing();
-      const contacts = await tx.select().from(inboxContacts).where(and(
-        eq(inboxContacts.tenantId, input.conversation.tenantId),
-        eq(inboxContacts.companyId, input.conversation.companyId),
-        eq(inboxContacts.channel, input.conversation.channel),
-        eq(inboxContacts.externalId, input.recipient.externalId),
-      )).limit(1);
-      const contact = contacts[0];
-      if (!contact) throw new Error('INBOX_CONTACT_WRITE_FAILED');
+      const scope = { tenantId: input.conversation.tenantId, companyId: input.conversation.companyId };
+      // F7-A1 (J-3): o contato é achado por qualquer identidade; a trava por identidade está dentro da resolução.
+      const resolved = await resolveChannelContact(channelLinks, tx, {
+        scope, channel: input.conversation.channel, externalId: input.recipient.externalId, displayName: input.recipient.displayName,
+        email: input.recipient.email ?? null, phone: input.recipient.phone ?? null, identities: [], newContactId: input.contactId, at: now,
+      });
+      const contact = await contactRow(tx, scope, resolved.contact.id);
       const existing = await tx.select().from(inboxConversations).where(and(
         eq(inboxConversations.tenantId, input.conversation.tenantId),
         eq(inboxConversations.companyId, input.conversation.companyId),
         eq(inboxConversations.contactId, contact.id),
         eq(inboxConversations.channel, input.conversation.channel),
-        ne(inboxConversations.status, 'resolved'),
-      )).orderBy(desc(inboxConversations.updatedAt)).limit(1);
-      if (existing[0]) return conversationWithRecipient(existing[0], contact);
+      )).orderBy(...currentConversationFirst).limit(1).for('update');
+      if (existing[0]) {
+        // F7-A2 (D-4): a conversa é única por contato no canal; a resolvida volta a abrir.
+        const conversation = existing[0].status === 'resolved'
+          ? await reopenConversation(tx, existing[0], { actorId: input.audit.actorId, trigger: 'outbound_started', now, receivedAt: this.now() })
+          : existing[0];
+        return conversationWithRecipient(conversation, contact);
+      }
       const rows = await tx.insert(inboxConversations).values({
         id: input.conversation.id,
         tenantId: input.conversation.tenantId,
@@ -63,8 +67,9 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
         resolvedAt: input.conversation.resolvedAt ?? null,
         createdAt: input.conversation.createdAt,
         updatedAt: input.conversation.updatedAt,
-      }).returning();
-      if (!rows[0]) throw new Error('INBOX_CONVERSATION_WRITE_FAILED');
+      }).onConflictDoNothing().returning();
+      // F7-A2: o endereço já é de outro contato. Nunca devolve a conversa dele: a mensagem iria para outra pessoa.
+      if (!rows[0]) throw new InboxError('INBOX_PROVIDER_CONVERSATION_TAKEN', 'This channel address already belongs to another conversation.', 409);
       await tx.insert(inboxAuditEvents).values({
         ...input.audit,
         conversationId: input.audit.conversationId ?? null,
@@ -202,9 +207,10 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
 
   async recordOutboundDispatch(input: Parameters<OmnichannelRepository['recordOutboundDispatch']>[0]) {
     return this.database.withTenantScope(input.scope, async (tx) => {
+      await lockProviderMessage(tx, input.scope, input.channel, input.providerMessageId);
       const rows = await tx.execute(sql`
-        UPDATE inbox_messages AS message SET provider_message_id = ${input.providerMessageId}, delivery_status = ${input.status}
-        FROM inbox_channel_outbox AS outbox, inbox_conversations AS conversation
+        SELECT message.id, message.conversation_id, message.delivery_status, message.provider_message_id
+        FROM inbox_messages AS message, inbox_channel_outbox AS outbox, inbox_conversations AS conversation
         WHERE outbox.tenant_id = ${input.scope.tenantId} AND outbox.company_id = ${input.scope.companyId}
           AND outbox.id = ${input.id} AND outbox.message_id = ${input.messageId} AND outbox.effect = 'outbound_send'
           AND message.tenant_id = outbox.tenant_id AND message.company_id = outbox.company_id AND message.id = outbox.message_id
@@ -212,11 +218,17 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
           AND (${input.onlyIfUncorrelated === true}::boolean = false OR message.provider_message_id IS NULL)
           AND conversation.tenant_id = message.tenant_id AND conversation.company_id = message.company_id
           AND conversation.id = message.conversation_id AND conversation.channel = ${input.channel}
-        RETURNING message.id, message.conversation_id`);
+        FOR UPDATE OF message`);
       if (rows.rows.length !== 1) return false;
+      const correlated = rows.rows[0] as { id: string; conversation_id: string; delivery_status: ChannelDeliveryStatus; provider_message_id: string | null };
+      // F7-A2: o aviso do provedor pode ter chegado antes deste registro; nada rebaixa o que já se sabe.
+      const known = correlated.provider_message_id ? nextDeliveryStatus(correlated.delivery_status, input.status) : input.status;
+      const status = await applyStoredDeliveries(tx, input.scope, input.channel, input.providerMessageId, known);
+      await tx.update(inboxMessages).set({ providerMessageId: input.providerMessageId, deliveryStatus: status }).where(and(
+        eq(inboxMessages.tenantId, input.scope.tenantId), eq(inboxMessages.companyId, input.scope.companyId), eq(inboxMessages.id, correlated.id)));
+      if (status === 'failed' && known !== 'failed') await auditDeliveryFailure(tx, input, correlated.conversation_id);
       const deliveryRows = await tx.insert(inboxChannelDeliveryEvents).values({ ...input.scope, id: randomUUID(), channel: input.channel,
         providerMessageId: input.providerMessageId, status: input.status, occurredAt: input.occurredAt, createdAt: input.occurredAt }).onConflictDoNothing().returning({ id: inboxChannelDeliveryEvents.id });
-      const correlated = rows.rows[0] as { conversation_id: string };
       if (deliveryRows[0]) await tx.insert(inboxAuditEvents).values({
         ...input.scope, id: randomUUID(), conversationId: correlated.conversation_id, actorId: 'omnichannel-outbox',
         action: 'channel.message.dispatched', metadata: {
@@ -237,29 +249,30 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
       if (duplicate[0]) return this.existing(tx, input, duplicate[0]);
 
       const now = input.message.occurredAt;
-      await tx.insert(inboxContacts).values({
-        ...input.scope, id: input.contactId, channel: input.channel, externalId: input.message.sender.externalId,
-        displayName: input.message.sender.displayName?.trim() || 'Contato', email: input.message.sender.email,
-        phone: input.message.sender.phone, createdAt: now, updatedAt: now,
-      }).onConflictDoNothing();
-      const contacts = await tx.select().from(inboxContacts).where(and(
-        eq(inboxContacts.tenantId, input.scope.tenantId), eq(inboxContacts.companyId, input.scope.companyId),
-        eq(inboxContacts.channel, input.channel), eq(inboxContacts.externalId, input.message.sender.externalId),
-      )).limit(1);
-      const contact = contacts[0];
-      if (!contact) throw new Error('CHANNEL_CONTACT_WRITE_FAILED');
+      const resolved = await resolveChannelContact(channelLinks, tx, {
+        scope: input.scope, channel: input.channel, externalId: input.message.sender.externalId, displayName: input.message.sender.displayName ?? '',
+        email: input.message.sender.email ?? null, phone: input.message.sender.phone ?? null, identities: input.message.sender.identities ?? [], newContactId: input.contactId, at: now,
+      });
+      const contact = await contactRow(tx, input.scope, resolved.contact.id);
 
       const providerConversationId = input.message.providerConversationId ?? input.message.sender.externalId;
-      await tx.insert(inboxConversations).values({
-        ...input.scope, id: input.conversationId, contactId: contact.id, queueId: input.queueId,
-        customerName: contact.displayName, channel: input.channel, providerConversationId,
-        status: 'open', priority: 'normal', version: 1, unreadCount: 0, createdAt: now, updatedAt: now,
-      }).onConflictDoNothing();
-      const conversations = await tx.select().from(inboxConversations).where(and(
-        eq(inboxConversations.tenantId, input.scope.tenantId), eq(inboxConversations.companyId, input.scope.companyId),
-        eq(inboxConversations.channel, input.channel), eq(inboxConversations.providerConversationId, providerConversationId),
-      )).limit(1);
-      const conversation = conversations[0];
+      // F7-A1 (J-3): no WhatsApp a conversa é a do contato, venha o aviso com telefone ou com BSUID. No site, cada sessão é uma conversa.
+      const ofContact = and(eq(inboxConversations.tenantId, input.scope.tenantId), eq(inboxConversations.companyId, input.scope.companyId), eq(inboxConversations.contactId, contact.id));
+      const findConversation = async () => (await tx.select().from(inboxConversations).where(input.channel === 'web_chat'
+        ? and(eq(inboxConversations.tenantId, input.scope.tenantId), eq(inboxConversations.companyId, input.scope.companyId),
+          eq(inboxConversations.channel, input.channel), eq(inboxConversations.providerConversationId, providerConversationId))
+        : ofContact).orderBy(...currentConversationFirst).limit(1).for('update'))[0];
+      let conversation = await findConversation();
+      // O endereço pode estar na conversa de outro contato (identidade em conferência): a nova nasce sem endereço, nunca na conversa alheia.
+      for (const address of input.channel === 'web_chat' ? [providerConversationId] : [providerConversationId, null]) {
+        if (conversation) break;
+        await tx.insert(inboxConversations).values({
+          ...input.scope, id: input.conversationId, contactId: contact.id, queueId: input.queueId,
+          customerName: contact.displayName, channel: input.channel, providerConversationId: address,
+          status: 'open', priority: 'normal', version: 1, unreadCount: 0, createdAt: now, updatedAt: now,
+        }).onConflictDoNothing();
+        conversation = await findConversation();
+      }
       if (!conversation) throw new Error('CHANNEL_CONVERSATION_WRITE_FAILED');
 
       const inserted = await tx.insert(inboxMessages).values({
@@ -279,8 +292,10 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
         if (!retried[0]) throw new Error('CHANNEL_MESSAGE_WRITE_FAILED');
         return this.result(contact, conversation, retried[0], true);
       }
-      await tx.update(inboxConversations).set({ unreadCount: sql`${inboxConversations.unreadCount} + 1`, updatedAt: now })
+      await tx.update(inboxConversations).set({ unreadCount: sql`${inboxConversations.unreadCount} + 1`, updatedAt: sql`GREATEST(${inboxConversations.updatedAt}, ${now.toISOString()}::timestamptz)` })
         .where(and(eq(inboxConversations.tenantId, input.scope.tenantId), eq(inboxConversations.companyId, input.scope.companyId), eq(inboxConversations.id, conversation.id)));
+      // F7-A2 (D-4): o cliente voltou; a conversa resolvida volta a aparecer para quem atende.
+      if (conversation.status === 'resolved') await reopenConversation(tx, conversation, { actorId: `${input.channel}-webhook`, trigger: 'inbound_message', now, receivedAt: this.now() });
       const outboxRows = await tx.insert(inboxChannelOutbox).values({
         ...input.scope, id: input.outboxId, messageId: inserted[0].id, effect: 'inbound_received', status: 'pending',
         attempts: 0, nextAttemptAt: dueInBothClocks(now), correlationId: input.outboxId, createdAt: now, updatedAt: now,
@@ -295,9 +310,15 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
 
   async updateDelivery(input: Parameters<OmnichannelRepository['updateDelivery']>[0]) {
     return this.database.withTenantScope(input.scope, async (tx) => {
-      const rows = await tx.execute(sql`
-        UPDATE inbox_messages AS message SET delivery_status = ${input.status}
-        FROM inbox_conversations AS conversation
+      await lockProviderMessage(tx, input.scope, input.channel, input.providerMessageId);
+      // `uncertain` é conclusão nossa, não aviso do provedor (a tabela não aceita).
+      if (input.status !== 'uncertain') await tx.insert(inboxChannelDeliveryEvents).values({
+        ...input.scope, id: randomUUID(), channel: input.channel, providerMessageId: input.providerMessageId,
+        status: input.status, occurredAt: input.occurredAt, createdAt: new Date(),
+      }).onConflictDoNothing();
+      let found = await tx.execute(sql`
+        SELECT message.id, message.conversation_id, message.delivery_status
+        FROM inbox_messages AS message, inbox_conversations AS conversation
         WHERE message.tenant_id = ${input.scope.tenantId}
           AND message.company_id = ${input.scope.companyId}
           AND message.provider_message_id = ${input.providerMessageId}
@@ -305,13 +326,56 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
           AND conversation.company_id = message.company_id
           AND conversation.id = message.conversation_id
           AND conversation.channel = ${input.channel}
-        RETURNING message.id`);
-      if (!rows.rows[0]) return false;
-      await tx.insert(inboxChannelDeliveryEvents).values({
-        ...input.scope, id: randomUUID(), channel: input.channel, providerMessageId: input.providerMessageId,
-        status: input.status, occurredAt: input.occurredAt, createdAt: new Date(),
-      }).onConflictDoNothing();
-      return true;
+        FOR UPDATE OF message`);
+      if (found.rows.length === 0 && input.correlationId && UUID.test(input.correlationId)) {
+        found = await claimByCorrelation(tx, input, input.correlationId);
+      }
+      for (const message of found.rows as Array<{ id: string; conversation_id: string; delivery_status: ChannelDeliveryStatus }>) {
+        const status = await applyStoredDeliveries(tx, input.scope, input.channel, input.providerMessageId, nextDeliveryStatus(message.delivery_status, input.status));
+        if (status === message.delivery_status) continue;
+        await tx.update(inboxMessages).set({ deliveryStatus: status }).where(and(
+          eq(inboxMessages.tenantId, input.scope.tenantId), eq(inboxMessages.companyId, input.scope.companyId), eq(inboxMessages.id, message.id)));
+        if (status === 'failed') await auditDeliveryFailure(tx, input, message.conversation_id);
+      }
+      return found.rows.length > 0;
+    });
+  }
+
+  async recordIdentityChange(input: Parameters<OmnichannelRepository['recordIdentityChange']>[0]) {
+    return this.database.withTenantScope(input.scope, async (tx) => {
+      const next = input.phone ?? input.userId;
+      // Mesma chave de trava de createOutboundConversation, em ordem fixa.
+      for (const externalId of [...new Set([input.previousUserId, input.userId, input.phone])].filter((value) => value !== undefined).sort()) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.scope.tenantId}:${input.scope.companyId}:${input.channel}:${externalId}`}, 0))`);
+      }
+      const seen = await tx.execute(sql`SELECT 1 FROM inbox_channel_events
+        WHERE tenant_id = ${input.scope.tenantId} AND company_id = ${input.scope.companyId} AND channel = ${input.channel} AND provider_event_id = ${input.providerEventId}`);
+      if (seen.rows.length > 0) return 'duplicate' as const;
+      const changed = input.previousUserId && next ? (await tx.execute(sql`
+        UPDATE inbox_contacts AS contact SET external_id = ${next ?? null}, phone = COALESCE(${input.phone ?? null}, contact.phone), updated_at = ${input.occurredAt}
+        WHERE contact.tenant_id = ${input.scope.tenantId} AND contact.company_id = ${input.scope.companyId} AND contact.channel = ${input.channel}
+          AND contact.external_id = ${input.previousUserId ?? null} AND contact.phone IS NULL
+          AND NOT EXISTS (SELECT 1 FROM inbox_contact_identities AS held WHERE held.tenant_id = contact.tenant_id AND held.company_id = contact.company_id
+            AND held.channel = contact.channel AND held.contact_id <> contact.id AND held.replaced_at IS NULL
+            AND ((held.kind = 'bsuid' AND held.value = ${input.userId ?? null}) OR (held.kind = 'telefone' AND held.value = ${input.phone ?? null})))
+          AND NOT EXISTS (SELECT 1 FROM inbox_contacts AS other WHERE other.tenant_id = contact.tenant_id AND other.company_id = contact.company_id
+            AND other.channel = contact.channel AND other.external_id = ${next ?? null})
+          AND NOT EXISTS (SELECT 1 FROM inbox_conversations AS taken WHERE taken.tenant_id = contact.tenant_id AND taken.company_id = contact.company_id
+            AND taken.channel = contact.channel AND taken.provider_conversation_id = ${next ?? null})
+        RETURNING contact.id`)).rows[0] as { id: string } | undefined : undefined;
+      const updated = changed !== undefined;
+      if (changed && input.previousUserId) await replaceChannelIdentity(channelLinks, tx, {
+        scope: input.scope, channel: input.channel, contactId: changed.id, previous: [{ kind: 'bsuid', value: input.previousUserId }], at: input.occurredAt,
+        next: [...(input.userId ? [{ kind: 'bsuid' as const, value: input.userId }] : []), ...(input.phone ? [{ kind: 'telefone' as const, value: input.phone }] : [])],
+      });
+      if (updated) await tx.update(inboxConversations).set({ providerConversationId: next! }).where(and(
+        eq(inboxConversations.tenantId, input.scope.tenantId), eq(inboxConversations.companyId, input.scope.companyId),
+        eq(inboxConversations.channel, input.channel), eq(inboxConversations.providerConversationId, input.previousUserId!)));
+      await tx.execute(sql`INSERT INTO inbox_channel_events (tenant_id, company_id, channel, provider_event_id, event_type, payload_hash, status, reason_code, occurred_at)
+        VALUES (${input.scope.tenantId}, ${input.scope.companyId}, ${input.channel}, ${input.providerEventId}, ${input.eventType}, ${input.payloadHash},
+          ${updated ? 'processed' : 'accepted'}, ${updated ? null : 'CHANNEL_IDENTITY_REVIEW_REQUIRED'}, ${input.occurredAt})
+        ON CONFLICT DO NOTHING`);
+      return updated ? 'updated' as const : 'review' as const;
     });
   }
 
@@ -454,6 +518,120 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
 
 type ScopedTx = Parameters<Parameters<DatabaseService['withTenantScope']>[1]>[0];
 
+async function contactRow(tx: ScopedTx, scope: { tenantId: string; companyId: string }, id: string) {
+  const rows = await tx.select().from(inboxContacts).where(and(eq(inboxContacts.tenantId, scope.tenantId), eq(inboxContacts.companyId, scope.companyId), eq(inboxContacts.id, id))).limit(1);
+  if (!rows[0]) throw new Error('INBOX_CONTACT_WRITE_FAILED');
+  return rows[0];
+}
+
+type Scope = { tenantId: string; companyId: string };
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
+
+/**
+ * F7-A2: o aviso do provedor e a gravação do envio disputam o mesmo id. A trava faz um enxergar o
+ * outro: ou o aviso acha a mensagem, ou a gravação do envio acha o aviso guardado.
+ */
+async function lockProviderMessage(tx: ScopedTx, scope: Scope, channel: string, providerMessageId: string) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery:${scope.tenantId}:${scope.companyId}:${channel}:${providerMessageId}`}, 0))`);
+}
+
+/** F7-A2: aplica ao status todos os avisos já guardados desta mensagem (a ordem não importa). */
+async function applyStoredDeliveries(tx: ScopedTx, scope: Scope, channel: string, providerMessageId: string, start: ChannelDeliveryStatus) {
+  const events = await tx.select({ status: inboxChannelDeliveryEvents.status }).from(inboxChannelDeliveryEvents).where(and(
+    eq(inboxChannelDeliveryEvents.tenantId, scope.tenantId), eq(inboxChannelDeliveryEvents.companyId, scope.companyId),
+    eq(inboxChannelDeliveryEvents.channel, channel), eq(inboxChannelDeliveryEvents.providerMessageId, providerMessageId)));
+  return events.reduce((status, event) => nextDeliveryStatus(status, event.status as ChannelDeliveryStatus), start);
+}
+
+async function auditDeliveryFailure(tx: ScopedTx, input: { scope: Scope; channel: string; providerMessageId: string; reasonCode?: string }, conversationId: string) {
+  await tx.insert(inboxAuditEvents).values({
+    ...input.scope, id: randomUUID(), conversationId, actorId: `${input.channel}-webhook`, action: 'channel.message.failed',
+    metadata: { channel: input.channel, deliveryStatus: 'failed', reasonCode: input.reasonCode ?? 'CHANNEL_DELIVERY_FAILED',
+      providerMessageIdHash: createHash('sha256').update(input.providerMessageId).digest('hex') },
+    createdAt: new Date(),
+  });
+}
+
+/**
+ * F7-A2: o provedor devolveu a chave da linha de um envio cujo resultado não se sabia (ou cuja
+ * resposta ainda não chegou). O aviso prova que o provedor recebeu: a mensagem ganha o id dele, e a
+ * linha incerta conclui com o mesmo desfecho de finish_omnichannel_outbox_dispatch. Nada é reenviado.
+ */
+async function claimByCorrelation(tx: ScopedTx, input: Parameters<OmnichannelRepository['updateDelivery']>[0], correlationId: string) {
+  const claimed = await tx.execute(sql`
+    UPDATE inbox_channel_outbox AS outbox SET
+      provider_message_id = ${input.providerMessageId},
+      status = CASE WHEN outbox.status = 'dead_letter' THEN 'completed' ELSE outbox.status END,
+      completed_at = CASE WHEN outbox.status = 'dead_letter' THEN now() ELSE outbox.completed_at END,
+      reason_code = CASE WHEN outbox.status = 'dead_letter' THEN NULL ELSE outbox.reason_code END,
+      updated_at = now()
+    FROM inbox_messages AS message, inbox_conversations AS conversation
+    WHERE outbox.tenant_id = ${input.scope.tenantId} AND outbox.company_id = ${input.scope.companyId}
+      AND outbox.correlation_id = ${correlationId}::uuid AND outbox.effect = 'outbound_send'
+      AND outbox.dispatch_token IS NOT NULL AND outbox.provider_message_id IS NULL
+      AND (outbox.status = 'processing' OR (outbox.status = 'dead_letter' AND outbox.reason_code = 'OMNICHANNEL_DISPATCH_UNCERTAIN'))
+      AND message.tenant_id = outbox.tenant_id AND message.company_id = outbox.company_id AND message.id = outbox.message_id
+      AND message.direction = 'outbound' AND message.provider_message_id IS NULL
+      AND conversation.tenant_id = message.tenant_id AND conversation.company_id = message.company_id
+      AND conversation.id = message.conversation_id AND conversation.channel = ${input.channel}
+    RETURNING message.id, message.conversation_id, message.delivery_status`);
+  for (const message of claimed.rows as Array<{ id: string }>) {
+    await tx.update(inboxMessages).set({ providerMessageId: input.providerMessageId }).where(and(
+      eq(inboxMessages.tenantId, input.scope.tenantId), eq(inboxMessages.companyId, input.scope.companyId), eq(inboxMessages.id, message.id)));
+  }
+  return claimed;
+}
+
+/** F7-A2 (D-4): resolvida → aberta, com a versão e a trilha que a tela e a qualidade já leem. */
+async function reopenConversation(tx: ScopedTx, conversation: typeof inboxConversations.$inferSelect, input: {
+  actorId: string; trigger: ReopenTrigger; now: Date; receivedAt: Date;
+}) {
+  const inQueue = <T extends typeof inboxBusinessHours | typeof inboxHolidays>(table: T) => and(
+    eq(table.tenantId, conversation.tenantId), eq(table.companyId, conversation.companyId), eq(table.queueId, conversation.queueId));
+  const [queue] = await tx.select({ timezone: inboxQueues.timezone }).from(inboxQueues).where(and(
+    eq(inboxQueues.tenantId, conversation.tenantId), eq(inboxQueues.companyId, conversation.companyId), eq(inboxQueues.id, conversation.queueId))).limit(1);
+  if (!queue) throw new Error('INBOX_QUEUE_MISSING');
+  const windows = await tx.select().from(inboxBusinessHours).where(inQueue(inboxBusinessHours));
+  const holidays = await tx.select({ date: inboxHolidays.holidayDate }).from(inboxHolidays).where(inQueue(inboxHolidays));
+  const [last] = await tx.select({ metadata: inboxAuditEvents.metadata }).from(inboxAuditEvents).where(and(
+    eq(inboxAuditEvents.tenantId, conversation.tenantId), eq(inboxAuditEvents.companyId, conversation.companyId),
+    eq(inboxAuditEvents.conversationId, conversation.id), eq(inboxAuditEvents.action, 'conversation.reopened'),
+  )).orderBy(desc(inboxAuditEvents.resultingVersion)).limit(1);
+  const plan = planReopen({
+    conversation, trigger: input.trigger, startsAt: input.now, receivedAt: input.receivedAt,
+    schedule: { timezone: queue.timezone, windows, holidays: holidays.map((holiday) => holiday.date) },
+    keepAssignee: conversation.assigneeActorId ? await stillAttends(tx, conversation, conversation.assigneeActorId) : false,
+    ...(last ? { lastReopen: last.metadata } : {}),
+  });
+  const rows = await tx.update(inboxConversations).set({
+    status: 'open', resolvedAt: null, version: conversation.version + 1, updatedAt: input.now, firstRespondedAt: null,
+    firstResponseDueAt: plan.firstResponseDueAt, resolutionDueAt: plan.resolutionDueAt, assigneeActorId: plan.assigneeActorId,
+  }).where(and(
+    eq(inboxConversations.tenantId, conversation.tenantId), eq(inboxConversations.companyId, conversation.companyId), eq(inboxConversations.id, conversation.id),
+  )).returning();
+  if (!rows[0]) throw new Error('INBOX_CONVERSATION_WRITE_FAILED');
+  await tx.insert(inboxAuditEvents).values({
+    tenantId: conversation.tenantId, companyId: conversation.companyId, id: randomUUID(), conversationId: conversation.id, actorId: input.actorId,
+    action: 'conversation.reopened', expectedVersion: conversation.version, resultingVersion: conversation.version + 1,
+    metadata: plan.metadata, createdAt: input.now,
+  });
+  return rows[0];
+}
+
+/** R-F7-20: membro ativo da conta e da empresa (a mesma regra do acesso) e de uma equipe ativa desta fila. */
+async function stillAttends(tx: ScopedTx, conversation: typeof inboxConversations.$inferSelect, actorId: string): Promise<boolean> {
+  const rows = await tx.execute(sql`
+    SELECT 1 FROM inbox_team_members AS member
+    JOIN inbox_teams AS team ON team.tenant_id = member.tenant_id AND team.company_id = member.company_id AND team.id = member.team_id
+      AND team.active AND team.queue_id = ${conversation.queueId}
+    JOIN tenant_memberships AS account ON account.tenant_id = member.tenant_id AND account.user_id = member.actor_id AND account.status = 'active'
+    JOIN company_memberships AS company ON company.tenant_id = member.tenant_id AND company.company_id = member.company_id
+      AND company.user_id = member.actor_id AND company.status = 'active'
+    WHERE member.tenant_id = ${conversation.tenantId} AND member.company_id = ${conversation.companyId} AND member.actor_id = ${actorId}
+    LIMIT 1`);
+  return rows.rows.length > 0;
+}
+
 /**
  * F0-D8c (DEC-52): lease esgotado num passo próprio, que marca a mensagem e audita (incerta se o
  * envio começou sem id do provedor); o claim normal não esgota. F0-D8f: o mesmo passo serve à
@@ -534,15 +712,22 @@ async function settleOutboundMessage(tx: ScopedTx, scope: { tenantId: string; co
 async function correlateSentMessage(tx: ScopedTx, scope: { tenantId: string; companyId: string }, input: {
   outboxId: string; messageId: string; providerMessageId: string; now: Date;
 }) {
-  const messages = await tx.update(inboxMessages).set({ providerMessageId: input.providerMessageId, deliveryStatus: 'accepted' }).where(and(
+  const conversation = (await tx.select({ channel: inboxConversations.channel }).from(inboxConversations)
+    .innerJoin(inboxMessages, and(eq(inboxMessages.tenantId, inboxConversations.tenantId), eq(inboxMessages.companyId, inboxConversations.companyId), eq(inboxMessages.conversationId, inboxConversations.id)))
+    .where(and(eq(inboxMessages.tenantId, scope.tenantId), eq(inboxMessages.companyId, scope.companyId), eq(inboxMessages.id, input.messageId))).limit(1))[0];
+  // F7-A2: um aviso guardado antes desta correlação vale mais que o "aceito".
+  let deliveryStatus: ChannelDeliveryStatus = 'accepted';
+  if (conversation) {
+    await lockProviderMessage(tx, scope, conversation.channel, input.providerMessageId);
+    deliveryStatus = await applyStoredDeliveries(tx, scope, conversation.channel, input.providerMessageId, deliveryStatus);
+  }
+  const messages = await tx.update(inboxMessages).set({ providerMessageId: input.providerMessageId, deliveryStatus }).where(and(
     eq(inboxMessages.tenantId, scope.tenantId), eq(inboxMessages.companyId, scope.companyId),
     eq(inboxMessages.id, input.messageId), eq(inboxMessages.direction, 'outbound'), sql`${inboxMessages.providerMessageId} IS NULL`,
   )).returning({ id: inboxMessages.id, conversationId: inboxMessages.conversationId });
   const message = messages[0];
   if (!message) return;
-  const conversation = (await tx.select({ channel: inboxConversations.channel }).from(inboxConversations).where(and(
-    eq(inboxConversations.tenantId, scope.tenantId), eq(inboxConversations.companyId, scope.companyId), eq(inboxConversations.id, message.conversationId),
-  )).limit(1))[0];
+  if (conversation && deliveryStatus === 'failed') await auditDeliveryFailure(tx, { scope, channel: conversation.channel, providerMessageId: input.providerMessageId }, message.conversationId);
   await tx.insert(inboxAuditEvents).values({
     ...scope, id: randomUUID(), conversationId: message.conversationId, actorId: 'omnichannel-outbox', action: 'channel.message.dispatched',
     metadata: { ...(conversation ? { channel: conversation.channel } : {}), status: 'accepted', outboxId: input.outboxId,

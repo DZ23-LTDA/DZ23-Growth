@@ -104,7 +104,7 @@ const validLicenses = () => ({ validateLicense: vi.fn(async () => ({ allowed: tr
 
 describe('Sofia WhatsApp native smoke', () => {
   it.each([
-    ['meta_whatsapp', 'https://graph.facebook.com/v23.0/1167919029742128/messages'],
+    ['meta_whatsapp', 'https://graph.facebook.com/v27.0/1167919029742128/messages'],
     ['evolution', 'http://evolution.test/message/sendText/dz23-default'],
   ] as const)('processes %s inbound text through the native Sofia brain only', async (provider, expectedUrl) => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(provider === 'meta_whatsapp'

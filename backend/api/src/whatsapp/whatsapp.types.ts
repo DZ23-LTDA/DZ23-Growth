@@ -10,6 +10,7 @@ export type MetaWhatsAppClientConfig = {
 };
 
 export type MetaWhatsAppSendTextInput = {
+  /** Telefone, ou o BSUID de quem não mostra o número (F7-A2): o cliente escolhe `to` ou `recipient`. */
   to: string;
   text: string;
   previewUrl?: boolean;
@@ -38,12 +39,17 @@ export type MetaWhatsAppMessageResult = {
   messageId: string;
   whatsappBusinessAccountId?: string;
   contactWaId?: string;
+  /** F7-A2: BSUID devolvido quando o envio foi por BSUID. */
+  contactUserId?: string;
   providerStatus: 'accepted';
 };
 
 export type NormalizedWhatsAppMessage = {
   messageId: string;
+  /** Telefone de quem escreveu; sem telefone (F7-A2), o BSUID. */
   from: string;
+  /** F7-A2: BSUID de quem escreveu, quando o provedor manda. */
+  senderUserId?: string;
   timestamp?: string;
   type: WhatsAppMessageType;
   text?: string;
@@ -58,6 +64,28 @@ export type NormalizedWhatsAppMessage = {
   };
 };
 
+/** F7-A2: retorno de entrega. `errorCode` é só o código do provedor, nunca o texto dele. */
+export type NormalizedWhatsAppStatus = {
+  messageId?: string;
+  recipientId?: string;
+  recipientUserId?: string;
+  status?: string;
+  timestamp?: string;
+  errorCode?: string;
+  /** Chave da linha de envio (`biz_opaque_callback_data`), devolvida pela Meta. */
+  callbackData?: string;
+};
+
+/** F7-A2: troca de número ou de BSUID. O texto livre da Meta (`system.body`) traz telefones e fica de fora. */
+export type NormalizedWhatsAppSystemEvent = {
+  eventId: string;
+  type: 'user_changed_number' | 'user_changed_user_id';
+  timestamp?: string;
+  waId?: string;
+  userId?: string;
+  previousUserId?: string;
+};
+
 export type NormalizedWhatsAppInboundEvent = {
   provider: 'meta_whatsapp';
   channel: 'whatsapp';
@@ -68,18 +96,19 @@ export type NormalizedWhatsAppInboundEvent = {
   businessAccountId?: string;
   contactWaId?: string;
   contactName?: string;
+  /** F7-A2: BSUID e nome de usuário de quem escreveu. */
+  senderUserId?: string;
+  username?: string;
   messages: NormalizedWhatsAppMessage[];
-  statuses: Array<{
-    messageId?: string;
-    recipientId?: string;
-    status?: string;
-    timestamp?: string;
-  }>;
+  statuses: NormalizedWhatsAppStatus[];
+  systemEvent?: NormalizedWhatsAppSystemEvent;
+  /** F7-A2: mensagens sem id ou sem nenhuma identidade, contadas para não sumirem em silêncio. */
+  invalidMessages?: number;
   rawEventHash: string;
 };
 
 export type WhatsAppAuditRecord = {
-  action: 'webhook_received' | 'webhook_rejected' | 'message_normalized' | 'message_dispatched' | 'outbound_sent';
+  action: 'webhook_received' | 'webhook_rejected' | 'message_normalized' | 'message_dispatched' | 'outbound_sent' | 'delivery_status' | 'contact_identity_changed';
   status: 'success' | 'denied' | 'failed' | 'skipped';
   requestId?: string;
   provider: 'meta_whatsapp';

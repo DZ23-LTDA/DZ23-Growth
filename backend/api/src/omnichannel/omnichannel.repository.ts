@@ -1,5 +1,5 @@
 import type { InboxAuditEvent, InboxConversation, InboxConversationRecipient, InboxMessage, InboxScope } from '../inbox/index.js';
-import type { ChannelDeliveryStatus, ChannelInboundMessage, ChannelKind } from './omnichannel.types.js';
+import type { ChannelDeliveryStatus, ChannelIdentity, ChannelInboundMessage, ChannelKind } from './omnichannel.types.js';
 
 /**
  * F0-B7: máximo de tentativas da fila do omnichannel, num lugar só. As funções SQL do worker
@@ -17,6 +17,8 @@ export type CanonicalChannelContact = InboxScope & {
   displayName: string;
   email?: string;
   phone?: string;
+  /** F7-A2: todas as identidades recebidas. No banco, a tabela é da A1 (junção no README da A2). */
+  identities?: ChannelIdentity[];
 };
 
 export type CanonicalChannelConversation = InboxScope & {
@@ -138,13 +140,38 @@ export interface OmnichannelRepository extends OutboundMessageEnqueuer {
     message: CanonicalChannelMessage;
     outbox?: ChannelOutboxRecord;
   }>;
+  /**
+   * F7-A2: guarda o aviso (um por mensagem e status) e avança o status por `nextDeliveryStatus`.
+   * Devolve false quando a mensagem ainda não é conhecida; o aviso fica guardado do mesmo jeito e
+   * `recordOutboundDispatch` o aplica quando o envio for gravado.
+   */
   updateDelivery(input: {
     scope: InboxScope;
     channel: ChannelKind;
     providerMessageId: string;
     status: ChannelDeliveryStatus;
     occurredAt: Date;
+    /** Código estável da falha para a trilha (ex.: META_131047); nunca o texto do provedor. */
+    reasonCode?: string;
+    /** Chave da linha de envio devolvida pelo provedor: resolve o envio que ficou incerto. */
+    correlationId?: string;
   }): Promise<boolean>;
+  /**
+   * F7-A2: troca de identidade avisada pelo provedor, uma vez por aviso. O contato conhecido só pelo
+   * BSUID antigo passa para a identidade nova, na mesma conversa. Contato com telefone, ou identidade
+   * nova que já é de outro contato, só fica registrado para conferência (`review`).
+   */
+  recordIdentityChange(input: {
+    scope: InboxScope;
+    channel: ChannelKind;
+    providerEventId: string;
+    eventType: 'user_changed_number' | 'user_changed_user_id';
+    payloadHash: string;
+    previousUserId?: string;
+    userId?: string;
+    phone?: string;
+    occurredAt: Date;
+  }): Promise<'duplicate' | 'updated' | 'review'>;
   loadOutboundDispatch(input: { scope: InboxScope; id: string; messageId: string }): Promise<OutboundDispatch | undefined>;
   recordOutboundDispatch(input: {
     scope: InboxScope;

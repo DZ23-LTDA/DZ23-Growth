@@ -1,6 +1,7 @@
 import { SofiaContextBuilder } from '../context/sofia-context.builder.js';
 import { redactAiMemoryContent } from '../../memory/index.js';
-import { buildSofiaSystemPrompt, buildSofiaUserPrompt } from './sofia-enterprise.prompt.js';
+import { filterOutput } from '../../safety/index.js';
+import { buildSofiaMessages } from './sofia-enterprise.prompt.js';
 import { PlanLicenseRequiredError } from '../../../billing/usage/plan-limit.service.js';
 
 import type { ConfigService } from '../../../config/config.service.js';
@@ -68,6 +69,8 @@ export type SofiaEnterpriseServiceOptions = {
    * foi a resposta pronta (sem modelo, sem custo para a empresa).
    */
   refundMessageQuota?: (scope: { tenantId: string; companyId: string }) => Promise<void>;
+  /** JUNCAO-W1 (F7): site que a empresa cadastrou; o link dele não sai da resposta. */
+  ownSites?: (scope: { tenantId: string; companyId: string }) => Promise<readonly string[]>;
   /**
    * F0-G3 item 2: sem `featurePolicy` (app sem módulo de cobrança) a Sofia recusa nos canais
    * do cliente final. Esta opção libera SÓ em NODE_ENV=test e só quando passada de propósito
@@ -217,7 +220,8 @@ export class SofiaEnterpriseService {
       plan,
       history: input.event.conversationHistory ?? [],
     });
-    const replyText = generated.text;
+    // F7-A4: link, imagem, segredo e identificador interno saem antes de responder, gravar e lembrar.
+    const replyText = (await this.safeReply(route, generated.text)) || fallbackReply(intent, enterpriseContext.length > 0);
 
     await this.rememberConversation(route, input, replyText, text, intent, confidence);
     await this.createSalesFollowUp(route, input, intent, text, replyText);
@@ -563,11 +567,7 @@ export class SofiaEnterpriseService {
       const llmInput: SofiaLlmGenerateInput = {
         tenantId: input.route.tenantId,
         ...(input.route.companyId ? { companyId: input.route.companyId } : {}),
-        messages: [
-          { role: 'system', content: buildSofiaSystemPrompt(input.route) },
-          ...input.history,
-          { role: 'user', content: buildSofiaUserPrompt(input) },
-        ],
+        messages: buildSofiaMessages(input),
       };
       const tenantResult = await this.options.tenantLlmProvider?.generate(llmInput);
       const result = tenantResult?.provider !== 'disabled' && tenantResult?.text.trim()
@@ -610,6 +610,18 @@ export class SofiaEnterpriseService {
 
     // Provedor sem texto (desligado ou vazio): a resposta pronta não gasta cota.
     return { reply: { provider: 'disabled', text: fallbackReply(input.intent, input.context.length > 0) }, providerFailed: true };
+  }
+
+  /** JUNCAO-W1: o cadastro só é lido quando algum link sairia; falha na leitura mantém o link fora. */
+  private async safeReply(route: SofiaChannelRoute, text: string): Promise<string> {
+    const filtered = filterOutput(text);
+    if (!filtered.removed.includes('link_externo') || !route.companyId || !this.options.ownSites) return filtered.text;
+    try {
+      return filterOutput(text, { ownSites: await this.options.ownSites({ tenantId: route.tenantId, companyId: route.companyId }) }).text;
+    } catch (error) {
+      this.options.logger?.warn({ tenantId: route.tenantId, companyId: route.companyId, errorName: error instanceof Error ? error.name : typeof error }, 'sofia own site lookup failed');
+      return filtered.text;
+    }
   }
 
   private async refundMessageQuota(route: SofiaChannelRoute): Promise<void> {

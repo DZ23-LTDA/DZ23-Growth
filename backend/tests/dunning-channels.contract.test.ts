@@ -82,7 +82,7 @@ describe('F3-E7: WhatsApp (modelo aprovado, Meta Cloud API) contra o simulador',
   it('envia o MODELO com os parâmetros do corpo e devolve o wamid', async () => {
     const result = await whatsapp().send(SCOPE, { to: '5511987654321', body: 'texto para hash', templateName: 'cobranca_lembrete', templateParams: ['Maria', 'Padaria', 'R$ 10,00', '10/12/2026', '-'], idempotencyKey: KEY });
     const request = simulator.requests.at(-1)!;
-    expect(request.path).toBe(`/v23.0/${MESSAGES_SIMULATOR_CREDENTIALS.whatsappPhoneNumberId}/messages`);
+    expect(request.path).toBe(`/v27.0/${MESSAGES_SIMULATOR_CREDENTIALS.whatsappPhoneNumberId}/messages`);
     expect(request.headers.authorization).toBe(`Bearer ${MESSAGES_SIMULATOR_CREDENTIALS.whatsappAccessToken}`);
     expect(request.json).toMatchObject({
       messaging_product: 'whatsapp', to: '5511987654321', type: 'template',

@@ -32,6 +32,12 @@ export class CompanySettingsService {
     };
   }
 
+  /** JUNCAO-W1 (F7): o site cadastrado, para o filtro de links da Sofia. Lido no escopo da própria empresa. */
+  async ownSites(input: CompanySettingsLookup): Promise<string[]> {
+    const website = (await this.repository.get(input))?.website?.trim();
+    return website ? [website] : [];
+  }
+
   /**
    * F1-D3: com `audit`, a mudança vai para a trilha na MESMA transação da gravação
    * (`company.branch.change` quando o ramo ou o subtipo mudam; senão `company.settings.update`).

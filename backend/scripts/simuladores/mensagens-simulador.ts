@@ -18,6 +18,10 @@
  *     GET  /{versão}/{phone-number-id}            (saúde sem custo)
  *     Status de entrega assinado: `X-Hub-Signature-256: sha256=HMAC-SHA256(app secret, corpo)`.
  *     Modelo cujo nome termina em `_inexistente` → 404 código 132001 (modelo não existe), como a Meta.
+ *     F7-A2 (conferido em 2026-12-22, páginas oficiais de BSUID e de status): `type: 'text'` só com a janela aberta
+ *     (`openWindow`), senão 131047; `recipient` com BSUID no lugar de `to` (com os dois, vale `to`), resposta com `user_id`;
+ *     erro por código (`failNextWithCode`); avisos de status em qualquer ordem (`setStatusSequence`), com
+ *     `recipient_user_id`, `errors[].code` e `biz_opaque_callback_data` devolvido.
  *
  *   E-mail — API compatível com a Resend (só no simulador; em produção o e-mail sai pela conexão da empresa):
  *     POST /emails   `Authorization: Bearer re_…`, `idempotency-key`; 200 `{ id }`; mesma chave → mesmo id.
@@ -55,12 +59,22 @@ export type SimulatedStatusCallback = {
 export interface MessagesSimulator {
   url: string;
   readonly requests: readonly MessagesSimulatorRequest[];
-  readonly sent: { sms: Array<{ id: string; to: string; text: string }>; whatsapp: Array<{ id: string; to: string; template: string; params: string[] }>; email: Array<{ id: string; to: string; subject: string }> };
+  readonly sent: { sms: Array<{ id: string; to: string; text: string }>; whatsapp: Array<{ id: string; to: string; template: string; params: string[]; text?: string }>; email: Array<{ id: string; to: string; subject: string }> };
   readonly statusCallbacks: readonly SimulatedStatusCallback[];
   failNext(status: number): void;
   setDelay(ms: number): void;
+  /** F7-A2: abre ou fecha a janela de 24 h de um telefone ou BSUID (padrão: fechada). */
+  openWindow(recipient: string): void;
+  closeWindow(recipient: string): void;
+  /** F7-A2: o próximo envio de WhatsApp falha com este código da Meta (padrão HTTP 400). */
+  failNextWithCode(code: number, status?: number): void;
+  /** F7-A2: avisos de status dos próximos envios de WhatsApp, na ordem dada (padrão: só `delivered`). */
+  setStatusSequence(sequence: readonly SimulatedWhatsAppStatus[]): void;
   close(): Promise<void>;
 }
+
+export type SimulatedWhatsAppStatus = 'sent' | 'delivered' | 'read' | 'played' | { status: 'failed'; code: number };
+const BSUID = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/u;
 
 export interface MessagesSimulatorOptions {
   port?: number;
@@ -121,7 +135,10 @@ export async function startMessagesSimulator(options: MessagesSimulatorOptions =
   const statusCallbacks: SimulatedStatusCallback[] = [];
   const emailIdempotency = new Map<string, string>();
   let failStatus: number | null = null;
+  let failCode: { code: number; status: number } | null = null;
   let delayMs = 0;
+  const openWindows = new Set<string>();
+  let statusSequence: readonly SimulatedWhatsAppStatus[] = ['delivered'];
 
   const deliver = (callback: SimulatedStatusCallback) => {
     statusCallbacks.push(callback);
@@ -139,13 +156,20 @@ export async function startMessagesSimulator(options: MessagesSimulatorOptions =
     deliver({ channel: 'sms', providerMessageId: messageId, headers: { 'content-type': 'application/json', 'x-dz23-webhook-token': webhookToken }, body });
   };
 
-  const whatsappStatus = (messageId: string, to: string) => {
+  const whatsappStatus = (messageId: string, to: string, item: SimulatedWhatsAppStatus, callbackData: string | undefined) => {
     const at = Math.floor(Date.now() / 1000);
+    const byUserId = BSUID.test(to);
+    const failure = typeof item === 'object' ? item : undefined;
     const body = JSON.stringify({
       object: 'whatsapp_business_account',
       entry: [{ id: 'waba-simulador', changes: [{ field: 'messages', value: {
         messaging_product: 'whatsapp', metadata: { display_phone_number: '551100000000', phone_number_id: phoneNumberId },
-        statuses: [{ id: messageId, status: 'delivered', timestamp: String(at), recipient_id: to }],
+        // Como na Meta: `failed` não traz `contacts`; envio por BSUID não traz telefone.
+        ...(byUserId && !failure ? { contacts: [{ profile: { name: 'Contato Simulado' }, user_id: to }] } : {}),
+        statuses: [{ id: messageId, status: failure?.status ?? item, timestamp: String(at),
+          ...(byUserId ? { recipient_user_id: to } : { recipient_id: to }),
+          ...(callbackData ? { biz_opaque_callback_data: callbackData } : {}),
+          ...(failure ? { errors: [{ code: failure.code, title: 'Falha simulada', message: 'Falha simulada', error_data: { details: 'Falha simulada' } }] } : {}) }],
       } }] }],
     });
     const signature = `sha256=${createHmac('sha256', appSecret).update(body).digest('hex')}`;
@@ -229,9 +253,28 @@ export async function startMessagesSimulator(options: MessagesSimulatorOptions =
           if (request.method !== 'GET') return metaError(response, 400, 100, 'Unsupported method.');
           return send(response, 200, { id: phoneNumberId, verified_name: 'Empresa Simulada', display_phone_number: '+55 11 0000-0000' });
         }
-        const body = json as { messaging_product?: unknown; to?: unknown; type?: unknown; template?: { name?: unknown; language?: { code?: unknown }; components?: Array<{ type?: unknown; parameters?: Array<{ text?: unknown }> }> } } | null | undefined;
-        if (request.method !== 'POST' || !body || body.messaging_product !== 'whatsapp' || typeof body.to !== 'string' || !/^\d{8,15}$/u.test(body.to)) {
+        if (failCode && request.method === 'POST') {
+          const failure = failCode;
+          failCode = null;
+          return metaError(response, failure.status, failure.code, 'Falha simulada.');
+        }
+        const body = json as { messaging_product?: unknown; to?: unknown; recipient?: unknown; type?: unknown; text?: { body?: unknown }; biz_opaque_callback_data?: unknown; template?: { name?: unknown; language?: { code?: unknown }; components?: Array<{ type?: unknown; parameters?: Array<{ text?: unknown }> }> } } | null | undefined;
+        const byPhone = body?.to !== undefined;
+        const target = byPhone ? body.to : body?.recipient;
+        if (request.method !== 'POST' || !body || body.messaging_product !== 'whatsapp' || typeof target !== 'string' || !(byPhone ? /^\d{8,15}$/u : BSUID).test(target)) {
           return metaError(response, 400, 100, 'Invalid parameter.');
+        }
+        const callbackData = typeof body.biz_opaque_callback_data === 'string' ? body.biz_opaque_callback_data : undefined;
+        const accept = (template: string, params: string[], text?: string) => {
+          const id = `wamid.${randomBytes(24).toString('base64url')}`;
+          sent.whatsapp.push({ id, to: target, template, params, ...(text === undefined ? {} : { text }) });
+          send(response, 200, { messaging_product: 'whatsapp', contacts: [{ input: target, ...(byPhone ? { wa_id: target } : { user_id: target }) }], messages: [{ id }] });
+          for (const item of statusSequence) whatsappStatus(id, target, item, callbackData);
+          return undefined;
+        };
+        if (body.type === 'text' && openWindows.has(target)) {
+          if (typeof body.text?.body !== 'string' || body.text.body.length === 0) return metaError(response, 400, 100, 'Invalid parameter.');
+          return accept('', [], body.text.body);
         }
         if (body.type !== 'template' || typeof body.template?.name !== 'string' || typeof body.template.language?.code !== 'string') {
           // Fora da janela de 24 h a Meta só aceita modelo (código 131047).
@@ -240,11 +283,7 @@ export async function startMessagesSimulator(options: MessagesSimulatorOptions =
         if (body.template.name.endsWith('_inexistente')) return metaError(response, 404, 132001, 'Template name does not exist in the translation.');
         const params = (body.template.components ?? []).flatMap((component) => (component.type === 'body' ? (component.parameters ?? []) : []))
           .map((parameter) => String(parameter.text ?? ''));
-        const id = `wamid.${randomBytes(24).toString('base64url')}`;
-        sent.whatsapp.push({ id, to: body.to, template: body.template.name, params });
-        send(response, 200, { messaging_product: 'whatsapp', contacts: [{ input: body.to, wa_id: body.to }], messages: [{ id }] });
-        whatsappStatus(id, body.to);
-        return undefined;
+        return accept(body.template.name, params);
       }
 
       return send(response, 404, { code: 'NOT_FOUND', message: 'Not found' });
@@ -270,6 +309,18 @@ export async function startMessagesSimulator(options: MessagesSimulatorOptions =
     },
     setDelay(ms: number) {
       delayMs = Math.min(Math.max(ms, 0), MAX_DELAY_MS);
+    },
+    openWindow(recipient: string) {
+      openWindows.add(recipient);
+    },
+    closeWindow(recipient: string) {
+      openWindows.delete(recipient);
+    },
+    failNextWithCode(code: number, status = 400) {
+      failCode = { code, status };
+    },
+    setStatusSequence(sequence: readonly SimulatedWhatsAppStatus[]) {
+      statusSequence = [...sequence];
     },
     close: () => new Promise<void>((resolvePromise) => {
       server.closeAllConnections();

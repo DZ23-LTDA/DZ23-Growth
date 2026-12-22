@@ -16,6 +16,7 @@
  */
 import { createHmac } from 'node:crypto';
 
+import { META_GRAPH_VERSION } from '../../whatsapp/graph-version.js';
 import { MetaWhatsAppClient, WhatsAppClientConfigurationError, WhatsAppClientRequestError } from '../../whatsapp/meta-whatsapp.client.js';
 import { MessageChannelError, normalizeBrazilPhone, trimBaseUrl } from './channel.port.js';
 import { constantTimeEquals } from './sms.channel.js';
@@ -26,7 +27,7 @@ import type { MessageChannel, OutgoingMessage } from './channel.port.js';
 import type { DeliveryReceipt, DeliveryReceiptStatus } from './sms.channel.js';
 
 export const META_GRAPH_BASE_URL = 'https://graph.facebook.com';
-export const META_GRAPH_VERSION = 'v23.0';
+export { META_GRAPH_VERSION } from '../../whatsapp/graph-version.js';
 const TEMPLATE_NAME = /^[a-z0-9_]{1,512}$/u; // JS aceita a repetição até 512 (o Postgres confere com char_length)
 const LANGUAGE = /^[a-z]{2,3}(?:_[A-Z]{2})?$/u;
 

@@ -46,6 +46,8 @@ export const RLS_LOOKUP_KEYS = [
   'dz23.external_grant_token_hash',
   'dz23.external_session_token_hash',
   'dz23.integration_connection_id',
+  'dz23.oauth_code_hash',
+  'dz23.oauth_token_hash',
   'dz23.privacy_user_id',
   'dz23.sofia_message_id',
   'dz23.stripe_subscription_id',

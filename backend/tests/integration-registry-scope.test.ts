@@ -23,6 +23,14 @@ const V1_INTEGRATION_PROVIDERS = [
   "stripe_connect",
   // F4-D5 (DEC-69, decisão da F4): chave de API do emissor fiscal principal, por empresa.
   "open_notas_br",
+  // F7-A6 (GOAL §13, plano da F7): lojas e marketplaces. Shopify e Hotmart voltam como lojas.
+  "mercado_livre",
+  "shopee",
+  "nuvemshop",
+  "tray",
+  "shopify",
+  "loja_integrada",
+  "hotmart",
 ] as const;
 
 describe("escopo do registro de integrações (v1)", () => {
@@ -39,8 +47,8 @@ describe("escopo do registro de integrações (v1)", () => {
 
   it.each([
     "telegram", "elevenlabs", "deepgram", "openai_speech", "slack", "notion", "hubspot",
-    "pipedrive", "shopify", "twilio", "woocommerce", "anthropic", "gemini", "groq", "openai",
-    "openrouter", "mistral", "xai", "cohere", "perplexity", "ollama", "hotmart", "kiwify",
+    "pipedrive", "twilio", "woocommerce", "anthropic", "gemini", "groq", "openai",
+    "openrouter", "mistral", "xai", "cohere", "perplexity", "ollama", "kiwify",
     "vtex", "monetizze", "serasa_experian", "imei_info", "api_placas",
   ])("recusa o provedor removido %s", (providerId) => {
     const registry = new IntegrationProviderRegistry();

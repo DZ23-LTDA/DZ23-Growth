@@ -58,6 +58,7 @@ export async function registerAgentExecutionsPlugin(
   const resolved = service ?? new AgentExecutionService(
     await new AgentExecutionRepositoryFactory(config, database).create(),
     createSofiaAgentExecutionLlm(app),
+    async (scope) => (app.hasDecorator('companySettings') ? app.companySettings.ownSites(scope) : []),
   );
   app.decorate('agentExecutions', resolved);
   const toolRepository = config.get('NODE_ENV') === 'test' ? new InMemoryAgentToolRepository() : new DrizzleAgentToolRepository(database);

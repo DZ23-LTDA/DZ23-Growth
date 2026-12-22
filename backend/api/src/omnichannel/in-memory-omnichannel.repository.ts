@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { InMemoryInboxRepository } from '../inbox/in-memory-inbox.repository.js';
 import { InboxError } from '../inbox/inbox.types.js';
+import { planReopen } from './conversation-reopen.js';
+import { nextDeliveryStatus } from './delivery-status.js';
+import type { ReopenTrigger } from './conversation-reopen.js';
+import type { InboxConversation } from '../inbox/inbox.types.js';
+import type { ChannelDeliveryStatus } from './omnichannel.types.js';
 import type { OmnichannelRepository, CanonicalChannelContact, CanonicalChannelConversation, CanonicalChannelMessage, ChannelOutboxLease, ChannelOutboxRecord, OutboundDispatchBegin, OutboundDispatchLeaseStore } from './omnichannel.repository.js';
 
 export class InMemoryOmnichannelRepository implements OmnichannelRepository, OutboundDispatchLeaseStore {
@@ -8,9 +13,15 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
   readonly conversations: CanonicalChannelConversation[] = [];
   readonly messages: CanonicalChannelMessage[] = [];
   readonly outbox: ChannelOutboxRecord[] = [];
-  readonly deliveryEvents: Array<{ tenantId: string; companyId: string; channel: string; providerMessageId: string; status: string }> = [];
+  readonly deliveryEvents: Array<{ tenantId: string; companyId: string; channel: string; providerMessageId: string; status: ChannelDeliveryStatus }> = [];
+  /** F7-A2: espelho de inbox_channel_events (só ids e códigos). */
+  readonly channelEvents: Array<{ tenantId: string; companyId: string; channel: string; providerEventId: string; eventType: string; reasonCode?: string }> = [];
 
-  constructor(private readonly inbox?: InMemoryInboxRepository) {}
+  constructor(private readonly inbox?: InMemoryInboxRepository, private readonly options: {
+    now?: () => Date;
+    /** Vínculo ativo com a empresa. Sem esta conferência ninguém é dado como ativo (fecha em falha). */
+    isActiveMember?: (scope: { tenantId: string; companyId: string }, actorId: string) => boolean;
+  } = {}) {}
 
   async createOutboundConversation(input: Parameters<OmnichannelRepository['createOutboundConversation']>[0]) {
     const scoped = <T extends { tenantId: string; companyId: string }>(value: T) =>
@@ -27,14 +38,20 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
       };
       this.contacts.push(contact);
     }
-    const existing = this.conversations.find((value) => scoped(value)
-      && value.channel === input.conversation.channel && value.contactId === contact.id
-      && this.inbox?.conversations.some((conversation) => scoped(conversation)
-        && conversation.id === value.id && conversation.status !== 'resolved'));
+    const candidates = this.conversations.filter((value) => scoped(value)
+      && value.channel === input.conversation.channel && value.contactId === contact.id)
+      .flatMap((canonical) => {
+        const conversation = this.inboxConversation(canonical);
+        return conversation ? [{ canonical, conversation }] : [];
+      });
+    const existing = candidates.find(({ conversation }) => conversation.status !== 'resolved') ?? candidates[0];
     if (existing) {
-      const conversation = this.inbox?.conversations.find((value) => scoped(value) && value.id === existing.id);
-      if (conversation) return structuredClone({ ...conversation, recipient: recipient(contact), providerConversationId: existing.providerConversationId });
+      // F7-A2 (D-4): a conversa é única por contato no canal; a resolvida volta a abrir.
+      if (existing.conversation.status === 'resolved') this.reopen(existing.conversation, input.audit.actorId, 'outbound_started', input.conversation.createdAt);
+      return structuredClone({ ...existing.conversation, recipient: recipient(contact), providerConversationId: existing.canonical.providerConversationId });
     }
+    if (this.conversations.some((value) => scoped(value) && value.channel === input.conversation.channel && value.providerConversationId === input.providerConversationId))
+      throw new InboxError('INBOX_PROVIDER_CONVERSATION_TAKEN', 'This channel address already belongs to another conversation.', 409);
     this.conversations.push({
       ...input.conversation,
       contactId: contact.id,
@@ -118,10 +135,71 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const canonical = dispatch && this.messages.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === input.messageId);
     if (input.onlyIfUncorrelated && canonical?.providerMessageId) return false;
     if (!message || !canonical || (canonical.providerMessageId && canonical.providerMessageId !== input.providerMessageId) || dispatch.channel !== input.channel) return false;
-    message.deliveryStatus = input.status; canonical.deliveryStatus = input.status; canonical.providerMessageId = input.providerMessageId;
-    if (!this.deliveryEvents.some((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.channel === input.channel && value.providerMessageId === input.providerMessageId && value.status === input.status))
-      this.deliveryEvents.push({ ...input.scope, channel: input.channel, providerMessageId: input.providerMessageId, status: input.status });
+    // F7-A2: o aviso do provedor pode ter chegado antes deste registro; nada rebaixa o que já se sabe.
+    const known = canonical.providerMessageId ? nextDeliveryStatus(canonical.deliveryStatus, input.status) : input.status;
+    canonical.providerMessageId = input.providerMessageId;
+    const status = this.applyStoredDeliveries(input, known);
+    message.deliveryStatus = status; canonical.deliveryStatus = status;
+    if (status === 'failed' && known !== 'failed') this.auditDeliveryFailure(input, canonical.conversationId);
+    this.storeDelivery(input);
     return true;
+  }
+
+  private storeDelivery(input: { scope: { tenantId: string; companyId: string }; channel: string; providerMessageId: string; status: ChannelDeliveryStatus }) {
+    if (input.status !== 'uncertain' && !this.deliveriesOf(input).some((value) => value.status === input.status))
+      this.deliveryEvents.push({ ...input.scope, channel: input.channel, providerMessageId: input.providerMessageId, status: input.status });
+  }
+
+  private deliveriesOf(input: { scope: { tenantId: string; companyId: string }; channel: string; providerMessageId: string }) {
+    return this.deliveryEvents.filter((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId
+      && value.channel === input.channel && value.providerMessageId === input.providerMessageId);
+  }
+
+  private applyStoredDeliveries(input: Parameters<InMemoryOmnichannelRepository['deliveriesOf']>[0], start: ChannelDeliveryStatus) {
+    return this.deliveriesOf(input).reduce((status, event) => nextDeliveryStatus(status, event.status), start);
+  }
+
+  private auditDeliveryFailure(input: { scope: { tenantId: string; companyId: string }; channel: string; providerMessageId: string; reasonCode?: string }, conversationId: string) {
+    this.inbox?.audit.push({
+      ...input.scope, id: randomUUID(), conversationId, actorId: `${input.channel}-webhook`, action: 'channel.message.failed',
+      metadata: { channel: input.channel, deliveryStatus: 'failed', reasonCode: input.reasonCode ?? 'CHANNEL_DELIVERY_FAILED',
+        providerMessageIdHash: createHash('sha256').update(input.providerMessageId).digest('hex') },
+      createdAt: new Date(),
+    });
+  }
+
+  private inboxConversation(canonical: CanonicalChannelConversation): InboxConversation | undefined {
+    return this.inbox?.conversations.find((value) => value.tenantId === canonical.tenantId && value.companyId === canonical.companyId && value.id === canonical.id);
+  }
+
+  /** F7-A2 (D-4): resolvida → aberta, com a versão e a trilha que a tela e a qualidade já leem. */
+  private reopen(conversation: InboxConversation, actorId: string, trigger: ReopenTrigger, now: Date) {
+    const sameQueue = (value: { tenantId: string; companyId: string; queueId: string }) => value.tenantId === conversation.tenantId
+      && value.companyId === conversation.companyId && value.queueId === conversation.queueId;
+    const queue = this.inbox?.queues.find((value) => value.tenantId === conversation.tenantId && value.companyId === conversation.companyId && value.id === conversation.queueId);
+    const assignee = conversation.assigneeActorId;
+    const last = this.inbox?.audit.filter((value) => value.conversationId === conversation.id && value.action === 'conversation.reopened').at(-1);
+    const plan = planReopen({
+      conversation, trigger, startsAt: now, receivedAt: this.options.now?.() ?? new Date(),
+      schedule: {
+        timezone: queue?.timezone ?? 'UTC', windows: this.inbox?.businessHours.filter(sameQueue) ?? [],
+        holidays: (this.inbox?.holidays.filter(sameQueue) ?? []).map((holiday) => holiday.holidayDate),
+      },
+      keepAssignee: !!assignee && this.options.isActiveMember?.(conversation, assignee) === true
+        && !!this.inbox?.members.some((member) => sameQueue(member) && member.actorId === assignee
+          && this.inbox?.teams.some((team) => sameQueue(team) && team.id === member.teamId && team.active)),
+      ...(last ? { lastReopen: last.metadata } : {}),
+    });
+    conversation.status = 'open'; conversation.version += 1; conversation.updatedAt = now;
+    delete conversation.resolvedAt; delete conversation.firstRespondedAt;
+    if (plan.firstResponseDueAt) conversation.firstResponseDueAt = plan.firstResponseDueAt;
+    if (plan.resolutionDueAt) conversation.resolutionDueAt = plan.resolutionDueAt;
+    if (!plan.assigneeActorId) delete conversation.assigneeActorId;
+    this.inbox?.audit.push({
+      tenantId: conversation.tenantId, companyId: conversation.companyId, id: randomUUID(), conversationId: conversation.id, actorId,
+      action: 'conversation.reopened', expectedVersion: conversation.version - 1, resultingVersion: conversation.version,
+      metadata: plan.metadata, createdAt: now,
+    });
   }
 
   async ingest(input: Parameters<OmnichannelRepository['ingest']>[0]) {
@@ -148,6 +226,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
         displayName: input.message.sender.displayName?.trim() || 'Contato',
         ...(input.message.sender.email ? { email: input.message.sender.email } : {}),
         ...(input.message.sender.phone ? { phone: input.message.sender.phone } : {}),
+        ...(input.message.sender.identities ? { identities: structuredClone(input.message.sender.identities) } : {}),
       };
       this.contacts.push(contact);
     }
@@ -170,16 +249,63 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     };
     this.messages.push(message);
     this.outbox.push(outbox);
+    const shown = this.inboxConversation(conversation);
+    if (shown) {
+      shown.unreadCount += 1; shown.updatedAt = input.message.occurredAt;
+      // F7-A2 (D-4): o cliente voltou; a conversa resolvida volta a aparecer para quem atende.
+      if (shown.status === 'resolved') this.reopen(shown, `${input.channel}-webhook`, 'inbound_message', input.message.occurredAt);
+    }
     return { duplicate: false, contact, conversation, message, outbox };
   }
 
   async updateDelivery(input: Parameters<OmnichannelRepository['updateDelivery']>[0]) {
-    const message = this.messages.find((value) => value.tenantId === input.scope.tenantId
-      && value.companyId === input.scope.companyId && value.channel === input.channel
-      && value.providerMessageId === input.providerMessageId);
+    this.storeDelivery(input);
+    const scoped = (value: { tenantId: string; companyId: string }) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId;
+    const message = this.messages.find((value) => scoped(value) && value.channel === input.channel
+      && value.providerMessageId === input.providerMessageId) ?? this.claimByCorrelation(input);
     if (!message) return false;
-    message.deliveryStatus = input.status;
+    const status = this.applyStoredDeliveries(input, nextDeliveryStatus(message.deliveryStatus, input.status));
+    if (status !== message.deliveryStatus && status === 'failed') this.auditDeliveryFailure(input, message.conversationId);
+    message.deliveryStatus = status;
+    const shown = this.inbox?.messages.find((value) => scoped(value) && value.id === message.id);
+    if (shown) shown.deliveryStatus = status;
     return true;
+  }
+
+  /** F7-A2: mesmo contrato do repositório do banco: o aviso devolve a chave de um envio sem resultado. */
+  private claimByCorrelation(input: Parameters<OmnichannelRepository['updateDelivery']>[0]): CanonicalChannelMessage | undefined {
+    if (!input.correlationId) return undefined;
+    const scoped = (value: { tenantId: string; companyId: string }) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId;
+    const record = this.outbox.find((value) => scoped(value) && value.correlationId === input.correlationId && value.effect === 'outbound_send'
+      && !!value.dispatchToken && !value.providerMessageId
+      && (value.status === 'processing' || (value.status === 'dead_letter' && value.reasonCode === 'OMNICHANNEL_DISPATCH_UNCERTAIN')));
+    const message = record && this.messages.find((value) => scoped(value) && value.id === record.messageId && value.channel === input.channel && !value.providerMessageId);
+    if (!record || !message) return undefined;
+    record.providerMessageId = input.providerMessageId;
+    if (record.status === 'dead_letter') { record.status = 'completed'; delete record.reasonCode; }
+    message.providerMessageId = input.providerMessageId;
+    return message;
+  }
+
+  async recordIdentityChange(input: Parameters<OmnichannelRepository['recordIdentityChange']>[0]) {
+    const scoped = (value: { tenantId: string; companyId: string; channel: string }) => value.tenantId === input.scope.tenantId
+      && value.companyId === input.scope.companyId && value.channel === input.channel;
+    if (this.channelEvents.some((value) => scoped(value) && value.providerEventId === input.providerEventId)) return 'duplicate' as const;
+    const next = input.phone ?? input.userId;
+    const contact = input.previousUserId ? this.contacts.find((value) => scoped(value) && value.externalId === input.previousUserId) : undefined;
+    const taken = this.contacts.some((value) => scoped(value) && value.externalId === next)
+      || this.conversations.some((value) => scoped(value) && value.providerConversationId === next);
+    const updated = !!contact && !!next && !taken;
+    if (updated) {
+      contact.externalId = next;
+      if (input.phone) contact.phone = input.phone;
+      for (const conversation of this.conversations) {
+        if (scoped(conversation) && conversation.providerConversationId === input.previousUserId) conversation.providerConversationId = next;
+      }
+    }
+    this.channelEvents.push({ ...input.scope, channel: input.channel, providerEventId: input.providerEventId, eventType: input.eventType,
+      ...(updated ? {} : { reasonCode: 'CHANNEL_IDENTITY_REVIEW_REQUIRED' }) });
+    return updated ? 'updated' as const : 'review' as const;
   }
 
   async claimOutbox(input: Parameters<OmnichannelRepository['claimOutbox']>[0]) {
@@ -270,9 +396,13 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const message = this.inbox?.messages.find((value) => scoped(value) && value.direction === 'outbound');
     const canonical = this.messages.find(scoped);
     if (!message || canonical?.providerMessageId || !record.providerMessageId) return;
-    message.deliveryStatus = 'accepted';
-    if (canonical) { canonical.deliveryStatus = 'accepted'; canonical.providerMessageId = record.providerMessageId; }
     const conversation = this.conversations.find((value) => value.tenantId === record.tenantId && value.companyId === record.companyId && value.id === message.conversationId);
+    // F7-A2: um aviso guardado antes desta correlação vale mais que o "aceito".
+    const delivery = { scope: { tenantId: record.tenantId, companyId: record.companyId }, channel: conversation?.channel ?? '', providerMessageId: record.providerMessageId };
+    const status = this.applyStoredDeliveries(delivery, 'accepted');
+    message.deliveryStatus = status;
+    if (canonical) { canonical.deliveryStatus = status; canonical.providerMessageId = record.providerMessageId; }
+    if (status === 'failed') this.auditDeliveryFailure(delivery, message.conversationId);
     this.inbox?.audit.push({
       tenantId: record.tenantId, companyId: record.companyId, id: randomUUID(), conversationId: message.conversationId,
       actorId: 'omnichannel-outbox', action: 'channel.message.dispatched',

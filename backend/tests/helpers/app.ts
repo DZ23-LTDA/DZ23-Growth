@@ -242,6 +242,7 @@ import { InMemoryReportExportBackend } from '../../api/src/reports/export/in-mem
 import type { ReportsSchedulesPluginDependencies } from '../../api/src/plugins/reports-schedules.js';
 import { InMemoryReportScheduleBackend } from '../../api/src/reports/schedules/index.js';
 import type { CustomerHealthPluginDependencies } from '../../api/src/plugins/customer-health.js';
+import type { MessagingPolicyPluginDependencies } from '../../api/src/plugins/messaging-policy.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -404,6 +405,7 @@ export type BuildTestAppOptions = {
   reportsExports?: ReportsExportsPluginDependencies;
   reportsSchedules?: ReportsSchedulesPluginDependencies;
   customerHealth?: CustomerHealthPluginDependencies;
+  messagingPolicy?: MessagingPolicyPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -874,6 +876,8 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     { backend: new InMemoryReportScheduleBackend(), timeZoneOf: async () => 'America/Sao_Paulo', ...(options.reportsSchedules ?? {}) },
     // F6-I2: saúde do cliente sem banco: fuso padrão e transação que recusa; o teste da rota passa o leitor e o executor dele.
     { timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.customerHealth ?? {}) },
+    // F7-A3: consentimento e modelos (Postgres por padrão; o teste da rota passa o repositório em memória).
+    options.messagingPolicy ?? {},
   );
 
   return {

@@ -200,7 +200,8 @@ describe('Meta WhatsApp Cloud API', () => {
       provider: 'native',
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://graph.facebook.com/v23.0/1167919029742128/messages');
+    // F7-A2: sem WHATSAPP_API_VERSION, vale a versão central (v27.0).
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://graph.facebook.com/v27.0/1167919029742128/messages');
     expect(fetchMock.mock.calls[0]?.[1]?.body).toEqual(expect.stringContaining('Sofia da DZ23'));
   });
 

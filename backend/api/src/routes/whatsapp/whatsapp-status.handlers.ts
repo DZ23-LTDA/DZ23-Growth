@@ -1,5 +1,6 @@
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication } from '../../security/index.js';
+import { META_GRAPH_VERSION } from '../../whatsapp/graph-version.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { SuccessResponse } from '../../core/responses.js';
@@ -136,7 +137,7 @@ export function buildWhatsAppRuntimeStatus(env: AppEnv): WhatsAppRuntimeStatus {
       configured: allConfigured(metaRequired),
       webhookUrl: metaWebhookUrl,
       callbackUrl: metaWebhookUrl,
-      apiVersion: env.WHATSAPP_API_VERSION || env.META_API_VERSION || 'v23.0',
+      apiVersion: env.WHATSAPP_API_VERSION || env.META_API_VERSION || META_GRAPH_VERSION,
       required: metaRequired,
       optional: metaOptional,
       outboundConfigured: metaOutboundConfigured,
@@ -286,7 +287,7 @@ export function isMetaPhoneOperational(phone: WhatsAppRuntimeStatus['meta']['pho
 export async function readMetaPhoneStatus(env: AppEnv, managed?: MetaWhatsAppCredentials): Promise<WhatsAppRuntimeStatus['meta']['phone']> {
   const accessToken = managed?.accessToken ?? env.WHATSAPP_ACCESS_TOKEN?.trim();
   const phoneNumberId = managed?.phoneNumberId ?? env.WHATSAPP_PHONE_NUMBER_ID?.trim();
-  const apiVersion = env.WHATSAPP_API_VERSION || env.META_API_VERSION || 'v23.0';
+  const apiVersion = env.WHATSAPP_API_VERSION || env.META_API_VERSION || META_GRAPH_VERSION;
 
   if (
     !accessToken || !phoneNumberId

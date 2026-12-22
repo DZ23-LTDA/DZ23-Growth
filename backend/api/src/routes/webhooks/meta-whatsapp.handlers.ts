@@ -15,7 +15,9 @@ import { parseMetaWhatsAppCredentials } from '../../integration-connections/inde
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { SofiaChannelRoute } from '../../ai/sofia/index.js';
 import type { SuccessResponse } from '../../core/responses.js';
+import type { ChannelDeliveryStatus, ChannelIdentity } from '../../omnichannel/index.js';
 
+type StatusCounts = { recorded: number; unmatched: number; ignored: number };
 type RoutedMetaWhatsAppEvent = ReturnType<typeof normalizeMetaWhatsAppWebhook>[number] & {
   resolvedRoute?: SofiaChannelRoute;
 };
@@ -63,11 +65,15 @@ export async function handleMetaWhatsAppWebhookPost(
   received: true;
   events: number;
   messages: number;
+  /** F7-A2: mensagens sem id ou sem identidade. */
+  invalid: number;
   dispatch: {
     queued: number;
     skipped: number;
     failed: number;
   };
+  /** F7-A2: retornos de entrega: gravados, de mensagem ainda desconhecida (guardados) e ignorados. */
+  statuses: StatusCounts;
 }>> {
   const requestWithRawBody = request as FastifyRequest & { rawBody?: Buffer };
   const rawBody = requestWithRawBody.rawBody
@@ -124,6 +130,7 @@ export async function handleMetaWhatsAppWebhookPost(
 
   const events = normalizeMetaWhatsAppWebhook(rawBody);
   const dispatch = { queued: 0, skipped: 0, failed: 0 };
+  const statuses: StatusCounts = { recorded: 0, unmatched: 0, ignored: 0 };
   let managedFailureCode: string | undefined;
 
   for (const event of events) {
@@ -138,7 +145,14 @@ export async function handleMetaWhatsAppWebhookPost(
       ...(event.phoneNumberId ? { phoneNumberId: maskIdentifier(event.phoneNumberId) } : {}),
     });
 
-    if (event.messages.length === 0) {
+    if (event.invalidMessages) {
+      await audit.record({
+        action: 'message_normalized', status: 'failed', provider: 'meta_whatsapp', requestId: request.id,
+        messageCount: event.invalidMessages, reasonCode: 'WHATSAPP_MESSAGE_WITHOUT_IDENTITY', rawEventHash: event.rawEventHash,
+      });
+    }
+
+    if (event.messages.length === 0 && event.statuses.length === 0 && !event.systemEvent) {
       dispatch.skipped += 1;
       continue;
     }
@@ -154,6 +168,16 @@ export async function handleMetaWhatsAppWebhookPost(
     }
 
     const route = await resolveMetaWhatsAppRoute(app, event, managed);
+    // F7-A2 (D-1): retorno de entrega e troca de identidade não dependem de haver mensagem, fila de
+    // atendimento nem rota da Sofia; a conexão da própria empresa já diz de quem é o aviso.
+    const scope = managed
+      ? { tenantId: managed.tenantId, companyId: managed.companyId }
+      : route?.companyId ? { tenantId: route.tenantId, companyId: route.companyId } : undefined;
+    if (scope) {
+      await recordMetaStatuses(app, audit, scope, event, request.id, statuses);
+      await recordMetaIdentityChange(app, audit, scope, event, request.id);
+      if (event.messages.length === 0) continue;
+    }
     if (!route) {
       if (managed) managedFailureCode = 'SOFIA_META_WHATSAPP_ROUTE_NOT_FOUND';
       dispatch.skipped += 1;
@@ -167,6 +191,12 @@ export async function handleMetaWhatsAppWebhookPost(
         ...(event.phoneNumberId ? { phoneNumberId: maskIdentifier(event.phoneNumberId) } : {}),
         reasonCode: 'SOFIA_META_WHATSAPP_ROUTE_NOT_FOUND',
       });
+      continue;
+    }
+
+    if (event.messages.length === 0) {
+      // Rota sem empresa: não há onde gravar o aviso.
+      dispatch.skipped += 1;
       continue;
     }
 
@@ -191,8 +221,71 @@ export async function handleMetaWhatsAppWebhookPost(
     received: true,
     events: events.length,
     messages: events.reduce((total, event) => total + event.messages.length, 0),
+    invalid: events.reduce((total, event) => total + (event.invalidMessages ?? 0), 0),
     dispatch,
+    statuses,
   }, request.id);
+}
+
+/** Hora do provedor (segundos); ausente ou inválida, vale a do recebimento. */
+function providerTime(value: string | undefined): Date {
+  return value && /^\d{1,11}$/u.test(value) ? new Date(Number(value) * 1000) : new Date();
+}
+
+async function recordMetaStatuses(
+  app: FastifyInstance,
+  audit: LoggerWhatsAppAuditRecorder,
+  scope: { tenantId: string; companyId: string },
+  event: RoutedMetaWhatsAppEvent,
+  requestId: string,
+  counts: StatusCounts,
+): Promise<void> {
+  for (const item of event.statuses) {
+    const status = deliveryStatusOf(item.status);
+    if (!item.messageId || item.messageId.length > 500 || !status) {
+      counts.ignored += 1;
+      await audit.record({
+        action: 'delivery_status', status: 'skipped', provider: 'meta_whatsapp', requestId, rawEventHash: event.rawEventHash,
+        reasonCode: 'WHATSAPP_STATUS_NOT_RECOGNIZED',
+      });
+      continue;
+    }
+    const reasonCode = status === 'failed' ? (item.errorCode ? `META_${item.errorCode}` : 'CHANNEL_DELIVERY_FAILED') : undefined;
+    const matched = await app.omnichannelDispatch.repository.updateDelivery({
+      scope, channel: 'meta_whatsapp', providerMessageId: item.messageId, status, occurredAt: providerTime(item.timestamp),
+      ...(reasonCode ? { reasonCode } : {}),
+      ...(item.callbackData ? { correlationId: item.callbackData } : {}),
+    });
+    counts[matched ? 'recorded' : 'unmatched'] += 1;
+    // Mensagem que não está na caixa (a resposta direta da Sofia, até a C1) só tem este registro da falha.
+    if (reasonCode) {
+      await audit.record({
+        action: 'delivery_status', status: 'failed', provider: 'meta_whatsapp', requestId, rawEventHash: event.rawEventHash, reasonCode,
+      });
+    }
+  }
+}
+
+async function recordMetaIdentityChange(
+  app: FastifyInstance,
+  audit: LoggerWhatsAppAuditRecorder,
+  scope: { tenantId: string; companyId: string },
+  event: RoutedMetaWhatsAppEvent,
+  requestId: string,
+): Promise<void> {
+  const change = event.systemEvent;
+  if (!change) return;
+  const outcome = await app.omnichannelDispatch.repository.recordIdentityChange({
+    scope, channel: 'meta_whatsapp', providerEventId: change.eventId, eventType: change.type, payloadHash: event.rawEventHash,
+    ...(change.previousUserId ? { previousUserId: change.previousUserId } : {}),
+    ...(change.userId ? { userId: change.userId } : {}),
+    ...(change.waId ? { phone: change.waId } : {}),
+    occurredAt: providerTime(change.timestamp),
+  });
+  await audit.record({
+    action: 'contact_identity_changed', status: outcome === 'updated' ? 'success' : 'skipped', provider: 'meta_whatsapp', requestId,
+    rawEventHash: event.rawEventHash, reasonCode: outcome === 'review' ? 'CHANNEL_IDENTITY_REVIEW_REQUIRED' : change.type.toUpperCase(),
+  });
 }
 
 async function ingestMetaIntoCanonicalInbox(app: FastifyInstance, event: RoutedMetaWhatsAppEvent): Promise<void> {
@@ -205,14 +298,24 @@ async function ingestMetaIntoCanonicalInbox(app: FastifyInstance, event: RoutedM
     return;
   }
   for (const message of event.messages) {
+    // F7-A2 (D-2): sem telefone, a identidade é o BSUID; ele nunca é gravado como telefone.
+    const externalId = event.contactWaId ?? message.from;
+    const phone = externalId === message.senderUserId ? undefined : externalId;
+    const displayName = event.contactName ?? (event.username ? `@${event.username}` : undefined);
+    const identities: ChannelIdentity[] = [
+      ...(phone ? [{ kind: 'telefone' as const, value: phone }] : []),
+      ...(message.senderUserId ? [{ kind: 'bsuid' as const, value: message.senderUserId }] : []),
+      ...(event.username ? [{ kind: 'usuario' as const, value: event.username }] : []),
+    ];
     await app.omnichannel.ingest(scope, 'meta_whatsapp', queue.id, {
       providerMessageId: message.messageId,
-      providerConversationId: event.contactWaId ?? message.from,
+      providerConversationId: externalId,
       idempotencyKey: `meta:${message.messageId}`,
       sender: {
-        externalId: event.contactWaId ?? message.from,
-        ...(event.contactName ? { displayName: event.contactName } : {}),
-        phone: event.contactWaId ?? message.from,
+        externalId,
+        ...(displayName ? { displayName } : {}),
+        ...(phone ? { phone } : {}),
+        identities,
       },
       kind: message.type === 'unknown' ? 'text' : message.type,
       body: message.text ?? message.media?.caption ?? '',
@@ -223,22 +326,15 @@ async function ingestMetaIntoCanonicalInbox(app: FastifyInstance, event: RoutedM
         ...(message.media.filename ? { fileName: message.media.filename } : {}),
         ...(message.media.sha256 ? { sha256: message.media.sha256 } : {}),
       } } : {}),
-      occurredAt: message.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date(),
+      occurredAt: providerTime(message.timestamp),
     });
-  }
-  for (const status of event.statuses) {
-    if (!status.messageId || !isDeliveryStatus(status.status)) continue;
-    try {
-      await app.omnichannel.recordDelivery(scope, 'meta_whatsapp', status.messageId, status.status,
-        status.timestamp ? new Date(Number(status.timestamp) * 1000) : new Date());
-    } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'CHANNEL_MESSAGE_NOT_FOUND') throw error;
-    }
   }
 }
 
-function isDeliveryStatus(value: string | undefined): value is 'accepted' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed' {
-  return value === 'accepted' || value === 'queued' || value === 'sent' || value === 'delivered' || value === 'read' || value === 'failed';
+function deliveryStatusOf(value: string | undefined): Exclude<ChannelDeliveryStatus, 'uncertain'> | undefined {
+  // `played` é a primeira reprodução de um áudio: quem ouviu, leu.
+  if (value === 'played') return 'read';
+  return value === 'accepted' || value === 'queued' || value === 'sent' || value === 'delivered' || value === 'read' || value === 'failed' ? value : undefined;
 }
 
 export class MetaWhatsAppWebhookRouteError extends Error {

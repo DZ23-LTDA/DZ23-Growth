@@ -1,3 +1,4 @@
+export { META_GRAPH_VERSION } from './graph-version.js';
 export { MetaWhatsAppClient, WhatsAppClientConfigurationError, WhatsAppClientRequestError } from './meta-whatsapp.client.js';
 export {
   MetaWhatsAppInboundPipeline,
