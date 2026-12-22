@@ -108,13 +108,13 @@ export function createMdfeDocumentComposer(options: MdfeComposerOptions = {}): F
  */
 export async function previewMdfeIssue<Tx>(
   backend: ManifestBackend<Tx>, ctx: { tenantId: string; companyId: string; actorId: string; ownOnly: boolean }, id: string, options: MdfeComposerOptions = {},
-): Promise<{ type: 'mdfe'; origin: { kind: 'manifesto'; id: string }; establishmentId: string; previewHash: string; summary: Record<string, unknown> }> {
+): Promise<{ type: 'mdfe'; origin: { kind: 'manifesto'; id: string }; establishmentId: string; factDate: string; previewHash: string; summary: Record<string, unknown> }> {
   const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
   const { row, payload } = await backend.transaction(scope, (tx) => readManifestOrigin(backend, tx, scope, id, ctx.ownOnly ? ctx.actorId : undefined));
   // FIX-O15 (item 5 da auditoria): as conferências (e a pergunta ao emissor pelo cofre do RNTRC) depois de fechar a transação.
   await assertComposableFor(payload, scope, options.emitter);
   return {
-    type: 'mdfe', origin: { kind: 'manifesto', id: row.id }, establishmentId: row.establishmentId, previewHash: mdfePreviewHash(payload), summary: mdfePreviewSummary(payload),
+    type: 'mdfe', origin: { kind: 'manifesto', id: row.id }, establishmentId: row.establishmentId, factDate: payload.manifest.factDate, previewHash: mdfePreviewHash(payload), summary: mdfePreviewSummary(payload),
   };
 }
 

@@ -3,11 +3,12 @@
  *
  * - Só o arquivo versionado `backend/data/liberacao-fiscal/reforma-2027.json` abre. Ele entra no programa por `import` (vai junto no
  *   `dist`): não há leitura de disco, de variável de ambiente nem do banco. Carregar regra ou alíquota no catálogo não muda nada aqui.
- * - Quem decide é a data do FATO, que a origem já entrega no fuso do estabelecimento. O relógio não entra. Fato anterior a
- *   `vigoraDesde`: sempre aberto. A data de início está no arquivo, não no código.
+ * - Quem decide são duas datas, no fuso do estabelecimento: a do FATO, que a origem entrega, e a da EMISSÃO, que quem pergunta informa
+ *   (R-27-25; aqui dentro não há relógio). As duas antes de `vigoraDesde`: sempre aberto. Operação anterior emitida a partir dela: travada
+ *   até uma linha aceitar `emitida_depois_da_virada`. A data de início está no arquivo, não no código.
  * - Combinação que não está no arquivo, valor desconhecido, data fora do formato ou perfil incoerente: fechado.
  * - Devolução e complementar valem pela data da nota ORIGINAL (LC 214/2025, art. 12, § 7º, e art. 17: base e alíquota da operação
- *   original): devolver em 2027 uma nota de 2026 é permitido. Cancelar e corrigir não passam por aqui: são eventos de nota que já existe.
+ *   original) e, como todo documento, pela data da emissão. Cancelar e corrigir não passam por aqui: são eventos de nota que já existe.
  * - Arquivo malformado ou linha sem prova derruba a carga: o servidor não sobe com uma liberação que ninguém consegue explicar.
  */
 import releaseFile from '../../../../data/liberacao-fiscal/reforma-2027.json' with { type: 'json' };
@@ -40,6 +41,8 @@ function listOf<T extends string>(allowed: readonly T[], value: unknown, field: 
   }
   return Object.freeze([...value]) as readonly T[];
 }
+
+const LATE = 'emitida_depois_da_virada' satisfies GateCondition;
 
 /** No Simples da guia única e no MEI não há CBS/IBS por fora: o modo de preço não muda a nota. */
 const priceModeApplies = (taxpayer: GateTaxpayer) => taxpayer !== 'simples_guia_unica' && taxpayer !== 'mei';
@@ -80,22 +83,30 @@ export function createReleaseGates(content: unknown): ReleaseGates {
   const keys = releases.map((line) => `${line.taxpayer}|${line.model}|${line.priceMode}`);
   if (new Set(keys).size !== keys.length) throw invalid('há duas linhas para o mesmo contribuinte, modelo e modo de preço.');
 
-  const beforeStart = (factDate: string) => isCalendarDate(factDate) && factDate < startsOn;
+  const before = (date: unknown) => isCalendarDate(date) && date < startsOn;
+  const known = ({ factDate, issuedOn }: GateScreening) => isCalendarDate(factDate) && isCalendarDate(issuedOn);
+  const freeByDate = ({ factDate, issuedOn }: GateScreening) => before(factDate) && before(issuedOn);
+  /** Operação de antes, emitida depois (R-27-25). */
+  const isLate = ({ factDate, issuedOn }: GateScreening) => before(factDate) && isCalendarDate(issuedOn) && issuedOn >= startsOn;
   return Object.freeze({
     startsOn, models, releases: Object.freeze(releases),
     check(question: GateQuestion): GateAnswer {
-      if (beforeStart(question.factDate)) return { open: true };
-      const line = isCalendarDate(question.factDate) ? releases.find((item) => item.taxpayer === question.taxpayer && item.model === question.model
-        && (item.priceMode === null || item.priceMode === question.priceMode) && item.purposes.includes(question.purpose) && item.providers.includes(question.provider)) : undefined;
-      if (!line) return closed(startsOn, question, null);
-      const condition = question.conditions.find((item) => !line.acceptedConditions.includes(item));
+      if (freeByDate(question)) return { open: true };
+      const late = isLate(question);
+      // A operação de antes não tem modo de preço (ele só existe com CBS e IBS por fora): ali quem decide a linha é a condição aceita.
+      const line = known(question) ? releases.find((item) => item.taxpayer === question.taxpayer && item.model === question.model
+        && (late ? item.acceptedConditions.includes(LATE) : item.priceMode === null || item.priceMode === question.priceMode)
+        && item.purposes.includes(question.purpose) && item.providers.includes(question.provider)) : undefined;
+      if (!line) return closed(startsOn, question, late ? LATE : null);
+      const condition = question.conditions.find((item) => !line.acceptedConditions.includes(item) && !(late && item === 'contrato_atravessa_virada'));
       return condition === undefined ? { open: true } : closed(startsOn, question, condition);
     },
     screen(question: GateScreening): GateAnswer {
-      if (beforeStart(question.factDate)) return { open: true };
-      const possible = isCalendarDate(question.factDate) && releases.some((item) => item.model === question.model && item.purposes.includes(question.purpose)
-        && (question.taxpayer === undefined || item.taxpayer === question.taxpayer));
-      return possible ? { open: true } : closed(startsOn, question, null);
+      if (freeByDate(question)) return { open: true };
+      const late = isLate(question);
+      const possible = known(question) && releases.some((item) => item.model === question.model && item.purposes.includes(question.purpose)
+        && (question.taxpayer === undefined || item.taxpayer === question.taxpayer) && (!late || item.acceptedConditions.includes(LATE)));
+      return possible ? { open: true } : closed(startsOn, question, late ? LATE : null);
     },
   });
 }
@@ -114,7 +125,7 @@ export const TAXPAYER_LABEL: Readonly<Record<GateTaxpayer, string>> = {
   imune_isenta: 'empresa imune ou isenta',
 };
 
-const CONDITION_REASON: Readonly<Record<GateCondition, string>> = {
+const CONDITION_REASON: Readonly<Record<Exclude<GateCondition, typeof LATE>, string>> = {
   ipi_ou_st_por_fora: 'a nota tem IPI ou ICMS de substituição tributária somado ao preço, e essa conta com a CBS e o IBS ainda não foi liberada',
   contrato_atravessa_virada: 'a cobrança do contrato venceu antes de os impostos novos valerem e o período do contrato é depois, e o contador ainda não confirmou qual data vale para o imposto',
   imposto_seletivo: 'a nota tem Imposto Seletivo, e essa conta ainda não foi liberada',
@@ -128,17 +139,22 @@ export function dayBefore(date: string): string {
 }
 
 function closed(startsOn: string, question: Partial<GateQuestion> & GateScreening, condition: GateCondition | null): GateAnswer {
-  const { factDate, model, purpose, taxpayer } = question;
+  const { factDate, issuedOn, model, purpose, taxpayer } = question;
   const label = isOneOf(DOCUMENT_KINDS, model) ? FISCAL_MODEL_INFO[model].label : 'documento fiscal';
   const what = purpose === 'devolucao' || purpose === 'complementar' ? 'da nota original' : 'da operação';
   const when = isCalendarDate(factDate) ? `a data ${what} é ${brDate(factDate)}` : `a data ${what} não está clara`;
   const who = taxpayer ? `para ${TAXPAYER_LABEL[taxpayer]}` : taxpayer === null ? 'para o regime tributário cadastrado neste estabelecimento' : 'para este tipo de documento';
-  const reason = condition ? CONDITION_REASON[condition] : `a emissão com os impostos novos (CBS e IBS), que valem desde ${brDate(startsOn)}, ainda não foi liberada ${who}`;
+  const reason = condition === LATE
+    ? `ainda não há confirmação oficial de como emitir, a partir de ${brDate(startsOn)}, a nota de uma operação anterior a esse dia`
+    : condition ? CONDITION_REASON[condition] : `a emissão com os impostos novos (CBS e IBS), que valem desde ${brDate(startsOn)}, ainda não foi liberada ${who}`;
   return {
     open: false,
     gateId: ['r27', taxpayer ?? 'contribuinte', model, question.priceMode ?? 'modo', purpose, question.provider ?? 'emissor', ...(condition ? [condition] : [])].join(':'),
-    message: `Este documento (${label}) não vai sair pelo DZ23: ${when}, e ${reason}. Nada foi enviado e nenhum número foi usado.`,
-    nextStep: `Emita por outro sistema autorizado e avise o seu contador. Documentos com data até ${brDate(dayBefore(startsOn))} continuam saindo por aqui.`,
+    message: `Este documento (${label}) não vai sair pelo DZ23: ${when}${condition === LATE ? `, a nota sairia em ${brDate(issuedOn)}` : ''}, e ${reason}. Nada foi enviado e nenhum número foi usado.`,
+    nextStep: condition === LATE
+      ? 'Fale com o seu contador. Se não puder esperar, emita por outro sistema autorizado. A operação continua guardada aqui; tentar de novo agora não muda o resultado.'
+      : `Emita por outro sistema autorizado e avise o seu contador.${isCalendarDate(issuedOn) && issuedOn < startsOn
+        ? ` Documentos com data até ${brDate(dayBefore(startsOn))} continuam saindo por aqui.` : ''}`,
   };
 }
 
@@ -146,12 +162,12 @@ export class FiscalReleaseBlockedError extends Error {
   readonly code = 'FISCAL_RELEASE_BLOCKED';
   readonly expose = true;
   readonly statusCode = 409;
-  readonly details: { gateId: string; factDate: string; model: string; nextStep: string };
+  readonly details: { gateId: string; factDate: string; issuedOn: string; model: string; nextStep: string };
 
-  constructor(answer: Extract<GateAnswer, { open: false }>, question: Pick<GateQuestion, 'factDate' | 'model'>) {
+  constructor(answer: Extract<GateAnswer, { open: false }>, question: Pick<GateQuestion, 'factDate' | 'issuedOn' | 'model'>) {
     super(`${answer.message} ${answer.nextStep}`);
     this.name = 'FiscalReleaseBlockedError';
-    this.details = { gateId: answer.gateId, factDate: question.factDate, model: question.model, nextStep: answer.nextStep };
+    this.details = { gateId: answer.gateId, factDate: question.factDate, issuedOn: question.issuedOn, model: question.model, nextStep: answer.nextStep };
   }
 }
 
@@ -183,8 +199,10 @@ export function gateTaxpayerOfCalculation(input: unknown): GateTaxpayer | null {
   return profile ? gateTaxpayerOf(profile as unknown as FiscalProfileVersion) : null;
 }
 
-/** Data que a trava olha: a do fato; na devolução e na complementar, a da nota original que o SERVIDOR leu no pedido. */
-export function gateFactDateOf(origin: Pick<FiscalOriginSnapshot, 'kind' | 'factDate' | 'payload'>): string {
+type GateOrigin = Pick<FiscalOriginSnapshot, 'kind' | 'factDate' | 'payload'>;
+
+/** Data do fato para a trava: a da operação; na devolução e na complementar, a da nota original que o SERVIDOR leu no pedido. */
+export function gateFactDateOf(origin: GateOrigin): string {
   if (origin.kind !== 'devolucao' && origin.kind !== 'complementar') return origin.factDate;
   const original = record(origin.payload.fiscal)?.originalFactDate;
   return isCalendarDate(original) ? original : origin.factDate;
@@ -219,8 +237,8 @@ export function releaseGate(question: GateQuestion): GateAnswer {
 }
 
 /** Recusa cedo na emissão: lança se nada no arquivo poderia abrir este documento. */
-export function screenRelease(gates: ReleaseGates, question: { origin: FiscalOriginSnapshot; model: DocumentKind; purpose: FiscalPurpose; taxpayer?: GateTaxpayer | null }): void {
-  const asked: GateScreening = { factDate: gateFactDateOf(question.origin), model: question.model, purpose: question.purpose,
+export function screenRelease(gates: ReleaseGates, question: { origin: GateOrigin; issuedOn: string; model: DocumentKind; purpose: FiscalPurpose; taxpayer?: GateTaxpayer | null }): void {
+  const asked: GateScreening = { factDate: gateFactDateOf(question.origin), issuedOn: question.issuedOn, model: question.model, purpose: question.purpose,
     ...(question.taxpayer === undefined ? {} : { taxpayer: question.taxpayer }) };
   const answer = gates.screen(asked);
   if (!answer.open) throw new FiscalReleaseBlockedError(answer, asked);

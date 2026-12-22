@@ -175,6 +175,11 @@ function ComplementaryBody({ document, recipientName, establishmentName, onClose
             {!current.capability.available ? (
               <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 p-3">{current.capability.reason ?? "O emissor desta empresa não faz nota complementar neste modelo."}</p>
             ) : null}
+            {current.preview.warnings.length > 0 ? (
+              <ul aria-label="Avisos" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3">
+                {current.preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+              </ul>
+            ) : null}
             {current.consequences.length > 0 ? (
               <ul aria-label="Consequências da complementar" className="list-disc space-y-1 pl-5">
                 {current.consequences.map((line) => <li key={line}>{line}</li>)}

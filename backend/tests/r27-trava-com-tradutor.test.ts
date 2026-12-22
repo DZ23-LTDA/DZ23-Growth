@@ -77,9 +77,9 @@ const actorOf = (scope: FiscalScope): FiscalActorContext => ({ ...scope, actorId
 type Emission = { providers: { chosen: number }; emit: () => Promise<{ document: { status: string; rejection?: { code: string; message: string } | null } }> };
 
 /** Fato de 2027: a trava recusa antes de escolher o emissor, e o emissor não recebe nada. */
-async function expectLocked(type: FiscalDocumentType, { providers, emit }: Emission) {
+async function expectLocked(type: FiscalDocumentType, { providers, emit }: Emission, factDate = FACT_2027) {
   const before = simulator.requests.length;
-  await expect(emit(), type).rejects.toMatchObject({ code: 'FISCAL_RELEASE_BLOCKED', statusCode: 409, details: { factDate: FACT_2027, model: type } });
+  await expect(emit(), type).rejects.toMatchObject({ code: 'FISCAL_RELEASE_BLOCKED', statusCode: 409, details: { factDate, model: type } });
   expect(simulator.requests.length, `${type}: nenhum pedido ao emissor`).toBe(before);
   expect(providers.chosen, `${type}: emissor nem escolhido`).toBe(0);
 }
@@ -112,7 +112,7 @@ async function expectTranslated(type: FiscalDocumentType, { providers, emit }: E
 /* ---------------------------------- os 11 modelos, um por um ---------------------------------- */
 
 describe('trava + tradutor: todo modelo', () => {
-  function anyModel(type: FiscalDocumentType, factDate: string): Emission {
+  function anyModel(type: FiscalDocumentType, factDate: string, issuedAt: string): Emission {
     const composer = fakeComposer();
     const document = type === 'nfgas' ? nfgasCompleta(documentoV2(type)) : documentoV2(type);
     const withDocument: FiscalDocumentComposer = { compose: async (tx, input) => ({ ...await composer.compose(tx, input), document }) };
@@ -121,16 +121,20 @@ describe('trava + tradutor: todo modelo', () => {
     } };
     const providers = resolver(CNPJ_SINTETICO);
     const service = new FiscalIssuanceService({ backend: inMemoryFiscalIssuanceBackend(), origins, composer: withDocument, calculations: calculations(), providers, quota: fakeQuota(),
-      clock: { now: () => new Date('2027-01-01T12:00:00.000Z') } });
+      clock: { now: () => new Date(issuedAt) } });
     return { providers, emit: () => service.issue(actorOf(SCOPE), { origin: { kind: 'manual', id: randomUUID() }, type, establishmentId: SINTETICO_EST, previewHash: composer.previewHash(), idempotencyKey: key() }) };
   }
 
   it.each([...DOCUMENT_KINDS])('%s: 01/01/2027 travado, sem um pedido sequer', async (type) => {
-    await expectLocked(type, anyModel(type, FACT_2027));
+    await expectLocked(type, anyModel(type, FACT_2027, '2027-01-01T12:00:00.000Z'));
+  });
+
+  it.each([...DOCUMENT_KINDS])('%s: operação de 31/12/2026 emitida em 01/01/2027 travada, sem um pedido sequer (R-27-25)', async (type) => {
+    await expectLocked(type, anyModel(type, FACT_2026, '2027-01-01T12:00:00.000Z'), FACT_2026);
   });
 
   it.each([...DOCUMENT_KINDS])('%s: 31/12/2026 sai no formato do contrato (a NFS-e municipal é recusada: o emissor não a tem)', async (type) => {
-    await expectTranslated(type, anyModel(type, FACT_2026), type === 'nfse' ? { refused: /NFS-e municipal ainda não tem emissor/u } : { sent: true });
+    await expectTranslated(type, anyModel(type, FACT_2026, '2026-12-31T12:00:00.000Z'), type === 'nfse' ? { refused: /NFS-e municipal ainda não tem emissor/u } : { sent: true });
   });
 });
 

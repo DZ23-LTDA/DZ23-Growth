@@ -240,6 +240,8 @@ export interface ManifestIssuePreview {
   origin: { kind: "manifesto"; id: string };
   establishmentId: string;
   previewHash: string;
+  /** Por que o MDF-e não vai sair agora e o que fazer, como o servidor escreveu (trava da Reforma, R-27-25). */
+  warnings?: string[];
   summary: {
     emitterType?: ManifestEmitterType;
     laterLoading?: boolean;

@@ -520,7 +520,7 @@ describeWithDatabase('F5-D3: venda do PDV v2 no Postgres real', () => {
     const composer = fakeComposer();
     const provider = new FakeFiscalProvider();
     const issuance = new FiscalIssuanceService({ backend, origins, composer: withOriginDrafts(composer, drafts), calculations: new PostgresTaxCalculationRepository(), providers: fakeResolver(provider), quota: fakeQuota(), clock });
-    const fiscal = new OriginFiscalService({ backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia fora deste teste'); } }, issuance,
+    const fiscal = new OriginFiscalService({ backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia fora deste teste'); } }, issuance, clock,
       links: new PostgresFiscalOriginLinkRepository() as unknown as FiscalOriginLinkRepository<unknown> });
     const fiscalCtx: FiscalActorContext = { tenantId: A.tenantId, companyId: A.companyId, actorId: 'caixa-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined };
     // Emissor fora do ar: a emissão falha e a venda continua concluída, com o estoque baixado uma vez (a nota não desfaz a venda).

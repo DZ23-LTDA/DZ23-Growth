@@ -61,7 +61,7 @@ describe('ide obrigatório no contrato v2 (cliente do DZ23)', () => {
 });
 
 describe('ide obrigatório no simulador do open_notas_br', () => {
-  it.each(Object.keys(CAMPOS) as Array<keyof typeof CAMPOS>)('%s: `ide: {}` o corpo público completo passa e, sem o campo que o contrato exige, é recusado com 422', (type) => {
+  it.each(Object.keys(CAMPOS) as Array<keyof typeof CAMPOS>)('%s: o corpo público completo passa e, sem o campo de `ide` que o contrato exige (na NF-e e na NFC-e ele não tem nenhum), é recusado com 422', (type) => {
     const corpo = corpoPublico(toOpenNotasV2(documentoV2(type), type, { reference: REF, replaces: null, environment: 'simulacao' }), type);
     expect(() => simuladorConfere(corpo, type)).not.toThrow();
     for (const campo of CAMPOS_PUBLICOS[type]) {

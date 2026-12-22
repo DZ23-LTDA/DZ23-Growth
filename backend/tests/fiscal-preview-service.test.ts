@@ -221,4 +221,24 @@ describe('F4-C5: compositor do documento (porta da D4)', () => {
       establishmentId: MATRIZ, previewHash: preview.previewHash, idempotencyKey: 'chave-c5-compositor-2-sintetico' }));
     expect(stale).toMatchObject({ code: 'FISCAL_PREVIEW_STALE' });
   });
+
+  it.each([
+    ['regime', { regime: 'lucro_real', pisCofinsRegime: 'nao_cumulativo' }],
+    ['só a opção de CBS e IBS', { ibsCbsRegime: 'simples_hibrido' }],
+  ] as const)('FIX-R27-W1: %s trocado entre a prévia e a emissão → 409 FISCAL_PREVIEW_STALE, sem gravar nem falar com o emissor', async (_what, change) => {
+    const { service, context } = setup({ clock: '2026-12-20T14:00:00.000Z' });
+    const provider = new FakeFiscalProvider();
+    const issuance = new FiscalIssuanceService({
+      backend: inMemoryFiscalIssuanceBackend(), composer: createTaxFiscalDocumentComposer(service), calculations: new InMemoryTaxCalculationRepository(),
+      providers: fakeResolver(provider, 'simulacao'), quota: fakeQuota(), clock: { now: () => new Date('2026-12-20T13:00:00.000Z') },
+    });
+    const preview = await service.preview(SCOPE, request());
+    context.state.profiles.set(MATRIZ, { ...context.state.profiles.get(MATRIZ)!, ...change });
+    const error = await failure(issuance.issue({ ...SCOPE, actorId: 'financeiro-1', actorKind: 'pessoa', ownOnly: false, audit: async () => {} }, {
+      origin: { kind: 'manual', id: '55555555-5555-4555-8555-555555555555', manual: { factDate: '2026-12-10', recipientPartyId: null,
+        items: [{ itemId: 'mesa', description: 'Mesa SINTETICO', quantity: '1', unitPriceCents: 100000, productId: null }], fiscal: draft() } },
+      type: 'nfe', establishmentId: MATRIZ, previewHash: preview.previewHash, idempotencyKey: 'chave-r27-regime-trocado-sintetico' }));
+    expect(error).toMatchObject({ code: 'FISCAL_PREVIEW_STALE' });
+    expect(provider.issued).toEqual([]);
+  });
 });

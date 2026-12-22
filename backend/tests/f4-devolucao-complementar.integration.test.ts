@@ -18,7 +18,7 @@ import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/c
 import { validEnv } from './helpers/env.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { NFE_MODEL_CAPABILITIES, RecordingFinanceReturns } from './helpers/fiscal-return-harness.js';
-import { operationFor } from './helpers/fiscal-cenarios.js';
+import { operationFor, profileFor } from './helpers/fiscal-cenarios.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { EmittedReturnOriginals, ReturnOriginal } from '../api/src/fiscal/events/returns/index.js';
@@ -109,7 +109,8 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
         return { row, original: originalOf(row) };
       },
     };
-    const preview = { preview: async () => ({ previewHash: composer.previewHash(), result: { items: [] } }) as unknown as FiscalPreview };
+    // A trava da Reforma lê o perfil do insumo, que a prévia real sempre devolve.
+    const preview = { preview: async () => ({ previewHash: composer.previewHash(), input: { emitter: { profile: profileFor(scope.establishmentId) } }, result: { items: [] } }) as unknown as FiscalPreview };
     const drafts = {
       establishment: async () => ({ id: scope.establishmentId, timeZone: 'America/Sao_Paulo', uf: 'SP', cityIbge: '3550308' }),
       operationRules: async () => [operationFor({ id: RULE_ID, name: 'Devolução de venda SINTETICO', purpose: 'devolucao', cfopInternal: '1202', cfopInterstate: '2202', cfopExport: null })],

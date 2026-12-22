@@ -38,7 +38,7 @@ export function paraContrato(envelope: OpenNotasV2Body, modelo: DocumentKind, da
     switch (modelo) {
       case 'nfe':
       case 'nfce': return nfeParaContrato(emit, documento, dhEmi, modelo, conferencia);
-      case 'nfse_nacional': return nfseNacionalParaContrato(emit, documento, dhEmi, dados.configFiscal ?? [], conferencia);
+      case 'nfse_nacional': return nfseNacionalParaContrato(emit, documento, dhEmi, dados.configFiscal ?? [], conferencia, envelope.ambiente === 'producao');
       case 'cte': return cteParaContrato(emit, documento, dhEmi, dados, conferencia);
       case 'cteos': return cteOsParaContrato(emit, documento, dhEmi, conferencia);
       case 'cte_simplificado': return cteSimplificadoParaContrato(emit, documento, dhEmi, dados, conferencia, envelope.ambiente === 'producao');

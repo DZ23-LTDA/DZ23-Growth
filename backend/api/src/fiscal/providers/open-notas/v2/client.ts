@@ -452,7 +452,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
 
   async voidNumbers(
     ctx: ProviderContext,
-    req: { model: '55' | '65'; series: string; from: number; to: number; justification: string },
+    req: { model: '55' | '65'; series: string; from: number; to: number; justification: string; requestKey?: string },
   ): Promise<ProviderEventOutcome> {
     const type: DocumentKind = req.model === '65' ? 'nfce' : 'nfe';
     this.guardContext(ctx, type);
@@ -464,8 +464,10 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     // O contrato exige a UF do emitente: a do estabelecimento (contexto do roteador) ou, sem ela, a da configuração fiscal da empresa no emissor.
     const uf = ctx.emitterUf ?? ufDaConfiguracao(await this.fiscalConfig(ctx), (code) => UF_BY_CODE.get(code));
     if (!uf) throw new OpenNotasV2Error('PEDIDO_INVALIDO', { message: 'O emissor exige a UF do estabelecimento na inutilização e ela não foi informada. Nada foi enviado.' });
-    // A mesma faixa dá a mesma referência (32 posições): repetir o pedido nunca inutiliza duas vezes.
-    const referencia = shortHash('inutilizacao', type, req.series, String(req.from), String(req.to));
+    // O mesmo pedido dá a mesma referência (32 posições): repetir nunca inutiliza duas vezes. FIX-R27-W1: o ambiente e o pedido entram nela;
+    // só com a faixa, a inutilização da homologação travava a da produção e a recusada nunca mais podia ser pedida (o contrato repete a
+    // recusa ou responde 409).
+    const referencia = shortHash('inutilizacao', ctx.environment, type, req.series, String(req.from), String(req.to), req.requestKey ?? '');
     const response = await this.request(ctx, 'POST', `/v2/${OPEN_NOTAS_V2_ROUTE[type]}/inutilizacoes`, {
       body: { referencia, ambiente: ctx.environment, uf, serie: Number(req.series), numero_inicial: req.from, numero_final: req.to, justificativa: justification },
       idempotencyKey: referencia,
@@ -647,7 +649,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
       const outcome = await this.eventOutcome(ctx, req.type, reference, req.kind, json ?? {});
       return avisos.length > 0 ? { ...outcome, raw: { ...outcome.raw, avisos_dz23: avisos } } : outcome;
     }
-    const problem = readOpenNotasV2Problem(json);
+    const problem = readOpenNotasV2Problem(json, response.status);
     if (problem && handlingFor(problem, response.status).kind === 'state') return { status: 'situacao_incerta', raw: sanitizeOpenNotasV2(json) };
     this.throwForProblem(response, json, 'evento');
     return { status: 'situacao_incerta', raw: sanitizeOpenNotasV2(json) };
@@ -789,7 +791,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
     if ((response.status === 200 || response.status === 201) && json && typeof json.estado === 'string') {
       return outcomeFromV2(ctx, type, await this.withEventProof(ctx, type, reference, json), response.status, { reference, ...(expected ? { expected } : {}) });
     }
-    const problem = readOpenNotasV2Problem(json);
+    const problem = readOpenNotasV2Problem(json, response.status);
     if (problem) {
       const handling = handlingFor(problem, response.status);
       if (handling.kind === 'state') return outcomeFromV2(ctx, type, json ?? {}, response.status, { forced: handling.status, providerStatus: problem.code });
@@ -805,7 +807,7 @@ export class OpenNotasV2Adapter implements FiscalProviderClientV2 {
    */
   private throwForProblem(response: HttpResult, json: Record<string, unknown> | null, what: string, allow: readonly string[] = []): void {
     if (response.status >= 200 && response.status < 300) return;
-    const problem = readOpenNotasV2Problem(json);
+    const problem = readOpenNotasV2Problem(json, response.status);
     if (problem && allow.includes(problem.code)) return;
     if (response.status === 401) throw new ProviderError('FISCAL_PROVIDER_CREDENTIAL_REJECTED');
     // FIX-CODEX-O6 (C3): 5xx sem o "não foi processado" declarado não vira erro de "não saiu" (segue para a incerteza abaixo).

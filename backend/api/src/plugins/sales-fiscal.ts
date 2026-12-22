@@ -134,6 +134,7 @@ export function createSalesFiscalService(app: FastifyInstance, parts: SalesFisca
     preview: parts.preview,
     issuance,
     links,
+    clock,
     logger: { error: (payload, message) => app.log.error(payload, message) },
   });
 }

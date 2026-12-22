@@ -250,7 +250,11 @@ export interface FiscalProviderClientV2 {
   correctionLetter(ctx: ProviderContext, req: { reference: string; text: string }): Promise<ProviderEventOutcome>;
   voidNumbers(
     ctx: ProviderContext,
-    req: { model: '55' | '65'; series: string; from: number; to: number; justification: string },
+    /**
+     * `requestKey`: identidade do PEDIDO (a linha gravada). Repetir o mesmo pedido leva a mesma; um pedido novo da mesma faixa (o anterior foi
+     * recusado e a faixa ficou livre) leva outra: o `open_notas_br` guarda para sempre a resposta de cada referência.
+     */
+    req: { model: '55' | '65'; series: string; from: number; to: number; justification: string; requestKey?: string },
   ): Promise<ProviderEventOutcome>;
   downloadXml(
     ctx: ProviderContext,

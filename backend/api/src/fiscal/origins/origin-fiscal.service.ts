@@ -16,6 +16,7 @@
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { FiscalIssuanceError } from '../issuance/fiscal-document.types.js';
 import { toFiscalDocumentView } from '../issuance/issuance.service.js';
+import { issueDayOf } from '../issuance/issue-day.js';
 import { isLiveFiscalStatus } from '../issuance/state-machine.js';
 import { gateFactDateOf, gateTaxpayerOf, productionReleaseGates, screenRelease } from '../release-gates/index.js';
 import { allowedOriginTypes, buildOriginDraft, originPayloadOf } from './origin-composer.js';
@@ -62,6 +63,8 @@ export interface OriginFiscalServiceDependencies<Tx = unknown> {
   preview: Pick<FiscalPreviewService, 'preview'>;
   issuance: { issue(ctx: FiscalActorContext, input: FiscalIssueInput): Promise<FiscalIssueResult> };
   links: FiscalOriginLinkRepository<Tx>;
+  /** R-27-25: o dia em que a nota sairia, para o aviso da trava na prévia. */
+  clock: { now: () => Date };
   logger?: { error(context: Record<string, unknown>, message: string): void };
   /** F4-SRV-TELAS (D): emissor e ambiente da prévia. Ausente: a prévia diz `null` (nunca inventa). */
   issuer?: OriginIssuerDescriber;
@@ -138,19 +141,24 @@ export class OriginFiscalService<Tx = unknown> {
     const establishmentId = await this.establishmentFor(scope, input.establishmentId);
     const snapshot = await this.deps.backend.transaction(scope, (tx) => this.deps.origins.read(tx, scope, origin, { actorId: ctx.actorId }));
     this.assertOwner(ctx, snapshot);
+    const establishment = await this.deps.drafts.establishment(scope, establishmentId);
+    const issuedOn = issueDayOf(this.deps.clock.now(), establishment?.timeZone);
     const draft = await buildOriginDraft(this.deps.drafts, scope, snapshot, input.type, establishmentId);
     const preview = await this.deps.preview.preview(scope, {
       establishmentId, model: input.type as OriginDocumentType, purpose: 'normal', factDate: snapshot.factDate, draft,
     }).catch((error: unknown) => {
-      // JUNCAO-R27-W1: sem isto a pessoa seria mandada cadastrar regra para uma nota que a trava recusa de qualquer jeito.
-      screenRelease(productionReleaseGates, { origin: snapshot, model: input.type as OriginDocumentType, purpose: 'normal' });
+      // JUNCAO-R27-W1: sem isto a pessoa seria mandada cadastrar regra para uma nota que a trava recusa de qualquer jeito. FIX-R27-W1: só no
+      // lugar de uma recusa de negócio (4xx); falha passageira (banco, rede) sobe como ela é, para a pessoa tentar de novo e o log mostrar.
+      const status = (error as { statusCode?: unknown } | null)?.statusCode;
+      if (typeof status === 'number' && status >= 400 && status < 500) {
+        screenRelease(productionReleaseGates, { origin: snapshot, issuedOn, model: input.type as OriginDocumentType, purpose: 'normal' });
+      }
       throw error;
     });
     // R27-A1: nota que a trava vai recusar avisa já na prévia, antes do botão de confirmar.
-    const release = productionReleaseGates.screen({ factDate: gateFactDateOf(snapshot), model: input.type, purpose: 'normal',
+    const release = productionReleaseGates.screen({ factDate: gateFactDateOf(snapshot), issuedOn, model: input.type, purpose: 'normal',
       taxpayer: gateTaxpayerOf(preview.input.emitter.profile) });
     const payload = originPayloadOf(snapshot);
-    const establishment = await this.deps.drafts.establishment(scope, establishmentId);
     const issuer = await this.describeIssuer(scope, input.type as OriginDocumentType, establishmentId);
     const descriptions = new Map(payload.items.map((item) => [item.itemId, item.description]));
     return {

@@ -46,10 +46,10 @@ export class FiscalComplementaryService extends FiscalReturnCore {
     if (!original.items.some((item) => item.itemId === input.itemId)) {
       throw new FiscalReturnError('FISCAL_RETURN_LINES_INVALID', 'O item do complemento não está na nota original.', { itemId: input.itemId });
     }
-    const { factDate, establishment } = await this.factDateFor(scope, original);
+    const { factDate, issuedOn, establishment } = await this.factDateFor(scope, original);
     const rule = await this.ruleFor(scope, { purpose: 'complementar', original, factDate, establishmentUf: establishment.uf, requestedId: input.operationRuleId ?? null });
     const complement: ComplementaryInput = { kind: 'valor', itemId: input.itemId, amountCents: input.amountCents, reason };
-    const plan: ReturnPlan = { kind: 'complementar', original, lines: [], complement, prior: [], factDate, rule: { id: rule.id, name: rule.name, version: rule.version } };
+    const plan: ReturnPlan = { kind: 'complementar', original, lines: [], complement, prior: [], factDate, issuedOn, rule: { id: rule.id, name: rule.name, version: rule.version } };
     return { plan, establishment };
   }
 

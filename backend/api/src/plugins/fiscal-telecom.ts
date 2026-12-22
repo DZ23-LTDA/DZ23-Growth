@@ -6,6 +6,8 @@ import { requireAccess, requireCompanyWideAccess } from '../access-control/requi
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { FiscalIssuanceError } from '../fiscal/issuance/fiscal-document.types.js';
+import { releaseNotices } from '../fiscal/issuance/issue-day.js';
+import { gateTaxpayerOfCalculation } from '../fiscal/release-gates/index.js';
 import {
   NFCOM_SERVICE_TYPES,
   NFCOM_SUBSCRIBER_TYPES,
@@ -27,6 +29,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessResource } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
+import type { ReleaseNotice } from '../fiscal/issuance/issue-day.js';
 import type { FiscalPreviewDependencies } from '../fiscal/tax-engine/preview.service.js';
 import type { TaxClock } from '../fiscal/tax-rules/index.js';
 import type { TelecomActorContext, TelecomBackend, UtilityComposition, UtilityPreviewPort } from '../fiscal/telecom/index.js';
@@ -202,6 +205,14 @@ export function utilityPreviewView(origin: { kind: string; id: string }, composi
   };
 }
 
+/** Prévia com o aviso da trava da Reforma na frente, quando a nota não vai sair (R-27-25). */
+export async function utilityPreviewWithNotice(releaseNotice: ReleaseNotice, scope: Session['scope'], origin: { kind: string; id: string }, composition: UtilityComposition) {
+  const view = utilityPreviewView(origin, composition);
+  const notices = await releaseNotice(scope, { establishmentId: composition.calculation.establishmentId, model: composition.model, purpose: 'normal', factDate: composition.factDate,
+    taxpayer: gateTaxpayerOfCalculation(composition.calculation.input) });
+  return { ...view, warnings: [...notices, ...view.warnings] };
+}
+
 function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
 }
@@ -210,6 +221,7 @@ export async function registerFiscalTelecomRoutes(app: FastifyInstance, dependen
   const clock = dependencies.clock ?? { now: () => new Date() };
   const backend = dependencies.backend ?? (postgresTelecomBackend(app.database) as unknown as TelecomBackend<unknown>);
   const service = new NfcomSetupService({ backend, clock });
+  const releaseNotice = releaseNotices(app.database, clock);
   const preview = dependencies.preview ?? utilityPreviewNotWired;
   const sink = dependencies.audit ?? auditSinkOf(app);
 
@@ -256,6 +268,6 @@ export async function registerFiscalTelecomRoutes(app: FastifyInstance, dependen
     const body = previewBody.parse(request.body);
     const { origin, composition } = await preview.preview(session.scope, session.actorId, body);
     if (await fiscalCreateOwnOnly(request) && origin.ownerUserId !== session.actorId) throw new FiscalIssuanceError('FISCAL_ORIGIN_NOT_FOUND');
-    return successResponse(utilityPreviewView(origin, composition), request.id);
+    return successResponse(await utilityPreviewWithNotice(releaseNotice, session.scope, origin, composition), request.id);
   });
 }

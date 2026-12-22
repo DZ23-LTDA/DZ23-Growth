@@ -198,6 +198,8 @@ export interface TransportFake {
   statuses: Map<string, MdfeStatusView>;
   openAlerts: OpenManifestAlert[];
   taxPreview: TransportTaxPreview;
+  /** Avisos da prévia do MDF-e, como o servidor escreveu. */
+  manifestWarnings: string[];
   cancellation: CancellationPreview;
   /** Corpo e opções recebidos por rota ("MÉTODO caminho"). */
   calls: Array<{ method: string; path: string; body?: unknown; options?: unknown }>;
@@ -218,6 +220,7 @@ export function newTransportFake(partial: Partial<TransportFake> = {}): Transpor
     statuses: partial.statuses ?? new Map(),
     openAlerts: partial.openAlerts ?? [],
     taxPreview: partial.taxPreview ?? makeTaxPreview(),
+    manifestWarnings: partial.manifestWarnings ?? [],
     cancellation: partial.cancellation ?? makeCancellation({ deadline: "2026-12-11T15:00:00.000Z" }),
     calls: [],
     forced: new Map(),
@@ -292,7 +295,7 @@ export function transportRoutes(fake: TransportFake): ApiRoutes {
       if (/\/manifests\/[^/]+\/preview$/u.test(path)) {
         const manifest = fake.manifests.find((item) => item.id === idAfter(path, "manifests"));
         return ok({
-          type: "mdfe", origin: { kind: "manifesto", id: manifest?.id ?? "" }, establishmentId: manifest?.establishmentId ?? ESTAB_MATRIZ, previewHash: MDFE_PREVIEW_HASH,
+          type: "mdfe", origin: { kind: "manifesto", id: manifest?.id ?? "" }, establishmentId: manifest?.establishmentId ?? ESTAB_MATRIZ, previewHash: MDFE_PREVIEW_HASH, warnings: fake.manifestWarnings,
           summary: {
             manifestId: manifest?.id, rowVersion: 1, emitterType: manifest?.emitterType, laterLoading: false, startUf: "GO", endUf: "SP", route: ["MG"],
             loadingCities: [{ cityIbge: "5208707", name: "Goiânia" }], unloading: [{ cityIbge: "3550308", name: "São Paulo", ctes: 0, nfes: 1 }],

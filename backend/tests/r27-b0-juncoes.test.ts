@@ -5,6 +5,7 @@ import { establishmentsFromBackend } from '../api/src/fiscal/providers/routing-s
 import { OpenNotasV2Adapter } from '../api/src/fiscal/providers/open-notas/index.js';
 import { FiscalIssuanceService, inMemoryFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
 import { startOpenNotasSimulator, type OpenNotasSimulator } from '../scripts/simuladores/open-notas-simulador.js';
+import { problemasDoPedido } from '../scripts/simuladores/open-notas/contrato/validar.js';
 import { CNPJ_SINTETICO, documentoV2 } from './fixtures/open-notas/documentos-v2.js';
 import { SINTETICO_EST, calculations, fakeComposer, fakeOrigins, fakeQuota } from './helpers/fiscal-issuance-fakes.js';
 
@@ -55,6 +56,25 @@ describe('R27-B0: junções', () => {
     expect(context.emitterUf).toBe('GO');
     expect((await client.voidNumbers(context, { model: '55', series: '1', from: 900, to: 901, justification: 'Numeração SINTETICA pulada' })).status).toBe('registrado');
     expect(simulator.requests.at(-1)!.body).toMatchObject({ uf: 'GO' });
+  });
+
+  // FIX-R27-W1: o contrato responde a mesma referência com o mesmo resultado (corpo igual) ou 409 (corpo diferente), para sempre.
+  it('inutilização: repetir o MESMO pedido leva a mesma referência; pedido NOVO da mesma faixa (o anterior foi recusado) leva outra e não bate em 409', async () => {
+    const { client, context } = await router(null).forIssue(SCOPE, { type: 'nfe', establishmentId: SINTETICO_EST, cityIbge: null });
+    const range = { model: '55' as const, series: '2', from: 10, to: 11 };
+    const reference = () => (simulator.requests.at(-1)!.body as { referencia: string }).referencia;
+    const first = await client.voidNumbers(context, { ...range, justification: 'Numeração SINTETICA pulada', requestKey: 'pedido-1' });
+    const original = reference();
+    const repeated = await client.voidNumbers(context, { ...range, justification: 'Numeração SINTETICA pulada', requestKey: 'pedido-1' });
+    expect(reference()).toBe(original);
+    expect(repeated.protocol).toBe(first.protocol);
+    expect((await client.voidNumbers(context, { ...range, justification: 'Justificativa SINTETICA corrigida', requestKey: 'pedido-2' })).status).toBe('registrado');
+    expect(reference()).not.toBe(original);
+  });
+
+  it('inutilização: o corpo que o DZ23 mandava antes da R27-B0 é recusado pelo contrato, então nenhum pedido antigo pode se repetir com a chave nova', () => {
+    const before = { idempotencia: 'inut-SINTETICO', serie: '1', numero_inicial: 900, numero_final: 901, justificativa: 'Numeração SINTETICA pulada' };
+    expect(problemasDoPedido('POST', '/v2/nfe/inutilizacoes', before).length).toBeGreaterThan(0);
   });
 
   it('dado sem campo no emissor aparece na linha do tempo da emissão', async () => {

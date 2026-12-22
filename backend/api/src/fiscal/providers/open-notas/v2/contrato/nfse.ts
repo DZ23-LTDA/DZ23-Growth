@@ -28,8 +28,10 @@ function fracaoEmPpm(valor: unknown): number | null {
 
 const digitos = (valor: unknown) => String(valor ?? '').replace(/\D/gu, '');
 
-function conferirConfiguracao(documento: Leitor, dados: { municipio: string | undefined; servico: string | undefined; aliquota: number | undefined; simples: string | undefined; inscricao: string | undefined }, configs: readonly ConfigFiscalDoEmissor[], conferencia: Conferencia): void {
-  const config = configs.find((item) => item.municipio_ibge === dados.municipio && item.ambiente !== 'producao') ?? configs.find((item) => item.municipio_ibge === dados.municipio);
+function conferirConfiguracao(documento: Leitor, dados: { municipio: string | undefined; servico: string | undefined; aliquota: number | undefined; simples: string | undefined; inscricao: string | undefined }, configs: readonly ConfigFiscalDoEmissor[], conferencia: Conferencia, producao: boolean): void {
+  // O emissor pode guardar uma configuração por ambiente: vale a do ambiente da nota (a simulação lê a de homologação).
+  const doMunicipio = configs.filter((item) => item.municipio_ibge === dados.municipio);
+  const config = doMunicipio.find((item) => (item.ambiente === 'producao') === producao) ?? doMunicipio[0];
   if (!config) {
     documento.problema('cLocEmi', `o open_notas_br não tem a configuração fiscal do município ${String(dados.municipio)}: ${NA_CONFIGURACAO}`);
     return;
@@ -47,7 +49,7 @@ function conferirConfiguracao(documento: Leitor, dados: { municipio: string | un
   if (dados.inscricao && digitos(config.inscricao_municipal) !== digitos(dados.inscricao)) conferencia.aviso('emitente.IM', 'a inscrição municipal sai da configuração do open_notas_br, que está diferente (ou vazia)');
 }
 
-export function nfseNacionalParaContrato(emit: Leitor, documento: Leitor, dhEmi: string, configs: readonly ConfigFiscalDoEmissor[], conferencia: Conferencia): Json {
+export function nfseNacionalParaContrato(emit: Leitor, documento: Leitor, dhEmi: string, configs: readonly ConfigFiscalDoEmissor[], conferencia: Conferencia, producao: boolean): Json {
   const regime = emit.grupo('regTrib');
   const simples = regime?.texto('opSimpNac');
   regime?.fixo('regEspTrib', '0', 'o regime especial do ISS não cabe no pedido e o open_notas_br não o publica na configuração');
@@ -87,7 +89,7 @@ export function nfseNacionalParaContrato(emit: Leitor, documento: Leitor, dhEmi:
   trib?.derivado('totTrib');
   if (documento.cru('IBSCBS') !== undefined) documento.problema('IBSCBS', 'o IBS/CBS da NFS-e sai da configuração do emissor, que não o publica: o DZ23 não consegue garantir a classificação da prévia');
 
-  conferirConfiguracao(documento, { municipio, servico: codigo, aliquota, simples, inscricao }, configs, conferencia);
+  conferirConfiguracao(documento, { municipio, servico: codigo, aliquota, simples, inscricao }, configs, conferencia, producao);
   return semVazio({
     valor: valores?.grupo('vServPrest')?.exigirDinheiro('vServ_cents'), descricao: servico?.textoAte('xDescServ', 2_000), competencia: competencia?.slice(0, 7),
     tomador_documento: toma?.texto('CNPJ') ?? toma?.texto('CPF'), tomador_nome: toma?.textoAte('xNome', 200), tomador_email: toma?.texto('email'), municipio_ibge: municipio, origem: 'dz23',

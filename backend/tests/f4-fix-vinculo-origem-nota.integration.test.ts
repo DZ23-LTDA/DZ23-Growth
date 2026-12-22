@@ -111,7 +111,7 @@ describeWithDatabase('F4-FIX-DS-C: venda travada pela nota do ciclo do contrato 
     };
     const logged: Array<Record<string, unknown>> = [];
     const service = new OriginFiscalService({
-      backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia da C5 fora deste teste'); } }, issuance, links: failingLinks,
+      backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia da C5 fora deste teste'); } }, issuance, links: failingLinks, clock,
       logger: { error: (context) => { logged.push(context); } },
     });
     const ctx: FiscalActorContext = { tenantId: company.tenantId, companyId: company.companyId, actorId: actor, actorKind: 'pessoa', ownOnly: false,

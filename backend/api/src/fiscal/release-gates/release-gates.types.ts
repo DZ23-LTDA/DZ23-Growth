@@ -15,13 +15,18 @@ export type GateTaxpayer = (typeof GATE_TAXPAYERS)[number];
 export const GATE_PRICE_MODES = ['inclui', 'sem'] as const;
 export type GatePriceMode = (typeof GATE_PRICE_MODES)[number];
 
-/** Situações que travam mesmo com a combinação liberada, salvo se a linha disser que aceita. */
-export const GATE_CONDITIONS = ['ipi_ou_st_por_fora', 'contrato_atravessa_virada', 'imposto_seletivo'] as const;
+/**
+ * Situações que travam mesmo com a combinação liberada, salvo se a linha disser que aceita. `emitida_depois_da_virada` (R-27-25) é a
+ * operação de antes da data de início emitida a partir dela: quem a reconhece é a própria trava, pelas duas datas.
+ */
+export const GATE_CONDITIONS = ['ipi_ou_st_por_fora', 'contrato_atravessa_virada', 'imposto_seletivo', 'emitida_depois_da_virada'] as const;
 export type GateCondition = (typeof GATE_CONDITIONS)[number];
 
 export interface GateQuestion {
   /** Data do FATO (AAAA-MM-DD, no fuso do estabelecimento). Na devolução e na complementar, a da nota original. Nunca o relógio. */
   factDate: string;
+  /** Dia em que a nota sai (AAAA-MM-DD, no fuso do estabelecimento): quem pergunta lê o relógio dele (R-27-25). */
+  issuedOn: string;
   /** `null` = o perfil não diz com clareza quem é o contribuinte: travado. */
   taxpayer: GateTaxpayer | null;
   model: DocumentKind;
@@ -33,7 +38,7 @@ export interface GateQuestion {
 }
 
 /** Pergunta com o que já se sabe: o que falta não reprova. Serve para recusar cedo, antes de calcular e de falar com o emissor. */
-export type GateScreening = Pick<GateQuestion, 'factDate' | 'model' | 'purpose'> & Partial<Pick<GateQuestion, 'taxpayer'>>;
+export type GateScreening = Pick<GateQuestion, 'factDate' | 'issuedOn' | 'model' | 'purpose'> & Partial<Pick<GateQuestion, 'taxpayer'>>;
 
 export type GateAnswer = { open: true } | { open: false; gateId: string; message: string; nextStep: string };
 
@@ -50,7 +55,7 @@ export interface GateRelease {
 }
 
 export interface ReleaseGates {
-  /** Primeiro dia (data do fato) em que a trava vale. */
+  /** Primeiro dia (data do fato ou da emissão) em que a trava vale. */
   readonly startsOn: string;
   readonly models: readonly DocumentKind[];
   readonly releases: readonly GateRelease[];

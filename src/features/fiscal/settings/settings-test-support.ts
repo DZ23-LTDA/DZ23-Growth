@@ -318,11 +318,15 @@ export function applyRegimeChange(fake: FakeSettings, establishmentId: string, b
 function releaseFor(fake: FakeSettings, profile: FiscalProfileVersion, on: string, option: string | undefined): ReleaseStatus {
   const outside = (option ?? profile.ibsCbsRegime) === "simples_hibrido";
   const open = on < "2027-01-01" || fake.releaseOpen;
-  const who = outside ? "empresa do Simples Nacional que paga CBS e IBS por fora da guia" : "empresa do Simples Nacional que paga tudo na guia única";
+  // Contribuinte e texto de `release-gates.ts` (`TAXPAYER_LABELS`).
+  const [taxpayer, who] = outside
+    ? ["simples_por_fora", "empresa do Simples Nacional que paga CBS e IBS por fora da guia"]
+    : profile.ibsCbsRegime === "regular" ? [profile.regime, profile.regime === "lucro_real" ? "empresa do Lucro Real" : "empresa do Lucro Presumido"]
+      : ["simples_guia_unica", "empresa do Simples Nacional que paga tudo na guia única"];
   return {
     on,
     startsOn: "2027-01-01",
-    taxpayer: outside ? "simples_por_fora" : "simples_guia_unica",
+    taxpayer,
     state: open ? "liberada" : "travada",
     models: [],
     message: open ? null : `Com data a partir de 01/01/2027, ainda não sai pelo DZ23 para ${who}: nenhum documento fiscal. Se você tentar emitir, o DZ23 recusa antes de usar um número da sua série e antes de enviar qualquer coisa à SEFAZ, e explica o motivo na tela.`,

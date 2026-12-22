@@ -44,7 +44,7 @@ describe('R27-A3: migração 20261228000100 (modo de preço e composição)', ()
   });
 
   it('não reescreve nem percorre linha antiga com UPDATE: o valor inicial vem do padrão da coluna, e cada tabela muda num ALTER só', () => {
-    expect(up).not.toMatch(/^\s*(?:UPDATE|DELETE|TRUNCATE)\b/mu);
+    expect(up).not.toMatch(/^\s*(?:UPDATE|DELETE|TRUNCATE)\b/imu);
     expect(up).not.toMatch(/DISABLE TRIGGER|NO FORCE/u);
     for (const name of ['sales_settings', 'price_lists', 'sales_contracts', 'sales_documents', 'fiscal_documents']) {
       expect(up.match(new RegExp(`^ALTER TABLE public\\.${name}$`, 'gmu')), name).toHaveLength(1);
@@ -125,7 +125,7 @@ describe('R27-A3: migração 20261228000100 (modo de preço e composição)', ()
     const order = ['DZ23_R27_PRECO_TRIBUTOS_DOWN_NOT_IN_TRANSACTION', 'DZ23_R27_PRECO_TRIBUTOS_DOWN_COM_DADOS', 'DROP '].map((piece) => down.indexOf(piece));
     expect(order.every((at) => at > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(down).not.toMatch(/\bCASCADE\b|\bDELETE FROM\b|\bUPDATE public\./u);
+    expect(down).not.toMatch(/\bCASCADE\b|\bDELETE FROM\b|\bUPDATE public\./iu);
   });
 });
 

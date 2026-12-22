@@ -206,7 +206,8 @@ describeWithDatabase('R27-A3: composição de preço no PostgreSQL', () => {
     const { id } = await saleWith(A, { totalCents: 106_234, onTopCents: 6_234 }, record([inclui]));
     expect(await find(A, 'venda', id)).toMatchObject({ payableCents: 106_234, netCents: 92_072, otherOnTopCents: 6_234, lines: [{ otherOnTopCents: 6_234 }] });
     const so2026 = line(0, 'a', [100_000, 100_000, 0, 0, 0], { ...onTop, payableCents: 106_234 });
-    await saleWith(A, { totalCents: 106_234, onTopCents: 6_234, issueDate: '2026-12-31' }, record([so2026], { mode: 'sem', factDate: '2026-12-31' }));
+    const venda2026 = await saleWith(A, { totalCents: 106_234, onTopCents: 6_234, issueDate: '2026-12-31' }, record([so2026], { mode: 'sem', factDate: '2026-12-31' }));
+    expect(await find(A, 'venda', venda2026.id)).toMatchObject({ mode: 'sem', payableCents: 106_234, netCents: 100_000, cbsCents: 0, ibsCents: 0, otherOnTopCents: 6_234 });
   });
 
   it('contrato (V11), OS (V25) e caixa (V27) gravam pela origem deles; a venda que nasceu lá não aceita composição como venda', async () => {
@@ -442,6 +443,39 @@ describeWithDatabase('R27-A3: composição de preço no PostgreSQL', () => {
     }
   });
 
+  /*
+   * FIX-R27-W1 (CI 51185261014): as duas correções passam juntas pela conferência do ON CONFLICT e só depois gravam nos índices. O ritmo é
+   * controlado: um índice de teste, lido antes dos dois únicos, segura a segunda nesse ponto até a primeira confirmar. O REINDEX CONCURRENTLY
+   * só muda a ordem dos índices (as restrições valem o tempo todo) e o índice de teste sai no fim.
+   */
+  it('duas correções que passam juntas pela conferência: a segunda recebe 409, nunca o erro cru do banco', async () => {
+    const { id, saved } = await saleWith(A, { totalCents: 100_000 }, record([line(0, 'a', V02)]));
+    const supersedesId = saved.split.compositionId;
+    const correct = (tx: DatabaseTransaction, char: string) => repository.correct(tx, A, { kind: 'venda', id }, record([line(0, 'a', V02)], { compositionHash: HASH(char) }),
+      { supersedesId, reason: `Correção ${char}` });
+    const waiting = async () => (await admin.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND classid = 27 AND objid = 1")).rows[0]?.n;
+    try {
+      await admin.query(`CREATE FUNCTION public.r27_teste_pausa(uuid) RETURNS uuid LANGUAGE plpgsql IMMUTABLE AS $f$
+        BEGIN IF pg_catalog.current_setting('r27.pausa', true) = 'sim' THEN PERFORM pg_catalog.pg_advisory_xact_lock(27, 1); END IF; RETURN $1; END $f$`);
+      await admin.query('GRANT EXECUTE ON FUNCTION public.r27_teste_pausa(uuid) TO dz23_app');
+      await admin.query('CREATE INDEX r27_teste_pausa_idx ON public.fiscal_price_compositions (public.r27_teste_pausa(id))');
+      for (const name of ['version', 'supersedes']) await admin.query(`REINDEX INDEX CONCURRENTLY public.fiscal_price_compositions_${name}_key`);
+      await admin.query('SELECT pg_advisory_lock(27, 1)');
+      const late = refusal(inScope(A, async (tx) => {
+        await tx.execute(sql`SELECT pg_catalog.set_config('r27.pausa', 'sim', true)`);
+        return correct(tx, 'e');
+      }));
+      await expect.poll(waiting, { timeout: 10_000 }).toBe(1);
+      expect(await inScope(A, (tx) => correct(tx, 'd'))).toMatchObject({ version: 2, replay: false });
+      await admin.query('SELECT pg_advisory_unlock(27, 1)');
+      expect(await late).toContain('PRICE_COMPOSITION_SUPERSEDED');
+    } finally {
+      await admin.query('SELECT pg_advisory_unlock_all()');
+      await admin.query('DROP INDEX IF EXISTS public.r27_teste_pausa_idx');
+      await admin.query('DROP FUNCTION IF EXISTS public.r27_teste_pausa(uuid)');
+    }
+    expect((await admin.query('SELECT max(version) AS v, count(*)::int AS n FROM public.fiscal_price_compositions WHERE origin_id = $1', [id])).rows).toEqual([{ v: 2, n: 2 }]);
+  });
   it('dez correções ao mesmo tempo da mesma versão: só uma entra', async () => {
     const { id, saved } = await saleWith(A, { totalCents: 100_000 }, record([line(0, 'a', V02)]));
     const results = await Promise.allSettled(Array.from({ length: 10 }, (_, index) => inScope(A, (tx) => repository.correct(tx, A, { kind: 'venda', id },

@@ -108,7 +108,7 @@ describeWithDatabase('F4-H1: nota a partir da venda no PostgreSQL', () => {
       quota: fakeQuota(), clock,
     });
     const service = new OriginFiscalService({
-      backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia da C5 fora deste teste'); } }, issuance,
+      backend, origins, drafts, preview: { preview: async () => { throw new Error('prévia da C5 fora deste teste'); } }, issuance, clock,
       links: new PostgresFiscalOriginLinkRepository() as unknown as FiscalOriginLinkRepository<unknown>,
     });
     const ctx = (actorId = actor): FiscalActorContext => ({ tenantId: scope.tenantId, companyId: scope.companyId, actorId, actorKind: 'pessoa', ownOnly: false,

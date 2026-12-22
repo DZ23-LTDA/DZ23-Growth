@@ -5,7 +5,7 @@
  * Fluxo de `issue` (Plano D4):
  *   Preparo (FIX-O17, M-1: fora da transação da emissão; cada passo pega a conexão dele e a devolve): chave de
  *      idempotência (mesma chave + mesmo pedido = a mesma nota, sem gastar cota; outro pedido = 409) → lê a origem no
- *      servidor → "só os seus" → nota viva da origem? 409 com o id → trava da Reforma pela data do FATO (R27-A1: 409
+ *      servidor → "só os seus" → nota viva da origem? 409 com o id → trava da Reforma pelas datas do FATO e da EMISSÃO (R27-A1 e R-27-25: 409
  *      FISCAL_RELEASE_BLOCKED, `release-gates/`) → compõe (perfil, regras, cálculo e corpo do provedor:
  *      C3/C4) → confere o `previewHash` (senão 409 FISCAL_PREVIEW_STALE) → escolhe o provedor (D5, com a guarda do
  *      certificado) → trava com a combinação inteira → confere e gasta a cota. Vale para a emissão nova, a nova tentativa e o
@@ -53,6 +53,7 @@ import { authorityFor, isLegallyValid } from '../providers/status-mapping.js';
 import { AUTO_ISSUE_KEY_PREFIX } from '../origins/auto-issue.types.js';
 import { assertReleased, gateConditionsOf, gateTaxpayerOfCalculation, productionReleaseGates, screenRelease } from '../release-gates/index.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
+import { issueDayMatters, issueDayOf, issueTimeZones } from './issue-day.js';
 import { manualFiscalOriginReader } from './manual-origin.js';
 import {
   ORIGIN_ID_PATTERN,
@@ -107,6 +108,7 @@ import type {
 import type { CancellationEventProof } from '../events/cancellation-proof.js';
 import type { GateAnswer, ReleaseGates } from '../release-gates/index.js';
 import type { ProviderRequestVault } from './provider-request-vault.js';
+import type { IssueTimeZoneReader } from './issue-day.js';
 import type { FiscalOriginRef, ManualFiscalDraft } from './manual-origin.js';
 import type { ProviderEventOutcome, ProviderOutcome } from '../providers/index.js';
 import type { FiscalAccountingPort } from '../../accounting-events/fiscal-accounting.recorder.js';
@@ -144,6 +146,8 @@ export interface FiscalIssuanceServiceDeps<Tx = unknown> {
   accounting?: FiscalAccountingPort;
   /** R27-A1: SÓ para teste (arquivo em memória). A produção nunca informa: vale o arquivo versionado (o vigia `r27-trava-emissao` confere). */
   releaseGates?: ReleaseGates;
+  /** R-27-25: fuso do estabelecimento para o dia da emissão. Padrão: Postgres → a coluna do estabelecimento; em memória → o fuso padrão. */
+  timeZones?: IssueTimeZoneReader<Tx>;
 }
 
 export interface FiscalIssueInput {
@@ -574,10 +578,12 @@ export class FiscalIssuanceService<Tx = unknown> {
       const { purpose, latest } = await this.checkOrigin(tx, ctx, scope, plan, origin);
       const sealed = latest && this.deps.requestVault && this.resendCandidate(latest, plan.previewHash) !== null
         ? await this.repository.findProviderRequest(tx, ctx, latest.id) : null;
-      return { origin, purpose, latest, sealed };
+      const timeZone = issueDayMatters(this.releaseGates.startsOn, this.now())
+        ? await (this.deps.timeZones ?? issueTimeZones).of(tx, scope, plan.establishmentId) : undefined;
+      return { origin, purpose, latest, sealed, timeZone };
     });
     // R27-A1: antes de qualquer pergunta ao emissor e do cálculo (a pessoa lê o motivo da trava, não a lista de regras que faltam).
-    screenRelease(this.releaseGates, { origin: read.origin, model: plan.type, purpose: read.purpose });
+    screenRelease(this.releaseGates, { origin: read.origin, issuedOn: issueDayOf(this.now(), read.timeZone), model: plan.type, purpose: read.purpose });
     // FIX-O15 (item 5): o que o compositor pergunta ao emissor (capacidades por HTTP) é lido FORA de transação. FIX-O21 (V3): depois
     // da leitura da origem e do "só os seus" — quem não é o dono recebe o 403 sem nenhuma chamada ao emissor.
     const preflight: FiscalComposePreflight | undefined = this.deps.composer.preflight
@@ -590,10 +596,12 @@ export class FiscalIssuanceService<Tx = unknown> {
     });
     if (composition.previewHash !== plan.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
     const taxpayer = gateTaxpayerOfCalculation(composition.calculation.input);
-    screenRelease(this.releaseGates, { origin: read.origin, model: plan.type, purpose: read.purpose, taxpayer });
+    // R-27-25: daqui em diante vale `knownAt`, a hora que vai na nota (o ano pode ter virado durante as perguntas ao emissor).
+    const issuedOn = issueDayOf(knownAt, read.timeZone);
+    screenRelease(this.releaseGates, { origin: read.origin, issuedOn, model: plan.type, purpose: read.purpose, taxpayer });
     /** Decisão final, com o emissor que vai receber a nota. O modo de preço chega com a composição gravada (R27-C1); até lá, `null`. */
     const releaseFor = (provider: ResolvedFiscalProvider) => assertReleased(this.releaseGates, {
-      origin: read.origin, model: plan.type, purpose: read.purpose, taxpayer, priceMode: null, provider: provider.providerId,
+      origin: read.origin, issuedOn, model: plan.type, purpose: read.purpose, taxpayer, priceMode: null, provider: provider.providerId,
       conditions: gateConditionsOf(read.origin, composition.calculation.result, this.releaseGates.startsOn),
     });
     const base = { origin: read.origin, latest: read.latest, knownAt, composition };

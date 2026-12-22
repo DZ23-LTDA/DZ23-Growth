@@ -71,7 +71,9 @@ export interface DcePreview {
   sender: { name: string; document: string };
   recipient: { name: string; document: string };
   issues: DceIssue[];
-  /** Sem erro de regra e papel credenciado: só então a emissão é oferecida. */
+  /** Por que a DC-e não vai sair agora e o que fazer, como o servidor escreveu (trava da Reforma, R-27-25). */
+  warnings?: string[];
+  /** Sem erro de regra, sem trava e papel credenciado: só então a emissão é oferecida. */
   canEmit: boolean;
   /** FIX-O16: `emitterUnavailable` = não foi possível perguntar ao emissor agora (≠ credenciamento pendente). */
   role: { role: DceEmitterRole; credentialed: boolean | null; emitterUnavailable?: boolean; step: string | null };

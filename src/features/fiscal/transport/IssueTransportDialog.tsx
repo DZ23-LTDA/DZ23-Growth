@@ -132,6 +132,7 @@ function PreviewBody({ target, nonce, issued, onClose, onRefresh, onIssued }: Bo
       <div className="space-y-4 text-sm">
         <p className="break-words font-medium">{target.label}</p>
         {target.kind === "manifesto" ? <ManifestSummary data={data as ManifestIssuePreview} /> : <TaxPreview data={data as TransportTaxPreview} />}
+        <Warnings items={data.warnings ?? []} />
         <p className="rounded-md border border-border bg-muted/40 p-3">
           Ao confirmar, o documento é enviado ao emissor. Depois de autorizado, só se desfaz cancelando, dentro do prazo legal.
         </p>
@@ -214,12 +215,16 @@ function TaxPreview({ data }: { data: TransportTaxPreview }) {
           {data.rules.map((rule) => <li key={`${rule.id}-${rule.version}`} className="break-words">{sourceText(rule)}</li>)}
         </ul>
       </section>
-      {data.warnings.length > 0 ? (
-        <ul aria-label="Avisos" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3">
-          {data.warnings.map((warning) => <li key={warning}>{warning}</li>)}
-        </ul>
-      ) : null}
     </>
+  );
+}
+
+function Warnings({ items }: { items: string[] }) {
+  if (items.length === 0) return null;
+  return (
+    <ul aria-label="Avisos" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3">
+      {items.map((warning) => <li key={warning}>{warning}</li>)}
+    </ul>
   );
 }
 

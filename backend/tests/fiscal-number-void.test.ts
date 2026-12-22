@@ -170,7 +170,7 @@ describe('F4-E3: só homologada com a prova (protocolo)', () => {
     });
     expect(result).not.toHaveProperty('keyHash');
     expect(result).not.toHaveProperty('requestHash');
-    expect(env.provider.voidCalls).toEqual([{ model: '55', series: '1', from: 10, to: 12, justification: JUST, environment: 'simulacao' }]);
+    expect(env.provider.voidCalls).toEqual([{ model: '55', series: '1', from: 10, to: 12, justification: JUST, environment: 'simulacao', requestKey: expect.stringMatching(/^[0-9a-f-]{36}$/u) }]);
     expect(env.audits.map((event) => event.action)).toEqual(['fiscal.void.request', 'fiscal.void.result']);
     expect(env.audits.every((event) => event.resource === 'fiscal_number_void' && event.recordId === result.id)).toBe(true);
     const trail = JSON.stringify(env.audits);

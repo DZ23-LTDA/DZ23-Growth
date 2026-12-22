@@ -35,7 +35,8 @@ export async function expectIssueRefused(page: Page, company: F4Company | null, 
   const shown = dialog.getByRole("alert").or(dialog.getByRole("status", { name: "Situação da nota" })).filter({ hasText: message }).first();
   await expect(shown).toBeVisible({ timeout: 60_000 });
   await expect(dialog).not.toContainText("Autorizada");
-  expect(await sent(), "nada chegou ao emissor").toBe(before);
+  // Sem a empresa não há como contar os pedidos no emissor: quem chama confere no banco que nenhuma nota saiu.
+  if (company) expect(await sent(), "nada chegou ao emissor").toBe(before);
   return shown.innerText();
 }
 

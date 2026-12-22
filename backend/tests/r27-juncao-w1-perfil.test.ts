@@ -34,8 +34,8 @@ function preset(member: AccessTestMember): EffectiveAccess {
   };
 }
 
-async function fixture() {
-  let now = Date.parse('2026-12-22T15:00:00.000Z');
+async function fixture(start = '2026-12-22T15:00:00.000Z') {
+  let now = Date.parse(start);
   const clock = { now: () => new Date(now += 1000) };
   const backend = inMemoryFiscalProfileBackend({ clock });
   backend.memory.addEstablishment(SCOPE, EST);
@@ -167,6 +167,17 @@ describe('A5, junção 4: a tela lê o estado da trava', () => {
     expect(open.models.every((item: { open: boolean; gateId: null }) => item.open && item.gateId === null)).toBe(true);
   });
 
+  it('R-27-25: em janeiro, a operação de dezembro que ficou sem nota também aparece travada, com o que fazer', async () => {
+    const { send, change } = await fixture('2027-01-04T15:00:00.000Z');
+    await change({ regime: 'simples_nacional', validFrom: '2026-01-01' });
+    const { release } = data(await send('financeiro-1', 'GET', `${RELEASE}?on=2026-12-31`));
+    expect(release).toMatchObject({ on: '2026-12-31', state: 'travada' });
+    expect(release.models.every((item: { open: boolean; gateId: string }) => !item.open && item.gateId.endsWith(':emitida_depois_da_virada'))).toBe(true);
+    expect(release.message).toContain('Para operações anteriores a 01/01/2027 que ainda não têm nota');
+    expect(release.nextStep).toContain('Operações até 31/12/2026 que ficaram sem nota também estão travadas: fale com o contador');
+    expect(release.nextStep).not.toContain('continuam saindo');
+  });
+
   it('a pergunta "e se eu optar por fora?" vem antes de gravar, e não grava nada', async () => {
     const { send, change } = await fixture();
     await change({ regime: 'simples_nacional', validFrom: '2026-01-01' });
@@ -190,7 +201,7 @@ describe('A5, junção 4: a tela lê o estado da trava', () => {
       formato: 'dz23-liberacao-fiscal/1', vigoraDesde: '2027-01-01', modelos: ['nfe', 'nfce'],
       liberacoes: [{ contribuinte: 'mei', modelo: 'nfe', modoPreco: null, finalidades: ['normal'], emissores: ['open_notas_br'], evidencia: 'SINTETICO', liberadoEm: '2026-12-22' }],
     };
-    const status = profileReleaseStatus(createReleaseGates(file), 'mei', '2027-01-04');
+    const status = profileReleaseStatus(createReleaseGates(file), 'mei', '2027-01-04', '2027-01-04');
     expect(status.state).toBe('parcial');
     expect(status.models.filter((item) => item.open).map((item) => item.model)).toEqual(['nfe']);
     expect(status.message).toContain('NFC-e');

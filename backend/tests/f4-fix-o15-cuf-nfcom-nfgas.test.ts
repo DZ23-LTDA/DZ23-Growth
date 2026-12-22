@@ -133,5 +133,8 @@ describe('FIX-O15 2c: chave sintética do simulador segue a UF do emitente', () 
     const document = structuredClone(buildNfcomDocument(nfcomInput(RS))) as Json;
     expect(document.documento.ide.cUF).toBe('43');
     expect((await issue('nfcom', document)).slice(0, 2)).toBe('43');
+    // Um cUF que diverge do endereço não muda a chave nem chega ao emissor.
+    document.documento.ide.cUF = '41';
+    expect((await issue('nfcom', document)).slice(0, 2)).toBe('43');
   });
 });

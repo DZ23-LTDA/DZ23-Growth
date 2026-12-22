@@ -163,8 +163,8 @@ function detailFrom(value: unknown): OpenNotasV2ErrorDetail | null {
 }
 
 /** 422 de formato do contrato: `detail` é a lista de campos (`loc`, `msg`, `type`) e não há `codigo`. */
-function formatProblem(body: Record<string, unknown>): OpenNotasV2Problem | null {
-  if (body.codigo !== undefined || body.status !== 422 || !Array.isArray(body.detail)) return null;
+function formatProblem(body: Record<string, unknown>, httpStatus: unknown): OpenNotasV2Problem | null {
+  if (body.codigo !== undefined || httpStatus !== 422 || !Array.isArray(body.detail)) return null;
   const details = body.detail.flatMap((item): OpenNotasV2ErrorDetail[] => {
     if (!item || typeof item !== 'object') return [];
     const { loc, msg } = item as { loc?: unknown; msg?: unknown };
@@ -179,9 +179,9 @@ function formatProblem(body: Record<string, unknown>): OpenNotasV2Problem | null
 }
 
 /** Lê o problema do contrato; corpo sem `codigo` (fora a recusa de formato) → null (o chamador decide pelo HTTP). */
-export function readOpenNotasV2Problem(body: Record<string, unknown> | null): OpenNotasV2Problem | null {
+export function readOpenNotasV2Problem(body: Record<string, unknown> | null, httpStatus?: number): OpenNotasV2Problem | null {
   if (!body) return null;
-  const format = formatProblem(body);
+  const format = formatProblem(body, httpStatus ?? body.status);
   if (format) return format;
   const code = shortText(body.codigo, 60);
   if (!code || !/^[A-Z][A-Z0-9_]*$/u.test(code)) return null;

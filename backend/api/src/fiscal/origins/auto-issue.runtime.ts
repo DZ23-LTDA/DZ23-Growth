@@ -91,7 +91,7 @@ export function postgresFiscalAutoIssueRuntime(ctx: FinanceJobContext, parts: { 
     accounting: withSettlementEffects(new FiscalAccountingRecorder({ calculations }), contract.settlement),
   });
   const links = new PostgresFiscalOriginLinkRepository() as unknown as FiscalOriginLinkRepository<unknown>;
-  const originFiscal = new OriginFiscalService<unknown>({ backend, origins, drafts, preview, issuance, links });
+  const originFiscal = new OriginFiscalService<unknown>({ backend, origins, drafts, preview, issuance, links, clock });
   const port = createAutoIssueIssuer<unknown>({
     backend, origins, originFiscal, issuance, links, headOffice: (scope) => drafts.headOffice(scope),
     sales: {

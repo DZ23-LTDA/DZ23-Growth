@@ -41,6 +41,7 @@ export type DceDeclarationView = DceDeclaration & { locked: boolean };
 
 export interface DcePreview {
   declarationId: string;
+  establishmentId: string;
   previewHash: string;
   factDate: string;
   totalCents: number;
@@ -190,6 +191,7 @@ export class DceDeclarationService<Tx = unknown> {
     const credentialed = emitterUnavailable ? null : status;
     return {
       declarationId: declaration.id,
+      establishmentId: declaration.establishmentId,
       previewHash: dcePreviewHash(resolved),
       factDate: resolved.factDate,
       totalCents: dceTotalCents(resolved.items),

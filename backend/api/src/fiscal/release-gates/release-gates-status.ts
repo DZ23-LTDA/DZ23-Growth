@@ -21,7 +21,7 @@ export interface ReleaseStatusModel {
 
 export interface ReleaseStatus {
   on: string;
-  /** Primeiro dia (data do fato) em que a trava vale. */
+  /** Primeiro dia (data do fato ou da emissão) em que a trava vale. */
   startsOn: string;
   taxpayer: GateTaxpayer | null;
   state: 'liberada' | 'parcial' | 'travada';
@@ -31,9 +31,12 @@ export interface ReleaseStatus {
   nextStep: string | null;
 }
 
-export function profileReleaseStatus(gates: ReleaseGates, taxpayer: GateTaxpayer | null, on: string): ReleaseStatus {
+/** `on` = data da operação; `today` = hoje no estabelecimento. A nota sai no dia da operação ou, se ele já passou, hoje. */
+export function profileReleaseStatus(gates: ReleaseGates, taxpayer: GateTaxpayer | null, on: string, today: string): ReleaseStatus {
+  const issuedOn = on > today ? on : today;
+  const late = on < gates.startsOn && issuedOn >= gates.startsOn;
   const models = gates.models.map((model): ReleaseStatusModel => {
-    const answer = gates.screen({ factDate: on, model, purpose: 'normal', taxpayer });
+    const answer = gates.screen({ factDate: on, issuedOn, model, purpose: 'normal', taxpayer });
     return { model, label: FISCAL_MODEL_INFO[model].label, open: answer.open,
       gateId: answer.open ? null : answer.gateId, message: answer.open ? null : answer.message, nextStep: answer.open ? null : answer.nextStep };
   });
@@ -43,9 +46,11 @@ export function profileReleaseStatus(gates: ReleaseGates, taxpayer: GateTaxpayer
   return {
     on, startsOn: gates.startsOn, taxpayer, state: closed.length === 0 ? 'liberada' : closed.length === models.length ? 'travada' : 'parcial', models,
     message: closed.length === 0 ? null
-      : `Com data a partir de ${brDate(gates.startsOn)}, ainda não ${closed.length === 1 || closed.length === models.length ? 'sai' : 'saem'} pelo DZ23 para ${who}: ${which}. `
+      : `${late ? `Para operações anteriores a ${brDate(gates.startsOn)} que ainda não têm nota` : `Com data a partir de ${brDate(gates.startsOn)}`}, ainda não ${closed.length === 1 || closed.length === models.length ? 'sai' : 'saem'} pelo DZ23 para ${who}: ${which}. `
         + 'Se você tentar emitir, o DZ23 recusa antes de usar um número da sua série e antes de enviar qualquer coisa à SEFAZ, e explica o motivo na tela.',
     nextStep: closed.length === 0 ? null
-      : `Emita a nota por outro sistema autorizado e avise o seu contador. Notas com data até ${brDate(dayBefore(gates.startsOn))} continuam saindo normalmente pelo DZ23.`,
+      : `Emita a nota por outro sistema autorizado e avise o seu contador. ${today < gates.startsOn
+        ? `Notas com data até ${brDate(dayBefore(gates.startsOn))} continuam saindo normalmente pelo DZ23.`
+        : `Operações até ${brDate(dayBefore(gates.startsOn))} que ficaram sem nota também estão travadas: fale com o contador sobre elas.`}`,
   };
 }

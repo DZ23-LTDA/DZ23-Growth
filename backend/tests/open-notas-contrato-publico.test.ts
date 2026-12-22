@@ -165,6 +165,15 @@ describe('dinheiro em centavos na fronteira', () => {
 
   it('NF-e, NFC-e e DC-e: o centavo inteiro vai como está; valor quebrado ou em texto é recusado, nunca arredondado', () => {
     expect(corpoPublico(envelope(documentoV2('nfe'), 'nfe'), 'nfe').total).toMatchObject({ vProd_cents: 15_050, vNF_cents: 15_050 });
+    // Todo valor em centavos do corpo público, nos três modelos: nenhum quebrado passa pelo contrato.
+    for (const [tipo, total] of [['nfe', 'vNF_cents'], ['nfce', 'vNF_cents'], ['dce', 'vDC_cents']] as const) {
+      const quebrado = clone(documentoV2(tipo)) as Json;
+      const grupo = quebrado.documento.total.ICMSTot ?? quebrado.documento.total;
+      expect(Number.isSafeInteger(grupo[total]), `${tipo}: ${total}`).toBe(true);
+      expect(problemasDoPedido('POST', rota(tipo), corpoPublico(envelope(documentoV2(tipo), tipo), tipo)), tipo).toEqual([]);
+      grupo[total] += 0.5;
+      expect(() => corpoPublico(envelope(quebrado, tipo), tipo), tipo).toThrow(OpenNotasV2Error);
+    }
     expect(() => comPrestacao(100.5)).toThrow(OpenNotasV2Error);
     expect(() => comPrestacao('100' as unknown as number)).toThrow(OpenNotasV2Error);
   });
@@ -220,6 +229,16 @@ describe('nada some calado na tradução', () => {
     expect(campos(doSimples(), [{ ...configFiscal('3550308', true)[0]!, aliquota_iss: '0.0500' }])).toEqual(['documento.valores.trib.tribMun.pAliq_ppm']);
     expect(campos(doSimples(), [{ ...configFiscal('3550308', true)[0]!, codigo_tributacao_nacional: '010801' }])).toEqual(['documento.serv.cServ.cTribNac']);
     expect(campos(doSimples(), [])).not.toEqual([]);
+    // FIX-R27-W1: com uma configuração por ambiente, a nota é conferida com a do ambiente dela.
+    const certa = configFiscal('3550308', true)[0]!;
+    const dosDois = (errada: string) => ['homologacao', 'producao'].map((ambiente) => ({ ...certa, ambiente, aliquota_iss: ambiente === errada ? '0.0500' : '0.0200' }));
+    const noAmbiente = (ambiente: 'homologacao' | 'producao', errada: string) => {
+      try { paraContrato({ ...envelope(doSimples(), 'nfse_nacional'), ambiente }, 'nfse_nacional', { configFiscal: dosDois(errada) }); return []; } catch (error) { return (error as OpenNotasV2Error).details.map((item) => String(item.campo)); }
+    };
+    expect(noAmbiente('producao', 'homologacao')).toEqual([]);
+    expect(noAmbiente('producao', 'producao')).toEqual(['documento.valores.trib.tribMun.pAliq_ppm']);
+    expect(noAmbiente('homologacao', 'producao')).toEqual([]);
+    expect(noAmbiente('homologacao', 'homologacao')).toEqual(['documento.valores.trib.tribMun.pAliq_ppm']);
   });
 
   it('CT-e e MDF-e: sem o RNTRC, recusa com o lugar do cadastro; Simplificado fora da produção leva o texto de homologação no tomador, com aviso', () => {
@@ -253,6 +272,13 @@ describe('recusa de formato é recusa; incerta só quando pode ter saído (R-27-
     const { error } = await emitir(422, { type: 'x', title: 'Requisição inválida', status: 422, detail: [{ loc: ['body', 'itens', 0, 'NCM'], msg: 'Field required', type: 'missing' }] });
     expect(error).toMatchObject({ providerCode: 'PEDIDO_INVALIDO', mayHaveReachedProvider: false, details: [{ campo: 'itens.0.NCM', problema: 'Field required' }] });
     expect(error!.message).toContain('itens.0.NCM');
+  });
+
+  it('422 no formato publicado (HTTPValidationError: só `detail`, sem `status` no corpo) também diz o campo; a mesma lista num 5xx não prova que nada saiu', async () => {
+    const corpo = { detail: [{ loc: ['body', 'itens', 0, 'NCM'], msg: 'Field required', type: 'missing' }] };
+    const { error } = await emitir(422, corpo);
+    expect(error).toMatchObject({ providerCode: 'PEDIDO_INVALIDO', mayHaveReachedProvider: false, details: [{ campo: 'itens.0.NCM', problema: 'Field required' }] });
+    expect((await emitir(500, corpo)).status).toBe('situacao_incerta');
   });
 
   it('código do contrato em `codigo` e texto em `detail`: a mensagem diz o motivo e a regra citada', async () => {

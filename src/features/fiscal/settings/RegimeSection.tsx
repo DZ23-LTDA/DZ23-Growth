@@ -128,7 +128,7 @@ export function RegimeSection({ establishment }: { establishment: SectionEstabli
 function ReleaseNote({ establishmentId, on, option, byFora }: { establishmentId: string; on: string; option: IbsCbsRegime | null; byFora: boolean }) {
   const release = useReleaseStatus(establishmentId, on, option);
   if (release.isPending) return <p className="text-sm text-muted-foreground">Conferindo se a nota desta data já sai pelo DZ23…</p>;
-  if (release.isError) {
+  if (release.isError || release.data === null) {
     return (
       <div role="note" className="space-y-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
         <p>Não deu para conferir se a nota de 2027 já sai pelo DZ23. Não conte com isso antes de conferir.</p>
@@ -136,7 +136,7 @@ function ReleaseNote({ establishmentId, on, option, byFora }: { establishmentId:
       </div>
     );
   }
-  if (release.data === null || release.data.state === "liberada") return null;
+  if (release.data.state === "liberada") return null;
   const headline = release.data.state === "parcial"
     ? "Por enquanto, nem toda nota desta data sai pelo DZ23."
     : byFora ? "Por enquanto, a nota de 2027 de quem optou por fora fica travada no DZ23." : "Mesmo com tudo na guia, a nota com data de 2027 ainda não sai pelo DZ23.";

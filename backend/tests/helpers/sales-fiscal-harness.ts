@@ -144,7 +144,7 @@ export async function salesFiscalHarness(scope: FiscalScope, options: { provider
   const calculationSink = calculations();
   const quota = fakeQuota();
   const issuance = new FiscalIssuanceService({ backend: fiscal, origins, composer: issuanceComposer, calculations: calculationSink, providers, quota, clock });
-  const service = new OriginFiscalService({ backend: fiscal, origins, drafts, preview, issuance, links });
+  const service = new OriginFiscalService({ backend: fiscal, origins, drafts, preview, issuance, links, clock });
 
   const audits: FiscalAuditEventInput[] = [];
   const salesAudits: AuditEvent[] = [];

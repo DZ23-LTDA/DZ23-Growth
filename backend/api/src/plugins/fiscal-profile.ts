@@ -19,6 +19,7 @@ import {
   fiscalProfileErrorStatus,
   postgresFiscalProfileBackend,
 } from '../fiscal/profile/index.js';
+import { issueDayReader } from '../fiscal/issuance/issue-day.js';
 import { gateTaxpayerOf, productionReleaseGates, profileReleaseStatus } from '../fiscal/release-gates/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
@@ -239,6 +240,7 @@ const processClock: TaxClock = { now: () => new Date() };
 export async function registerFiscalProfileRoutes(app: FastifyInstance, dependencies: FiscalProfilePluginDependencies = {}): Promise<void> {
   const backend = dependencies.backend ?? (postgresFiscalProfileBackend(app.database) as FiscalProfileBackend<unknown>);
   const service = new FiscalProfileService({ backend, clock: dependencies.clock ?? processClock });
+  const today = issueDayReader(app.database, dependencies.clock ?? processClock);
   const sink = dependencies.audit ?? auditSinkOf(app);
 
   const contextOf = (request: FastifyRequest, session: Session): FiscalProfileActorContext => {
@@ -280,7 +282,7 @@ export async function registerFiscalProfileRoutes(app: FastifyInstance, dependen
     const profile = await service.findAt(session.scope, establishmentId, on);
     if (!profile) return successResponse({ release: null, missing: { code: 'FISCAL_PROFILE_MISSING', message: new FiscalProfileError('FISCAL_PROFILE_MISSING').message } }, request.id);
     const taxpayer = gateTaxpayerOf(ibsCbsRegime === undefined ? profile : { ...profile, ibsCbsRegime });
-    return successResponse({ release: profileReleaseStatus(productionReleaseGates, taxpayer, on), missing: null }, request.id);
+    return successResponse({ release: profileReleaseStatus(productionReleaseGates, taxpayer, on, await today(session.scope, establishmentId)), missing: null }, request.id);
   });
 
   app.post('/api/fiscal/profile/:establishmentId/activation/preview', { schema: schemas.previewActivation, preValidation: accessFirst('approve') }, async (request) => {

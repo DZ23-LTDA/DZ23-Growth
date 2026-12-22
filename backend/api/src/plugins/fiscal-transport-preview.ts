@@ -5,6 +5,8 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { PostgresFiscalReferenceRepository } from '../fiscal-reference/fiscal-reference.repository.js';
+import { releaseNotices } from '../fiscal/issuance/issue-day.js';
+import { gateTaxpayerOf } from '../fiscal/release-gates/index.js';
 import { fiscalCodeLookupFromRepository } from '../fiscal/tax-engine/engine-ports.js';
 import { FISCAL_PREVIEW_ERROR_CODES, fiscalPreviewErrorStatus } from '../fiscal/tax-engine/preview.service.js';
 import { TransportTaxPreviewService } from '../fiscal/tax-engine/transport/index.js';
@@ -158,6 +160,7 @@ function view(preview: TransportTaxPreview) {
 export async function registerFiscalTransportPreviewRoutes(app: FastifyInstance, dependencies: FiscalTransportPreviewPluginDependencies = {}): Promise<void> {
   const clock = dependencies.clock ?? processClock;
   const service = dependencies.service ?? defaultTransportTaxPreviewService(app, clock);
+  const releaseNotice = releaseNotices(app.database, clock);
   const backend = dependencies.backend ?? (postgresTransportServiceBackend(app.database) as unknown as TransportServiceBackend<unknown>);
   const reader = createCteOriginReader(backend.repository);
 
@@ -168,6 +171,8 @@ export async function registerFiscalTransportPreviewRoutes(app: FastifyInstance,
     const origin = await backend.transaction(session.scope, (tx) => reader.read(tx, session.scope, { kind: 'prestacao_transporte', id }, { actorId: session.actorId }));
     if (await ownOnly(request) && origin.ownerUserId !== session.actorId) throw new TransportServiceError('FISCAL_TRANSPORT_SERVICE_NOT_FOUND');
     const preview = await service.preview(session.scope, origin.payload as unknown as CteOriginPayload);
-    return successResponse({ preview: view(preview) }, request.id);
+    const notices = await releaseNotice(session.scope, { establishmentId: preview.establishmentId, model: preview.model, purpose: 'normal', factDate: preview.factDate,
+      taxpayer: gateTaxpayerOf(preview.input.establishment.profile) });
+    return successResponse({ preview: { ...view(preview), warnings: [...notices, ...preview.warnings] } }, request.id);
   });
 }

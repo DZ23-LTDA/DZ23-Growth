@@ -182,7 +182,11 @@ export class PostgresPriceCompositionRepository implements PriceCompositionRepos
       otherOnTopCents: cents(row.other_on_top_cents), payableCents: cents(row.payable_cents) };
   }
 
-  /** Insere cabeçalho e linhas. `false`: a versão desta origem já existe (espera a outra transação terminar antes de responder). */
+  /**
+   * Insere cabeçalho e linhas. `false`: a versão desta origem já existe (espera a outra transação terminar antes de responder).
+   * O ON CONFLICT não cita um índice só: a correção tem dois únicos (versão da origem e versão substituída) e, citando um, o outro sobe
+   * como erro cru quando duas correções passam juntas pela conferência.
+   */
   private async insert(tx: DatabaseTransaction, scope: FiscalPreviewScope, origin: OriginColumns, composition: CompositionRecord,
     link: { version: number; supersedesId: string | null; reason: string | null }): Promise<boolean> {
     const lines = composition.lines.map(lineColumns);
@@ -197,7 +201,7 @@ export class PostgresPriceCompositionRepository implements PriceCompositionRepos
         ${canonicalJson(composition.input)}::jsonb, ${taxInputSha256(composition.input)}, ${composition.compositionHash}, ${lines.length}, ${total('agreed_cents')}, ${total('net_cents')},
         ${total('cbs_cents')}, ${total('ibs_uf_cents')}, ${total('ibs_mun_cents')}, ${total('ipi_cents')}, ${total('icms_st_cents')}, ${total('payable_cents')}, ${total('unadjusted_cents')},
         ${composition.createdBy})
-      ON CONFLICT (tenant_id, company_id, origin_kind, origin_id, version) DO NOTHING
+      ON CONFLICT DO NOTHING
       RETURNING id::text AS id`);
     const id = (header.rows[0] as { id: string } | undefined)?.id;
     if (!id) return false;

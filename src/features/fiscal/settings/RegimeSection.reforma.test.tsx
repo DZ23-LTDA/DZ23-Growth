@@ -289,6 +289,11 @@ describe("JUNCAO-R27-W1 — o estado da trava vem do servidor", () => {
     await user.click(screen.getByRole("button", { name: "Conferir de novo" }));
     // Resposta sem o estado também não vira "liberada".
     expect(await screen.findByText(/Não deu para conferir se a nota de 2027 já sai pelo DZ23/u)).toBeInTheDocument();
+    // Nem a resposta vazia (sem regime na data): FIX-R27-W1, antes o aviso sumia da tela.
+    answer = () => ok({ release: null, missing: { code: "FISCAL_PROFILE_MISSING", message: "Sem regime na data." } });
+    await user.click(screen.getByRole("button", { name: "Conferir de novo" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Conferir de novo" })).toBeEnabled());
+    expect(await screen.findByText(/Não deu para conferir se a nota de 2027 já sai pelo DZ23/u)).toBeInTheDocument();
     fake.forced.delete(`GET ${RELEASE_PATH}`);
     await user.click(screen.getByRole("button", { name: "Conferir de novo" }));
     expect(await screen.findByText(/Mesmo com tudo na guia, a nota com data de 2027 ainda não sai pelo DZ23/u)).toBeInTheDocument();
@@ -308,7 +313,7 @@ describe("JUNCAO-R27-W1 — o servidor confere a versão que a tela mostrava", (
     await user.click(form.getByRole("button", { name: "Registrar regime" }));
     await waitFor(() => expect(regimeWrites()).toHaveLength(2));
     // A tela ainda mostrava a versão de 2026: é ela que vai, e o servidor recusa.
-    expect(regimeWrites()[1]!.body.expectedVersionId).toEqual(expect.stringContaining("perfil-1"));
+    expect(regimeWrites()[1]!.body.expectedVersionId).toBe("perfil-1-ate-2027-01-01");
     expect(await screen.findByRole("alert")).toHaveTextContent("mudou enquanto você preenchia. Nada foi gravado");
     expect(form.getByLabelText("Motivo da mudança")).toHaveValue("Cadastro atrasado");
   });

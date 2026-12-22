@@ -4,7 +4,9 @@ import { requireAccess, requireCompanyWideAccess } from '../access-control/requi
 import { successResponse } from '../core/responses.js';
 import { EstablishmentError, EstablishmentService, postgresEstablishmentBackend } from '../establishments/index.js';
 import { PostgresFiscalReferenceRepository } from '../fiscal-reference/fiscal-reference.repository.js';
+import { releaseNotices } from '../fiscal/issuance/issue-day.js';
 import { FiscalProfileService, OPERATION_PURPOSES, postgresFiscalProfileBackend } from '../fiscal/profile/index.js';
+import { gateTaxpayerOf } from '../fiscal/release-gates/index.js';
 import { fiscalCodeLookupFromRepository } from '../fiscal/tax-engine/engine-ports.js';
 import {
   FISCAL_PREVIEW_ERROR_CODES,
@@ -181,13 +183,18 @@ function view(preview: FiscalPreview) {
 export async function registerFiscalPreviewRoutes(app: FastifyInstance, dependencies: FiscalPreviewPluginDependencies = {}): Promise<void> {
   const clock = dependencies.clock ?? processClock;
   const service = dependencies.service ?? defaultFiscalPreviewService(app, clock);
+  const releaseNotice = releaseNotices(app.database, clock);
 
   app.post('/api/fiscal/preview', { schema: schemas.preview, preValidation: accessFirst('fiscal', 'create') }, async (request) => {
     const scope = sessionOf(request);
     const body = previewBody.parse(request.body);
     const preview = await service.preview(scope, { establishmentId: body.establishmentId, model: body.type, purpose: body.purpose, factDate: body.factDate,
       draft: body.draft });
-    return successResponse({ preview: view(preview) }, request.id);
+    // R-27-25: a nota que a trava vai recusar avisa já na prévia (a simulação, que só confere regras, não).
+    const notices = await releaseNotice(scope, { establishmentId: preview.establishmentId, model: preview.model, purpose: preview.purpose === 'remessa' ? 'normal' : preview.purpose,
+      factDate: body.purpose === 'devolucao' || body.purpose === 'complementar' ? body.draft.originalFactDate ?? preview.factDate : preview.factDate,
+      taxpayer: gateTaxpayerOf(preview.input.emitter.profile) });
+    return successResponse({ preview: view({ ...preview, warnings: [...notices, ...preview.warnings] }) }, request.id);
   });
 
   app.post('/api/fiscal/simulation', { schema: schemas.simulation, preValidation: accessFirst('fiscal_setup', 'view') }, async (request) => {

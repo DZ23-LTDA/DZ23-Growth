@@ -19,6 +19,7 @@ import { deterministicUuid } from '../../../../../shared/src/deterministic-id.js
 import { FiscalIssuanceError } from '../../issuance/fiscal-document.types.js';
 import { idempotencyKeyHash, sha256Hex } from '../../issuance/reference.js';
 import { isProviderError } from '../../providers/index.js';
+import { gateFactDateOf, gateTaxpayerOf, productionReleaseGates, screenRelease } from '../../release-gates/index.js';
 import { canonicalJson } from '../../tax-engine/calculation.repository.js';
 import { draftOfRequest } from './return-origin.js';
 import { assertOriginalDocument, loadReceivedOriginal } from './return-originals.js';
@@ -90,6 +91,8 @@ export interface ReturnPlan {
   complement: ComplementaryInput | null;
   prior: ReturnLine[];
   factDate: string;
+  /** Hoje no fuso do estabelecimento: o dia em que a nota sairia (R-27-25). */
+  issuedOn: string;
   rule: { id: string; name: string; version: number };
 }
 
@@ -111,11 +114,11 @@ export class FiscalReturnCore {
   }
 
   /** Data do fato = hoje no fuso do estabelecimento (nunca antes da data da original). */
-  async factDateFor(scope: FiscalScope, original: ReturnOriginal): Promise<{ factDate: string; establishment: { uf: string | null; cityIbge: string | null } }> {
+  async factDateFor(scope: FiscalScope, original: ReturnOriginal): Promise<{ factDate: string; issuedOn: string; establishment: { uf: string | null; cityIbge: string | null } }> {
     const establishment = await this.deps.drafts.establishment(scope, original.establishmentId);
     if (!establishment) throw new FiscalIssuanceError('FISCAL_ESTABLISHMENT_NOT_FOUND');
     const today = fiscalFactDate({ kind: 'nfe', issuedAt: this.deps.clock.now(), timeZone: establishment.timeZone });
-    return { factDate: today < original.factDate ? original.factDate : today, establishment: { uf: establishment.uf, cityIbge: establishment.cityIbge } };
+    return { factDate: today < original.factDate ? original.factDate : today, issuedOn: today, establishment: { uf: establishment.uf, cityIbge: establishment.cityIbge } };
   }
 
   async ruleFor(scope: FiscalScope, input: { purpose: 'devolucao' | 'complementar'; original: ReturnOriginal; factDate: string; establishmentUf: string | null;
@@ -145,7 +148,19 @@ export class FiscalReturnCore {
     }
   }
 
-  baseView(plan: ReturnPlan, preview: FiscalPreview, capability: FiscalCapabilityView, consequences: string[]): ReturnRequestBaseView {
+  /** O que a trava da Reforma pergunta sobre este pedido (os mesmos dados que a emissão lê depois na origem). */
+  private releaseQuestion(plan: ReturnPlan, preview: FiscalPreview) {
+    return {
+      origin: { kind: plan.kind, factDate: plan.factDate, payload: { fiscal: { originalFactDate: plan.original.factDate } } },
+      issuedOn: plan.issuedOn, model: 'nfe' as const, purpose: plan.kind, taxpayer: gateTaxpayerOf(preview.input.emitter.profile),
+    };
+  }
+
+  baseView(plan: ReturnPlan, calculated: FiscalPreview, capability: FiscalCapabilityView, consequences: string[]): ReturnRequestBaseView {
+    // R-27-25: a nota que a trava vai recusar avisa já na prévia.
+    const { origin, ...question } = this.releaseQuestion(plan, calculated);
+    const release = productionReleaseGates.screen({ ...question, factDate: gateFactDateOf(origin) });
+    const preview = release.open ? calculated : { ...calculated, warnings: [`${release.message} ${release.nextStep}`, ...calculated.warnings] };
     return {
       previewHash: preview.previewHash, factDate: plan.factDate,
       original: { source: plan.original.source, documentId: plan.original.documentId, receivedId: plan.original.receivedId, accessKey: plan.original.accessKey,
@@ -183,6 +198,8 @@ export class FiscalReturnCore {
     const { keyHash, requestHash } = input;
     const preview = await this.calculate(scope, plan);
     if (preview.previewHash !== input.previewHash) throw new FiscalIssuanceError('FISCAL_PREVIEW_STALE');
+    // FIX-R27-W1: a emissão recusaria do mesmo jeito, mas depois de gravar o pedido; recusado aqui, não sobra pedido sem nota na lista.
+    screenRelease(productionReleaseGates, this.releaseQuestion(plan, preview));
     const capability = await this.capability(scope, plan.original.establishmentId, establishment.cityIbge, plan.kind);
     if (!capability.available) throw new FiscalReturnError('FISCAL_RETURN_NOT_AVAILABLE', capability.reason ?? undefined);
     const row: ReturnRequestRow = {
@@ -262,9 +279,9 @@ export class FiscalReturnService extends FiscalReturnCore {
     const lines = input.lines.map((line) => ({ itemId: line.itemId, quantity: formatUnits(quantityUnits(line.quantity)!) }));
     const prior = await this.priorReturned(scope, original);
     assertWithinInvoiced(original, lines, prior);
-    const { factDate, establishment } = await this.factDateFor(scope, original);
+    const { factDate, issuedOn, establishment } = await this.factDateFor(scope, original);
     const rule = await this.ruleFor(scope, { purpose: 'devolucao', original, factDate, establishmentUf: establishment.uf, requestedId: input.operationRuleId ?? null });
-    const plan: ReturnPlan = { kind: 'devolucao', original, lines, complement: null, prior, factDate, rule: { id: rule.id, name: rule.name, version: rule.version } };
+    const plan: ReturnPlan = { kind: 'devolucao', original, lines, complement: null, prior, factDate, issuedOn, rule: { id: rule.id, name: rule.name, version: rule.version } };
     return { plan, establishment };
   }
 

@@ -607,7 +607,7 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
   /** Chama o provedor; nunca lança. `notReached` só quando é certo que o pedido não saiu. */
   private async send(resolved: ResolvedFiscalProvider, row: NumberVoidRow, justification: string): Promise<SendResult> {
     try {
-      return { event: await resolved.client.voidNumbers(resolved.context, { model: row.model, series: row.series, from: row.from, to: row.to, justification }), notReached: false };
+      return { event: await resolved.client.voidNumbers(resolved.context, { model: row.model, series: row.series, from: row.from, to: row.to, justification, requestKey: row.id }), notReached: false };
     } catch (error) {
       if (isProviderError(error)) return { error, notReached: !mayHaveReachedProvider(error.code) };
       return { error: Object.assign(new Error('Falha inesperada ao falar com o emissor fiscal.'), { code: 'FISCAL_PROVIDER_UNEXPECTED_ERROR' }), notReached: false };
@@ -617,8 +617,8 @@ export class FiscalNumberVoidService<Tx = unknown> implements NumberVoidServiceP
   /**
    * FIX-DS-B (B-02): o pedido já saiu antes (linha `pendente`). Emissor com consulta (`consultVoidNumbers`, a Focus): consulta
    * primeiro — achou a prova, conclui sem reenviar; a autoridade não tem a faixa, reenvia o MESMO pedido; a consulta falhou,
-   * continua pendente (nunca reenvia na dúvida). Emissor sem consulta (o `open_notas_br`, idempotente pela faixa): o reenvio
-   * do mesmo pedido É a consulta. Nunca lança.
+   * continua pendente (nunca reenvia na dúvida). Emissor sem consulta (o `open_notas_br`, idempotente pelo pedido,
+   * `requestKey`): o reenvio do mesmo pedido É a consulta. Nunca lança.
    */
   private async recheckThenSend(resolved: ResolvedFiscalProvider, row: NumberVoidRow): Promise<SendResult> {
     const client = resolved.client as unknown as NumberVoidConsultClient;

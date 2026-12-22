@@ -179,6 +179,16 @@ describe("ManifestsList — manifestos e MDF-e (F4-M8a)", () => {
     expect(await within(dialog).findByRole("status", { name: "Situação da nota" })).toHaveTextContent("Processando…");
   });
 
+  it("R-27-25: MDF-e que a trava não deixa sair mostra o aviso do servidor na prévia", async () => {
+    const notice = "Este documento (MDF-e) não vai sair pelo DZ23: a data da operação é 31/12/2026, a nota sairia em 04/01/2027. Fale com o seu contador.";
+    fake.fiscal.documents = [];
+    fake.manifestWarnings = [notice];
+    renderFiscal(<ManifestsList />);
+    await user().click(await within(await manifestItem()).findByRole("button", { name: "Emitir MDF-e" }));
+    const dialog = await screen.findByRole("dialog", { name: /Emitir MDF-e/u });
+    expect(within(await within(dialog).findByRole("list", { name: "Avisos" })).getByText(notice)).toBeInTheDocument();
+  });
+
   it("FIX-O9 (27): enquanto o MDF-e do manifesto não foi lido, nem Editar nem Emitir aparecem", async () => {
     fake.fiscal.documents = [];
     fake.forced.set("GET /api/fiscal/v2/documents", () => new Promise(() => undefined));

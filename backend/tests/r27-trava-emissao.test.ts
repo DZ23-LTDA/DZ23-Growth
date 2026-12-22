@@ -154,7 +154,7 @@ async function sales2027(options: { profile?: Partial<FiscalProfileVersion>; now
     backend: h.fiscal, origins: h.origins, composer: withOriginDrafts(createTaxFiscalDocumentComposer(preview), h.drafts), calculations: h.calculationSink, providers, quota, clock,
     requestVault: syntheticRequestVault(), ...(options.gates ? { releaseGates: options.gates } : {}),
   });
-  const service = new OriginFiscalService({ backend: h.fiscal, origins: h.origins, drafts: h.drafts, preview, issuance, links: h.links });
+  const service = new OriginFiscalService({ backend: h.fiscal, origins: h.origins, drafts: h.drafts, preview, issuance, links: h.links, clock });
   const documents = async () => (await h.fiscal.transaction(SCOPE, (tx) => h.fiscal.repository.list(tx, SCOPE, { limit: 100 }))).rows;
   const saleOn = (issueDate: string, itemId: string, extra: { ruleId?: string } = {}) => h.store.transaction(SCOPE, (tx) =>
     h.sales.createConfirmedSaleInTransaction(tx, h.salesContext(), {
@@ -181,6 +181,14 @@ function expectBlocked(error: Failure) {
   expect({ code: error.code, status: error.statusCode, expose: error.expose, text: error.message }).toMatchObject({ code: BLOCKED, status: 409, expose: true });
 }
 
+/** FIX-R27-W1 (R-27-25): recusa da operação de 2026 emitida em 2027, com o motivo deste caso (e não o da nota de 2027). */
+function expectBlockedLate(error: Failure) {
+  expectBlocked(error);
+  expect(error.details?.gateId).toMatch(/:emitida_depois_da_virada$/u);
+  expect(error.message).toContain('a nota sairia em');
+  expect(error.message).toContain('Fale com o seu contador');
+}
+
 const actorOf = (scope: FiscalScope, audits: FiscalAuditEventInput[] = []): FiscalActorContext => ({
   tenantId: scope.tenantId, companyId: scope.companyId, actorId: 'dono-1', actorKind: 'pessoa', ownOnly: false, audit: async (event) => { audits.push(event); },
 });
@@ -190,7 +198,7 @@ const actorOf = (scope: FiscalScope, audits: FiscalAuditEventInput[] = []): Fisc
  * ---------------------------------------------------------------------------------------------- */
 
 /** Origem fixa por data do fato e compositor que calcula para qualquer modelo (o modelo não importa para a trava). */
-function anyModel(options: { factDate: string; now?: string; profile?: Partial<FiscalProfileVersion>; gates?: ReleaseGates; provider?: FakeFiscalProvider; origin?: Partial<FiscalOriginSnapshot> }) {
+function anyModel(options: { factDate: string; now?: string; timeZone?: string; profile?: Partial<FiscalProfileVersion>; gates?: ReleaseGates; provider?: FakeFiscalProvider; origin?: Partial<FiscalOriginSnapshot> }) {
   let now = new Date(options.now ?? '2027-01-04T15:00:00.000Z');
   let factDate = options.factDate;
   const backend = inMemoryFiscalIssuanceBackend();
@@ -219,7 +227,7 @@ function anyModel(options: { factDate: string; now?: string; profile?: Partial<F
   const quota = fakeQuota();
   const service = new FiscalIssuanceService({
     backend, origins, composer: withProfile, calculations: calculations(), providers, quota, clock: { now: () => new Date(now) }, requestVault: syntheticRequestVault(),
-    ...(options.gates ? { releaseGates: options.gates } : {}),
+    ...(options.gates ? { releaseGates: options.gates } : {}), ...(options.timeZone ? { timeZones: { of: async () => options.timeZone! } } : {}),
   });
   const audits: FiscalAuditEventInput[] = [];
   const actor = actorOf(SCOPE, audits);
@@ -242,10 +250,18 @@ describe('R27-A1: todo modelo com motor passa pela trava', () => {
     expect(env.providers.issueCalls).toBe(0);
   });
 
-  it.each([...DOCUMENT_KINDS])('%s: fato de 31/12/2026 sai como hoje, mesmo emitido em janeiro', async (type) => {
-    const env = anyModel({ factDate: '2026-12-31' });
+  it.each([...DOCUMENT_KINDS])('%s: fato de 31/12/2026 emitido em 31/12/2026 sai como hoje', async (type) => {
+    const env = anyModel({ factDate: '2026-12-31', now: '2026-12-31T23:00:00.000Z' });
     expect((await env.issue(type)).document).toMatchObject({ type, status: 'autorizada', factDate: '2026-12-31', previewHash: env.composer.previewHash() });
     expect(env.provider.issued).toHaveLength(1);
+  });
+
+  it.each([...DOCUMENT_KINDS])('%s: fato de 31/12/2026 emitido em janeiro não reserva, não gasta cota e não chama o emissor (R-27-25)', async (type) => {
+    const env = anyModel({ factDate: '2026-12-31' });
+    expectBlockedLate(await failure(env.issue(type)));
+    await expectNothingLeft(env);
+    expect(env.preflights).toEqual([]);
+    expect(env.providers.issueCalls).toBe(0);
   });
 
   it('a rota reserva da Focus também recusa, em todo modelo', async () => {
@@ -307,12 +323,43 @@ describe('R27-A1: venda, contrato, PDV e OS, com a CBS de 10,4 % carregada', () 
     await expectNothingLeft(env);
   });
 
-  it('contrato recorrente: a competência 12/2026 cobrada em janeiro sai', async () => {
+  it('contrato recorrente: a competência 12/2026 sai em dezembro; emitida em janeiro, trava (R-27-25)', async () => {
+    const december = await sales2027({ now: '2026-12-28T12:00:00.000Z' });
+    december.context.state.operations.get(NFSE_RULE)!.pisCofins.cst = '01';
+    const onTime = await december.contractCycle('2026-12');
+    expect((await december.emit({ kind: 'contrato_ciclo', id: contractCycleOriginId(onTime.contract.id, onTime.billing.id) }, 'nfse')).document)
+      .toMatchObject({ status: 'autorizada', factDate: '2026-12-01' });
     const env = await sales2027({ now: JANUARY });
     env.context.state.operations.get(NFSE_RULE)!.pisCofins.cst = '01';
     const { contract, billing } = await env.contractCycle('2026-12');
-    expect((await env.emit({ kind: 'contrato_ciclo', id: contractCycleOriginId(contract.id, billing.id) }, 'nfse')).document)
-      .toMatchObject({ status: 'autorizada', factDate: '2026-12-01' });
+    expectBlockedLate(await failure(env.emit({ kind: 'contrato_ciclo', id: contractCycleOriginId(contract.id, billing.id) }, 'nfse')));
+    await expectNothingLeft(env);
+  });
+
+  it('venda de 2026 em janeiro: a prévia calcula, avisa antes do botão e a emissão recusa (R-27-25)', async () => {
+    const env = await sales2027({ now: JANUARY });
+    env.context.state.operations.get(NFE_RULE)!.pisCofins.cst = '01';
+    const sale = await env.saleOn('2026-12-31', env.mesa.id, { ruleId: NFE_RULE });
+    const seen = await env.service.preview(env.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe' });
+    expect(seen.preview.warnings[0]).toContain('a data da operação é 31/12/2026, a nota sairia em 15/01/2027');
+    expect(seen.preview.warnings[0]).toContain('Fale com o seu contador');
+    expectBlockedLate(await failure(env.service.issue(env.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe', previewHash: seen.previewHash, idempotencyKey: key() })));
+    await expectNothingLeft(env);
+    // A mesma venda em dezembro: nenhum aviso da trava.
+    const december = await sales2027({ now: '2026-12-31T20:00:00.000Z' });
+    december.context.state.operations.get(NFE_RULE)!.pisCofins.cst = '01';
+    const same = await december.saleOn('2026-12-31', december.mesa.id, { ruleId: NFE_RULE });
+    const clean = await december.service.preview(december.actor(), { kind: 'venda', id: same.id }, { type: 'nfe' });
+    expect(clean.preview.warnings.filter((line) => line.includes('não vai sair pelo DZ23'))).toEqual([]);
+  });
+
+  it('erro passageiro na prévia de 2027 não vira "travado": sobe como ele é, para a pessoa tentar de novo', async () => {
+    const env = await sales2027();
+    const sale = await env.saleOn(FACT_2027, env.mesa.id, { ruleId: NFE_RULE });
+    const down = Object.assign(new Error('conexão com o banco caiu SINTETICO'), { code: '08006' });
+    vi.spyOn(env.preview, 'preview').mockRejectedValueOnce(down);
+    expect(await failure(env.service.preview(env.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe' }))).toBe(down);
+    vi.restoreAllMocks();
   });
 
   it('ordem de serviço: a venda do faturamento', async () => {
@@ -413,11 +460,23 @@ describe('R27-A1: transporte, manifesto, declaração de conteúdo, NFCom e NFGa
 describe('R27-A1: emissão em andamento na virada', () => {
   const recheckAudit = async () => undefined;
 
-  it('nota de 2026 rejeitada: a tentativa de janeiro sai e substitui a anterior', async () => {
+  it('nota de 2026 rejeitada: a nova tentativa de janeiro trava e a nota fica como estava (R-27-25)', async () => {
     const env = anyModel({ factDate: '2026-12-31', now: '2026-12-31T23:00:00.000Z' });
     env.provider.issueScript = () => rejectedOutcome();
     const { document } = await env.issue('nfe');
+    const [before] = await env.documents();
     env.at('2027-01-02T12:00:00.000Z');
+    env.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
+    expectBlockedLate(await failure(env.service.retryAfterRejection(env.actor, document.id, { previewHash: env.composer.previewHash(), idempotencyKey: key() })));
+    expect(env.provider.issued).toHaveLength(1);
+    expect(await env.documents()).toEqual([before]);
+  });
+
+  it('nota de 2026 rejeitada: a tentativa ainda em 2026 sai e substitui a anterior', async () => {
+    const env = anyModel({ factDate: '2026-12-31', now: '2026-12-31T23:00:00.000Z' });
+    env.provider.issueScript = () => rejectedOutcome();
+    const { document } = await env.issue('nfe');
+    env.at('2027-01-01T02:30:00.000Z');
     env.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
     const again = await env.service.retryAfterRejection(env.actor, document.id, { previewHash: env.composer.previewHash(), idempotencyKey: key() });
     expect(again.document).toMatchObject({ status: 'autorizada', attempt: 2, replacesReference: document.reference, factDate: '2026-12-31' });
@@ -436,15 +495,21 @@ describe('R27-A1: emissão em andamento na virada', () => {
     expect(env.provider.issued).toHaveLength(1);
   });
 
-  it('nota de 2026 que o emissor não recebeu: o reenvio de janeiro usa a MESMA referência', async () => {
-    const env = anyModel({ factDate: '2026-12-31', now: '2027-01-01T02:58:00.000Z' });
+  it('nota de 2026 que o emissor não recebeu: em 2026 o reenvio usa a MESMA referência; em janeiro trava (R-27-25)', async () => {
+    const env = anyModel({ factDate: '2026-12-31', now: '2027-01-01T02:30:00.000Z' });
     env.provider.issueScript = () => new ProviderError('FISCAL_PROVIDER_CONNECTION_LOST');
     const { document } = await env.issue('nfe');
     env.provider.consultScript = () => outcome('erro_envio', { providerStatus: 'nao_localizada', httpStatus: 404 });
-    env.at('2027-01-01T03:10:00.000Z');
+    env.at('2027-01-01T02:45:00.000Z');
     await env.service.recheckDue(SCOPE, { audit: recheckAudit });
     expect((await env.documents())[0]!.status).toBe('erro_envio');
     env.provider.issueScript = (_reference, type) => authorizedOutcome(type);
+    env.at('2027-01-01T03:10:00.000Z');
+    const [before] = await env.documents();
+    expectBlockedLate(await failure(env.service.retryAfterRejection(env.actor, document.id, { previewHash: env.composer.previewHash(), idempotencyKey: key() })));
+    expect(env.provider.issued).toHaveLength(1);
+    expect(await env.documents()).toEqual([before]);
+    env.at('2027-01-01T02:50:00.000Z');
     const again = await env.service.retryAfterRejection(env.actor, document.id, { previewHash: env.composer.previewHash(), idempotencyKey: key() });
     expect(again.document).toMatchObject({ id: document.id, reference: document.reference, attempt: 1, status: 'autorizada' });
     expect(await env.documents()).toHaveLength(1);
@@ -495,9 +560,11 @@ describe('R27-A1: emissão em andamento na virada', () => {
   });
 
   it('a nota viva da operação responde primeiro: a pessoa recebe o id dela, não a trava', async () => {
-    const env = anyModel({ factDate: '2026-12-31' });
+    const env = anyModel({ factDate: '2026-12-31', now: '2026-12-31T23:00:00.000Z' });
     const id = randomUUID();
     const { document } = await env.issue('nfe', { id });
+    env.at(JANUARY);
+    expect(await failure(env.issue('nfe', { id }))).toMatchObject({ code: 'FISCAL_DOCUMENT_ALREADY_ISSUED', details: { documentId: document.id } });
     env.fact(FACT_2027);
     expect(await failure(env.issue('nfe', { id }))).toMatchObject({ code: 'FISCAL_DOCUMENT_ALREADY_ISSUED', details: { documentId: document.id } });
   });
@@ -535,15 +602,16 @@ describe('R27-A1: nota de 2026 em janeiro de 2027', () => {
   });
 
   /** Venda de 2026 de uma empresa do Simples, já faturada, com o relógio em janeiro para os eventos seguintes. */
-  async function returns2027(options: { originalFactDate?: string } = {}) {
+  async function returns2027(options: { originalFactDate?: string; now?: string } = {}) {
+    const now = options.now ?? JANUARY;
     const h = await fiscalReturnHarness(SCOPE);
     h.context.state.profiles.set(MATRIZ, profileFor(MATRIZ, { regime: 'simples_nacional', crt: '1', pisCofinsRegime: 'simples', ibsCbsRegime: 'simples' }));
     for (const [id, rule] of h.context.state.operations) {
       if (rule.documentType === 'nfe') h.context.state.operations.set(id, { ...rule, icms: { ...rule.icms, cst: null, csosn: '102' }, pisCofins: { cst: '49' } });
     }
     const invoiced = await h.invoicedSale();
-    const clock = { now: () => new Date(JANUARY) };
-    const preview = new FiscalPreviewService({ context: h.context, resolver: resolverOf(rules2027(SCOPE), JANUARY), codes: () => officialCodeLookup(), clock });
+    const clock = { now: () => new Date(now) };
+    const preview = new FiscalPreviewService({ context: h.context, resolver: resolverOf(rules2027(SCOPE), now), codes: () => officialCodeLookup(), clock });
     const { withFiscalReturns } = await import('../api/src/fiscal/events/returns/index.js');
     const routing = withFiscalReturns({ origins: h.origins, composer: withOriginDrafts(createTaxFiscalDocumentComposer(preview), h.drafts) }, h.returnsBackend, h.drafts);
     const issuance = new FiscalIssuanceService({ backend: h.fiscal, origins: routing.origins, composer: routing.composer, calculations: h.calculationSink, providers: h.providers,
@@ -559,19 +627,36 @@ describe('R27-A1: nota de 2026 em janeiro de 2027', () => {
     return { h, invoiced, returns: new FiscalReturnService(deps), complementary: new FiscalComplementaryService(deps) };
   }
 
-  it('devolução e complementar de nota de 2026 saem, com a data de janeiro e as regras da original', async () => {
+  it('devolução e complementar de nota de 2026 pedidas em janeiro: a prévia avisa, a emissão trava e nenhum pedido fica gravado (R-27-25)', async () => {
     const { h, invoiced, returns, complementary } = await returns2027();
+    const sent = h.provider.issued.length;
+    const ref = { source: 'emitida' as const, documentId: invoiced.document.id };
+    const lines = [{ itemId: invoiced.items[0]!, quantity: '2' }];
+    const seen = await returns.preview(h.actor(), ref, { lines });
+    expect(seen.preview.warnings[0]).toContain('a data da nota original é');
+    expect(seen.preview.warnings[0]).toContain('a nota sairia em 15/01/2027');
+    expectBlockedLate(await failure(returns.issue(h.actor(), ref, { lines, previewHash: seen.previewHash, idempotencyKey: key() })));
+    const complement = { kind: 'valor' as const, itemId: invoiced.items[0]!, amountCents: 5_000, reason: 'Faltou parte do preço SINTETICO' };
+    const extra = await complementary.preview(h.actor(), invoiced.document.id, complement);
+    expect(extra.preview.warnings[0]).toContain('a nota sairia em 15/01/2027');
+    expectBlockedLate(await failure(complementary.issue(h.actor(), invoiced.document.id, { ...complement, previewHash: extra.previewHash, idempotencyKey: key() })));
+    expect(h.provider.issued).toHaveLength(sent);
+    expect((await returns.related(h.actor(), invoiced.document.id)).items).toEqual([]);
+  });
+
+  it('devolução e complementar de nota de 2026 pedidas em 31/12/2026 saem, com a data do dia e as regras da original', async () => {
+    const { h, invoiced, returns, complementary } = await returns2027({ now: '2026-12-31T20:00:00.000Z' });
     h.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
     const ref = { source: 'emitida' as const, documentId: invoiced.document.id };
     const lines = [{ itemId: invoiced.items[0]!, quantity: '2' }];
     const seen = await returns.preview(h.actor(), ref, { lines });
     const returned = await returns.issue(h.actor(), ref, { lines, previewHash: seen.previewHash, idempotencyKey: key() });
-    expect(returned.document).toMatchObject({ status: 'autorizada', purpose: 'devolucao', factDate: '2027-01-15', previewHash: seen.previewHash });
+    expect(returned.document).toMatchObject({ status: 'autorizada', purpose: 'devolucao', factDate: '2026-12-31', previewHash: seen.previewHash });
     h.provider.issueScript = (_reference, type) => authorizedOutcome(type, 3);
     const complement = { kind: 'valor' as const, itemId: invoiced.items[0]!, amountCents: 5_000, reason: 'Faltou parte do preço SINTETICO' };
     const extra = await complementary.preview(h.actor(), invoiced.document.id, complement);
     expect((await complementary.issue(h.actor(), invoiced.document.id, { ...complement, previewHash: extra.previewHash, idempotencyKey: key() })).document)
-      .toMatchObject({ status: 'autorizada', purpose: 'complementar', factDate: '2027-01-15' });
+      .toMatchObject({ status: 'autorizada', purpose: 'complementar', factDate: '2026-12-31' });
   });
 
   it('devolução e complementar de nota de 2027 ficam travadas', async () => {
@@ -585,6 +670,7 @@ describe('R27-A1: nota de 2026 em janeiro de 2027', () => {
     const extra = await complementary.preview(h.actor(), invoiced.document.id, complement);
     expectBlocked(await failure(complementary.issue(h.actor(), invoiced.document.id, { ...complement, previewHash: extra.previewHash, idempotencyKey: key() })));
     expect(h.provider.issued).toHaveLength(sent);
+    expect((await returns.related(h.actor(), invoiced.document.id)).items, 'pedido recusado não fica gravado').toEqual([]);
   });
 
   it('nota manual não ganha passagem por dizer que a original é de 2026', async () => {
@@ -595,10 +681,10 @@ describe('R27-A1: nota de 2026 em janeiro de 2027', () => {
 });
 
 /* ------------------------------------------------------------------------------------------------
- * Data do fato, no fuso do estabelecimento; nunca o relógio
+ * Data do fato e data da emissão (R-27-25), as duas no fuso do estabelecimento
  * ---------------------------------------------------------------------------------------------- */
 
-describe('R27-A1: quem decide é a data do fato', () => {
+describe('R27-A1: quem decide são a data do fato e a da emissão', () => {
   it.each([
     ['23h30 de 31/12 em Rio Branco', '2027-01-01T04:30:00.000Z', 'America/Rio_Branco', '2026-12-31', true],
     ['o mesmo instante em São Paulo (01h30 de 01/01)', '2027-01-01T04:30:00.000Z', 'America/Sao_Paulo', '2027-01-01', false],
@@ -609,16 +695,46 @@ describe('R27-A1: quem decide é a data do fato', () => {
   ] as const)('%s', async (_label, instant, timeZone, expected, passes) => {
     const factDate = fiscalFactDate({ kind: 'nfe', issuedAt: new Date(instant), timeZone });
     expect(factDate).toBe(expected);
-    const env = anyModel({ factDate, now: instant });
+    const env = anyModel({ factDate, now: instant, timeZone });
     if (passes) expect((await env.issue('nfe')).document.status).toBe('autorizada');
     else expectBlocked(await failure(env.issue('nfe')));
   });
 
-  it('o relógio não muda a decisão: fato de 2027 em dezembro é travado; fato de 2026 em março sai', async () => {
+  it('basta uma das duas datas: fato de 2027 em dezembro trava; fato de 2026 em março também (R-27-25)', async () => {
     const early = anyModel({ factDate: '2027-01-01', now: '2026-12-22T12:00:00.000Z' });
     expectBlocked(await failure(early.issue('nfe')));
     const late = anyModel({ factDate: '2026-12-31', now: '2027-03-10T12:00:00.000Z' });
-    expect((await late.issue('nfe')).document.status).toBe('autorizada');
+    expectBlockedLate(await failure(late.issue('nfe')));
+    await expectNothingLeft(late);
+  });
+
+  it.each([
+    ['America/Noronha', '2027-01-01T01:59:59.000Z', '2027-01-01T02:00:00.000Z'],
+    ['America/Sao_Paulo', '2027-01-01T02:59:59.000Z', '2027-01-01T03:00:00.000Z'],
+    ['America/Manaus', '2027-01-01T03:59:59.000Z', '2027-01-01T04:00:00.000Z'],
+    ['America/Rio_Branco', '2027-01-01T04:59:59.000Z', '2027-01-01T05:00:00.000Z'],
+  ])('fato de 2026 em %s: sai até o último segundo de 31/12 dali e trava no primeiro de janeiro', async (timeZone, last, first) => {
+    expect((await anyModel({ factDate: '2026-12-31', now: last, timeZone }).issue('nfe')).document.status).toBe('autorizada');
+    const env = anyModel({ factDate: '2026-12-31', now: first, timeZone });
+    expectBlockedLate(await failure(env.issue('nfe')));
+    await expectNothingLeft(env);
+  });
+
+  it('o relógio que vira durante o cálculo trava: quem decide é a hora que vai na nota', async () => {
+    const env = anyModel({ factDate: '2026-12-31', now: '2027-01-01T02:59:59.900Z' });
+    vi.spyOn(env.service['deps'].composer, 'preflight').mockImplementation(async () => { env.at('2027-01-01T03:00:00.100Z'); return {}; });
+    expectBlockedLate(await failure(env.issue('nfe')));
+    await expectNothingLeft(env);
+    vi.restoreAllMocks();
+  });
+
+  it('só uma linha do arquivo que aceite este caso abre; nenhuma outra liberação serve', async () => {
+    const file = JSON.parse(readFileSync(join(BACKEND, 'data', 'liberacao-fiscal', 'reforma-2027.json'), 'utf8')) as Record<string, unknown>;
+    const gates = (accepted?: string[]) => createReleaseGates({ ...file, liberacoes: [{ contribuinte: 'lucro_presumido', modelo: 'nfe', modoPreco: 'inclui', finalidades: ['normal'],
+      emissores: ['open_notas_br'], evidencia: 'SINTETICO de teste', liberadoEm: '2026-12-30', ...(accepted ? { condicoesAceitas: accepted } : {}) }] });
+    const profile = { regime: 'lucro_presumido', crt: '3', ibsCbsRegime: 'regular' } as const;
+    expectBlockedLate(await failure(anyModel({ factDate: '2026-12-31', gates: gates(), profile }).issue('nfe')));
+    expect((await anyModel({ factDate: '2026-12-31', gates: gates(['emitida_depois_da_virada']), profile }).issue('nfe')).document.status).toBe('autorizada');
   });
 });
 
@@ -627,7 +743,7 @@ describe('R27-A1: quem decide é a data do fato', () => {
  * ---------------------------------------------------------------------------------------------- */
 
 describe('R27-A1: emissão automática', () => {
-  it('venda de 2027 recebida vira pendência com o motivo, a fila anda e nada sai; a de 2026 sai', async () => {
+  it('venda recebida em janeiro, de 2027 ou de 2026, vira pendência com o motivo, a fila anda e nada sai (R-27-25)', async () => {
     const env = await sales2027({ now: JANUARY });
     let now = new Date(JANUARY);
     const auto = inMemoryAutoIssueBackend(() => now);
@@ -657,9 +773,13 @@ describe('R27-A1: emissão automática', () => {
     await expectNothingLeft(env);
 
     env.context.state.operations.get(NFE_RULE)!.pisCofins.cst = '01';
-    settle((await env.saleOn('2026-12-31', env.mesa.id, { ruleId: NFE_RULE })).id);
-    expect(await run()).toMatchObject({ processed: 1, issued: 1, pendings: 0 });
-    expect(env.provider.issued).toHaveLength(1);
+    const lateSale = await env.saleOn('2026-12-31', env.mesa.id, { ruleId: NFE_RULE });
+    settle(lateSale.id);
+    expect(await run()).toMatchObject({ processed: 1, issued: 0, pendings: 1, failed: 0 });
+    const late = (await auto.repository.listPendings(undefined, SCOPE, { limit: 10 })).find((item) => item.originId === lateSale.id);
+    expect(late).toMatchObject({ reasonCode: BLOCKED, status: 'aberta' });
+    expect(late!.message).toMatch(/^Nota não emitida automaticamente: .*a nota sairia em 15\/01\/2027.*contador/u);
+    await expectNothingLeft(env);
   });
 });
 
@@ -671,10 +791,11 @@ describe('R27-A1: resposta da API', () => {
   });
 
   it('POST /api/fiscal/v2/documents: o dono recebe 409 com o motivo e o que fazer; nem ele passa', async () => {
+    let now = new Date(JANUARY);
     const provider = new FakeFiscalProvider();
     const composer = fakeComposer();
     const deps = { backend: inMemoryFiscalIssuanceBackend(), composer, calculations: calculations(), providers: fakeResolver(provider), quota: fakeQuota(),
-      clock: { now: () => new Date(JANUARY) }, audit: { record: async () => undefined } };
+      clock: { now: () => now }, audit: { record: async () => undefined } };
     const context = await buildTestApp({}, { ...accessTestMemberData(), fiscalDocuments: deps } as Parameters<typeof buildTestApp>[1]);
     closers.push(() => context.close());
     await context.app.ready();
@@ -697,6 +818,13 @@ describe('R27-A1: resposta da API', () => {
     expect(error.message).toContain('outro sistema');
     expect(error.details).toMatchObject({ factDate: FACT_2027, model: 'nfe', nextStep: expect.stringContaining('outro sistema') });
     expect(provider.issued).toEqual([]);
+    // R-27-25: a operação de 2026 emitida em janeiro também recebe 409, com as duas datas; em dezembro ela sai.
+    const late = await sendAs(context.app, 'admin-1', { method: 'POST', url: '/api/fiscal/v2/documents', payload: body('2026-12-31') });
+    expect(late.statusCode, late.body).toBe(409);
+    expect((JSON.parse(late.body) as { error: unknown }).error).toMatchObject({ code: BLOCKED, message: expect.stringMatching(/31\/12\/2026.*sairia em 15\/01\/2027.*contador/u),
+      details: { factDate: '2026-12-31', issuedOn: '2027-01-15', model: 'nfe', nextStep: expect.stringContaining('outro sistema') } });
+    expect(provider.issued).toEqual([]);
+    now = new Date('2026-12-31T20:00:00.000Z');
     const accepted = await sendAs(context.app, 'admin-1', { method: 'POST', url: '/api/fiscal/v2/documents', payload: body('2026-12-31') });
     expect(accepted.statusCode, accepted.body).toBe(201);
     expect({ ...ACCESS_TEST_MEMBERS['admin-1'], tenant: ACCESS_TEST_TENANT, company: ACCESS_TEST_COMPANY }).toBeDefined();
