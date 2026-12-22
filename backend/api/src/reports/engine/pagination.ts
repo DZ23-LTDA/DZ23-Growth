@@ -46,28 +46,39 @@ export interface SortKey<Row> { key: keyof Row & string; direction: SortDirectio
 
 type Comparable = string | number | bigint | boolean | null | undefined;
 
-/** Comparação determinística (texto por código, não pela língua do servidor); nulo sempre por último. */
-function compareValues(left: Comparable, right: Comparable): number {
+const isNullish = (value: Comparable): value is null | undefined => value === null || value === undefined;
+const isNumeric = (value: Comparable): value is number | bigint => typeof value === 'number' || typeof value === 'bigint';
+
+/**
+ * Comparação determinística de dois valores PRESENTES: número e `bigint` pelo valor (inclusive misturados — dinheiro em
+ * centavos pode chegar como `bigint`); o resto como texto por código (não pela língua do servidor).
+ */
+function compareValues(left: Exclude<Comparable, null | undefined>, right: Exclude<Comparable, null | undefined>): number {
   if (left === right) return 0;
-  if (left === null || left === undefined) return 1;
-  if (right === null || right === undefined) return -1;
-  if (typeof left === 'number' && typeof right === 'number') return left < right ? -1 : left > right ? 1 : 0;
+  if (isNumeric(left) && isNumeric(right)) return left < right ? -1 : left > right ? 1 : 0;
   const a = String(left);
   const b = String(right);
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** Nulo sempre por último, nas duas direções (FIX-F6-W2: o sinal da direção não vale para o nulo). */
+function compareWithDirection(left: Comparable, right: Comparable, direction: SortDirection): number {
+  if (isNullish(left) || isNullish(right)) return isNullish(left) === isNullish(right) ? 0 : isNullish(left) ? 1 : -1;
+  const order = compareValues(left, right);
+  return direction === 'asc' ? order : -order;
+}
+
 /**
- * Ordem total em memória: as chaves pedidas e, no fim, o `idKey` em ordem crescente (desempate). Não muda a lista
- * recebida.
+ * Ordem total em memória: as chaves pedidas (nulo sempre por último) e, no fim, o `idKey` em ordem crescente
+ * (desempate). Não muda a lista recebida.
  */
 export function sortRowsStable<Row extends Record<string, unknown>>(rows: readonly Row[], keys: ReadonlyArray<SortKey<Row>>, idKey: keyof Row & string): Row[] {
   return [...rows].sort((left, right) => {
     for (const { key, direction } of keys) {
-      const order = compareValues(left[key] as Comparable, right[key] as Comparable);
-      if (order !== 0) return direction === 'asc' ? order : -order;
+      const order = compareWithDirection(left[key] as Comparable, right[key] as Comparable, direction);
+      if (order !== 0) return order;
     }
-    return compareValues(left[idKey] as Comparable, right[idKey] as Comparable);
+    return compareWithDirection(left[idKey] as Comparable, right[idKey] as Comparable, 'asc');
   });
 }
 

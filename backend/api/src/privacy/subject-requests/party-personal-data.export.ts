@@ -33,7 +33,9 @@ import type {
  *
  * FIX-O11D (REQ-F5-121): seção `serviceOrders` — as ordens de serviço em que a pessoa é a cliente (dados, itens, checklist, aceite
  * e a referência das fotos e do traço da assinatura; nunca o caminho do arquivo). Depois da anonimização a OS continua (guarda),
- * com o aceite anonimizado; fotos e traço continuam guardados até a decisão da PEND-88.
+ * com o aceite anonimizado. FIX-PEND-88 (decisão da dona de 22/12/2026; CDC art. 27; LGPD art. 7º, VI e art. 16): fotos e traço ficam
+ * guardados 5 anos depois do fechamento da OS, mesmo depois da anonimização, e são apagados no fim do prazo (rotina `expurgo-midia-os`);
+ * a lista continua mostrando a referência, com `purgedAt` = quando o arquivo foi apagado.
  */
 export const PERSONAL_DATA_EXPORT_FORMAT = 'dz23.lgpd.titular.v1';
 
@@ -79,7 +81,8 @@ export const PERSONAL_DATA_EXPORT_NOTICE = 'Dados pessoais do titular guardados 
   + 'O XML e o PDF de cada nota saem sob pedido, pelo arquivo fiscal (a lista traz o identificador de cada arquivo). '
   // FIX-O11D: as ordens de serviço.
   + 'Ordens de serviço: os dados da OS, o aceite e a lista das fotos e do traço da assinatura (só a referência de cada arquivo, que sai sob pedido) '
-  + 'ficam guardados pelo prazo da classe ordem de serviço (prazo ainda em validação); depois da anonimização o aceite fica com o rótulo no lugar do nome. '
+  + 'ficam guardados por 5 anos depois do fechamento da OS (CDC art. 27; LGPD art. 7º, VI e art. 16), mesmo depois da anonimização, '
+  + 'em que o aceite fica com o rótulo no lugar do nome; no fim do prazo o arquivo das fotos e do traço é apagado e a lista mostra quando. '
   + 'A trilha de auditoria aparece só como contagem.';
 
 export function buildPartyPersonalDataExport(source: PartyPersonalDataSource, now: Date): PartyPersonalDataExport {

@@ -177708,16 +177708,12 @@
             }
           },
           "403": {
-            "description": "403: O perfil não abre nenhum relatório da biblioteca (ou não vê nenhuma métrica), o acesso à fonte é restrito (só os seus ou escopo de centro/conta numa fonte da empresa inteira), ou a empresa pedida não é a da sessão",
+            "description": "Lista filtrada pelo perfil de acesso: perfil sem acesso recebe a lista vazia (ou sem os itens que não vê); o 403 vale quando a rota recusa a ação pedida (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "403: O perfil não abre nenhum relatório da biblioteca (ou não vê nenhuma métrica), o acesso à fonte é restrito (só os seus ou escopo de centro/conta numa fonte da empresa inteira), ou a empresa pedida não é a da sessão",
+                  "description": "Lista filtrada pelo perfil de acesso: perfil sem acesso recebe a lista vazia (ou sem os itens que não vê); o 403 vale quando a rota recusa a ação pedida (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
                   "type": "object",
-                  "required": [
-                    "success",
-                    "error"
-                  ],
                   "properties": {
                     "success": {
                       "type": "boolean",
@@ -177734,24 +177730,20 @@
                         "code",
                         "message"
                       ],
-                      "additionalProperties": true,
                       "properties": {
                         "code": {
                           "type": "string",
                           "enum": [
                             "ACCESS_ACTION_DENIED",
                             "ACCESS_OWN_ONLY",
-                            "ACCESS_SCOPE_DENIED",
-                            "AUTH_PERMISSION_DENIED",
-                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                            "ACCESS_SCOPE_DENIED"
                           ]
                         },
                         "message": {
                           "type": "string"
                         },
                         "details": {
-                          "type": "object",
-                          "additionalProperties": true
+                          "type": "object"
                         }
                       }
                     },

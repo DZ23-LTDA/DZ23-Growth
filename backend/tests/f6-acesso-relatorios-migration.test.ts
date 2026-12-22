@@ -4,7 +4,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
+import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
+import { presetGrantRowsBeforeFixPend89 } from './helpers/access-matrix-history.js';
 
 /*
  * F6-A1: migração 20261221000100_f6_acesso_relatorios.sql (teste estático; o efeito no banco fica em
@@ -66,8 +67,8 @@ function counts(values: string) {
   return [...values.matchAll(/\('(\w+)', (\d+)\)/gu)].map((match) => [match[1], Number(match[2])]);
 }
 
-const currentRows = () => PRESET_PROFILE_KEYS.flatMap((key) => PRESET_PROFILES[key].grants
-  .map((grant) => ({ key, resource: grant.resource, actions: [...grant.actions], ownOnly: grant.ownOnly })));
+// FIX-PEND-89: a 20261222000300 mudou service_orders do atendente depois desta migração (imutável); a matriz dela é a de antes.
+const currentRows = () => presetGrantRowsBeforeFixPend89(ACCESS_RESOURCES);
 const currentCounts = () => PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].grants.length]);
 const functionOf = (source: string) => block(source, `CREATE OR REPLACE FUNCTION ${signature}`, '$provision$;');
 const bodyOf = (source: string) => {

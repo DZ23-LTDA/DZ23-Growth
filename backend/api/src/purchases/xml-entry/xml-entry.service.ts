@@ -11,10 +11,12 @@ import { isConcurrencyFailure } from '../purchases.errors.js';
 import { NO_BLIND_SCOPE, purchaseBlindScope } from '../purchase-blind-count.js';
 import { DEFAULT_FACTOR4, orderLineFor, suggestMatch } from './item-matching.js';
 import { readNfeItems } from './xml-items.js';
-import { buildXmlLines, xmlItemCosts, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
+import { buildXmlLines, xmlItemCosts, xmlItemCredits, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
+import { NO_ACQUISITION_CREDIT, acquisitionCreditRules } from '../../../../shared/src/acquisition-credits.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 import { XmlEntryConflict } from './xml-entry.repository.js';
 
+import type { AcquisitionCreditRules, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { OpenManualReceiptStore } from '../payables/open-manual-receipts.js';
 import type { BlindScope } from '../purchase-blind-count.js';
@@ -108,8 +110,13 @@ export interface XmlEntryPreviewLine {
   otherCents?: number | null;
   ipiCents?: number;
   icmsStCents?: number;
-  /** Custo de aquisição INFORMADO (do XML, rateado): entra no hash. */
+  /** Custo de aquisição INFORMADO (do XML, rateado, já sem o crédito recuperável): entra no hash. */
   costCents?: number;
+  /**
+   * FIX-PEND-78 (CPC 16): crédito recuperável do ITEM da nota abatido do custo pelo regime (`acquisitionCredit`), em centavos do XML;
+   * item com lotes repete o valor do item em cada linha (o custo de cada lote já vem repartido). Só para quem vê custo.
+   */
+  recoverableCredits?: RecoverableCredits;
   /**
    * Custo médio da empresa depois da entrada, ESTIMADO na posição de agora (fora do hash, R-F5-04). FIX-O14A (R3-M-02): ausente
    * quando o produto está em contagem cega e quem pede não aprova inventário (`blindCount: true`).
@@ -126,7 +133,13 @@ export interface XmlEntryPreview {
   receiptId: string;
   lines: XmlEntryPreviewLine[];
   header?: Pick<XmlHeader, 'freightCents' | 'insuranceCents' | 'otherCents' | 'discountCents' | 'totalCents'>;
-  totals?: { goodsCents: number; totalCostCents: number };
+  /** `recoverableCreditCents` (FIX-PEND-78): Σ dos créditos abatidos dos itens que entram (vNF − Σ custos quando todos entram). */
+  totals?: { goodsCents: number; totalCostCents: number; recoverableCreditCents: number };
+  /**
+   * FIX-PEND-78 (CPC 16): o regime do perfil fiscal do estabelecimento que recebeu a nota e o que ele abate do custo (IPI e ICMS-ST
+   * nunca). Sem perfil na data → nada é abatido (`reason: 'sem_perfil_fiscal'`).
+   */
+  acquisitionCredit: AcquisitionCreditRules;
   /** Itens sem produto (sem vínculo, GTIN nem código): bloqueiam a confirmação. */
   unmatchedItems: number[];
   divergences: Array<Omit<Divergence, 'acceptedAt' | 'acceptedBy'>>;
@@ -203,7 +216,16 @@ type Prepared = {
   previewHash: string;
   /** JUNCAO-O13: só na prévia (aviso; vazio na confirmação). */
   inReview: { visible: XmlEntryPreview['manualReceiptsInReview']; hidden: number };
+  /** FIX-PEND-78: as regras do regime e o crédito recuperável de cada item (centavos do XML). */
+  creditRules: AcquisitionCreditRules;
+  credits: Map<number, RecoverableCredits>;
 };
+
+/** FIX-PEND-78: Σ dos créditos abatidos dos itens que viram linha (item sem produto não entra nem abate). */
+function enteringCreditCents(prepared: Pick<Prepared, 'lines' | 'credits'>): number {
+  const entering = new Set(prepared.lines.map((line) => line.xmlItemNumber));
+  return [...entering].reduce((sum, itemNumber) => sum + (prepared.credits.get(itemNumber)?.totalCents ?? 0), 0);
+}
 
 const invalid = (message: string, details?: Record<string, unknown>) => new PurchaseXmlError('PURCHASE_XML_REQUEST_INVALID', message, details);
 
@@ -272,7 +294,8 @@ function assertEnterable(document: ReceivedDocumentSnapshot): void {
 }
 
 const scopeOf = (scope: PurchaseScope): PurchaseScope => ({ tenantId: scope.tenantId, companyId: scope.companyId });
-const COST_FIELDS = ['productCents', 'discountCents', 'freightCents', 'insuranceCents', 'otherCents', 'ipiCents', 'icmsStCents', 'costCents', 'estimatedAverageCost'] as const;
+const COST_FIELDS = ['productCents', 'discountCents', 'freightCents', 'insuranceCents', 'otherCents', 'ipiCents', 'icmsStCents', 'costCents', 'estimatedAverageCost',
+  'recoverableCredits'] as const;
 
 export class PurchaseXmlEntryService<Tx = unknown> {
   private readonly newId: () => string;
@@ -396,6 +419,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
           freightCents: item.freightCents, insuranceCents: item.insuranceCents, otherCents: item.otherCents,
           ipiCents: line?.ipiCents ?? item.ipiCents, icmsStCents: line?.icmsStCents ?? item.icmsStCents,
           ...(line ? { costCents: line.costCents, estimatedAverageCost: estimates.get(line.id) ?? '0.0000' } : {}),
+          recoverableCredits: { ...prepared.credits.get(item.itemNumber)! },
         };
         if (!costVisible) for (const field of COST_FIELDS) delete row[field];
         // FIX-O14A (R3-M-02): (V + c) / (Q + q) com o custo médio atual deixaria achar Q — o produto em contagem cega sai sem o estimado.
@@ -418,8 +442,10 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       ...(costVisible ? {
         header: { freightCents: prepared.header.freightCents, insuranceCents: prepared.header.insuranceCents, otherCents: prepared.header.otherCents,
           discountCents: prepared.header.discountCents, totalCents: prepared.header.totalCents },
-        totals: { goodsCents: prepared.lines.reduce((sum, line) => sum + line.productCents, 0), totalCostCents: prepared.lines.reduce((sum, line) => sum + line.costCents, 0) },
+        totals: { goodsCents: prepared.lines.reduce((sum, line) => sum + line.productCents, 0), totalCostCents: prepared.lines.reduce((sum, line) => sum + line.costCents, 0),
+          recoverableCreditCents: enteringCreditCents(prepared) },
       } : {}),
+      acquisitionCredit: { ...prepared.creditRules, abates: { ...prepared.creditRules.abates } },
       unmatchedItems: prepared.unmatched,
       divergences: prepared.divergences.map(({ acceptedAt: _at, acceptedBy: _by, ...rest }) => rest),
       pendingDivergenceIds,
@@ -466,7 +492,10 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     const known = new Set(parsed.items.map((item) => item.itemNumber));
     const strange = choicesIn.find((choice) => !known.has(choice.xmlItem));
     if (strange) throw new PurchaseXmlError('PURCHASE_XML_CHOICE_INVALID', `O item ${strange.xmlItem} não existe nesta nota.`, { xmlItem: strange.xmlItem });
-    const costs = xmlItemCosts(parsed.items, parsed.header);
+    // FIX-PEND-78 (CPC 16): o crédito recuperável pelo regime do estabelecimento que recebeu a nota (lido na leitura 1).
+    const creditRules = acquisitionCreditRules(document.acquisitionCredit ?? NO_ACQUISITION_CREDIT);
+    const credits = xmlItemCredits(parsed.items, creditRules);
+    const costs = xmlItemCosts(parsed.items, parsed.header, creditRules);
 
     /* leitura 2: pedido, fornecedor, depósito, vínculos, catálogo, regras de lote e posição do estoque */
     const receipts = this.backend.receipts;
@@ -554,7 +583,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       const blind = mode === 'preview' ? await purchaseBlindScope(tx, ctx, receipts.backend.blindCounts) : NO_BLIND_SCOPE;
       return {
         document, xmlSha256: document.xmlFile!.sha256, items: parsed.items, header: parsed.header, supplier, order, location, receiptId, suggestions, choices, lines,
-        unmatched, lotMissing, divergences, positions, previewHash, inReview, blind,
+        unmatched, lotMissing, divergences, positions, previewHash, inReview, blind, creditRules, credits,
       };
     });
   }
@@ -633,7 +662,10 @@ export class PurchaseXmlEntryService<Tx = unknown> {
         await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.xml_entry.confirm', resource: 'purchase_xml_entries', recordId: entryId,
           summary: `Entrada por XML da nota recebida ${document.accessKey}: ${prepared.lines.length} item(ns) no estoque pelo recebimento ${confirmed.receipt.id}`,
           after: { receivedFiscalDocumentId: document.id, accessKey: document.accessKey, receiptId: confirmed.receipt.id, purchaseOrderId: prepared.order?.id ?? null,
-            supplierPartyId: prepared.supplier.partyId, lines: prepared.lines.length, payableDocumentId: confirmed.receipt.payableDocumentId, savedLinks } }, auditTx);
+            supplierPartyId: prepared.supplier.partyId, lines: prepared.lines.length, payableDocumentId: confirmed.receipt.payableDocumentId, savedLinks,
+            // FIX-PEND-78 (CPC 16): o regime usado e o crédito abatido do custo ficam na trilha (o custo gravado já vem líquido).
+            acquisitionCredit: { regime: prepared.creditRules.regime, reason: prepared.creditRules.reason, abates: { ...prepared.creditRules.abates },
+              recoverableCreditCents: enteringCreditCents(prepared) } } }, auditTx);
         for (const link of savedLinks) {
           await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.supplier_link.save', resource: 'purchase_supplier_product_links', recordId: prepared.supplier.partyId,
             summary: `Vínculo do item ${link.xmlItem} da nota salvo (versão ${link.version})`, after: { xmlItem: link.xmlItem, version: link.version } }, auditTx);

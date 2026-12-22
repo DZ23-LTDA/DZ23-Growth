@@ -74,6 +74,9 @@ const E400 = errorEnvelope(400, ['REPORT_PAGE_INVALID', 'REPORT_QUERY_INVALID'],
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil não abre nenhum relatório da biblioteca (ou não vê nenhuma métrica), o acesso à fonte é restrito (só os seus ou escopo de centro/conta numa fonte da empresa inteira), ou a empresa pedida não é a da sessão');
+/** FIX-F6-W2: a LISTA não recusa o perfil sem relatório (devolve lista vazia); o 403 dela é só o do RBAC e o da empresa. */
+const E403_LIST = errorEnvelope(403, ['AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
+  'Sem a permissão de leitura de dados da empresa, ou a empresa pedida não é a da sessão (sem relatório que o perfil possa abrir, a resposta é 200 com a lista vazia)');
 const E404 = errorEnvelope(404, ['REPORT_NOT_FOUND', 'REPORT_METRIC_NOT_FOUND'], 'Relatório ou métrica desconhecidos, sem acesso para o perfil ou de módulo desligado (a mesma resposta)');
 const E422 = errorEnvelope(422, ['REPORT_PERIOD_INVALID', 'REPORT_PERIOD_TOO_LONG'], 'Período impossível (data que não existe, início depois do fim) ou longo demais (366 dias por dia ou semana; 24 meses por mês)');
 const E503 = errorEnvelope(503, ['REPORT_TIMEOUT'], 'O relatório demorou demais: escolha um período menor ou menos filtros');
@@ -88,7 +91,7 @@ const schemas = {
   list: {
     tags, security, summary: 'Biblioteca de relatórios',
     description: 'Os relatórios que a pessoa pode abrir (o acesso da fonte de cada um) e cujo módulo está ligado na empresa; perfil sem nenhum → lista vazia. Itens: { key, title, module }.',
-    response: { 200: ok('Relatórios disponíveis'), 401: E401, 403: E403 },
+    response: { 200: ok('Relatórios disponíveis'), 401: E401, 403: E403_LIST },
   },
   run: {
     tags, security, params: keyParams, summary: 'Executa um relatório da biblioteca',

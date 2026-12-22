@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
-import { ADDED_IN_F5J2FIX, presetGrantRowsAtF5A1, presetGrantRowsBeforeF6 } from './helpers/access-matrix-history.js';
+import { ADDED_IN_F5J2FIX, presetGrantRowsAtF5A1, presetGrantRowsBeforeF6, presetGrantRowsBeforeFixPend89 } from './helpers/access-matrix-history.js';
 import { runDownStatementByStatement } from './helpers/f5-down-transacao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -47,6 +47,10 @@ const f5a1Sql = read(new URL('20261213000100_f5_recursos_de_acesso.sql', scripts
 // desta e o up depois (ordem do runbook).
 const f6AccessUpSql = read(new URL('20261221000100_f6_acesso_relatorios.sql', scriptsDir));
 const f6AccessDownSql = read(new URL('down/20261221000100_f6_acesso_relatorios.sql', scriptsDir));
+// FIX-PEND-89: a 20261222000300 (depois da F6-A1) dá service_orders [view, edit] ao atendente. No ciclo, o down dela roda antes
+// do da F6-A1 e o up depois do up da F6-A1.
+const fixPend89UpSql = read(new URL('20261222000300_fix_pend_89_atendente_agenda_os.sql', scriptsDir));
+const fixPend89DownSql = read(new URL('down/20261222000300_fix_pend_89_atendente_agenda_os.sql', scriptsDir));
 const f5a1Body = f5a1Sql.slice(f5a1Sql.indexOf('AS $provision$') + 'AS $provision$'.length, f5a1Sql.indexOf('$provision$;', f5a1Sql.indexOf('AS $provision$')));
 
 type PgError = { code?: string; message?: string };
@@ -60,6 +64,9 @@ const f5a1Matrix = (): GrantRow[] => sortRows(presetGrantRowsAtF5A1(ACCESS_RESOU
   .map((row) => ({ preset_key: row.key, resource: row.resource, actions: [...row.actions], own_only: row.ownOnly })));
 /** F6-A1: a matriz como a 20261213001300 deixou (antes da troca de reports do financeiro e do contador). */
 const beforeF6Matrix = (): GrantRow[] => sortRows(presetGrantRowsBeforeF6(ACCESS_RESOURCES)
+  .map((row) => ({ preset_key: row.key, resource: row.resource, actions: [...row.actions], own_only: row.ownOnly })));
+/** FIX-PEND-89: a matriz como a 20261221000100 (F6-A1) deixou (antes do Editar das OS no atendente). */
+const beforeFixPend89Matrix = (): GrantRow[] => sortRows(presetGrantRowsBeforeFixPend89(ACCESS_RESOURCES)
   .map((row) => ({ preset_key: row.key, resource: row.resource, actions: [...row.actions], own_only: row.ownOnly })));
 const withoutAdded = (rows: GrantRow[]) => rows.filter((row) => !ADDED_IN_F5J2FIX.some((added) => added.key === row.preset_key && added.resource === row.resource));
 
@@ -159,9 +166,15 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
 
   /**
    * Deixa a empresa como a F5-A1 deixou: os 11 perfis prontos sem products no operador de caixa, no técnico e no estoquista
-   * (F6-A1: e com reports [view] sem "só os seus" no financeiro e no contador, como antes da 20261221000100).
+   * (F6-A1: e com reports [view] sem "só os seus" no financeiro e no contador, como antes da 20261221000100; FIX-PEND-89: e com
+   * service_orders [view] no atendente, como antes da 20261222000300).
    */
   async function asLeftByF5A1(companyId: string): Promise<void> {
+    await admin.query(
+      `UPDATE access_profile_grants AS g SET actions = ARRAY['view'], own_only = false FROM access_profiles AS p
+        WHERE g.profile_id = p.id AND p.company_id = $1 AND p.is_system AND p.preset_key = 'atendente' AND g.resource = 'service_orders'`,
+      [companyId],
+    );
     await admin.query(
       `UPDATE access_profile_grants AS g SET actions = ARRAY['view'], own_only = false FROM access_profiles AS p
         WHERE g.profile_id = p.id AND p.company_id = $1 AND p.is_system AND p.preset_key IN ('financeiro', 'contador') AND g.resource = 'reports'`,
@@ -225,6 +238,8 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
       // Só as três concessões entram; tudo o mais fica exatamente como estava.
       expect(withoutAdded(after)).toEqual(f5a1Matrix());
       await admin.query(f6AccessUpSql);
+      expect(await matrix(companies.legacy)).toEqual(beforeFixPend89Matrix());
+      await admin.query(fixPend89UpSql);
       expect(await matrix(companies.legacy)).toEqual(currentMatrix());
       const own = await admin.query<{ resource: string; actions: string[]; own_only: boolean }>(
         'SELECT resource, actions, own_only FROM access_profile_grants WHERE profile_id = $1', [custom],
@@ -313,6 +328,8 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
       // empresa "legacy" ficou montada à mão no quadro da F5-A1 (estado que nenhuma migração real deixa depois da F5-J2-FIX)
       // e sai nesta transação (desfeita no fim).
       await admin.query('DELETE FROM access_profiles WHERE company_id = $1', [companies.legacy]);
+      await admin.query(fixPend89DownSql);
+      expect(await matrix(companies.a)).toEqual(beforeFixPend89Matrix());
       await admin.query(f6AccessDownSql);
       expect(await matrix(companies.a)).toEqual(beforeF6Matrix());
       await admin.query(downSql);
@@ -333,6 +350,9 @@ describeWithDatabase('F5-J2-FIX: operador de caixa, técnico e estoquista pronto
       expect(await matrix(companies.a)).toEqual(beforeF6Matrix());
       expect(await matrix(companies.b)).toEqual(beforeF6Matrix());
       await admin.query(f6AccessUpSql);
+      expect(await matrix(companies.a)).toEqual(beforeFixPend89Matrix());
+      expect(await matrix(companies.b)).toEqual(beforeFixPend89Matrix());
+      await admin.query(fixPend89UpSql);
       expect(await matrix(companies.a)).toEqual(currentMatrix());
       expect(await matrix(companies.b)).toEqual(currentMatrix());
       expect(await functionSource()).toContain("('tecnico', 'products', ARRAY['view']::text[], false)");

@@ -1,4 +1,9 @@
+import { CMV_METRICS } from './metrics/cmv.metrics.js';
 import { PURCHASES_METRICS } from './metrics/compras.metrics.js';
+import { CONTRACTS_METRICS } from './metrics/contratos.metrics.js';
+import { INVENTORY_METRICS } from './metrics/estoque.metrics.js';
+import { FINANCE_METRICS } from './metrics/financeiro.metrics.js';
+import { SALES_METRICS } from './metrics/vendas.metrics.js';
 
 import type { MetricDefinition } from '../../../../shared/src/report-metric.types.js';
 
@@ -11,6 +16,11 @@ import type { MetricDefinition } from '../../../../shared/src/report-metric.type
 
 export const METRIC_CATALOG: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([
   ...PURCHASES_METRICS,
+  ...CMV_METRICS,
+  ...CONTRACTS_METRICS,
+  ...FINANCE_METRICS,
+  ...SALES_METRICS,
+  ...INVENTORY_METRICS,
   // cada tarefa entrega a sua linha, ex.: ...PURCHASES_METRICS,
 ]);
 

@@ -7,7 +7,7 @@ import { normalizedUnitIds } from './read-transaction.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
-import type { EffectiveAccess } from '../../access-control/access.types.js';
+import type { AccessAction, AccessResource, EffectiveAccess } from '../../access-control/access.types.js';
 import type { DatabaseService } from '../../database/database.service.js';
 import type { TitleVisibility } from '../../finance/ledger/ledger.types.js';
 import type { ReportRunContext } from '../types.js';
@@ -65,6 +65,20 @@ export function reportScopeOf(input: ReportScopeInput): ReportScope {
     },
     access: input.access,
   };
+}
+
+/**
+ * FIX-F6-W2: a pessoa só vê os PRÓPRIOS registros da fonte ("só os seus")? Decide pelas concessões da ação, como o
+ * `decideAccess` (basta uma concessão sem "só os seus"; o dono da empresa vê tudo) — e NÃO por um registro vazio que
+ * reprova, que confunde dono com escopo de conta/centro de custo. Sem nenhuma concessão da ação → `true` (falha fechada:
+ * nunca "vê tudo"; o acesso ao relatório já foi recusado antes).
+ */
+export function reportOwnOnly(access: EffectiveAccess, resource: AccessResource, action: AccessAction = 'view'): boolean {
+  if (access?.isOwner === true) return false;
+  const grants = Array.isArray(access?.grants)
+    ? access.grants.filter((grant) => grant.resource === resource && Array.isArray(grant.actions) && grant.actions.includes(action))
+    : [];
+  return grants.length === 0 || grants.every((grant) => grant.ownOnly === true);
 }
 
 export type ReportSession = { scope: { tenantId: string; companyId: string }; actorId: string };

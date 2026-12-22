@@ -41,6 +41,11 @@ const downSql = read(new URL(`down/${NAME}`, scriptsDir));
 const f5Sql = read(new URL('20261213001300_f5_catalogo_caixa_tecnico.sql', scriptsDir));
 const f5Body = f5Sql.slice(f5Sql.indexOf('AS $provision$') + 'AS $provision$'.length, f5Sql.indexOf('$provision$;', f5Sql.indexOf('AS $provision$')));
 const DOWN_MARKER = "SELECT pg_catalog.set_config('dz23.f6_down_xid', pg_catalog.txid_current()::text, true);";
+// FIX-PEND-89: a 20261222000300 (seguinte) dá service_orders [view, edit] ao atendente pronto. No ciclo, o down dela roda ANTES do
+// down da F6-A1 e o up dela DEPOIS do up da F6-A1 (ordem do runbook).
+const FIX_PEND_89 = '20261222000300_fix_pend_89_atendente_agenda_os.sql';
+const fixPend89UpSql = read(new URL(FIX_PEND_89, scriptsDir));
+const fixPend89DownSql = read(new URL(`down/${FIX_PEND_89}`, scriptsDir));
 
 type PgError = { code?: string; message?: string };
 type GrantRow = { preset_key: string; resource: string; actions: string[]; own_only: boolean };
@@ -52,8 +57,11 @@ const sortRows = (rows: GrantRow[]) => [...rows]
   .sort((left, right) => left.preset_key.localeCompare(right.preset_key) || left.resource.localeCompare(right.resource));
 const currentMatrix = (): GrantRow[] => sortRows(PRESET_PROFILE_KEYS.flatMap((key) => PRESET_PROFILES[key].grants
   .map((grant) => ({ preset_key: key, resource: grant.resource, actions: [...grant.actions], own_only: grant.ownOnly }))));
-/** A matriz como a F5 (20261213001300) deixou: a atual com reports [view] sem "só os seus" no financeiro e no contador. */
-const f5Matrix = (): GrantRow[] => currentMatrix().map((row) => (isChanged(row) ? { ...row, actions: ['view'], own_only: false } : row));
+const isFixPend89 = (row: { preset_key: string; resource: string }) => row.preset_key === 'atendente' && row.resource === 'service_orders';
+/** A matriz como a F6-A1 (20261221000100) deixou: a atual com service_orders [view] no atendente (antes da FIX-PEND-89). */
+const a1Matrix = (): GrantRow[] => currentMatrix().map((row) => (isFixPend89(row) ? { ...row, actions: ['view'], own_only: false } : row));
+/** A matriz como a F5 (20261213001300) deixou: a da F6-A1 com reports [view] sem "só os seus" no financeiro e no contador. */
+const f5Matrix = (): GrantRow[] => a1Matrix().map((row) => (isChanged(row) ? { ...row, actions: ['view'], own_only: false } : row));
 
 describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (Postgres real)', () => {
   const admin = new Client({ connectionString: migrationUrl });
@@ -141,8 +149,14 @@ describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (P
     return Number(rows[0]!.total);
   }
 
-  /** Deixa a empresa como a F5 deixou: financeiro e contador prontos com reports [view] sem "só os seus". */
+  /** Deixa a empresa como a F5 deixou: financeiro e contador prontos com reports [view] sem "só os seus" (e, FIX-PEND-89, o atendente com service_orders [view]). */
   async function asLeftByF5(companyId: string): Promise<void> {
+    await admin.query(
+      `UPDATE access_profile_grants AS g SET actions = ARRAY['view'], own_only = false
+         FROM access_profiles AS p
+        WHERE g.profile_id = p.id AND p.company_id = $1 AND p.is_system AND p.preset_key = 'atendente' AND g.resource = 'service_orders'`,
+      [companyId],
+    );
     await admin.query(
       `UPDATE access_profile_grants AS g SET actions = ARRAY['view'], own_only = false
          FROM access_profiles AS p
@@ -214,7 +228,8 @@ describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (P
       await admin.query(upSql);
       await admin.query(upSql);
       const after = await matrix(companies.legacy);
-      expect(after).toEqual(currentMatrix());
+      // FIX-PEND-89: a F6-A1 sozinha leva à matriz de antes da FIX-PEND-89 (o atendente continua só vendo as OS).
+      expect(after).toEqual(a1Matrix());
       // Só as duas concessões mudam; tudo o mais fica exatamente como estava.
       expect(after.filter((row) => !isChanged(row))).toEqual(f5Matrix().filter((row) => !isChanged(row)));
       const own = await admin.query<{ resource: string; actions: string[]; own_only: boolean }>(
@@ -265,6 +280,9 @@ describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (P
     await admin.query('BEGIN');
     try {
       await setAsideForeignPresets();
+      // FIX-PEND-89: o down da 20261222000300 (seguinte) roda antes.
+      await admin.query(fixPend89DownSql);
+      expect(await matrix(companies.a)).toEqual(a1Matrix());
       await admin.query(downSql);
       expect(await matrix(companies.a)).toEqual(f5Matrix());
       expect(await functionSource()).toBe(f5Body);
@@ -277,11 +295,15 @@ describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (P
       expect(await matrix(companies.b)).toEqual(f5Matrix());
 
       await admin.query(upSql);
-      expect(await matrix(companies.a)).toEqual(currentMatrix());
-      expect(await matrix(companies.b)).toEqual(currentMatrix());
+      expect(await matrix(companies.a)).toEqual(a1Matrix());
+      expect(await matrix(companies.b)).toEqual(a1Matrix());
       expect(await functionSource()).toContain("('financeiro', 'reports', ARRAY['view', 'create', 'edit', 'delete']::text[], true)");
       expect(await functionSource()).toContain("('contador', 'reports', ARRAY['view', 'create', 'edit', 'delete']::text[], true)");
       expect(await ownGrants()).toEqual([{ resource: 'reports', actions: PROPRIOS, own_only: true }]);
+      // FIX-PEND-89: o up da 20261222000300 devolve a matriz atual.
+      await admin.query(fixPend89UpSql);
+      expect(await matrix(companies.a)).toEqual(currentMatrix());
+      expect(await matrix(companies.b)).toEqual(currentMatrix());
     } finally {
       await admin.query('ROLLBACK');
     }

@@ -43,7 +43,8 @@ describe('F5-C3: prévia e confirmação da entrada por XML', () => {
       [2, 'codigo_fornecedor', P.productB, 4_000, 1498],
       [3, 'codigo_fornecedor', P.productC, 3_000, 322],
     ]);
-    expect(preview.totals).toEqual({ goodsCents: 4133, totalCostCents: 4570 });
+    // FIX-PEND-78: sem perfil fiscal na nota em memória → nada abatido (crédito 0; custo = vNF).
+    expect(preview.totals).toEqual({ goodsCents: 4133, totalCostCents: 4570, recoverableCreditCents: 0 });
     expect(preview).toMatchObject({ unmatchedItems: [], divergences: [], readyToConfirm: true, costVisible: true, payable: { existingDocumentId: null, willCreate: true } });
 
     const result = await f.xmlEntries.confirm(who, { receivedDocumentId: XP.docThree, locationId: P.location, previewHash: preview.previewHash, idempotencyKey: newKey('xml') });

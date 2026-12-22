@@ -66,6 +66,12 @@ import {
  *   empresa é aberto pelo serviço da F6 sem passar o dono como registro.
  * Presets (decisão 14; PEND-95 aceita): dono e administrador tudo; financeiro e contador view/create/edit/delete só os seus;
  * somente_leitura view; os demais sem reports.
+ *
+ * FIX-PEND-89 (decisão da dona delegada ao coordenador em 22/12/2026): o atendente pronto passa a AGENDAR a OS. Agendar
+ * (POST /api/service-orders/:id/schedule) exige service_orders.edit + calendar.create; o atendente já criava na agenda da
+ * empresa inteira e ganha service_orders [view, edit] SEM "só os seus" (não há ação "agendar"; o "só os seus" das OS é
+ * técnico OU vendedor). O Editar das OS também libera o resto da execução (ver o README da FIX-PEND-89). O técnico não
+ * muda (agenda só editar: não agenda). A 20261222000300 grava e recria a função de provisionamento com a matriz inteira.
  */
 export type PresetProfile = {
   readonly name: string;
@@ -180,8 +186,9 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['sales', VIEW],
     // F2-A2: recebe e registra pedidos do titular (LGPD).
     ['privacy_requests', VIEW_CREATE],
-    // F5-A1: vê as OS (para informar o cliente).
-    ['service_orders', VIEW],
+    // F5-A1: vê as OS (para informar o cliente). FIX-PEND-89 (20261222000300): Editar, para AGENDAR a OS (agendar exige
+    // service_orders.edit + calendar.create). Sem "só os seus": o das OS é técnico OU vendedor, e o atendente não é nenhum.
+    ['service_orders', VIEW_EDIT],
   ]),
   contador: preset('Contador', false, [
     ['finance_receivables', VIEW],

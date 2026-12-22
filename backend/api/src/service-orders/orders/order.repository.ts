@@ -120,7 +120,8 @@ export interface AttachmentRow {
   mimeType: ServiceOrderPhotoMimeType;
   sha256: string;
   sizeBytes: number;
-  objectKey: string;
+  /** FIX-PEND-88: nulo depois do expurgo ao fim da guarda (5 anos depois do fechamento da OS): o arquivo não existe mais. */
+  objectKey: string | null;
   createdBy: string;
   createdAt: string;
   removedAt: string | null;
@@ -305,7 +306,7 @@ type ItemDbRow = {
 };
 
 type AttachmentDbRow = {
-  id: string; service_order_id: string; kind: string; mime_type: string; sha256: string; size_bytes: string; object_key: string; created_by: string;
+  id: string; service_order_id: string; kind: string; mime_type: string; sha256: string; size_bytes: string; object_key: string | null; created_by: string;
   created_at: string; removed_at: string | null; removed_by: string | null;
 };
 

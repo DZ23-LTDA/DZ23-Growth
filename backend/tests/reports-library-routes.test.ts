@@ -149,7 +149,7 @@ describe('F6-B2: fragmento de acesso e lista da biblioteca', () => {
   });
 
   it('a biblioteca real só tem os relatórios da Parte C que entraram pela junção (JUNCAO-W2: compras) e a lista de teste passa na conferência', async () => {
-    expect(REPORTS_LIBRARY.map((report) => report.key)).toEqual(['compras']);
+    expect(REPORTS_LIBRARY.map((report) => report.key)).toEqual(['compras', 'cmv', 'contratos', 'dre_gerencial', 'fluxo_caixa', 'vendas', 'estoque']);
     expect(Object.isFrozen(REPORTS_LIBRARY)).toBe(true);
     const { app } = await buildFixture();
     await expect(registerReportsLibraryRoutes(app, { reports: [REPORTS[0]!, REPORTS[0]!] })).rejects.toThrow('REPORT_LIBRARY_DUPLICATE');

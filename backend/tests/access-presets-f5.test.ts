@@ -72,7 +72,9 @@ const EXPECTED_F5: Readonly<Record<PresetProfileKey, Expected>> = {
   atendente: {
     // R-F5-05 (coordenador): remarca e cancela horário como na F4.
     calendar: { actions: ['view', 'create', 'edit'] },
-    service_orders: { actions: ['view'] },
+    // FIX-PEND-89 (decisão da dona, 22/12/2026; migração 20261222000300): Editar as OS para AGENDAR (agendar exige editar a OS
+    // e criar na agenda). Na F5-A1 era só ver (CHANGED_IN_FIX_PEND_89 no histórico).
+    service_orders: { actions: ['view', 'edit'] },
   },
   contador: {
     purchases: { actions: ['view'] },
@@ -203,9 +205,9 @@ describe('F5-A1: ordens de serviço e presets de caixa, técnico e estoquista', 
     expect(grant('estoquista', 'purchases')?.actions).not.toContain('approve');
   });
 
-  it('atendente edita a agenda (remarca e cancela, R-F5-05) e só vê as OS', () => {
+  it('atendente edita a agenda (remarca e cancela, R-F5-05) e, desde a FIX-PEND-89, edita as OS para agendá-las (sem abrir, cancelar nem faturar)', () => {
     expect(grant('atendente', 'calendar')).toEqual({ resource: 'calendar', actions: ['view', 'create', 'edit'], ownOnly: false });
-    expect(grant('atendente', 'service_orders')).toEqual({ resource: 'service_orders', actions: ['view'], ownOnly: false });
+    expect(grant('atendente', 'service_orders')).toEqual({ resource: 'service_orders', actions: ['view', 'edit'], ownOnly: false });
   });
 
   it('R-F5-06: vendedor abre, vende e fecha só o PRÓPRIO turno (pos ver/criar/editar só os seus), sem cancelar venda nem reabrir', () => {

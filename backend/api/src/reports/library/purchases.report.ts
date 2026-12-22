@@ -6,7 +6,7 @@ import { assertPeriodLimit } from '../../../../shared/src/report-period.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { PURCHASES_METRICS } from '../catalog/metrics/compras.metrics.js';
-import { buildReportResult, reportFiltersSchema } from '../engine/index.js';
+import { buildReportResult, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
 import { postgresPurchasesReader } from './purchases.reader.js';
 
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
@@ -140,9 +140,12 @@ function monthLabel(key: string): string {
   return match ? `${match[2]}/${match[1]}` : key;
 }
 
-/** O usuário vê o próprio recorte? (mesma decisão das listas de compras, `purchases/purchase-access.ts`). */
+/**
+ * O usuário vê o próprio recorte? (mesma decisão das listas de compras, `purchases/purchase-access.ts`). FIX-F6-W2: pelas
+ * concessões (`reportOwnOnly`), não por um registro vazio que reprova.
+ */
 function ownOnlyFor(ctx: ReportRunContext): boolean {
-  return !decideAccess(ctx.actorId, ctx.access, { resource: 'purchases', action: 'view', record: {} }).allowed;
+  return reportOwnOnly(ctx.access, 'purchases');
 }
 
 export function createPurchasesReport(reader: PurchasesReader = postgresPurchasesReader): LibraryReport<PurchasesFilters, PurchasesReportRow> {

@@ -46,6 +46,16 @@ const filterText = (max: number) => z.string().min(1).max(max).refine((value) =>
 /** Presets que a definição aceita (o `personalizado` é o par `from`/`to`). */
 const DEFINITION_PRESETS = PERIOD_PRESETS.filter((preset) => preset !== 'personalizado') as [Exclude<PeriodPreset, 'personalizado'>, ...Array<Exclude<PeriodPreset, 'personalizado'>>];
 
+/**
+ * Comparações que a definição aceita, como tupla para o `z.enum` (FIX-F6-W2: sem cast duplo). É a MESMA lista fechada
+ * de `COMPARISON_MODES`; se uma mudar sem a outra, o módulo não carrega.
+ */
+const DEFINITION_COMPARISONS = ['nenhuma', 'periodo_anterior', 'ano_anterior'] as const satisfies readonly ComparisonMode[];
+if (DEFINITION_COMPARISONS.length !== COMPARISON_MODES.length
+  || !COMPARISON_MODES.every((mode) => (DEFINITION_COMPARISONS as readonly ComparisonMode[]).includes(mode))) {
+  throw new Error('REPORT_DEFINITION_COMPARISONS_DRIFT');
+}
+
 const filterSchema = z.discriminatedUnion('op', [
   z.strictObject({ key: fieldKey, op: z.literal('em_lista'), values: z.array(filterText(DEFINITION_LIMITS.maxValueLength)).min(1).max(DEFINITION_LIMITS.maxListValues) }),
   z.strictObject({ key: fieldKey, op: z.literal('igual'), value: filterText(DEFINITION_LIMITS.maxValueLength) }),
@@ -67,7 +77,7 @@ export const reportDefinitionSchema = z.strictObject({
   filters: z.array(filterSchema).max(DEFINITION_LIMITS.maxFilters).default([]),
   sort: z.array(z.strictObject({ key: fieldKey, direction: z.enum(['asc', 'desc']) })).max(DEFINITION_LIMITS.maxSorts).default([]),
   period: periodSchema,
-  comparison: z.enum(COMPARISON_MODES as unknown as [ComparisonMode, ...ComparisonMode[]]).default('nenhuma'),
+  comparison: z.enum(DEFINITION_COMPARISONS).default('nenhuma'),
 }).superRefine((definition, context) => {
   if (!unique(definition.dimensions)) context.addIssue({ code: 'custom', path: ['dimensions'], message: 'repetida' });
   if (!unique(definition.measures)) context.addIssue({ code: 'custom', path: ['measures'], message: 'repetida' });

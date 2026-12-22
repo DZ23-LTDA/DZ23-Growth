@@ -15,5 +15,5 @@ export { ReportEngineError, assertReportResult, buildReportResult, metricLookupO
 export type { MetricLookup, ReportEngineErrorCode, ReportResultInput } from './report-envelope.js';
 export { assertLibrary, comparisonPeriodOf, reportFiltersSchema, resolveBaseFilters, runReport } from './report-runner.js';
 export type { AnyLibraryReport, ReportBaseFilters, RunReportOptions } from './report-runner.js';
-export { buildReportScope, postgresCompanyTimeZone, reportRunContextOf, reportScopeOf, reportSessionOf } from './report-scope.js';
+export { buildReportScope, postgresCompanyTimeZone, reportOwnOnly, reportRunContextOf, reportScopeOf, reportSessionOf } from './report-scope.js';
 export type { ReportScope, ReportScopeDependencies, ReportScopeInput, ReportSession } from './report-scope.js';

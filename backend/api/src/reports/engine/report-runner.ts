@@ -55,6 +55,30 @@ export function reportFiltersSchema<Shape extends z.ZodRawShape>(shape: Shape) {
 /** Chaves da consulta que o motor lê (o resto vai para os filtros do relatório). `companyId` já foi conferido na sessão. */
 const BASE_KEYS = new Set(['preset', 'from', 'to', 'comparison', 'granularity', 'page', 'pageSize', 'companyId']);
 
+/**
+ * Forma fechada do nome de um filtro de relatório (o nome vem de quem chama a rota): letra, depois letras, dígitos ou `_`,
+ * até 64. Nomes que mexem no protótipo nunca passam, mesmo que caibam na forma (CodeQL js/remote-property-injection).
+ */
+const FILTER_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u;
+const FORBIDDEN_FILTER_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertFilterKey(key: string): void {
+  if (FORBIDDEN_FILTER_KEYS.has(key) || !FILTER_KEY.test(key)) {
+    throw new ReportEngineError('REPORT_QUERY_INVALID', { field: key.slice(0, 64) });
+  }
+}
+
+/** Os filtros próprios do relatório: chave conferida, juntados num `Map` e entregues num objeto sem protótipo. */
+function reportOwnFilters(query: Record<string, unknown>): Record<string, unknown> {
+  const own = new Map<string, unknown>();
+  for (const [key, value] of Object.entries(query)) {
+    if (BASE_KEYS.has(key)) continue;
+    assertFilterKey(key);
+    own.set(key, value);
+  }
+  return Object.assign(Object.create(null) as Record<string, unknown>, Object.fromEntries(own));
+}
+
 function plainQuery(raw: unknown): Record<string, unknown> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
   return { ...(raw as Record<string, unknown>) };
@@ -83,8 +107,7 @@ export function resolveBaseFilters(rawQuery: unknown, today: string, maxPageSize
   const { page, pageSize } = parsePageRequest({ page: query.page, pageSize: query.pageSize }, maxPageSize);
   const period = resolvePeriod({ preset, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) }, today);
   assertPeriodLimit(period, granularity);
-  const rest: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(query)) if (!BASE_KEYS.has(key)) rest[key] = value;
+  const rest = reportOwnFilters(query);
   return { base: { period, comparison, granularity, page, pageSize }, rest };
 }
 

@@ -11,6 +11,7 @@ import {
   type EffectiveAccess,
   type PresetProfileKey,
 } from '../shared/src/access-control.js';
+import { CHANGED_IN_FIX_PEND_89, presetGrantRowsBeforeFixPend89 } from './helpers/access-matrix-history.js';
 
 /*
  * F6-A1: significado das ações de `reports` e presets dos relatórios (plano F6, tarefa A1; decisão 14; PEND-95 aceita
@@ -182,7 +183,10 @@ describe('F6-A1: acesso dos relatórios — significado das ações e presets', 
 
   it('fora de reports de financeiro e contador, a matriz é exatamente a da 20261213001300 (mesma ordem, mesmas contagens)', () => {
     const changed = (row: Row) => row.resource === 'reports' && (row.key === 'financeiro' || row.key === 'contador');
-    const now = currentRows();
+    // FIX-PEND-89 (20261222000300, depois desta): a matriz como a F6-A1 deixou é a atual sem o Editar das OS do atendente.
+    const now: Row[] = presetGrantRowsBeforeFixPend89(ACCESS_RESOURCES);
+    const fixed = (row: Row) => CHANGED_IN_FIX_PEND_89.some((change) => change.key === row.key && change.resource === row.resource);
+    expect(currentRows().filter((row) => !fixed(row))).toEqual(now.filter((row) => !fixed(row)));
     expect(now.map((row) => `${row.key}.${row.resource}`)).toEqual(MATRIZ_F5_SINTETICO.map((row) => `${row.key}.${row.resource}`));
     expect(now.filter((row) => !changed(row))).toEqual(MATRIZ_F5_SINTETICO.filter((row) => !changed(row)));
     expect(now.filter(changed)).toEqual([

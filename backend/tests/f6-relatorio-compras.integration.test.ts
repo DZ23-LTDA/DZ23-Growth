@@ -403,7 +403,12 @@ describeWithDatabase('F6-C1: relatório de compras no PostgreSQL', () => {
       const invalid = await get('/api/reports/library/compras?agruparPor=cliente');
       expect(invalid.statusCode).toBe(400);
       expect(invalid.json().error.code).toBe('REPORT_QUERY_INVALID');
+      // JUNCAO-W3: com a biblioteca real completa, quem só vê vendas abre o relatório "vendas" (C5); pela R-F6-07, sem a
+      // ação na fonte de compras ele recebe o mesmo 404 do inexistente. Quem não abre NENHUM relatório recebe o 403.
       forRequest.mockResolvedValue(access([{ resource: 'sales', actions: ['view'], ownOnly: false }]));
+      const hidden = await get('/api/reports/library/compras');
+      expect(hidden.statusCode).toBe(404);
+      forRequest.mockResolvedValue(access([{ resource: 'calendar', actions: ['view'], ownOnly: false }]));
       const denied = await get('/api/reports/library/compras');
       expect(denied.statusCode).toBe(403);
       expect(denied.json().error.code).toBe('ACCESS_ACTION_DENIED');

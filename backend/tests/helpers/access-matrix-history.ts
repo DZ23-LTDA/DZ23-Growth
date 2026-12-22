@@ -20,6 +20,9 @@ import { ACCESS_RESOURCES, PRESET_PROFILE_KEYS, type AccessResource, type Preset
  * F6-A1: a 20261221000100 troca reports do financeiro e do contador de [view] para [view, create, edit, delete] "só os
  * seus" (CHANGED_IN_F6A1). As migrações de antes (imutáveis) não têm isso: comparam com presetGrantRowsBeforeF6 (e as
  * funções "At*"/"Before*" já descontam a F6).
+ * FIX-PEND-89: a 20261222000300 troca service_orders do atendente de [view] para [view, edit] (CHANGED_IN_FIX_PEND_89). As
+ * migrações de antes (imutáveis, inclusive a 20261221000100) comparam com presetGrantRowsBeforeFixPend89; presetGrantRowsBeforeF6
+ * e as funções "At*"/"Before*" já descontam a FIX-PEND-89.
  */
 export const F2_ACCESS_RESOURCES = ['suppliers', 'commissions', 'credit_checks', 'data_imports', 'privacy_requests'] as const satisfies readonly AccessResource[];
 
@@ -110,9 +113,26 @@ export const CHANGED_IN_F6A1: ReadonlyArray<{ key: PresetProfileKey; resource: A
   { key: 'contador', resource: 'reports', before: { actions: ['view'], ownOnly: false }, after: { actions: ['view', 'create', 'edit', 'delete'], ownOnly: true } },
 ];
 
-/** Matriz de antes da F6-A1 (a da 20261213001300) dentro de um conjunto de recursos: a atual com CHANGED_IN_F6A1 desfeito. */
-export function presetGrantRowsBeforeF6(resources: readonly AccessResource[]): PresetGrantRow[] {
+/*
+ * FIX-PEND-89 (decisão da dona delegada ao coordenador em 22/12/2026): a 20261222000300 dá ao atendente PRONTO o Editar das
+ * ordens de serviço — agendar a OS exige service_orders.edit + calendar.create, e o atendente já criava na agenda da
+ * empresa inteira. `before` é o que a 20261221000100 (F6-A1) e as de antes gravaram; `after`, o quadro atual.
+ */
+export const CHANGED_IN_FIX_PEND_89: ReadonlyArray<{ key: PresetProfileKey; resource: AccessResource; before: GrantShape; after: GrantShape }> = [
+  { key: 'atendente', resource: 'service_orders', before: { actions: ['view'], ownOnly: false }, after: { actions: ['view', 'edit'], ownOnly: false } },
+];
+
+/** Matriz de antes da FIX-PEND-89 (a da 20261221000100) dentro de um conjunto de recursos: a atual com CHANGED_IN_FIX_PEND_89 desfeito. */
+export function presetGrantRowsBeforeFixPend89(resources: readonly AccessResource[]): PresetGrantRow[] {
   return presetGrantRowsWithin(resources).map((row) => {
+    const changed = CHANGED_IN_FIX_PEND_89.find((change) => change.key === row.key && change.resource === row.resource);
+    return changed ? { ...row, actions: [...changed.before.actions], ownOnly: changed.before.ownOnly } : row;
+  });
+}
+
+/** Matriz de antes da F6-A1 (a da 20261213001300) dentro de um conjunto de recursos: a de antes da FIX-PEND-89 com CHANGED_IN_F6A1 desfeito. */
+export function presetGrantRowsBeforeF6(resources: readonly AccessResource[]): PresetGrantRow[] {
+  return presetGrantRowsBeforeFixPend89(resources).map((row) => {
     const changed = CHANGED_IN_F6A1.find((change) => change.key === row.key && change.resource === row.resource);
     return changed ? { ...row, actions: [...changed.before.actions], ownOnly: changed.before.ownOnly } : row;
   });

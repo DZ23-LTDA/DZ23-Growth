@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { isoOrNull, queryRows, textOrNull } from '../purchase-db.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 
+import type { AcquisitionCreditPolicy } from '../../../../shared/src/acquisition-credits.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { PurchaseScope } from '../purchases.types.js';
 
@@ -44,6 +45,12 @@ export interface ReceivedDocumentSnapshot {
   issuedAt?: string | null;
   /** O XML completo guardado (o mais recente), ou null se ainda não foi baixado. */
   xmlFile: ReceivedXmlFile | null;
+  /**
+   * FIX-PEND-78 (CPC 16): o regime do perfil fiscal (F4-C2, `fiscal_profile_versions`, versão em vigor no conhecimento atual) do
+   * ESTABELECIMENTO que recebeu a nota, na data de emissão no fuso do estabelecimento (sem emissão: hoje). Ausente ou com
+   * `regime: null` = sem perfil na data → nada é abatido do custo.
+   */
+  acquisitionCredit?: AcquisitionCreditPolicy;
 }
 
 export interface ReceivedDocumentReader<Tx> {
@@ -83,12 +90,23 @@ export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<Da
     if (!UUID.test(receivedDocumentId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return null;
     const rows = await queryRows(tx, sql`
       SELECT r.id::text AS id, r.access_key, r.model, r.environment, r.issuer_cnpj, r.issuer_name, r.provider_status, r.manifestation_status,
-             r.payable_document_id::text AS payable_document_id, r.issued_at, f.object_key, f.sha256, f.size_bytes
+             r.payable_document_id::text AS payable_document_id, r.issued_at, f.object_key, f.sha256, f.size_bytes,
+             profile.regime AS tax_regime, profile.pis_cofins_regime
         FROM public.fiscal_received_documents AS r
         LEFT JOIN LATERAL (
           SELECT file.object_key, file.sha256, file.size_bytes FROM public.fiscal_document_files AS file
            WHERE file.tenant_id = r.tenant_id AND file.company_id = r.company_id AND file.received_id = r.id AND file.kind = 'xml_recebido'
            ORDER BY file.created_at DESC, file.id DESC LIMIT 1) AS f ON true
+        LEFT JOIN public.company_establishments AS establishment
+          ON establishment.tenant_id = r.tenant_key AND establishment.company_id = r.company_key AND establishment.id = r.establishment_id
+        LEFT JOIN LATERAL (
+          -- FIX-PEND-78: o perfil fiscal do estabelecimento em vigor na data de emissão (fuso do estabelecimento), conhecimento atual.
+          SELECT version.regime, version.pis_cofins_regime FROM public.fiscal_profile_versions AS version
+           WHERE version.tenant_id = r.tenant_key AND version.company_id = r.company_key AND version.establishment_id = r.establishment_id
+             AND version.superseded_at IS NULL
+             AND version.valid_from <= (COALESCE(r.issued_at, pg_catalog.now()) AT TIME ZONE establishment.time_zone)::date
+             AND (version.valid_to IS NULL OR version.valid_to > (COALESCE(r.issued_at, pg_catalog.now()) AT TIME ZONE establishment.time_zone)::date)
+           ORDER BY version.valid_from DESC, version.id DESC LIMIT 1) AS profile ON true
        WHERE r.tenant_id = ${scope.tenantId}::uuid AND r.company_id = ${scope.companyId}::uuid AND r.id = ${receivedDocumentId}::uuid
        ${options.lock ? sql`FOR UPDATE OF r` : sql``}`);
     const row = rows[0];
@@ -100,6 +118,7 @@ export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<Da
       manifestationStatus: String(row.manifestation_status), recipientRefused: REFUSED.has(String(row.manifestation_status)),
       payableDocumentId: textOrNull(row.payable_document_id), issuedAt: isoOrNull(row.issued_at),
       xmlFile: objectKey === null ? null : { objectKey, sha256: String(row.sha256), sizeBytes: Number(row.size_bytes) },
+      acquisitionCredit: { regime: textOrNull(row.tax_regime), pisCofinsRegime: textOrNull(row.pis_cofins_regime) },
     };
   }
 }
