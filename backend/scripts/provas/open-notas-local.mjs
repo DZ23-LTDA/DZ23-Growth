@@ -604,7 +604,9 @@ class Prova {
     this.commit = git('rev-parse', '--verify', `${commit}^{commit}`);
     this.raiz = path.join(pasta, 'emissor');
     const feito = path.join(pasta, 'commit.txt');
-    if (!existsSync(feito) || readFileSync(feito, 'utf8') !== this.commit) {
+    let anterior = null;
+    try { anterior = readFileSync(feito, 'utf8'); } catch (erro) { if (erro.code !== 'ENOENT') throw erro; }
+    if (anterior !== this.commit) {
       rmSync(this.raiz, { recursive: true, force: true });
       mkdirSync(this.raiz);
       git('archive', '--format=tar', '-o', path.join(pasta, 'emissor.tar'), this.commit);

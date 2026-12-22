@@ -88,6 +88,30 @@
       "maxOccurrences": 1,
       "messageIncludes": "Outbound network request depends on",
       "rationale": "Test-only: the request goes to the open_notas_br simulator the test itself starts on loopback (simulator.url); the file data is the versioned contract fixture (tests/fixtures/open-notas/contrato-v2.json) whose route templates are exercised to prove the simulator serves every contract route. No external host is ever contacted and no file content is sent as a body."
+    },
+    {
+      "ruleId": "js/http-to-file-access",
+      "uri": "backend/scripts/provas/open-notas-local.mjs",
+      "primaryLocationLineHash": "18a75252bcd22d32:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Write to file system depends on",
+      "rationale": "Local proof tool, never shipped in the product: the response comes from the open_notas_br emitter this script starts itself (conferirEndereco only accepts this machine; redirects are refused). The XML is evidence saved under the chosen output folder; the file name is the id of the script's own case, never response data."
+    },
+    {
+      "ruleId": "js/http-to-file-access",
+      "uri": "backend/scripts/provas/open-notas-local.mjs",
+      "primaryLocationLineHash": "c64a92210f63a3a2:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Write to file system depends on",
+      "rationale": "Local proof tool, never shipped in the product: the response comes from the open_notas_br emitter this script starts itself (conferirEndereco only accepts this machine; redirects are refused). The NFS-e XML is evidence saved under the chosen output folder; the file name is the id of the script's own case, never response data."
+    },
+    {
+      "ruleId": "js/http-to-file-access",
+      "uri": "backend/scripts/provas/open-notas-local.mjs",
+      "primaryLocationLineHash": "53f7f170fb5d0f46:1",
+      "maxOccurrences": 1,
+      "messageIncludes": "Write to file system depends on",
+      "rationale": "Local proof tool, never shipped in the product: the response comes from the open_notas_br emitter this script starts itself (conferirEndereco only accepts this machine; redirects are refused). The result is written as JSON to the fixed name resultado.json under the chosen output folder."
     }
   ]
 }
