@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { CommissionsService, drizzleCommissionStore } from '../commissions/index.js';
 import { posSaleToCommissionInput, resolvePosSalesperson } from '../commissions/pos-commission.bridge.js';
 import { createLedgerReceivablesAdapter } from '../finance/ledger-receivables.adapter.js';
+import { createSalesInventoryWithReservations } from '../inventory/sales-inventory.wiring.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { PartiesRepositoryError } from '../parties/parties.types.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
@@ -38,6 +39,9 @@ import type { PosSale, PosScope } from './pos.types.js';
  *   os recusa de novo (`canApprove` e `overrideCreditLimit`, com o evento de liberação na trilha).
  * - Melhor esforço DEPOIS do commit do PDV (como a comissão antiga): falha aqui nunca desfaz a venda do
  *   caixa; a repetição (mesma venda) tenta de novo.
+ * - F5-D3: a venda do PDV chega aqui no formato antigo montado a partir das colunas em CENTAVOS (`cents / 100`, exato) e o
+ *   espelho grava centavos inteiros (`posSaleToCommissionInput`). O estoque do espelho é a porta real da F5-B8, que ignora a
+ *   origem `pdv` (o PDV já baixou pelo razão): nenhum segundo movimento.
  */
 export const POS_SYSTEM_ACTOR = 'sistema:pdv';
 const CONSUMER_NAME = 'Consumidor final';
@@ -273,6 +277,9 @@ export function createPostgresPosSalesBridge(database: DatabaseService): PosSale
     lookups: postgresSalesLookups(database),
     receivables,
     commissions,
+    // F5-D3: o espelho passa pela porta REAL de estoque de Vendas (F5-B8), que ignora a origem `pdv` — o PDV já baixou pelo razão
+    // na transação da venda; o espelho nunca baixa de novo (risco 1 do plano). Antes, o espelho usava o Noop sem passar pela regra.
+    inventory: createSalesInventoryWithReservations(),
     salespeople: { list: (scope) => pricing.listSalespeople({ tenantId: scope.tenantId, companyId: scope.companyId }) },
     consumers: new DrizzlePosConsumerParties(database),
     catalog: new DrizzlePosCatalogPort(database),

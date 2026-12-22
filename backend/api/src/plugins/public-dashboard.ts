@@ -10,6 +10,7 @@ import { projectModuleStates } from '../workspace-records/module-state-projectio
 import { dashboardResources, isDashboardCommercialResource, isDashboardLedgerResource } from '../dashboard/dashboard.types.js';
 import { createDashboardCommercialSource, dashboardCommercialReach, postgresDashboardCommercialReaders } from '../dashboard/dashboard-commercial.source.js';
 import { createDashboardFinanceSource, dashboardFinanceLoader, dashboardFinanceVisibility, hasDashboardFinanceAccess } from '../dashboard/dashboard-finance.source.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { financeReadBackendOf } from '../finance/finance-read-backend.js';
 
 import { effectiveMembershipRole } from '../membership/context/effective-role.js';
@@ -52,6 +53,11 @@ export type DashboardPluginDependencies = {
    * o MESMO razão em memória dos títulos) ou o Postgres (`app.database`).
    */
   finance?: FinanceReadBackend<unknown>;
+  /**
+   * JUNÇÃO O15 (O15D): o fuso de negócio da empresa para o "hoje" das tarefas. O que faltar: `companies.timezone` no Postgres
+   * (`app.database`, RLS da empresa); app sem banco: `America/Sao_Paulo`.
+   */
+  businessTimeZone?: (scope: { tenantId: string; companyId: string }) => Promise<string>;
 };
 
 export async function registerPublicDashboardRoutes(app: FastifyInstance, config: ConfigService, dependencies: DashboardPluginDependencies = {}): Promise<void> {
@@ -76,6 +82,9 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     financeSource ??= createDashboardFinanceSource({ backend: dependencies.finance ?? financeReadBackendOf(app) });
     return financeSource;
   };
+  const businessTimeZone = dependencies.businessTimeZone ?? (app.hasDecorator('database')
+    ? (scope: { tenantId: string; companyId: string }) => app.database.withTenantScope(scope, (transaction) => readCompanyTimeZone(transaction, scope))
+    : undefined);
   const dashboardFor = (request: FastifyRequest) => new DashboardService({
     listAll: async ({ resource, tenantId, companyId, from, to, timezone }) => {
       if (isDashboardLedgerResource(resource)) throw new Error('DASHBOARD_LEDGER_DATASET_NOT_A_RECORD_LIST');
@@ -91,7 +100,9 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     },
   }, () => new Date(), onDatasetError,
   // F3-C4: mesma visibilidade da API de títulos (B5): direção, "só os seus", escopo de centro e de conta.
-  dashboardFinanceLoader(finance(), async () => dashboardFinanceVisibility(actorIdOf(request), await effectiveAccess(request))));
+  dashboardFinanceLoader(finance(), async () => dashboardFinanceVisibility(actorIdOf(request), await effectiveAccess(request))),
+  // JUNÇÃO O15 (O15D): o "hoje" das tarefas é o da empresa (`companies.timezone` com a RLS dela); app sem banco: o padrão.
+  businessTimeZone);
   app.get('/api/dashboard/summary', {
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 120), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
     schema: dashboardOpenApi,
@@ -209,7 +220,8 @@ function assertTimezone(timezone: string): void {
 const errorResponse = { type: 'object', additionalProperties: true };
 const resourceSchema = { type: 'string', enum: [...dashboardResources] };
 const metricSchema = { type: 'object', required: ['key', 'value', 'previousValue', 'changePercent', 'trend', 'unit', 'status', 'source', 'sourceUpdatedAt'], properties: { key: { type: 'string', enum: ['contacts_created', 'open_deals', 'revenue_received', 'receivables_open', 'tasks_open', 'automations_configured'] }, value: { type: ['number', 'null'] }, previousValue: { type: ['number', 'null'] }, changePercent: { type: ['number', 'null'] }, trend: { type: 'string', enum: ['up', 'down', 'flat'] }, unit: { type: 'string', enum: ['count', 'BRL'] }, status: { type: 'string', enum: ['available', 'unavailable'] }, source: resourceSchema, sourceUpdatedAt: { type: ['string', 'null'], format: 'date-time' } }, additionalProperties: false };
-const attentionSchema = { type: 'object', required: ['id', 'kind', 'severity', 'title', 'description', 'dueAt', 'responsible', 'impact', 'impactAmount', 'actionLabel', 'actionHref', 'source', 'sourceId'], properties: { id: { type: 'string' }, kind: { type: 'string', enum: ['overdue_task', 'overdue_receivable', 'failed_automation'] }, severity: { type: 'string', enum: ['critical', 'high', 'medium'] }, title: { type: 'string' }, description: { type: 'string' }, dueAt: { type: ['string', 'null'], format: 'date-time' }, responsible: { type: ['string', 'null'] }, impact: { type: 'string' }, impactAmount: { type: ['number', 'null'] }, actionLabel: { type: 'string' }, actionHref: { type: 'string' }, source: { type: 'string', enum: ['tasks', 'finance', 'automations'] }, sourceId: { type: 'string' } }, additionalProperties: false };
+/** Esquema do item de atenção do Início (exportado para o teste conferir as descrições sem depender do JSON regenerado). */
+export const attentionSchema = { type: 'object', required: ['id', 'kind', 'severity', 'title', 'description', 'dueAt', 'responsible', 'impact', 'impactAmount', 'actionLabel', 'actionHref', 'source', 'sourceId'], properties: { id: { type: 'string' }, kind: { type: 'string', enum: ['overdue_task', 'overdue_receivable', 'failed_automation'] }, severity: { type: 'string', enum: ['critical', 'high', 'medium'] }, title: { type: 'string' }, description: { type: 'string' }, dueAt: { type: ['string', 'null'], format: 'date-time', description: 'Instante do prazo. Em prazo de data pura (dueDate preenchido) é o início do dia no fuso da empresa: para o dia, use dueDate, nunca o corte de dueAt (em fuso a leste de UTC daria o dia anterior). Em prazo com horário é o próprio instante; null em automação.' }, dueDate: { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'dueDate é o dia do prazo de data pura (AAAA-MM-DD), sem hora e sem fuso; dueAt é o início do dia dessa data no fuso da empresa. null em prazo com horário e em automação.' }, responsible: { type: ['string', 'null'] }, impact: { type: 'string' }, impactAmount: { type: ['number', 'null'] }, actionLabel: { type: 'string' }, actionHref: { type: 'string' }, source: { type: 'string', enum: ['tasks', 'finance', 'automations'] }, sourceId: { type: 'string' } }, additionalProperties: false };
 const availabilitySchema = { type: 'string', enum: ['available', 'unavailable'] };
 // `basis` diz se a etapa conta o movimento do período ou o que está parado nela
 // agora. O serviço sempre calculou o campo, mas o esquema não o declarava e,

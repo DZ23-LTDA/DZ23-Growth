@@ -244,6 +244,8 @@ export const ORIGIN_LABELS: Readonly<Record<FinanceOrigin, string>> = Object.fre
   cobranca: 'Tarifa do provedor de cobrança',
   // F4-H4/F4-F3: títulos que só o fiscal cria.
   nota_fiscal: 'Crédito de devolução (nota fiscal)', nota_recebida: 'Nota fiscal recebida',
+  // F5-C4: conta a pagar do recebimento de compra sem nota.
+  compra: 'Recebimento de compra',
 });
 
 /** Tipo do anexo pelos primeiros bytes (a extensão e o Content-Type do envio não contam). */

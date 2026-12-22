@@ -82,7 +82,9 @@ describe('F2-FIX17: rota do PDV principal responde 400 para dinheiro com 3 casas
     while (closeCallbacks.length) await closeCallbacks.pop()?.();
   });
 
-  it('abrir caixa, movimento e finalizar venda com 3 casas não chegam ao serviço', async () => {
+  // F5-L1: as rotas antigas de escrita respondem 410 (caminho novo em centavos) antes de ler o corpo: o valor com 3 casas nem
+  // chega a ser validado e nada chega ao serviço. Os esquemas acima continuam provando a recusa de 3 casas (leitura antiga).
+  it('abrir caixa, movimento e finalizar venda com 3 casas não chegam ao serviço (F5-L1: 410 antes do corpo)', async () => {
     const context = await buildTestApp({}, {
       membershipFallbackData: {
         tenantMemberships: [{ actorId: 'manager-1', tenantId: 'tenant_1', role: 'manager', status: 'active' }],
@@ -97,14 +99,14 @@ describe('F2-FIX17: rota do PDV principal responde 400 para dinheiro com 3 casas
     const headers = { authorization: `Bearer ${await token()}` };
 
     const open = await context.app.inject({ method: 'POST', url: '/api/pos/registers/open', headers, payload: { operator: 'Ana', initialAmount: 100.005 } });
-    expect(open.statusCode, open.body).toBe(400);
+    expect(open.statusCode, open.body).toBe(410);
     const movement = await context.app.inject({ method: 'POST', url: '/api/pos/cash-movements', headers, payload: { operator: 'Ana', type: 'sangria', amount: 1.005 } });
-    expect(movement.statusCode, movement.body).toBe(400);
+    expect(movement.statusCode, movement.body).toBe(410);
     const finalize = await context.app.inject({
       method: 'POST', url: '/api/pos/sales/finalize', headers: { ...headers, 'idempotency-key': 'pos-sale-fix17-000001' },
       payload: sale({ items: [{ productId: 'p-1', name: 'Produto', unitPrice: 10.005, quantity: 1 }], subtotal: 10.005, total: 10.005, payments: [{ method: 'pix', amount: 10.005 }] }),
     });
-    expect(finalize.statusCode, finalize.body).toBe(400);
+    expect(finalize.statusCode, finalize.body).toBe(410);
     expect(openRegister).not.toHaveBeenCalled();
     expect(createCashMovement).not.toHaveBeenCalled();
     expect(finalizeSale).not.toHaveBeenCalled();

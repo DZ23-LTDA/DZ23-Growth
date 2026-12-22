@@ -113,6 +113,15 @@ const RECEIVED_SELECT = sql`SELECT r.id::text AS id, r.tenant_id::text AS tenant
   FROM public.fiscal_received_documents AS r
   LEFT JOIN public.fiscal_received_product_imports AS p ON p.tenant_id = r.tenant_key AND p.company_id = r.company_key AND p.access_key = r.access_key`;
 
+/**
+ * FIX-O7 (G-05): a nota já teve entrada de estoque — entrada pelo XML da F5-C3 (`purchase_xml_entries`, qualquer tipo, da MESMA
+ * empresa e chave; só leitura) ou importação de produtos do caminho antigo (`fiscal_received_product_imports`).
+ */
+const ENTERED = sql`(EXISTS (SELECT 1 FROM public.purchase_xml_entries AS e
+      WHERE e.tenant_id = r.tenant_key AND e.company_id = r.company_key AND e.access_key = r.access_key)
+    OR EXISTS (SELECT 1 FROM public.fiscal_received_product_imports AS pi
+      WHERE pi.tenant_id = r.tenant_key AND pi.company_id = r.company_key AND pi.access_key = r.access_key))`;
+
 function receivedFrom(row: ReceivedDbRow): ReceivedRow {
   return {
     id: row.id, tenantId: row.tenant_id, companyId: row.company_id, establishmentId: row.establishment_id, providerId: row.provider_id as FiscalProviderId,
@@ -338,6 +347,7 @@ export class PostgresFiscalReceivedRepository implements FiscalReceivedRepositor
     }
     if (query.hasXml !== undefined) filters.push(sql`r.xml_downloaded = ${query.hasXml}`);
     if (query.payable !== undefined) filters.push(query.payable === 'com' ? sql`r.payable_document_id IS NOT NULL` : sql`r.payable_document_id IS NULL`);
+    if (query.entered !== undefined) filters.push(query.entered === 'sim' ? ENTERED : sql`NOT ${ENTERED}`);
     const where = sql.join(filters, sql` AND `);
     const items = await this.rows<ReceivedDbRow>(tx, sql`${RECEIVED_SELECT} WHERE ${where}
       ORDER BY r.issued_at DESC NULLS LAST, r.first_seen_at DESC, r.id LIMIT ${query.limit ?? 50} OFFSET ${query.offset ?? 0}`);

@@ -199,7 +199,9 @@ describeWithDatabase('F2-FIX16: vendas, LGPD do link, demonstração e relatóri
   it('I-4: remover a demonstração com orçamento demo convertido e recusado funciona; pessoa e item demo usados em venda real ficam', async () => {
     const demo = new DemoDataService({ repository: new PostgresDemoDataRepository(database) });
     const loaded = await demo.load({ ...scopeA, actorId: owner });
-    expect(loaded).toMatchObject({ created: 20 });
+    // F5-L1 (antigo → novo): o lote tinha 20 (com 2 compromissos no JSON antigo de agenda); desde o corte o banco recusa gravar
+    // agenda em workspace_records e a demonstração não traz compromisso: 18 (5 pessoas, 5 itens, 3 tarefas, 3 oportunidades, 2 orçamentos).
+    expect(loaded).toMatchObject({ created: 18 });
     const state = await admin.query<{ records: { sales_documents: string[]; parties: string[]; catalog_items: string[] } }>(
       `SELECT onboarding_state -> 'demoRecords' AS records FROM public.company_settings WHERE tenant_id = $1 AND company_id = $2`, [tenantId, companyA]);
     const records = state.rows[0]!.records;
@@ -228,7 +230,8 @@ describeWithDatabase('F2-FIX16: vendas, LGPD do link, demonstração e relatóri
     expect(forged).toMatch(/SALE_LOCKED/u);
 
     const removed = await demo.remove({ ...scopeA, actorId: owner });
-    expect(removed).toEqual({ removed: 17, kept: 3 });
+    // F5-L1: 18 do lote (sem compromissos; eram 20) − 3 em uso real (pessoa e dois itens) = 15 removidos; os 3 que ficam são os mesmos.
+    expect(removed).toEqual({ removed: 15, kept: 3 });
     const alive = await admin.query<{ tbl: string; id: string }>(
       `SELECT 'parties' AS tbl, id::text FROM public.parties WHERE tenant_id = $1 AND company_id = $2 AND deleted_at IS NULL AND is_demo
        UNION ALL SELECT 'catalog_items', id::text FROM public.catalog_items WHERE tenant_id = $1 AND company_id = $2 AND deleted_at IS NULL AND is_demo

@@ -23,13 +23,29 @@ export interface Recebido {
 /** Fornecedor SINTÉTICO (CNPJ válido de exemplo, nunca de empresa real conhecida). */
 export const FORNECEDOR_SINTETICO = '11444777000161';
 
+/** Emissão padrão (fixa) das notas recebidas SINTÉTICAS e os dias dela até o prazo da NF-e (08/03/2027 para a data padrão). */
+export const EMISSAO_RECEBIDOS_PADRAO = '2026-12-08T09:00:00-03:00';
+export const DIAS_ATE_PRAZO_NFE_SINTETICA = 90;
+
+/**
+ * F5-J2B-FIX: a data de emissão vale a padrão, a menos que o ambiente do SIMULADOR traga `SIMULADOR_RECEBIDOS_EMISSAO`
+ * (ISO com fuso). O e2e da F4 usa isso para a emissão acompanhar o relógio de quem testa: com a data fixa, o prazo legal da
+ * ciência (10 dias da autorização) vence e a manifestação passa a ser recusada com razão (FISCAL_MANIFEST_DEADLINE_PASSED).
+ */
+export function emissaoDosRecebidos(env: NodeJS.ProcessEnv = process.env): string {
+  const informada = env.SIMULADOR_RECEBIDOS_EMISSAO?.trim();
+  if (informada && Number.isFinite(Date.parse(informada))) return informada;
+  return EMISSAO_RECEBIDOS_PADRAO;
+}
+
 export function recebidosSinteticos(): Recebido[] {
-  const emissao = '2026-12-08T09:00:00-03:00';
+  const emissao = emissaoDosRecebidos();
+  const prazoNfe = depoisDe(emissao, DIAS_ATE_PRAZO_NFE_SINTETICA);
   return [
     {
       modelo: 'nfe', chave: chave44Sintetica({ cUF: '52', dhEmi: emissao, cnpj: FORNECEDOR_SINTETICO, mod: '55', serie: 1, numero: 501, tpEmis: '1' }),
       nsu: '000000000000101', emitente: { CNPJ: FORNECEDOR_SINTETICO, nome: 'Fornecedor SINTETICO Ltda' }, emissao, valor_cents: 123_456,
-      situacao: 'autorizada', tipo: 'resumo', manifestacao: null, prazo_manifestacao: '2027-03-08',
+      situacao: 'autorizada', tipo: 'resumo', manifestacao: null, prazo_manifestacao: prazoNfe,
     },
     {
       modelo: 'cte', chave: chave44Sintetica({ cUF: '52', dhEmi: emissao, cnpj: FORNECEDOR_SINTETICO, mod: '57', serie: 1, numero: 77, tpEmis: '1' }),

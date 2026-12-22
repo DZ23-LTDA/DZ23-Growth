@@ -23,6 +23,7 @@ import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/c
 import { businessToday } from '../shared/src/finance.js';
 import { ALL } from './helpers/dre-service-contract.js';
 import { validEnv } from './helpers/env.js';
+import { runRoundsUntil } from './helpers/event-rounds.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -201,7 +202,10 @@ describeWithDatabase('F4-H4: contrato F3↔F4 no PostgreSQL', () => {
       interestCents: 0, discountCents: 0, source: 'manual', idempotencyKey: `baixa-f4h4-${saleId}`,
     }));
     const consumer = new SettlementLinkConsumer({ backend: postgresSettlementConsumerBackend(database), service: contract.settlement });
-    expect((await consumer.run(companyA)).recomputed).toBeGreaterThanOrEqual(1);
+    // FIX-O21B (T-O20-04): o cursor lê o retrato do servidor inteiro; escrita em outro banco atrasa o evento uma rodada. Espera o estado
+    // (algum título reconferido), em quantas rodadas forem precisas.
+    const settled = await runRoundsUntil(() => consumer.run(companyA), (round) => round.recomputed >= 1);
+    expect(settled.last.recomputed).toBeGreaterThanOrEqual(1);
     const links = new PostgresSettlementLinkRepository();
     const [link] = await database.withTenantScope(companyA, (tx) => links.listByFiscalDocument(tx, companyA, fact.id));
     expect(link).toMatchObject({ financeDocumentId: title.document.id, grossCents: 10_000, expectedNetCents: 9_500, settledCents: 9_500, differenceCents: 0, state: 'conferido',
@@ -223,7 +227,7 @@ describeWithDatabase('F4-H4: contrato F3↔F4 no PostgreSQL', () => {
     expect(document.rows).toEqual([{ status: 'ativo' }]);
     const [after] = await database.withTenantScope(companyA, (tx) => links.listByFiscalDocument(tx, companyA, fact.id));
     expect(after).toMatchObject({ state: 'divergente', reason: 'nota_cancelada' });
-  });
+  }, 30_000);
 
   it('retenção maior que o aberto: nada gravado no financeiro e o vínculo fica em conferência (retencao_pendente)', async () => {
     withheldIss = 20_000;

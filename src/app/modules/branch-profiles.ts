@@ -103,9 +103,10 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
   comercio: {
     branch: "comercio",
     menuOrder: leadWith(MENU_IDS, ["inicio", "caixa", "vendas", "produtos", "estoque", "compras", "fornecedores", "financeiro", "cobrancas", "bancos", "notas"]),
-    highlighted: ["caixa", "vendas", "financeiro", "notas"],
+    // F5-J1: comércio destaca Caixa, Estoque e Compras (Financeiro e Notas fiscais, destaques da F4, saem por causa do limite de quatro).
+    highlighted: ["caixa", "vendas", "estoque", "compras"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
-      "venda", "produto", "cliente", "compra", "fornecedor", "orcamento", "receita", "despesa", "nota",
+      "venda", "produto", "cliente", "pedido_compra", "compra", "fornecedor", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["caixa_hoje", "vendas_mes", "a_receber", "a_pagar", "estoque_baixo"],
     missionSet: missionSetFor("comercio"),
@@ -114,11 +115,12 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
   },
   servicos: {
     branch: "servicos",
-    // F2-J1: Contratos virou aba de Vendas; o Funil entra no lugar e Vendas ganha o destaque.
-    menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas"]),
-    highlighted: ["agenda", "vendas", "cobrancas", "notas"],
+    // F2-J1: Contratos virou aba de Vendas; o Funil entra no lugar e Vendas ganha o destaque. F5-J1: Ordens de serviço logo depois da Agenda.
+    menuOrder: leadWith(MENU_IDS, ["inicio", "agenda", "ordens-servico", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas"]),
+    // F5-J1: serviços destaca Ordens de serviço e Agenda (a nota fiscal, destaque da F4, sai por causa do limite de quatro).
+    highlighted: ["ordens-servico", "agenda", "vendas", "cobrancas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
-      "compromisso", "cliente", "servico", "orcamento", "contrato", "oportunidade", "tarefa", "receita", "despesa", "nota",
+      "compromisso", "os", "cliente", "servico", "orcamento", "contrato", "oportunidade", "tarefa", "receita", "despesa", "nota",
     ]),
     homeCards: ["agenda_hoje", "atendimentos_abertos", "a_receber", "a_pagar", "caixa_hoje", "vendas_mes"],
     missionSet: missionSetFor("servicos"),
@@ -130,7 +132,7 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
     menuOrder: leadWith(MENU_IDS, ["inicio", "produtos", "estoque", "compras", "fornecedores", "vendas", "financeiro", "bancos", "pagamentos", "fluxo-dre", "notas"]),
     highlighted: ["produtos", "estoque", "compras", "vendas"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
-      "produto", "compra", "fornecedor", "venda", "cliente", "orcamento", "receita", "despesa", "nota",
+      "produto", "pedido_compra", "compra", "fornecedor", "venda", "cliente", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["estoque_baixo", "a_pagar", "a_receber", "vendas_mes", "caixa_hoje"],
     missionSet: missionSetFor("industria"),
@@ -139,10 +141,10 @@ const BRANCH_PROFILES_BASE: Readonly<Record<BranchProfileKey, Omit<BranchProfile
   },
   misto: {
     branch: "misto",
-    menuOrder: leadWith(MENU_IDS, ["inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas"]),
+    menuOrder: leadWith(MENU_IDS, ["inicio", "vendas", "caixa", "agenda", "ordens-servico", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas"]),
     highlighted: ["vendas", "caixa", "agenda", "produtos"],
     newRecordOrder: leadWith(NEW_RECORD_IDS, [
-      "venda", "cliente", "compromisso", "produto", "servico", "orcamento", "receita", "despesa", "nota",
+      "venda", "cliente", "compromisso", "os", "produto", "servico", "pedido_compra", "orcamento", "receita", "despesa", "nota",
     ]),
     homeCards: ["caixa_hoje", "agenda_hoje", "vendas_mes", "a_receber", "a_pagar", "estoque_baixo"],
     missionSet: missionSetFor("misto"),

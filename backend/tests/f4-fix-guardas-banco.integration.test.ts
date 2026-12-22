@@ -98,6 +98,7 @@ describeWithDatabase('F4-FIX-DS-D: guardas do banco (PostgreSQL)', () => {
       await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true), set_config('dz23.business_unit_ids', '', true)", [tenantId, companyId]);
       await admin.query('DELETE FROM pos_sales WHERE tenant_id = $1', [tenantId]);
       await admin.query('DELETE FROM pos_cash_registers WHERE tenant_id = $1', [tenantId]);
+      await admin.query('DELETE FROM pos_terminals WHERE tenant_id = $1', [tenantId]);
       await admin.query('COMMIT');
     } catch {
       await admin.query('ROLLBACK').catch(() => undefined);
@@ -189,13 +190,20 @@ describeWithDatabase('F4-FIX-DS-D: guardas do banco (PostgreSQL)', () => {
         throw error;
       }
     };
+    // F5-L1 (antigo → novo): o turno entrava sem terminal (o gatilho da D1 o ligava ao "Caixa 1") e o dinheiro em reais; desde o
+    // corte, terminal_id é NOT NULL e o dinheiro é gravado em centavos inteiros. A garantia (a fonte lê a situação da venda) é a mesma.
     const register = randomUUID();
-    await inCompany(() => admin.query(`INSERT INTO pos_cash_registers (id, tenant_id, company_id, operator, status, initial_amount, opened_at)
-      VALUES ($1, $2, $3, 'Operador SINTETICO', 'aberto', 0, now())`, [register, tenantId, companyId]));
+    const terminal = randomUUID();
+    await inCompany(async () => {
+      await admin.query(`INSERT INTO pos_terminals (id, tenant_id, company_id, name, code, created_by, updated_by)
+        VALUES ($1, $2, $3, 'Caixa SINTETICO', 'FIXDSD-9', 'teste:fix-ds-d', 'teste:fix-ds-d')`, [terminal, tenantId, companyId]);
+      await admin.query(`INSERT INTO pos_cash_registers (id, tenant_id, company_id, terminal_id, operator, status, initial_amount_cents, opened_at)
+        VALUES ($1, $2, $3, $4, 'Operador SINTETICO', 'aberto', 0, now())`, [register, tenantId, companyId, terminal]);
+    });
     const sale = async (status: string, deleted = false) => {
       const id = randomUUID();
-      await inCompany(() => admin.query(`INSERT INTO pos_sales (id, tenant_id, company_id, register_id, discount, subtotal, total, status, deleted_at)
-        VALUES ($1, $2, $3, $4, 0, 10, 10, $5, $6)`, [id, tenantId, companyId, register, status, deleted ? new Date() : null]));
+      await inCompany(() => admin.query(`INSERT INTO pos_sales (id, tenant_id, company_id, register_id, discount_cents, subtotal_cents, total_cents, status, deleted_at)
+        VALUES ($1, $2, $3, $4, 0, 1000, 1000, $5, $6)`, [id, tenantId, companyId, register, status, deleted ? new Date() : null]));
       return id;
     };
     const sources = postgresFiscalOriginSources(database);

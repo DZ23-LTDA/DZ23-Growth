@@ -2,6 +2,7 @@ import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../../acc
 import { AuditWriteError, recordAuditMaybeInForeignTransaction } from '../../audit-trail/audit-writer.js';
 import { successResponse } from '../../core/responses.js';
 import { canApproveSales, decideSalesRecord, salesFinanceScopes, salesListScope } from '../../sales/sales-access.js';
+import { salesCostVisible, salesDocumentForViewer } from '../../sales/sales-cost-visibility.js';
 import { salesDocumentNotFound } from '../../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
@@ -100,13 +101,14 @@ async function visibleDocument(dependencies: SalesRouteDependencies, scope: Sale
   return doc;
 }
 
-type Prepared = { scope: SalesScope; actorId: string; access: EffectiveAccess; salesContext: SalesContext };
+type Prepared = { scope: SalesScope; actorId: string; access: EffectiveAccess; salesContext: SalesContext; costVisible: boolean };
 
 async function prepare(request: FastifyRequest, dependencies: SalesRouteDependencies, permission: DataPermission): Promise<Prepared> {
   const scope = sessionScope(request, permission);
   const actorId = actorIdOf(request);
   const access = await effectiveAccess(request);
-  return { scope, actorId, access, salesContext: context(request, dependencies, scope, actorId, access) };
+  // FIX-O10A (M-02): custo do catálogo nos itens só para quem vê custo (mesma regra das rotas do catálogo, F5-J2D).
+  return { scope, actorId, access, salesContext: context(request, dependencies, scope, actorId, access), costVisible: salesCostVisible(access) };
 }
 
 function idOf(request: FastifyRequest): string {
@@ -115,7 +117,7 @@ function idOf(request: FastifyRequest): string {
 }
 
 export async function handleListSalesDocuments(request: FastifyRequest, dependencies: SalesRouteDependencies) {
-  const { scope, actorId, access } = await prepare(request, dependencies, 'workspace:data:read');
+  const { scope, actorId, access, costVisible } = await prepare(request, dependencies, 'workspace:data:read');
   const query = listSalesDocumentsQuerySchema.parse(queryObject(request));
   const reach = salesListScope(actorId, access);
   if (reach.mode === 'denied') throw new AccessDeniedError(reach.code, accessDeniedMessage(reach.code, reach.target));
@@ -131,78 +133,78 @@ export async function handleListSalesDocuments(request: FastifyRequest, dependen
     page: query.page,
     pageSize: query.pageSize,
   });
-  return successResponse({ items: result.items, total: result.total, page: query.page, pageSize: query.pageSize }, request.id);
+  return successResponse({ items: result.items.map((doc) => salesDocumentForViewer(doc, costVisible)), total: result.total, page: query.page, pageSize: query.pageSize }, request.id);
 }
 
 export async function handleGetSalesDocument(request: FastifyRequest, dependencies: SalesRouteDependencies) {
-  const { scope, actorId, access } = await prepare(request, dependencies, 'workspace:data:read');
+  const { scope, actorId, access, costVisible } = await prepare(request, dependencies, 'workspace:data:read');
   const id = idOf(request);
   const doc = await visibleDocument(dependencies, scope, id, actorId, access);
   const receivables = await dependencies.service.receivablesFor(scope, doc);
-  return successResponse({ ...doc, receivables }, request.id);
+  return successResponse({ ...salesDocumentForViewer(doc, costVisible), receivables }, request.id);
 }
 
 export async function handleCreateSalesDocument(request: FastifyRequest, reply: FastifyReply, dependencies: SalesRouteDependencies) {
-  const { salesContext } = await prepare(request, dependencies, 'workspace:data:write');
+  const { salesContext, costVisible } = await prepare(request, dependencies, 'workspace:data:write');
   companyQuerySchema.parse(queryObject(request));
   const body = exact(createSalesDocumentBodySchema.parse(request.body));
   const created = await dependencies.service.create(salesContext, { ...body, items: body.items.map(exact) });
-  return reply.status(201).send(successResponse(created, request.id));
+  return reply.status(201).send(successResponse(salesDocumentForViewer(created, costVisible), request.id));
 }
 
 export async function handleUpdateSalesDocument(request: FastifyRequest, dependencies: SalesRouteDependencies) {
-  const { scope, actorId, access, salesContext } = await prepare(request, dependencies, 'workspace:data:write');
+  const { scope, actorId, access, salesContext, costVisible } = await prepare(request, dependencies, 'workspace:data:write');
   const id = idOf(request);
   const body = exact(updateSalesDocumentBodySchema.parse(request.body));
   await visibleDocument(dependencies, scope, id, actorId, access);
   const patch = (body.items === undefined ? body : { ...body, items: body.items.map(exact) }) as SalesPatchCommand;
   const updated = await dependencies.service.update(salesContext, id, patch);
-  return successResponse(updated, request.id);
+  return successResponse(salesDocumentForViewer(updated, costVisible), request.id);
 }
 
 export async function handleConvertSalesDocument(request: FastifyRequest, dependencies: SalesRouteDependencies) {
-  const { scope, actorId, access, salesContext } = await prepare(request, dependencies, 'workspace:data:write');
+  const { scope, actorId, access, salesContext, costVisible } = await prepare(request, dependencies, 'workspace:data:write');
   const id = idOf(request);
   const body = exact(convertSalesDocumentBodySchema.parse(request.body));
   await visibleDocument(dependencies, scope, id, actorId, access);
   const converted = await dependencies.service.convert(salesContext, id, body);
-  return successResponse(converted, request.id);
+  return successResponse(salesDocumentForViewer(converted, costVisible), request.id);
 }
 
 export async function handleInvoiceSalesOrder(request: FastifyRequest, dependencies: SalesRouteDependencies) {
-  const { scope, actorId, access, salesContext } = await prepare(request, dependencies, 'workspace:data:write');
+  const { scope, actorId, access, salesContext, costVisible } = await prepare(request, dependencies, 'workspace:data:write');
   const id = idOf(request);
   const body = exact(invoiceSalesOrderBodySchema.parse(request.body));
   await visibleDocument(dependencies, scope, id, actorId, access);
   const sale = await dependencies.service.invoiceOrder(salesContext, id, body);
-  return successResponse(sale, request.id);
+  return successResponse(salesDocumentForViewer(sale, costVisible), request.id);
 }
 
 export async function handleQuoteStatus(request: FastifyRequest, dependencies: SalesRouteDependencies) {
-  const { scope, actorId, access, salesContext } = await prepare(request, dependencies, 'workspace:data:write');
+  const { scope, actorId, access, salesContext, costVisible } = await prepare(request, dependencies, 'workspace:data:write');
   const id = idOf(request);
   const body = quoteStatusBodySchema.parse(request.body);
   await visibleDocument(dependencies, scope, id, actorId, access);
   const updated = await dependencies.service.setQuoteStatus(salesContext, id, body.status, body.reason);
-  return successResponse(updated, request.id);
+  return successResponse(salesDocumentForViewer(updated, costVisible), request.id);
 }
 
 export async function handleCancelSalesDocument(request: FastifyRequest, dependencies: SalesRouteDependencies) {
-  const { scope, actorId, access, salesContext } = await prepare(request, dependencies, 'workspace:data:write');
+  const { scope, actorId, access, salesContext, costVisible } = await prepare(request, dependencies, 'workspace:data:write');
   const id = idOf(request);
   const body = cancelSalesDocumentBodySchema.parse(request.body);
   await visibleDocument(dependencies, scope, id, actorId, access);
   const cancelled = await dependencies.service.cancel(salesContext, id, body);
-  return successResponse(cancelled, request.id);
+  return successResponse(salesDocumentForViewer(cancelled, costVisible), request.id);
 }
 
 export async function handleDuplicateSalesDocument(request: FastifyRequest, reply: FastifyReply, dependencies: SalesRouteDependencies) {
-  const { scope, actorId, access, salesContext } = await prepare(request, dependencies, 'workspace:data:write');
+  const { scope, actorId, access, salesContext, costVisible } = await prepare(request, dependencies, 'workspace:data:write');
   const id = idOf(request);
   const body = exact(duplicateSalesDocumentBodySchema.parse(request.body ?? {}));
   await visibleDocument(dependencies, scope, id, actorId, access);
   const created = await dependencies.service.duplicate(salesContext, id, body);
-  return reply.status(201).send(successResponse(created, request.id));
+  return reply.status(201).send(successResponse(salesDocumentForViewer(created, costVisible), request.id));
 }
 
 /** O zod devolve `campo?: T | undefined`; o domínio usa opcional exato (campo ausente ≠ undefined). */

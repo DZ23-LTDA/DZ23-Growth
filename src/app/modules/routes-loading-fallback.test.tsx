@@ -12,9 +12,11 @@ import type { ModuleEntry } from "@/app/modules/types";
  * tela nova carregava. O `Suspense` de cada rota mostra um esqueleto acessível: uma região
  * `role="status"` que diz "Carregando a tela…" e a área ocupada marcada com `aria-busy`.
  */
+// T-O17-11: só a permissão de ver do módulo "financeiro" (receber); qualquer outra é negada.
+const permitidas = vi.hoisted(() => new Set(["finance_receivables:view"]));
 vi.mock("@/features/access/useAccess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/access/useAccess")>()),
-  useAccess: () => ({ status: "ready", access: null, can: () => true }),
+  useAccess: () => ({ status: "ready", access: null, can: (resource: string, action: string) => permitidas.has(`${resource}:${action}`) }),
 }));
 
 function slowEntry(): { entry: ModuleEntry; resolve: () => void } {
@@ -46,5 +48,13 @@ describe("rotas de módulo: esqueleto acessível enquanto a tela carrega (F1-FIX
     expect(await screen.findByRole("heading", { name: "Tela carregada" })).toBeInTheDocument();
     expect(screen.queryByRole("status")).toBeNull();
     expect(container.querySelector("[aria-busy='true']")).toBeNull();
+  });
+
+  it("módulo cuja permissão não está na lista fica negado: a tela nunca aparece", async () => {
+    const base = MODULE_REGISTRY.find((item) => item.id === "bancos")!;
+    const [route] = buildModuleRoutes([{ ...base, page: () => Promise.resolve({ default: () => <h1>Tela carregada</h1> }) }]);
+    render(<MemoryRouter><main>{route!.element}</main></MemoryRouter>);
+    expect(await screen.findByText(/não inclui esta tela/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Tela carregada" })).toBeNull();
   });
 });

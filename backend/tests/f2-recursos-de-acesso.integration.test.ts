@@ -126,10 +126,10 @@ describeWithDatabase('F2-A2: recursos de acesso da F2 e provisionamento sem conf
     expect(rows[0]).toMatchObject({ definer: true, pub: false, app: true });
   });
 
-  it('empresa A: grava os 8 perfis e a matriz inteira; vendedor tem comissões só as suas', async () => {
+  it('empresa A: grava os 11 perfis e a matriz inteira; vendedor tem comissões só as suas', async () => {
     const first = await asApp({ tenantId: tenants.a, companyId: companies.a }, () => provision(tenants.a, companies.a), true);
-    expect(first.rows[0]!.created).toBe(8);
-    expect(await counts(companies.a)).toEqual({ presets: 8, grants: totalGrants });
+    expect(first.rows[0]!.created).toBe(11); // F5-A1: 11 perfis prontos (8 até a F4)
+    expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants });
     const { rows } = await admin.query<{ preset_key: string; resource: string; actions: string[]; own_only: boolean }>(
       `SELECT profile.preset_key, grants.resource, grants.actions, grants.own_only
          FROM access_profile_grants AS grants JOIN access_profiles AS profile ON profile.id = grants.profile_id
@@ -150,7 +150,7 @@ describeWithDatabase('F2-A2: recursos de acesso da F2 e provisionamento sem conf
   it('chamar duas vezes não duplica', async () => {
     const again = await asApp({ tenantId: tenants.a, companyId: companies.a }, () => provision(tenants.a, companies.a), true);
     expect(again.rows[0]!.created).toBe(0);
-    expect(await counts(companies.a)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants });
   });
 
   it('sessão da empresa A e p_company_id da B (outro inquilino): recusa e não cria nada na B', async () => {
@@ -174,10 +174,10 @@ describeWithDatabase('F2-A2: recursos de acesso da F2 e provisionamento sem conf
     await asApp({ tenantId: tenants.b, companyId: companies.b }, () => provision(tenants.b, companies.b), true);
     // O migrador (dono da tabela) pode apagar concessão de perfil pronto; o app não.
     await admin.query('DELETE FROM access_profile_grants WHERE company_id = $1 AND resource = ANY($2::text[])', [companies.b, [...F2_ACCESS_RESOURCES]]);
-    expect(await counts(companies.b)).toEqual({ presets: 8, grants: totalGrants - f2Grants });
+    expect(await counts(companies.b)).toEqual({ presets: 11, grants: totalGrants - f2Grants });
     const refill = await asApp({ tenantId: tenants.b, companyId: companies.b }, () => provision(tenants.b, companies.b), true);
     expect(refill.rows[0]!.created).toBe(0);
-    expect(await counts(companies.b)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.b)).toEqual({ presets: 11, grants: totalGrants });
   });
 
   it('trecho da migração para perfis já existentes: completa a F2 e não duplica', async () => {
@@ -186,7 +186,7 @@ describeWithDatabase('F2-A2: recursos de acesso da F2 e provisionamento sem conf
     expect(from).toBeGreaterThan(-1);
     const backfill = migrationSql.slice(from, to);
     await admin.query('DELETE FROM access_profile_grants WHERE company_id = $1 AND resource = ANY($2::text[])', [companies.a, [...F2_ACCESS_RESOURCES]]);
-    expect(await counts(companies.a)).toEqual({ presets: 8, grants: totalGrants - f2Grants });
+    expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants - f2Grants });
     await admin.query('BEGIN');
     try {
       await admin.query(backfill);
@@ -200,7 +200,7 @@ describeWithDatabase('F2-A2: recursos de acesso da F2 e provisionamento sem conf
       await admin.query('ROLLBACK');
       throw error;
     }
-    expect(await counts(companies.a)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants });
   });
 
   it('CHECK: perfil próprio aceita recurso da F2 e recusa recurso desconhecido', async () => {

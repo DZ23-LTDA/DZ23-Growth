@@ -85,7 +85,11 @@ export const PAYMENT_METHODS = [
 ] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
-export const SALES_ORIGINS = ['manual', 'pdv', 'contrato', 'funil', 'importacao'] as const;
+/**
+ * F5-E4: `ordem_servico` = venda do faturamento da OS (migração 20261213001050; a F2 nasceu com as cinco primeiras). A venda
+ * guarda a OS em `serviceOrderId` (uma venda viva por OS) e o estoque da venda IGNORA esta origem (as peças saíram na E3).
+ */
+export const SALES_ORIGINS = ['manual', 'pdv', 'contrato', 'funil', 'importacao', 'ordem_servico'] as const;
 export type SalesOrigin = (typeof SALES_ORIGINS)[number];
 
 export const SALES_DISCOUNT_TYPES = ['valor', 'percentual'] as const;
@@ -110,7 +114,10 @@ export interface SalesInstallment { number: number; dueDate: string; amountCents
 export interface SalesDocumentItem extends SalesItemInput {
   id: string;
   description: string;
-  /** Custo unitário do item na hora da venda (para margem e comissão sobre lucro). */
+  /**
+   * Custo unitário do item na hora da venda (para margem e comissão sobre lucro). FIX-O10A (M-02): nas respostas da API só vem
+   * para quem vê o custo do catálogo (dono, R-F5-08 ou products.edit); para os outros a chave não vem — a tela não depende dela.
+   */
   costCents?: number;
   /** Quantidade × preço − desconto da linha. */
   lineTotalCents: number;
@@ -154,6 +161,8 @@ export interface SalesDocument {
   fiscalOperationRuleId?: string;
   origin: SalesOrigin;
   sourceDocumentId?: string;
+  /** F5-E4: a ordem de serviço faturada por esta venda (só com origem `ordem_servico`; não muda depois). */
+  serviceOrderId?: string;
   opportunityId?: string;
   contractId?: string;
   ownerId: string;

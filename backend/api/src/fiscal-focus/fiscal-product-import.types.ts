@@ -19,6 +19,11 @@ export interface FiscalProductImportResult {
   updated: number;
   products: Array<{ id: string; sku: string; name: string }>;
   replayed: boolean;
+  /**
+   * F5-L1 (R-F5-01): a importação NÃO dá entrada no estoque (`entered: false`); `next` é a tela da entrada por XML (Compras →
+   * Notas para dar entrada). Vem do serviço; o registro gravado da importação não o guarda.
+   */
+  stockEntry?: { entered: false; message: string; next: string };
 }
 
 export interface FiscalProductImportRepository {

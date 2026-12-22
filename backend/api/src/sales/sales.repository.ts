@@ -69,6 +69,10 @@ const CONSTRAINT_ERRORS: Record<string, SalesErrorCode> = {
   sales_documents_salesperson_fkey: 'SALES_SALESPERSON_NOT_FOUND',
   sales_documents_price_list_fkey: 'SALES_PRICE_LIST_NOT_FOUND',
   sales_documents_source_fkey: 'SALES_SOURCE_NOT_FOUND',
+  // F5-E4: uma venda viva por OS; a OS é da mesma empresa.
+  uq_sales_documents_service_order: 'SALES_SERVICE_ORDER_ALREADY_BILLED',
+  sales_documents_service_order_fkey: 'SALES_INVALID',
+  sales_documents_service_order_check: 'SALES_INVALID',
   sales_document_items_item_fkey: 'SALES_ITEM_NOT_FOUND',
   sales_document_items_variant_fkey: 'SALES_ITEM_NOT_FOUND',
 };
@@ -110,6 +114,7 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
       status: prepared.status,
       origin: prepared.origin,
       sourceDocumentId: prepared.sourceDocumentId ?? null,
+      serviceOrderId: prepared.serviceOrderId ?? null,
       isDemo: prepared.isDemo,
       ...headerColumns(prepared),
       createdBy: actor,
@@ -142,6 +147,22 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
           eq(salesDocuments.companyId, checked.companyId),
           eq(salesDocuments.sourceDocumentId, sourceDocumentId.toLowerCase()),
           eq(salesDocuments.kind, kind),
+          notInArray(salesDocuments.status, CANCELLED as SalesDocumentStatus[]),
+        ))
+        .limit(1);
+      return row ? (await this.load(t, checked, row.id, false))?.doc ?? null : null;
+    });
+  }
+
+  async findActiveByServiceOrder(scope: SalesScope, serviceOrderId: string, tx?: DatabaseTransaction): Promise<SalesDocument | null> {
+    if (!isUuid(serviceOrderId)) return null;
+    return this.read(scope, tx, async (t) => {
+      const checked = checkScope(scope);
+      const [row] = await t.select({ id: salesDocuments.id }).from(salesDocuments)
+        .where(and(
+          eq(salesDocuments.tenantId, checked.tenantId),
+          eq(salesDocuments.companyId, checked.companyId),
+          eq(salesDocuments.serviceOrderId, serviceOrderId.toLowerCase()),
           notInArray(salesDocuments.status, CANCELLED as SalesDocumentStatus[]),
         ))
         .limit(1);
@@ -457,6 +478,7 @@ function headerFromRow(row: SalesDocumentRow): Omit<SalesDocument, 'items' | 'in
     fiscalOperationRuleId: row.fiscalOperationRuleId,
     origin: row.origin,
     sourceDocumentId: row.sourceDocumentId,
+    serviceOrderId: row.serviceOrderId,
     opportunityId: row.opportunityId,
     contractId: row.contractId,
     ownerId: row.ownerId,

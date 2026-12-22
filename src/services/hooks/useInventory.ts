@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTenant } from "@/hooks/useTenant";
 import { queryKeys } from "@/services/queryKeys";
-import { inventoryService, type InventoryMovement } from "@/services/inventory.service";
+import { inventoryService, type InventoryMovement, type NewInventoryMovement } from "@/services/inventory.service";
 
 const useTid = () => useTenant().tenant.company.id;
 
@@ -66,7 +66,8 @@ function useMv<T>(fn: (input: T) => Promise<unknown>) {
 }
 
 export function useRegisterMovement() {
-  return useMv((m: Omit<InventoryMovement, "id" | "createdAt">) =>
+  // FIX-O13B (T-O12-01): tipo de escrita (quantidade obrigatória), não o de leitura.
+  return useMv((m: NewInventoryMovement) =>
     inventoryService.registerMovement(m),
   );
 }

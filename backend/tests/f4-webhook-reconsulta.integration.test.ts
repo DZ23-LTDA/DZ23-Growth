@@ -72,6 +72,12 @@ describeWithDatabase('F4-D5: roteador na emissão v2 e aviso que só agenda reco
     canonical_status: string; protocol: string | null; provider_response: unknown; next_check_at: Date | null; row_version: number; check_count: number;
   }>('SELECT canonical_status, protocol, provider_response, next_check_at, row_version, check_count FROM fiscal_documents WHERE id = $1', [id])).rows[0]!;
 
+  // Relógio do PRÓPRIO banco. `next_check_at` é gravado com `pg_catalog.now()`, que vem do relógio do contêiner, e o
+  // contêiner anda de 0,2 a 1,7 ms à frente do Node (FIX-O18A). Por isso o teste compara banco com banco, nunca com
+  // `Date.now()`. `clock_timestamp()` é lido numa consulta própria, sempre depois ou antes da gravação que se mede.
+  const databaseNow = async (): Promise<number> =>
+    (await admin.query<{ at: Date }>('SELECT pg_catalog.clock_timestamp() AS at')).rows[0]!.at.getTime();
+
   beforeAll(async () => {
     await admin.connect();
     database = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000' })));
@@ -110,17 +116,21 @@ describeWithDatabase('F4-D5: roteador na emissão v2 e aviso que só agenda reco
     const { document } = await issue(randomUUID());
     expect(document.status).toBe('processando');
     const before = await row(document.id);
-    expect(before.next_check_at!.getTime()).toBeGreaterThan(Date.now());
+    expect(before.next_check_at!.getTime()).toBeGreaterThan(await databaseNow());
 
     const rechecks = postgresFiscalRecheckRequests(database);
+    const beforeRequest = await databaseNow();
     expect(await rechecks.request(companyA, { providerId: 'open_notas_br', reference: document.reference })).toBe('agendada');
+    const afterRequest = await databaseNow();
     const after = await row(document.id);
     expect(after.canonical_status).toBe('processando');
     expect(after.protocol).toBe(before.protocol);
     expect(after.provider_response).toEqual(before.provider_response);
     expect(after.check_count).toBe(before.check_count);
     expect(after.row_version).toBe(before.row_version + 1);
-    expect(after.next_check_at!.getTime()).toBeLessThanOrEqual(Date.now());
+    // "= agora": o horário gravado cai entre a leitura do relógio do banco antes e depois do pedido (o mesmo relógio que o gravou).
+    expect(after.next_check_at!.getTime()).toBeGreaterThanOrEqual(beforeRequest);
+    expect(after.next_check_at!.getTime()).toBeLessThanOrEqual(afterRequest);
 
     expect(await rechecks.request(companyA, { providerId: 'open_notas_br', reference: document.reference })).toBe('ja_agendada');
     expect((await row(document.id)).row_version).toBe(after.row_version);

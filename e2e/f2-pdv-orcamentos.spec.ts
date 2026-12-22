@@ -5,21 +5,26 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
 
 import { urlDaApiDoE2E } from "./helpers/alvo-explicito";
-import { openRoute } from "./helpers/owner-session";
+import { openShift, payAndFinish } from "./helpers/f5-caixa";
+import { mockPosShiftAndSale } from "./helpers/f5-caixa-simulado";
 import { preparePersonaSession } from "./helpers/seller-session";
 
 /**
  * F2-F2 — orçamentos do PDV pelo domínio de vendas, no navegador real com a API simulada (nada sai
  * da máquina). Fluxo: Avançado › Orçamentos › "Converter no caixa" leva o orçamento ao carrinho; a
- * venda é finalizada pelo caixa (`/api/pos/sales/finalize`) e SÓ ENTÃO o orçamento é marcado
- * `convertido` com a venda (`PATCH ... { status: "convertido", convertedSaleId }`). "Cancelar
- * orçamento" manda `cancelado` (o domínio não apaga). Nenhum DELETE.
+ * venda é finalizada pelo caixa e SÓ ENTÃO o orçamento é marcado `convertido` com a venda
+ * (`PATCH ... { status: "convertido", convertedSaleId }`). "Cancelar orçamento" manda `cancelado`
+ * (o domínio não apaga). Nenhum DELETE.
+ *
+ * FIX-O10D: desde a F5 o Caixa só vende com turno aberto e grava a venda pela API v2
+ * (`POST /api/pos/v2/sales`, com a prévia do servidor). O turno é aberto pela tela antes do fluxo
+ * (helper `openShift`, com o turno e a venda simulados em `f5-caixa-simulado`); o `convertedSaleId`
+ * tem de ser o id da venda que o servidor devolveu.
  */
 
 const apiUrl = urlDaApiDoE2E();
 const shotsDir = process.env.E2E_EVIDENCIA_DIR;
 const TAGS = ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"];
-const SALE_ID = "5a1e0000-0000-4000-8000-000000000001";
 
 async function capture(page: Page, testInfo: TestInfo, name: string) {
   const body = await page.screenshot({ fullPage: true });
@@ -77,13 +82,6 @@ async function mockPos(page: Page, state: State) {
       return fulfill(route, 200, { audit: [], suspended: [], quotes: state.quotes, returns: [], commissionRules: [], commissions: [], operators: [] });
     }
     if (path === "/api/pos/advanced/audit" && method === "POST") return fulfill(route, 200, { id: "audit-1", ...body });
-    if (path === "/api/pos/sales/finalize" && method === "POST") {
-      return fulfill(route, 200, {
-        id: SALE_ID, registerId: "reg-1", createdAt: "2026-12-02T12:30:00.000Z", status: "concluida", synced: true,
-        items: body?.items ?? [], discount: body?.discount ?? 0, subtotal: body?.subtotal ?? 0, total: body?.total ?? 0, payments: body?.payments ?? [],
-        ...(body?.vendor ? { vendor: body.vendor } : {}),
-      });
-    }
     const quotePatch = /^\/api\/pos\/advanced\/quotes\/([^/]+)$/u.exec(path);
     if (quotePatch && method === "PATCH") {
       const quote = state.quotes.find((row) => row.id === decodeURIComponent(quotePatch[1]!));
@@ -105,8 +103,10 @@ test.describe("F2-F2 Orçamentos do PDV (API simulada)", () => {
     const external = await preparePersonaSession(context, apiUrl, "dono", "comercio");
     const state = newState();
     await mockPos(page, state);
+    const pos = await mockPosShiftAndSale(page, apiUrl, state.calls);
 
-    await openRoute(page, "/dashboard/caixa");
+    // Desde a F5 o Caixa só vende com turno aberto: abre pela tela (Caixa › Venda) antes do fluxo.
+    await openShift(page, "100,00");
     await page.getByRole("tab", { name: "Avançado" }).click();
     await page.getByRole("tab", { name: "Orçamentos" }).click();
     const linha1 = page.getByRole("row", { name: /0001/u });
@@ -125,18 +125,20 @@ test.describe("F2-F2 Orçamentos do PDV (API simulada)", () => {
 
     // Converter: o orçamento vai para o carrinho; nada é marcado ainda.
     await linha1.getByRole("button", { name: "Converter no caixa" }).click();
-    await expect(page.getByRole("tab", { name: "Venda" })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("status").filter({ hasText: "Convertendo o orçamento 0001" })).toBeVisible();
+    // Nome exato: desde a F5 há também as abas "Vendas do turno" e "Vendas suspensas".
+    await expect(page.getByRole("tab", { name: "Venda", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("region", { name: "Origem da venda" })).toContainText("Orçamento 0001: o carrinho veio daqui.");
     await expect(page.getByText("Corte").first()).toBeVisible();
     expect(state.calls.some((call) => call.path.endsWith("/q-1"))).toBe(false);
     await capture(page, testInfo, "02-orcamento-no-carrinho");
 
     // Finaliza a venda no caixa → orçamento convertido com a venda.
-    await page.getByRole("button", { name: /Pagamento|Cobrar|Finalizar/u }).first().click();
-    await page.getByRole("dialog").getByRole("button", { name: "Finalizar venda" }).click();
+    await payAndFinish(page, "dinheiro", "60,00");
+    expect(pos.sales).toHaveLength(1);
+    const saleId = pos.sales[0]!.id;
     await expect.poll(() => state.calls.find((call) => call.method === "PATCH" && call.path.endsWith("/q-1"))?.body ?? null)
-      .toEqual({ status: "convertido", convertedSaleId: SALE_ID });
-    const finalize = state.calls.findIndex((call) => call.path === "/api/pos/sales/finalize");
+      .toEqual({ status: "convertido", convertedSaleId: saleId });
+    const finalize = state.calls.findIndex((call) => call.method === "POST" && call.path === "/api/pos/v2/sales");
     const patch = state.calls.findIndex((call) => call.method === "PATCH" && call.path.endsWith("/q-1"));
     expect(finalize).toBeGreaterThanOrEqual(0);
     expect(patch).toBeGreaterThan(finalize);

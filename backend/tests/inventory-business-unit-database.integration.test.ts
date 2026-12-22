@@ -30,7 +30,8 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
     moduleAccess.enable({ tenantId, companyId }, 'inventory');
     const context = await buildTestApp(
       { DATABASE_URL: databaseUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '5000' },
-      { moduleAccess },
+      // F5-L1: o razão v2 (rota nova do movimento) no Postgres — padrão do plugin quando o backend não vem preenchido.
+      { moduleAccess, inventoryV2: { backend: undefined } } as unknown as Parameters<typeof buildTestApp>[1],
     );
     const fixtures = new Pool({ connectionString: migrationDatabaseUrl, max: 1 });
     try {
@@ -66,19 +67,36 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
         [productId, tenantId, companyId, `BU-${productId}`, userA],
       );
 
-      const entryA = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'unit-a-entry-0001' }, payload: { productId, quantity: 7, type: 'entrada' } });
-      const entryB = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersB, 'idempotency-key': 'unit-b-entry-0001' }, payload: { productId, quantity: 2, type: 'entrada' } });
-      expect(entryA.statusCode, entryA.body).toBe(200);
-      expect(entryB.statusCode, entryB.body).toBe(200);
+      // F5-L1 (antigo → novo): o movimento pela rota antiga (que escolhia o depósito padrão da unidade da sessão) responde 410
+      // RESOURCE_MOVED com o caminho novo e não grava nada. As entradas passam pelo razão v2, no depósito de cada unidade.
+      const locationA = randomUUID();
+      const locationB = randomUUID();
+      await seedUnitLocation(fixtures, locationA, unitA, 'LOJA-A');
+      await seedUnitLocation(fixtures, locationB, unitB, 'LOJA-B');
+      const legacyEntry = await context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'unit-a-entry-0001' }, payload: { productId, quantity: 7, type: 'entrada' } });
+      expect(legacyEntry.statusCode, legacyEntry.body).toBe(410);
+      expect(legacyEntry.json().error).toMatchObject({ code: 'RESOURCE_MOVED', details: { next: '/api/inventory/v2/movements' } });
+      const entryV2 = (headers: Record<string, string>, locationId: string, qtyMilli: number, valueCents: number, idempotencyKey: string) => context.app.inject({
+        method: 'POST', url: '/api/inventory/v2/movements', headers, payload: { idempotencyKey, kind: 'entry', productId, locationId, qtyMilli, valueCents, reason: 'Entrada da unidade' },
+      });
+      const entryA = await entryV2(headersA, locationA, 7_000, 700, 'unit-a-entry-0001');
+      const entryB = await entryV2(headersB, locationB, 2_000, 200, 'unit-b-entry-0001');
+      expect(entryA.statusCode, entryA.body).toBe(201);
+      expect(entryB.statusCode, entryB.body).toBe(201);
 
-      const [productA, productB, movementsA, movementsB, forgedRead, forgedWrite] = await Promise.all([
+      const [productA, productB, movementsA, movementsB, forgedRead, forgedWrite, forgedLegacyWrite, ledgerA, forgedLedgerRead] = await Promise.all([
         // Saldo projetado por unidade (o mesmo cálculo que a lista antiga de produtos fazia).
         context.app.inventoryStock.productBalances({ tenantId, companyId, businessUnitIds: [unitA], productIds: [productId] }),
         context.app.inventoryStock.productBalances({ tenantId, companyId, businessUnitIds: [unitB], productIds: [productId] }),
         context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers: headersA }),
         context.app.inject({ method: 'GET', url: '/api/inventory/movements', headers: headersB }),
         context.app.inject({ method: 'GET', url: `/api/inventory/movements?businessUnitId=${unitB}`, headers: headersA }),
+        // Saída no depósito da unidade B por quem só tem a A: o depósito some para ela (404 igual ao inexistente), nada gravado.
+        context.app.inject({ method: 'POST', url: '/api/inventory/v2/movements', headers: headersA,
+          payload: { idempotencyKey: 'unit-cross-write-0001', kind: 'output', productId, locationId: locationB, qtyMilli: 1_000, reason: 'Saída forjada' } }),
         context.app.inject({ method: 'POST', url: '/api/inventory/movements', headers: { ...headersA, 'idempotency-key': 'unit-cross-write-0001' }, payload: { productId, businessUnitId: unitB, quantity: 1, type: 'saida' } }),
+        context.app.inject({ method: 'GET', url: '/api/inventory/v2/movements', headers: headersA }),
+        context.app.inject({ method: 'GET', url: `/api/inventory/v2/movements?locationId=${locationB}`, headers: headersA }),
       ]);
 
       expect(productA.get(productId)).toBe(7);
@@ -88,7 +106,21 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
       expect(JSON.stringify(movementsA.json())).not.toContain(unitB);
       expect(JSON.stringify(movementsB.json())).not.toContain(unitA);
       expect(forgedRead.statusCode).toBe(403);
-      expect(forgedWrite.statusCode).toBe(403);
+      expect(forgedWrite.statusCode, forgedWrite.body).toBe(404);
+      expect(forgedWrite.json().error.code).toBe('INVENTORY_LOCATION_NOT_FOUND');
+      // A rota antiga não serve de atalho para a unidade alheia: 410 com o caminho novo, sem gravar.
+      expect(forgedLegacyWrite.statusCode, forgedLegacyWrite.body).toBe(410);
+      // O extrato v2 de quem só tem a unidade A não mostra o depósito da B (nem filtrando por ele).
+      expect(ledgerA.statusCode, ledgerA.body).toBe(200);
+      expect(ledgerA.json().data.items).toEqual([expect.objectContaining({ locationId: locationA, inQtyMilli: 7_000 })]);
+      expect(JSON.stringify(ledgerA.json())).not.toContain(locationB);
+      expect(forgedLedgerRead.statusCode, forgedLedgerRead.body).toBe(200);
+      expect(forgedLedgerRead.json().data.items).toEqual([]);
+      // FIX-F5-O3c (B3): a unidade existe só na própria empresa (outra empresa e inexistente dão o mesmo "não"), sem criar depósito.
+      expect(await context.app.inventoryStock.businessUnitExists({ tenantId, companyId }, unitA)).toBe(true);
+      expect(await context.app.inventoryStock.businessUnitExists({ tenantId, companyId }, randomUUID())).toBe(false);
+      expect(await context.app.inventoryStock.businessUnitExists({ tenantId, companyId: randomUUID() }, unitA)).toBe(false);
+      expect(await context.app.inventoryStock.businessUnitExists({ tenantId, companyId }, 'nao-e-uuid')).toBe(false);
 
       const ledger = await context.database.withTenantScope({ tenantId, companyId }, async (scoped) => scoped.execute(sql`
         SELECT business_unit_id::text, previous_stock::text, resulting_stock::text,
@@ -111,7 +143,43 @@ describeWithDatabase('inventory Business Unit PostgreSQL isolation', () => {
   }, 180_000);
 });
 
+/** F5-L1: depósito da unidade (o razão v2 exige depósito), gravado pelo migrador no escopo da empresa. */
+async function seedUnitLocation(database: Pool, id: string, businessUnitId: string, code: string): Promise<void> {
+  const client = await database.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+    await client.query(`INSERT INTO inventory_locations (id, tenant_id, company_id, business_unit_id, code, name, is_default_for_sales, created_by)
+      VALUES ($1, $2, $3, $4, $5, $6, true, 'teste:fixture')`, [id, tenantId, companyId, businessUnitId, code, `Depósito ${code} SINTETICO`]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function cleanupFixtures(database: Pool): Promise<void> {
+  // F5-B2: o estoque passa pelo razão (movimento com depósito, saldo da unidade e do depósito). O razão é só-inserção e tem
+  // RLS por empresa para todo papel: a limpeza roda numa transação no escopo da empresa, com o gatilho de só-inserção
+  // desligado só nela (mecanismo da F3/F5-B1). Nenhuma asserção mudou.
+  const client = await database.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [tenantId, companyId]);
+    await client.query('ALTER TABLE inventory_stock_movements DISABLE TRIGGER trg_inventory_stock_movements_append_only');
+    for (const table of ['inventory_stock_movements', 'inventory_location_balances', 'inventory_stock_balances', 'inventory_locations']) {
+      await client.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]);
+    }
+    await client.query('ALTER TABLE inventory_stock_movements ENABLE TRIGGER trg_inventory_stock_movements_append_only');
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
   await database.query('DELETE FROM inventory_item_stock WHERE tenant_id = $1', [tenantId]);
   await database.query('DELETE FROM catalog_items WHERE tenant_id = $1', [tenantId]);
   await database.query('DELETE FROM business_unit_memberships WHERE tenant_id = $1', [tenantId]);

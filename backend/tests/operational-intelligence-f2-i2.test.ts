@@ -24,6 +24,9 @@ import type { SQL } from 'drizzle-orm';
  *     "contratos" = contratos recorrentes em rascunho aguardando ativação; cada um contado só se o
  *     perfil vê aquele registro (dono). Estoque mínimo sai (o catálogo não guarda saldo; volta na F5).
  */
+// FIX-O17C: as próximas ações leem o fuso da empresa para o prazo de data pura; o fuso é injetado (a transação de mentira não tem execute).
+const SAO_PAULO = { businessTimeZone: async () => 'America/Sao_Paulo' };
+
 const scope = { tenantId: 'tenant_1', companyId: 'company-1' };
 const seller = 'vendedor-1';
 const colleague = 'vendedor-2';
@@ -134,7 +137,7 @@ const recommendationRows = new Map<unknown, Array<Record<string, unknown>>>([
 
 describe('F2-I2: próximas ações no domínio novo', () => {
   it('administrador: funil parado e contratos em rascunho vêm das tabelas novas; nada de estoque nem do recurso antigo', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows), overdueOne);
+    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows), overdueOne, SAO_PAULO);
     const actions = await service.recommendations(scope, operationalVisibilityFor('admin-1', presetAccess('administrador')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([
       ['approval', 1], ['task', 1], ['collection', 1], ['follow_up', 3], ['contract', 2],
@@ -144,14 +147,14 @@ describe('F2-I2: próximas ações no domínio novo', () => {
   });
 
   it('vendedor "só os seus": conta só as próprias oportunidades; contrato não (sem acesso a contratos)', async () => {
-    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows), overdueOne);
+    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows), overdueOne, SAO_PAULO);
     const actions = await service.recommendations(scope, operationalVisibilityFor(seller, presetAccess('vendedor')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([['task', 1], ['follow_up', 1]]);
   });
 
   it('contador: nem a consulta do funil nem a de contratos rodam', async () => {
     const captured: Captured[] = [];
-    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows, captured), overdueOne);
+    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows, captured), overdueOne, SAO_PAULO);
     const actions = await service.recommendations(scope, operationalVisibilityFor('contador-1', presetAccess('contador')));
     expect(actions.map((action) => [action.kind, action.count])).toEqual([['collection', 1]]);
     expect(captured.some((entry) => entry.table === crmOpportunities || entry.table === salesContracts)).toBe(false);
@@ -159,7 +162,7 @@ describe('F2-I2: próximas ações no domínio novo', () => {
 
   it('a leitura de registros se limita a tarefas (F3-C4: o financeiro vem do razão); funil e contratos presos à empresa e sem apagados', async () => {
     const captured: Captured[] = [];
-    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows, captured), overdueOne);
+    const service = new OperationalIntelligenceService(fakeDatabase(recommendationRows, captured), overdueOne, SAO_PAULO);
     await service.recommendations(scope, operationalVisibilityFor('dono-1', presetAccess('dono')));
     const dialect = new PgDialect();
     const query = (table: unknown) => dialect.sqlToQuery(captured.find((entry) => entry.table === table)!.condition as SQL);

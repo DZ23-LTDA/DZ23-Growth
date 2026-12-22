@@ -10,8 +10,10 @@ import {
   F3_ACCESS_RESOURCES,
   F4_ACCESS_RESOURCES,
   PRE_F4_ACCESS_RESOURCES,
+  PRE_F5_ACCESS_RESOURCES,
+  PRE_F5_PRESET_PROFILE_KEYS,
   presetGrantRowsBeforeF4,
-  presetGrantRowsWithin,
+  presetGrantRowsBeforeF5,
 } from './helpers/access-matrix-history.js';
 
 /*
@@ -22,6 +24,9 @@ import {
  *     e-mail; delete cancela e inutiliza; approve reservado.
  *   fiscal_setup — view; edit muda configuração e regras; approve liga produção e emissão automática.
  *   fiscal_received — view; edit manifesta e dá ciência; create lança a conta a pagar sugerida.
+ * F5-A1: a F5 acrescentou service_orders depois dos da F4, 3 perfis prontos e mudou compras/estoque/caixa/
+ * agenda; aqui vale a matriz de antes da F5 (PRE_F5_ACCESS_RESOURCES / presetGrantRowsBeforeF5; a F5 está em
+ * access-presets-f5.test.ts).
  */
 const ALL = ['view', 'create', 'edit', 'delete', 'approve'];
 const FISCAL_AREA = ['fiscal', 'fiscal_setup', 'fiscal_received'] as const;
@@ -56,6 +61,10 @@ const EXPECTED_F4: Readonly<Record<PresetProfileKey, Expected>> = {
     fiscal: { actions: ['view'] },
     fiscal_received: { actions: ['view'] },
   },
+  // F5-A1: presets novos não têm nada fiscal.
+  operador_caixa: {},
+  tecnico: {},
+  estoquista: {},
 };
 
 function grantsIn(key: PresetProfileKey, resources: readonly string[]): Expected {
@@ -70,9 +79,10 @@ function grantsIn(key: PresetProfileKey, resources: readonly string[]): Expected
 describe('F4-A1: recursos de acesso fiscais e presets', () => {
   it('ACCESS_RESOURCES ganha fiscal_setup e fiscal_received no fim, depois dos da F3, na ordem estável', () => {
     expect([...F4_ACCESS_RESOURCES]).toEqual(['fiscal_setup', 'fiscal_received']);
-    expect(ACCESS_RESOURCES.slice(-2)).toEqual(['fiscal_setup', 'fiscal_received']);
-    expect(ACCESS_RESOURCES.slice(-6, -2)).toEqual([...F3_ACCESS_RESOURCES]);
-    expect(ACCESS_RESOURCES).toHaveLength(31);
+    expect(PRE_F5_ACCESS_RESOURCES.slice(-2)).toEqual(['fiscal_setup', 'fiscal_received']);
+    expect(PRE_F5_ACCESS_RESOURCES.slice(-6, -2)).toEqual([...F3_ACCESS_RESOURCES]);
+    expect(PRE_F5_ACCESS_RESOURCES).toHaveLength(31);
+    expect(ACCESS_RESOURCES.slice(29, 31)).toEqual(['fiscal_setup', 'fiscal_received']);
     expect(new Set(ACCESS_RESOURCES).size).toBe(ACCESS_RESOURCES.length);
     expect([...PRE_F4_ACCESS_RESOURCES]).toEqual(ACCESS_RESOURCES.slice(0, 29));
   });
@@ -121,7 +131,8 @@ describe('F4-A1: recursos de acesso fiscais e presets', () => {
       { key: 'contador', resource: 'fiscal', after: ['view', 'edit'] },
     ]);
     const before = presetGrantRowsBeforeF4(PRE_F4_ACCESS_RESOURCES);
-    const now = presetGrantRowsWithin(PRE_F4_ACCESS_RESOURCES);
+    // F5-A1: "agora" é a matriz da F4 (antes da F5); a F5 está em access-presets-f5.test.ts.
+    const now = presetGrantRowsBeforeF5(PRE_F4_ACCESS_RESOURCES);
     const differs = now.filter((row) => !before.some((old) => old.key === row.key && old.resource === row.resource
       && JSON.stringify(old.actions) === JSON.stringify(row.actions) && old.ownOnly === row.ownOnly));
     expect(differs.map((row) => `${row.key}.${row.resource}`)).toEqual(['financeiro.fiscal', 'vendedor.fiscal', 'contador.fiscal']);
@@ -129,8 +140,8 @@ describe('F4-A1: recursos de acesso fiscais e presets', () => {
   });
 
   it('recursos da F4 no fim da lista de cada perfil (a parte anterior fica na mesma ordem)', () => {
-    for (const key of PRESET_PROFILE_KEYS) {
-      const resources = PRESET_PROFILES[key].grants.map((grant) => grant.resource);
+    for (const key of PRE_F5_PRESET_PROFILE_KEYS) {
+      const resources = presetGrantRowsBeforeF5(PRE_F5_ACCESS_RESOURCES).filter((row) => row.key === key).map((row) => row.resource);
       const firstF4 = resources.findIndex((resource) => (F4_ACCESS_RESOURCES as readonly string[]).includes(resource));
       if (firstF4 < 0) continue;
       expect(resources.slice(firstF4).every((resource) => (F4_ACCESS_RESOURCES as readonly string[]).includes(resource)), key).toBe(true);

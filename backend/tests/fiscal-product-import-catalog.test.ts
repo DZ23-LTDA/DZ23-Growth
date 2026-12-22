@@ -12,7 +12,7 @@ import {
 } from '../api/src/fiscal-focus/index.js';
 
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
-import type { FiscalImportedProduct, FiscalStockEntries } from '../api/src/fiscal-focus/index.js';
+import type { FiscalImportedProduct } from '../api/src/fiscal-focus/index.js';
 
 /**
  * F2-I2: a importação de produtos da NF-e recebida grava no catálogo novo (`catalog_items`), com
@@ -39,14 +39,15 @@ function setup(options: { failAudit?: boolean } = {}) {
   const ledger = new InMemoryFiscalImportLedger();
   const events: AuditEvent[] = [];
   const stockCalls: Array<{ productId: string; quantity: number; accessKey: string; businessUnitId?: string }> = [];
-  const stock: FiscalStockEntries<unknown> = {
-    async record(_tx, _context, entry) { stockCalls.push({ productId: entry.productId, quantity: entry.quantity, accessKey: entry.accessKey, ...(entry.businessUnitId ? { businessUnitId: entry.businessUnitId } : {}) }); },
+  // F5-L1 (R-F5-01): a importação não tem mais porta de estoque; a porta passada aqui prova que ela NÃO é chamada.
+  const stock = {
+    async record(_tx: unknown, _context: unknown, entry: { productId: string; quantity: number; accessKey: string; businessUnitId?: string }) { stockCalls.push({ productId: entry.productId, quantity: entry.quantity, accessKey: entry.accessKey, ...(entry.businessUnitId ? { businessUnitId: entry.businessUnitId } : {}) }); },
   };
   const audit = vi.fn(async (batch: readonly AuditEvent[]) => {
     if (options.failAudit) throw new Error('trilha fora do ar');
     events.push(...batch);
   });
-  const importer = new CatalogFiscalProductImportRepository({ backend, ledger, stock, audit });
+  const importer = new CatalogFiscalProductImportRepository({ backend, ledger, audit, ...{ stock } } as ConstructorParameters<typeof CatalogFiscalProductImportRepository>[0]);
   return { repository, importer, events, stockCalls, audit };
 }
 
@@ -65,7 +66,8 @@ describe('F2-I2: importação de NF-e recebida grava no catálogo', () => {
       fiscal: expect.objectContaining({ ncm: '73181500' }),
     });
     expect(events).toEqual([expect.objectContaining({ action: 'catalog.item.create', resource: 'catalog_items', recordId: id })]);
-    expect(stockCalls).toEqual([{ productId: id, quantity: 10, accessKey: KEY_A }]);
+    // F5-L1: só catálogo; nenhuma entrada de estoque (era 1 entrada com a quantidade da nota).
+    expect(stockCalls).toEqual([]);
   });
 
   it('repetir a mesma chave de acesso devolve o mesmo resultado sem duplicar item, estoque nem auditoria', async () => {
@@ -77,7 +79,7 @@ describe('F2-I2: importação de NF-e recebida grava no catálogo', () => {
     expect(replay).toMatchObject({ created: 1, updated: 0, replayed: true, products: first.products });
     expect((await repository.list(scope, { page: 1, pageSize: 50 })).total).toBe(1);
     expect(events).toHaveLength(1);
-    expect(stockCalls).toHaveLength(1);
+    expect(stockCalls).toHaveLength(0); // F5-L1: era 1 (a entrada só na 1ª vez); agora nenhuma
   });
 
   it('outra nota com o mesmo código atualiza o item existente (custo e NCM que faltava), mantém o nome do cadastro e audita catalog.item.update', async () => {

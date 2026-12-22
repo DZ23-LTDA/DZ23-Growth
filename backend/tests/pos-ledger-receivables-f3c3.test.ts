@@ -15,6 +15,7 @@ import type { ReceivablesPort } from '../api/src/sales/index.js';
  * fin_installment_id), as parcelas da venda do PDV para a comissão "por recebimento" vêm SÓ do razão: a
  * leitura não junta mais workspace_records. Linha antiga que não migrou (sem parcela) conta como cancelada
  * (não libera comissão) — ela está no relatório do que não migrou.
+ * F5-D3: a leitura passa a usar só `pos_finance_ledger_entries.amount_cents` (o texto do bigint, sem `Number` de reais).
  */
 describe('F3-C3: withPosLedgerReceivables sem o título antigo', () => {
   const scope = { tenantId: randomUUID(), companyId: randomUUID() };
@@ -27,11 +28,13 @@ describe('F3-C3: withPosLedgerReceivables sem o título antigo', () => {
     const execute = vi.fn()
       .mockResolvedValueOnce({ rows: [{ internal_notes: posMirrorMarker(posSaleId) }] })
       .mockResolvedValueOnce({ rows: [
-        { payment_index: 0, record_id: null, amount: '50.00', installment_id: installment, installment_status: 'paga', installment_amount_cents: '5000',
+        { payment_index: 0, record_id: null, amount_cents: '5000', installment_id: installment, installment_status: 'paga', installment_amount_cents: '5000',
           installment_paid_cents: '5000', installment_due_date: '2026-11-25' },
-        { payment_index: 1, record_id: oldRecord, amount: '30.00', installment_id: null, installment_status: null, installment_amount_cents: null,
+        { payment_index: 1, record_id: oldRecord, amount_cents: '3000', installment_id: null, installment_status: null, installment_amount_cents: null,
           installment_paid_cents: null, installment_due_date: null },
-      ] });
+      ] })
+      // FIX-O19B (T-O18-02): o fuso da empresa, lido na mesma transação para o "hoje" (regra de vencida do Financeiro).
+      .mockResolvedValueOnce({ rows: [{ timezone: 'America/Sao_Paulo' }] });
     const tx = { execute } as unknown as DatabaseTransaction;
     const real = { statusForSale: async () => [] } as unknown as ReceivablesPort<DatabaseTransaction>;
     const port = withPosLedgerReceivables(real, {} as DatabaseService);
@@ -44,5 +47,8 @@ describe('F3-C3: withPosLedgerReceivables sem o título antigo', () => {
     ]);
     const statements = execute.mock.calls.map((call) => new PgDialect().sqlToQuery(call[0] as SQL).sql).join('\n');
     expect(statements).not.toContain('workspace_records');
+    // F5-D3: lê só as colunas em centavos (a coluna antiga em reais `e.amount` não aparece mais).
+    expect(statements).toContain('e.amount_cents::text AS amount_cents');
+    expect(statements).not.toMatch(/e\.amount(?!_cents)/u);
   });
 });

@@ -1,0 +1,156 @@
+import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
+import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
+import { defaultCategoryId } from '../../finance/setup/index.js';
+import { PurchasePayableError } from './payable.errors.js';
+import { payableInstallments, termsFor } from './payable-terms.js';
+
+import type { DatabaseTransaction } from '../../database/index.js';
+import type { FinanceActor, FinanceLedgerServiceDeps } from '../../finance/ledger/ledger.service.js';
+import type { FinanceSetupRepository } from '../../finance/setup/index.js';
+import type { PurchaseActorContext, PurchaseScope } from '../purchases.types.js';
+import type { ConfirmedReceipt } from '../receipts/receipt.types.js';
+import type { PayableNote, PayableNoteStore, PurchasePayableRepository } from './payable.repository.js';
+
+/**
+ * F5-C4: a conta a pagar do recebimento confirmado — UMA por recebimento e UMA por nota (decisão 7 do plano), na MESMA
+ * transação do confirm (chamada pela porta `ReceiptPayablePort` da C2/C3, depois do estoque e do pedido: T7).
+ *
+ * Regras:
+ * - recebimento com nota recebida (entrada por XML da C3, ou nota ligada depois a um recebimento manual): a nota é travada
+ *   (`FOR UPDATE` — a mesma trava da tela da F4 "lançar conta a pagar"); se ela JÁ tem conta (lançada pela F4 ou ligada antes),
+ *   o recebimento só liga (`created: false`); senão nasce a conta de origem `nota_recebida` (a mesma da F4, `origin_ref` = id da
+ *   nota: a tela da F4 passa a ver "já virou conta" e o índice único da F4 recusa a segunda) pelo total da nota (vNF) e a nota
+ *   é ligada a ela (`fiscal_received_documents.payable_document_id`, gravado uma vez);
+ * - recebimento sem nota: conta de origem `compra`, `origin_ref` = id do recebimento (índice único
+ *   `fin_documents_purchase_receipt_payable_key`), pelo custo total do recebimento (o que entrou: no recebimento parcial, só a
+ *   parte recebida);
+ * - parcelas da condição de pagamento do pedido (sem pedido: o prazo do cadastro do fornecedor; sem nada: à vista), sobre a
+ *   data da emissão da nota (com nota) ou a data de hoje no fuso da empresa (sem nota); a soma das parcelas é o total, ao centavo;
+ * - categoria: "Fornecedores e insumos" do plano padrão (senão "Custo das mercadorias", senão a primeira despesa ativa do grupo
+ *   Custos); sem nenhuma → 409 PURCHASE_PAYABLE_CATEGORY_MISSING (nada é gravado; a transação inteira volta);
+ * - pelo `FinanceLedgerService.createDocument` da F3 com a chave `purchase-payable:<recebimento>` (repetir não duplica), ator =
+ *   quem confirmou com autoridade do sistema (a permissão de compras já foi conferida pela rota; a conta não tem centro de custo);
+ *   trilha `purchases.payable.create` (ou `purchases.payable.link`) e a da F3 na mesma transação;
+ * - total zero (bonificação): nenhuma conta (`payableDocumentId: null`).
+ */
+export const PURCHASE_PAYABLE_KEY_PREFIX = 'purchase-payable:';
+const PREFERRED_CATEGORY_KEYS = ['fornecedores_insumos', 'custo_mercadorias'] as const;
+
+export interface ReceiptPayableBackend<Tx> {
+  readonly notes: PayableNoteStore<Tx>;
+  readonly repository: PurchasePayableRepository<Tx>;
+  /** O razão da F3 (a trilha vem do contexto da requisição). */
+  readonly ledger: Omit<FinanceLedgerServiceDeps<Tx>, 'audit'>;
+  /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
+  auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** Cria o plano padrão do financeiro da empresa (idempotente) quando ela ainda não tem nenhuma categoria. */
+  provision?(tx: Tx, scope: PurchaseScope): Promise<void>;
+}
+
+export type EnsuredPayable = { payableDocumentId: string | null; created: boolean };
+
+const ENTERABLE = { model: 'nfe', status: 'autorizada' } as const;
+
+/** Número da nota pela chave (posições 26–34, nNF). */
+export function noteNumberOf(accessKey: string): string | null {
+  if (accessKey.length !== 44) return null;
+  const number = accessKey.slice(25, 34).replace(/^0+/u, '');
+  return number === '' ? null : number;
+}
+
+export class ReceiptPayableService<Tx = unknown> {
+  private readonly now: () => Date;
+
+  constructor(private readonly deps: { backend: ReceiptPayableBackend<Tx>; now?: () => Date }) {
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  /** As notas recebidas (o vínculo nota × recebimento grava por aqui a conta da nota). */
+  get notes(): PayableNoteStore<Tx> {
+    return this.deps.backend.notes;
+  }
+
+  private ledgerFor(ctx: PurchaseActorContext): FinanceLedgerService<Tx> {
+    const { backend } = this.deps;
+    return new FinanceLedgerService<Tx>({ ...backend.ledger, audit: (event, transaction) => ctx.audit(event, backend.auditTransaction(transaction)) });
+  }
+
+  private actor(ctx: PurchaseActorContext, via: FinanceActor['via']): FinanceActor {
+    return { actorId: ctx.actorId, access: 'system', via };
+  }
+
+  private async today(tx: Tx, scope: PurchaseScope): Promise<string> {
+    const zone = await this.deps.backend.ledger.setup.businessTimeZone?.(tx, scope);
+    return businessDateOf(this.now(), isBusinessTimeZone(zone) ? zone : DEFAULT_BUSINESS_TIME_ZONE);
+  }
+
+  /** Categoria de despesa da conta da compra (plano padrão; senão a primeira ativa do grupo Custos). */
+  async category(tx: Tx, scope: PurchaseScope): Promise<string> {
+    const setup: FinanceSetupRepository<Tx> = this.deps.backend.ledger.setup;
+    let categories = await setup.listCategories(tx, scope, { kind: 'despesa', active: true });
+    if (categories.length === 0 && this.deps.backend.provision) {
+      await this.deps.backend.provision(tx, scope);
+      categories = await setup.listCategories(tx, scope, { kind: 'despesa', active: true });
+    }
+    for (const key of PREFERRED_CATEGORY_KEYS) {
+      const id = defaultCategoryId(scope, key);
+      if (categories.some((category) => category.id === id)) return id;
+    }
+    const costs = categories.filter((category) => category.dreGroup === 'custos')
+      .sort((left, right) => left.position - right.position || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+    if (!costs[0]) throw new PurchasePayableError('PURCHASE_PAYABLE_CATEGORY_MISSING');
+    return costs[0].id;
+  }
+
+  /** A nota recebida travada (FOR UPDATE). Inexistente nesta empresa → 404. */
+  async lockNote(tx: Tx, scope: PurchaseScope, noteId: string): Promise<PayableNote> {
+    const note = await this.deps.backend.notes.find(tx, scope, noteId, { lock: true });
+    if (!note) throw new PurchasePayableError('PURCHASE_PAYABLE_NOTE_NOT_FOUND');
+    return note;
+  }
+
+  /** Na transação do confirm (porta da C2/C3). Uma conta por recebimento; uma por nota. */
+  async ensurePayable(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<EnsuredPayable> {
+    if (receipt.status !== 'confirmado') throw new PurchasePayableError('PURCHASE_PAYABLE_RECEIPT_NOT_CONFIRMED', undefined, { status: receipt.status });
+    if (receipt.payableDocumentId) return { payableDocumentId: receipt.payableDocumentId, created: false };
+    const scope = { tenantId: ctx.scope.tenantId, companyId: ctx.scope.companyId };
+    const auditTx = this.deps.backend.auditTransaction(tx);
+    const note = receipt.receivedFiscalDocumentId ? await this.lockNote(tx, scope, receipt.receivedFiscalDocumentId) : null;
+    if (note?.payableDocumentId) {
+      await ctx.audit({ scope, action: 'purchases.payable.link', resource: 'purchase_receipts', recordId: receipt.id,
+        summary: 'Recebimento ligado à conta a pagar que a nota recebida já tinha (uma conta por nota)',
+        after: { payableDocumentId: note.payableDocumentId, receivedFiscalDocumentId: note.id, created: false } }, auditTx);
+      return { payableDocumentId: note.payableDocumentId, created: false };
+    }
+    const totalCents = note && note.totalCents !== null && note.totalCents > 0 ? note.totalCents : receipt.totalCostCents;
+    if (totalCents <= 0) return { payableDocumentId: null, created: false };
+    if (note && (note.model !== ENTERABLE.model || note.status !== ENTERABLE.status)) {
+      throw new PurchasePayableError('PURCHASE_PAYABLE_INVALID', 'A nota recebida não está autorizada: ela não vira conta a pagar. Confira a situação da nota.', { status: note.status });
+    }
+    const baseDate = note?.issuedOn ?? await this.today(tx, scope);
+    const supplierDays = receipt.paymentTerms ? null : await this.deps.backend.repository.supplierTermsDays(tx, scope, receipt.supplierPartyId);
+    const terms = termsFor(receipt.paymentTerms, supplierDays);
+    const installments = payableInstallments(totalCents, terms, baseDate);
+    const categoryId = await this.category(tx, scope);
+    const origin = note ? 'nota_recebida' as const : 'compra' as const;
+    const number = note ? noteNumberOf(note.accessKey) : receipt.purchaseOrderNumber;
+    const description = (note
+      ? `Nota recebida NF-e${number ? ` nº ${number}` : ''}${note.emitterName ? ` de ${note.emitterName}` : ''} (recebimento de compra)`
+      : `Compra${receipt.purchaseOrderNumber ? ` do pedido ${receipt.purchaseOrderNumber}` : ' sem pedido'} — recebimento de compra`).slice(0, 300);
+    const view = await this.ledgerFor(ctx).createDocument(tx, this.actor(ctx, note ? 'fiscal' : 'api'), scope, {
+      direction: 'pagar', partyId: receipt.supplierPartyId, description, ...(number ? { documentNumber: number.slice(0, 60) } : {}), competenceDate: baseDate,
+      origin, originRef: note ? note.id : receipt.id, ownerId: ctx.actorId, allocations: [{ categoryId, amountCents: totalCents }],
+      installments: installments.map((item) => ({ dueDate: item.dueDate, amountCents: item.amountCents })),
+      idempotencyKey: `${PURCHASE_PAYABLE_KEY_PREFIX}${receipt.id}`,
+      notes: note ? `Recebimento de compra ${receipt.id}; chave de acesso ${note.accessKey}` : `Recebimento de compra ${receipt.id}`,
+    });
+    if (note && !(await this.deps.backend.notes.setPayable(tx, scope, note.id, view.document.id, ctx.actorId))) {
+      throw new PurchasePayableError('PURCHASE_PAYABLE_CONCURRENT_UPDATE');
+    }
+    await ctx.audit({ scope, action: 'purchases.payable.create', resource: 'purchase_receipts', recordId: receipt.id,
+      summary: `Conta a pagar do recebimento lançada (${origin}, ${installments.length} parcela(s), ${totalCents} centavos)`,
+      after: { payableDocumentId: view.document.id, origin, totalCents, receiptCostCents: receipt.totalCostCents, receivedFiscalDocumentId: note?.id ?? null,
+        installments: installments.map((item) => ({ dueDate: item.dueDate, amountCents: item.amountCents })), categoryId, replayed: view.replayed } }, auditTx);
+    return { payableDocumentId: view.document.id, created: !view.replayed };
+  }
+}

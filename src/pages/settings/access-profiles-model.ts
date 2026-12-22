@@ -49,6 +49,7 @@ export const RESOURCE_LABELS: Readonly<Record<AccessResource, string>> = {
   finance_setup: "Configurações do financeiro",
   fiscal_setup: "Configurações fiscais",
   fiscal_received: "Notas recebidas",
+  service_orders: "Ordens de serviço",
 };
 
 /**
@@ -67,6 +68,15 @@ export const RESOURCE_DESCRIPTIONS: Readonly<Partial<Record<AccessResource, stri
   fiscal_setup:
     "Editar muda dados fiscais, certificado, ambiente e regras por operação; Aprovar liga a produção e a emissão automática.",
   fiscal_received: "Editar manifesta e dá ciência da nota; Criar lança a conta a pagar sugerida.",
+  // F5-A1: o que cada ação libera em compras, estoque, caixa, agenda e ordens de serviço.
+  purchases:
+    "Criar faz cotação, pedido, recebimento e entrada por XML; Editar muda rascunho e registra a conferência; Excluir cancela pedido ou recebimento em rascunho; Aprovar aprova o pedido (alçada), aceita divergência da conferência e devolve compra.",
+  inventory:
+    "Criar lança movimento manual, transferência, reserva e ordem de produção; Editar muda depósitos, lotes, ficha técnica, mínimo/máximo e contagem; Excluir cancela reserva e produção em rascunho; Aprovar aprova o inventário (ajuste) e libera bloqueio.",
+  pos: "Criar vende, abre o turno e faz sangria e suprimento; Editar fecha o turno; Excluir cancela venda; Aprovar reabre o turno, aceita divergência, força o fechamento com venda offline pendente, configura terminais e liga a venda offline. \"Só os próprios\" = vendas e turnos do próprio operador.",
+  calendar: "Agendamentos. \"Só os próprios\" = os agendamentos em que a pessoa é o profissional.",
+  service_orders:
+    "Criar abre a OS; Editar executa (checklist, fotos, apontamento, peças e aceite); Excluir cancela; Aprovar fatura. \"Só os próprios\" = OS em que a pessoa é o técnico ou o vendedor.",
 };
 
 export const ACTION_LABELS: Readonly<Record<AccessAction, string>> = {

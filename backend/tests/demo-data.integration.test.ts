@@ -24,8 +24,8 @@ import type { SearchAccessPort } from '../api/src/search/search.service.js';
 
 /*
  * F1-F3 no Postgres real, com o papel da aplicação (dz23_app) e RLS; F2-I1 (banco dz23_f2_i1) no domínio novo:
- *   - carregar grava 20: 5 pessoas, 5 itens, 3 oportunidades e 2 orçamentos (is_demo = true, ids em
- *     onboarding_state.demoRecords) e 3 tarefas + 2 compromissos (data.__demo + lote); nenhuma venda,
+ *   - carregar grava 18: 5 pessoas, 5 itens, 3 oportunidades e 2 orçamentos (is_demo = true, ids em
+ *     onboarding_state.demoRecords) e 3 tarefas (data.__demo + lote; F5-L1: sem compromissos); nenhuma venda,
  *     nenhum título; carregar de novo é 409; duas cargas ao mesmo tempo viram uma;
  *   - as missões ignoram a demonstração; a busca devolve isDemo: true;
  *   - remover apaga (deleted_at) SÓ o lote atual: dado real, linha de demonstração de fora do lote,
@@ -196,14 +196,15 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
     await fixtures?.end();
   });
 
-  it('carregar: 20 do ramo no domínio novo (pessoas, itens, oportunidades, 2 orçamentos) e nos registros (tarefas, compromissos)', async () => {
+  it('carregar: 18 do ramo no domínio novo (pessoas, itens, oportunidades, 2 orçamentos) e nos registros (tarefas; F5-L1: sem compromissos)', async () => {
     const result = await demo.load(scope(companyA), trail(companyA, 'demo.load'));
-    expect(result).toMatchObject({ created: 20, branch: 'comercio' });
+    expect(result).toMatchObject({ created: 18, branch: 'comercio' });
 
     const workspace = (await activeRows(companyA)).filter((row) => row.data.__demoBatchId === result.batchId);
     expect(workspace.every((row) => row.data.__demo === true)).toBe(true);
+    // F5-L1: a demonstração não grava mais compromisso no JSON antigo de agenda (o banco recusa).
     expect(Object.fromEntries(['tasks', 'calendar'].map((resource) => [resource, workspace.filter((row) => row.resource === resource).length])))
-      .toEqual({ tasks: 3, calendar: 2 });
+      .toEqual({ tasks: 3, calendar: 0 });
     // Nada nos recursos antigos (contacts, products, deals) nem em finance.
     expect(workspace.filter((row) => ['contacts', 'products', 'deals', 'finance'].includes(row.resource))).toEqual([]);
 
@@ -225,7 +226,7 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
     const records = state?.demoRecords as Record<string, string[]>;
     expect(Object.fromEntries(Object.entries(records).map(([key, value]) => [key, value.length])))
       .toEqual({ parties: 5, catalog_items: 5, crm_opportunities: 3, sales_documents: 2 });
-    expect(await demo.status(scope(companyA))).toEqual({ loaded: true, records: 20 });
+    expect(await demo.status(scope(companyA))).toEqual({ loaded: true, records: 18 });
 
     const events = await auditActions(companyA);
     expect(events).toEqual([expect.objectContaining({ action: 'demo.load', resource: 'onboarding', record_id: result.batchId, actor_id: owner })]);
@@ -270,10 +271,10 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
     expect(searchB.results).toEqual([]);
 
     expect(await demo.remove(scope(companyB), trail(companyB, 'demo.remove'))).toEqual({ removed: 0 });
-    expect(await demo.status(scope(companyA))).toEqual({ loaded: true, records: 20 });
+    expect(await demo.status(scope(companyA))).toEqual({ loaded: true, records: 18 });
 
     const loadedB = await demo.load(scope(companyB), trail(companyB, 'demo.load'));
-    expect(loadedB).toMatchObject({ created: 20, branch: 'servicos' });
+    expect(loadedB).toMatchObject({ created: 18, branch: 'servicos' });
     expect((await domainRows(companyB)).filter((row) => row.tbl === 'catalog_items').every((row) => row.extra === 'servico')).toBe(true);
     // A trilha da B ficou na B.
     expect((await auditActions(companyB)).map((event) => event.action)).toEqual(['demo.load']);
@@ -310,7 +311,7 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
       client.release();
     }
 
-    expect(await demo.remove(scope(companyA), trail(companyA, 'demo.remove'))).toEqual({ removed: 18, kept: 2 });
+    expect(await demo.remove(scope(companyA), trail(companyA, 'demo.remove'))).toEqual({ removed: 16, kept: 2 }); // F5-L1: 18 do lote (sem compromissos) − 2 em uso pelo orçamento real
 
     const remaining = await activeRows(companyA);
     expect(remaining.map((row) => row.id).sort()).toEqual([realIds.oldBatch, realIds.textFlag, realIds.forged, realIds.otherResource].sort());
@@ -326,7 +327,7 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
     );
     expect(deleted.rows[0]).toEqual({ parties: 4, quotes: 2 });
     // A da B segue inteira, e o cliente real da B também.
-    expect(await demo.status(scope(companyB))).toEqual({ loaded: true, records: 20 });
+    expect(await demo.status(scope(companyB))).toEqual({ loaded: true, records: 18 });
     expect((await domainRows(companyB)).map((row) => row.id)).toContain(realIds.partyB);
 
     const events = await auditActions(companyA);
@@ -364,7 +365,7 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
     expect(after.rows).toEqual(before.rows);
   });
 
-  it('duas cargas ao mesmo tempo: uma grava 20, a outra é 409 (a segunda começa com a primeira ainda aberta)', async () => {
+  it('duas cargas ao mesmo tempo: uma grava 18, a outra é 409 (a segunda começa com a primeira ainda aberta)', async () => {
     // Outra conexão (outro pool), para a segunda carga correr de verdade em paralelo.
     const otherDatabase = new DatabaseService(ConfigService.fromEnv(validEnv({
       DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000',
@@ -387,14 +388,14 @@ describeWithDatabase('dados de demonstração no banco real com RLS (F1-F3; F2-I
     } finally {
       await otherDatabase.shutdown();
     }
-    expect(await demo.status(scope(companyA))).toEqual({ loaded: true, records: 20 });
+    expect(await demo.status(scope(companyA))).toEqual({ loaded: true, records: 18 });
     // F2-FIX16: mais o cliente e o item de demonstração do lote anterior que ficaram por uso real.
     expect(countBy(await domainRows(companyA))).toEqual({ parties: 7, catalog_items: 6, crm_opportunities: 3, sales_documents: 2 });
   });
 
   it('empresa ainda sem configurações: a carga cria a linha, o funil padrão e usa o conjunto padrão (misto)', async () => {
     const result = await demo.load(scope(companyNoSettings));
-    expect(result).toMatchObject({ created: 20, branch: null });
+    expect(result).toMatchObject({ created: 18, branch: null });
     expect(await onboardingState(companyNoSettings)).toMatchObject({ demoBatchId: result.batchId });
     const types = new Set((await domainRows(companyNoSettings)).filter((row) => row.tbl === 'catalog_items').map((row) => row.extra));
     expect(types).toEqual(new Set(['produto', 'servico']));

@@ -21,12 +21,14 @@ import { CatalogError } from './catalog.errors.js';
 import { mergeCatalogPatch } from './catalog-prepare.js';
 import { CATALOG_LIMITS, catalogFiscalNotValidOnMessage, validateCatalogItem } from './catalog-rules.js';
 import { InMemoryCatalogRepository } from './in-memory-catalog.repository.js';
+import { PostgresInventoryControlReader, assertInventoryControlChange, inventoryControlChanged } from './inventory-control.js';
 
 import type { FiscalCodeType } from '../../../shared/src/fiscal-codes.js';
 import type { AuditEvent } from '../audit-trail/audit-trail.service.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { PriceAdjustmentRequest, PriceAdjustmentRow } from '../routes/catalog/price-adjustment.js';
 import type { InMemoryCatalogTransaction } from './in-memory-catalog.repository.js';
+import type { InventoryControlReader } from './inventory-control.js';
 import type {
   CatalogCategory,
   CatalogCategoryInput,
@@ -72,6 +74,11 @@ export interface CatalogBackend<Tx = unknown> {
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
   /** Fuso (nome IANA) da empresa: decide o "hoje" da conferência fiscal. Sem ele, America/Sao_Paulo. */
   businessTimeZone?(scope: CatalogScope): Promise<string>;
+  /**
+   * FIX-O11B: leitura do estoque do item para mudar "controla lote/validade" (ADR-0007 §2.7). O Postgres sempre tem; o
+   * catálogo de memória sem estoque não tem (sem estoque, nada a conferir).
+   */
+  inventoryControl?: InventoryControlReader<Tx>;
 }
 
 /** Idempotência da aplicação do reajuste. */
@@ -107,12 +114,17 @@ export function postgresCatalogBackend(database: DatabaseService, repository = n
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
     businessTimeZone: (scope) => database.withTenantScope(scope, (tx) => readCompanyTimeZone(tx, scope)),
+    inventoryControl: new PostgresInventoryControlReader(),
   };
 }
 
 export function inMemoryCatalogBackend(
   repository = new InMemoryCatalogRepository(),
-  options: { businessTimeZone?: (scope: CatalogScope) => Promise<string> } = {},
+  options: {
+    businessTimeZone?: (scope: CatalogScope) => Promise<string>;
+    /** FIX-O11B: estoque simulado do item (teste); sem ele, o item não tem estoque. */
+    inventoryControl?: InventoryControlReader<InMemoryCatalogTransaction>;
+  } = {},
 ): CatalogBackend<InMemoryCatalogTransaction> {
   const applied = new Map<string, { updated: number }>();
   const key = (scope: CatalogScope, keyHash: string) => JSON.stringify([scope.tenantId, scope.companyId, keyHash]);
@@ -129,6 +141,7 @@ export function inMemoryCatalogBackend(
     transaction: (_scope, work) => repository.transaction(work),
     auditTransaction: () => undefined,
     ...(options.businessTimeZone ? { businessTimeZone: options.businessTimeZone } : {}),
+    ...(options.inventoryControl ? { inventoryControl: options.inventoryControl } : {}),
   };
 }
 
@@ -317,13 +330,32 @@ export class CatalogService<Tx> {
     const current = await this.get(ctx.scope, id);
     const normalized: CatalogItemPatch = patch.fiscal === undefined ? patch : { ...patch, fiscal: normalizeFiscalInput(patch.fiscal) };
     if (normalized.fiscal !== undefined) await this.assertFiscalCodes(ctx.scope, normalized.fiscal, current.fiscal);
+    const touchesInventoryControl = normalized.tracksLots !== undefined || normalized.tracksExpiry !== undefined;
     const { after } = await this.backend.transaction(ctx.scope, async (tx) => {
-      if (authorize) await authorize(await this.repository.lock(tx, ctx.scope, id));
+      const locked = authorize || touchesInventoryControl ? await this.repository.lock(tx, ctx.scope, id) : undefined;
+      if (authorize && locked) await authorize(locked);
+      if (locked && touchesInventoryControl) await this.assertInventoryControl(tx, ctx.scope, locked, normalized);
       const changed = await this.repository.update(tx, ctx.scope, id, normalized, ctx.actorId);
-      await ctx.audit([itemEvent('catalog.item.update', changed.after, `Item alterado: ${changed.after.name} (código ${changed.after.sku}).`, changed.before, changed.after)], tx);
+      const summary = `Item alterado: ${changed.after.name} (código ${changed.after.sku})${inventoryControlSummary(changed.before, changed.after)}.`;
+      await ctx.audit([itemEvent('catalog.item.update', changed.after, summary, changed.before, changed.after)], tx);
       return changed;
     });
     return { item: after, warnings: await this.warningsFor(ctx.scope, after) };
+  }
+
+  /**
+   * FIX-O11B (ADR-0007 §2.7): mudar "controla lote/validade" com o item travado. Só confere o estoque quando a mudança é
+   * válida pela regra do cadastro (produto; validade com lote) — a inválida segue para o 422 do repositório. Recusa → 409,
+   * nada gravado (a transação volta, sem trilha).
+   */
+  private async assertInventoryControl(tx: Tx, scope: CatalogScope, locked: CatalogItem, patch: CatalogItemPatch): Promise<void> {
+    const before = { tracksLots: locked.tracksLots, tracksExpiry: locked.tracksExpiry };
+    const next = { tracksLots: patch.tracksLots ?? before.tracksLots, tracksExpiry: patch.tracksExpiry ?? before.tracksExpiry };
+    if (!inventoryControlChanged(before, next)) return;
+    if (locked.type !== 'produto' || (next.tracksExpiry && !next.tracksLots)) return;
+    const reader = this.backend.inventoryControl;
+    if (!reader) return;
+    assertInventoryControlChange(before, next, await reader.read(tx, scope, locked.id));
   }
 
   /** `authorize` (F2-FIX2): reconfere o perfil com o item travado; a trilha grava o estado travado. */
@@ -580,6 +612,8 @@ function itemSnapshot(item: CatalogItem): Record<string, unknown> {
     costPriceCents: item.costPriceCents ?? null,
     categoryId: item.categoryId ?? null,
     active: item.active,
+    tracksLots: item.tracksLots,
+    tracksExpiry: item.tracksExpiry,
     ncm: item.fiscal.ncm ?? null,
     cest: item.fiscal.cest ?? null,
     nbs: item.fiscal.nbs ?? null,
@@ -589,6 +623,14 @@ function itemSnapshot(item: CatalogItem): Record<string, unknown> {
     variants: item.variants.length,
     kitComponents: item.kit?.components.length ?? 0,
   };
+}
+
+/** FIX-O11B: o resumo da trilha diz quando o controle de lote/validade mudou (o antes e o depois vão no retrato). */
+function inventoryControlSummary(before: CatalogItem, after: CatalogItem): string {
+  const parts: string[] = [];
+  if (before.tracksLots !== after.tracksLots) parts.push(`controle de lote ${after.tracksLots ? 'ligado' : 'desligado'}`);
+  if (before.tracksExpiry !== after.tracksExpiry) parts.push(`controle de validade ${after.tracksExpiry ? 'ligado' : 'desligado'}`);
+  return parts.length === 0 ? '' : `; ${parts.join(', ')}`;
 }
 
 function itemEvent(action: string, item: CatalogItem, summary: string, before: CatalogItem | undefined, after: CatalogItem | undefined): AuditEvent {

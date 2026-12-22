@@ -34,6 +34,8 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
       cliente: "n c", fornecedor: "n f", produto: "n p", servico: "n s", tarefa: "n a", compromisso: "n e",
       oportunidade: "n l", receita: "n r", despesa: "n d", compra: "n m", contrato: "n k", venda: "n v",
       orcamento: "n o", transferencia: "n t", cobranca: "n b", extrato: "n i", nota: "n n",
+      // F5-H3: valem a partir da F5.
+      pedido_compra: "n g", os: "n w",
     });
   });
 
@@ -46,12 +48,14 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
     }
   });
 
-  it("todo tipo disponível na F4 abre um formulário existente: tela do registro com ?novo=1", () => {
+  it("todo tipo disponível (fase atual, F5) abre um formulário existente: tela do registro com ?novo=1", () => {
     const visible = new Map(menuEntries().map((entry) => [entry.id, entry]));
     const available = NEW_RECORD_TYPES.filter((type) => isAvailable(type.availableFrom));
     expect(available.map((type) => type.id)).toEqual([
       "cliente", "fornecedor", "produto", "servico", "tarefa", "compromisso", "oportunidade", "receita", "despesa",
       "compra", "contrato", "venda", "orcamento", "transferencia", "cobranca", "extrato", "nota",
+      // F5-J1: com a virada entram o pedido de compra e a OS (sem esconder nenhum dos anteriores).
+      "pedido_compra", "os",
     ]);
     // Venda, orçamento e contrato abrem o formulário único de vendas, o extrato vai à aba "A conciliar" e a nota fiscal nasce de uma venda (testes próprios).
     const salesForm = new Set(["venda", "orcamento", "contrato", "extrato", "nota"]);
@@ -206,7 +210,8 @@ describe("NEW_RECORD_TYPES (F1-G3)", () => {
 
   it("availableNewRecordTypes segue a ordem do ramo e tira o que a pessoa não pode criar", () => {
     const servicos = availableNewRecordTypes(BRANCH_PROFILES.servicos.newRecordOrder, () => true).map((type) => type.id);
-    expect(servicos.slice(0, 3)).toEqual(["compromisso", "cliente", "servico"]);
+    // F5-J1: a Nova OS entra logo depois do compromisso no ramo de serviços.
+    expect(servicos.slice(0, 4)).toEqual(["compromisso", "os", "cliente", "servico"]);
 
     const semProduto = availableNewRecordTypes(
       BRANCH_PROFILES.nao_definido.newRecordOrder,

@@ -1,3 +1,4 @@
+import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { PartyDocument, PartyKind, PartyRole, PartyScope } from '../../parties/index.js';
 import type { RetentionPolicyClass } from '../retention/retention-policy.js';
@@ -290,6 +291,24 @@ export interface FiscalAnonymizationCounts {
 
 export const EMPTY_FISCAL_COUNTS: Readonly<FiscalAnonymizationCounts> = Object.freeze({ documents: 0, providerRequests: 0, deliveries: 0, autoIssuePendings: 0 });
 
+/**
+ * FIX-O11D (REQ-F5-121): o que as funções dz23_private.f5_privacy_pos_consumer_texts / f5_anonymize_party_pos alcançaram no PDV
+ * (só contagens). A venda, os itens, os pagamentos e o corpo guardado da sincronização ficam (guarda legal); só a observação livre
+ * (onde o caixa pode ter digitado nome, CPF, e-mail ou telefone do consumidor) tem esses dados trocados.
+ */
+export interface PosAnonymizationCounts {
+  /** Vendas do PDV da pessoa (`pos_sales.client_id`), todas guardadas. */
+  posSales: number;
+  /** Vendas feitas sem internet e sincronizadas (`pos_offline_sales`, pelo `clientId` do corpo), todas guardadas. */
+  offlineSales: number;
+  /** Vendas do PDV com a observação redigida. */
+  posSalesRedacted: number;
+  /** Corpos guardados da sincronização com a observação redigida (o resto do corpo e a impressão digital não mudam). */
+  offlineSalesRedacted: number;
+}
+
+export const EMPTY_POS_COUNTS: Readonly<PosAnonymizationCounts> = Object.freeze({ posSales: 0, offlineSales: 0, posSalesRedacted: 0, offlineSalesRedacted: 0 });
+
 /** O que a unidade de trabalho grava na anonimização (plano já validado). */
 export interface AnonymizationApply {
   partyId: string;
@@ -341,6 +360,8 @@ export interface AnonymizationOutcome {
     finance: FinanceAnonymizationCounts;
     /** F4-H5: o fiscal (a nota e o XML ficam; só o que está fora do documento sai). */
     fiscal: FiscalAnonymizationCounts;
+    /** FIX-O11D: o consumidor da venda do PDV (online e offline sincronizada). */
+    pos: PosAnonymizationCounts;
   };
 }
 
@@ -476,6 +497,42 @@ export interface ExportFiscal {
   deliveries: ExportFiscalDelivery[];
 }
 
+/**
+ * FIX-O11D (REQ-F5-121): seção `serviceOrders` da exportação — as ordens de serviço em que a pessoa é a cliente: dados da OS,
+ * itens, checklist, o aceite e a EXISTÊNCIA das fotos e do traço da assinatura só pela referência (id, tipo, SHA-256, tamanho);
+ * nunca o caminho do arquivo no armazenamento (o arquivo sai sob pedido). Apagar ou não traço e fotos é a PEND-88 (dona + advogado).
+ */
+export interface ExportServiceOrderItem { kind: string; description: string; qtyMilli: number; unitPriceCents: number; discountCents: number; totalCents: number }
+export interface ExportServiceOrderChecklistAnswer { itemLabel: string; itemType: string; answer: boolean | string | number | null; answeredAt: string }
+export interface ExportServiceOrderAcceptance {
+  kind: string;
+  signerName: string;
+  signerDocument: string | null;
+  signedAt: string;
+  contentSha256: string;
+  /** O anexo do traço (em `attachments`), quando o aceite foi assinado. */
+  signatureAttachmentId: string | null;
+  anonymizedAt: string | null;
+}
+export interface ExportServiceOrderAttachment { id: string; kind: string; mimeType: string; sizeBytes: number; sha256: string; createdAt: string; removedAt: string | null }
+export interface ExportServiceOrder {
+  id: string;
+  number: string;
+  status: string;
+  equipmentDescription: string | null;
+  equipmentSerial: string | null;
+  reportedIssue: string;
+  diagnosis: string | null;
+  totalCents: number;
+  cancelReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: ExportServiceOrderItem[];
+  checklist: ExportServiceOrderChecklistAnswer[];
+  acceptance: ExportServiceOrderAcceptance | null;
+  attachments: ExportServiceOrderAttachment[];
+}
+
 /** Tudo o que a exportação lê do banco (só da pessoa pedida). */
 export interface PartyPersonalDataSource {
   party: ExportSubject;
@@ -493,6 +550,8 @@ export interface PartyPersonalDataSource {
   finance?: ExportFinance;
   /** F4-H5: o fiscal da pessoa (ausente = vazio). */
   fiscal?: ExportFiscal;
+  /** FIX-O11D: as ordens de serviço da pessoa (ausente = nenhuma). */
+  serviceOrders?: ExportServiceOrder[];
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -529,6 +588,19 @@ export interface PrivacySubjectsStore<Tx = unknown> {
   fiscalOf(tx: Tx, scope: SubjectScope, partyId: string): Promise<FiscalSnapshot>;
   anonymize(tx: Tx, scope: SubjectScope, apply: AnonymizationApply): Promise<AnonymizationOutcome>;
 }
+
+/**
+ * Junção F5 onda 1: anonimização de OUTRO módulo ligada ao titular (por exemplo, o aceite da ordem de serviço da F5-E1),
+ * chamada pelo pedido do titular DENTRO da mesma transação, depois do cadastro e antes de concluir o pedido. Falha desfaz
+ * tudo. Grava a própria trilha por `audit` (na mesma transação). Devolve quantos registros anonimizou.
+ */
+export type LinkedPartyAnonymizer<Tx = unknown> = (tx: Tx, input: {
+  scope: SubjectScope;
+  partyId: string;
+  actorId: string;
+  requestId: string;
+  audit: (event: AuditEvent) => Promise<void>;
+}) => Promise<{ resource: string; anonymized: number }>;
 
 /* ------------------------------------------------------------------------------------------------
  * Erros

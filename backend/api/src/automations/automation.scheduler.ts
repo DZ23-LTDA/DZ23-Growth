@@ -1,4 +1,5 @@
 import { businessToday } from '../../../shared/src/finance.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
 import { overdueCutoff } from '../finance/ledger/ledger.types.js';
 
 import type { AutomationScope, AutomationEventResult } from './automation.types.js';
@@ -26,6 +27,11 @@ export type SchedulerCommercialSource = {
    * `dueDate`, `dunningPaused`). Sem este método, `receivable.overdue` não gera candidato (falha fechada).
    */
   overdueReceivables?(scope: AutomationScope): Promise<Array<Record<string, unknown>>>;
+  /**
+   * JUNÇÃO O15 (O15D): o fuso de negócio da empresa (`companies.timezone`) para o dia da janela de repetição e o corte de
+   * vencida. Sem este método, `America/Sao_Paulo` (o padrão da empresa), nunca o dia UTC.
+   */
+  businessTimeZone?(scope: AutomationScope): Promise<string>;
 };
 
 type SchedulerLogger = {
@@ -87,10 +93,16 @@ export class AutomationScheduler {
       await lease?.checkpoint();
       const rules = (await this.automation.listRules(scope)).filter((rule) => rule.status === 'active' && rule.trigger.type === 'schedule' && rule.executor.kind === 'native_backend');
       const events = [...new Set(rules.map((rule) => rule.trigger.event))];
+      if (events.length === 0) continue;
+      // JUNÇÃO O15 (O15D): o dia da janela de repetição é o da EMPRESA (antes, o dia UTC: das 21h às 24h de Brasília já era
+      // amanhã e a mesma regra rodava duas vezes no mesmo dia da empresa). Fuso ilegível: a empresa fica fora desta passada
+      // (nunca roda no dia errado).
+      const today = await this.businessDayOf(scope, now);
+      if (today === undefined) continue;
       for (const event of events) {
         const records = await this.candidatesSource(scope, event);
         if (!records) continue;
-        const candidates = records.filter((record) => scheduledCandidate(event, record, now));
+        const candidates = records.filter((record) => scheduledCandidate(event, record, now, today));
         summary.candidates += candidates.length;
         for (const candidate of candidates) {
           await lease?.checkpoint();
@@ -98,7 +110,7 @@ export class AutomationScheduler {
           if (!entityId) continue;
           const result = await this.automation.executeEvent(scope, {
             event,
-            idempotencyKey: `scheduler:${event}:${entityId}:${dateWindow(now)}`,
+            idempotencyKey: `scheduler:${event}:${entityId}:${today}`,
             payload: { entityId },
             actorId: 'automation-scheduler',
           });
@@ -113,6 +125,16 @@ export class AutomationScheduler {
     if (!this.leases) throw new Error('AUTOMATION_SCHEDULER_LEASE_REQUIRED');
     const result = await this.leases.run('automation-scheduler', async (lease) => this.runOnce(now, lease));
     return result.acquired ? result.value : undefined;
+  }
+
+  private async businessDayOf(scope: AutomationScope, now: Date): Promise<string | undefined> {
+    try {
+      const timeZone = this.commercial?.businessTimeZone ? checkedTimeZone(await this.commercial.businessTimeZone(scope)) : DEFAULT_BUSINESS_TIME_ZONE;
+      return businessToday(now, timeZone);
+    } catch (error) {
+      this.logger.error({ err: error, tenantId: scope.tenantId, companyId: scope.companyId }, 'automation scheduler: company time zone unreadable; company skipped');
+      return undefined;
+    }
   }
 
   private async candidatesSource(scope: AutomationScope, event: string): Promise<Array<Record<string, unknown>> | undefined> {
@@ -148,7 +170,8 @@ export class AutomationScheduler {
   }
 }
 
-export function scheduledCandidate(event: string, record: Record<string, unknown>, now: Date): boolean {
+/** `today`: o dia da empresa (AAAA-MM-DD); sem ele, o dia de São Paulo (o padrão da empresa). */
+export function scheduledCandidate(event: string, record: Record<string, unknown>, now: Date, today: string = businessToday(now)): boolean {
   if (event === 'lead.follow_up_due') {
     // F2-I2: oportunidade do funil (CrmOpportunity): só aberta e real, sem atualização há 48 h.
     if (record.status !== 'aberta' || record.isDemo === true) return false;
@@ -160,7 +183,7 @@ export function scheduledCandidate(event: string, record: Record<string, unknown
     // corte da lista de títulos (vencimento em dia sem expediente só vence depois do próximo dia útil).
     if (record.direction !== 'receber' || (record.status !== 'aberta' && record.status !== 'parcial') || record.dunningPaused === true) return false;
     const dueDate = stringValue(record.dueDate);
-    return Boolean(dueDate && /^\d{4}-\d{2}-\d{2}$/u.test(dueDate) && dueDate <= overdueCutoff(businessToday(now)));
+    return Boolean(dueDate && /^\d{4}-\d{2}-\d{2}$/u.test(dueDate) && dueDate <= overdueCutoff(today));
   }
   if (event === 'appointment.confirmation_due') {
     if (stringValue(record.status) !== 'agendado') return false;
@@ -183,10 +206,6 @@ function mergeResult(summary: AutomationSchedulerSummary, result: AutomationEven
   if (result.duplicate) summary.duplicates += 1;
   summary.successfulRuns += result.successfulRuns;
   summary.failedRuns += result.failedRuns;
-}
-
-function dateWindow(value: Date): string {
-  return value.toISOString().slice(0, 10);
 }
 
 function dateValue(value: unknown): Date | undefined {

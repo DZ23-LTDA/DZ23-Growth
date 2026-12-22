@@ -27,8 +27,9 @@ import type {
  *   com nome, unidade (uCom; fora da lista → UN), NCM, GTIN válido, custo = preço de venda inicial
  *   = valor unitário da nota, dono = quem importou.
  * - Tudo numa transação no escopo da empresa (RLS), com `catalog.item.create|update` na trilha na
- *   MESMA transação: falha da trilha desfaz itens, estoque e o registro da chave.
- * - Entrada de estoque continua registrada por item (porta `stock`, `inventory_stock_movements`).
+ *   MESMA transação: falha da trilha desfaz os itens e o registro da chave.
+ * - F5-L1 (R-F5-01, ADR-0007 P-06): NÃO há entrada de estoque por aqui (só catálogo). Para dar entrada no estoque, a pessoa usa
+ *   Compras → Notas para dar entrada (entrada por XML, a única porta de estoque vinda de nota).
  */
 export type FiscalImportLedgerRecord = Omit<FiscalProductImportResult, 'accessKey' | 'replayed'>;
 
@@ -41,11 +42,6 @@ export interface FiscalImportLedger<Tx = unknown> {
   isDuplicate(error: unknown): boolean;
 }
 
-/** Entrada de estoque da nota para o item (movimento + saldo da unidade, quando houver). */
-export interface FiscalStockEntries<Tx = unknown> {
-  record(tx: Tx, context: FiscalActorContext, entry: { accessKey: string; productId: string; quantity: number; businessUnitId?: string }): Promise<void>;
-}
-
 export type FiscalImportAuditWriter<Tx = unknown> = (events: readonly AuditEvent[], tx: Tx) => Promise<void>;
 
 export interface CatalogFiscalProductImportDependencies<Tx> {
@@ -53,7 +49,6 @@ export interface CatalogFiscalProductImportDependencies<Tx> {
   ledger: FiscalImportLedger<Tx>;
   /** Trilha na transação da importação (obrigatória: sem trilha, nada é gravado). */
   audit: FiscalImportAuditWriter<Tx>;
-  stock?: FiscalStockEntries<Tx>;
 }
 
 export const FISCAL_IMPORT_DEFAULT_UNIT = 'UN';
@@ -70,7 +65,7 @@ export class CatalogFiscalProductImportRepository<Tx = unknown> implements Fisca
     const scope: CatalogScope = { tenantId: context.tenantId, companyId: context.companyId };
     const existing = await this.dependencies.ledger.find(scope, accessKey);
     if (existing) return replayOf(accessKey, existing, businessUnitId);
-    const { backend, ledger, audit, stock } = this.dependencies;
+    const { backend, ledger, audit } = this.dependencies;
     try {
       return await backend.transaction(scope, async (tx) => {
         const result: FiscalImportLedgerRecord = { created: 0, updated: 0, products: [], ...(businessUnitId ? { businessUnitId } : {}) };
@@ -90,7 +85,6 @@ export class CatalogFiscalProductImportRepository<Tx = unknown> implements Fisca
             result.created += 1;
           }
           result.products.push({ id: item.id, sku: product.sku, name: item.name });
-          await stock?.record(tx, context, { accessKey, productId: item.id, quantity: product.quantity, ...(businessUnitId ? { businessUnitId } : {}) });
         }
         await audit(events, tx);
         await ledger.save(tx, scope, accessKey, context.actorId, result);

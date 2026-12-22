@@ -20,16 +20,17 @@ describe("catálogo de missões (F1-F2)", () => {
   it("os ids e os conjuntos vêm da fonte única compartilhada com o servidor", () => {
     // F2-I1: 9 da F1 + primeiro_orcamento e primeira_venda (valem a partir da F2); F3-I8: + 4 do financeiro (valem a partir da F3);
     // F4-PEND-SRV (I7): + emissao_notas (vale a partir da F4).
-    expect(MISSION_IDS).toHaveLength(16);
+    // F5-H3: + depósito, entrada de compra, turno do caixa e OS (valem a partir da F5, cada uma só no ramo que usa a tela).
+    expect(MISSION_IDS).toHaveLength(20);
     expect(COMMON_MISSIONS).toEqual(["empresa", "equipe", "primeiro_cliente", "whatsapp"]);
-    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", ...F3_MISSIONS, "emissao_notas"]);
+    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", "primeiro_deposito", "primeira_entrada_compra", "primeiro_turno_caixa", ...F3_MISSIONS, "emissao_notas"]);
     for (const id of MISSION_IDS) expect(Object.hasOwn(MISSION_MODULE, id), id).toBe(true);
   });
 
   it("a fase das missões é a mesma do registro de módulos", () => {
     expect(MISSIONS_CURRENT_PHASE).toBe(CURRENT_PHASE);
-    // F2-J1, F3-J1 e F4-J1: as duas viram juntas.
-    expect(MISSIONS_CURRENT_PHASE).toBe("F4");
+    // F2-J1, F3-J1, F4-J1 e F5-J1: as duas viram juntas.
+    expect(MISSIONS_CURRENT_PHASE).toBe("F5");
   });
 
   it("F2-J1: orçamento e venda já valem", () => {

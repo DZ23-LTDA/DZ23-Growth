@@ -22,45 +22,6 @@ export function formatBRL(value: number): string {
   return formatCurrency(Number.isFinite(value) ? value : 0);
 }
 
-export interface CartLine {
-  unitPrice: number;
-  quantity: number;
-  discount?: number;
-}
-
-export interface CartTotals {
-  subtotal: number;
-  total: number;
-  paid: number;
-  change: number;
-  remaining: number;
-  /** Pago cobre o total (comparação em centavos). */
-  sufficient: boolean;
-}
-
-/** Subtotal, total, pago, troco e restante do carrinho, somados em centavos. Descontos negativos valem zero. */
-export function cartTotals(input: {
-  items: readonly CartLine[];
-  discount: number;
-  payments: readonly { amount: number }[];
-}): CartTotals {
-  const subtotalCents = input.items.reduce((acc, item) => {
-    const line = toCents(item.unitPrice * item.quantity);
-    return acc + line - Math.max(0, toCents(item.discount ?? 0));
-  }, 0);
-  const discountCents = Math.max(0, toCents(input.discount));
-  const totalCents = Math.max(0, subtotalCents - discountCents);
-  const paidCents = input.payments.reduce((acc, payment) => acc + toCents(payment.amount), 0);
-  return {
-    subtotal: fromCents(subtotalCents),
-    total: fromCents(totalCents),
-    paid: fromCents(paidCents),
-    change: fromCents(Math.max(0, paidCents - totalCents)),
-    remaining: fromCents(Math.max(0, totalCents - paidCents)),
-    sufficient: paidCents >= totalCents,
-  };
-}
-
 /**
  * Número no formato brasileiro ("1.234,56", "R$ 2.000,00", "0,5") ou com ponto decimal simples
  * ("1234.56"). Devolve NaN quando o texto não é um número válido.

@@ -69,6 +69,9 @@ const manager: EffectiveAccess = {
   ],
 };
 
+/** Ator fora do mapa de perfis do mock: nenhuma concessão e nenhum escopo (T-O17-12: nada de `all` aqui). */
+const semAcesso: EffectiveAccess = { profileId: 'p-sem-acesso', profileName: 'Sem acesso', isOwner: false, scopes: { bankAccountIds: [], costCenterIds: [] }, grants: [] };
+
 type Row = WorkspaceRecordData & { id: string; tenantId: string; companyId: string; resource: WorkspaceRecordResource };
 
 /** Registros em memória que contam as leituras (uma a uma e em lote). */
@@ -306,7 +309,8 @@ describe('F1-FIX19: pelas rotas', () => {
     });
     contexts.push(context);
     const profiles: Record<string, EffectiveAccess> = { 'vendedor-1': sofiaOwnOnly, 'atendente-1': sofiaOwnOnly, 'admin-1': manager };
-    vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request: FastifyRequest) => profiles[requireAuthentication(request).id] ?? manager);
+    // T-O16-06: ator fora do mapa falha fechado (sem permissão), nunca vira Gerente por padrão.
+    vi.spyOn(context.app.access, 'forRequest').mockImplementation(async (request: FastifyRequest) => profiles[requireAuthentication(request).id] ?? semAcesso);
     return { ...base, app: context.app };
   }
 
@@ -326,6 +330,15 @@ describe('F1-FIX19: pelas rotas', () => {
     expect(second.json().meta.nextCursor).toBeNull();
     const ids = [...first.json().data, ...second.json().data].map((item: { id: string }) => item.id).sort();
     expect(ids).toEqual([...created].sort());
+  });
+
+  it('T-O16-06: ator fora do mapa de acesso falha fechado (sem permissão, 403), nunca vira Gerente por padrão', async () => {
+    const { app } = await routeSetup();
+    // `contador-1` é membro de teste ativo e não está no mapa de perfis do mock.
+    const unmapped = await sendAs(app, 'contador-1', { method: 'GET', url: '/api/agent-tool-operations' });
+    expect(unmapped.statusCode, unmapped.body).toBe(403);
+    const mapped = await sendAs(app, 'admin-1', { method: 'GET', url: '/api/agent-tool-operations' });
+    expect(mapped.statusCode, mapped.body).toBe(200);
   });
 
   it('GET com limite fora da faixa ou cursor inválido: 400', async () => {

@@ -148,10 +148,10 @@ describeWithDatabase('F3-A1: recursos de acesso da F3 e presets', () => {
     expect(rows[0]).toMatchObject({ definer: true, owner: 'dz23_migrator', config: ['search_path=pg_catalog'], pub: false, app: true });
   });
 
-  it('empresa A: grava os 8 perfis e a matriz inteira; vendedor tem cobranças e contas a receber só as suas', async () => {
+  it('empresa A: grava os 11 perfis e a matriz inteira; vendedor tem cobranças e contas a receber só as suas', async () => {
     const first = await asApp({ tenantId: tenants.a, companyId: companies.a }, () => provision(tenants.a, companies.a), true);
-    expect(first.rows[0]!.created).toBe(8);
-    expect(await counts(companies.a)).toEqual({ presets: 8, grants: totalGrants });
+    expect(first.rows[0]!.created).toBe(11); // F5-A1: 11 perfis prontos (8 até a F4)
+    expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants });
     const expected = PRESET_PROFILE_KEYS.flatMap((key) => PRESET_PROFILES[key].grants
       .map((grant) => ({ preset_key: key, resource: grant.resource, actions: [...grant.actions], own_only: grant.ownOnly })))
       .sort((left, right) => left.preset_key.localeCompare(right.preset_key) || left.resource.localeCompare(right.resource));
@@ -169,7 +169,7 @@ describeWithDatabase('F3-A1: recursos de acesso da F3 e presets', () => {
   it('chamar duas vezes não duplica', async () => {
     const again = await asApp({ tenantId: tenants.a, companyId: companies.a }, () => provision(tenants.a, companies.a), true);
     expect(again.rows[0]!.created).toBe(0);
-    expect(await counts(companies.a)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants });
   });
 
   it('sessão da empresa A e p_company_id da B: recusa e não cria nada na B', async () => {
@@ -184,10 +184,10 @@ describeWithDatabase('F3-A1: recursos de acesso da F3 e presets', () => {
   it('só cria o que falta: concessões da F3 apagadas voltam sem mexer no resto', async () => {
     await asApp({ tenantId: tenants.b, companyId: companies.b }, () => provision(tenants.b, companies.b), true);
     await removeF3Additions(companies.b);
-    expect(await counts(companies.b)).toEqual({ presets: 8, grants: totalGrants - f3Grants });
+    expect(await counts(companies.b)).toEqual({ presets: 11, grants: totalGrants - f3Grants });
     const refill = await asApp({ tenantId: tenants.b, companyId: companies.b }, () => provision(tenants.b, companies.b), true);
     expect(refill.rows[0]!.created).toBe(0);
-    expect(await counts(companies.b)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.b)).toEqual({ presets: 11, grants: totalGrants });
   });
 
   it('trecho da migração para perfis já existentes: completa a F3 e não duplica', async () => {
@@ -197,7 +197,7 @@ describeWithDatabase('F3-A1: recursos de acesso da F3 e presets', () => {
     const backfill = migrationSql.slice(from, to);
     const before = await matrix(companies.a);
     await removeF3Additions(companies.a);
-    expect(await counts(companies.a)).toEqual({ presets: 8, grants: totalGrants - f3Grants });
+    expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants - f3Grants });
     await admin.query('BEGIN');
     try {
       await admin.query(backfill);
@@ -207,7 +207,7 @@ describeWithDatabase('F3-A1: recursos de acesso da F3 e presets', () => {
       await admin.query('ROLLBACK');
       throw error;
     }
-    expect(await counts(companies.a)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.a)).toEqual({ presets: 11, grants: totalGrants });
     expect(await matrix(companies.a)).toEqual(before);
   });
 

@@ -1,18 +1,18 @@
-import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
-import { computeExpectedCashAmount } from './pos.domain.js';
+import { formatBRL, toCents } from '../../../shared/src/money.js';
+import { parseQuantityMachine } from '../../../shared/src/quantity.js';
 import { PosError } from './pos.errors.js';
-import { assertPosSaleWithoutLiveFiscalDocument } from './pos-fiscal-lock.js';
+import { ShiftError, ShiftService, postgresShiftBackend } from './shifts/index.js';
 import { buildPosOutboxDiagnostic, buildPosOutboxEffectKey } from './pos.integration-outbox.js';
-import { DrizzlePosCatalogPort, resolvePosSaleItems } from './pos-catalog.port.js';
-import { InventoryStockService } from '../inventory/index.js';
-import { PosFinanceLedgerService } from '../finance/index.js';
+import { DrizzlePosCatalogPort, posProductNotFound } from './pos-catalog.port.js';
+import {
+  SaleV2Error, SaleV2Service, computeSaleTotals, fitLegacyPayments, legacyPosSaleOf, legacySaleFingerprint, legacyScreenTotals, postgresSaleV2Backend,
+} from './sales-v2/index.js';
 import {
   posCashMovements,
   posCashRegisters,
-  posFinalizeIdempotency,
   posSaleIntegrationOutbox,
   posSaleItems,
   posSalePayments,
@@ -27,7 +27,6 @@ import type {
   PosCashMovementType,
   PosCashRegister,
   PosFinalizeSaleInput,
-  PosInternalCashMovementType,
   PosPaymentMethod,
   PosSale,
   PosSaleItem,
@@ -44,6 +43,8 @@ import type {
 } from './pos.schema.js';
 import type { PosOutboxDiagnostic } from './pos.integration-outbox.js';
 import type { PosCatalogPort } from './pos-catalog.port.js';
+import type { PosActorContext, Shift, ShiftBackend } from './shifts/index.js';
+import type { PosSaleV2ItemInput, SaleV2ActorContext } from './sales-v2/index.js';
 import { posSalesSyncTaskId } from './pos-sales-sync.js';
 
 import type { PosSalesSyncAction, PosSalesSyncPending, PosSalesSyncStore } from './pos-sales-sync.js';
@@ -51,15 +52,31 @@ import type { PosSalesSyncAction, PosSalesSyncPending, PosSalesSyncStore } from 
 type ScopedDatabaseClient = DatabaseClient | DatabaseTransaction;
 
 export class PosRepository implements PosSalesSyncStore {
-  private readonly inventory = new InventoryStockService();
-  private readonly finance = new PosFinanceLedgerService();
+  private readonly shifts: ShiftService<unknown>;
+  private readonly salesV2: SaleV2Service<unknown>;
 
-  /** F2-F1: o PDV vende o que está no catálogo novo (lido na transação da venda). */
+  /**
+   * F2-F1: o PDV vende o que está no catálogo novo.
+   * F5-D2: abrir, fechar, reabrir e sangria/suprimento do caminho antigo delegam ao serviço do turno (`shifts`), que trava
+   * o turno (`FOR UPDATE`, T6), confere "só os seus" sob a trava, grava o histórico (eventos e fechamentos numerados,
+   * só-inserção) e calcula em centavos. Padrão: Postgres; testes sem banco passam o serviço em memória.
+   * F5-D3: vender, cancelar e listar vendas do caminho antigo delegam à venda v2 (`salesV2`): o MESMO núcleo, a MESMA ordem de
+   * travas (chave → cobrança → razão → turno por ÚLTIMO com `FOR SHARE`; no cancelamento, venda → razão → turno atual com
+   * `FOR UPDATE`) e só as colunas `*_cents`. O catálogo passou a ser lido pela venda v2, fora da transação; o parâmetro
+   * `catalog` fica na assinatura para quem já o passa.
+   */
   constructor(
     private readonly database: DatabaseService,
-    private readonly catalog: PosCatalogPort<ScopedDatabaseClient> = new DrizzlePosCatalogPort(),
-  ) {}
+    catalog: PosCatalogPort<ScopedDatabaseClient> = new DrizzlePosCatalogPort(),
+    shifts?: ShiftService<unknown>,
+    salesV2?: SaleV2Service<unknown>,
+  ) {
+    void catalog;
+    this.shifts = shifts ?? new ShiftService(postgresShiftBackend(database) as ShiftBackend<unknown>);
+    this.salesV2 = salesV2 ?? (new SaleV2Service(postgresSaleV2Backend(database)) as SaleV2Service<unknown>);
+  }
 
+  /** F5-D2: o caminho antigo olha só o "Caixa 1" (com vários terminais, ele não pode escolher um turno qualquer). */
   async getCurrentRegister(scope: PosScope): Promise<PosCashRegister | null> {
     const row = await this.database.withTenantScope(scope, async (db) => this.getLatestRegisterRow(db, scope));
     return row ? toRegister(row) : null;
@@ -69,293 +86,157 @@ export class PosRepository implements PosSalesSyncStore {
     scope: PosScope,
     input: { operator: string; initialAmount: number; actorId: string; businessUnitId?: string },
   ): Promise<PosCashRegister> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const registerScope = input.businessUnitId
-        ? { ...scope, businessUnitId: input.businessUnitId, businessUnitIds: [input.businessUnitId] }
-        : { ...scope, businessUnitIds: [] as string[] };
-      const current = await this.getOpenRegisterRow(db, registerScope);
-      if (current) {
-        throw new PosError('POS_REGISTER_ALREADY_OPEN', 'There is already an open POS register.', 409);
-      }
-
-      const now = new Date();
-      const rows = await db.insert(posCashRegisters).values({
-        id: randomUUID(),
-        tenantId: scope.tenantId,
-        companyId: scope.companyId,
-        ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),
-        operator: input.operator,
-        status: 'aberto',
-        initialAmount: toMoney(input.initialAmount),
-        openedAt: now,
-        createdBy: input.actorId,
-        updatedBy: input.actorId,
-        createdAt: now,
-        updatedAt: now,
-      }).returning().execute();
-
-      return toRegister(required(rows));
-    });
+    const unit = input.businessUnitId ?? null;
+    const ctx = this.legacyContext({ ...scope, businessUnitIds: unit ? [unit] : [] }, input.actorId, false);
+    const shift = await this.legacy(() => this.shifts.legacyOpen(ctx, { businessUnitId: unit, operator: input.operator, initialAmountCents: toCents(input.initialAmount) }));
+    return shiftToRegister(shift);
   }
 
   async closeRegister(
     scope: PosScope,
-    input: { registerId: string; informedAmount: number; notes?: string; actorId: string },
+    input: { registerId: string; informedAmount: number; notes?: string; actorId: string; ownerOnly?: boolean },
   ): Promise<PosCashRegister> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const register = await this.getRegisterRow(db, scope, input.registerId);
-      if (!register) {
-        throw new PosError('POS_REGISTER_NOT_FOUND', 'POS register was not found.', 404);
-      }
-      if (register.status !== 'aberto' || register.closedAt) {
-        throw new PosError('POS_REGISTER_NOT_OPEN', 'POS register is not open.', 409);
-      }
-
-      const frontendRegister = toRegister(register);
-      const expectedAmount = computeExpectedCashAmount(
-        frontendRegister,
-        await this.listSalesForRegister(db, scope, input.registerId),
-        await this.listManualMovementsForRegister(db, scope, input.registerId),
-      );
-      const difference = Number((input.informedAmount - expectedAmount).toFixed(2));
-      const status = Math.abs(difference) < 0.01 ? 'fechado' : 'divergente';
-      const now = new Date();
-      const rows = await db.update(posCashRegisters).set({
-        status,
-        expectedAmount: toMoney(expectedAmount),
-        informedAmount: toMoney(input.informedAmount),
-        difference: toMoney(difference),
-        ...(input.notes ? { notes: input.notes } : {}),
-        closedAt: now,
-        updatedAt: now,
-        updatedBy: input.actorId,
-      }).where(and(
-        eq(posCashRegisters.id, input.registerId),
-        eq(posCashRegisters.tenantId, scope.tenantId),
-        eq(posCashRegisters.companyId, scope.companyId),
-        isNull(posCashRegisters.deletedAt),
-      )).returning().execute();
-
-      return toRegister(required(rows));
-    });
+    const ctx = this.legacyContext(scope, input.actorId, input.ownerOnly === true);
+    const shift = await this.legacy(() => this.shifts.legacyClose(ctx, input.registerId, {
+      informedCashCents: toCents(input.informedAmount), ...(input.notes ? { notes: input.notes } : {}),
+    }));
+    return shiftToRegister(shift);
   }
 
   async reopenRegister(
     scope: PosScope,
-    input: { registerId: string; actorId: string },
+    input: { registerId: string; actorId: string; ownerOnly?: boolean },
   ): Promise<PosCashRegister> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const register = await this.getRegisterRow(db, scope, input.registerId);
-      if (!register) {
-        throw new PosError('POS_REGISTER_NOT_FOUND', 'POS register was not found.', 404);
-      }
-      if (register.status === 'aberto' && !register.closedAt) {
-        return toRegister(register);
-      }
-
-      const open = await this.getOpenRegisterRow(db, scope);
-      if (open) {
-        throw new PosError('POS_REGISTER_ALREADY_OPEN', 'There is already an open POS register.', 409);
-      }
-
-      const rows = await db.update(posCashRegisters).set({
-        status: 'aberto',
-        expectedAmount: null,
-        informedAmount: null,
-        difference: null,
-        closedAt: null,
-        updatedAt: new Date(),
-        updatedBy: input.actorId,
-      }).where(and(
-        eq(posCashRegisters.id, input.registerId),
-        eq(posCashRegisters.tenantId, scope.tenantId),
-        eq(posCashRegisters.companyId, scope.companyId),
-        isNull(posCashRegisters.deletedAt),
-      )).returning().execute();
-
-      return toRegister(required(rows));
-    });
+    const ctx = this.legacyContext(scope, input.actorId, input.ownerOnly === true);
+    return shiftToRegister(await this.legacy(() => this.shifts.legacyReopen(ctx, input.registerId)));
   }
 
+  /** Contexto do caminho antigo: turno alheio para "só os seus" → 403 ACCESS_OWN_ONLY (contrato do FIX-F5-O0). */
+  private legacyContext(scope: PosScope, actorId: string, ownerOnly: boolean): PosActorContext {
+    const businessUnitIds = [...new Set(scope.businessUnitIds ?? (scope.businessUnitId ? [scope.businessUnitId] : []))];
+    return { scope: { tenantId: scope.tenantId, companyId: scope.companyId, businessUnitIds }, actorId, ownerOnly, foreignShift: 'forbidden' };
+  }
+
+  /** Códigos publicados das rotas antigas (até a L1) para os casos que já existiam; o resto vem do serviço do turno. */
+  private async legacy<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (!(error instanceof ShiftError)) throw error;
+      if (error.code === 'POS_SHIFT_NOT_FOUND') throw new PosError('POS_REGISTER_NOT_FOUND', 'Caixa não encontrado nesta empresa. Atualize a tela e confira o caixa.', 404);
+      if (error.code === 'POS_SHIFT_ALREADY_OPEN') throw new PosError('POS_REGISTER_ALREADY_OPEN', 'Já existe um caixa aberto neste terminal. Feche o caixa atual antes de abrir outro.', 409);
+      if (error.code === 'POS_SHIFT_CLOSED') throw new PosError('POS_REGISTER_NOT_OPEN', 'Este caixa não está aberto. Abra um caixa para continuar.', 409);
+      throw error;
+    }
+  }
+
+  /** F5-D3: delega à venda v2 (`ORDER BY created_at DESC, id DESC`, ordem estável); devolve no formato antigo (reais). */
   async listSales(scope: PosScope): Promise<PosSale[]> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const rows = await db.select()
-        .from(posSales)
-        .where(and(
-          eq(posSales.tenantId, scope.tenantId),
-          eq(posSales.companyId, scope.companyId),
-          visibleUnitCondition(posSales.businessUnitId, scope),
-          isNull(posSales.deletedAt),
-        ))
-        .orderBy(desc(posSales.createdAt))
-        .execute();
-      return this.hydrateSales(db, rows);
-    });
+    return (await this.salesV2.listAll(this.legacySaleContext(scope, 'sistema:pdv-antigo', false))).map(legacyPosSaleOf);
   }
 
+  /**
+   * FIX-F5-O4c (M1): UMA venda pelo id, no formato antigo, para quem só precisa dela (devolução, comissão e conversão de
+   * orçamento do PDV avançado) — sem a leitura completa de `listSales` (até 100 mil vendas; acima do teto, 422). O MESMO alcance
+   * da lista antiga: o mesmo contexto (empresa + unidades da sessão; lista vazia = só vendas sem unidade), sem "só os seus" (a
+   * lista antiga não aplicava). Inexistente, de outra empresa, de unidade fora do alcance ou id fora do formato → `undefined`.
+   */
+  async findSale(scope: PosScope, id: string): Promise<PosSale | undefined> {
+    try {
+      return legacyPosSaleOf(await this.salesV2.get(this.legacySaleContext(scope, 'sistema:pdv-antigo', false), id));
+    } catch (error) {
+      if (error instanceof SaleV2Error && error.code === 'POS_SALE_NOT_FOUND') return undefined;
+      throw error;
+    }
+  }
+
+  /**
+   * F5-D3: a rota antiga vende pelo MESMO núcleo da venda v2 (`sales-v2`), com a MESMA ordem de travas: reivindicação da chave →
+   * razão de estoque (T2–T5) → turno do "Caixa 1" com `FOR SHARE` por ÚLTIMO (T6) → inserções (T7). O que a rota antiga já
+   * publicou continua: chave livre do cliente (agora com impressão digital: a mesma chave com outro corpo → 409
+   * POS_IDEMPOTENCY_CONFLICT, ADR-0008 H9), pagamentos = total com folga de 1 centavo e sem troco (R-F5-14:
+   * POS_FINANCE_ALLOCATION_MISMATCH), o preço cobrado no caixa (sem conferir o catálogo, como na F2-F1), estoque insuficiente
+   * POS_INSUFFICIENT_STOCK, turno alheio para "só os seus" → 403 ACCESS_OWN_ONLY.
+   */
   async finalizeSale(scope: PosScope, input: PosFinalizeSaleInput): Promise<PosSale> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const existing = await this.getIdempotentSale(db, scope, input.idempotencyKey, input.businessUnitId);
-      if (existing) return existing;
-
-      const register = await this.getOpenRegisterRow(db, scope);
-      if (!register) {
-        throw new PosError('POS_REGISTER_REQUIRED', 'An open POS register is required.', 409);
-      }
-      if (register.businessUnitId && input.businessUnitId && register.businessUnitId !== input.businessUnitId) {
-        throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'The selected POS register belongs to another business unit.', 409);
-      }
-      const saleBusinessUnitId = register.businessUnitId ?? input.businessUnitId;
-      // F2-F1: cada item tem que estar ativo no catálogo da empresa (422 POS_PRODUCT_NOT_FOUND, nada
-      // gravado); o nome gravado é o do catálogo, o preço é o cobrado no caixa.
-      const items: PosSaleItem[] = (await resolvePosSaleItems(this.catalog, scope, input.items, db))
-        .map(({ sellable: _sellable, ...item }) => item);
-      const idempotencyRows = await db.insert(posFinalizeIdempotency).values({
-        id: randomUUID(),
-        tenantId: scope.tenantId,
-        companyId: scope.companyId,
-        ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
-        idempotencyKey: input.idempotencyKey,
-        createdBy: input.actorId,
-        createdAt: new Date(),
-      }).onConflictDoNothing().returning().execute();
-
-      if (!idempotencyRows[0]) {
-        const concurrent = await this.getIdempotentSale(db, scope, input.idempotencyKey, saleBusinessUnitId);
-        if (concurrent) return concurrent;
-        throw new PosError('POS_FINALIZE_IN_PROGRESS', 'POS sale finalization is already in progress.', 409);
-      }
-
-      const now = new Date();
-      const saleId = randomUUID();
-      await db.insert(posSales).values({
-        id: saleId,
-        tenantId: scope.tenantId,
-        companyId: scope.companyId,
-        ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
-        registerId: register.id,
-        ...(input.clientId ? { clientId: input.clientId } : {}),
-        ...(input.vendor ? { vendor: input.vendor } : {}),
-        ...(input.observations ? { observations: input.observations } : {}),
-        discount: toMoney(input.discount),
-        subtotal: toMoney(input.subtotal),
-        total: toMoney(input.total),
-        status: 'concluida',
-        synced: true,
-        createdBy: input.actorId,
-        updatedBy: input.actorId,
-        createdAt: now,
-        updatedAt: now,
-      }).execute();
-
-      await db.insert(posSaleItems).values(items.map((item) => ({
-        id: randomUUID(),
-        tenantId: scope.tenantId,
-        companyId: scope.companyId,
-        saleId,
-        productId: item.productId,
-        name: item.name,
-        unitPrice: toMoney(item.unitPrice),
-        quantity: toQuantity(item.quantity),
-        discount: toMoney(item.discount ?? 0),
-        createdAt: now,
-      }))).execute();
-
-      await db.insert(posSalePayments).values(input.payments.map((payment) => ({
-        id: randomUUID(),
-        tenantId: scope.tenantId,
-        companyId: scope.companyId,
-        saleId,
-        method: payment.method,
-        amount: toMoney(payment.amount),
-        ...(payment.installments ? { installments: String(payment.installments) } : {}),
-        createdAt: now,
-      }))).execute();
-
-      const cashAmount = cashPaymentTotal(input.payments);
-      if (cashAmount > 0) {
-        await this.insertCashMovement(db, scope, {
-          registerId: register.id,
-          saleId,
-          ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
-          type: 'venda',
-          amount: cashAmount,
-          reason: `Venda PDV ${saleId}`,
-          operator: input.vendor ?? register.operator,
-          actorId: input.actorId,
-          createdAt: now,
-        });
-      }
-
-      const inventoryEffectKey = buildPosOutboxEffectKey({
-        ...scope,
-        ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
-        saleId,
-        integration: 'inventory',
-      });
-      const inventoryEffect = await this.inventory.decrementForPosSale({
-        db,
-        ...scope,
-        ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
-        saleId,
-        effectKey: inventoryEffectKey,
-        items,
-        actorId: input.actorId,
-        reason: 'Venda PDV',
-      });
-      const financeEffectKey = buildPosOutboxEffectKey({ ...scope, ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}), saleId, integration: 'finance' });
-      await this.finance.recordSale({
-        db, ...scope, ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}), saleId, effectKey: financeEffectKey, payments: input.payments,
-        total: input.total, actorId: input.actorId, clientId: input.clientId,
-      });
-
-      await db.insert(posSaleIntegrationOutbox).values([
-        {
-          id: randomUUID(),
-          tenantId: scope.tenantId,
-          companyId: scope.companyId,
-          ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
-          saleId,
-          integration: 'inventory',
-          effectKey: inventoryEffectKey,
-          status: 'processed',
-          payload: { reason: 'Venda PDV', items: inventoryEffect.items, lowStockProductIds: inventoryEffect.lowStockProductIds },
-          createdAt: now,
-          processedAt: now,
-        },
-        {
-          id: randomUUID(),
-          tenantId: scope.tenantId,
-          companyId: scope.companyId,
-          ...(saleBusinessUnitId ? { businessUnitId: saleBusinessUnitId } : {}),
-          saleId,
-          integration: 'finance',
-          effectKey: financeEffectKey,
-          status: 'processed',
-          payload: { origin: 'pdv', total: input.total, clientId: input.clientId ?? null },
-          createdAt: now,
-          processedAt: now,
-        },
-      ]).execute();
-
-      // F2-FIX13: a venda vai para Vendas (espelho + comissão) depois do commit; a pendência nasce aqui,
-      // na transação da venda — se o passo de depois falhar, ela fica e é refeita (pos-sales-sync.ts).
-      await this.registerSalesSync(db, scope, { saleId, action: 'espelhar', actorId: input.actorId, businessUnitId: saleBusinessUnitId });
-
-      await db.update(posFinalizeIdempotency).set({ saleId }).where(and(
-        eq(posFinalizeIdempotency.id, idempotencyRows[0].id),
-        eq(posFinalizeIdempotency.tenantId, scope.tenantId),
-        eq(posFinalizeIdempotency.companyId, scope.companyId),
-        saleBusinessUnitId ? eq(posFinalizeIdempotency.businessUnitId, saleBusinessUnitId) : isNull(posFinalizeIdempotency.businessUnitId),
-      )).execute();
-
-      const sale = await this.getSaleById(db, scope, saleId);
-      if (!sale) {
-        throw new PosError('POS_SALE_WRITE_FAILED', 'POS sale could not be loaded after finalization.', 500);
-      }
-
-      return sale;
+    // F2-F1: produto fora do catálogo (inclusive id que nem é UUID) → 422 POS_PRODUCT_NOT_FOUND, antes de qualquer gravação.
+    for (const item of input.items) {
+      if (!LEGACY_UUID.test(item.productId.trim())) throw posProductNotFound(item.productId);
+    }
+    const items: PosSaleV2ItemInput[] = input.items.map((item) => ({
+      productId: item.productId.trim(), qtyMilli: legacyQtyMilli(item.quantity), unitPriceCents: toCents(item.unitPrice), discountCents: toCents(item.discount ?? 0),
+    }));
+    const fingerprint = legacySaleFingerprint({
+      businessUnitId: input.businessUnitId ?? null, clientId: input.clientId ?? null, vendor: input.vendor ?? null, observations: input.observations ?? null,
+      discount: toCents(input.discount), subtotal: toCents(input.subtotal), total: toCents(input.total),
+      items: items.map((item) => [item.productId.toLowerCase(), item.qtyMilli, item.unitPriceCents, item.discountCents]),
+      payments: input.payments.map((payment) => [payment.method, toCents(payment.amount), payment.installments ?? null]),
     });
+    // Junção F5 onda 4 (comportamento publicado da F2): a repetição pela chave devolve a venda já gravada ANTES de procurar o
+    // caixa aberto (o caixa pode ter fechado depois da 1ª tentativa); outro corpo com a mesma chave → 409.
+    try {
+      // F5-D3: o servidor calcula o dinheiro pelos itens (centavos, NBR 5891). Total ou subtotal informados que não batem com os
+      // itens (além de 1 centavo do arredondamento em reais) → 422, nada gravado: a venda não fica com itens somando um valor e o
+      // título e a nota outro (antes a rota gravava o total informado sem conferir). Conferido antes de qualquer leitura.
+      // FIX-F5-O4 (M4): a tela antiga soma cada linha com o meio para CIMA (0,5 × R$ 5,25 = 2,63) e o servidor por meio-par
+      // (2,62) — com empates em várias linhas a diferença passava de 1 centavo e a venda correta recebia 422. Aceita o que
+      // bate (até 1 centavo) com o servidor OU com a mesma regra da tela; o que se GRAVA é sempre o total do servidor.
+      const totals = computeSaleTotals(items, toCents(input.discount));
+      const screen = legacyScreenTotals(items, toCents(input.discount));
+      const near = (expected: { subtotalCents: number; totalCents: number }) =>
+        Math.abs(expected.subtotalCents - toCents(input.subtotal)) <= 1 && Math.abs(expected.totalCents - toCents(input.total)) <= 1;
+      if (!near(totals) && !near(screen)) {
+        throw new PosError('POS_SALE_TOTAL_MISMATCH', 'O total da venda não bate com os itens (preço × quantidade, menos os descontos). Atualize o carrinho e confira os valores.', 422);
+      }
+      // FIX-F5-O4 (B1): a unidade do corpo primeiro, a da empresa como reserva e depois as unidades que a pessoa vê (a venda
+      // pode ter sido reivindicada na unidade do caixa, que o corpo não traz).
+      const context = this.legacySaleContext(scope, input.actorId, input.ownerOnly === true);
+      const replayed = await this.salesV2.replayByKey(context, {
+        businessUnitIds: [input.businessUnitId ?? null, null, ...[...(context.scope.businessUnitIds ?? [])].sort()], idempotencyKey: input.idempotencyKey, fingerprint,
+      });
+      if (replayed) return legacyPosSaleOf(replayed);
+    } catch (error) {
+      throw legacySaleError(error);
+    }
+    // Preparar fora: qual é o turno aberto do "Caixa 1" (leitura curta). Conferir dentro: a venda o trava por último.
+    // FIX-F5-O4 (B1): com unidade no corpo, o caixa aberto DESSA unidade vem primeiro; o mais recente do alcance é a reserva.
+    const candidate = await this.database.withTenantScope(scope, async (db) => (input.businessUnitId
+      ? await this.getOpenRegisterRow(db, scope, input.businessUnitId)
+      : undefined) ?? this.getOpenRegisterRow(db, scope));
+    if (!candidate) {
+      throw new PosError('POS_REGISTER_REQUIRED', 'É preciso um caixa aberto para vender. Abra o caixa e tente de novo.', 409);
+    }
+    if (candidate.businessUnitId && input.businessUnitId && candidate.businessUnitId !== input.businessUnitId) {
+      throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'O caixa aberto é de outra unidade de negócio. Escolha a unidade do caixa e tente de novo.', 409);
+    }
+    if (!candidate.terminalId) {
+      throw new PosError('POS_REGISTER_REQUIRED', 'É preciso um caixa aberto para vender. Abra o caixa e tente de novo.', 409);
+    }
+    try {
+      // R-F5-14 / FIX-F5-O4b (M2): os pagamentos (sem troco no caminho antigo) são conferidos contra o total do SERVIDOR — folga
+      // de 1 centavo para baixo; para cima, 1 centavo ou a sobra do empate da tela (que só sai do dinheiro; sem dinheiro, só 1
+      // centavo sai do último pagamento) — e ajustados a ele, para a venda, os pagamentos gravados, o caixa e o título baterem
+      // com o centavo (`fitLegacyPayments`). Fora disso → o código publicado (409 POS_FINANCE_ALLOCATION_MISMATCH).
+      // FIX-F5-O4 (B2): parcelas só no crédito — a tela antiga guarda as parcelas ao trocar crédito por outra forma; aqui elas
+      // saem (a impressão digital acima continua a do corpo recebido); na venda v2 a mesma coisa é 422.
+      const informed = input.payments.map((payment) => ({
+        method: payment.method, amountCents: toCents(payment.amount), ...(payment.installments && payment.method === 'credito' ? { installments: payment.installments } : {}),
+      }));
+      const serverTotal = computeSaleTotals(items, toCents(input.discount)).totalCents;
+      const screenTotal = legacyScreenTotals(items, toCents(input.discount)).totalCents;
+      const payments = fitLegacyPayments(informed, serverTotal, screenTotal);
+      const sale = await this.salesV2.finalize(this.legacySaleContext(scope, input.actorId, input.ownerOnly === true), {
+        deviceId: '', clientSaleId: '', terminalId: candidate.terminalId, shiftId: candidate.id,
+        ...(input.clientId ? { clientId: input.clientId } : {}), ...(input.vendor ? { vendor: input.vendor } : {}),
+        ...(input.observations ? { observations: input.observations } : {}),
+        items, discountCents: toCents(input.discount),
+        payments,
+        changeCents: 0,
+      }, { idempotencyKey: input.idempotencyKey, fingerprint, legacy: true });
+      return legacyPosSaleOf(sale);
+    } catch (error) {
+      throw legacySaleError(error);
+    }
   }
 
   async lowStockProductsForSale(scope: PosScope, saleId: string, businessUnitId?: string): Promise<string[]> {
@@ -377,126 +258,28 @@ export class PosRepository implements PosSalesSyncStore {
     return Array.isArray(ids) ? [...new Set(ids.filter((id): id is string => typeof id === 'string'))] : [];
   }
 
+  /**
+   * F5-D3: o cancelamento da rota antiga usa o MESMO núcleo da venda v2, com a MESMA ordem de travas da venda: venda `FOR UPDATE`
+   * (T1) → espelho e nota fiscal viva (F4-H1) → estorno de estoque pelo valor exato de cada saída (T3–T5) → turno ATUAL do
+   * terminal com `FOR UPDATE` (T6, só com dinheiro a devolver; sem turno aberto → 409 POS_SHIFT_REQUIRED) → inserções (T7). A
+   * rota antiga não tem prévia (`previewHash`): ela já exige `pos.delete` e o motivo; a venda v2 exige a prévia (regra 6).
+   */
   async cancelSale(scope: PosScope, input: PosCancelSaleInput): Promise<PosSale> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const sale = await this.getSaleById(db, scope, input.id);
-      if (!sale) {
-        throw new PosError('POS_SALE_NOT_FOUND', 'POS sale was not found.', 404);
-      }
-      if (sale.status === 'cancelada') {
-        return sale;
-      }
-      // F4-H1: venda com NFC-e viva não cancela no caixa (409 SALE_LOCKED_BY_FISCAL_DOCUMENT).
-      await assertPosSaleWithoutLiveFiscalDocument(db, scope, sale.id);
-
-      const now = new Date();
-      const rows = await db.update(posSales).set({
-        status: 'cancelada',
-        cancelReason: input.reason,
-        canceledAt: now,
-        canceledBy: input.operator,
-        updatedAt: now,
-        updatedBy: input.actorId,
-      }).where(and(
-        eq(posSales.id, input.id),
-        eq(posSales.tenantId, scope.tenantId),
-        eq(posSales.companyId, scope.companyId),
-        eq(posSales.status, 'concluida'),
-        isNull(posSales.deletedAt),
-      )).returning().execute();
-
-      if (!rows[0]) {
-        const concurrent = await this.getSaleById(db, scope, input.id);
-        if (concurrent?.status === 'cancelada') return concurrent;
-        throw new PosError('POS_SALE_CANCEL_CONFLICT', 'POS sale could not be canceled.', 409);
-      }
-
-      const cashAmount = cashPaymentTotal(sale.payments);
-      if (cashAmount > 0) {
-        await this.insertCashMovement(db, scope, {
-          registerId: sale.registerId,
-          saleId: sale.id,
-          ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}),
-          type: 'cancelamento',
-          amount: cashAmount,
-          reason: input.reason,
-          operator: input.operator,
-          actorId: input.actorId,
-          createdAt: now,
-        });
-      }
-
-      const originalInventoryEffectKey = buildPosOutboxEffectKey({
-        ...scope,
-        ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}),
-        saleId: sale.id,
-        integration: 'inventory',
+    try {
+      const result = await this.salesV2.cancel(this.legacySaleContext(scope, input.actorId, false), input.id, { reason: input.reason, previewHash: '', idempotencyKey: '' }, {
+        legacy: { operator: input.operator, reason: input.reason },
       });
-      const inventoryReversalEffectKey = buildPosOutboxEffectKey({
-        ...scope,
-        ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}),
-        saleId: sale.id,
-        integration: 'inventory_reversal',
-      });
-      const inventoryItems = await this.inventoryItemsForReversal(db, scope, originalInventoryEffectKey, sale.items);
-      await this.inventory.reversePosSale({
-        db,
-        ...scope,
-        ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}),
-        saleId: sale.id,
-        effectKey: inventoryReversalEffectKey,
-        originalEffectKey: originalInventoryEffectKey,
-        items: inventoryItems,
-        actorId: input.actorId,
-        reason: input.reason,
-      });
-      const originalFinanceEffectKey = buildPosOutboxEffectKey({ ...scope, ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}), saleId: sale.id, integration: 'finance' });
-      const financeReversalEffectKey = buildPosOutboxEffectKey({ ...scope, ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}), saleId: sale.id, integration: 'finance_reversal' });
-      await this.finance.reverseSale({
-        db, ...scope, ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}), saleId: sale.id, effectKey: financeReversalEffectKey,
-        originalEffectKey: originalFinanceEffectKey, payments: sale.payments, total: sale.total,
-        actorId: input.actorId, clientId: sale.clientId, reason: input.reason,
-      });
+      return legacyPosSaleOf(result.sale);
+    } catch (error) {
+      throw legacySaleError(error);
+    }
+  }
 
-      await db.insert(posSaleIntegrationOutbox).values([
-        {
-          id: randomUUID(),
-          tenantId: scope.tenantId,
-          companyId: scope.companyId,
-          ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}),
-          saleId: sale.id,
-          integration: 'inventory_reversal',
-          effectKey: inventoryReversalEffectKey,
-          status: 'processed',
-          payload: { reason: input.reason, items: inventoryItems },
-          createdAt: now,
-          processedAt: now,
-        },
-        {
-          id: randomUUID(),
-          tenantId: scope.tenantId,
-          companyId: scope.companyId,
-          ...(sale.businessUnitId ? { businessUnitId: sale.businessUnitId } : {}),
-          saleId: sale.id,
-          integration: 'finance_reversal',
-          effectKey: financeReversalEffectKey,
-          status: 'processed',
-          payload: { reason: input.reason, total: -sale.total, clientId: sale.clientId ?? null },
-          createdAt: now,
-          processedAt: now,
-        },
-      ]).execute();
-
-      // F2-FIX13: o cancelamento do espelho em Vendas (e o estorno da comissão) fica pendente aqui.
-      await this.registerSalesSync(db, scope, { saleId: sale.id, action: 'cancelar', actorId: input.actorId, businessUnitId: sale.businessUnitId });
-
-      const updated = await this.getSaleById(db, scope, required(rows).id);
-      if (!updated) {
-        throw new PosError('POS_SALE_WRITE_FAILED', 'POS sale could not be loaded after cancellation.', 500);
-      }
-
-      return updated;
-    });
+  /** Contexto da venda pela rota antiga: turno alheio para "só os seus" → 403 ACCESS_OWN_ONLY (contrato do FIX-F5-O0). */
+  private legacySaleContext(scope: PosScope, actorId: string, ownerOnly: boolean): SaleV2ActorContext {
+    const businessUnitIds = [...new Set(scope.businessUnitIds ?? (scope.businessUnitId ? [scope.businessUnitId] : []))];
+    // FIX-F5-O4 (B2): `audit: null` explícito — a rota antiga grava a trilha dela (registro do caixa `pos-audit`, nas rotas).
+    return { scope: { tenantId: scope.tenantId, companyId: scope.companyId, businessUnitIds }, actorId, ownerOnly, foreignShift: 'forbidden', audit: null };
   }
 
   async listCashMovements(scope: PosScope): Promise<PosCashMovement[]> {
@@ -514,14 +297,6 @@ export class PosRepository implements PosSalesSyncStore {
     return rows.filter(isManualMovementRow).map(toCashMovement);
   }
 
-  private async inventoryItemsForReversal(db: ScopedDatabaseClient, scope: PosScope, effectKey: string, fallback: PosSaleItem[]): Promise<PosSaleItem[]> {
-    const rows = await db.select({ payload: posSaleIntegrationOutbox.payload }).from(posSaleIntegrationOutbox).where(and(
-      eq(posSaleIntegrationOutbox.tenantId, scope.tenantId), eq(posSaleIntegrationOutbox.companyId, scope.companyId),
-      eq(posSaleIntegrationOutbox.effectKey, effectKey), eq(posSaleIntegrationOutbox.integration, 'inventory'),
-    )).limit(1).execute();
-    return parseInventorySnapshot(rows[0]?.payload) ?? fallback;
-  }
-
   async createCashMovement(
     scope: PosScope,
     input: {
@@ -531,31 +306,32 @@ export class PosRepository implements PosSalesSyncStore {
       operator: string;
       actorId: string;
       businessUnitId?: string;
+      ownerOnly?: boolean;
     },
   ): Promise<PosCashMovement> {
-    return this.database.withTenantScope(scope, async (db) => {
-      const register = await this.getOpenRegisterRow(db, scope);
-      if (!register) {
-        throw new PosError('POS_REGISTER_REQUIRED', 'An open POS register is required.', 409);
-      }
-      if (register.businessUnitId && input.businessUnitId && register.businessUnitId !== input.businessUnitId) {
-        throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'The selected POS register belongs to another business unit.', 409);
-      }
-
-      const movementInput = {
-        registerId: register.id,
-        ...(register.businessUnitId ?? input.businessUnitId ? { businessUnitId: register.businessUnitId ?? input.businessUnitId } : {}),
-        type: input.type,
-        amount: input.amount,
-        operator: input.operator,
-        actorId: input.actorId,
-        createdAt: new Date(),
-        ...(input.reason ? { reason: input.reason } : {}),
-      };
-      const row = await this.insertCashMovement(db, scope, movementInput);
-
-      return toCashMovement(row);
-    });
+    // Preparar fora: qual é o turno aberto do "Caixa 1" (leitura curta). Conferir dentro: o serviço do turno trava o
+    // turno (FOR UPDATE), confere de novo estado e "só os seus" e recalcula o dinheiro sob a trava (F5-D2).
+    const register = await this.database.withTenantScope(scope, async (db) => this.getOpenRegisterRow(db, scope));
+    if (!register) {
+      throw new PosError('POS_REGISTER_REQUIRED', 'É preciso um caixa aberto para lançar sangria ou suprimento. Abra o caixa e tente de novo.', 409);
+    }
+    if (register.businessUnitId && input.businessUnitId && register.businessUnitId !== input.businessUnitId) {
+      throw new PosError('POS_BUSINESS_UNIT_MISMATCH', 'O caixa aberto é de outra unidade de negócio. Escolha a unidade do caixa e tente de novo.', 409);
+    }
+    const ctx = this.legacyContext(scope, input.actorId, input.ownerOnly === true);
+    const movement = await this.legacy(() => this.shifts.legacyCashMovement(ctx, register.id, {
+      type: input.type, amountCents: toCents(input.amount), operator: input.operator, ...(input.reason ? { reason: input.reason } : {}),
+    }));
+    return {
+      id: movement.id,
+      registerId: movement.shiftId,
+      ...(register.businessUnitId ? { businessUnitId: register.businessUnitId } : {}),
+      type: movement.type,
+      amount: legacyReais(movement.amountCents),
+      ...(movement.reason ? { reason: movement.reason } : {}),
+      operator: input.operator,
+      createdAt: movement.createdAt,
+    };
   }
 
   /* ----------------------------------------------------------------------------------------------
@@ -677,16 +453,24 @@ export class PosRepository implements PosSalesSyncStore {
         eq(posCashRegisters.companyId, scope.companyId),
         visibleUnitCondition(posCashRegisters.businessUnitId, scope),
         isNull(posCashRegisters.deletedAt),
+        legacyTerminalCondition(),
       ))
-      .orderBy(desc(posCashRegisters.openedAt))
+      .orderBy(desc(posCashRegisters.openedAt), desc(posCashRegisters.id))
+      .limit(1)
       .execute();
 
     return rows[0];
   }
 
+  /**
+   * F5-D2: turno aberto (ou em fechamento, para responder 409 POS_SHIFT_CLOSING) do "Caixa 1" visível. Sem os índices
+   * antigos, mais de um terminal da unidade pode ter turno aberto; o caminho antigo não conhece terminal e fica no
+   * "Caixa 1" (ADR-0008 §2.1), até a D3/L1.
+   */
   private async getOpenRegisterRow(
     db: ScopedDatabaseClient,
     scope: PosScope,
+    exactUnit?: string,
   ): Promise<PosCashRegisterRow | undefined> {
     const rows = await db.select()
       .from(posCashRegisters)
@@ -694,30 +478,15 @@ export class PosRepository implements PosSalesSyncStore {
         eq(posCashRegisters.tenantId, scope.tenantId),
         eq(posCashRegisters.companyId, scope.companyId),
         visibleUnitCondition(posCashRegisters.businessUnitId, scope),
-        eq(posCashRegisters.status, 'aberto'),
+        // FIX-F5-O4 (B1): só o caixa da unidade pedida (dentro do alcance acima; fora dele, nada).
+        ...(exactUnit ? [eq(posCashRegisters.businessUnitId, exactUnit)] : []),
+        inArray(posCashRegisters.status, ['aberto', 'fechando']),
         isNull(posCashRegisters.closedAt),
         isNull(posCashRegisters.deletedAt),
+        legacyTerminalCondition(),
       ))
-      .orderBy(desc(posCashRegisters.openedAt))
-      .execute();
-
-    return rows[0];
-  }
-
-  private async getRegisterRow(
-    db: ScopedDatabaseClient,
-    scope: PosScope,
-    registerId: string,
-  ): Promise<PosCashRegisterRow | undefined> {
-    const rows = await db.select()
-      .from(posCashRegisters)
-      .where(and(
-        eq(posCashRegisters.id, registerId),
-        eq(posCashRegisters.tenantId, scope.tenantId),
-        eq(posCashRegisters.companyId, scope.companyId),
-        visibleUnitCondition(posCashRegisters.businessUnitId, scope),
-        isNull(posCashRegisters.deletedAt),
-      ))
+      .orderBy(desc(posCashRegisters.openedAt), desc(posCashRegisters.id))
+      .limit(1)
       .execute();
 
     return rows[0];
@@ -744,67 +513,6 @@ export class PosRepository implements PosSalesSyncStore {
     return (await this.hydrateSales(db, [sale]))[0];
   }
 
-  private async getIdempotentSale(
-    db: ScopedDatabaseClient,
-    scope: PosScope,
-    idempotencyKey: string,
-    businessUnitId?: string | null,
-  ): Promise<PosSale | undefined> {
-    const rows = await db.select()
-      .from(posFinalizeIdempotency)
-      .where(and(
-        eq(posFinalizeIdempotency.tenantId, scope.tenantId),
-        eq(posFinalizeIdempotency.companyId, scope.companyId),
-        eq(posFinalizeIdempotency.idempotencyKey, idempotencyKey),
-        businessUnitId === undefined
-          ? visibleUnitCondition(posFinalizeIdempotency.businessUnitId, scope)
-          : businessUnitId === null
-            ? isNull(posFinalizeIdempotency.businessUnitId)
-            : eq(posFinalizeIdempotency.businessUnitId, businessUnitId),
-      ))
-      .execute();
-    const saleId = rows[0]?.saleId;
-    return saleId ? this.getSaleById(db, scope, saleId) : undefined;
-  }
-
-  private async listSalesForRegister(
-    db: ScopedDatabaseClient,
-    scope: PosScope,
-    registerId: string,
-  ): Promise<PosSale[]> {
-    const rows = await db.select()
-      .from(posSales)
-      .where(and(
-        eq(posSales.tenantId, scope.tenantId),
-        eq(posSales.companyId, scope.companyId),
-        eq(posSales.registerId, registerId),
-        visibleUnitCondition(posSales.businessUnitId, scope),
-        isNull(posSales.deletedAt),
-      ))
-      .execute();
-
-    return this.hydrateSales(db, rows);
-  }
-
-  private async listManualMovementsForRegister(
-    db: ScopedDatabaseClient,
-    scope: PosScope,
-    registerId: string,
-  ): Promise<PosCashMovement[]> {
-    const rows = await db.select()
-      .from(posCashMovements)
-      .where(and(
-        eq(posCashMovements.tenantId, scope.tenantId),
-        eq(posCashMovements.companyId, scope.companyId),
-        eq(posCashMovements.registerId, registerId),
-        visibleUnitCondition(posCashMovements.businessUnitId, scope),
-        isNull(posCashMovements.deletedAt),
-      ))
-      .execute();
-
-    return rows.filter(isManualMovementRow).map(toCashMovement);
-  }
-
   private async hydrateSales(db: ScopedDatabaseClient, rows: PosSaleRow[]): Promise<PosSale[]> {
     if (rows.length === 0) return [];
 
@@ -827,39 +535,48 @@ export class PosRepository implements PosSalesSyncStore {
       paymentsBySale.get(row.id) ?? [],
     ));
   }
+}
 
-  private async insertCashMovement(
-    db: ScopedDatabaseClient,
-    scope: PosScope,
-    input: {
-      registerId: string;
-      saleId?: string;
-      businessUnitId?: string;
-      type: PosInternalCashMovementType;
-      amount: number;
-      reason?: string;
-      operator: string;
-      actorId: string;
-      createdAt: Date;
-    },
-  ): Promise<PosCashMovementRow> {
-    const rows = await db.insert(posCashMovements).values({
-      id: randomUUID(),
-      tenantId: scope.tenantId,
-      companyId: scope.companyId,
-      ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),
-      registerId: input.registerId,
-      ...(input.saleId ? { saleId: input.saleId } : {}),
-      type: input.type,
-      amount: toMoney(input.amount),
-      ...(input.reason ? { reason: input.reason } : {}),
-      operator: input.operator,
-      createdBy: input.actorId,
-      createdAt: input.createdAt,
-    }).returning().execute();
+const LEGACY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-    return required(rows);
+/** Quantidade do contrato antigo (Number) → milésimos pelo texto de máquina (até 3 casas; mais → 422, como era). */
+function legacyQtyMilli(quantity: number): number {
+  try {
+    if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity <= 0) throw new Error('quantidade');
+    return parseQuantityMachine(String(quantity));
+  } catch {
+    throw new PosError('INVENTORY_QUANTITY_INVALID', 'Quantidade com mais de 3 casas decimais ou fora do formato: o estoque guarda até o milésimo (0,001). Arredonde a quantidade e tente de novo.', 422);
   }
+}
+
+/** Códigos que a rota antiga já publicou (até a L1); o resto sai como a venda v2 responde. */
+function legacySaleError(error: unknown): unknown {
+  if (!(error instanceof SaleV2Error)) return error;
+  if (error.code === 'POS_PAYMENTS_MISMATCH') {
+    // R-F5-14: o caminho antigo não grava troco; pagamento diferente do total (folga de 1 centavo) continua recusado.
+    // FIX-F5-O4c (B1): a recusa leva o total do SERVIDOR, o pago e o da tela (centavos) e, quando o pago passa do total (empate
+    // da tela pago só em Pix/cartão), diz o valor certo e a saída.
+    // Junção O5 (pendência b): o texto do empate de peso só quando a TELA arredondou para cima (tela > servidor) e o pago não
+    // passa do total da tela; dinheiro a mais (sem empate, ou acima da tela) volta ao texto do troco.
+    const details = legacyPaymentDetails(error.details);
+    const { paidCents, totalCents, screenTotalCents } = details;
+    const weightTie = paidCents !== undefined && totalCents !== undefined && screenTotalCents !== undefined
+      && paidCents > totalCents && screenTotalCents > totalCents && paidCents <= screenTotalCents;
+    const message = weightTie && totalCents !== undefined
+      ?`A venda é ${formatBRL(totalCents)} (arredondamento dos itens por peso). Informe parte em dinheiro ou reduza o Pix/cartão para ${formatBRL(totalCents)}.`
+      : 'A soma dos pagamentos tem de bater com o total da venda (diferença de no máximo R$ 0,01, só de arredondamento). Confira os valores das formas de pagamento (no caixa antigo o troco não é lançado: informe em dinheiro só o valor da venda).';
+    return Object.assign(new PosError('POS_FINANCE_ALLOCATION_MISMATCH', message, 409), { details });
+  }
+  return error;
+}
+
+/** FIX-F5-O4c (B1): só os números inteiros (centavos) que a conferência dos pagamentos informou. */
+function legacyPaymentDetails(source: Record<string, unknown> | undefined): { paidCents?: number; totalCents?: number; screenTotalCents?: number } {
+  const pick = (name: 'paidCents' | 'totalCents' | 'screenTotalCents'): Partial<Record<typeof name, number>> => {
+    const value = source?.[name];
+    return typeof value === 'number' && Number.isSafeInteger(value) ? { [name]: value } : {};
+  };
+  return { ...pick('paidCents'), ...pick('totalCents'), ...pick('screenTotalCents') };
 }
 
 function toRegister(row: PosCashRegisterRow): PosCashRegister {
@@ -876,6 +593,36 @@ function toRegister(row: PosCashRegisterRow): PosCashRegister {
     ...(row.notes ? { notes: row.notes } : {}),
     status: row.status as PosCashRegister['status'],
   };
+}
+
+/**
+ * F5-D2: turno (centavos) → formato das rotas antigas (reais em número). `cents / 100` divide dois inteiros exatos e dá o
+ * mesmo número que o texto decimal do banco daria (o caminho antigo devolvia `Number('75.25')`); só para a resposta.
+ */
+function legacyReais(cents: number): number {
+  return cents / 100;
+}
+
+function shiftToRegister(shift: Shift): PosCashRegister {
+  return {
+    id: shift.id,
+    ...(shift.businessUnitId ? { businessUnitId: shift.businessUnitId } : {}),
+    operator: shift.operator,
+    openedAt: shift.openedAt,
+    ...(shift.closedAt ? { closedAt: shift.closedAt } : {}),
+    initialAmount: legacyReais(shift.initialAmountCents),
+    ...(shift.expectedAmountCents !== null ? { expectedAmount: legacyReais(shift.expectedAmountCents) } : {}),
+    ...(shift.informedAmountCents !== null ? { informedAmount: legacyReais(shift.informedAmountCents) } : {}),
+    ...(shift.differenceCents !== null ? { difference: legacyReais(shift.differenceCents) } : {}),
+    status: shift.status,
+  };
+}
+
+/** F5-D2: só turnos do "Caixa 1" do caminho antigo (terminal `is_legacy_default`). */
+function legacyTerminalCondition() {
+  return sql`EXISTS (SELECT 1 FROM public.pos_terminals AS legacy_terminal
+    WHERE legacy_terminal.tenant_id = ${posCashRegisters.tenantId} AND legacy_terminal.company_id = ${posCashRegisters.companyId}
+      AND legacy_terminal.id = ${posCashRegisters.terminalId} AND legacy_terminal.is_legacy_default)`;
 }
 
 function toSale(row: PosSaleRow, items: PosSaleItem[], payments: PosSalePayment[]): PosSale {
@@ -946,45 +693,8 @@ function groupBySaleId<T extends { saleId: string }>(rows: T[]): Map<string, Omi
   return map;
 }
 
-function cashPaymentTotal(payments: PosSalePayment[]): number {
-  return Number(payments
-    .filter((payment) => payment.method === 'dinheiro')
-    .reduce((total, payment) => total + payment.amount, 0)
-    .toFixed(2));
-}
-
-function parseInventorySnapshot(payload: unknown): PosSaleItem[] | undefined {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
-  const items = (payload as Record<string, unknown>).items;
-  if (!Array.isArray(items) || items.length === 0) return undefined;
-  const parsed: PosSaleItem[] = [];
-  for (const value of items) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-    const item = value as Record<string, unknown>;
-    if (typeof item.productId !== 'string' || typeof item.name !== 'string' || typeof item.unitPrice !== 'number' || typeof item.quantity !== 'number' || item.quantity <= 0) return undefined;
-    parsed.push({ productId: item.productId, name: item.name, unitPrice: item.unitPrice, quantity: item.quantity, ...(typeof item.discount === 'number' ? { discount: item.discount } : {}) });
-  }
-  return parsed;
-}
-
-function toMoney(value: number): string {
-  return value.toFixed(2);
-}
-
-function toQuantity(value: number): string {
-  return value.toFixed(3);
-}
-
 function fromNumeric(value: string | number): number {
   return typeof value === 'number' ? value : Number(value);
-}
-
-function required<TRow>(rows: TRow[]): TRow {
-  if (!rows[0]) {
-    throw new PosError('POS_WRITE_FAILED', 'POS write failed.', 500);
-  }
-
-  return rows[0];
 }
 
 function visibleUnitCondition(

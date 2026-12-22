@@ -27,10 +27,11 @@ type DemoTable = (typeof DEMO_TABLES)[number];
 type DemoRecords = Record<DemoTable, string[]>;
 
 /**
- * Recursos dos registros genéricos que a remoção alcança: os de hoje (tarefas, compromissos) e os da
- * F1 (clientes, produtos e oportunidades), para um lote carregado antes da F2 sair inteiro.
+ * Recursos dos registros genéricos que a remoção alcança: os de hoje (tarefas), os compromissos de lote carregado antes da
+ * F5-L1 (o banco aceita só a remoção lógica de linha de demonstração) e os da F1 (clientes, produtos e oportunidades), para
+ * um lote carregado antes da F2 sair inteiro.
  */
-const REMOVABLE_WORKSPACE_RESOURCES = ['contacts', 'products', 'deals', ...DEMO_WORKSPACE_RESOURCES] as const;
+const REMOVABLE_WORKSPACE_RESOURCES = ['contacts', 'products', 'deals', 'calendar', ...DEMO_WORKSPACE_RESOURCES] as const;
 const removableResources = sql.join(REMOVABLE_WORKSPACE_RESOURCES.map((resource) => sql`${resource}`), sql`, `);
 
 /** Ator técnico do funil padrão: o mesmo do CrmService (id derivado igual ao que ele criaria). */

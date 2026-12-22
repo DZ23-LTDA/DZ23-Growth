@@ -37,6 +37,15 @@ export interface ReceivablesPort<Tx = DatabaseTransaction> {
    */
   openAmountForParty(scope: Scope, partyId: string, tx?: Tx): Promise<number>;
   /**
+   * FIX-O22A (T-O21-03, decisão do coordenador; substitui o `overdueAmountForParty` da FIX-O21A / R-O20-02): "Em aberto" e
+   * "Vencido" do cliente (centavos), do razão, numa leitura só (a mesma transação e a mesma soma, com o corte de dia útil no fuso
+   * da empresa e as mesmas origens do `openAmountForParty`): `overdueCents` soma as contas a receber vencidas de QUALQUER origem
+   * (decisão R-O20-02) e nunca passa de `openCents`. Com `tx`, lê na transação de quem chama e trava a pessoa. O resumo do cliente
+   * usa este quando existe; sem ele (só fakes de teste), o aberto vem de `openAmountForParty` e o vencido é aproximado pelas
+   * parcelas vencidas das vendas. Opcional para não quebrar os fakes.
+   */
+  receivableTotalsForParty?(scope: Scope, partyId: string, tx?: Tx): Promise<{ openCents: number; overdueCents: number }>;
+  /**
    * F3-H3: o dono da venda confirmada mudou (troca aprovada com `sales.approve`): os títulos EM ABERTO
    * (aberta ou vencida) da venda passam ao novo dono, na transação da venda. Pagos, cancelados e
    * apagados ficam com o dono antigo. `moved` = quantos mudaram (repetir com o mesmo dono → 0).

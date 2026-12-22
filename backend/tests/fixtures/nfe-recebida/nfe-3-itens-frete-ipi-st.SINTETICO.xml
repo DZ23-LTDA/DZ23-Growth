@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><NFe><infNFe Id="NFe35261212345678000195550010000012341000012345" versao="4.00">
+<ide><cUF>35</cUF><mod>55</mod><serie>1</serie><nNF>1234</nNF><tpAmb>1</tpAmb></ide>
+<emit><CNPJ>12345678000195</CNPJ><xNome>Fornecedor SINTETICO Ltda</xNome></emit>
+<dest><CNPJ>11222333000181</CNPJ><xNome>Empresa SINTETICO</xNome></dest>
+<det nItem="1"><prod><cProd>PARAF-SINT-01</cProd><cEAN>7891234567895</cEAN><xProd>Parafuso sextavado SINTETICO</xProd><NCM>73181500</NCM><CFOP>5102</CFOP><uCom>UN</uCom><qCom>10.0000</qCom><vUnCom>2.5000000000</vUnCom><vProd>25.00</vProd><vFrete>2.00</vFrete><vDesc>1.00</vDesc></prod>
+<imposto><ICMS><ICMS00><orig>0</orig><CST>00</CST><vICMS>3.00</vICMS></ICMS00></ICMS><IPI><cEnq>999</cEnq><IPITrib><CST>50</CST><vIPI>1.20</vIPI></IPITrib></IPI></imposto></det>
+<det nItem="2"><prod><cProd>PORCA-SINT-02</cProd><cEAN>SEM GTIN</cEAN><xProd>Porca M8 SINTETICA</xProd><NCM>73181600</NCM><CFOP>5403</CFOP><uCom>un</uCom><qCom>4.0000</qCom><vUnCom>3.3325000000</vUnCom><vProd>13.33</vProd></prod>
+<imposto><ICMS><ICMS10><orig>0</orig><CST>10</CST><vICMS>1.60</vICMS><vBCST>16.00</vBCST><vICMSST>0.67</vICMSST></ICMS10></ICMS></imposto></det>
+<det nItem="3"><prod><cProd>ARRUELA-SINT-03</cProd><cEAN>SEM GTIN</cEAN><xProd>Arruela lisa SINTETICA</xProd><NCM>73182200</NCM><CFOP>5102</CFOP><uCom>UN</uCom><qCom>3.0000</qCom><vUnCom>1.0000000000</vUnCom><vProd>3.00</vProd></prod>
+<imposto><ICMS><ICMS00><orig>0</orig><CST>00</CST><vICMS>0.36</vICMS></ICMS00></ICMS></imposto></det>
+<total><ICMSTot><vProd>41.33</vProd><vFrete>3.00</vFrete><vSeg>0.50</vSeg><vDesc>1.00</vDesc><vOutro>0.00</vOutro><vIPI>1.20</vIPI><vST>0.67</vST><vNF>45.70</vNF></ICMSTot></total>
+<infAdic><infCpl>XML SINTETICO de teste (F5-C3): frete do item 1 e restante no total, seguro so no total, desconto, IPI e ST.</infCpl></infAdic>
+</infNFe></NFe></nfeProc>

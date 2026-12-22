@@ -28,6 +28,8 @@ import { useCatalogProducts } from "@/features/catalog/lookups";
 import type { Sale, SaleItem, PaymentMethod } from "@/services/pos.service";
 import type { ReturnReason, AuditEntry, Quote } from "@/types/posAdvanced";
 import { PosQuotesPanel } from "./PosQuotesPanel";
+import { PosReportsShortcut } from "./PosReportsShortcut";
+import { PosSalesReportPanel } from "@/features/pos/PosSalesReportPanel";
 import { useAccess } from "@/features/access/useAccess";
 import { reservationsService } from "@/services/reservations.service";
 import { useReservationsStore } from "@/stores/reservationsStore";
@@ -40,10 +42,13 @@ const dt = (s: string) => new Date(s).toLocaleString();
 export function PosAdvancedTab({
   onResumeSale,
   onConvertQuote,
+  currentShiftId = null,
 }: {
   onResumeSale?: (items: SaleItem[], discount: number, vendor?: string) => void;
   /** F2-F2: leva o orçamento ao carrinho para a venda ser finalizada pelo caixa. */
   onConvertQuote?: (quote: Quote) => void;
+  /** F5-R1: turno aberto no terminal (filtro "Só o turno aberto agora" do relatório do caixa). */
+  currentShiftId?: string | null;
 }) {
   const audit = useAuditLog();
   const suspended = useSuspended();
@@ -57,6 +62,11 @@ export function PosAdvancedTab({
   const { data: products = [] } = useCatalogProducts();
 
   return (
+    <>
+    {/* FIX-O9 G-03: no lugar da antiga aba "Relatórios" (somava no navegador), o atalho para os relatórios do servidor. */}
+    <PosReportsShortcut />
+    {/* F5-R1: o relatório de vendas do caixa vindo do servidor (o que a antiga aba mostrava, sem conta no navegador). */}
+    <PosSalesReportPanel currentShiftId={currentShiftId} />
     <Tabs defaultValue="suspended" className="w-full">
       <TabsList className="flex-wrap">
         <TabsTrigger value="suspended">Vendas suspensas</TabsTrigger>
@@ -66,7 +76,6 @@ export function PosAdvancedTab({
         <TabsTrigger value="operators">Operadores</TabsTrigger>
         <TabsTrigger value="audit">Auditoria</TabsTrigger>
         <TabsTrigger value="history">Histórico completo</TabsTrigger>
-        <TabsTrigger value="reports">Relatórios</TabsTrigger>
       </TabsList>
 
       <TabsContent value="suspended" className="mt-4">
@@ -82,19 +91,17 @@ export function PosAdvancedTab({
                     <TableHead>Criada</TableHead>
                     <TableHead>Operador</TableHead>
                     <TableHead>Itens</TableHead>
-                    <TableHead>Total</TableHead>
                     <TableHead></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {suspended.map((s) => {
-                    const total = s.items.reduce((x, i) => x + i.unitPrice * i.quantity - (i.discount ?? 0), 0) - s.discount;
+                    // F5-L1: o total da venda suspensa não é somado no navegador; ao retomar, o caixa mostra a prévia do servidor.
                     return (
                       <TableRow key={s.id}>
                         <TableCell>{dt(s.createdAt)}</TableCell>
                         <TableCell>{s.operator}</TableCell>
                         <TableCell>{s.items.length}</TableCell>
-                        <TableCell>{fmt(total)}</TableCell>
                         <TableCell className="text-right space-x-2">
                           <Button size="sm" variant="outline" onClick={async () => {
                             const item = await a.resume(s.id);
@@ -280,10 +287,8 @@ export function PosAdvancedTab({
         <HistoryPanel sales={sales} audit={audit} />
       </TabsContent>
 
-      <TabsContent value="reports" className="mt-4">
-        <ReportsPanel sales={sales} />
-      </TabsContent>
     </Tabs>
+    </>
   );
 }
 
@@ -518,132 +523,6 @@ function downloadCsv(name: string, rows: (string | number)[][]) {
   const records = body.map((row) => Object.fromEntries(keys.map((key, index) => [key, row[index] ?? ""])));
   if (records.length === 0) records.push(Object.fromEntries(keys.map((key) => [key, ""])));
   downloadCsvFile(name, records);
-}
-
-function ReportsPanel({ sales }: { sales: Sale[] }) {
-  const commissions = useCommissions();
-  const today = todayStr();
-  const [from, setFrom] = useState(diasDepoisLocal(-30));
-  const [to, setTo] = useState(today);
-  const [vendorF, setVendorF] = useState("");
-
-  const filtered = useMemo(
-    () => sales.filter((s) => inRange(s.createdAt, from, to) && (!vendorF || (s.vendor ?? "").toLowerCase().includes(vendorF.toLowerCase()))),
-    [sales, from, to, vendorF],
-  );
-  const valid = filtered.filter((s) => s.status === "concluida");
-  const canceled = filtered.filter((s) => s.status === "cancelada");
-
-  const byMethod = useMemo(() => {
-    const m: Record<string, number> = {};
-    valid.forEach((s) => s.payments.forEach((p) => { m[p.method] = (m[p.method] ?? 0) + p.amount; }));
-    return m;
-  }, [valid]);
-
-  const byVendor = useMemo(() => {
-    const m: Record<string, { count: number; total: number; discounts: number }> = {};
-    valid.forEach((s) => {
-      const k = s.vendor ?? "—";
-      m[k] = m[k] ?? { count: 0, total: 0, discounts: 0 };
-      m[k].count += 1; m[k].total += s.total; m[k].discounts += s.discount;
-    });
-    return m;
-  }, [valid]);
-
-  const topProducts = useMemo(() => {
-    const m: Record<string, { name: string; qty: number; total: number }> = {};
-    valid.forEach((s) => s.items.forEach((i) => {
-      m[i.productId] = m[i.productId] ?? { name: i.name, qty: 0, total: 0 };
-      m[i.productId].qty += i.quantity;
-      m[i.productId].total += i.unitPrice * i.quantity;
-    }));
-    return Object.values(m).sort((a, b) => b.qty - a.qty).slice(0, 10);
-  }, [valid]);
-
-  const totalSold = valid.reduce((a, s) => a + s.total, 0);
-  const totalDiscounts = valid.reduce((a, s) => a + s.discount, 0);
-  const cancelTotal = canceled.reduce((a, s) => a + s.total, 0);
-  const periodCommissions = commissions.filter((c) => inRange(c.createdAt, from, to));
-  const commissionTotal = periodCommissions.reduce((a, c) => a + c.amount, 0);
-
-  const exportCsv = () => {
-    const rows: (string | number)[][] = [
-      ["Data", "Venda", "Vendedor", "Cliente", "Total", "Desconto", "Status"],
-      ...filtered.map((s) => [
-        new Date(s.createdAt).toLocaleString(),
-        s.id, s.vendor ?? "—", s.clientId ?? "—",
-        s.total.toFixed(2), s.discount.toFixed(2), s.status,
-      ]),
-    ];
-    downloadCsv(`relatorio-pdv_${from}_${to}.csv`, rows);
-  };
-
-  return (
-    <div className="space-y-4">
-      <Card>
-        <CardHeader><CardTitle className="text-base">Filtros</CardTitle></CardHeader>
-        <CardContent>
-          <div className="grid gap-2 md:grid-cols-4 items-end">
-            <div><Label>De</Label><Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></div>
-            <div><Label>Até</Label><Input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></div>
-            <div><Label>Vendedor</Label><Input placeholder="Todos" value={vendorF} onChange={(e) => setVendorF(e.target.value)} /></div>
-            <Button variant="outline" onClick={exportCsv}>Exportar CSV</Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      <div className="grid gap-4 md:grid-cols-4">
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Vendas válidas</p><p className="text-2xl font-semibold">{valid.length}</p><p className="text-xs">{fmt(totalSold)}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Cancelamentos</p><p className="text-2xl font-semibold">{canceled.length}</p><p className="text-xs">{fmt(cancelTotal)}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Descontos concedidos</p><p className="text-2xl font-semibold">{fmt(totalDiscounts)}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Comissões</p><p className="text-2xl font-semibold">{fmt(commissionTotal)}</p></CardContent></Card>
-      </div>
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card>
-          <CardHeader><CardTitle className="text-base">Por forma de pagamento</CardTitle></CardHeader>
-          <CardContent className="space-y-1 text-sm">
-            {Object.entries(byMethod).map(([k, v]) => (
-              <div key={k} className="flex justify-between"><span>{k}</span><span>{fmt(v)}</span></div>
-            ))}
-            {Object.keys(byMethod).length === 0 && <p className="text-muted-foreground">Sem dados</p>}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle className="text-base">Por vendedor</CardTitle></CardHeader>
-          <CardContent>
-            <Table>
-              <TableHeader><TableRow><TableHead>Vendedor</TableHead><TableHead>Vendas</TableHead><TableHead>Total</TableHead><TableHead>Desc.</TableHead></TableRow></TableHeader>
-              <TableBody>
-                {Object.entries(byVendor).map(([k, v]) => (
-                  <TableRow key={k}><TableCell>{k}</TableCell><TableCell>{v.count}</TableCell><TableCell>{fmt(v.total)}</TableCell><TableCell>{fmt(v.discounts)}</TableCell></TableRow>
-                ))}
-                {Object.keys(byVendor).length === 0 && (
-                  <TableRow><TableCell colSpan={4} className="text-center text-muted-foreground">Sem dados</TableCell></TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
-        <Card className="md:col-span-2">
-          <CardHeader><CardTitle className="text-base">Produtos mais vendidos</CardTitle></CardHeader>
-          <CardContent>
-            <Table>
-              <TableHeader><TableRow><TableHead>Produto</TableHead><TableHead>Qtd</TableHead><TableHead>Total</TableHead></TableRow></TableHeader>
-              <TableBody>
-                {topProducts.map((p) => (
-                  <TableRow key={p.name}><TableCell>{p.name}</TableCell><TableCell>{p.qty}</TableCell><TableCell>{fmt(p.total)}</TableCell></TableRow>
-                ))}
-                {topProducts.length === 0 && (
-                  <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground">Sem dados</TableCell></TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
-  );
 }
 
 function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) {

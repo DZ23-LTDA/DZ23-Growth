@@ -1,0 +1,693 @@
+import { randomUUID } from 'node:crypto';
+
+import { decideAccess } from '../../access-control/access-policy.js';
+import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { generatesFinancialEffect } from '../../fiscal/issuance/financial-effects.js';
+import { canViewInventoryCost } from '../../inventory/ledger/index.js';
+import { computeDivergences, estimateStockEffects } from '../receipts/receipt-math.js';
+import { purchaseFingerprint } from '../purchase-fingerprint.js';
+import { isOpenManualReceiptDbError } from '../payables/open-manual-receipts.js';
+import { isConcurrencyFailure } from '../purchases.errors.js';
+import { NO_BLIND_SCOPE, purchaseBlindScope } from '../purchase-blind-count.js';
+import { DEFAULT_FACTOR4, orderLineFor, suggestMatch } from './item-matching.js';
+import { readNfeItems } from './xml-items.js';
+import { buildXmlLines, xmlItemCosts, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
+import { PurchaseXmlError } from './xml-entry.errors.js';
+import { XmlEntryConflict } from './xml-entry.repository.js';
+
+import type { AccessAction } from '../../access-control/access.types.js';
+import type { OpenManualReceiptStore } from '../payables/open-manual-receipts.js';
+import type { BlindScope } from '../purchase-blind-count.js';
+import type { PurchaseOrderRecord } from '../orders/order.types.js';
+import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
+import type { PurchaseReceiptService } from '../receipts/receipt.service.js';
+import type { ConfirmedMovementView, Divergence, Receipt, ReceiptLine, ReceiptLot } from '../receipts/receipt.types.js';
+import type { MatchReason, MatchSuggestion } from './item-matching.js';
+import type { ReceivedDocumentReader, ReceivedDocumentSnapshot, ReceivedXmlStore } from './received-document.reader.js';
+import type { XmlEntryLine, XmlLineChoice } from './xml-entry-lines.js';
+import type { XmlEntryRecord, XmlEntryRepository } from './xml-entry.repository.js';
+import type { XmlHeader, XmlItem } from './xml-items.js';
+
+/**
+ * F5-C3: entrada de compra pelo XML da nota recebida — UMA entrada de estoque por nota (por empresa).
+ *
+ * Fluxo (padrão da F4 "preparar fora, conferir dentro", ADR-0007 §2.9):
+ *   prévia   transação curta de leitura (nota, entrada já feita) → XML do armazenamento FORA da transação (sha256 e teto de
+ *            1 MiB conferidos; parser seguro) → transação curta de leitura (pedido, fornecedor, depósito, vínculos salvos,
+ *            catálogo, regras de lote, posição do estoque para o custo médio ESTIMADO) → sugestão por item, linhas,
+ *            custo rateado do XML, divergências com o pedido e `previewHash` (sem custo médio, R-F5-04).
+ *   confirm  refaz a prévia (fora) e confere o `previewHash`; numa transação só: T1 a nota `FOR UPDATE` (portão: a segunda
+ *            confirmação da mesma nota espera e já vê a primeira) + reconferência (situação, XML, entrada) → o recebimento da
+ *            C2 em MODO XML (nasce na transação; razão T2–T5; pedido T6; trilha e conta T7) → T7 a entrada em
+ *            `purchase_xml_entries` (índice único por chave de acesso: a rede de segurança entre a entrada por XML e a
+ *            importação F2-I2) e os vínculos salvos (versão nova). A C3 não cria título: reaproveita a conta que a nota já
+ *            tem (F4) ou deixa para a porta da C4.
+ * Regras: homologação → 409 PURCHASE_XML_HOMOLOGATION (R-F4-18); cancelada, denegada, desconhecida, recusada pelo
+ * destinatário ou que não é NF-e → 409 PURCHASE_XML_NOT_ENTERABLE; a mesma nota já entrou (por XML, pela importação F2-I2 ou
+ * por vínculo) → 409 PURCHASE_XML_ALREADY_ENTERED (o recebimento só aparece para quem o vê); emitente ≠ fornecedor do pedido →
+ * 422 PURCHASE_XML_SUPPLIER_MISMATCH; item sem produto → 422 PURCHASE_XML_ITEM_UNMATCHED. Nota de outra empresa → 404 igual ao
+ * inexistente; pedido ou depósito fora do alcance → as respostas da C2 (404 / 422), iguais às do inexistente.
+ * Acesso (A1): prévia e confirmação = `purchases.create` ("create … entrada por XML"); aceitar divergência = `approve`;
+ * consultar a situação da nota = `view`. Custo só para quem vê custo (R-F5-08).
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const HASH = /^[0-9a-f]{64}$/u;
+const DATE = /^\d{4}-\d{2}-\d{2}$/u;
+const LOT_CODE = /^[\p{L}\p{N}._/-]{1,60}$/u;
+const MAX_FACTOR4 = 9_999_999_999;
+const ENTERABLE_MODEL = 'nfe';
+const ENTERABLE_STATUS = 'autorizada';
+
+export interface XmlEntryChoiceInput {
+  xmlItem: number;
+  productId: string;
+  /** Ausente: a linha do pedido do mesmo produto, unidade e fator (se houver); null: nenhuma (item não pedido). */
+  orderLineId?: string | null;
+  conversionFactor4: number;
+  /** Grava (versão nova) o vínculo fornecedor × cProd × uCom → produto e fator. Fora do previewHash (não muda estoque). */
+  saveLink?: boolean;
+  /** Lote do item quando o produto controla lote e o XML não traz `rastro`. */
+  newLot?: { code: string; expiresOn?: string; manufacturedOn?: string };
+}
+
+export interface XmlEntryPreviewInput {
+  receivedDocumentId: string;
+  locationId: string;
+  purchaseOrderId?: string | null;
+  /** Sem escolha para um item, vale a sugestão (se houver). */
+  choices?: XmlEntryChoiceInput[];
+}
+
+export interface XmlEntryConfirmInput extends XmlEntryPreviewInput {
+  previewHash: string;
+  idempotencyKey: string;
+  acceptedDivergenceIds?: string[];
+}
+
+export interface XmlEntryPreviewLine {
+  xmlItem: number;
+  lotIndex: number;
+  lineId: string;
+  supplierCode: string;
+  gtin: string | null;
+  name: string;
+  commercialUnit: string;
+  purchaseUnit: string;
+  /** Quantidade da nota (unidade comercial), em milésimos. */
+  qtyMilli: number;
+  suggestion: MatchSuggestion;
+  chosen: { productId: string | null; orderLineId: string | null; conversionFactor4: number };
+  qtyStockMilli: number;
+  lot: ReceiptLot | null;
+  /** Lote obrigatório (produto com lote) e não informado: a confirmação recusa. */
+  lotMissing: boolean;
+  productCents?: number;
+  discountCents?: number;
+  freightCents?: number | null;
+  insuranceCents?: number | null;
+  otherCents?: number | null;
+  ipiCents?: number;
+  icmsStCents?: number;
+  /** Custo de aquisição INFORMADO (do XML, rateado): entra no hash. */
+  costCents?: number;
+  /**
+   * Custo médio da empresa depois da entrada, ESTIMADO na posição de agora (fora do hash, R-F5-04). FIX-O14A (R3-M-02): ausente
+   * quando o produto está em contagem cega e quem pede não aprova inventário (`blindCount: true`).
+   */
+  estimatedAverageCost?: string;
+  blindCount?: true;
+}
+
+export interface XmlEntryPreview {
+  document: { id: string; accessKey: string; emitterCnpj: string; emitterName: string | null; environment: string };
+  supplier: { partyId: string; name: string };
+  purchaseOrderId: string | null;
+  locationId: string;
+  receiptId: string;
+  lines: XmlEntryPreviewLine[];
+  header?: Pick<XmlHeader, 'freightCents' | 'insuranceCents' | 'otherCents' | 'discountCents' | 'totalCents'>;
+  totals?: { goodsCents: number; totalCostCents: number };
+  /** Itens sem produto (sem vínculo, GTIN nem código): bloqueiam a confirmação. */
+  unmatchedItems: number[];
+  divergences: Array<Omit<Divergence, 'acceptedAt' | 'acceptedBy'>>;
+  pendingDivergenceIds: string[];
+  canAcceptDivergences: boolean;
+  payable: { existingDocumentId: string | null; willCreate: boolean };
+  costVisible: boolean;
+  readyToConfirm: boolean;
+  previewHash: string;
+  /**
+   * JUNCAO-O13 (aviso, fora do hash): recebimentos manuais ainda abertos (rascunho ou em conferência, sem nota) do fornecedor
+   * desta nota que a pessoa vê. Se a nota entrar agora, o confirm deles recusa (409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED): confira
+   * se a mercadoria é a mesma antes de dar entrada. `hiddenManualReceiptsInReview`: quantos existem fora do alcance da pessoa.
+   */
+  manualReceiptsInReview: Array<{ id: string; status: 'rascunho' | 'em_conferencia'; openedAt: string; purchaseOrderId: string | null }>;
+  hiddenManualReceiptsInReview: number;
+  /** FIX-O14A (R3-M-02): alguma linha saiu sem o custo médio estimado por contagem cega ativa. */
+  blindCountActive?: true;
+}
+
+export interface XmlEntryConfirmResult {
+  receiptId: string;
+  payableDocumentId: string | null;
+  replayed: boolean;
+  receipt: Receipt;
+  orderStatus: string | null;
+  movements: ConfirmedMovementView[];
+}
+
+export interface XmlEntryStatus {
+  receivedDocumentId: string;
+  accessKey: string;
+  entered: boolean;
+  /** Por onde entrou (entrada_xml, importacao_produtos, vinculo_recebimento) ou null. */
+  enteredBy: XmlEntryRecord['kind'] | null;
+  /** O recebimento ligado, só para quem o vê. */
+  receiptId: string | null;
+  /** Se ainda pode entrar (e o motivo quando não). */
+  enterable: { ok: true } | { ok: false; code: string };
+}
+
+/** Tudo o que a entrada por XML usa, numa transação por operação (RLS da empresa). */
+export interface XmlEntryBackend<Tx> {
+  /** O recebimento da C2 (modo XML) — o backend dele dá compras, pedidos, cadastros, catálogo, razão e a trilha. */
+  readonly receipts: PurchaseReceiptService<Tx>;
+  readonly documents: ReceivedDocumentReader<Tx>;
+  readonly xml: ReceivedXmlStore;
+  readonly entries: XmlEntryRepository<Tx>;
+  /** FIX-O10B (M-03): recebimento manual em aberto do mesmo fornecedor (a mercadoria já entrou sem nota). */
+  readonly openReceipts: OpenManualReceiptStore<Tx>;
+  /** O relógio (JUNCAO-O13: o aviso de recebimento manual aberto lê a janela de 90 dias a partir de agora). Ausente: o do sistema. */
+  readonly now?: () => Date;
+  transaction<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T>;
+}
+
+type Prepared = {
+  document: ReceivedDocumentSnapshot;
+  xmlSha256: string;
+  items: XmlItem[];
+  header: XmlHeader;
+  supplier: { partyId: string; name: string };
+  order: PurchaseOrderRecord | null;
+  location: { id: string; businessUnitId: string | null };
+  receiptId: string;
+  suggestions: Map<number, MatchSuggestion>;
+  choices: Map<number, XmlLineChoice & { saveLink: boolean }>;
+  lines: XmlEntryLine[];
+  unmatched: number[];
+  lotMissing: Set<string>;
+  divergences: Divergence[];
+  positions: Map<string, { qtyMilli: number; valueCents: number }>;
+  /** FIX-O14A (R3-M-02): o recorte da contagem cega de quem pede (só na prévia; o confirm não mostra o estimado). */
+  blind: BlindScope;
+  previewHash: string;
+  /** JUNCAO-O13: só na prévia (aviso; vazio na confirmação). */
+  inReview: { visible: XmlEntryPreview['manualReceiptsInReview']; hidden: number };
+};
+
+const invalid = (message: string, details?: Record<string, unknown>) => new PurchaseXmlError('PURCHASE_XML_REQUEST_INVALID', message, details);
+
+function uuidOf(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !UUID.test(value)) throw invalid(`${field}: identificador inválido.`);
+  return value.toLowerCase();
+}
+
+function isValidDate(value: string): boolean {
+  if (!DATE.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+type NormalizedChoice = { xmlItem: number; productId: string; orderLineId: string | null | undefined; conversionFactor4: number; saveLink: boolean; newLot: ReceiptLot | null };
+
+function normalizeChoices(choices: XmlEntryChoiceInput[] | undefined): NormalizedChoice[] {
+  if (choices === undefined) return [];
+  if (!Array.isArray(choices) || choices.length > 990) throw invalid('Escolhas: lista de até 990 itens.');
+  const seen = new Set<number>();
+  return choices.map((choice) => {
+    if (!choice || typeof choice !== 'object' || !Number.isInteger(choice.xmlItem) || choice.xmlItem < 1 || choice.xmlItem > 990) throw invalid('Escolha: item da nota (nItem) de 1 a 990.');
+    if (seen.has(choice.xmlItem)) throw invalid(`O item ${choice.xmlItem} aparece duas vezes nas escolhas.`);
+    seen.add(choice.xmlItem);
+    if (!Number.isSafeInteger(choice.conversionFactor4) || choice.conversionFactor4 <= 0 || choice.conversionFactor4 > MAX_FACTOR4) {
+      throw invalid(`Item ${choice.xmlItem}: o fator de conversão precisa ser maior que zero (×10⁴: "CX com 12" = 120000; 1 para 1 = 10000).`);
+    }
+    let newLot: ReceiptLot | null = null;
+    if (choice.newLot !== undefined && choice.newLot !== null) {
+      const code = typeof choice.newLot.code === 'string' ? choice.newLot.code.trim() : '';
+      if (!LOT_CODE.test(code)) throw invalid(`Item ${choice.xmlItem}: código do lote com 1 a 60 letras, números, ponto, traço ou barra.`);
+      for (const [label, value] of [['validade', choice.newLot.expiresOn], ['fabricação', choice.newLot.manufacturedOn]] as const) {
+        if (value !== undefined && (typeof value !== 'string' || !isValidDate(value))) throw invalid(`Item ${choice.xmlItem}: data de ${label} do lote no formato AAAA-MM-DD.`);
+      }
+      newLot = { code, ...(choice.newLot.expiresOn ? { expiresOn: choice.newLot.expiresOn } : {}), ...(choice.newLot.manufacturedOn ? { manufacturedOn: choice.newLot.manufacturedOn } : {}) };
+    }
+    return {
+      xmlItem: choice.xmlItem,
+      productId: uuidOf(choice.productId, `Item ${choice.xmlItem}: produto`),
+      orderLineId: choice.orderLineId === undefined ? undefined : choice.orderLineId === null ? null : uuidOf(choice.orderLineId, `Item ${choice.xmlItem}: linha do pedido`),
+      conversionFactor4: choice.conversionFactor4,
+      saveLink: choice.saveLink === true,
+      newLot,
+    };
+  }).sort((left, right) => left.xmlItem - right.xmlItem);
+}
+
+function requireKey(value: unknown): string {
+  const key = typeof value === 'string' ? value.trim() : '';
+  if (key.length < 16 || key.length > 128) throw invalid('Chave de envio (idempotencyKey): de 16 a 128 caracteres.');
+  return key;
+}
+
+/** Nota que pode dar entrada: NF-e autorizada, não recusada pelo destinatário, fora de homologação. */
+function enterability(document: ReceivedDocumentSnapshot): { ok: true } | { ok: false; code: 'PURCHASE_XML_HOMOLOGATION' | 'PURCHASE_XML_NOT_ENTERABLE' } {
+  if (document.model !== ENTERABLE_MODEL || document.status !== ENTERABLE_STATUS || document.recipientRefused) return { ok: false, code: 'PURCHASE_XML_NOT_ENTERABLE' };
+  if (!generatesFinancialEffect(document.environment)) return { ok: false, code: 'PURCHASE_XML_HOMOLOGATION' };
+  return { ok: true };
+}
+
+function assertEnterable(document: ReceivedDocumentSnapshot): void {
+  const check = enterability(document);
+  if (!check.ok) {
+    throw new PurchaseXmlError(check.code, undefined, { model: document.model, status: document.status, manifestationStatus: document.manifestationStatus, environment: document.environment });
+  }
+}
+
+const scopeOf = (scope: PurchaseScope): PurchaseScope => ({ tenantId: scope.tenantId, companyId: scope.companyId });
+const COST_FIELDS = ['productCents', 'discountCents', 'freightCents', 'insuranceCents', 'otherCents', 'ipiCents', 'icmsStCents', 'costCents', 'estimatedAverageCost'] as const;
+
+export class PurchaseXmlEntryService<Tx = unknown> {
+  private readonly newId: () => string;
+
+  constructor(private readonly deps: { backend: XmlEntryBackend<Tx>; newId?: () => string }) {
+    this.newId = deps.newId ?? (() => randomUUID());
+  }
+
+  private get backend(): XmlEntryBackend<Tx> {
+    return this.deps.backend;
+  }
+
+  private assertAction(ctx: PurchaseReadContext, action: AccessAction): void {
+    const decision = decideAccess(ctx.actorId, ctx.access, { resource: 'purchases', action });
+    if (!decision.allowed) throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, { resource: 'purchases', action }));
+  }
+
+  private canAccept(ctx: PurchaseReadContext): boolean {
+    return decideAccess(ctx.actorId, ctx.access, { resource: 'purchases', action: 'approve' }).allowed;
+  }
+
+  private async run<T>(scope: PurchaseScope, work: (tx: Tx) => Promise<T>): Promise<T> {
+    try {
+      return await this.backend.transaction(scopeOf(scope), work);
+    } catch (error) {
+      if (isConcurrencyFailure(error)) throw new PurchaseXmlError('PURCHASE_XML_CONCURRENT_UPDATE');
+      if (isOpenManualReceiptDbError(error)) throw new PurchaseXmlError('PURCHASE_XML_OPEN_MANUAL_RECEIPT');
+      throw error;
+    }
+  }
+
+  /**
+   * FIX-O10B (M-03): a nota cujo fornecedor tem recebimento manual em aberto não entra (409). A lista só traz os recebimentos que a
+   * pessoa vê (empresa, unidade, "só os seus"); valores só para quem vê custo. O caminho: ligar a nota ao recebimento.
+   */
+  private async assertNoOpenManualReceipt(tx: Tx, ctx: PurchaseReadContext, noteId: string): Promise<void> {
+    const open = await this.backend.openReceipts.openFor(tx, scopeOf(ctx.scope), noteId);
+    if (open.length === 0) return;
+    const costVisible = canViewInventoryCost(ctx.access);
+    const visible: Array<{ id: string; confirmedAt: string; purchaseOrderId: string | null; totalCostCents?: number }> = [];
+    // JUNCAO-O11 (triagem O10, T5): pela porta pública do serviço de recebimentos, numa leitura só.
+    const reachable = await this.backend.receipts.visibleByIds(tx, ctx, open.map((item) => item.id));
+    for (const item of open) {
+      if (reachable.has(item.id)) {
+        visible.push({ id: item.id, confirmedAt: item.confirmedAt, purchaseOrderId: item.purchaseOrderId, ...(costVisible ? { totalCostCents: item.totalCostCents } : {}) });
+      }
+    }
+    throw new PurchaseXmlError('PURCHASE_XML_OPEN_MANUAL_RECEIPT', undefined, { receivedDocumentId: noteId, openReceipts: visible, hiddenCount: open.length - visible.length,
+      linkPath: '/api/purchases/receipt-note-links', dismissPath: '/api/purchases/receipt-note-dismissals' });
+  }
+
+  /**
+   * JUNCAO-O13 (sugestão (b) da R2-M-01): aviso da prévia — os recebimentos manuais ainda abertos do fornecedor da nota que o confirm
+   * deles passaria a recusar se a nota entrar agora. Só os que a pessoa vê (mesma regra de alcance do recebimento); os demais só
+   * contam. Não recusa nada (a recusa é a do confirm do recebimento) e não entra no hash.
+   */
+  private async manualReceiptsInReview(tx: Tx, ctx: PurchaseReadContext, noteId: string, purchaseOrderId: string | null): Promise<Prepared['inReview']> {
+    const store = this.backend.openReceipts;
+    if (!store.inReviewFor) return { visible: [], hidden: 0 };
+    const all = await store.inReviewFor(tx, scopeOf(ctx.scope), { noteId, purchaseOrderId, at: (this.backend.now?.() ?? new Date()).toISOString() });
+    if (all.length === 0) return { visible: [], hidden: 0 };
+    const reachable = await this.backend.receipts.visibleByIds(tx, ctx, all.map((item) => item.id));
+    const visible = all.filter((item) => reachable.has(item.id));
+    return { visible, hidden: all.length - visible.length };
+  }
+
+  private async readDocument(tx: Tx, scope: PurchaseScope, id: string, lock = false): Promise<ReceivedDocumentSnapshot> {
+    const document = await this.backend.documents.read(tx, scope, id, { lock });
+    if (!document) throw new PurchaseXmlError('PURCHASE_XML_DOCUMENT_NOT_FOUND');
+    return document;
+  }
+
+  /* ------------------------------------------- consulta ---------------------------------------- */
+
+  async status(ctx: PurchaseReadContext, receivedDocumentId: string): Promise<XmlEntryStatus> {
+    this.assertAction(ctx, 'view');
+    const id = uuidOf(receivedDocumentId, 'Nota recebida');
+    return this.run(ctx.scope, async (tx) => {
+      const document = await this.readDocument(tx, ctx.scope, id);
+      const entry = await this.backend.entries.findByAccessKey(tx, ctx.scope, document.accessKey);
+      return {
+        receivedDocumentId: document.id, accessKey: document.accessKey, entered: entry !== null, enteredBy: entry?.kind ?? null,
+        receiptId: entry ? await this.visibleReceiptId(tx, ctx, entry) : null,
+        enterable: entry ? { ok: false, code: 'PURCHASE_XML_ALREADY_ENTERED' } : enterability(document),
+      };
+    });
+  }
+
+  private async visibleReceiptId(tx: Tx, ctx: PurchaseReadContext, entry: XmlEntryRecord): Promise<string | null> {
+    if (!entry.receiptId) return null;
+    const receipt = await this.backend.receipts.backend.receipts.find(tx, ctx.scope, entry.receiptId);
+    return receipt && this.backend.receipts.isVisible(ctx, receipt) ? receipt.id : null;
+  }
+
+  /* ------------------------------------------- prévia ------------------------------------------ */
+
+  async preview(ctx: PurchaseReadContext, input: XmlEntryPreviewInput): Promise<XmlEntryPreview> {
+    this.assertAction(ctx, 'create');
+    const prepared = await this.prepare(ctx, input, 'preview');
+    return this.shapePreview(ctx, prepared);
+  }
+
+  private shapePreview(ctx: PurchaseReadContext, prepared: Prepared): XmlEntryPreview {
+    const costVisible = canViewInventoryCost(ctx.access);
+    const lineById = new Map(prepared.lines.map((line) => [`${line.xmlItemNumber}|${line.lotIndex}`, line]));
+    const estimates = new Map(estimateStockEffects(prepared.lines.map((line) => asReceiptLine(line)), prepared.positions).map((effect) => [effect.lineId, effect.estimatedAverageCost]));
+    const lines: XmlEntryPreviewLine[] = [];
+    for (const item of prepared.items) {
+      const suggestion = prepared.suggestions.get(item.itemNumber)!;
+      const choice = prepared.choices.get(item.itemNumber);
+      const itemLines = prepared.lines.filter((line) => line.xmlItemNumber === item.itemNumber);
+      const shown = itemLines.length > 0 ? itemLines : [null];
+      for (const line of shown) {
+        const key = line ? `${line.xmlItemNumber}|${line.lotIndex}` : `${item.itemNumber}|0`;
+        const row: XmlEntryPreviewLine = {
+          xmlItem: item.itemNumber, lotIndex: line?.lotIndex ?? 0, lineId: line?.id ?? '', supplierCode: item.supplierCode, gtin: item.gtin, name: item.name,
+          commercialUnit: item.commercialUnit, purchaseUnit: item.purchaseUnit, qtyMilli: line?.qtyMilli ?? item.qtyMilli, suggestion,
+          chosen: { productId: choice?.productId ?? null, orderLineId: choice?.orderLineId ?? null, conversionFactor4: choice?.conversionFactor4 ?? suggestion.conversionFactor4 },
+          qtyStockMilli: lineById.get(key)?.stockQtyMilli ?? 0, lot: line?.lot ?? null, lotMissing: line ? prepared.lotMissing.has(line.id) : false,
+          productCents: line?.productCents ?? item.productCents, discountCents: line?.discountCents ?? item.discountCents,
+          freightCents: item.freightCents, insuranceCents: item.insuranceCents, otherCents: item.otherCents,
+          ipiCents: line?.ipiCents ?? item.ipiCents, icmsStCents: line?.icmsStCents ?? item.icmsStCents,
+          ...(line ? { costCents: line.costCents, estimatedAverageCost: estimates.get(line.id) ?? '0.0000' } : {}),
+        };
+        if (!costVisible) for (const field of COST_FIELDS) delete row[field];
+        // FIX-O14A (R3-M-02): (V + c) / (Q + q) com o custo médio atual deixaria achar Q — o produto em contagem cega sai sem o estimado.
+        if (line && prepared.blind.hidesCompany(line.productId)) {
+          delete row.estimatedAverageCost;
+          row.blindCount = true;
+        }
+        lines.push(row);
+      }
+    }
+    const pendingDivergenceIds = prepared.divergences.filter((item) => item.blocking).map((item) => item.id);
+    return {
+      document: { id: prepared.document.id, accessKey: prepared.document.accessKey, emitterCnpj: prepared.document.emitterCnpj, emitterName: prepared.document.emitterName,
+        environment: prepared.document.environment },
+      supplier: prepared.supplier,
+      purchaseOrderId: prepared.order?.id ?? null,
+      locationId: prepared.location.id,
+      receiptId: prepared.receiptId,
+      lines,
+      ...(costVisible ? {
+        header: { freightCents: prepared.header.freightCents, insuranceCents: prepared.header.insuranceCents, otherCents: prepared.header.otherCents,
+          discountCents: prepared.header.discountCents, totalCents: prepared.header.totalCents },
+        totals: { goodsCents: prepared.lines.reduce((sum, line) => sum + line.productCents, 0), totalCostCents: prepared.lines.reduce((sum, line) => sum + line.costCents, 0) },
+      } : {}),
+      unmatchedItems: prepared.unmatched,
+      divergences: prepared.divergences.map(({ acceptedAt: _at, acceptedBy: _by, ...rest }) => rest),
+      pendingDivergenceIds,
+      canAcceptDivergences: this.canAccept(ctx),
+      payable: { existingDocumentId: prepared.document.payableDocumentId, willCreate: prepared.document.payableDocumentId === null },
+      costVisible,
+      readyToConfirm: prepared.unmatched.length === 0 && prepared.lotMissing.size === 0,
+      previewHash: prepared.previewHash,
+      manualReceiptsInReview: prepared.inReview.visible,
+      hiddenManualReceiptsInReview: prepared.inReview.hidden,
+      ...(prepared.lines.some((line) => prepared.blind.hidesCompany(line.productId)) ? { blindCountActive: true as const } : {}),
+    };
+  }
+
+  /**
+   * Prepara FORA da transação de escrita: duas transações curtas de leitura e a leitura do XML entre elas (sem transação
+   * aberta). `mode = 'confirm'` não recusa a nota já entrada (a confirmação decide replay × 409 antes).
+   */
+  private async prepare(ctx: PurchaseReadContext, input: XmlEntryPreviewInput, mode: 'preview' | 'confirm'): Promise<Prepared> {
+    if (!input || typeof input !== 'object') throw invalid('Corpo da entrada por XML inválido.');
+    const receivedDocumentId = uuidOf(input.receivedDocumentId, 'Nota recebida');
+    const locationId = uuidOf(input.locationId, 'Depósito');
+    const purchaseOrderId = input.purchaseOrderId === undefined || input.purchaseOrderId === null ? null : uuidOf(input.purchaseOrderId, 'Pedido de compra');
+    const choicesIn = normalizeChoices(input.choices);
+
+    /* leitura 1: a nota e a entrada já feita */
+    const first = await this.run(ctx.scope, async (tx) => {
+      const document = await this.readDocument(tx, ctx.scope, receivedDocumentId);
+      const entry = await this.backend.entries.findByAccessKey(tx, ctx.scope, document.accessKey);
+      return { document, entry, receiptId: entry ? await this.visibleReceiptId(tx, ctx, entry) : null };
+    });
+    const document = first.document;
+    if (mode === 'preview' && first.entry) throw alreadyEntered(first.entry, first.receiptId);
+    assertEnterable(document);
+    if (!document.xmlFile) throw new PurchaseXmlError('PURCHASE_XML_UNAVAILABLE');
+
+    /* o XML, fora de qualquer transação */
+    const bytes = await this.backend.xml.fetch(document.xmlFile);
+    const parsed = readNfeItems(bytes);
+    if (!parsed.valid) throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: parsed.reason });
+    if (parsed.facts.environment === '2') throw new PurchaseXmlError('PURCHASE_XML_HOMOLOGATION', undefined, { environment: 'homologacao' });
+    if (parsed.facts.accessKey !== document.accessKey) throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: 'chave_diverge_da_nota' });
+    if (parsed.facts.emitterCnpj !== document.emitterCnpj.toUpperCase()) throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: 'emitente_diverge_da_nota' });
+    const known = new Set(parsed.items.map((item) => item.itemNumber));
+    const strange = choicesIn.find((choice) => !known.has(choice.xmlItem));
+    if (strange) throw new PurchaseXmlError('PURCHASE_XML_CHOICE_INVALID', `O item ${strange.xmlItem} não existe nesta nota.`, { xmlItem: strange.xmlItem });
+    const costs = xmlItemCosts(parsed.items, parsed.header);
+
+    /* leitura 2: pedido, fornecedor, depósito, vínculos, catálogo, regras de lote e posição do estoque */
+    const receipts = this.backend.receipts;
+    return this.run(ctx.scope, async (tx) => {
+      if (mode === 'preview') await this.assertNoOpenManualReceipt(tx, ctx, document.id);
+      const location = await receipts.usableLocation(tx, ctx, locationId);
+      const order = purchaseOrderId ? await receipts.visibleOrder(tx, ctx, purchaseOrderId) : null;
+      const emitter = document.emitterCnpj.toUpperCase();
+      let supplier: { partyId: string; name: string };
+      if (order) {
+        const orderDocument = await this.backend.entries.partyDocument(tx, ctx.scope, order.supplierPartyId);
+        if ((orderDocument ?? '').toUpperCase() !== emitter) throw new PurchaseXmlError('PURCHASE_XML_SUPPLIER_MISMATCH', undefined, { emitterCnpj: emitter });
+        const party = (await receipts.backend.purchases.references.suppliers(tx, ctx.scope, [order.supplierPartyId])).get(order.supplierPartyId);
+        supplier = { partyId: order.supplierPartyId, name: party?.name ?? '' };
+      } else {
+        const party = await this.backend.entries.supplierByDocument(tx, ctx.scope, emitter);
+        if (!party || !party.isSupplier || !party.active) throw new PurchaseXmlError('PURCHASE_XML_SUPPLIER_NOT_FOUND', undefined, { emitterCnpj: emitter });
+        supplier = { partyId: party.id, name: party.name };
+      }
+      const links = await this.backend.entries.links(tx, ctx.scope, supplier.partyId, parsed.items.map((item) => ({ supplierCode: item.supplierCode, purchaseUnit: item.purchaseUnit })));
+      const catalog = await this.backend.entries.catalogMatches(tx, ctx.scope, [...new Set(parsed.items.flatMap((item) => (item.gtin ? [item.gtin] : [])))],
+        [...new Set(parsed.items.map((item) => item.supplierCode))]);
+      const orderLines = order ? order.lines.map((line) => ({ id: line.id, productId: line.productId, purchaseUnit: line.purchaseUnit, conversionFactor4: line.conversionFactor4 })) : [];
+      const candidates = { links, byGtin: catalog.byGtin, bySku: catalog.bySku, orderLines };
+      const suggestions = new Map(parsed.items.map((item) => [item.itemNumber, suggestMatch(item, candidates, { singleItem: parsed.items.length === 1 })]));
+
+      // Escolha efetiva por item: a da pessoa; sem ela, a sugestão (com produto).
+      const chosenById = new Map(choicesIn.map((choice) => [choice.xmlItem, choice]));
+      const productIds = [...new Set([...choicesIn.map((choice) => choice.productId),
+        ...[...suggestions.values()].flatMap((suggestion) => (suggestion.productId ? [suggestion.productId] : []))])].sort();
+      const products = await receipts.backend.purchases.references.products(tx, ctx.scope, productIds);
+      const rules = await receipts.backend.catalog.lotRules(tx, ctx.scope, productIds);
+      const choices = new Map<number, XmlLineChoice & { saveLink: boolean }>();
+      for (const item of parsed.items) {
+        const explicit = chosenById.get(item.itemNumber);
+        const suggestion = suggestions.get(item.itemNumber)!;
+        if (!explicit && !suggestion.productId) continue;
+        const productId = explicit?.productId ?? suggestion.productId!;
+        const product = products.get(productId);
+        if (!product || product.type !== 'produto' || !product.active) {
+          if (!explicit) continue; // sugestão que não serve mais (produto inativo) → o item fica sem vínculo
+          throw new PurchaseXmlError('PURCHASE_XML_CHOICE_INVALID', `Item ${item.itemNumber}: o produto escolhido não é um produto ativo do catálogo desta empresa.`,
+            { xmlItem: item.itemNumber, productId });
+        }
+        const factor = explicit?.conversionFactor4 ?? suggestion.conversionFactor4 ?? DEFAULT_FACTOR4;
+        let orderLineId: string | null;
+        if (explicit && explicit.orderLineId !== undefined) {
+          orderLineId = explicit.orderLineId;
+          if (orderLineId !== null) {
+            const line = order?.lines.find((candidate) => candidate.id === orderLineId);
+            if (!line || line.productId !== productId || line.purchaseUnit !== item.purchaseUnit || line.conversionFactor4 !== factor) {
+              throw new PurchaseXmlError('PURCHASE_XML_CHOICE_INVALID',
+                `Item ${item.itemNumber}: a linha do pedido escolhida não confere (outro produto, outra unidade de compra ou outro fator de conversão).`, { xmlItem: item.itemNumber });
+            }
+          }
+        } else {
+          orderLineId = orderLineFor(orderLines, productId, item.purchaseUnit, factor)?.id ?? null;
+        }
+        choices.set(item.itemNumber, { productId, orderLineId, conversionFactor4: factor, newLot: explicit?.newLot ?? null, saveLink: explicit?.saveLink === true });
+      }
+      const unmatched = parsed.items.filter((item) => !choices.has(item.itemNumber)).map((item) => item.itemNumber);
+      const receiptId = xmlReceiptId(ctx.scope, document.id);
+      const tracksLots = (productId: string) => rules.get(productId)?.tracksLots === true;
+      const lines = buildXmlLines(receiptId, parsed.items, costs, choices, tracksLots);
+      const lotMissing = new Set(lines.filter((line) => {
+        const rule = rules.get(line.productId);
+        return rule?.tracksLots === true && (!line.lot || (rule.tracksExpiry && !line.lot.expiresOn));
+      }).map((line) => line.id));
+      // Divergência só com o pedido vinculado (o mesmo cálculo que o recebimento grava na confirmação).
+      const divergences = order ? computeDivergences(receiptId, lines.map((line) => ({ id: line.id, orderLineId: line.orderLineId, productId: line.productId,
+        qtyMilli: line.qtyMilli, unitPriceCents: line.unitPriceCents })), order.lines.map((line) => ({
+        id: line.id, productId: line.productId, qtyMilli: line.qtyMilli, receivedQtyMilli: line.receivedQtyMilli, unitPriceCents: line.unitPriceCents,
+      }))) : [];
+      const positions = new Map<string, { qtyMilli: number; valueCents: number }>();
+      for (const productId of [...new Set(lines.map((line) => line.productId))].sort()) {
+        const position = await receipts.backend.ledger.position(tx, scopeOf(ctx.scope), productId);
+        positions.set(productId, { qtyMilli: position.qtyMilli, valueCents: position.valueCents });
+      }
+      const previewHash = xmlPreviewHash({
+        receivedDocumentId: document.id, accessKey: document.accessKey, xmlSha256: document.xmlFile!.sha256, purchaseOrderId: order?.id ?? null,
+        supplierPartyId: supplier.partyId, locationId: location.id, header: parsed.header, lines, unmatchedItems: unmatched, divergences,
+      });
+      const inReview = mode === 'preview' ? await this.manualReceiptsInReview(tx, ctx, document.id, order?.id ?? null) : { visible: [], hidden: 0 };
+      // FIX-O14A (R3-M-02): lido na mesma transação da posição (falha fechada sem a porta: tudo oculto para quem não aprova).
+      const blind = mode === 'preview' ? await purchaseBlindScope(tx, ctx, receipts.backend.blindCounts) : NO_BLIND_SCOPE;
+      return {
+        document, xmlSha256: document.xmlFile!.sha256, items: parsed.items, header: parsed.header, supplier, order, location, receiptId, suggestions, choices, lines,
+        unmatched, lotMissing, divergences, positions, previewHash, inReview, blind,
+      };
+    });
+  }
+
+  /* ------------------------------------------- confirmação ------------------------------------- */
+
+  async confirm(ctx: PurchaseActorContext, input: XmlEntryConfirmInput): Promise<XmlEntryConfirmResult> {
+    this.assertAction(ctx, 'create');
+    if (!input || typeof input !== 'object') throw invalid('Corpo da entrada por XML inválido.');
+    const key = requireKey(input.idempotencyKey);
+    if (typeof input.previewHash !== 'string' || !HASH.test(input.previewHash)) throw invalid('previewHash: use o valor de 64 caracteres da prévia.');
+    if (input.acceptedDivergenceIds !== undefined && (!Array.isArray(input.acceptedDivergenceIds) || input.acceptedDivergenceIds.length > 4000)) {
+      throw invalid('acceptedDivergenceIds: lista de ids das divergências aceitas.');
+    }
+    const accepted = [...new Set((input.acceptedDivergenceIds ?? []).map((value) => uuidOf(value, 'Divergência aceita')))].sort();
+    if (accepted.length > 0) this.assertAction(ctx, 'approve');
+    const receivedDocumentId = uuidOf(input.receivedDocumentId, 'Nota recebida');
+    const fingerprint = purchaseFingerprint({
+      kind: 'purchase-xml-entry-confirm:v1', receivedDocumentId, locationId: uuidOf(input.locationId, 'Depósito'),
+      purchaseOrderId: input.purchaseOrderId === undefined || input.purchaseOrderId === null ? null : uuidOf(input.purchaseOrderId, 'Pedido de compra'),
+      choices: normalizeChoices(input.choices).map((choice) => ({ ...choice, orderLineId: choice.orderLineId === undefined ? '(sugestao)' : choice.orderLineId })),
+      previewHash: input.previewHash, accepted,
+    });
+
+    // Repetição (mesma chave e mesmo corpo) ou nota já entrada: decidido ANTES de preparar (nada é relido do armazenamento).
+    const existing = await this.run(ctx.scope, async (tx) => {
+      const document = await this.readDocument(tx, ctx.scope, receivedDocumentId);
+      const entry = await this.backend.entries.findByAccessKey(tx, ctx.scope, document.accessKey);
+      return entry ? this.resolveExisting(tx, ctx, entry, key, fingerprint) : null;
+    });
+    if (existing) return existing;
+
+    const prepared = await this.prepare(ctx, input, 'confirm');
+    if (prepared.previewHash !== input.previewHash) throw new PurchaseXmlError('PURCHASE_XML_PREVIEW_STALE');
+    if (prepared.unmatched.length > 0) throw new PurchaseXmlError('PURCHASE_XML_ITEM_UNMATCHED', undefined, { items: prepared.unmatched });
+
+    try {
+      return await this.run(ctx.scope, async (tx) => {
+        /* T1 — a nota (portão) e a reconferência do que foi preparado */
+        const document = await this.readDocument(tx, ctx.scope, receivedDocumentId, true);
+        assertEnterable(document);
+        if (document.xmlFile?.sha256 !== prepared.xmlSha256 || document.accessKey !== prepared.document.accessKey) throw new PurchaseXmlError('PURCHASE_XML_CONCURRENT_UPDATE');
+        const entry = await this.backend.entries.findByAccessKey(tx, ctx.scope, document.accessKey);
+        if (entry) return this.resolveExisting(tx, ctx, entry, key, fingerprint);
+        // FIX-O10B (M-03): conferido de novo com a nota travada (o banco recusa também, gatilho da 20261213001500).
+        await this.assertNoOpenManualReceipt(tx, ctx, document.id);
+
+        /* T1 (o recebimento nasce aqui) → T2–T5 razão → T6 pedido → T7: pelo serviço do recebimento, em modo XML */
+        const confirmed = await this.backend.receipts.enterFromXml(tx, ctx, {
+          receiptId: prepared.receiptId, purchaseOrderId: prepared.order?.id ?? null, supplierPartyId: prepared.supplier.partyId, locationId: prepared.location.id,
+          receivedFiscalDocumentId: document.id, notePayableDocumentId: document.payableDocumentId,
+          header: { freightCents: prepared.header.freightCents, insuranceCents: prepared.header.insuranceCents, otherCents: prepared.header.otherCents,
+            discountCents: prepared.header.discountCents },
+          lines: prepared.lines.map((line, index) => ({ ...asReceiptLine(line), lineNo: index + 1 })),
+          acceptedDivergenceIds: accepted, idempotencyKey: key, requestFingerprint: fingerprint, confirmFingerprint: fingerprint,
+        });
+
+        /* T7 — a entrada da nota (índice único por chave: rede de segurança entre os dois caminhos) e os vínculos salvos */
+        const entryId = this.newId();
+        await this.backend.entries.insert(tx, ctx.scope, {
+          id: entryId, kind: 'entrada_xml', accessKey: document.accessKey, receivedFiscalDocumentId: document.id, receiptId: confirmed.receipt.id, fiscalProductImportId: null,
+          supplierPartyId: prepared.supplier.partyId, purchaseOrderId: prepared.order?.id ?? null, idempotencyKey: key, requestFingerprint: fingerprint,
+          previewHash: prepared.previewHash, createdBy: ctx.actorId,
+        });
+        const savedLinks: Array<{ xmlItem: number; version: number }> = [];
+        for (const item of prepared.items) {
+          const choice = prepared.choices.get(item.itemNumber);
+          if (!choice?.saveLink) continue;
+          const saved = await this.backend.entries.saveLink(tx, ctx.scope, {
+            supplierPartyId: prepared.supplier.partyId, supplierCode: item.supplierCode, purchaseUnit: item.purchaseUnit, productId: choice.productId,
+            conversionFactor4: choice.conversionFactor4, createdBy: ctx.actorId,
+          });
+          if (saved.saved) savedLinks.push({ xmlItem: item.itemNumber, version: saved.version });
+        }
+        const auditTx = this.backend.receipts.backend.purchases.auditTransaction(tx);
+        await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.xml_entry.confirm', resource: 'purchase_xml_entries', recordId: entryId,
+          summary: `Entrada por XML da nota recebida ${document.accessKey}: ${prepared.lines.length} item(ns) no estoque pelo recebimento ${confirmed.receipt.id}`,
+          after: { receivedFiscalDocumentId: document.id, accessKey: document.accessKey, receiptId: confirmed.receipt.id, purchaseOrderId: prepared.order?.id ?? null,
+            supplierPartyId: prepared.supplier.partyId, lines: prepared.lines.length, payableDocumentId: confirmed.receipt.payableDocumentId, savedLinks } }, auditTx);
+        for (const link of savedLinks) {
+          await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.supplier_link.save', resource: 'purchase_supplier_product_links', recordId: prepared.supplier.partyId,
+            summary: `Vínculo do item ${link.xmlItem} da nota salvo (versão ${link.version})`, after: { xmlItem: link.xmlItem, version: link.version } }, auditTx);
+        }
+        return { receiptId: confirmed.receipt.id, payableDocumentId: confirmed.receipt.payableDocumentId, replayed: false, receipt: confirmed.receipt,
+          orderStatus: confirmed.orderStatus, movements: confirmed.movements };
+      });
+    } catch (error) {
+      if (!(error instanceof XmlEntryConflict) || error.constraint === 'link_version') {
+        if (error instanceof XmlEntryConflict) throw new PurchaseXmlError('PURCHASE_XML_CONCURRENT_UPDATE');
+        throw error;
+      }
+      // A corrida que escapou da trava da nota (a mesma chave entrou pelo outro caminho ao mesmo tempo): a transação voltou;
+      // relê e responde como a nota já entrada (ou repete, se a vencedora foi esta mesma chave).
+      const winner = await this.run(ctx.scope, async (tx) => {
+        const document = await this.readDocument(tx, ctx.scope, receivedDocumentId);
+        const entry = await this.backend.entries.findByAccessKey(tx, ctx.scope, document.accessKey);
+        return entry ? this.resolveExisting(tx, ctx, entry, key, fingerprint) : null;
+      });
+      if (winner) return winner;
+      throw new PurchaseXmlError('PURCHASE_XML_CONCURRENT_UPDATE');
+    }
+  }
+
+  /** Nota já com entrada: a mesma chave e o mesmo corpo de quem enviou → repete; outro corpo → 409; senão → já entrou. */
+  private async resolveExisting(tx: Tx, ctx: PurchaseReadContext, entry: XmlEntryRecord, key: string, fingerprint: string): Promise<XmlEntryConfirmResult> {
+    if (entry.kind === 'entrada_xml' && entry.idempotencyKey === key && entry.createdBy === ctx.actorId) {
+      if (entry.requestFingerprint !== fingerprint) throw new PurchaseXmlError('PURCHASE_XML_IDEMPOTENCY_CONFLICT');
+      const result = await this.backend.receipts.confirmedResult(tx, ctx, entry.receiptId!);
+      return { receiptId: result.receipt.id, payableDocumentId: result.receipt.payableDocumentId, replayed: true, receipt: result.receipt, orderStatus: result.orderStatus,
+        movements: result.movements };
+    }
+    throw alreadyEntered(entry, await this.visibleReceiptId(tx, ctx, entry));
+  }
+}
+
+function alreadyEntered(entry: XmlEntryRecord, visibleReceiptId: string | null): PurchaseXmlError {
+  const viaImport = entry.kind === 'importacao_produtos';
+  return new PurchaseXmlError('PURCHASE_XML_ALREADY_ENTERED',
+    viaImport
+      ? 'Esta nota já deu entrada no estoque pela importação de produtos da nota (chave de acesso). Uma entrada por nota: para corrigir, faça um ajuste de estoque.'
+      : undefined,
+    { enteredBy: entry.kind, reason: viaImport ? 'entrou pela importação de produtos' : entry.kind === 'vinculo_recebimento' ? 'ligada a um recebimento manual' : 'entrou por XML',
+      ...(visibleReceiptId ? { receiptId: visibleReceiptId } : {}) });
+}
+
+/** A linha do XML no formato da linha do recebimento da C2 (para as contas de divergência e de custo médio estimado). */
+function asReceiptLine(line: XmlEntryLine): Omit<ReceiptLine, 'stockMovementId' | 'lotId'> & { xmlItemNumber: number; stockMovementId: null; lotId: null } {
+  return {
+    id: line.id, lineNo: 0, orderLineId: line.orderLineId, productId: line.productId, qtyMilli: line.qtyMilli, purchaseUnit: line.purchaseUnit,
+    conversionFactor4: line.conversionFactor4, stockQtyMilli: line.stockQtyMilli, unitPriceCents: line.unitPriceCents, discountCents: line.discountCents,
+    ipiCents: line.ipiCents, icmsStCents: line.icmsStCents, productCents: line.productCents, costCents: line.costCents, lot: line.lot, xmlItemNumber: line.xmlItemNumber,
+    stockMovementId: null, lotId: null,
+  };
+}
+
+export type { MatchReason };

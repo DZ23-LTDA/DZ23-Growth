@@ -27,6 +27,8 @@ import type { MissionId, MissionsResponse } from '../shared/src/onboarding-missi
  * F2-I1 (banco dz23_f2_i1): cliente, produto e serviço contam no domínio novo (`parties`, `catalog_items`,
  * `is_demo` não conta); `primeiro_orcamento` fica feita com orçamento real e não com o de demonstração;
  * `primeira_venda` só com venda confirmada; módulo desligado (`module_state`) tira a missão do total.
+ * Junção O9 (F5-L1): compromisso = agendamento (`appointments`) e compra = pedido de compra (`purchase_orders`); o JSON antigo
+ * (`calendar`, `purchases`) não conta mais. O turno da fixture tem terminal (NOT NULL desde a L1) e grava em centavos.
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -143,20 +145,69 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     );
   }
 
+  /**
+   * Junção O9 (F5-L1): o turno exige o terminal (`pos_cash_registers.terminal_id NOT NULL`, sem o gatilho que criava o
+   * "Caixa 1") e as colunas antigas em reais do PDV só leem — a fixture grava em centavos. Um terminal por empresa.
+   */
+  const terminals = new Map<string, string>();
+  async function terminal(companyId: string): Promise<string> {
+    const existing = terminals.get(companyId);
+    if (existing) return existing;
+    const id = randomUUID();
+    await fixtures.query(
+      `INSERT INTO public.pos_terminals (id, tenant_id, company_id, business_unit_id, name, code, created_by, updated_by)
+       VALUES ($1, $2, $3, NULL, 'Caixa SINTETICO', $4, $5, $5)`,
+      [id, tenantId, companyId, `T-${id.slice(0, 6).toUpperCase()}`, owner],
+    );
+    terminals.set(companyId, id);
+    return id;
+  }
+
   async function posSale(companyId: string, status: 'concluida' | 'cancelada') {
+    const terminalId = await terminal(companyId);
     await withScope(companyId, async (client) => {
       const register = randomUUID();
       await client.query(
-        `INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, operator, status, initial_amount, opened_at)
-         VALUES ($1, $2, $3, 'Operador F2', 'fechado', 0, now())`,
-        [register, tenantId, companyId],
+        `INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, terminal_id, operator, status, initial_amount_cents, opened_at, created_by)
+         VALUES ($1, $2, $3, $4, 'Operador F2', 'fechado', 0, now(), $5)`,
+        [register, tenantId, companyId, terminalId, owner],
       );
       await client.query(
-        `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, discount, subtotal, total, status)
-         VALUES ($1, $2, $3, $4, 0, 10, 10, $5)`,
+        `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, discount_cents, subtotal_cents, total_cents, status)
+         VALUES ($1, $2, $3, $4, 0, 1000, 1000, $5)`,
         [randomUUID(), tenantId, companyId, register, status],
       );
     });
+  }
+
+  /** Junção O9 (F5-L1): compromisso = agendamento tipado da agenda (`appointments`); o JSON antigo `calendar` não aceita mais escrita. */
+  async function appointment(companyId: string, title: string, status = 'agendado'): Promise<string> {
+    const id = randomUUID();
+    await fixtures.query(
+      `INSERT INTO public.appointments (id, tenant_id, company_id, professional_member_id, starts_at, ends_at, status, type, title, created_by)
+       VALUES ($1, $2, $3, $4, '2026-12-21T13:00:00Z', '2026-12-21T14:00:00Z', $5, 'visita', $6, $4)`,
+      [id, tenantId, companyId, owner, status, title],
+    );
+    return id;
+  }
+
+  /** Junção O9 (F5-L1): compra = pedido de compra da F5 (`purchase_orders`); o JSON antigo `purchases` não aceita mais escrita. */
+  let purchaseSequence = 0;
+  async function purchaseOrder(companyId: string): Promise<string> {
+    const supplier = await party(companyId, `Fornecedor SINTETICO ${randomUUID().slice(0, 6)}`, { roles: ['supplier'] });
+    const location = (await fixtures.query<{ id: string }>(
+      `INSERT INTO public.inventory_locations (tenant_id, company_id, code, name, created_by)
+       VALUES ($1, $2, $3, 'Depósito SINTETICO', $4) RETURNING id::text AS id`,
+      [tenantId, companyId, `DEP-${randomUUID().slice(0, 6).toUpperCase()}`, owner],
+    )).rows[0]!.id;
+    purchaseSequence += 1;
+    const id = randomUUID();
+    await fixtures.query(
+      `INSERT INTO public.purchase_orders (id, tenant_id, company_id, number, sequence_number, status, supplier_party_id, location_id, payment_terms, goods_cents, total_cents, legacy_source, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'rascunho', $6, $7, '[{"days": 30, "percentPpm": 1000000}]'::jsonb, 0, 0, 'teste-juncao-o9', $8)`,
+      [id, tenantId, companyId, `PC-${String(purchaseSequence).padStart(6, '0')}`, purchaseSequence, supplier, location, owner],
+    );
+    return id;
   }
 
   beforeAll(async () => {
@@ -325,18 +376,25 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     expect(await service.list(scope(companyA))).toMatchObject({ total: before.total });
   });
 
-  it('serviços: compromisso e serviço; indústria: compra (demonstração não conta)', async () => {
+  it('serviços: compromisso e serviço; indústria: compra (JSON antigo e a outra empresa não contam)', async () => {
     await settings(companyA, { branch: 'servicos', confirmed: true, legalName: 'A Comércio Ltda', city: 'São Paulo' });
+    // Junção O9 (F5-L1): compromisso e compra contam só no domínio novo. Registro antigo do JSON (gravado pelo migrador,
+    // como os que já existiam antes do corte; a aplicação não grava mais nesses recursos) não conta, nem o de demonstração.
+    await record(companyA, 'calendar', { title: 'Visita no JSON antigo' });
     await record(companyA, 'calendar', { title: 'Visita exemplo', __demo: true });
+    await record(companyA, 'purchases', { number: 'PC-JSON' });
+    // Agendamento e pedido da empresa B (mesmo inquilino) não contam para a A.
+    await appointment(companyB, 'Visita da B SINTETICO');
+    await purchaseOrder(companyB);
     let response = await service.list(scope(companyA));
     expect(statusOf(response, 'primeiro_compromisso')).toBe('a_fazer');
     expect(statusOf(response, 'primeiro_servico')).toBe('feita');
-    await record(companyA, 'calendar', { title: 'Visita ao cliente' });
+    await appointment(companyA, 'Visita ao cliente SINTETICO');
     expect(statusOf(await service.list(scope(companyA)), 'primeiro_compromisso')).toBe('feita');
 
     await settings(companyA, { branch: 'industria', confirmed: true, legalName: 'A Comércio Ltda', city: 'São Paulo' });
     expect(statusOf(await service.list(scope(companyA)), 'primeira_compra')).toBe('a_fazer');
-    await record(companyA, 'purchases', { number: 'PC-1' });
+    await purchaseOrder(companyA);
     response = await service.list(scope(companyA));
     expect(statusOf(response, 'primeira_compra')).toBe('feita');
     await settings(companyA, { branch: 'comercio', confirmed: true, legalName: 'A Comércio Ltda', city: 'São Paulo', state: { demoBatchId: 'lote-x', outraChave: 1 } });

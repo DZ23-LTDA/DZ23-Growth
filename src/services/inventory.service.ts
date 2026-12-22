@@ -7,7 +7,7 @@
  * (`resultingStock`, gravado pelo servidor). Estoque mínimo e fornecedor não estão no catálogo:
  * voltam com o estoque novo (F5); até lá a tela não inventa alerta de estoque baixo.
  */
-import { useInventoryStore, type InventoryMovement, type InventoryMeta, type MovementType } from "@/stores/inventoryStore";
+import { useInventoryStore, type InventoryMovement, type InventoryMeta, type MovementType, type NewInventoryMovement } from "@/stores/inventoryStore";
 import { runtime } from "@/config/runtime";
 import { DataProvider } from "@/services/providers";
 import { api } from "@/lib/api";
@@ -54,10 +54,14 @@ async function stockedProducts(): Promise<Product[]> {
   return catalogItemsToProducts(await listAllCatalogItems([...STOCKED_CATALOG_TYPES]));
 }
 
+/** FIX-O13B (T-O12-01): o que entrada, saída e ajuste aceitam além do produto, da quantidade e do tipo. */
+type MovementMeta = Partial<Omit<NewInventoryMovement, "productId" | "quantity" | "type">>;
+
 export const inventoryService = {
   ...movements,
 
-  async registerMovement(m: Omit<InventoryMovement, "id" | "createdAt">) {
+  /** FIX-O13B (T-O12-01): o cadastro usa o tipo de escrita (quantidade obrigatória), não o de leitura. */
+  async registerMovement(m: NewInventoryMovement) {
     if (runtime.USE_REST_API) {
       return (await api.post<Envelope<InventoryMovement>>(
         inventoryPath(),
@@ -73,14 +77,14 @@ export const inventoryService = {
     }
     return movements.create(m);
   },
-  async entry(productId: string, quantity: number, meta?: Partial<InventoryMovement>) {
-    return inventoryService.registerMovement({ productId, quantity, type: "entrada", ...meta });
+  async entry(productId: string, quantity: number, meta?: MovementMeta) {
+    return inventoryService.registerMovement({ ...meta, productId, quantity, type: "entrada" });
   },
-  async output(productId: string, quantity: number, meta?: Partial<InventoryMovement>) {
-    return inventoryService.registerMovement({ productId, quantity, type: "saida", ...meta });
+  async output(productId: string, quantity: number, meta?: MovementMeta) {
+    return inventoryService.registerMovement({ ...meta, productId, quantity, type: "saida" });
   },
-  async adjust(productId: string, quantity: number, meta?: Partial<InventoryMovement>) {
-    return inventoryService.registerMovement({ productId, quantity, type: "ajuste", ...meta });
+  async adjust(productId: string, quantity: number, meta?: MovementMeta) {
+    return inventoryService.registerMovement({ ...meta, productId, quantity, type: "ajuste" });
   },
   async getMeta(): Promise<Record<string, InventoryMeta>> {
     if (runtime.USE_REST_API) {
@@ -108,4 +112,4 @@ export const inventoryService = {
   },
 };
 
-export type { InventoryMovement, InventoryMeta, MovementType };
+export type { InventoryMovement, InventoryMeta, MovementType, NewInventoryMovement };

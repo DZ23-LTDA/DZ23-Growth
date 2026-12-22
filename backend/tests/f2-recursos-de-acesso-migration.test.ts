@@ -3,11 +3,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
 import {
   F1_ACCESS_RESOURCES,
   F2_ACCESS_RESOURCES,
   PRE_F3_ACCESS_RESOURCES,
+  PRE_F5_PRESET_PROFILE_KEYS,
   presetGrantCountsAtF2A2,
   presetGrantRowsAtF2A2,
 } from './helpers/access-matrix-history.js';
@@ -107,7 +107,7 @@ describe(`migração ${name}`, () => {
     const fn = block(sql, `CREATE OR REPLACE FUNCTION ${signature}`, '$provision$;');
     const presets = block(fn, 'FROM (VALUES', ') AS preset(preset_key, name)');
     const names = [...presets.matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1], match[2]]);
-    expect(names).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
+    expect(names).toEqual(PRE_F5_PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
     const values = block(fn, 'JOIN (VALUES', ') AS preset_grant(preset_key, resource, actions, own_only)');
     expect(grantRows(values)).toEqual(presetGrantRowsAtF2A2(PRE_F3_ACCESS_RESOURCES));
   });

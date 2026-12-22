@@ -6,7 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { NO_CASH_SETTLEMENT_SOURCES, SETTLEMENT_SOURCES } from '../api/src/finance/ledger/ledger.types.js';
 import { FINANCE_SYSTEM_CATEGORIES, FINANCE_SYSTEM_CATEGORY_ACTOR, FINANCE_SYSTEM_CATEGORY_ID_INFO, FINANCE_SYSTEM_CATEGORY_POSITION } from '../api/src/finance/setup/index.js';
 import { FISCAL_FINANCE_CONTRACT_VERSION, SETTLEMENT_REASONS, SETTLEMENT_STATES, SPLIT_PAYMENT_STATUSES, WITHHOLDING_KINDS } from '../api/src/fiscal/settlement/index.js';
-import { FINANCE_ORIGINS, FISCAL_FINANCE_ORIGINS } from '../shared/src/finance.js';
+import { FINANCE_ORIGINS, FISCAL_FINANCE_ORIGINS, PURCHASE_FINANCE_ORIGINS } from '../shared/src/finance.js';
+
+// F5-C4: a 20261213000800 acrescentou 'compra' DEPOIS das do fiscal (f5-compra-a-pagar-migration.test.ts confere a lista inteira lá);
+// aqui, a lista da 001370 (sem as origens de compras).
+const ORIGINS_AT_001370 = FINANCE_ORIGINS.filter((origin) => !(PURCHASE_FINANCE_ORIGINS as readonly string[]).includes(origin));
 
 /*
  * F4-H4: a migração 20261210001370 e o down (texto). O comportamento no Postgres está em
@@ -34,8 +38,8 @@ describe('F4-H4: migração 20261210001370 (liquidação e retenções)', () => 
   });
 
   it('origens do título = FINANCE_ORIGINS (as do fiscal no fim) e um crédito por nota de devolução', () => {
-    expect(FINANCE_ORIGINS.slice(-2)).toEqual([...FISCAL_FINANCE_ORIGINS]);
-    expect(sql).toContain(`ADD CONSTRAINT fin_documents_origin_check CHECK (origin = ANY (${list(FINANCE_ORIGINS)}))`);
+    expect(ORIGINS_AT_001370.slice(-2)).toEqual([...FISCAL_FINANCE_ORIGINS]);
+    expect(sql).toContain(`ADD CONSTRAINT fin_documents_origin_check CHECK (origin = ANY (${list(ORIGINS_AT_001370)}))`);
     expect(sql).toContain("CREATE UNIQUE INDEX fin_documents_fiscal_credit_key ON public.fin_documents USING btree (tenant_id, company_id, origin_ref) WHERE (origin = 'nota_fiscal'::text);");
     expect(sql).toMatch(/fin_documents_fiscal_ref_check CHECK \(\(origin <> ALL \(ARRAY\['nota_fiscal'::text, 'nota_recebida'::text\]\)\)/u);
   });
@@ -87,7 +91,7 @@ describe('F4-H4: migração 20261210001370 (liquidação e retenções)', () => 
     expect(text).toContain('FROM public.fin_settlements WHERE source IN (\'retencao\', \'devolucao\') OR bank_account_id IS NULL');
     expect(text).toContain('ALTER TABLE public.fin_settlements ALTER COLUMN bank_account_id SET NOT NULL;');
     expect(text).toContain(`CHECK (source = ANY (${list(SETTLEMENT_SOURCES.filter((source) => !(NO_CASH_SETTLEMENT_SOURCES as readonly string[]).includes(source)))}))`);
-    expect(text).toContain(`CHECK (origin = ANY (${list(FINANCE_ORIGINS.filter((origin) => !(FISCAL_FINANCE_ORIGINS as readonly string[]).includes(origin)))}))`);
+    expect(text).toContain(`CHECK (origin = ANY (${list(ORIGINS_AT_001370.filter((origin) => !(FISCAL_FINANCE_ORIGINS as readonly string[]).includes(origin)))}))`);
     expect(text).toContain('v_original.bank_account_id <> NEW.bank_account_id OR v_original.method <> NEW.method');
     expect(text).toContain('DROP TABLE public.fiscal_settlement_links;');
     expect(text).toContain('DROP FUNCTION dz23_private.f4_finance_system_category(text, text, text);');

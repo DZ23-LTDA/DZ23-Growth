@@ -34,6 +34,7 @@ export interface CatalogVariant {
   sku: string;
   gtin?: string;
   salePriceCents?: number;
+  /** F5-J2D (R-F5-08): ausente quando a pessoa não pode ver custo (o servidor omite a chave); a tela trata como "sem custo". */
   costPriceCents?: number;
   active: boolean;
 }
@@ -54,6 +55,7 @@ export interface CatalogItem {
   gtin?: string;
   unit: string;
   salePriceCents: number;
+  /** F5-J2D (R-F5-08): ausente quando a pessoa não pode ver custo (o servidor omite a chave); a tela trata como "sem custo". */
   costPriceCents?: number;
   categoryId?: string;
   description?: string;
@@ -63,6 +65,10 @@ export interface CatalogItem {
   variants: CatalogVariant[];
   kit: { pricing: KitPricing; components: KitComponent[] } | null;
   active: boolean;
+  /** FIX-O11B: controla lote (só produto). Ausente (servidor antigo) = não controla. */
+  tracksLots?: boolean;
+  /** FIX-O11B: o lote exige validade (só com lote). Ausente = não controla. */
+  tracksExpiry?: boolean;
   ownerId: string;
   importBatchId?: string;
   isDemo: boolean;
@@ -110,6 +116,9 @@ export interface CatalogItemBody {
   variants?: Array<Omit<CatalogVariant, "id" | "active"> & { id?: string; active?: boolean }>;
   kit?: { pricing: KitPricing; components: KitComponent[] } | null;
   active?: boolean;
+  /** FIX-O11B: só produto. Na edição, mudar passa pela conferência do estoque no servidor (409 com a próxima ação). */
+  tracksLots?: boolean;
+  tracksExpiry?: boolean;
 }
 
 export type CatalogItemPatch = Partial<Omit<CatalogItemBody, "categoryId">> & { categoryId?: string };

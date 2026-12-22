@@ -50,12 +50,16 @@ describe('F3-FIX10: leitura do PDF fora do event loop', () => {
     expect(ticks).toBeGreaterThan(5);
   });
 
+  // Junção O5 (pendência f): sozinho o worker estoura o limite de memória em ~60 ms (sob 64 processos de carga de CPU, até
+  // ~2,2 s); com a suíte inteira e outra carga pesada na máquina (FIX-O4b, `14-…-com-carga`) o prazo de 15 s venceu ANTES do
+  // limite de memória e a resposta foi STATEMENT_PDF_TIMEOUT. O prazo DESTE teste sobe para 60 s (4× o que falhou) e o do vitest
+  // para 75 s; a asserção é a mesma (TOO_HEAVY, nunca TIMEOUT) e o teste continua levando ~70 ms numa máquina livre.
   it('leitor que come memória: o limite do worker vale e a resposta é clara (STATEMENT_PDF_TOO_HEAVY)', async () => {
-    const error = await errorOf(extractPdfStatement(layoutAPdf(), { maxMillis: 15_000, maxHeapMb: 16, workerUrl: HOG_WORKER }));
+    const error = await errorOf(extractPdfStatement(layoutAPdf(), { maxMillis: 60_000, maxHeapMb: 16, workerUrl: HOG_WORKER }));
     expect(error).toBeInstanceOf(StatementError);
     expect(error).toMatchObject({ code: 'STATEMENT_PDF_TOO_HEAVY', statusCode: 422 });
     expect(error.message).toMatch(/pesado/u);
-  });
+  }, 75_000);
 
   it('limites do worker são explícitos', () => {
     expect(PDF_STATEMENT_LIMITS.maxMillis).toBe(20_000);

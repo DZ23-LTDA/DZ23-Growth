@@ -10,7 +10,9 @@ test("lê as rotas principais de main-routes.ts: absolutas, sem repetição, men
   const rotas = await carregarRotasPrincipais();
   assert.ok(rotas.length >= 10, `poucas rotas: ${rotas.length}`);
   const caminhos = rotas.map((rota) => rota.path);
-  assert.equal(new Set(caminhos).size, caminhos.length, "caminho repetido");
+  // F5-J1: as abas de Compras, Estoque e Caixa repetem o caminho com `?aba=` diferente; o que não pode repetir é o endereço (`url`).
+  const enderecos = rotas.map((rota) => rota.url);
+  assert.equal(new Set(enderecos).size, enderecos.length, "endereço repetido");
   for (const caminho of caminhos) assert.match(caminho, /^\/[a-z0-9/-]*$/u);
   assert.equal(caminhos[0], "/dashboard");
   assert.ok(caminhos.includes("/dashboard/configuracoes/usuarios-e-perfis"));
@@ -37,6 +39,23 @@ test("o fiscal está nas rotas principais: lista (menu), detalhe da nota do seed
   assert.equal(porCaminho.get("/dashboard/fiscal")?.origin, "menu");
   assert.equal(porCaminho.get("/dashboard/fiscal/aaaaaaaa-0000-4000-8000-0000000000f4")?.origin, "extra");
   assert.equal(porCaminho.get("/dashboard/configuracoes/fiscal")?.origin, "extra");
+});
+
+// F5-J1: compras, estoque, caixa, OS e agenda entram na lista. As telas vêm do menu; cada aba (`?aba=`), o detalhe da OS do seed e as
+// Configurações da F5 entram como extras. `path` é o caminho sem consulta (o que a página tem de ter ao abrir) e `url` o que se abre.
+test("a F5 está nas rotas principais: telas do menu, cada aba com ?aba=, detalhe da OS do seed e Configurações", async () => {
+  const rotas = await carregarRotasPrincipais();
+  const porUrl = new Map(rotas.map((rota) => [rota.url, rota]));
+  for (const rota of rotas) assert.ok(rota.url === rota.path || rota.url.startsWith(`${rota.path}?aba=`), `url fora do padrão: ${rota.url}`);
+  // Endereço (`url`) único: conferido no primeiro teste deste arquivo (F5-J2, triagem T6 da J1).
+  for (const caminho of ["/dashboard/compras", "/dashboard/estoque", "/dashboard/caixa", "/dashboard/agenda", "/dashboard/ordens-de-servico"]) {
+    assert.equal(porUrl.get(caminho)?.origin, "menu", caminho);
+  }
+  assert.equal(porUrl.get("/dashboard/compras?aba=notas")?.path, "/dashboard/compras");
+  assert.equal(porUrl.get("/dashboard/estoque?aba=lotes")?.path, "/dashboard/estoque");
+  assert.equal(porUrl.get("/dashboard/caixa?aba=turno")?.path, "/dashboard/caixa");
+  assert.equal(porUrl.get("/dashboard/ordens-de-servico/aaaaaaaa-0000-4000-8000-0000000000f5")?.origin, "extra");
+  assert.equal(porUrl.get("/dashboard/configuracoes/estoque")?.origin, "extra");
 });
 
 test("chamada de API vai para a simulação em qualquer host — nunca sai da máquina", () => {

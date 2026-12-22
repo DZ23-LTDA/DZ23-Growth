@@ -33,6 +33,9 @@ export const NEW_RECORD_IDS = [
   "cobranca",
   "extrato",
   "nota",
+  // F5-H3: valem a partir da F5 (a virada de fase é da J1).
+  "pedido_compra",
+  "os",
 ] as const;
 
 export type NewRecordId = (typeof NEW_RECORD_IDS)[number];
@@ -45,6 +48,8 @@ export interface NewRecordType {
   /** O servidor exige `create` neste recurso; o navegador só esconde o que ele já nega. */
   access: { resource: AccessResource; action: "create" };
   availableFrom: Phase;
+  /** F5-H3: a partir desta fase outro tipo faz o mesmo e este sai do menu (sem dois itens para a mesma coisa). */
+  supersededFrom?: Phase;
   /** Tela onde o formulário mora. */
   moduleId: ModuleId;
   /** Parâmetro extra quando a mesma tela tem mais de um formulário (`?tipo=`). */
@@ -107,7 +112,8 @@ const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
   },
   compra: {
     label: "Nova compra", keys: ["n", "m"], access: { resource: "purchases", action: "create" },
-    availableFrom: "F1", moduleId: "compras", keywords: ["pedido", "fornecedor"],
+    // F5-H3: na F5 o "Novo pedido de compra" (N G) faz o mesmo com o formulário novo de pedidos e esta entrada sai do menu.
+    availableFrom: "F1", supersededFrom: "F5", moduleId: "compras", keywords: ["pedido", "fornecedor"],
   },
   contrato: {
     label: "Novo contrato", keys: ["n", "k"], access: { resource: "contracts", action: "create" },
@@ -139,6 +145,16 @@ const SPECS: Readonly<Record<NewRecordId, NewRecordSpec>> = {
   nota: {
     label: "Nova nota fiscal", keys: ["n", "n"], access: { resource: "fiscal", action: "create" },
     availableFrom: "F4", moduleId: "notas", keywords: ["nfe", "nfce", "emitir"],
+  },
+  // F5-H3: pedido de compra novo (aba Pedidos de Compras; `purchases.create`) e ordem de serviço (`service_orders.create`). As letras
+  // G e W estavam livres: M já é "Nova compra" até a F5 e O, S e P são de orçamento, serviço e produto.
+  pedido_compra: {
+    label: "Novo pedido de compra", keys: ["n", "g"], access: { resource: "purchases", action: "create" },
+    availableFrom: "F5", moduleId: "compras", keywords: ["compra", "pedido", "fornecedor", "comprar"],
+  },
+  os: {
+    label: "Nova OS", keys: ["n", "w"], access: { resource: "service_orders", action: "create" },
+    availableFrom: "F5", moduleId: "ordens-servico", keywords: ["ordem de servico", "ordem", "conserto", "assistencia", "atendimento tecnico"],
   },
 };
 
@@ -206,5 +222,7 @@ export function availableNewRecordTypes(order: readonly NewRecordId[], can: CanA
   const ordered = [...order, ...NEW_RECORD_IDS].filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
   return ordered
     .map((id) => newRecordType(id))
-    .filter((type) => isAvailable(type.availableFrom, phase) && can(type.access.resource, type.access.action));
+    .filter((type) => isAvailable(type.availableFrom, phase)
+      && !(type.supersededFrom && isAvailable(type.supersededFrom, phase))
+      && can(type.access.resource, type.access.action));
 }

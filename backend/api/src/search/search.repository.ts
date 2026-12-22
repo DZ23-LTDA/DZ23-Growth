@@ -1,7 +1,10 @@
 import { sql } from 'drizzle-orm';
 
+import { postgresCompanyBlindCounts } from '../inventory/counts/blind-counts.repository.js';
+
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
+import type { BlindCount } from '../inventory/counts/blind-counts.repository.js';
 import type { PartyDocumentSearchPolicy, PartyEditReach } from '../parties/index.js';
 import type { SearchType } from './search-text.js';
 
@@ -28,6 +31,12 @@ export type SearchTypeFilter = {
    * (F2-FIX2): quem não edita a pessoa não a acha pelo CPF (a máscara não vira oráculo).
    */
   documentSearch?: PartyDocumentSearchPolicy;
+  /**
+   * F5-H3 (produto): pede o saldo em mãos (milésimos) somado nos depósitos que a pessoa enxerga. Ausente = o servidor não manda saldo
+   * (quem não vê o estoque da empresa nunca o recebe). `allUnits` (só o dono) soma todos os depósitos; senão, os sem unidade e os das
+   * unidades da lista (lista vazia = só os depósitos sem unidade, nunca "sem filtro").
+   */
+  stock?: { allUnits: boolean; businessUnitIds: string[] };
 };
 
 export type SearchRepositoryInput = {
@@ -54,6 +63,15 @@ export interface SearchRepository {
   search(input: SearchRepositoryInput): Promise<SearchCandidate[]>;
 }
 
+/**
+ * FIX-O15A (R4-M-01): porta das contagens CEGAS ativas (aberta, contando, em revisão) de TODOS os depósitos da empresa. A busca
+ * soma o saldo de vários depósitos, então a contagem em qualquer um deles esconde o saldo da empresa do produto para quem não
+ * aprova inventário. Postgres: `postgresCompanyBlindCounts` (RLS do dz23_app; só leitura).
+ */
+export interface SearchBlindCountsPort {
+  companyBlindCounts(scope: { tenantId: string; companyId: string }): Promise<BlindCount[]>;
+}
+
 /** Folga de candidatos por tipo: o serviço ainda filtra por acesso antes de cortar em perTypeLimit. */
 export const SEARCH_CANDIDATE_FACTOR = 4;
 const MAX_CANDIDATES_PER_TYPE = 50;
@@ -65,7 +83,7 @@ const MAX_CANDIDATES_PER_TYPE = 50;
  * F3-C4: o título (tipo `finance`) saiu também: lê `fin_documents` (razão), nunca o JSON antigo.
  */
 const WORKSPACE_RESOURCE: Readonly<Partial<Record<SearchType, string>>> = Object.freeze({
-  purchase: 'purchases',
+  // FIX-O7 (P-a): a compra saiu também: lê o pedido de compra da F5 (`purchase_orders`), não o registro antigo.
   document: 'documents',
   task: 'tasks',
 });
@@ -76,8 +94,13 @@ const WORKSPACE_TEXT_FIELDS = [
   'direction', 'bankAccountId', 'costCenterId', 'ownerId', 'businessUnitId',
 ] as const;
 
-export class PostgresSearchRepository implements SearchRepository {
+export class PostgresSearchRepository implements SearchRepository, SearchBlindCountsPort {
   constructor(private readonly database: DatabaseService) {}
+
+  /** FIX-O15A (R4-M-01): contagens cegas ativas da empresa, numa transação curta sob a RLS dela. */
+  async companyBlindCounts(scope: { tenantId: string; companyId: string }): Promise<BlindCount[]> {
+    return this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, (transaction) => postgresCompanyBlindCounts(transaction, scope));
+  }
 
   async search(input: SearchRepositoryInput): Promise<SearchCandidate[]> {
     if (input.types.length === 0) return [];
@@ -122,6 +145,8 @@ function branchFor(filter: SearchTypeFilter, input: SearchRepositoryInput, patte
     case 'contract': return contractBranch(filter, input, patterns, limit);
     case 'opportunity': return opportunityBranch(filter, input, patterns, limit);
     case 'finance': return financeBranch(filter, input, patterns, limit);
+    case 'purchase': return purchaseBranch(filter, input, patterns, limit);
+    case 'service_order': return serviceOrderBranch(filter, input, patterns, limit);
     default: return workspaceBranch(filter, input, patterns, limit);
   }
 }
@@ -191,13 +216,31 @@ function catalogBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, p
     matches(sql`i.search_text`, patterns),
   ];
   if (filter.ownerId !== undefined) conditions.push(sql`i.owner_id = ${filter.ownerId}`);
+  const stock = filter.stock === undefined ? sql`` : sql`, 'onHandMilli', ${stockOnHand(filter.stock)}`;
   return sql`(SELECT 'product'::text AS type, i.id::text AS id,
-      jsonb_build_object('name', i.name, 'sku', i.sku, 'itemType', i.type, 'ownerId', i.owner_id, '__demo', i.is_demo) AS data,
+      jsonb_build_object('name', i.name, 'sku', i.sku, 'itemType', i.type, 'ownerId', i.owner_id, '__demo', i.is_demo${stock}) AS data,
       i.created_by AS created_by
     FROM public.catalog_items i
     WHERE ${sql.join(conditions, sql` AND `)}
     ORDER BY i.updated_at DESC, i.id
     LIMIT ${limit})`;
+}
+
+/**
+ * F5-H3: saldo em mãos do produto (milésimos inteiros, `numeric(15,3) × 1000` sem passar por ponto flutuante) somado nos depósitos que a
+ * pessoa enxerga: todos (só o dono), ou os sem unidade e os das unidades da lista (lista vazia = só os sem unidade). Serviço não tem
+ * saldo (NULL). RLS dos saldos é só da empresa; o recorte de unidade é este.
+ */
+function stockOnHand(stock: NonNullable<SearchTypeFilter['stock']>): SQL {
+  const units = stock.allUnits
+    ? sql``
+    : stock.businessUnitIds.length > 0
+      ? sql` AND (l.business_unit_id IS NULL OR l.business_unit_id::text = ANY(${textArray(stock.businessUnitIds)}))`
+      : sql` AND l.business_unit_id IS NULL`;
+  return sql`CASE WHEN i.type = 'servico' THEN NULL ELSE COALESCE((SELECT pg_catalog.sum((b.on_hand * 1000)::bigint)::bigint
+      FROM public.inventory_location_balances b
+      JOIN public.inventory_locations l ON l.tenant_id = b.tenant_id AND l.company_id = b.company_id AND l.id = b.location_id
+      WHERE b.tenant_id = i.tenant_id AND b.company_id = i.company_id AND b.product_id = i.id${units}), 0) END`;
 }
 
 /**
@@ -317,6 +360,73 @@ function financeBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, p
     LEFT JOIN public.parties pp ON pp.tenant_id = d.tenant_id AND pp.company_id = d.company_id AND pp.id = d.party_id
     WHERE ${sql.join(conditions, sql` AND `)}
     ORDER BY d.updated_at DESC, d.id
+    LIMIT ${limit})`;
+}
+
+/**
+ * FIX-O7 (P-a): pedido de compra da F5 (`purchase_orders`), pelo número ("PC-000012", também sem o hífen) e pelo nome do
+ * fornecedor (nome fantasia só de pessoa não anonimizada). Dono = quem criou (`created_by`, a regra da lista de pedidos);
+ * unidade: ausente = todas (só o dono); lista = o pedido sem unidade e o das unidades; lista vazia = só o sem unidade.
+ */
+const PURCHASE_TEXT = sql`pg_catalog.concat_ws(' ',
+  dz23_private.search_normalize(pg_catalog.concat_ws(' ', o.number, pp.name, CASE WHEN pp.anonymized_at IS NULL THEN pp.trade_name END)),
+  dz23_private.search_compact(o.number))`;
+
+function purchaseBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const conditions: SQL[] = [
+    sql`o.tenant_id = ${input.tenantId}`,
+    sql`o.company_id = ${input.companyId}`,
+    matches(PURCHASE_TEXT, patterns),
+  ];
+  if (filter.ownerId !== undefined) conditions.push(sql`o.created_by = ${filter.ownerId}`);
+  if (filter.businessUnitIds !== undefined) {
+    conditions.push(filter.businessUnitIds.length > 0
+      ? sql`(o.business_unit_id IS NULL OR o.business_unit_id::text = ANY(${textArray(filter.businessUnitIds)}))`
+      : sql`o.business_unit_id IS NULL`);
+  }
+  return sql`(SELECT 'purchase'::text AS type, o.id::text AS id,
+      jsonb_build_object('number', o.number, 'supplier', pp.name, 'status', o.status, 'ownerId', o.created_by,
+        'businessUnitId', o.business_unit_id::text) AS data,
+      o.created_by AS created_by
+    FROM public.purchase_orders o
+    LEFT JOIN public.parties pp ON pp.tenant_id = o.tenant_id AND pp.company_id = o.company_id AND pp.id = o.supplier_party_id
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY o.updated_at DESC, o.id
+    LIMIT ${limit})`;
+}
+
+/**
+ * F5-H3: ordem de serviço (`service_orders`), pelo número ("OS-000012", também sem o hífen) e pelo nome do cliente (nome fantasia só de
+ * pessoa não anonimizada; cliente anonimizado só casa pelo nome atual, o anonimizado). "Só os seus" = a OS em que a pessoa é técnica
+ * ou vendedora (a regra da lista de OS); unidade: ausente = todas (só o dono); lista = a OS sem unidade e a das unidades; lista vazia =
+ * só a sem unidade. Os campos devolvidos são só os que o título e o acesso usam.
+ */
+const SERVICE_ORDER_TEXT = sql`pg_catalog.concat_ws(' ',
+  dz23_private.search_normalize(pg_catalog.concat_ws(' ', o.number, pp.name, CASE WHEN pp.anonymized_at IS NULL THEN pp.trade_name END)),
+  dz23_private.search_compact(o.number))`;
+
+function serviceOrderBranch(filter: SearchTypeFilter, input: SearchRepositoryInput, patterns: SearchPatterns, limit: number): SQL {
+  const conditions: SQL[] = [
+    sql`o.tenant_id = ${input.tenantId}`,
+    sql`o.company_id = ${input.companyId}`,
+    matches(SERVICE_ORDER_TEXT, patterns),
+  ];
+  if (filter.ownerId !== undefined) conditions.push(sql`(o.technician_member_id = ${filter.ownerId} OR o.vendor_member_id = ${filter.ownerId})`);
+  if (filter.businessUnitIds !== undefined) {
+    conditions.push(filter.businessUnitIds.length > 0
+      ? sql`(o.business_unit_id IS NULL OR o.business_unit_id::text = ANY(${textArray(filter.businessUnitIds)}))`
+      : sql`o.business_unit_id IS NULL`);
+  }
+  // Para o acesso por registro: com "só os seus" o dono é a própria pessoa (o filtro do banco já garantiu); senão, o técnico (sem efeito).
+  const owner = filter.ownerId !== undefined ? sql`${filter.ownerId}::text` : sql`COALESCE(o.technician_member_id, o.vendor_member_id)`;
+  return sql`(SELECT 'service_order'::text AS type, o.id::text AS id,
+      jsonb_build_object('number', o.number, 'partyName', pp.name, 'status', o.status, 'ownerId', ${owner},
+        'businessUnitId', o.business_unit_id::text) AS data,
+      o.created_by AS created_by
+    FROM public.service_orders o
+    LEFT JOIN public.parties pp ON pp.tenant_id = o.tenant_id AND pp.company_id = o.company_id AND pp.id = o.customer_party_id
+    WHERE ${sql.join(conditions, sql` AND `)}
+    ORDER BY o.updated_at DESC, o.id
     LIMIT ${limit})`;
 }
 

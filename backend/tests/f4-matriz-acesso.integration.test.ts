@@ -52,6 +52,8 @@ const users = Object.fromEntries(USER_KEYS.map((key) => [key, randomUUID()])) as
 const COMPANY_ROLE: Record<UserKey, string> = {
   dono: 'company_owner', administrador: 'company_admin', financeiro: 'financial', vendedor: 'sales', comprador: 'operator', atendente: 'operator',
   contador: 'accountant', somente_leitura: 'viewer', colega: 'sales', donoB: 'company_owner',
+  // F5-A1: presets novos (papel da empresa sem poder de gestão; o perfil é que decide).
+  operador_caixa: 'operator', tecnico: 'operator', estoquista: 'operator',
 };
 const label = (key: UserKey): string => (key === 'colega' ? 'Vendedor (colega)' : key === 'donoB' ? 'Dono da empresa B' : F4_PROFILE_LABELS[key]);
 

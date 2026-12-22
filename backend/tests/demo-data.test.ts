@@ -42,8 +42,8 @@ import '../api/src/plugins/auth.js';
 /*
  * F1-F3: dados de demonstração rotulados e removíveis (sem banco; o SQL real, o RLS entre empresas,
  * a trilha na mesma transação e a corrida de duas cargas estão em demo-data.integration.test.ts).
- *   - por ramo: 5 clientes, 5 produtos OU serviços, 3 tarefas, 2 compromissos, 3 oportunidades e (F2-I1)
- *     2 orçamentos (20); pessoas, itens, oportunidades e orçamentos vão para o domínio novo;
+ *   - por ramo: 5 clientes, 5 produtos OU serviços, 3 tarefas, 3 oportunidades e (F2-I1)
+ *     2 orçamentos (18; F5-L1: sem compromissos); pessoas, itens, oportunidades e orçamentos vão para o domínio novo;
  *   - nomes claramente fictícios, sem CPF/CNPJ, e-mails do domínio reservado example.com;
  *   - carregar duas vezes → 409 DEMO_ALREADY_LOADED; remover tira só o lote atual;
  *   - POST/DELETE exigem settings.edit; vale só a empresa da sessão; carga e remoção vão para a trilha;
@@ -52,14 +52,14 @@ import '../api/src/plugins/auth.js';
 const NOW = new Date('2026-12-01T12:00:00.000Z');
 
 describe('fixtures de demonstração por ramo (F1-F3)', () => {
-  it.each(BUSINESS_BRANCHES)('ramo %s: 5 clientes, 5 produtos ou serviços, 3 tarefas, 2 compromissos, 3 oportunidades e 2 orçamentos', (branch) => {
+  it.each(BUSINESS_BRANCHES)('ramo %s: 5 clientes, 5 produtos ou serviços, 3 tarefas, 3 oportunidades e 2 orçamentos', (branch) => {
     const fixtures = demoFixturesFor(branch, NOW);
     expect(fixtures).toHaveLength(DEMO_RECORD_TOTAL);
-    expect(DEMO_RECORD_TOTAL).toBe(20);
+    expect(DEMO_RECORD_TOTAL).toBe(18);
     for (const resource of DEMO_RESOURCES) {
       expect(fixtures.filter((fixture) => fixture.resource === resource)).toHaveLength(DEMO_COUNTS[resource]);
     }
-    expect(DEMO_COUNTS).toEqual({ parties: 5, catalog_items: 5, tasks: 3, calendar: 2, crm_opportunities: 3, sales_quotes: 2 });
+    expect(DEMO_COUNTS).toEqual({ parties: 5, catalog_items: 5, tasks: 3, crm_opportunities: 3, sales_quotes: 2 });
   });
 
   it('o catálogo segue o ramo: serviços só serviços, comércio e indústria só produtos, misto os dois', () => {
@@ -97,9 +97,9 @@ describe('fixtures de demonstração por ramo (F1-F3)', () => {
     }
   });
 
-  it('cada tarefa e compromisso passa na validação de domínio do recurso (o mesmo formulário consegue editar)', () => {
+  it('cada tarefa passa na validação de domínio do recurso (o mesmo formulário consegue editar)', () => {
     for (const branch of BUSINESS_BRANCHES) {
-      // F2-I1: só tarefas e compromissos ficam nos registros genéricos; o resto vai para o domínio novo.
+      // F2-I1: só tarefas ficam nos registros genéricos (F5-L1: compromisso saiu); o resto vai para o domínio novo.
       for (const fixture of demoFixturesFor(branch, NOW).filter((f) => (DEMO_WORKSPACE_RESOURCES as readonly string[]).includes(f.resource))) {
         expect(() => validateWorkspaceDomainRecord(fixture.resource, fixture.data, 'create')).not.toThrow();
       }
@@ -114,13 +114,12 @@ describe('fixtures de demonstração por ramo (F1-F3)', () => {
     }
   });
 
-  it('datas relativas a agora: tarefas e compromissos nos próximos dias', () => {
+  it('datas relativas a agora: tarefas nos próximos dias; F5-L1: nenhum compromisso no JSON antigo de agenda', () => {
     const fixtures = demoFixturesFor('servicos', NOW);
-    for (const event of fixtures.filter((fixture) => fixture.resource === 'calendar')) {
-      const at = Date.parse(String(event.data.startAt));
-      expect(at).toBeGreaterThan(NOW.getTime());
-      expect(at - NOW.getTime()).toBeLessThan(15 * 86_400_000);
-    }
+    // H-21 (O9): sem a comparação tautológica de antes — a agenda nem é um recurso possível da demonstração, e nenhum
+    // registro gerado usa esse recurso.
+    expect(DEMO_RESOURCES as readonly string[]).not.toContain('calendar');
+    expect(fixtures.map((fixture) => String(fixture.resource))).not.toContain('calendar');
     for (const task of fixtures.filter((fixture) => fixture.resource === 'tasks')) {
       expect(Date.parse(String(task.data.dueAt))).toBeGreaterThan(NOW.getTime());
     }
@@ -129,7 +128,7 @@ describe('fixtures de demonstração por ramo (F1-F3)', () => {
   it('markDemoFixtures grava __demo = true e o lote em cada registro, sem mexer na fixture original', () => {
     const fixtures = demoFixturesFor('comercio', NOW);
     const marked = markDemoFixtures(fixtures, 'lote-1');
-    expect(marked).toHaveLength(20);
+    expect(marked).toHaveLength(18);
     for (const fixture of marked) expect(fixture.data).toMatchObject({ __demo: true, __demoBatchId: 'lote-1' });
     expect(fixtures[0]!.data).not.toHaveProperty('__demo');
   });
@@ -203,25 +202,25 @@ describe('serviço de demonstração (F1-F3)', () => {
     const repository = new MemoryDemoRepository();
     repository.branch.set(`${TENANT}/${COMPANY_A}`, 'comercio');
     const demo = service(repository);
-    expect(await demo.load(SCOPE_A)).toEqual({ batchId: 'lote-1', created: 20, branch: 'comercio' });
+    expect(await demo.load(SCOPE_A)).toEqual({ batchId: 'lote-1', created: 18, branch: 'comercio' });
     await expect(demo.load(SCOPE_A)).rejects.toBeInstanceOf(DemoAlreadyLoadedError);
     await expect(demo.load(SCOPE_A)).rejects.toMatchObject({ statusCode: 409, code: 'DEMO_ALREADY_LOADED' });
-    expect(repository.records).toHaveLength(20);
+    expect(repository.records).toHaveLength(18);
   });
 
-  it('remover apaga os 20 do lote atual e mantém o contato real criado antes (dado real nunca é apagado)', async () => {
+  it('remover apaga os 18 do lote atual e mantém o contato real criado antes (dado real nunca é apagado)', async () => {
     const repository = new MemoryDemoRepository();
     repository.addReal(COMPANY_A, 'contacts', { name: 'Cliente de verdade' });
     const demo = service(repository);
     await demo.load(SCOPE_A);
-    expect(await demo.status(SCOPE_A)).toEqual({ loaded: true, records: 20 });
-    expect(await demo.remove(SCOPE_A)).toEqual({ removed: 20 });
+    expect(await demo.status(SCOPE_A)).toEqual({ loaded: true, records: 18 });
+    expect(await demo.remove(SCOPE_A)).toEqual({ removed: 18 });
     expect(repository.records.filter((record) => !record.deleted)).toEqual([
       expect.objectContaining({ resource: 'contacts', data: { name: 'Cliente de verdade' } }),
     ]);
     expect(await demo.status(SCOPE_A)).toEqual({ loaded: false, records: 0 });
     // Depois de remover dá para carregar de novo (lote novo).
-    expect(await demo.load(SCOPE_A)).toMatchObject({ batchId: 'lote-2', created: 20 });
+    expect(await demo.load(SCOPE_A)).toMatchObject({ batchId: 'lote-2', created: 18 });
   });
 
   it('remover sem demonstração carregada: nada muda (0 removidos), sem erro', async () => {
@@ -313,22 +312,22 @@ describe('rotas /api/demo-data (F1-F3)', () => {
     for (const method of ['GET', 'POST', 'DELETE'] as const) expect((await call(app, method, '/api/demo-data', null)).status).toBe(401);
   });
 
-  it('dono carrega (201, 20 do ramo da empresa), a trilha registra demo.load e o status mostra carregado', async () => {
+  it('dono carrega (201, 18 do ramo da empresa), a trilha registra demo.load e o status mostra carregado', async () => {
     const { app, repository, audit } = await buildApp();
     const loaded = await call(app, 'POST', '/api/demo-data', 'dono');
     expect(loaded.status).toBe(201);
-    expect(loaded.body?.data).toEqual({ created: 20, branch: 'servicos' });
+    expect(loaded.body?.data).toEqual({ created: 18, branch: 'servicos' });
     // Lote nunca sai na resposta.
     expect(JSON.stringify(loaded.body)).not.toContain('lote-1');
-    expect(repository.records).toHaveLength(20);
+    expect(repository.records).toHaveLength(18);
     expect(repository.records.every((record) => record.companyId === COMPANY_A && record.data.__demo === true && record.data.__demoBatchId === 'lote-1')).toBe(true);
     expect(repository.records.filter((r) => r.resource === 'catalog_items').every((r) => r.data.type === 'servico')).toBe(true);
     expect(audit.events).toEqual([
-      expect.objectContaining({ action: 'demo.load', resource: 'onboarding', recordId: 'lote-1', summary: expect.stringContaining('20') }),
+      expect.objectContaining({ action: 'demo.load', resource: 'onboarding', recordId: 'lote-1', summary: expect.stringContaining('18') }),
     ]);
     const status = await call(app, 'GET', '/api/demo-data', 'dono');
     expect(status.status).toBe(200);
-    expect(status.body?.data).toEqual({ loaded: true, records: 20, canManage: true });
+    expect(status.body?.data).toEqual({ loaded: true, records: 18, canManage: true });
     expect((await call(app, 'HEAD', '/api/demo-data', 'dono')).status).toBe(200);
   });
 
@@ -339,21 +338,21 @@ describe('rotas /api/demo-data (F1-F3)', () => {
     expect(again.status).toBe(409);
     expect(again.body?.error?.code).toBe('DEMO_ALREADY_LOADED');
     expect(again.body?.error?.message).toMatch(/remov/iu);
-    expect(repository.records).toHaveLength(20);
+    expect(repository.records).toHaveLength(18);
     expect(audit.events.map((event) => event.action)).toEqual(['demo.load']);
   });
 
-  it('remover: 200 com 20 removidos, contato real fica, a trilha registra demo.remove', async () => {
+  it('remover: 200 com 18 removidos, contato real fica, a trilha registra demo.remove', async () => {
     const { app, repository, audit } = await buildApp();
     repository.addReal(COMPANY_A, 'contacts', { name: 'Cliente de verdade' });
     await call(app, 'POST', '/api/demo-data', 'dono');
     const removed = await call(app, 'DELETE', '/api/demo-data', 'dono');
     expect(removed.status).toBe(200);
-    expect(removed.body?.data).toEqual({ removed: 20 });
+    expect(removed.body?.data).toEqual({ removed: 18 });
     expect(repository.records.filter((record) => !record.deleted).map((record) => record.data.name)).toEqual(['Cliente de verdade']);
     expect(audit.events).toEqual([
       expect.objectContaining({ action: 'demo.load' }),
-      expect.objectContaining({ action: 'demo.remove', resource: 'onboarding', recordId: 'lote-1', summary: expect.stringContaining('20') }),
+      expect.objectContaining({ action: 'demo.remove', resource: 'onboarding', recordId: 'lote-1', summary: expect.stringContaining('18') }),
     ]);
     expect((await call(app, 'GET', '/api/demo-data', 'dono')).body?.data).toEqual({ loaded: false, records: 0, canManage: true });
   });
@@ -376,7 +375,7 @@ describe('rotas /api/demo-data (F1-F3)', () => {
     expect((await call(app, 'DELETE', '/api/demo-data', 'atendente')).status).toBe(403);
     expect(repository.records.filter((record) => record.deleted)).toEqual([]);
     expect(audit.events.map((event) => event.action)).toEqual(['demo.load']);
-    expect((await call(app, 'GET', '/api/demo-data', 'atendente')).body?.data).toEqual({ loaded: true, records: 20, canManage: false });
+    expect((await call(app, 'GET', '/api/demo-data', 'atendente')).body?.data).toEqual({ loaded: true, records: 18, canManage: false });
   });
 
   it('somente leitura: 403 no RBAC antes de tudo', async () => {
@@ -395,10 +394,10 @@ describe('rotas /api/demo-data (F1-F3)', () => {
     // "admin" está com a sessão na empresa B.
     expect((await call(app, 'GET', '/api/demo-data', 'admin')).body?.data).toEqual({ loaded: false, records: 0, canManage: true });
     expect((await call(app, 'DELETE', '/api/demo-data', 'admin')).body?.data).toEqual({ removed: 0 });
-    expect(repository.records.filter((record) => !record.deleted)).toHaveLength(20);
+    expect(repository.records.filter((record) => !record.deleted)).toHaveLength(18);
     // E a B carrega o lote dela, sem 409 por causa da A.
     expect((await call(app, 'POST', '/api/demo-data', 'admin')).status).toBe(201);
-    expect(repository.records.filter((record) => record.companyId === COMPANY_B)).toHaveLength(20);
+    expect(repository.records.filter((record) => record.companyId === COMPANY_B)).toHaveLength(18);
   });
 });
 

@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { FINANCE_ORIGINS, FINANCE_PAYMENT_METHODS, FISCAL_FINANCE_ORIGINS, INSTALLMENT_STATUSES, ORIGIN_KEY_ORIGINS } from '../shared/src/finance.js';
+import { FINANCE_ORIGINS, FINANCE_PAYMENT_METHODS, FISCAL_FINANCE_ORIGINS, INSTALLMENT_STATUSES, ORIGIN_KEY_ORIGINS, PURCHASE_FINANCE_ORIGINS } from '../shared/src/finance.js';
 import { NO_CASH_SETTLEMENT_SOURCES, SETTLEMENT_SOURCES } from '../api/src/finance/ledger/ledger.types.js';
 
 /*
@@ -132,7 +132,9 @@ describe(`F3-B2: migração ${name}`, () => {
     // F3-TARIFA: a 001802 acrescentou 'cobranca' no fim da lista (f3-tarifa-migration.test.ts confere a lista inteira lá);
     // aqui, a 000300 tem a lista de antes.
     // F4-H4: a 001370 acrescentou 'nota_fiscal' e 'nota_recebida' (f4-liquidacao-e-retencoes-migration.test.ts confere lá).
-    expect(documents).toContain(`origin = ANY (${list(FINANCE_ORIGINS.filter((origin) => origin !== 'cobranca' && !(FISCAL_FINANCE_ORIGINS as readonly string[]).includes(origin)))})`);
+    // F5-C4: a 20261213000800 acrescentou 'compra' (f5-compra-a-pagar-migration.test.ts confere lá).
+    expect(documents).toContain(`origin = ANY (${list(FINANCE_ORIGINS.filter((origin) => origin !== 'cobranca' && !(FISCAL_FINANCE_ORIGINS as readonly string[]).includes(origin)
+      && !(PURCHASE_FINANCE_ORIGINS as readonly string[]).includes(origin)))})`);
     expect(documents).toContain(`direction = ANY (${list(['receber', 'pagar'])})`);
     expect(documents).toContain(`status = ANY (${list(['ativo', 'cancelado', 'renegociado'])})`);
     expect(documents).toContain('installments_count BETWEEN 1 AND 360');

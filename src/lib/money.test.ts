@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { cartTotals, formatBRL, fromCents, parseBrazilianNumber, toCents } from "./money";
+import { formatBRL, fromCents, parseBrazilianNumber, toCents } from "./money";
 
-/** F2-FIX5 item 1: o PDV soma em centavos inteiros (3 × R$ 1,10 = R$ 3,30, sem sobra de ponto flutuante). */
+/**
+ * F2-FIX5 item 1: conversão em centavos inteiros (3 × R$ 1,10 = R$ 3,30, sem sobra de ponto flutuante).
+ * F5-L1: `cartTotals` (soma do carrinho do PDV antigo no navegador) saiu com o caminho antigo; o total da venda é o do
+ * servidor (`POST /api/pos/v2/sales/preview`, `computeSaleTotals`, testado no backend em centavos e meio-par).
+ */
 describe("dinheiro em centavos", () => {
   it("converte reais em centavos sem erro de ponto flutuante", () => {
     expect(toCents(1.1)).toBe(110);
@@ -9,45 +13,6 @@ describe("dinheiro em centavos", () => {
     expect(toCents(1.005)).toBe(101);
     expect(toCents(Number.NaN)).toBe(0);
     expect(fromCents(330)).toBe(3.3);
-  });
-
-  it("3 × R$ 1,10 dá exatamente R$ 3,30 e o pagamento de R$ 3,30 é suficiente", () => {
-    const t = cartTotals({
-      items: [{ unitPrice: 1.1, quantity: 3 }],
-      discount: 0,
-      payments: [{ amount: 3.3 }],
-    });
-    expect(t.subtotal).toBe(3.3);
-    expect(t.total).toBe(3.3);
-    expect(t.paid).toBe(3.3);
-    expect(t.sufficient).toBe(true);
-    expect(t.change).toBe(0);
-    expect(t.remaining).toBe(0);
-  });
-
-  it("calcula troco, desconto de item e desconto geral em centavos", () => {
-    const t = cartTotals({
-      items: [{ unitPrice: 19.9, quantity: 3, discount: 0.7 }, { unitPrice: 0.1, quantity: 7 }],
-      discount: 1.1,
-      payments: [{ amount: 50 }, { amount: 10.3 }],
-    });
-    expect(t.subtotal).toBe(59.7);
-    expect(t.total).toBe(58.6);
-    expect(t.paid).toBe(60.3);
-    expect(t.change).toBe(1.7);
-    expect(t.sufficient).toBe(true);
-  });
-
-  it("desconto negativo é tratado como zero e o total nunca fica negativo", () => {
-    expect(cartTotals({ items: [{ unitPrice: 10, quantity: 1 }], discount: -5, payments: [] }).total).toBe(10);
-    expect(cartTotals({ items: [{ unitPrice: 10, quantity: 1 }], discount: 50, payments: [] }).total).toBe(0);
-    expect(cartTotals({ items: [{ unitPrice: 10, quantity: 1, discount: -3 }], discount: 0, payments: [] }).subtotal).toBe(10);
-  });
-
-  it("pagamento um centavo menor é insuficiente", () => {
-    const t = cartTotals({ items: [{ unitPrice: 3.3, quantity: 1 }], discount: 0, payments: [{ amount: 3.29 }] });
-    expect(t.sufficient).toBe(false);
-    expect(t.remaining).toBe(0.01);
   });
 
   it("formata em real brasileiro com vírgula", () => {

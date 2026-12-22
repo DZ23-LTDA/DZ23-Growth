@@ -53,6 +53,16 @@ describe("F3-FIX12: resumo do financeiro", () => {
     expect(summary.overdueReceivableCents).toBe(2_000n);
   });
 
+  it("T-O17-04: 'Vencido' vem só do status do servidor: aberta com vencimento no sábado 19/12 NÃO soma na segunda 21/12", () => {
+    const rows = [
+      inv({ id: "sabado", status: "aberta", dueAt: "2026-12-19", amountCents: 8_000, openCents: 8_000 }),
+      inv({ id: "servidor", status: "vencida", dueAt: "2026-12-10", amountCents: 3_000, openCents: 3_000 }),
+    ];
+    const summary = summarizeInvoices(rows, { days: 30, today: "2026-12-21" });
+    expect(summary.overdueReceivableCents).toBe(3_000n);
+    expect(summary.openReceivableCents).toBe(11_000n);
+  });
+
   it("soma em centavos inteiros (sem erro de ponto flutuante)", () => {
     const rows = Array.from({ length: 10 }, (_, index) => paid({ id: `c${index}`, amountCents: 10, amount: 0.1, paidAt: TODAY }));
     expect(sumCents(rows, (row) => row.amountCents)).toBe(100n);

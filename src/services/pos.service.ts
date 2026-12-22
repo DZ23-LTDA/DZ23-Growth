@@ -1,11 +1,30 @@
 /**
- * POS service: REST boundary for cash register, sales and cash movements.
- * Pages MUST NOT import usePosStore directly.
+ * POS service: a fila offline do caixa (IndexedDB) e a leitura das vendas antigas.
+ * F5-L1 (ADR-0008 §8): o caminho antigo em reais (abrir/fechar/reabrir caixa, vender, cancelar, sangria pela rota antiga, o
+ * painel calculado no navegador e o interruptor manual de "modo offline" com o store zustand) saiu; o caixa é a API v2.
+ *
+ * F5-D6 (ADR-0008 §2.6–§2.10): a venda sem internet vai para a fila do IndexedDB (`features/pos/offline`), com o turno e o
+ * terminal EM QUE FOI FEITA, `soldAt` do aparelho e valores em centavos e milésimos; `syncOffline` chama o executor
+ * (`sync-runner`) contra `POST /api/pos/v2/devices/:id/sales`, uma por vez, e o heartbeat leva as pendências ao servidor (a guarda
+ * do fechamento lê). O contador do painel sai da fila real. Queda detectada por falha de envio ou `navigator.onLine` falso.
  */
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
-import { makeIdempotencyKey } from "@/lib/idempotency";
-import { usePosStore } from "@/stores/posStore";
+import { useAuthStore } from "@/stores/authStore";
+import { assertCatalogFresh, saveCatalog, type CachedProduct } from "@/features/pos/offline/catalog-cache";
+import {
+  connection,
+  ensureDeviceId,
+  logoutCleanup,
+  readOfflineEnabled,
+  readShiftContext,
+  saveOfflineEnabled,
+  saveShiftContext,
+  type ShiftContext,
+} from "@/features/pos/offline/device";
+import { getPosDb } from "@/features/pos/offline/idb";
+import { createOfflineQueue, OfflineBlockedError, type QueuedSale, type QueuedSaleInput } from "@/features/pos/offline/offline-queue";
+import { runSync, type SyncOutcome, type SyncSubmitResult } from "@/features/pos/offline/sync-runner";
 import type {
   CashMovement,
   CashMovementType,
@@ -32,214 +51,171 @@ function unwrap<T>(payload: T | ApiEnvelope<T>): T {
 }
 
 
+/** Sem internet: detectado (falha de envio, `navigator.onLine`); não há interruptor manual (F5-L1). */
 function isOffline(): boolean {
-  return usePosStore.getState().offlineMode;
+  return connection.isOffline();
 }
 
-function offlineUnavailable(action: string): never {
-  throw new ApiError({
-    code: "network",
-    message: `${action} exige conexão. As vendas continuam disponíveis no modo offline.`,
-  });
+/**
+ * Empresa da sessão: os registros da fila são separados por `tenantId:companyId`.
+ * FIX-O6 G-02: falha fechada sem inquilino ou sem empresa selecionada (hidratação inicial): antes caía para o inquilino ativo, e
+ * duas empresas do mesmo inquilino dividiriam a chave `tenantId:tenantId`.
+ */
+function sessionScope(): { tenantId: string; companyId: string } {
+  const { selectedTenantId, selectedCompanyId } = useAuthStore.getState();
+  if (!selectedTenantId || !selectedCompanyId) {
+    throw new OfflineBlockedError("POS_OFFLINE_SCOPE_UNKNOWN", "Sessão sem empresa selecionada: entre de novo ou escolha a empresa antes de vender.");
+  }
+  return { tenantId: selectedTenantId, companyId: selectedCompanyId };
 }
 
-function cacheRegister(register: CashRegister | null): CashRegister | null {
-  usePosStore.setState({ register });
-  return register;
+const SYNC_TIMEOUT_MS = 8_000;
+let failedRounds = 0;
+
+async function offlineQueue() {
+  return createOfflineQueue(await getPosDb(), sessionScope());
 }
 
-function cacheSales(remote: Sale[]): Sale[] {
-  const pending = usePosStore.getState().sales.filter((sale) => !sale.synced);
-  const ids = new Set(remote.map((sale) => sale.id));
-  const merged = [...pending.filter((sale) => !ids.has(sale.id)), ...remote];
-  usePosStore.setState({ sales: merged });
-  return merged;
+/** Envio de uma venda da fila (tempo esgotado em 8 s; sem reenvio automático do cliente HTTP: quem tenta de novo é o executor). */
+async function submitQueued(sale: QueuedSale): Promise<SyncSubmitResult> {
+  const body = {
+    deviceId: sale.deviceId, clientSaleId: sale.clientSaleId, terminalId: sale.terminalId, shiftId: sale.shiftId,
+    ...(sale.clientId ? { clientId: sale.clientId } : {}), ...(sale.vendor ? { vendor: sale.vendor } : {}),
+    ...(sale.observations ? { observations: sale.observations } : {}),
+    items: sale.items.map((item) => ({ productId: item.productId, qtyMilli: item.qtyMilli, unitPriceCents: item.unitPriceCents, discountCents: item.discountCents, name: item.name })),
+    discountCents: sale.discountCents, payments: sale.payments, changeCents: sale.changeCents, offline: { soldAt: sale.soldAt },
+  };
+  try {
+    const response = unwrap<{ result: SyncSubmitResult }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(sale.deviceId)}/sales`, body, {
+      timeoutMs: SYNC_TIMEOUT_MS, retry: false,
+    }));
+    connection.markUp();
+    return response.result;
+  } catch (error) {
+    const failure = ApiError.from(error, { code: "network" });
+    if (failure.isTransient) connection.markDown();
+    throw failure;
+  }
 }
 
-function cacheMovements(movements: CashMovement[]): CashMovement[] {
-  usePosStore.setState({ movements });
-  return movements;
-}
-
-function expectedCashFor(register: CashRegister, sales: Sale[], movements: CashMovement[]) {
-  let total = register.initialAmount;
-
-  for (const sale of sales) {
-    if (sale.registerId !== register.id || sale.status !== "concluida") continue;
-    for (const payment of sale.payments) {
-      if (payment.method === "dinheiro") total += payment.amount;
+const offline = {
+  async deviceId(): Promise<string> {
+    return ensureDeviceId(await getPosDb());
+  },
+  /** O caixa novo (D7) guarda o turno aberto enquanto há internet: a venda offline entra NESTE turno. */
+  async rememberShift(context: ShiftContext): Promise<void> {
+    await saveShiftContext(await getPosDb(), sessionScope(), context);
+  },
+  /** Catálogo vendável em cache (vence em 12 h). */
+  async saveCatalog(products: readonly CachedProduct[]): Promise<void> {
+    await saveCatalog(await getPosDb(), sessionScope(), products);
+  },
+  /** Grava a venda na fila (só dinheiro e Pix; catálogo em dia; limites de 500 vendas / 24 h). */
+  async enqueue(sale: Omit<QueuedSaleInput, "deviceId" | "terminalId" | "shiftId" | "operatorUserId" | "soldAt"> & { soldAt?: string }): Promise<QueuedSale> {
+    const db = await getPosDb();
+    const scope = sessionScope();
+    // FIX-O6 G-01: só vende offline com a confirmação do servidor (`true` gravado pelo heartbeat). Aparelho que nunca recebeu a
+    // configuração (novo, IndexedDB limpo, primeira sessão) falha fechado: a venda nasce desligada (PEND-81, ADR-0008 §2.7).
+    const enabled = await readOfflineEnabled(db, scope);
+    if (enabled === false) {
+      throw new OfflineBlockedError("POS_OFFLINE_DISABLED", "Sem internet: a venda offline está desligada nesta empresa. A venda não foi gravada; o carrinho continua na tela.");
     }
-  }
-
-  for (const movement of movements) {
-    if (movement.registerId !== register.id) continue;
-    total += movement.type === "suprimento" ? movement.amount : -movement.amount;
-  }
-
-  return Number(total.toFixed(2));
-}
+    if (enabled !== true) {
+      throw new OfflineBlockedError("POS_OFFLINE_DISABLED", "Sem internet: a venda offline ainda não foi confirmada para esta empresa; conecte para atualizar. A venda não foi gravada; o carrinho continua na tela.");
+    }
+    const shift = await readShiftContext(db, scope);
+    if (!shift) {
+      throw new OfflineBlockedError("POS_OFFLINE_SHIFT_UNKNOWN", "Sem internet e sem o turno guardado neste aparelho: abra o caixa com internet antes de vender offline.");
+    }
+    await assertCatalogFresh(db, scope);
+    const deviceId = await ensureDeviceId(db);
+    return createOfflineQueue(db, scope).enqueue({
+      ...sale, deviceId, terminalId: shift.terminalId, shiftId: shift.shiftId, operatorUserId: shift.operatorUserId,
+      soldAt: sale.soldAt ?? new Date().toISOString(),
+    });
+  },
+  async list(): Promise<QueuedSale[]> {
+    return (await offlineQueue()).list();
+  },
+  /** Selo e painel "Pendências do caixa": da fila real. */
+  async summary() {
+    const db = await getPosDb();
+    const scope = sessionScope();
+    const queue = createOfflineQueue(db, scope);
+    const [count, limits, foreign, shift] = await Promise.all([queue.count(), queue.limits(), queue.foreignCount(), readShiftContext(db, scope)]);
+    // FIX-O13C (R2-B-01): o turno guardado, para a tela dizer qual recusa local segura o fechamento (só a do turno dela).
+    return { ...count, limits, foreign, offline: isOffline(), shiftId: shift?.shiftId ?? null };
+  },
+  /** Heartbeat (a cada 60 s, ao reconectar e ao fim da rodada): pendências e a venda mais antiga para a guarda do fechamento. */
+  async heartbeat(): Promise<{ offlineSalesEnabled: boolean } | null> {
+    const db = await getPosDb();
+    const scope = sessionScope();
+    const shift = await readShiftContext(db, scope);
+    if (!shift) return null;
+    const deviceId = await ensureDeviceId(db);
+    const queue = createOfflineQueue(db, scope);
+    const { pending, oldestSoldAt: oldestUnsent } = await queue.count();
+    // FIX-O10B (B-03): a venda recusada só aqui (o servidor não guardou) também segura o fechamento do turno.
+    // FIX-O13C (R2-B-01): só do turno em que foi feita (o guardado agora); a de turno anterior não prende os turnos seguintes.
+    const local = await queue.unsyncedRejected(shift.shiftId);
+    const oldestSoldAt = [oldestUnsent, local.oldestSoldAt].filter((value): value is string => value !== null).sort()[0] ?? null;
+    const response = unwrap<{ offlineSalesEnabled: boolean }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(deviceId)}/heartbeat`, {
+      terminalId: shift.terminalId, pendingCount: pending + local.count, oldestSoldAt,
+    }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false }));
+    connection.markUp();
+    await saveOfflineEnabled(db, scope, response.offlineSalesEnabled === true);
+    return response;
+  },
+  /** Registra o aparelho no terminal do turno guardado (idempotente; só com a venda offline ligada). */
+  async registerDevice(): Promise<void> {
+    const db = await getPosDb();
+    const shift = await readShiftContext(db, sessionScope());
+    if (!shift) return;
+    await api.post("/api/pos/v2/devices", { deviceId: await ensureDeviceId(db), terminalId: shift.terminalId }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false });
+    connection.markUp();
+  },
+  /** "Sair": apaga catálogo e estado (menos o deviceId) e mantém a fila com venda não aceita. */
+  async logout(): Promise<{ unsent: number; warning: string | null }> {
+    return logoutCleanup(await getPosDb());
+  },
+};
 
 export const posService = {
-  async getRegister() {
-    if (isOffline()) return usePosStore.getState().register;
-    return cacheRegister(unwrap<CashRegister | null>(await api.get("/api/pos/register/current")));
-  },
+  /** Vendas do caminho antigo, só leitura (reais convertidos pelo servidor a partir dos centavos; aba Avançado e relatórios). */
   async getSales() {
-    if (isOffline()) return usePosStore.getState().sales;
-    return cacheSales(unwrap<Sale[]>(await api.get("/api/pos/sales")));
+    return unwrap<Sale[]>(await api.get("/api/pos/sales"));
   },
-  async getMovements() {
-    if (isOffline()) return usePosStore.getState().movements;
-    return cacheMovements(unwrap<CashMovement[]>(await api.get("/api/pos/cash-movements")));
-  },
-  async getOfflineMode() {
-    return usePosStore.getState().offlineMode;
-  },
-  async setOfflineMode(value: boolean) {
-    if (!value) await posService.syncOffline();
-    usePosStore.getState().setOfflineMode(value);
-    return value;
-  },
-  async openRegister(operator: string, initial: number) {
-    if (isOffline()) return offlineUnavailable("Abrir o caixa");
-    return unwrap<CashRegister>(await api.post("/api/pos/registers/open", {
-      operator,
-      initialAmount: initial,
-    }));
-  },
-  async closeRegister(payload: { informedAmount: number; notes?: string }) {
-    if (isOffline()) return offlineUnavailable("Fechar o caixa");
-    const register = await posService.getRegister();
-    if (!register) return null;
-
-    return unwrap<CashRegister>(await api.post(
-      `/api/pos/registers/${encodeURIComponent(register.id)}/close`,
-      payload,
-    ));
-  },
-  async reopenRegister() {
-    if (isOffline()) return offlineUnavailable("Reabrir o caixa");
-    const register = await posService.getRegister();
-    if (!register) return null;
-
-    return unwrap<CashRegister>(await api.post(
-      `/api/pos/registers/${encodeURIComponent(register.id)}/reopen`,
-    ));
-  },
-  async getExpectedCash() {
-    const register = await posService.getRegister();
-    if (!register) return 0;
-
-    const [sales, movements] = await Promise.all([
-      posService.getSales(),
-      posService.getMovements(),
-    ]);
-
-    return expectedCashFor(register, sales, movements);
-  },
-  async registerCashMovement(input: {
-    type: CashMovementType;
-    amount: number;
-    reason?: string;
-    operator: string;
-  }, options: { idempotencyKey?: string } = {}) {
-    if (isOffline()) return offlineUnavailable("Registrar sangria ou suprimento");
-    // F2-FIX5: chave estável por diálogo aberto. `retry: false` porque o servidor ainda não
-    // deduplica movimentos por essa chave; um reenvio automático do cliente HTTP lançaria em dobro.
-    return unwrap<CashMovement>(await api.post("/api/pos/cash-movements", input, {
-      idempotencyKey: options.idempotencyKey ?? makeIdempotencyKey("cash"),
-      retry: false,
-    }));
-  },
-  async finalizeSale(payload: {
-    items: SaleItem[];
-    payments: SalePayment[];
-    discount: number;
-    subtotal: number;
-    total: number;
-    clientId?: string;
-    vendor?: string;
-    observations?: string;
-  }, options: { idempotencyKey?: string } = {}) {
-    if (isOffline()) {
-      const sale = usePosStore.getState().recordSale(payload);
-      if (!sale) return offlineUnavailable("Registrar a venda");
-      return sale;
-    }
-    // F2-FIX5: a tela passa a chave do carrinho; uma nova tentativa reusa a mesma chave e o
-    // servidor devolve a venda já gravada em vez de duplicar estoque e financeiro.
-    return unwrap<Sale>(await api.post("/api/pos/sales/finalize", payload, {
-      idempotencyKey: options.idempotencyKey ?? makeIdempotencyKey("sale"),
-    }));
-  },
-  async cancelSale(input: { id: string; reason: string; operator: string }) {
-    if (isOffline()) return offlineUnavailable("Cancelar uma venda");
-    return unwrap<Sale>(await api.post(
-      `/api/pos/sales/${encodeURIComponent(input.id)}/cancel`,
-      { reason: input.reason, operator: input.operator },
-    ));
-  },
-  async syncOffline() {
-    const state = usePosStore.getState();
-    const pending = state.sales.filter((sale) => !sale.synced);
-    let synced = 0;
-
-    for (const sale of [...pending].reverse()) {
-      const saved = unwrap<Sale>(await api.post("/api/pos/sales/finalize", {
-        items: sale.items,
-        payments: sale.payments,
-        discount: sale.discount,
-        subtotal: sale.subtotal,
-        total: sale.total,
-        clientId: sale.clientId,
-        vendor: sale.vendor,
-        observations: sale.observations,
-      }, { idempotencyKey: `pos-offline:${sale.id}` }));
-      usePosStore.setState((current) => ({
-        sales: current.sales.map((item) => item.id === sale.id ? { ...saved, synced: true } : item),
-      }));
-      synced += 1;
-    }
-
-    return { synced, at: new Date().toISOString() };
-  },
-  async dashboard() {
-    const [register, sales, movements, offlineMode] = await Promise.all([
-      posService.getRegister(),
-      posService.getSales(),
-      posService.getMovements(),
-      posService.getOfflineMode(),
-    ]);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todays = sales.filter((sale) => new Date(sale.createdAt).getTime() >= today.getTime());
-    const concluded = todays.filter((sale) => sale.status === "concluida");
-    const totalSold = concluded.reduce((acc, sale) => acc + sale.total, 0);
-    const itemsSold = concluded.reduce(
-      (acc, sale) => acc + sale.items.reduce((itemAcc, item) => itemAcc + item.quantity, 0),
-      0,
-    );
-    const byMethod: Record<string, number> = {};
-
-    for (const sale of concluded) {
-      for (const payment of sale.payments) {
-        byMethod[payment.method] = (byMethod[payment.method] ?? 0) + payment.amount;
+  /**
+   * F5-D6: envia a fila do IndexedDB pelo executor (uma por vez, em ordem de `soldAt`; negócio marca e segue; rede para com
+   * espera crescente; 401/403 param a rodada) e manda o heartbeat no fim. Nunca lança por rede: o resultado diz onde parou.
+   */
+  async syncOffline(): Promise<SyncOutcome & { synced: number; at: string }> {
+    const queue = await offlineQueue();
+    await queue.resetSending();
+    await queue.purgeAccepted();
+    const stoppedBy = (error: unknown): SyncOutcome["stopped"] => {
+      const failure = ApiError.from(error, { code: "network" });
+      if (failure.code === "unauthorized") return "sessao";
+      if (failure.code === "forbidden") return "permissao";
+      if (failure.isTransient) connection.markDown();
+      return failure.isTransient ? "rede" : null;
+    };
+    try {
+      await offline.registerDevice();
+    } catch (error) {
+      const stopped = stoppedBy(error);
+      // Venda offline desligada ou terminal trocado: a rodada segue (o servidor recusa e GUARDA cada venda com o motivo).
+      if (stopped) {
+        failedRounds = stopped === "rede" ? failedRounds + 1 : failedRounds;
+        return { accepted: 0, pending: 0, rejected: 0, stopped, retryInMs: null, synced: 0, at: new Date().toISOString() };
       }
     }
-
-    return {
-      register,
-      salesToday: concluded.length,
-      totalSold,
-      averageTicket: concluded.length ? totalSold / concluded.length : 0,
-      itemsSold,
-      cancellations: todays.filter((sale) => sale.status === "cancelada").length,
-      byMethod,
-      pendingSync: 0,
-      offlineMode,
-      expectedCash: register ? expectedCashFor(register, sales, movements) : 0,
-    };
+    const outcome = await runSync(queue, { submit: submitQueued }, { attempt: failedRounds });
+    failedRounds = outcome.stopped === "rede" ? failedRounds + 1 : 0;
+    if (outcome.stopped === null) await offline.heartbeat().catch(() => null);
+    return { ...outcome, synced: outcome.accepted + outcome.pending + outcome.rejected, at: new Date().toISOString() };
   },
+  offline,
 };
 
 export type {

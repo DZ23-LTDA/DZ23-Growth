@@ -226,7 +226,7 @@ describeWithDatabase('F1-C4: perfis de acesso no PostgreSQL', () => {
   it('perfil da empresa B não aparece na A nem pode ser atribuído nela', async () => {
     const list = await call('dono', 'GET', '/api/access/profiles');
     expect(list.status).toBe(200);
-    expect(list.body.data.items).toHaveLength(8);
+    expect(list.body.data.items).toHaveLength(11); // F5-A1: os 11 perfis prontos da A (8 até a F4)
     const fromB = (await admin.query<{ id: string }>("SELECT id::text FROM access_profiles WHERE company_id = $1 AND preset_key = 'dono'", [companyB])).rows[0]!.id;
     expect((await call('dono', 'PUT', `/api/access/members/${users.operador}`, { profileId: fromB })).status).toBe(404);
   });

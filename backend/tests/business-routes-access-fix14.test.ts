@@ -6,6 +6,7 @@ import {
   ACCESS_TEST_MEMBER_IDS,
   ACCESS_TEST_TENANT,
   accessTestMemberData,
+  accessTestToken,
   errorCode,
   presetAllows,
   reachedService,
@@ -227,10 +228,18 @@ describe('F1-FIX14: automações, agentes, Sofia, arquivos e achados do inventá
         grants: [{ resource: 'sofia', actions: ['view'], ownOnly: false }, { resource: 'tasks', actions: ['view'], ownOnly: false }],
       };
       vi.spyOn(context.app.access, 'forRequest').mockResolvedValue(limited);
-      const filtered = await sendAs(context.app, 'admin-1', { method: 'GET', url: '/api/agent-tool-operations' });
+      // Junção O4: o pior caso do acaso, fixo — o requestId do envelope com "990" (antes vinha de randomUUID e às vezes continha).
+      const filtered = await context.app.inject({
+        method: 'GET', url: '/api/agent-tool-operations',
+        headers: { authorization: `Bearer ${await accessTestToken('admin-1')}`, 'x-request-id': 'requisicao-990-990-sintetica' },
+      });
       expect(filtered.statusCode, filtered.body).toBe(200);
       expect(filtered.json().data.map((item: { toolName: string }) => item.toolName)).toEqual(['tasks.create']);
-      expect(filtered.body).not.toContain('990');
+      // O valor da cobrança não vaza em NENHUM campo da resposta; só o requestId e o carimbo de hora do envelope (que não vêm
+      // do dado e podem conter "990" por acaso) ficam fora da conferência.
+      const { requestId: _requestId, timestamp: _timestamp, ...envelope } = filtered.json() as Record<string, unknown>;
+      expect(envelope).toHaveProperty('data');
+      expect(JSON.stringify(envelope)).not.toContain('990');
     } finally {
       await context.close();
     }

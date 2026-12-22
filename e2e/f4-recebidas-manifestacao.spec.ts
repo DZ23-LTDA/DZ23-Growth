@@ -19,18 +19,19 @@ import {
   watchScreenErrors,
 } from "./helpers/f4-aceite";
 import { configureFiscal, connectSecrets } from "./helpers/f4-fiscal-setup";
+import { workerClockBeforeDeadline } from "./helpers/f4-recebidas-data";
 
 /**
  * F4-J2 passo 4 — notas recebidas, contra o simulador do open_notas_br (3 documentos SINTÉTICOS por CNPJ: NF-e de
- * fornecedor em resumo, CT-e e NFS-e tomada; prazo de manifestação da NF-e em 08/03/2027):
+ * fornecedor em resumo, CT-e e NFS-e tomada; prazo de manifestação da NF-e = emissão + 90 dias; a emissão é a de ONTEM, fixada pelo playwright.f4.config.ts — F5-J2B-FIX):
  *   "Buscar agora" traz as 3; ciência na NF-e → o XML completo chega e é baixado; "Lançar conta a pagar" com as parcelas
  *   do XML; "Operação não realizada" sem justificativa não sai (o botão de confirmar fica travado até a justificativa ter o
  *   mínimo); o alerta de prazo aparece depois da rotina `prazos-manifestacao` rodar com o relógio a 5 dias do prazo.
  */
 const SUPPLIER = "Fornecedor SINTETICO Ltda";
 const NFE_CENTS = 123_456;
-/** 5 dias antes do prazo da NF-e do simulador (08/03/2027), às 09h de Brasília: o aviso de 7 dias. */
-const ALERT_NOW = "2027-03-03T12:00:00.000Z";
+/** 5 dias antes do prazo da NF-e do simulador (emissão + 90 dias), às 09h de Brasília: o aviso de 7 dias. */
+const ALERT_NOW = workerClockBeforeDeadline(5);
 
 function receivedRows(page: Page, isMobile: boolean): Locator {
   return isMobile ? page.getByTestId("fiscal-received-mobile-list").locator("article") : page.getByTestId("fiscal-received-table").locator("tbody tr");

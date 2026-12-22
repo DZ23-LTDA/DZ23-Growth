@@ -8,7 +8,9 @@ import type { WorkspaceRecordData } from '../workspace-records/workspace-records
  * Onde cada coisa vai:
  *   - pessoas (clientes), itens do catálogo, oportunidades do funil e 2 orçamentos: domínio novo
  *     (`parties`, `catalog_items`, `crm_opportunities`, `sales_documents`), com `is_demo = true`;
- *   - tarefas e compromissos: registros genéricos (`workspace_records`, ainda não migraram).
+ *   - tarefas: registros genéricos (`workspace_records`, ainda não migraram).
+ *   - F5-L1: sem compromissos. A agenda é a tabela `appointments` (F5-E2/E6) e o JSON antigo de agenda não é mais gravado
+ *     (o banco recusa, migração 20261213001200); o compromisso de demonstração volta quando a agenda nova tiver demonstração.
  * Nenhuma venda, nenhum título a receber e nada em `contacts`/`products`/`deals` (recursos antigos).
  *
  * Regras:
@@ -16,12 +18,12 @@ import type { WorkspaceRecordData } from '../workspace-records/workspace-records
  *   - e-mails só do domínio reservado `example.com` (RFC 2606: nunca entrega para ninguém);
  *   - dinheiro em centavos inteiros; oportunidade e orçamento apontam pessoa e item da própria carga
  *     por `ref` (o repositório troca pelo id gravado);
- *   - tarefas e compromissos passam em `validateWorkspaceDomainRecord` (o formulário real edita);
+ *   - tarefas passam em `validateWorkspaceDomainRecord` (o formulário real edita);
  *   - a marcação `__demo`/`__demoBatchId` entra só em `markDemoFixtures`.
  */
 export const DEMO_DOMAIN_RESOURCES = ['parties', 'catalog_items', 'crm_opportunities', 'sales_quotes'] as const;
-export const DEMO_WORKSPACE_RESOURCES = ['tasks', 'calendar'] as const;
-export const DEMO_RESOURCES = ['parties', 'catalog_items', 'tasks', 'calendar', 'crm_opportunities', 'sales_quotes'] as const;
+export const DEMO_WORKSPACE_RESOURCES = ['tasks'] as const;
+export const DEMO_RESOURCES = ['parties', 'catalog_items', 'tasks', 'crm_opportunities', 'sales_quotes'] as const;
 export type DemoResource = (typeof DEMO_RESOURCES)[number];
 export type DemoDomainResource = (typeof DEMO_DOMAIN_RESOURCES)[number];
 export type DemoWorkspaceResource = (typeof DEMO_WORKSPACE_RESOURCES)[number];
@@ -30,7 +32,6 @@ export const DEMO_COUNTS: Readonly<Record<DemoResource, number>> = Object.freeze
   parties: 5,
   catalog_items: 5,
   tasks: 3,
-  calendar: 2,
   crm_opportunities: 3,
   sales_quotes: 2,
 });
@@ -79,13 +80,6 @@ const CATALOG: Readonly<Record<BusinessBranch, readonly CatalogItem[]>> = Object
 });
 
 const TASKS = ['Tarefa exemplo — Ligar para o Cliente Exemplo 1', 'Tarefa exemplo — Enviar proposta', 'Tarefa exemplo — Conferir pedidos da semana'];
-
-const EVENTS: Readonly<Record<BusinessBranch, readonly [string, 'reuniao' | 'visita' | 'servico'][]>> = Object.freeze({
-  comercio: [['Compromisso exemplo — Receber fornecedor', 'reuniao'], ['Compromisso exemplo — Entrega para Cliente Exemplo 2', 'visita']],
-  servicos: [['Compromisso exemplo — Atendimento do Cliente Exemplo 1', 'servico'], ['Compromisso exemplo — Visita ao Cliente Exemplo 3', 'visita']],
-  industria: [['Compromisso exemplo — Reunião de produção', 'reuniao'], ['Compromisso exemplo — Visita do Cliente Exemplo 2', 'visita']],
-  misto: [['Compromisso exemplo — Instalação no Cliente Exemplo 1', 'servico'], ['Compromisso exemplo — Reunião com fornecedor', 'reuniao']],
-});
 
 /** Oportunidades nas três primeiras etapas abertas do funil padrão (Novo lead, Qualificado, Proposta). */
 const OPPORTUNITIES: readonly { stagePosition: number; valueCents: number }[] = [
@@ -152,23 +146,6 @@ export function demoFixturesFor(branch: BusinessBranch | undefined, now: Date): 
     fixtures.push({
       resource: 'tasks',
       data: { title, status: 'Pendente', priority: 'Média', owner: 'Equipe Exemplo', dueAt: daysAhead(now, index + 1), source: 'manual' },
-    });
-  });
-
-  EVENTS[effective].forEach(([title, type], index) => {
-    fixtures.push({
-      resource: 'calendar',
-      data: {
-        title,
-        professional: 'Profissional Exemplo',
-        professionalId: 'exemplo-profissional',
-        startAt: daysAhead(now, index + 2),
-        durationMin: 60,
-        status: 'agendado',
-        type,
-        origin: 'manual',
-        notes: 'Compromisso de demonstração. Some ao remover a demonstração.',
-      },
     });
   });
 

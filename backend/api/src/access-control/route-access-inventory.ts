@@ -141,16 +141,16 @@ const INBOX_ROUTES: Record<string, RouteAccessDecision> = {
 };
 
 const POS_ROUTES: Record<string, RouteAccessDecision> = {
-  'GET /api/pos/register/current': deny([['pos', 'view']], 'F1-FIX13'),
+  'GET /api/pos/register/current': deny([['pos', 'view']], 'F1-FIX13; FIX-F5-O0: só os seus → o caixa de outro operador volta como "não há caixa aberto" (null)'),
   'POST /api/pos/registers/open': deny([['pos', 'create']], 'F1-FIX13'),
-  'POST /api/pos/registers/:id/close': deny([['pos', 'edit']], 'F1-FIX13'),
-  'POST /api/pos/registers/:id/reopen': deny([['pos', 'edit']], 'F1-FIX13'),
+  'POST /api/pos/registers/:id/close': deny([['pos', 'edit']], 'F1-FIX13; FIX-F5-O0: só os seus → só o próprio turno (403 ACCESS_OWN_ONLY)'),
+  'POST /api/pos/registers/:id/reopen': deny([['pos', 'approve']], 'FIX-F5-O0 (ADR-0008 §2.2): reabrir turno = pos.approve'),
   'GET /api/pos/sales': filter([['pos', 'view']], 'canViewAllOf(pos): sem ver todo o PDV, lista vazia (F1-FIX3)'),
-  'POST /api/pos/sales/finalize': deny([['pos', 'create']], 'F1-FIX13'),
-  'POST /api/pos/sales/:id/cancel': deny([['pos', 'edit']], 'F1-FIX13'),
+  'POST /api/pos/sales/finalize': deny([['pos', 'create']], 'F1-FIX13; FIX-F5-O0: só os seus → só no turno aberto pela pessoa (403 ACCESS_OWN_ONLY)'),
+  'POST /api/pos/sales/:id/cancel': deny([['pos', 'delete']], 'FIX-F5-O0 (ADR-0008 §2.2): cancelar venda = pos.delete; só os seus → só vendas do próprio turno'),
   'GET /api/pos/cash-movements': filter([['pos', 'view']], 'canViewAllOf(pos): sem ver todo o PDV, lista vazia (F1-FIX3)'),
-  'POST /api/pos/cash-movements': deny([['pos', 'create']], 'F1-FIX13'),
-  'GET /api/pos/integration-outbox/status': deny([['pos', 'view']], 'F1-FIX13'),
+  'POST /api/pos/cash-movements': deny([['pos', 'create']], 'F1-FIX13; FIX-F5-O0: só os seus → só no turno aberto pela pessoa (403 ACCESS_OWN_ONLY)'),
+  'GET /api/pos/integration-outbox/status': deny([['pos', 'view']], 'F1-FIX13; FIX-F5-O0: diagnóstico da empresa inteira — só os seus → 403 ACCESS_OWN_ONLY'),
   'GET /api/inventory/movements': deny([['inventory', 'view']], 'F1-FIX13'),
   'POST /api/inventory/movements': deny([['inventory', 'create']], 'F1-FIX13'),
   'GET /api/pos/advanced': filter([['pos', 'view'], ['sales', 'view']], 'cada lista (suspensas, orçamentos, devoluções, comissões, operadores) por filterByAccess'),

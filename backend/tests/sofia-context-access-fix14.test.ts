@@ -65,8 +65,11 @@ describe('F1-FIX14: contexto da Sofia cruzado com o perfil de quem pergunta', ()
   it('o acesso do chat é o de atendimento da Sofia cruzado com o perfil (nunca mais que nenhum dos dois)', () => {
     expect(viewable(sofiaChatContextAccess('dono-1', presetAccess('dono')))).toEqual(viewable(SOFIA_CONTEXT_ACCESS));
     // Financeiro: dos recursos de atendimento, só clientes. Vendas "só as suas" ficam fora (falha fechada).
-    expect(viewable(sofiaChatContextAccess('financeiro-1', presetAccess('financeiro')))).toEqual(['customers']);
-    expect(viewable(sofiaChatContextAccess('vendedor-1', presetAccess('vendedor')))).toEqual(['calendar', 'customers', 'inbox', 'products', 'tasks']);
+    // F5-A1: o financeiro passou a ver o estoque (que é recurso de atendimento da Sofia).
+    expect(viewable(sofiaChatContextAccess('financeiro-1', presetAccess('financeiro')))).toEqual(['customers', 'inventory']);
+    // F5-A1: a agenda do vendedor passou a ser "só os seus" e fica fora pela mesma regra (falha fechada); o estoque (ver)
+    // entrou.
+    expect(viewable(sofiaChatContextAccess('vendedor-1', presetAccess('vendedor')))).toEqual(['customers', 'inbox', 'inventory', 'products', 'tasks']);
     // Nunca vira dono, nem ganha recurso fora do acesso de atendimento (financeiro, contratos).
     const owner = sofiaChatContextAccess('dono-1', presetAccess('dono'));
     expect(owner.isOwner).toBe(false);

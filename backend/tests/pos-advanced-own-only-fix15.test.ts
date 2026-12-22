@@ -10,6 +10,7 @@ import { POS_QUOTE_PRODUCT_ID, posQuotesDomain } from './helpers/pos-quotes-doma
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
+import type { PosSale } from '../api/src/pos/index.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
 import type { WorkspaceRecordData } from '../api/src/workspace-records/index.js';
 
@@ -138,7 +139,9 @@ describe('F1-FIX15 item 1: PDV avançado decide com o registro (só os seus)', (
     const context = await appWithRecords();
     contexts.push(context);
     const saleId = randomUUID();
-    vi.spyOn(context.app.pos, 'listSales').mockResolvedValue([{ id: saleId, status: 'concluida' }] as never);
+    // FIX-F5-O4c (M1): a conversão busca a venda concluída pelo id (`findSale`), não mais pela lista inteira do caixa.
+    const sale: PosSale = { id: saleId, registerId: randomUUID(), items: [], discount: 0, subtotal: 10, total: 10, payments: [], createdAt: '2026-12-14T10:00:00.000Z', status: 'concluida', synced: true };
+    vi.spyOn(context.app.pos, 'findSale').mockImplementation(async (_scope, id) => (id === saleId ? sale : undefined));
     const created = await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', quotePayload('orcamento-vendedor-1'));
     expect(created.statusCode, created.body).toBe(200);
     const quoteId = created.json().data.id as string;

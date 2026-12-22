@@ -121,7 +121,7 @@ describe('PosFinanceLedgerService', () => {
     expect(reversal.params).toEqual(expect.arrayContaining([
       '55555555-5555-4555-8555-555555555555',
       'pos_reversal',
-      -75.5,
+      -7550, // F5-L1: grava só amount_cents (a coluna em reais é só leitura); -R$ 75,50 = -7550 centavos
       'sale:reversed',
     ]));
   });

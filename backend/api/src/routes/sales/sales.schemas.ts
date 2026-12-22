@@ -181,7 +181,12 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
   } as const;
 }
 
-const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
+/**
+ * FIX-O10A (M-02): `items[].costCents` (custo cadastrado do catálogo copiado na venda) só sai para quem vê o custo do catálogo
+ * (dono, R-F5-08 — a leitura do financeiro só sem "só os seus", R-F5-20 — ou products.edit); para os outros o servidor omite a chave.
+ */
+export const SALES_ITEM_COST_NOTE = 'Custo do item (items[].costCents) só para quem vê custo (dono, estoque: editar, compras: ver, leitura do financeiro sem "só os seus" ou produtos: editar); para os outros a chave não vem.';
+const ok = (description: string) => ({ description: `${description}. ${SALES_ITEM_COST_NOTE}`, type: 'object', additionalProperties: true } as const);
 
 const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'SALES_INVALID', 'SALES_PATCH_EMPTY'], 'Pedido inválido: campo fora do formato ou nada para alterar');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');

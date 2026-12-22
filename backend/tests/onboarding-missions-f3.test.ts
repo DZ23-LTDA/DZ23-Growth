@@ -47,8 +47,8 @@ describe('missões do financeiro (F3-I8)', () => {
       expect(MISSION_IDS, id).toContain(id);
       expect(isMissionId(id), id).toBe(true);
     }
-    // F4-PEND-SRV (I7): + emissao_notas (vale a partir da F4).
-    expect(MISSION_IDS).toHaveLength(16);
+    // F4-PEND-SRV (I7): + emissao_notas (vale a partir da F4). F5-H3: + as quatro missões da F5 (depósito, entrada de compra, turno e OS).
+    expect(MISSION_IDS).toHaveLength(20);
   });
 
   it('valem a partir da F3; as da F1 e da F2 não mudam de fase', () => {
@@ -58,8 +58,8 @@ describe('missões do financeiro (F3-I8)', () => {
     expect(MISSION_AVAILABLE_FROM.empresa).toBe('F1');
   });
 
-  it('F4-J1: a fase atual das missões é F4 (as do financeiro, da F3, continuam valendo)', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F4');
+  it('F5-J1: a fase atual das missões é F5 (as do financeiro, da F3, continuam valendo)', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F5');
   });
 
   it('na fase F2 (antes da virada) nenhuma das quatro aparece, em nenhum ramo; na fase atual (F3) todas aparecem', () => {

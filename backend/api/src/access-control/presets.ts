@@ -33,6 +33,25 @@ import {
  * - fiscal_setup: view; edit muda configuração e regras; approve liga produção e emissão automática
  *   (com confirmação vinculada);
  * - fiscal_received: view; edit manifesta e dá ciência; create lança a conta a pagar sugerida.
+ *
+ * F5-A1 — significado das ações em compras, estoque, caixa, agenda e OS (vale para todas as tarefas da
+ * F5); a 20261213000100 grava, cria os presets operador_caixa, tecnico e estoquista e recria a função:
+ * - purchases: view cotações, pedidos, recebimentos; create cria cotação, pedido, recebimento e entrada
+ *   por XML; edit muda rascunho e registra conferência; delete cancela pedido/recebimento em rascunho;
+ *   approve aprova pedido (alçada), aceita divergência de conferência e devolve compra;
+ * - inventory: view saldos, movimentos, lotes, indicadores; create movimento manual, transferência,
+ *   reserva manual, ordem de produção; edit depósitos, lotes, ficha técnica, mínimo/máximo, contagem;
+ *   delete cancela reserva e produção em rascunho; approve aprova inventário (ajuste) e libera bloqueio;
+ * - pos: view caixa e vendas; create vende, abre turno, sangria/suprimento; edit fecha turno; delete
+ *   cancela venda; approve reabre turno, aceita divergência, força fechamento com pendência offline,
+ *   configura terminais e liga a venda offline; ownOnly = vendas e turnos do próprio operador;
+ * - calendar: agendamentos; ownOnly = os do próprio profissional;
+ * - service_orders: view; create abre OS; edit executa (checklist, fotos, apontamento, peças, aceite);
+ *   delete cancela; approve fatura; ownOnly = OS em que a pessoa é o técnico OU o vendedor.
+ *
+ * F5-J2-FIX: a 20261213001300 dá products [view] ao operador de caixa, ao técnico e ao estoquista (leitor do Caixa,
+ * serviço de mão de obra da OS, nome do produto na contagem e na conferência) e recria a função de provisionamento com a
+ * matriz inteira.
  */
 export type PresetProfile = {
   readonly name: string;
@@ -46,6 +65,7 @@ const VIEW_CREATE: readonly AccessAction[] = ['view', 'create'];
 const VIEW: readonly AccessAction[] = ['view'];
 const VIEW_APPROVE: readonly AccessAction[] = ['view', 'approve'];
 const VIEW_EDIT: readonly AccessAction[] = ['view', 'edit'];
+const VIEW_CREATE_EDIT_DELETE: readonly AccessAction[] = ['view', 'create', 'edit', 'delete'];
 
 type GrantSpec = readonly [AccessResource, readonly AccessAction[], ownOnly?: boolean];
 
@@ -77,7 +97,8 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['finance_payables', ALL],
     ['bank_accounts', ALL],
     ['customers', VIEW_CREATE_EDIT],
-    ['purchases', VIEW],
+    // F5-A1: aprova pedido de compra (alçada), aceita divergência e devolve compra; não cria compra.
+    ['purchases', VIEW_APPROVE],
     // F4-A1: emite, corrige e reconsulta; não cancela nem inutiliza.
     ['fiscal', VIEW_CREATE_EDIT],
     ['reports', VIEW],
@@ -95,6 +116,10 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     // F4-A1: vê as configurações fiscais; manifesta e lança as notas recebidas.
     ['fiscal_setup', VIEW],
     ['fiscal_received', VIEW_CREATE_EDIT],
+    // F5-A1: vê estoque e caixa; fatura a OS (approve), sem abrir nem executar.
+    ['inventory', VIEW],
+    ['pos', VIEW],
+    ['service_orders', VIEW_APPROVE],
   ]),
   vendedor: preset('Vendedor', false, [
     ['customers', VIEW_CREATE_EDIT],
@@ -102,7 +127,8 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['sales', VIEW_CREATE_EDIT, true],
     ['inbox', VIEW_CREATE],
     ['tasks', VIEW_CREATE_EDIT],
-    ['calendar', VIEW_CREATE_EDIT],
+    // F5-A1 (R-F5-05): agenda só os próprios agendamentos; mantém o Editar da F4 (remarca e cancela os seus).
+    ['calendar', VIEW_CREATE_EDIT, true],
     // F2-A2: comissões só as suas. F2-FIX18 (decisão do coordenador; plano J2): sem credit_checks — vê
     // só a situação de crédito da pessoa (creditStatus, com customers.view), sem pontuação nem histórico.
     ['commissions', VIEW, true],
@@ -111,10 +137,17 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['charges', VIEW_CREATE, true],
     // F4-A1: vê as notas das próprias vendas, sem emitir.
     ['fiscal', VIEW, true],
+    // F5-A1: vende no caixa (só as próprias vendas), vê o estoque e abre OS (só as suas). R-F5-06: também fecha o
+    // PRÓPRIO turno (edit, só os seus), como o operador de caixa — senão abriria um turno que não consegue fechar.
+    ['pos', VIEW_CREATE_EDIT, true],
+    ['inventory', VIEW],
+    ['service_orders', VIEW_CREATE, true],
   ]),
   comprador: preset('Comprador', false, [
-    ['purchases', VIEW_CREATE_EDIT],
+    // F5-A1: cria, edita e cancela rascunho de cotação, pedido e recebimento; não aprova (alçada).
+    ['purchases', VIEW_CREATE_EDIT_DELETE],
     ['products', VIEW_CREATE_EDIT],
+    // R-F5-05: mantém o Editar da F4 (mínimo/máximo, depósito e lote fazem parte de comprar); não aprova inventário.
     ['inventory', VIEW_CREATE_EDIT],
     ['customers', VIEW_CREATE_EDIT],
     ['finance_payables', VIEW_CREATE],
@@ -127,10 +160,13 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     ['inbox', VIEW_CREATE_EDIT],
     ['customers', VIEW_CREATE_EDIT],
     ['tasks', VIEW_CREATE_EDIT],
+    // R-F5-05: marca, remarca e cancela agendamentos (como na F4).
     ['calendar', VIEW_CREATE_EDIT],
     ['sales', VIEW],
     // F2-A2: recebe e registra pedidos do titular (LGPD).
     ['privacy_requests', VIEW_CREATE],
+    // F5-A1: vê as OS (para informar o cliente).
+    ['service_orders', VIEW],
   ]),
   contador: preset('Contador', false, [
     ['finance_receivables', VIEW],
@@ -153,13 +189,44 @@ export const PRESET_PROFILES: Readonly<Record<PresetProfileKey, PresetProfile>> 
     // F4-A1: edita as regras fiscais (sem approve: não liga produção nem emissão automática) e manifesta.
     ['fiscal_setup', VIEW_EDIT],
     ['fiscal_received', VIEW_EDIT],
+    // F5-A1: vê estoque, caixa e OS.
+    ['inventory', VIEW],
+    ['pos', VIEW],
+    ['service_orders', VIEW],
   ]),
   // Ver tudo, menos configurações, usuários, auditoria e, da F2, consulta de crédito (dado sensível e
   // pago) e pedidos de privacidade (dados do titular); da F3, pagamentos em lote e configurações do
-  // financeiro; da F4, configurações fiscais.
+  // financeiro; da F4, configurações fiscais. Da F5 vê tudo (compras, estoque, caixa, agenda e OS).
   somente_leitura: preset('Somente leitura', false, ACCESS_RESOURCES
     .filter((resource) => !READ_ONLY_EXCLUDED.has(resource))
     .map((resource): GrantSpec => [resource, VIEW])),
+  // F5-A1: presets novos. Caixa vende, abre e fecha o PRÓPRIO turno (sem reabrir, cancelar venda nem aceitar
+  // divergência) e consulta o estoque.
+  operador_caixa: preset('Operador de caixa', false, [
+    ['pos', VIEW_CREATE_EDIT, true],
+    ['inventory', VIEW],
+    // F5-J2-FIX: vê o catálogo (só ver, como o vendedor) — o Caixa só mostra o leitor de código e a busca de produto
+    // com products.view; sem isso o operador não vendia pelo leitor. A 20261213001300 grava.
+    ['products', VIEW],
+  ]),
+  // Técnico executa só as OS e os agendamentos em que é o profissional (sem abrir, cancelar nem faturar).
+  tecnico: preset('Técnico', false, [
+    ['calendar', VIEW_EDIT, true],
+    ['inventory', VIEW],
+    ['service_orders', VIEW_EDIT, true],
+    // F5-J2-FIX: vê o catálogo (só ver, como o vendedor) — o serviço de mão de obra da OS vem de
+    // GET /api/catalog/items, que exige products.view; sem isso o técnico não apontava a mão de obra.
+    ['products', VIEW],
+  ]),
+  // Estoquista mantém o estoque (movimento, depósito, lote, contagem) e recebe compra; não aprova inventário
+  // nem pedido.
+  estoquista: preset('Estoquista', false, [
+    ['inventory', VIEW_CREATE_EDIT],
+    ['purchases', VIEW_CREATE_EDIT],
+    // F5-J2-FIX: vê o catálogo (só ver, como o vendedor) — sem isso a contagem de inventário e a conferência do
+    // recebimento mostravam todo item como "Produto", sem o nome.
+    ['products', VIEW],
+  ]),
 });
 
 /**

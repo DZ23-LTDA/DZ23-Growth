@@ -21,7 +21,7 @@ import '../api/src/plugins/auth.js';
 
 /*
  * F2-H1 no Postgres real (banco descartável dz23_f2_h1), como dz23_app:
- *   - o dono cria a empresa no inquilino da sessão: empresa, 8 perfis prontos, vínculo de dono com o
+ *   - o dono cria a empresa no inquilino da sessão: empresa, 11 perfis prontos, vínculo de dono com o
  *     perfil "dono", configurações, workspace, plano operacional e o evento company.create na
  *     empresa nova, tudo na mesma transação;
  *   - a mesma chave (inclusive em pedidos simultâneos) devolve a mesma empresa;
@@ -144,7 +144,7 @@ describeWithDatabase('F2-H1: adicionar empresa no PostgreSQL', () => {
     expect(await companyCount()).toBe(1);
   });
 
-  it('dono cria: empresa, 8 perfis, vínculo de dono, configurações, workspace, plano e evento', async () => {
+  it('dono cria: empresa, 11 perfis, vínculo de dono, configurações, workspace, plano e evento', async () => {
     const response = await create(server, 'dono', nova);
     expect(response.status, JSON.stringify(response.body)).toBe(201);
     created = response.body.data.companyId as string;

@@ -5,6 +5,7 @@ import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 import { FinanceLedgerService, financeDocumentIdFor } from '../../finance/ledger/ledger.service.js';
 import { CTE_XML_ROOTS, NFE_XML_ROOTS, NFSE_XML_ROOTS, tryParseFiscalXmlTree } from '../archive/xml-inspector.js';
 import { generatesFinancialEffect } from '../issuance/financial-effects.js';
+import { isOpenManualReceiptDbError } from '../../purchases/payables/open-manual-receipts.js';
 
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
@@ -71,6 +72,12 @@ export interface ReceivedPayableBackend<Tx = unknown> {
   dda: { candidates(tx: Tx, scope: PayableScope, input: { beneficiaryDocument: string }): Promise<ReceivedDdaCandidate[]> };
   /** O razão da F3 (a trilha vem do contexto da requisição). */
   ledger: Omit<FinanceLedgerServiceDeps<Tx>, 'audit'>;
+  /**
+   * FIX-O10B (M-03): quantos recebimentos manuais em aberto (confirmados, sem nota, do fornecedor emitente) JÁ têm conta a pagar
+   * ("compra"). Com algum, a conta da nota seria a segunda conta da mesma compra: a nota se liga ao recebimento em Compras.
+   * JUNCAO-O11 (triagem O10, T6): obrigatório no contrato (antes opcional, e um dublê sem o método passava sem a regra).
+   */
+  openManualReceiptsWithPayable(tx: Tx, scope: PayableScope, receivedId: string): Promise<number>;
 }
 
 export type PayableScope = { tenantId: string; companyId: string };
@@ -128,6 +135,11 @@ const ERRORS = {
     message: 'Nota de homologação (teste junto à SEFAZ, sem valor fiscal) não vira conta a pagar. Lance a conta pela nota de produção ou à mão em Contas a pagar.',
   },
   FISCAL_RECEIVED_PAYABLE_INVALID: { status: 422, message: 'Dados da conta a pagar inválidos: confira a categoria, os vencimentos e se as parcelas somam o valor da nota.' },
+  FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT: {
+    status: 409,
+    message: 'Este fornecedor tem recebimento de compra lançado à mão, sem nota ligada, que já gerou conta a pagar: lançar a conta desta nota duplicaria a dívida. '
+      + 'Ligue a nota ao recebimento em Compras → Notas para dar entrada (a nota passa a usar a conta que já existe) ou, se for outra compra, peça a quem aprova compras para registrar isso.',
+  },
   PAYABLE_TOTAL_MISMATCH: {
     status: 422,
     message: 'As duplicatas do XML somam diferente do total da nota. Confira descontos e retenções na fatura; para lançar mesmo assim, confirme a '
@@ -241,12 +253,17 @@ export class ReceivedPayableService<Tx = unknown> {
     const input = checkedInput(raw);
     const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     const { backend } = this.deps;
-    return backend.transaction(scope, async (tx) => {
+    return backend.transaction<CreatedPayable>(scope, async (tx) => {
       const received = await this.received(tx, scope, receivedId, true);
       if (received.providerStatus !== 'autorizada' || BLOCKED_MANIFESTATIONS.has(received.manifestationStatus) || received.totalCents === null || received.totalCents <= 0) {
         throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_NOT_ALLOWED', { providerStatus: received.providerStatus, manifestationStatus: received.manifestationStatus });
       }
       if (!generatesFinancialEffect(received.environment)) throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_HOMOLOGATION', { environment: received.environment });
+      // FIX-O10B (M-03): recebimento manual em aberto com conta → a conta da nota seria a segunda da mesma compra.
+      const openWithPayable = await backend.openManualReceiptsWithPayable(tx, scope, received.id);
+      if (openWithPayable > 0 && !received.payableDocumentId) {
+        throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT', { openManualReceipts: openWithPayable, linkScreen: '/dashboard/compras?aba=notas' });
+      }
       const noteTotalCents = received.totalCents;
       const ledgerKey = `fiscal-recebida:${received.id}:${input.idempotencyKey}`;
       const expectedId = financeDocumentIdFor(scope, ledgerKey);
@@ -293,6 +310,10 @@ export class ReceivedPayableService<Tx = unknown> {
         },
         supplier: { partyId, created },
       };
+    }).catch((error: unknown) => {
+      // FIX-O10B: a recusa do gatilho do banco (corrida que escapou da conferência acima) vira o mesmo 409.
+      if (isOpenManualReceiptDbError(error)) throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT', { linkScreen: '/dashboard/compras?aba=notas' });
+      throw error;
     });
   }
 
@@ -310,6 +331,9 @@ export class ReceivedPayableService<Tx = unknown> {
     if (!xml) warnings.push('O XML completo ainda não foi guardado: a sugestão usa uma parcela pelo valor da nota.');
     if (!parsed.valid) warnings.push('As duplicatas do XML estão fora do leiaute: a sugestão usa uma parcela pelo valor da nota.');
     if (!generatesFinancialEffect(received.environment)) warnings.push('Nota de homologação (teste, sem valor fiscal): ela não vira conta a pagar.');
+    if (!received.payableDocumentId && (await this.deps.backend.openManualReceiptsWithPayable(tx, scope, received.id)) > 0) {
+      warnings.push('Este fornecedor tem recebimento lançado à mão, sem nota, que já gerou conta a pagar: ligue a nota a ele em Compras → Notas para dar entrada em vez de lançar outra conta.');
+    }
     const fromXml = parsed.valid && parsed.installments.length > 0;
     const installments = fromXml ? parsed.installments : [{ number: '1', dueDate: competenceDate, amountCents: received.totalCents ?? 0 }];
     const totalCents = installments.reduce((sum, row) => sum + row.amountCents, 0);

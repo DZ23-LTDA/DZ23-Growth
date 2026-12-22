@@ -10,3 +10,20 @@ export const homeKeys = {
   cashFlow: (companyId: string, params: CashFlowParams) => ["home-finance", companyId, "cash-flow", params] as const,
   overdue: (companyId: string) => ["home-finance", companyId, "overdue"] as const,
 };
+
+/**
+ * F5-H3: leituras de estoque, compras, caixa e OS do Início e do sino. Mesma regra: a empresa na 2ª posição, para trocar de empresa
+ * nunca mostrar o cache da anterior. O dia entra na chave das leituras que dependem dele.
+ */
+export const operationsKeys = {
+  all: (companyId: string) => ["home-operations", companyId] as const,
+  belowMinimum: (companyId: string) => ["home-operations", companyId, "below-minimum"] as const,
+  expiry: (companyId: string) => ["home-operations", companyId, "expiry"] as const,
+  purchaseCounters: (companyId: string) => ["home-operations", companyId, "purchase-counters"] as const,
+  enterableNotes: (companyId: string) => ["home-operations", companyId, "enterable-notes"] as const,
+  staleNotes: (companyId: string, to: string) => ["home-operations", companyId, "stale-notes", to] as const,
+  costAlerts: (companyId: string) => ["home-operations", companyId, "cost-alerts"] as const,
+  pos: (companyId: string) => ["home-operations", companyId, "pos"] as const,
+  serviceOrdersToday: (companyId: string, day: string) => ["home-operations", companyId, "os-today", day] as const,
+  serviceOrderCounts: (companyId: string) => ["home-operations", companyId, "os-counts"] as const,
+};

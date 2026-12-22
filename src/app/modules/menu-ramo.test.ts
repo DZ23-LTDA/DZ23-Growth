@@ -15,7 +15,7 @@ const MENU_PRINCIPAL: Record<BranchProfileKey, ModuleId[]> = {
     "atendimento", "clientes", "comissoes", "relatorios", "sofia", "configuracoes",
   ],
   servicos: [
-    "inicio", "agenda", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas",
+    "inicio", "agenda", "ordens-servico", "atendimento", "clientes", "vendas", "funil", "financeiro", "cobrancas", "fluxo-dre", "notas",
     "tarefas", "documentos", "relatorios", "sofia", "configuracoes",
   ],
   industria: [
@@ -23,7 +23,7 @@ const MENU_PRINCIPAL: Record<BranchProfileKey, ModuleId[]> = {
     "clientes", "relatorios", "sofia", "configuracoes",
   ],
   misto: [
-    "inicio", "vendas", "caixa", "agenda", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas",
+    "inicio", "vendas", "caixa", "agenda", "ordens-servico", "produtos", "funil", "financeiro", "cobrancas", "bancos", "notas",
     "atendimento", "clientes", "estoque", "compras", "fornecedores", "relatorios", "sofia", "configuracoes",
   ],
   // Sem ramo: só o que vale para todos.
@@ -33,6 +33,9 @@ const MENU_PRINCIPAL: Record<BranchProfileKey, ModuleId[]> = {
 const ALL_KEYS = Object.keys(MENU_PRINCIPAL) as BranchProfileKey[];
 const allIds = () => menuEntries().map((entry) => entry.id);
 const ids = (list: { entry: ModuleEntry }[]) => list.map((item) => item.entry.id);
+/** F5-J1: o menu da F4 é o de hoje sem a única entrada nova da F5, "Ordens de serviço". */
+const idsF4 = () => allIds().filter((id) => id !== "ordens-servico");
+const principalF4 = (key: BranchProfileKey) => MENU_PRINCIPAL[key].filter((id) => id !== "ordens-servico");
 
 describe("menu por ramo (decisão da dona, 08/12/2026)", () => {
   it("ALL_MENU_BRANCHES é a lista de ramos do backend", () => {
@@ -121,7 +124,7 @@ describe("menu por ramo (decisão da dona, 08/12/2026)", () => {
   it("entrada nova com ramos = todos aparece em todos os ramos e some enquanto a fase não chega", () => {
     const base = MODULE_REGISTRY.find((entry) => entry.id === "financeiro")!;
     const novo: ModuleEntry = {
-      ...base, id: "modulo_novo" as ModuleId, path: "/dashboard/modulo-novo", label: "Módulo novo", menuBranches: BUSINESS_BRANCHES, availableFrom: "F5",
+      ...base, id: "modulo_novo" as ModuleId, path: "/dashboard/modulo-novo", label: "Módulo novo", menuBranches: BUSINESS_BRANCHES, availableFrom: "F6",
     };
     const registro = [...MODULE_REGISTRY, novo];
     expect(menuEntries(registro).map((entry) => entry.id)).not.toContain("modulo_novo");
@@ -135,19 +138,19 @@ describe("menu por ramo (decisão da dona, 08/12/2026)", () => {
 });
 
 describe("F4-I7: a virada para a F4 não cria item de menu em nenhum ramo (DEC-63)", () => {
-  /** O menu como ficará com a fase F4: os mesmos itens que o registro já tem, filtrados pela fase. */
+  /** O menu como era com a fase F4: os itens do registro de hoje, filtrados pela fase (a única entrada nova da F5 é "Ordens de serviço"). */
   const naF4 = MODULE_REGISTRY.filter((entry) => entry.showInMenu && isAvailable(entry.availableFrom, "F4"));
 
   it("os itens de menu na F4 são os de hoje, e 'Notas fiscais' é o único do fiscal", () => {
-    expect(naF4.map((entry) => entry.id)).toEqual(allIds());
+    expect(naF4.map((entry) => entry.id)).toEqual(idsF4());
     expect(naF4.filter((entry) => entry.label === "Notas fiscais")).toHaveLength(1);
     expect(naF4.filter((entry) => entry.path.startsWith("/dashboard/fiscal") || entry.path.includes("/configuracoes/fiscal"))).toHaveLength(1);
   });
 
   it.each(ALL_KEYS)("ramo %s: o menu principal e o 'Mais' da F4 têm exatamente os itens combinados, nenhum a mais", (key) => {
     const { main, more } = splitMenu(naF4, BRANCH_PROFILES[key], []);
-    expect(ids(main)).toEqual(MENU_PRINCIPAL[key]);
-    expect([...ids(main), ...ids(more)].sort()).toEqual([...allIds()].sort());
+    expect(ids(main)).toEqual(principalF4(key));
+    expect([...ids(main), ...ids(more)].sort()).toEqual([...idsF4()].sort());
   });
 
   it("Reforma Tributária é aba de Notas fiscais e Configurações fiscais fica em Configurações: nenhuma das duas é item de menu", () => {
@@ -158,5 +161,43 @@ describe("F4-I7: a virada para a F4 não cria item de menu em nenhum ramo (DEC-6
     const notas = naF4.find((entry) => entry.id === "notas")!;
     expect(notas.path).toBe("/dashboard/fiscal");
     expect(naF4.find((entry) => entry.id === "configuracoes")!.path).toBe("/dashboard/configuracoes");
+  });
+});
+
+describe("F5: itens novos do menu por ramo (DEC-63)", () => {
+  it("F5-E5: 'Ordens de serviço' entra só em serviços e misto; comércio e indústria não ganham nada", () => {
+    const entry = MODULE_REGISTRY.find((item) => item.id === "ordens-servico");
+    expect(entry?.availableFrom).toBe("F5");
+    expect(entry?.section).toBe("operar");
+    expect([...(entry?.menuBranches ?? [])]).toEqual(["servicos", "misto"]);
+    const f5 = MODULE_REGISTRY.filter((item) => item.showInMenu && isAvailable(item.availableFrom, "F5"));
+    for (const key of ALL_KEYS) {
+      const main = ids(splitMenu(f5, BRANCH_PROFILES[key], []).main);
+      if (key === "servicos" || key === "misto") expect(main).toContain("ordens-servico");
+      else expect(main).not.toContain("ordens-servico");
+    }
+  });
+
+  it("F5-J1 (virada): o menu de hoje é o da F4 mais 'Ordens de serviço' em serviços e misto (logo depois da Agenda), sem item sobrando em nenhum ramo", () => {
+    const f5 = MODULE_REGISTRY.filter((item) => item.showInMenu && isAvailable(item.availableFrom, "F5"));
+    expect(f5.map((item) => item.id)).toEqual(allIds());
+    expect(allIds()).toEqual([...idsF4().slice(0, idsF4().indexOf("fornecedores") + 1), "ordens-servico", ...idsF4().slice(idsF4().indexOf("fornecedores") + 1)]);
+    for (const key of ALL_KEYS) {
+      const { main, more } = splitMenu(menuEntries(), BRANCH_PROFILES[key], []);
+      const comOs = key === "servicos" || key === "misto";
+      expect(ids(main), key).toEqual(MENU_PRINCIPAL[key]);
+      expect(MENU_PRINCIPAL[key].length, `${key}: o menu principal só cresce em um item (a OS), onde a OS é usada`).toBe(principalF4(key).length + (comOs ? 1 : 0));
+      expect([...ids(main), ...ids(more)].sort(), key).toEqual([...allIds()].sort());
+    }
+  });
+
+  it("F5-J1: Compras, Estoque e Caixa seguem no principal do comércio, Estoque e Compras no da indústria, e Agenda e OS no de serviços (DEC-63: só o que o ramo usa)", () => {
+    for (const id of ["caixa", "estoque", "compras"] as const) expect(MENU_PRINCIPAL.comercio, `comercio ${id}`).toContain(id);
+    for (const id of ["estoque", "compras"] as const) expect(MENU_PRINCIPAL.industria, `industria ${id}`).toContain(id);
+    for (const id of ["agenda", "ordens-servico"] as const) expect(MENU_PRINCIPAL.servicos, `servicos ${id}`).toContain(id);
+    // Quem não usa a tela não a carrega no principal.
+    for (const id of ["ordens-servico", "agenda", "caixa"] as const) expect(MENU_PRINCIPAL.industria, `industria ${id}`).not.toContain(id);
+    for (const id of ["ordens-servico", "agenda"] as const) expect(MENU_PRINCIPAL.comercio, `comercio ${id}`).not.toContain(id);
+    for (const id of ["caixa", "estoque", "compras"] as const) expect(MENU_PRINCIPAL.servicos, `servicos ${id}`).not.toContain(id);
   });
 });

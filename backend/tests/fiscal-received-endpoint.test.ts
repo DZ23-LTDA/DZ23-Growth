@@ -17,7 +17,7 @@ import {
 } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
 import { MemoryArchiveStorage } from './helpers/fiscal-archive-fakes.js';
-import { FakeReceivedClient, MATRIZ_CNPJ, fakeReceivedSource, receivedItem, receivedXml } from './helpers/fiscal-received-fakes.js';
+import { FakeReceivedClient, MATRIZ_CNPJ, fakeReceivedSource, receivedItem, receivedXml, supplierKey } from './helpers/fiscal-received-fakes.js';
 
 import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { AuditEvent, AuditSink } from '../api/src/audit-trail/index.js';
@@ -179,5 +179,49 @@ describe('F4-F1: rotas das notas recebidas', () => {
     const fixture = await buildFixture({ empty: true });
     expect((await fixture.send('contador-1', 'GET', '/api/fiscal/v2/received')).statusCode).toBe(403);
     expect(fixture.backend.repository.reads).toBe(0);
+  });
+});
+
+/*
+ * FIX-O7 lote A (G-05, servidor): a tela "Notas para dar entrada" de Compras pede no SERVIDOR só as notas aptas (NF-e,
+ * autorizada, ainda sem entrada) com o total, em vez de filtrar no navegador uma página fixa de 50.
+ *   GET /api/fiscal/v2/received?model=nfe&providerStatus=autorizada&entered=nao   (`providerStatus` = o mesmo filtro de `status`)
+ * "Já com entrada" = a chave tem entrada de estoque pela nota (`purchase_xml_entries`, qualquer tipo) ou importação de produtos
+ * do caminho antigo. Sem os parâmetros novos, a tela da F4 continua igual.
+ */
+describe('FIX-O7 (G-05): filtros da lista de notas recebidas para a entrada de compras', () => {
+  it('model=nfe&providerStatus=autorizada&entered=nao devolve só a NF-e autorizada sem entrada, com total 1', async () => {
+    const fixture = await buildFixture();
+    const apta = receivedItem(1);
+    const cte = receivedItem(2, { model: 'cte', accessKey: supplierKey(2, '57') });
+    const comEntrada = receivedItem(3);
+    const cancelada = receivedItem(4, { providerStatus: 'cancelada' });
+    fixture.client.page(null, { items: [apta, cte, comEntrada, cancelada] });
+    expect((await fixture.send('dono-1', 'POST', '/api/fiscal/v2/received/capture', { establishmentId: MATRIZ })).statusCode).toBe(200);
+    fixture.backend.repository.xmlEntries.push({ ...SCOPE, accessKey: comEntrada.accessKey });
+
+    const all = data(await fixture.send('dono-1', 'GET', '/api/fiscal/v2/received'));
+    expect(all.total).toBe(4);
+    const apt = data(await fixture.send('dono-1', 'GET', '/api/fiscal/v2/received?model=nfe&providerStatus=autorizada&entered=nao&limit=50&offset=0'));
+    expect(apt.total).toBe(1);
+    expect(apt.items.map((item: { accessKey: string }) => item.accessKey)).toEqual([apta.accessKey]);
+    // entered=sim: só a que já tem entrada; providerStatus e status são o mesmo filtro.
+    const entered = data(await fixture.send('dono-1', 'GET', '/api/fiscal/v2/received?entered=sim'));
+    expect([entered.total, entered.items[0].accessKey]).toEqual([1, comEntrada.accessKey]);
+    expect(data(await fixture.send('dono-1', 'GET', '/api/fiscal/v2/received?status=autorizada&entered=nao')).total).toBe(2);
+    expect(data(await fixture.send('dono-1', 'GET', '/api/fiscal/v2/received?providerStatus=autorizada&entered=nao')).total).toBe(2);
+  });
+
+  it('entrada de OUTRA empresa com a mesma chave não tira a nota da lista; valores inválidos → 400', async () => {
+    const fixture = await buildFixture();
+    const apta = receivedItem(1);
+    fixture.client.page(null, { items: [apta] });
+    expect((await fixture.send('dono-1', 'POST', '/api/fiscal/v2/received/capture', { establishmentId: MATRIZ })).statusCode).toBe(200);
+    fixture.backend.repository.xmlEntries.push({ tenantId: ACCESS_TEST_TENANT, companyId: 'company-2', accessKey: apta.accessKey });
+    expect(data(await fixture.send('dono-1', 'GET', '/api/fiscal/v2/received?entered=nao')).total).toBe(1);
+    for (const query of ['entered=talvez', 'providerStatus=xpto', 'status=autorizada&providerStatus=cancelada']) {
+      const response = await fixture.send('dono-1', 'GET', `/api/fiscal/v2/received?${query}`);
+      expect([response.statusCode, errorCode(response.body)], query).toEqual([400, 'VALIDATION_ERROR']);
+    }
   });
 });

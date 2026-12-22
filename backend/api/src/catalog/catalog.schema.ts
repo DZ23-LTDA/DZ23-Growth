@@ -51,6 +51,9 @@ export const catalogItems = pgTable('catalog_items', {
   netWeightKg: numeric('net_weight_kg', { precision: 14, scale: 4 }),
   kitPricing: text('kit_pricing').$type<KitPricing>(),
   active: boolean('active').notNull().default(true),
+  /** F5-B1 (migração 20261213000200) / FIX-O11B: controle de lote e de validade, gravados pelo cadastro. */
+  tracksLots: boolean('tracks_lots').notNull().default(false),
+  tracksExpiry: boolean('tracks_expiry').notNull().default(false),
   ownerId: text('owner_id').notNull(),
   importBatchId: uuid('import_batch_id'),
   isDemo: boolean('is_demo').notNull().default(false),

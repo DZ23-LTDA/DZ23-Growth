@@ -5,7 +5,11 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route, type TestInfo } from "@playwright/test";
 
 import { F2_MOVED_WORKSPACE_RESOURCES } from "../backend/api/src/workspace-records/moved-resources";
+import type { BalancesPage } from "../src/features/inventory/api";
 import { urlDaApiDoE2E } from "./helpers/alvo-explicito";
+import { openShift } from "./helpers/f5-caixa";
+import { mockPosShiftAndSale } from "./helpers/f5-caixa-simulado";
+import { F5_SEED_LOCATION_ID } from "./helpers/f5-seed";
 import { openRoute } from "./helpers/owner-session";
 import { preparePersonaSession } from "./helpers/seller-session";
 
@@ -41,6 +45,15 @@ const PIPELINE = {
 const OPPORTUNITY = {
   id: "66666666-6666-4666-8666-666666666666", pipelineId: PIPELINE.id, stageId: PIPELINE.stages[0]!.id, partyId: PARTY.id, title: "Plano anual Padaria Sol",
   valueCents: 150000, ownerId: "dono-a", status: "aberta", position: 0, isDemo: false, createdAt: NOW, updatedAt: NOW,
+};
+
+const BALANCES: BalancesPage = {
+  items: [{
+    locationId: F5_SEED_LOCATION_ID, locationCode: "DEP1", businessUnitId: null, productId: ITEM.id, productName: ITEM.name, unit: "UN", lotId: null, lotCode: null,
+    expiresOn: null, onHandMilli: 12000, reservedMilli: 0, blockedMilli: 0, availableMilli: 12000, companyQtyMilli: 12000, belowMinimum: false,
+    stockValueCents: 480, averageUnitCost: "40.0000",
+  }],
+  page: 1, pageSize: 50, total: 1, costVisible: true,
 };
 
 interface Calls {
@@ -95,12 +108,9 @@ async function mockNewDomains(page: Page, calls: Calls) {
     if (path === "/api/crm/pipelines") return fulfill(route, 200, { items: [PIPELINE] });
     if (path === "/api/crm/opportunities") return fulfill(route, 200, { items: [OPPORTUNITY], total: 1 });
     if (path === "/api/sales/contracts") return fulfill(route, 200, { items: [] });
-    if (path === "/api/inventory/movements") {
-      return fulfill(route, 200, [{ id: "m-1", productId: ITEM.id, type: "entrada", quantity: 12, resultingStock: 12, previousStock: 0, createdAt: NOW }]);
-    }
-    if (path === "/api/pos/register/current") {
-      return fulfill(route, 200, { id: "reg-1", operator: "Caixa A", openedAt: NOW, initialAmount: 100, status: "aberto" });
-    }
+    // FIX-O10D: o Estoque da F5 lê o saldo por depósito do estoque novo (`/api/inventory/v2/balances`); o item é o do catálogo novo.
+    if (path === "/api/inventory/v2/balances") return fulfill(route, 200, BALANCES);
+    // JUNCAO-O11 (triagem O10, T10-8): o mock de `/api/pos/register/current` (caixa antigo) saiu — a tela do Caixa da F5 não o chama.
     // A Sofia abre com o cérebro "sem dados" (o padrão da simulação responde 503 e derruba a tela).
     if (path === "/api/observability/sofia") return fulfill(route, 200, { runtime: {} });
     if (path === "/api/pos/advanced") {
@@ -124,20 +134,25 @@ test.describe("F2-I4 Corte dos recursos antigos no front (API simulada)", () => 
     const external = await preparePersonaSession(context, apiUrl, "dono", "comercio");
     const calls: Calls = { moved: [], all: [] };
     await mockNewDomains(page, calls);
+    await mockPosShiftAndSale(page, apiUrl);
     const axe: Record<string, string[]> = {};
 
-    // Caixa: lista de produtos do catálogo novo e cliente do cadastro de pessoas.
+    // Caixa: lista de produtos do catálogo novo e cliente do cadastro de pessoas. Desde a F5 o Caixa só vende com turno aberto
+    // (FIX-O10D): o turno é aberto pela tela no terminal do seed, como o caixa faz, antes de procurar o produto.
     await openRoute(page, "/dashboard/caixa");
+    await openShift(page, "100,00");
     await expect(page.getByText("Pão francês").first()).toBeVisible();
     await page.getByText("Pão francês").first().click();
     await expect(page.getByText("PAO-01").first()).toBeVisible();
     axe.caixa = await axeMain(page);
     await capture(page, testInfo, "01-caixa-catalogo-novo");
 
-    // Estoque: itens do catálogo, saldo da última movimentação e o aviso honesto do mínimo.
+    // Estoque: o item do catálogo novo com o saldo do servidor. FIX-O10D: o aviso "Estoque mínimo e fornecedor voltam com o novo
+    // módulo de estoque" valia até a F5; o estoque novo da F5 traz o saldo por depósito e o filtro do mínimo de volta.
     await openRoute(page, "/dashboard/estoque");
-    await expect(page.getByText("Pão francês").first()).toBeVisible();
-    await expect(page.getByText(/Estoque mínimo e fornecedor voltam/u).first()).toBeVisible();
+    const saldo = page.getByRole("table", { name: "Saldos" }).getByRole("row").filter({ hasText: "Pão francês" });
+    await expect(saldo).toContainText("12 UN");
+    await expect(page.getByRole("checkbox", { name: "Só abaixo do mínimo" })).toBeVisible();
     axe.estoque = await axeMain(page);
     await capture(page, testInfo, "02-estoque-saldo-das-movimentacoes");
 

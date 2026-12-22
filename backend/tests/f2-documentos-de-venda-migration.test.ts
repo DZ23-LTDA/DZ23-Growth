@@ -137,7 +137,8 @@ describe(`migração ${name}`, () => {
   it('domínios iguais aos do TypeScript (tipo, estado por tipo, origem, desconto, forma de pagamento) e limites iguais', () => {
     const documents = table('sales_documents');
     expect(listIn(documents, 'sales_documents_kind_check', 'kind')).toEqual([...SALES_DOCUMENT_KINDS]);
-    expect(listIn(documents, 'sales_documents_origin_check', 'origin')).toEqual([...SALES_ORIGINS]);
+    // F5-E4: 'ordem_servico' entrou depois, pela migração 20261213001050 (conferida em f5-venda-origem-os-migration.test.ts).
+    expect(listIn(documents, 'sales_documents_origin_check', 'origin')).toEqual(SALES_ORIGINS.filter((origin) => origin !== 'ordem_servico'));
     expect(listIn(documents, 'sales_documents_discount_type_check', 'discount_type')).toEqual([...SALES_DISCOUNT_TYPES]);
     // F3-E6: 'pix_automatico' entrou depois, pela migração 20261203001300 (conferida em f3-pix-automatico-migration.test.ts).
     expect(listIn(table('sales_document_installments'), 'sales_document_installments_method_check', 'method')).toEqual(PAYMENT_METHODS.filter((method) => method !== 'pix_automatico'));

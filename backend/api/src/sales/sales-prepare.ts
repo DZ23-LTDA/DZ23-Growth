@@ -68,11 +68,14 @@ export function prepareSalesDocument(draft: SalesDocumentDraft): PreparedSalesDo
   }
   assertInstallments(computed.totals.totalCents, installments);
 
-  for (const id of [draft.id, draft.salespersonId, draft.priceListId, draft.sourceDocumentId, draft.opportunityId, draft.contractId, draft.fiscalOperationRuleId]) {
+  for (const id of [draft.id, draft.salespersonId, draft.priceListId, draft.sourceDocumentId, draft.opportunityId, draft.contractId, draft.fiscalOperationRuleId,
+    draft.serviceOrderId]) {
     if (!optionalUuid(id)) throw invalid();
   }
   if (!isUuid(draft.partyId)) throw invalid();
   if (draft.id !== undefined && draft.id === draft.sourceDocumentId) throw invalid();
+  // F5-E4: a venda da OS (e só ela) guarda a OS; só venda (o banco confere o mesmo par: sales_documents_service_order_check).
+  if ((origin === 'ordem_servico') !== (draft.serviceOrderId !== undefined) || (draft.serviceOrderId !== undefined && kind !== 'venda')) throw invalid();
 
   const items: PreparedSalesItem[] = draft.items.map((item, index) => defined<PreparedSalesItem>({
     itemId: item.itemId.toLowerCase(),
@@ -115,6 +118,7 @@ export function prepareSalesDocument(draft: SalesDocumentDraft): PreparedSalesDo
     fiscalOperationRuleId: draft.fiscalOperationRuleId?.toLowerCase(),
     origin,
     sourceDocumentId: draft.sourceDocumentId?.toLowerCase(),
+    serviceOrderId: draft.serviceOrderId?.toLowerCase(),
     opportunityId: draft.opportunityId?.toLowerCase(),
     contractId: draft.contractId?.toLowerCase(),
     ownerId: requiredReference(draft.ownerId),
@@ -155,6 +159,7 @@ export function draftFromDocument(doc: SalesDocument, legacySource?: string): Sa
     fiscalOperationRuleId: doc.fiscalOperationRuleId,
     origin: doc.origin,
     sourceDocumentId: doc.sourceDocumentId,
+    serviceOrderId: doc.serviceOrderId,
     opportunityId: doc.opportunityId,
     contractId: doc.contractId,
     ownerId: doc.ownerId,

@@ -184,6 +184,57 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     expect(screen.getByRole("link", { name: /Abrir tarefa/ })).toHaveAttribute("href", "/dashboard/tarefas");
   });
 
+  // FIX-O17B (T-O16-03): prazo de data pura vem do servidor como dia (`dueDate`) e a tela mostra só a data, sem hora e sem fuso do navegador.
+  it("mostra o prazo de data pura só como DD/MM/AAAA, sem hora (nunca o dia anterior às 21h)", async () => {
+    const value = summary();
+    value.attention = { items: [{
+      id: "overdue_task:task-9", kind: "overdue_task", severity: "medium", title: "Entregar proposta",
+      description: "Tarefa atrasada há 1 dia.", dueAt: "2026-12-20T03:00:00.000Z", dueDate: "2026-12-20", responsible: "Ana",
+      impact: "Prazo operacional vencido", impactAmount: null, actionLabel: "Abrir tarefa", actionHref: "/dashboard/tarefas",
+      source: "tasks", sourceId: "task-9",
+    }, {
+      id: "overdue_receivable:parc-1", kind: "overdue_receivable", severity: "medium", title: "Cobrança SINTETICA",
+      description: "Cobrança vencida há 1 dia.", dueAt: "2026-12-20T04:00:00.000Z", dueDate: "2026-12-20", responsible: null,
+      impact: "Valor em atraso: R$ 100,00", impactAmount: 100, actionLabel: "Revisar cobrança", actionHref: "/dashboard/financeiro",
+      source: "finance", sourceId: "parc-1",
+    }], total: 2 };
+    state.result = value;
+    state.allow = ["tasks", "finance_receivables"];
+    renderPage();
+
+    const rows = await screen.findAllByText(/^Prazo:/u);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row).toHaveTextContent("Prazo: 20/12/2026");
+      expect(row.textContent).not.toMatch(/\d{1,2}:\d{2}/u);
+      expect(row.querySelector("time")).toHaveAttribute("datetime", "2026-12-20");
+    }
+  });
+
+  it("prazo com horário (instante) continua com data e hora; servidor antigo sem dueDate também", async () => {
+    const value = summary();
+    value.attention = { items: [{
+      id: "overdue_task:task-10", kind: "overdue_task", severity: "medium", title: "Ligar para o cliente",
+      description: "Tarefa atrasada há 1 dia.", dueAt: "2026-12-21T15:30:00.000Z", dueDate: null, responsible: null,
+      impact: "Prazo operacional vencido", impactAmount: null, actionLabel: "Abrir tarefa", actionHref: "/dashboard/tarefas",
+      source: "tasks", sourceId: "task-10",
+    }, {
+      id: "overdue_task:task-11", kind: "overdue_task", severity: "medium", title: "Revisar contrato",
+      description: "Tarefa atrasada há 1 dia.", dueAt: "2026-12-21T15:30:00.000Z", responsible: null,
+      impact: "Prazo operacional vencido", impactAmount: null, actionLabel: "Abrir tarefa", actionHref: "/dashboard/tarefas",
+      source: "tasks", sourceId: "task-11",
+    }], total: 2 };
+    state.result = value;
+    renderPage();
+
+    const rows = await screen.findAllByText(/^Prazo:/u);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.textContent).toMatch(/21\/12\/2026.*\d{2}:\d{2}/u);
+      expect(row.querySelector("time")).toHaveAttribute("datetime", "2026-12-21T15:30:00.000Z");
+    }
+  });
+
   it("renders only available journey stages and operational values from the contract", async () => {
     renderPage();
 

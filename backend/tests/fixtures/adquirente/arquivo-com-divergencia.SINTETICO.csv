@@ -1,0 +1,4 @@
+tipo;adquirente_cnpj;estabelecimento;data_venda;nsu;autorizacao;bandeira;forma;parcela;total_parcelas;valor_bruto;taxa_mdr;taxa_antecipacao;valor_liquido;data_prevista;data_pagamento;cartao_final
+liquidacao;12ABC345SINT20;EC-SINTETICO-01;2026-12-10;000444;D44444;VISA;debito;1;1;200.00;5.00;0.00;195.00;2026-12-11;2026-12-11;
+cancelamento;12ABC345SINT20;EC-SINTETICO-01;2026-12-10;000555;E55555;VISA;debito;1;1;30.00;0.00;0.00;30.00;;2026-12-11;
+chargeback;12ABC345SINT20;EC-SINTETICO-01;2026-12-10;000111;A11111;VISA;debito;1;1;100.00;0.00;0.00;100.00;;2026-12-15;1111

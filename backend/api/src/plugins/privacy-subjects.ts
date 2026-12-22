@@ -18,7 +18,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
 import type { AuditSink } from '../audit-trail/index.js';
-import type { PrivacyContext, PrivacyParty, PrivacySubjectsStore, SubjectScope } from '../privacy/subject-requests/index.js';
+import type { LinkedPartyAnonymizer, PrivacyContext, PrivacyParty, PrivacySubjectsStore, SubjectScope } from '../privacy/subject-requests/index.js';
 
 /**
  * F2-H3: LGPD do titular (cliente, fornecedor ou transportadora).
@@ -43,6 +43,11 @@ export type PrivacySubjectsPluginDependencies = {
   audit?: AuditSink;
   /** Relógio (testes). */
   now?: () => Date;
+  /**
+   * Junção F5 onda 1: anonimizações de outros módulos ligadas ao titular (aceite da OS), na MESMA transação do pedido.
+   * O `app.ts` liga o padrão do Postgres; o app de teste liga o da memória.
+   */
+  linkedAnonymizers?: readonly LinkedPartyAnonymizer<unknown>[];
 };
 
 const companyQuerySchema = z.object({ companyId: z.string().trim().min(1).max(200).optional() }).strict();
@@ -203,7 +208,7 @@ export const anonymizePartyRouteSchema = {
 } as const;
 
 export async function registerPrivacySubjectsRoutes(app: FastifyInstance, dependencies: PrivacySubjectsPluginDependencies = {}): Promise<void> {
-  const service = new PrivacySubjectsService(dependencies.store ?? drizzlePrivacySubjectsStore(app.database), dependencies.now);
+  const service = new PrivacySubjectsService(dependencies.store ?? drizzlePrivacySubjectsStore(app.database), dependencies.now, dependencies.linkedAnonymizers ?? []);
   const sink = (): AuditSink | undefined => dependencies.audit ?? auditSinkOf(app);
 
   async function contextFor(request: FastifyRequest, permission: 'workspace:data:read' | 'workspace:data:write'): Promise<PrivacyContext> {

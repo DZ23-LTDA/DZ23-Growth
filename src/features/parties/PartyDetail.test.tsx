@@ -99,6 +99,15 @@ describe("PartyDetail — ficha 360° (F2-G1)", () => {
     expect(open).not.toHaveTextContent("R$ 0,00");
   });
 
+  it("FIX-O22C: o cartão \"Atrasado\" diz que soma contas a receber vencidas de qualquer origem (não só parcelas de vendas)", async () => {
+    state.summary = makeSummary({ overdueReceivablesCents: 4400 });
+    renderDetail();
+    const overdue = await screen.findByRole("group", { name: "Atrasado" });
+    await waitFor(() => expect(overdue).toHaveTextContent("R$ 44,00"));
+    expect(within(overdue).getByTitle("Fonte: Contas a receber vencidas deste cadastro")).toBeInTheDocument();
+    expect(within(overdue).queryByTitle(/Parcelas vencidas das vendas/u)).not.toBeInTheDocument();
+  });
+
   it("vendedor sem credit_checks.view vê só a situação na aba Crédito (nenhum histórico pedido)", async () => {
     accessState.options = { denyActions: [["credit_checks", "view"], ["credit_checks", "create"]] };
     state.party = makeParty({ creditStatus: "atencao" });

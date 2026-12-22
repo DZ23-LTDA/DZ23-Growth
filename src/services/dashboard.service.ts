@@ -134,6 +134,8 @@ export interface DashboardAttentionItemDto {
   title: string;
   description: string;
   dueAt: string | null;
+  /** Prazo de data pura como dia (AAAA-MM-DD): a tela mostra só a data, sem hora e sem fuso. `null`/ausente = prazo com horário. */
+  dueDate?: string | null;
   responsible: string | null;
   impact: string;
   impactAmount: number | null;

@@ -12,12 +12,15 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useFiscalAlerts } from "@/features/fiscal/hooks";
+import { useOperationsAlerts } from "@/features/home/useOperationsAlerts";
 
 /** Preferências de notificação (não há central de avisos própria além dos avisos fiscais da F4). */
 export const NOTIFICATIONS_ROUTE = "/dashboard/configuracoes?section=notificacoes";
 
 /** O sino passa a listar avisos quando a primeira fonte deles entra (os avisos fiscais, na F4). */
 const ALERTS_AVAILABLE_FROM: Phase = "F4";
+/** F5-H3: os avisos de estoque, compras e caixa entram com a F5 (as telas de destino entram no menu na virada J1). */
+const OPERATIONS_ALERTS_AVAILABLE_FROM: Phase = "F5";
 
 const bellLabel = (count: number): string => (count === 0 ? "Notificações" : `Notificações, ${count} ${count === 1 ? "aviso" : "avisos"}`);
 
@@ -45,13 +48,57 @@ function BellLink() {
   );
 }
 
+/** Um aviso do sino, de qualquer fonte (fiscal na F4; estoque, compras e caixa na F5). */
+interface BellAlert {
+  id: string;
+  title: string;
+  detail: string;
+  to: string;
+  actionLabel: string;
+}
+
+interface AlertsMenuState {
+  alerts: readonly BellAlert[];
+  loading: boolean;
+  failed: readonly string[];
+  refetch: () => void;
+}
+
+/** Cada aviso aparece UMA vez, mesmo que duas fontes mandem o mesmo id (o primeiro vale). */
+function uniqueById(alerts: readonly BellAlert[]): BellAlert[] {
+  const seen = new Set<string>();
+  return alerts.filter((alert) => (seen.has(alert.id) ? false : (seen.add(alert.id), true)));
+}
+
 /**
  * F4-I7 — os avisos fiscais no sino: certificado que vence, notas rejeitadas e NF-e a manifestar, todos lidos do servidor.
  * Cada aviso aparece uma vez e leva ao lugar onde se resolve; "Preferências de notificação" continua no fim da lista.
  * Falha de leitura nunca vira "nenhum aviso".
  */
-function AlertsMenu() {
-  const { alerts, loading, failed, refetch } = useFiscalAlerts({ enabled: true });
+function FiscalAlertsMenu() {
+  const state = useFiscalAlerts({ enabled: true });
+  return <AlertsMenu state={state} />;
+}
+
+/**
+ * F5-H3 — a partir da F5 o sino soma aos avisos fiscais os de estoque, compras e caixa (abaixo do mínimo, lote vencendo, pedido a
+ * aprovar, nota sem entrada, turno longo, venda offline pendente, custo em alta). Cada fonte só é pedida a quem tem acesso a ela.
+ */
+function OperationsAlertsMenu() {
+  const fiscal = useFiscalAlerts({ enabled: true });
+  const operations = useOperationsAlerts({ enabled: true });
+  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts]);
+  const state: AlertsMenuState = {
+    alerts,
+    loading: (fiscal.loading || operations.loading) && alerts.length === 0,
+    failed: [...fiscal.failed, ...operations.failed],
+    refetch: () => { fiscal.refetch(); operations.refetch(); },
+  };
+  return <AlertsMenu state={state} />;
+}
+
+function AlertsMenu({ state }: { state: AlertsMenuState }) {
+  const { alerts, loading, failed, refetch } = state;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -93,5 +140,6 @@ export interface NotificationsBellProps {
 }
 
 export function NotificationsBell({ phase = CURRENT_PHASE }: NotificationsBellProps) {
-  return isAvailable(ALERTS_AVAILABLE_FROM, phase) ? <AlertsMenu /> : <BellLink />;
+  if (!isAvailable(ALERTS_AVAILABLE_FROM, phase)) return <BellLink />;
+  return isAvailable(OPERATIONS_ALERTS_AVAILABLE_FROM, phase) ? <OperationsAlertsMenu /> : <FiscalAlertsMenu />;
 }

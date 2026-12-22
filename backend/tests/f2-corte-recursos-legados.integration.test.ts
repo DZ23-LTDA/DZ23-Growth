@@ -96,7 +96,18 @@ describeWithDatabase('F2-I3: corte dos recursos antigos (Postgres real)', () => 
       'DELETE FROM public.pos_cash_movements WHERE tenant_id = $1',
       'DELETE FROM public.pos_sale_payments WHERE tenant_id = $1',
       'DELETE FROM public.pos_sale_items WHERE tenant_id = $1',
-      'DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1',
+    ]) await admin.query(statement, [tenantId]).catch(() => undefined);
+    // F5-B1: o razão é só-inserção (gatilho recusa DELETE até do dono); os gatilhos saem só nesta transação (como na F3).
+    await admin.query('BEGIN').catch(() => undefined);
+    try {
+      await admin.query('ALTER TABLE public.inventory_stock_movements DISABLE TRIGGER USER');
+      await admin.query('DELETE FROM public.inventory_stock_movements WHERE tenant_id = $1', [tenantId]);
+      await admin.query('ALTER TABLE public.inventory_stock_movements ENABLE TRIGGER USER');
+      await admin.query('COMMIT');
+    } catch {
+      await admin.query('ROLLBACK').catch(() => undefined);
+    }
+    for (const statement of [
       'DELETE FROM public.pos_sales WHERE tenant_id = $1',
       'DELETE FROM public.pos_finalize_idempotency WHERE tenant_id = $1',
       'DELETE FROM public.pos_cash_registers WHERE tenant_id = $1',
@@ -216,7 +227,8 @@ describeWithDatabase('F2-I3: corte dos recursos antigos (Postgres real)', () => 
       items: [
         { productId: CANETA, name: 'Caneta', unitPrice: 5, quantity: 3 },
         { productId: CAMISETA_AZUL, name: 'Camiseta', unitPrice: 55, quantity: 1 },
-        { productId: KIT, name: 'Kit escolar', unitPrice: 12, quantity: 2 },
+        // F5-D3: o total tem de bater com os itens (5×3 + 55 + 11×2 = 92); antes o kit a R$ 12 somava 94 com total 92 e a rota não conferia.
+        { productId: KIT, name: 'Kit escolar', unitPrice: 11, quantity: 2 },
       ],
       payments: [{ method: 'pix', amount: 92 }], discount: 0, subtotal: 92, total: 92,
     });
@@ -225,9 +237,10 @@ describeWithDatabase('F2-I3: corte dos recursos antigos (Postgres real)', () => 
     expect(await stockOf(CANETA)).toBe('13.000');
     expect(await stockOf(CAMISETA_AZUL)).toBe('2.000');
     // inventory_stock_movements tem RLS por empresa para todo papel (inclusive o migrador): lê no escopo da A.
+    // F5-D3: a venda do PDV (v2 e rota antiga) liga o movimento pela origem (pdv_venda + id da venda); sale_id fica nulo, porque a FK não deferível para pos_sales travaria o turno antes do estoque.
     const { rows: movements } = await asApp(scopeA, () => app.query<{ product_id: string; quantity: string; previous_stock: string; resulting_stock: string }>(
       `SELECT product_id::text AS product_id, quantity::text, previous_stock::text, resulting_stock::text FROM public.inventory_stock_movements
-        WHERE tenant_id = $1 AND sale_id = $2 AND movement_type = 'pos_sale' ORDER BY product_id`, [tenantId, sale.id]));
+        WHERE tenant_id = $1 AND origin_kind = 'pdv_venda' AND origin_id = $2 AND movement_type = 'pos_sale' ORDER BY product_id`, [tenantId, sale.id]));
     expect(movements).toHaveLength(2);
     expect(movements.find((row) => row.product_id === CANETA)).toMatchObject({ quantity: '-7.000', previous_stock: '20.000', resulting_stock: '13.000' });
 

@@ -99,7 +99,8 @@ describe("Sidebar (F1-B4)", () => {
       .filter((link) => within(link).queryByText("Para o seu ramo"))
       .map((link) => link.getAttribute("href"));
     expect(comSelo.sort()).toEqual(
-      ["/dashboard/caixa", "/dashboard/fiscal", "/dashboard/financeiro", "/dashboard/vendas"].sort(),
+      // F5-J1: comércio destaca Caixa, Estoque e Compras (e Vendas).
+      ["/dashboard/caixa", "/dashboard/compras", "/dashboard/estoque", "/dashboard/vendas"].sort(),
     );
   });
 

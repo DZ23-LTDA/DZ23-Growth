@@ -15,13 +15,13 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 /*
  * F1-C3 no Postgres real (migração 20261201160000_f1_provisionamento_presets.sql), banco descartável
  * dz23_f1_c3, como dz23_app:
- *   - provision_company_access_presets grava os 8 perfis e as 90 concessões de presets.ts, é
+ *   - provision_company_access_presets grava os perfis e as concessões de presets.ts (8 perfis e 90 concessões na F1; 11 perfis desde a F5-A1), é
  *     idempotente e funciona dentro e fora de SAVEPOINT;
  *   - recusa empresa que não é do inquilino informado (F2-A2: não lê mais a sessão); PUBLIC não executa;
  *   - contorno da auditoria do FIX1: UPDATE updated_at e depois INSERT de concessão em perfil pronto
  *     é recusado; escopo de perfil pronto também; o app não cria perfil marcado como pronto;
  *   - empresa criada pelo provisionamento (checkout) e pelo dono inicial da plataforma nasce com os
- *     8 perfis, e o vínculo do dono aponta para o perfil "dono".
+ *     11 perfis (8 até a F4), e o vínculo do dono aponta para o perfil "dono".
  */
 const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
 const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
@@ -108,13 +108,13 @@ describeWithDatabase('F1-C3: provisionamento dos perfis prontos no PostgreSQL', 
     expect(rows).toEqual([{ pub: false }]);
   });
 
-  it('fora de SAVEPOINT: grava os 8 perfis e as concessões de presets.ts; chamar de novo não duplica', async () => {
+  it('fora de SAVEPOINT: grava os 11 perfis e as concessões de presets.ts; chamar de novo não duplica', async () => {
     const first = await asApp(companies.plain, () => provision(companies.plain), true);
-    expect(first.rows[0]!.created).toBe(8);
-    expect(await counts(companies.plain)).toEqual({ presets: 8, grants: totalGrants });
+    expect(first.rows[0]!.created).toBe(11); // F5-A1: 11 perfis prontos (8 até a F4)
+    expect(await counts(companies.plain)).toEqual({ presets: 11, grants: totalGrants });
     const again = await asApp(companies.plain, () => provision(companies.plain), true);
     expect(again.rows[0]!.created).toBe(0);
-    expect(await counts(companies.plain)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.plain)).toEqual({ presets: 11, grants: totalGrants });
     const { rows } = await admin.query<{ preset_key: string; resource: string; actions: string[]; own_only: boolean }>(
       `SELECT profile.preset_key, grants.resource, grants.actions, grants.own_only
          FROM access_profile_grants AS grants JOIN access_profiles AS profile ON profile.id = grants.profile_id
@@ -132,7 +132,7 @@ describeWithDatabase('F1-C3: provisionamento dos perfis prontos no PostgreSQL', 
       await provision(companies.savepoint);
       await app.query('RELEASE SAVEPOINT empresa_nova');
     }, true);
-    expect(await counts(companies.savepoint)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.savepoint)).toEqual({ presets: 11, grants: totalGrants });
   });
 
   // F2-A2 (20261202000100): a função deixou de ler dz23.tenant_id/company_id (o dz23_app define essas
@@ -168,7 +168,7 @@ describeWithDatabase('F1-C3: provisionamento dos perfis prontos no PostgreSQL', 
       );
     }));
     expect(update).toMatchObject({ code: '42501', message: 'ACCESS_PROFILE_SYSTEM_GRANTS_IMMUTABLE' });
-    expect(await counts(companies.bypass)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(companies.bypass)).toEqual({ presets: 11, grants: totalGrants });
   });
 
   it('escopo em perfil pronto é recusado; em perfil próprio, aceito', async () => {
@@ -214,7 +214,7 @@ describeWithDatabase('F1-C3: provisionamento dos perfis prontos no PostgreSQL', 
     expect(error).toMatchObject({ code: '42501', message: 'ACCESS_PROFILE_SYSTEM_IMMUTABLE' });
   });
 
-  it('empresa criada pelo provisionamento do checkout nasce com os 8 perfis e o dono ligado ao perfil "dono"', async () => {
+  it('empresa criada pelo provisionamento do checkout nasce com os 11 perfis e o dono ligado ao perfil "dono"', async () => {
     const repository = new DrizzleBillingProvisioningRepository(database);
     const userId = randomUUID();
     await admin.query("INSERT INTO users (id, email, name, status) VALUES ($1, $2, 'Dono C3', 'active')", [userId, `${userId}@example.com`]);
@@ -224,7 +224,7 @@ describeWithDatabase('F1-C3: provisionamento dos perfis prontos no PostgreSQL', 
       await locked.ensureCompanyMembership({ tenantId, companyId: created.id, userId, role: 'tenant_owner' });
       return created;
     });
-    expect(await counts(company.id)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(company.id)).toEqual({ presets: 11, grants: totalGrants });
     const { rows } = await admin.query<{ preset_key: string }>(
       `SELECT profile.preset_key FROM company_memberships AS membership
          JOIN access_profiles AS profile ON profile.id = membership.access_profile_id
@@ -234,9 +234,9 @@ describeWithDatabase('F1-C3: provisionamento dos perfis prontos no PostgreSQL', 
     expect(rows).toEqual([{ preset_key: 'dono' }]);
   });
 
-  it('empresa criada pelo dono inicial da plataforma nasce com os 8 perfis', async () => {
+  it('empresa criada pelo dono inicial da plataforma nasce com os 11 perfis', async () => {
     const repository = new DrizzlePlatformOwnerRepository(database);
     const company = await repository.createCompany({ tenantId, slug: `c3-plataforma-${randomUUID().slice(0, 8)}`, name: 'Empresa da plataforma' });
-    expect(await counts(company.id)).toEqual({ presets: 8, grants: totalGrants });
+    expect(await counts(company.id)).toEqual({ presets: 11, grants: totalGrants });
   });
 });

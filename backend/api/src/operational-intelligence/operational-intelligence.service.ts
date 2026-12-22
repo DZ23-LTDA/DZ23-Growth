@@ -10,8 +10,10 @@ import { salesDocumentEvents, salesDocuments } from '../sales/sales.schema.js';
 import { workspaceRecords } from '../workspace-records/workspace-records.schema.js';
 import { workspaceActivityEvents } from './operational-intelligence.schema.js';
 
+import { businessToday } from '../../../shared/src/business-date.js';
 import { decideAccess } from '../access-control/access-policy.js';
 import { workspaceAccessTarget } from '../access-control/require-access.js';
+import { checkedTimeZone, readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
 import { installmentVisible, titleVisibilities } from '../finance/ledger/title-visibility.js';
 import { LEGACY_FINANCE_CATALOG_RESOURCES, isLegacyFinanceResource, isLegacyFinanceTitleResource } from '../finance/legacy/legacy-finance-resources.js';
@@ -151,11 +153,36 @@ const ledgerOverdueReceivables: OperationalOverdueReceivables = async (transacti
   return list.total;
 };
 
+/**
+ * FIX-O17C (T-O16-04): relógio e fuso das próximas ações. O "hoje" das tarefas de data pura é o dia de calendário da EMPRESA
+ * (`companies.timezone`, lido na transação da consulta, com a RLS dela; padrão `America/Sao_Paulo`), como no Início (O15D).
+ */
+export type OperationalIntelligenceOptions = {
+  /** Relógio injetado (testes); padrão: agora. */
+  now?: () => Date;
+  /** Fuso de negócio da empresa, lido na transação da consulta; padrão: `companies.timezone` (`readCompanyTimeZone`). */
+  businessTimeZone?: (transaction: DatabaseTransaction, scope: OperationalScope) => Promise<string>;
+  /** Fuso ilegível: o erro é registrado aqui (a tarefa de data pura sai da conta, nunca vai para o dia errado). */
+  onBusinessTimeZoneError?: (event: { tenantId: string; companyId: string; errorName: string }) => void;
+};
+
 export class OperationalIntelligenceService {
   constructor(
     private readonly database: DatabaseService,
     private readonly overdueReceivables: OperationalOverdueReceivables = ledgerOverdueReceivables,
+    private readonly options: OperationalIntelligenceOptions = {},
   ) {}
+
+  /** O "hoje" da empresa (AAAA-MM-DD); `undefined` quando o fuso não pôde ser lido (registrado, nunca o dia errado). */
+  private async businessDay(transaction: DatabaseTransaction, scope: OperationalScope, now: Date): Promise<string | undefined> {
+    try {
+      const raw = this.options.businessTimeZone ? await this.options.businessTimeZone(transaction, scope) : await readCompanyTimeZone(transaction, scope);
+      return businessToday(now, checkedTimeZone(raw));
+    } catch (error) {
+      this.options.onBusinessTimeZoneError?.({ tenantId: scope.tenantId, companyId: scope.companyId, errorName: error instanceof Error ? error.name : 'UnknownError' });
+      return undefined;
+    }
+  }
 
   async timeline(scope: OperationalScope, limit: number, filter: { resource?: string; recordId?: string }, visibility: OperationalVisibility): Promise<TimelineEvent[]> {
     if (visibility.nothing) return [];
@@ -258,7 +285,8 @@ export class OperationalIntelligenceService {
     if (visibility.nothing) return [];
     return this.database.withTenantScope(scope, async (transaction) => {
     const client = this.client(transaction);
-    const now = Date.now();
+    const nowDate = (this.options.now ?? (() => new Date()))();
+    const now = nowDate.getTime();
     const staleBefore = new Date(now - STALE_OPPORTUNITY_MS);
     // F3-C4: cobranças vencidas = parcelas a receber vencidas do razão que o perfil vê (regra da B5).
     const receivables = visibility.titles.receber;
@@ -300,7 +328,11 @@ export class OperationalIntelligenceService {
       : 0;
     if (pendingApprovals) recommendations.push(action('approval', 'critical', `${pendingApprovals} ações da Sofia aguardam decisão`, 'Revise impacto, custo e risco antes da execução.', pendingApprovals, '/dashboard/aprovacoes', true));
 
-    const overdueTasks = activeRecords.filter((record) => record.resource === 'tasks' && isOpen(record.data) && isPast(record.data, ['dueDate', 'deadline'], now)).length;
+    // FIX-O17C: prazo de data pura vence só depois do dia da EMPRESA (não à meia-noite UTC, 21h da véspera em Brasília); prazo com
+    // horário segue por instante. O fuso só é lido se há tarefa aberta de data pura; ilegível: ela não entra (nunca no dia errado).
+    const openTasks = activeRecords.filter((record) => record.resource === 'tasks' && isOpen(record.data));
+    const businessDay = openTasks.some((record) => isDateOnly(dueOf(record.data))) ? await this.businessDay(transaction, scope, nowDate) : undefined;
+    const overdueTasks = openTasks.filter((record) => isOverdue(dueOf(record.data), now, businessDay)).length;
     if (overdueTasks) recommendations.push(action('task', 'high', `${overdueTasks} tarefas estão atrasadas`, 'Priorize responsáveis e prazos para evitar perda de atendimento.', overdueTasks, '/dashboard/tarefas', false));
 
     if (overdueReceivables) recommendations.push(action('collection', 'high', `${overdueReceivables} cobranças precisam de ação`, 'Inicie a régua de cobrança usando somente canais e consentimentos válidos.', overdueReceivables, '/dashboard/financeiro', true));
@@ -587,6 +619,31 @@ function object(value: unknown): Record<string, unknown> { return value && typeo
 function firstText(value: Record<string, unknown>, keys: string[]): string | undefined { for (const key of keys) { const result = value[key]; if (typeof result === 'string' && result.trim()) return result.trim(); } return undefined; }
 function text(value: unknown, key: string): string { return String(object(value)[key] ?? '').trim().toLowerCase(); }
 function isOpen(value: unknown): boolean { return !['done', 'completed', 'closed', 'cancelled', 'concluido', 'concluída', 'ganho', 'perdido'].includes(text(value, 'status')); }
-function isPast(value: unknown, keys: string[], now: number): boolean { const raw = firstText(object(value), keys); return raw ? Number.isFinite(Date.parse(raw)) && Date.parse(raw) < now : false; }
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
+// FIX-O18C (T-O17-01): as mesmas chaves, na mesma ordem, do Início (`TASK_DUE_KEYS` em dashboard.service.ts). A tela de tarefa, o
+// agente e a demonstração gravam `dueAt`.
+const TASK_DUE_KEYS = ['dueAt', 'dueDate', 'deadline'];
+function dueOf(value: unknown): string | undefined { return firstText(object(value), TASK_DUE_KEYS); }
+/**
+ * Dia de calendário real (AAAA-MM-DD): mês 1-12 e dia dentro do mês, com ano bissexto. `2026-13-45` e `2026-02-30` não são.
+ * FIX-O19B (T-O18-07): `setUTCFullYear` usa o ano como veio; `Date.UTC` trataria 0000 a 0099 como 1900 a 1999.
+ */
+function isCalendarDay(raw: string): boolean {
+  const [year, month, day] = raw.split('-').map(Number) as [number, number, number];
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+function isDateOnly(raw: string | undefined): raw is string { return raw !== undefined && DATE_ONLY.test(raw) && isCalendarDay(raw); }
+/**
+ * Vencida: data pura antes do "hoje" da empresa (sem o dia, não entra); com horário, o instante antes de agora. FIX-O18C
+ * (T-O17-10): data impossível (`2026-13-45`) tem a forma de data pura mas não é dia de calendário; nunca vence por comparação de texto.
+ */
+function isOverdue(raw: string | undefined, now: number, businessDay: string | undefined): boolean {
+  if (raw === undefined) return false;
+  if (DATE_ONLY.test(raw)) return isDateOnly(raw) && businessDay !== undefined && raw < businessDay;
+  const instant = Date.parse(raw);
+  return Number.isFinite(instant) && instant < now;
+}
 function asDate(value: unknown): Date { const parsed = value instanceof Date ? value : new Date(String(value ?? 0)); return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed; }
 function isUuid(value: string): boolean { return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value); }

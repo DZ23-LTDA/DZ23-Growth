@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/common/EmptyState";
 import { IntegrationsHealth } from "@/components/dashboard/IntegrationsHealth";
 import { SofiaExecutiveSummary } from "@/components/dashboard/SofiaExecutiveSummary";
 import { buildAvailabilityNotice } from "@/services/dashboard-availability";
+import { isDateOnly } from "@/lib/date-br";
 import { greetingForHour } from "@/lib/greeting";
 import { MODULES } from "@/stores/modulesStore";
 import { Button } from "@/components/ui/button";
@@ -54,6 +55,7 @@ import { FinanceAnswers } from "@/features/home/FinanceAnswers";
 import { FiscalNotesCard } from "@/features/home/FiscalNotesCard";
 import { HomeCard } from "@/features/home/HomeCard";
 import { homeCardState, visibleHomeCards } from "@/features/home/homeCards";
+import { OperationsCards } from "@/features/home/OperationsCards";
 import { MissionsPanel } from "@/features/missions/MissionsPanel";
 import { useMissions } from "@/features/missions/useMissions";
 
@@ -209,7 +211,8 @@ export function DashboardPage() {
           severidade: item.severity,
           titulo: item.title,
           descricao: item.description,
-          prazo: item.dueAt,
+          // Prazo de data pura sai como dia (AAAA-MM-DD), não como instante UTC; prazo com horário segue como instante.
+          prazo: item.dueDate ?? item.dueAt,
           responsavel: item.responsible,
           impacto: item.impact,
           origem: item.source,
@@ -324,6 +327,8 @@ export function DashboardPage() {
           )}
           {/* F4-I7: o cartão das notas fiscais lê o servidor das notas, não o resumo; só a partir da F4 e para quem vê notas. */}
           <div className="mt-3 grid gap-3 empty:hidden sm:grid-cols-2 xl:grid-cols-3"><FiscalNotesCard /></div>
+          {/* F5-H3: estoque, compras, caixa e ordens de serviço; só no ramo que usa cada tela, só para quem a vê e só a partir da F5. */}
+          <div className="mt-3 empty:hidden"><OperationsCards branch={branchProfile.branch} /></div>
         </section>
       ) : null}
 
@@ -450,7 +455,10 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
           <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-80">
             <div><dt className="sr-only">Impacto</dt><dd>{item.impact}</dd></div>
             {item.responsible ? <div><dt className="sr-only">Responsável</dt><dd>Responsável: {item.responsible}</dd></div> : null}
-            {item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt)}</time></dd></div> : null}
+            {item.dueDate && isDateOnly(item.dueDate)
+              // FIX-O17B (T-O16-03): prazo de data pura é um DIA da empresa; mostra DD/MM/AAAA sem hora e sem passar pelo fuso do navegador.
+              ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueDate}>{formatDateOnly(item.dueDate)}</time></dd></div>
+              : item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt)}</time></dd></div> : null}
           </dl>
         </div>
         <Button asChild variant="outline" size="sm" className="min-h-11 shrink-0 bg-background text-foreground">
@@ -689,6 +697,14 @@ function DashboardUnavailable() {
 
 function formatMoney(value: number): string {
   return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/u;
+
+/** Dia puro (AAAA-MM-DD) como DD/MM/AAAA, sem `Date` e sem fuso: o dia da empresa nunca vira o dia anterior no navegador. */
+function formatDateOnly(value: string): string {
+  const match = DATE_ONLY.exec(value);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : "data indisponível";
 }
 
 function formatDateTime(value: string): string {

@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+import { defaultReceivedIssuedAt } from "./e2e/helpers/f4-recebidas-data";
+
 /**
  * F4-J2 — critério de pronto da F4 (notas fiscais e Reforma) em navegador real, ponta a ponta e LOCAL. A M9 reaproveita
  * esta configuração (acrescenta os specs dela em `testMatch` e as empresas em `F4_SPECS` da pilha).
@@ -31,6 +33,15 @@ const outDir = "node_modules/.cache/dz23-f4-dist";
 const reuse = process.env.E2E_F4_REUSE === "1";
 
 process.env.E2E_F4 = "1";
+// F5-J2B-FIX: emissão das notas recebidas do simulador = ontem (relógio real), para o prazo legal da ciência (10 dias) nunca
+// vencer com o passar do tempo. Sem reuso, os workers e a pilha (subida depois, pelo webServer) herdam o valor; o spec de recebidas
+// calcula as datas a partir dele. JUNCAO-O11 (TRIAGEM-J2BE T7): em modo de reuso (E2E_F4_REUSE=1) a pilha já está de pé e NÃO herda
+// nada daqui: ela precisa ter sido subida com a MESMA variável, exportada também aqui (senão a nota gravada e o prazo calculado
+// caem em datas diferentes). Sem ela, falha já na configuração.
+if (reuse && !process.env.SIMULADOR_RECEBIDOS_EMISSAO) {
+  throw new Error("E2E_F4_REUSE=1: exporte SIMULADOR_RECEBIDOS_EMISSAO (o mesmo valor da pilha já de pé; veja e2e/helpers/f4-recebidas-data.ts).");
+}
+process.env.SIMULADOR_RECEBIDOS_EMISSAO ||= defaultReceivedIssuedAt();
 
 export default defineConfig({
   testDir: "./e2e",

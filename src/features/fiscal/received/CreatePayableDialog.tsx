@@ -16,7 +16,7 @@ import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { FiscalEnvironmentSeal } from "../FiscalStatusBadge";
 import { brl, dateBr } from "../format";
 
-import { payableLink, receivedErrorInfo, type CreatedPayable, type PayableSuggestion, type ReceivedErrorInfo, type ReceivedNote } from "./api";
+import { PURCHASE_NOTES_LINK, payableLink, receivedErrorInfo, type CreatedPayable, type PayableSuggestion, type ReceivedErrorInfo, type ReceivedNote } from "./api";
 import { useCreatePayable, usePayableSuggestion } from "./hooks";
 import { cnpjText } from "./labels";
 
@@ -280,6 +280,7 @@ function PayableForm({ note, establishmentName, suggestion, onClose }: FormProps
             ) : null}
             {problem.uncertain ? <p className="text-foreground">Não deu para confirmar se o pedido chegou. Tentar de novo é seguro: a chave é a mesma.</p> : null}
             {problem.payableDocumentId ? <Link to={payableLink(problem.payableDocumentId)} className="font-medium underline underline-offset-4">Ver a conta a pagar</Link> : null}
+            {problem.openManualReceipt ? <Link to={PURCHASE_NOTES_LINK} className="font-medium underline underline-offset-4">Ligar a nota ao recebimento em Compras</Link> : null}
           </div>
         ) : null}
         {mismatch ? (

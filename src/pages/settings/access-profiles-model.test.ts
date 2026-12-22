@@ -49,6 +49,18 @@ describe("rótulos", () => {
     expect(RESOURCE_DESCRIPTIONS.fiscal_setup).toContain("Aprovar liga a produção");
     expect(RESOURCE_DESCRIPTIONS.fiscal_received).toContain("Editar manifesta");
   });
+
+  it("F5-A1: ordens de serviço com nome e o que cada ação faz em compras, estoque, caixa, agenda e OS", () => {
+    expect(RESOURCE_LABELS.service_orders).toBe("Ordens de serviço");
+    for (const resource of ["purchases", "inventory", "pos", "calendar", "service_orders"] as const) {
+      expect(RESOURCE_DESCRIPTIONS[resource], resource).toMatch(/\S/u);
+    }
+    expect(RESOURCE_DESCRIPTIONS.purchases).toContain("Aprovar aprova o pedido");
+    expect(RESOURCE_DESCRIPTIONS.inventory).toContain("Aprovar aprova o inventário");
+    expect(RESOURCE_DESCRIPTIONS.pos).toContain("Aprovar reabre o turno");
+    expect(RESOURCE_DESCRIPTIONS.service_orders).toContain("Aprovar fatura");
+    expect(RESOURCE_DESCRIPTIONS.service_orders).toContain("técnico ou o vendedor");
+  });
 });
 
 describe("matriz do perfil", () => {

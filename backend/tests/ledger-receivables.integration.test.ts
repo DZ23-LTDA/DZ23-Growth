@@ -78,6 +78,10 @@ describeWithDatabase('F3-C1: recebíveis da venda no razão (PostgreSQL)', () =>
       lookups: { ...postgresSalesLookups(database), finance: createLedgerFinanceRefs(database) },
       receivables: adapter,
       commissions: new RecordingCommissionsPort<DatabaseTransaction>(),
+      // Junção F5 onda 3 (decisão): o app real liga a porta de estoque (F5-B8) e venda de produto sem saldo passa a ser
+      // recusada. Esta suíte prova os RECEBÍVEIS da F3-C1 isolados; por isso fica com o Noop EXPLÍCITO (sem estoque no
+      // cenário). A venda de Vendas com a porta real — recebível da F3 + saída de estoque na MESMA transação e recusa sem
+      // saldo desfazendo tudo — é provada em f5-venda-estoque.integration.test.ts e f5-juncao-o3.integration.test.ts.
       inventory: new NoopInventoryPort<DatabaseTransaction>(),
       today: () => '2026-12-10',
     });

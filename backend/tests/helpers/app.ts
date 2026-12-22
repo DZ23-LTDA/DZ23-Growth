@@ -185,6 +185,53 @@ import { inMemoryDceBackend } from '../../api/src/fiscal/dce/index.js';
 import type { FiscalCancellationPluginDependencies } from '../../api/src/plugins/fiscal-cancellation.js';
 import type { FiscalReceivedPluginDependencies } from '../../api/src/plugins/fiscal-received.js';
 import { inMemoryFiscalReceivedBackend } from '../../api/src/fiscal/received/index.js';
+import { inMemoryInventoryLocationBackend } from '../../api/src/inventory/locations/index.js';
+import type { InventoryLocationPluginDependencies } from '../../api/src/plugins/inventory-locations.js';
+import { inMemoryPurchaseBackend } from '../../api/src/purchases/purchases.backend.js';
+import type { PurchasesPluginDependencies } from '../../api/src/plugins/purchases-orders.js';
+import { inMemoryTerminalBackend } from '../../api/src/pos/terminals/index.js';
+import type { PosTerminalPluginDependencies } from '../../api/src/plugins/pos-terminals.js';
+import { inMemoryServiceOrderBackend } from '../../api/src/service-orders/index.js';
+import { serviceOrderAcceptanceAnonymizerOwnTransaction } from './service-order-anonimizador-memoria.js';
+import type { ServiceOrderPluginDependencies } from '../../api/src/plugins/service-orders.js';
+import { inMemoryInventoryV2Backend, type InventoryV2PluginDependencies } from '../../api/src/plugins/inventory-v2.js';
+import { inMemoryShiftBackend } from '../../api/src/pos/shifts/index.js';
+import type { PosV2PluginDependencies } from '../../api/src/plugins/pos-v2.js';
+import { inMemoryAppointmentBackend } from '../../api/src/appointments/index.js';
+import type { AppointmentPluginDependencies } from '../../api/src/plugins/appointments.js';
+import { inMemoryTefBackend } from '../../api/src/pos/tef/index.js';
+import type { PosTefPluginDependencies } from '../../api/src/plugins/pos-tef.js';
+import { InMemoryStockLedgerRepository, StockLedgerService } from '../../api/src/inventory/ledger/index.js';
+import { inMemoryReceiptBackend } from '../../api/src/purchases/receipts/receipt.backend.js';
+import type { InMemoryReceiptRepository } from '../../api/src/purchases/receipts/receipt.repository.js';
+import type { PurchaseReceiptsPluginDependencies } from '../../api/src/plugins/purchases-receipts.js';
+import { inMemoryInventoryLotsBackend, type InventoryLotsPluginDependencies } from '../../api/src/plugins/inventory-lots.js';
+import { inMemoryHoldBackend } from '../../api/src/inventory/reservations/index.js';
+import { inMemoryTransferBackend } from '../../api/src/inventory/transfers/index.js';
+import type { InventoryReservationPluginDependencies } from '../../api/src/plugins/inventory-reservations.js';
+import type { InventoryTransferPluginDependencies } from '../../api/src/plugins/inventory-transfers.js';
+import { inMemoryCountBackend } from '../../api/src/inventory/counts/index.js';
+import type { InventoryCountPluginDependencies } from '../../api/src/plugins/inventory-counts.js';
+import { inMemoryProductionBackend } from '../../api/src/inventory/production/index.js';
+import type { InventoryProductionPluginDependencies } from '../../api/src/plugins/inventory-production.js';
+import { InMemoryReceivedDocuments, InMemoryXmlEntryRepository, inMemoryXmlEntryBackend } from '../../api/src/purchases/xml-entry/index.js';
+import type { PurchaseXmlEntryPluginDependencies } from '../../api/src/plugins/purchases-xml-entry.js';
+import { fakeSaleV2Backend } from './pos-sale-v2-fake.js';
+import type { PosV2SalesPluginDependencies } from '../../api/src/plugins/pos-v2-sales.js';
+import { InMemoryInventoryAnalyticsRepository, inMemoryInventoryAnalyticsBackend } from '../../api/src/inventory/analytics/index.js';
+import type { InventoryAnalyticsPluginDependencies } from '../../api/src/plugins/inventory-analytics.js';
+import { InMemoryOpenManualReceiptStore, inMemoryPayablesBackend } from '../../api/src/purchases/payables/index.js';
+import type { PurchasePayablesPluginDependencies } from '../../api/src/plugins/purchases-payables.js';
+import type { ServiceOrderExecutionPluginDependencies } from '../../api/src/plugins/service-orders-execution.js';
+import { inMemoryCardReconBackend } from '../../api/src/card-reconciliation/index.js';
+import type { CardReconciliationPluginDependencies } from '../../api/src/plugins/card-reconciliation.js';
+import type { PurchaseReturnsPluginDependencies } from '../../api/src/plugins/purchases-returns.js';
+import { inMemoryPurchaseReturnBackend } from '../../api/src/purchases/returns/index.js';
+import type { PosSyncPluginDependencies } from '../../api/src/plugins/pos-sync.js';
+import { fakeOfflineSync } from './pos-offline-sync-fake.js';
+import type { ServiceOrderBillingPluginDependencies } from '../../api/src/plugins/service-orders-billing.js';
+import type { PosOverviewPluginDependencies } from '../../api/src/plugins/pos-overview.js';
+import type { PosReportsPluginDependencies } from '../../api/src/plugins/pos-reports.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -291,6 +338,56 @@ export type BuildTestAppOptions = {
   /** F4-M6: unidades consumidoras e leituras da NFGas (padrão: em memória). */
   fiscalGas?: FiscalGasPluginDependencies;
   fiscalCarrier?: FiscalCarrierPluginDependencies;
+  /** F5-B1: depósitos do estoque (padrão: em memória, sem unidades de negócio). */
+  inventoryLocations?: InventoryLocationPluginDependencies;
+  /** F5-C1: compras — cotações e pedidos usam o MESMO objeto (padrão: em memória, sem fornecedor nem produto). */
+  purchases?: PurchasesPluginDependencies;
+  /** F5-D1: terminais do PDV (padrão: em memória). */
+  posTerminals?: PosTerminalPluginDependencies;
+  /** F5-E1: ordens de serviço (padrão: em memória; o MESMO backend vai para a anonimização do titular). */
+  serviceOrders?: ServiceOrderPluginDependencies;
+  /** F5-B2: razão de estoque v2 (padrão: em memória). */
+  inventoryV2?: InventoryV2PluginDependencies;
+  /** F5-D2: turno do PDV (padrão: em memória). */
+  posV2?: PosV2PluginDependencies;
+  /** F5-E2: agenda tipada (padrão: em memória). */
+  appointments?: AppointmentPluginDependencies;
+  /** F5-D4: maquininha/TEF (padrão: em memória e sem provedor — "pronto, aguardando credencial"). */
+  posTef?: PosTefPluginDependencies;
+  /** F5-C2: recebimento de compra (padrão: em memória, com compras e razão próprios e vazios). */
+  purchaseReceipts?: PurchaseReceiptsPluginDependencies;
+  /** F5-B3: lotes e alertas de vencimento (padrão: em memória). */
+  inventoryLots?: InventoryLotsPluginDependencies;
+  /** F5-B4: reservas e bloqueios (padrão: em memória). */
+  inventoryReservations?: InventoryReservationPluginDependencies;
+  /** F5-B4: transferências entre depósitos (padrão: em memória). */
+  inventoryTransfers?: InventoryTransferPluginDependencies;
+  /** F5-B5: inventário com contagem cega (padrão: em memória). */
+  inventoryCounts?: InventoryCountPluginDependencies;
+  /** F5-B6: ficha técnica e produção (padrão: em memória). */
+  inventoryProduction?: InventoryProductionPluginDependencies;
+  /** F5-C3: entrada por XML (padrão: em memória, com recebimento, razão, notas e entradas próprios e vazios). */
+  purchaseXmlEntry?: PurchaseXmlEntryPluginDependencies;
+  /** F5-D3: venda do PDV v2 (padrão: backend de teste em memória, sem maquininha e sem espelho em Vendas). */
+  posV2Sales?: PosV2SalesPluginDependencies;
+  /** F5-B7: indicadores de estoque (padrão: em memória, sobre um razão vazio). */
+  inventoryAnalytics?: InventoryAnalyticsPluginDependencies;
+  /** F5-C4: vínculo nota × recebimento e custo de compra (padrão: em memória, recebimento, notas, entradas e financeiro próprios e vazios). */
+  purchasePayables?: PurchasePayablesPluginDependencies;
+  /** F5-E3: execução da OS (padrão: o MESMO backend em memória das OS; sem portas de estoque/agenda — quem chama a rota passa `execution`). */
+  serviceOrdersExecution?: ServiceOrderExecutionPluginDependencies;
+  /** F5-D5: conciliação de cartões (padrão: em memória, sem pagamentos do PDV). */
+  cardReconciliation?: CardReconciliationPluginDependencies;
+  /** F5-C5: devolução de compra (padrão: em memória, sobre um recebimento vazio e sem porta financeira). */
+  purchaseReturns?: PurchaseReturnsPluginDependencies;
+  /** F5-D6: venda offline do PDV (padrão: backend falso da fila, sem espelho em Vendas). */
+  posSync?: PosSyncPluginDependencies;
+  /** F5-E4: faturamento da OS (padrão: o MESMO backend em memória das OS). */
+  serviceOrdersBilling?: ServiceOrderBillingPluginDependencies;
+  /** F5-H3: visão do caixa (padrão: leitor falso neutro — nenhum turno, nenhuma pendência — e nenhuma unidade da empresa). */
+  posOverview?: PosOverviewPluginDependencies;
+  /** F5-R1: relatório de vendas do caixa (padrão: leitor falso neutro — nenhuma venda — e nenhuma unidade da empresa). */
+  posReports?: PosReportsPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -459,6 +556,8 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
   const manifests = inMemoryManifestBackend();
   const fiscalDocumentsBackend = options.fiscalDocuments?.backend as Partial<InMemoryFiscalIssuanceBackend> | undefined;
   const memoryFiscalDocuments = fiscalDocumentsBackend?.memory ? (fiscalDocumentsBackend as InMemoryFiscalIssuanceBackend) : null;
+  // F5-E1 + junção F5 onda 1: um só backend em memória das OS para as rotas e para a anonimização do titular (LGPD).
+  const serviceOrderBackend = options.serviceOrders?.backend ?? inMemoryServiceOrderBackend();
   const app = await buildApp(
     config,
     database,
@@ -508,7 +607,11 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       ...(financeTitles.backend ? { finance: { ledger: financeTitles.backend.ledger, setup: financeTitles.backend.setup } } : {}),
     }) },
     options.crm ?? { sales: salesDependencies as CrmPluginDependencies['sales'], store: inMemoryCrmStore(), lookups: { parties: new InMemoryPartiesRepository(), pricing: new InMemoryPricingRepository() } },
-    options.privacySubjects ?? { store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }) },
+    // Junção F5 onda 1: o pedido do titular anonimiza também os aceites das OS (memória: transação própria da OS).
+    options.privacySubjects ?? {
+      store: inMemoryPrivacySubjectsStore({ parties: partiesDependencies.store?.repository ?? partiesRepository }),
+      linkedAnonymizers: [serviceOrderAcceptanceAnonymizerOwnTransaction(serviceOrderBackend)],
+    },
     options.quoteShare ?? { links: new InMemoryQuoteShareLinks(), email: new SimulatedQuoteEmailSender(), seller: { seller: async () => ({ name: 'Empresa de teste' }) } },
     financeSetup,
     bankingStatements,
@@ -658,6 +761,90 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     { backend: { repository: new InMemoryGasRepository(), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) }, ...(options.fiscalGas ?? {}) },
     // FIX-O9 (item 10): RNTRC do transportador por estabelecimento em memória.
     { store: inMemoryCarrierSettingsStore(), ...(options.fiscalCarrier ?? {}) },
+    // F5-B1: depósitos em memória.
+    { backend: inMemoryInventoryLocationBackend(), ...(options.inventoryLocations ?? {}) },
+    // F5-C1: compras em memória (o MESMO objeto para cotações e pedidos).
+    { backend: inMemoryPurchaseBackend(), ...(options.purchases ?? {}) },
+    // F5-D1: terminais do PDV em memória.
+    { backend: inMemoryTerminalBackend(), ...(options.posTerminals ?? {}) },
+    // F5-E1: ordens de serviço em memória.
+    { ...(options.serviceOrders ?? {}), backend: serviceOrderBackend },
+    // F5-B2: razão de estoque v2 em memória.
+    { backend: inMemoryInventoryV2Backend(), ...(options.inventoryV2 ?? {}) },
+    // F5-D2: turno do PDV em memória.
+    { backend: inMemoryShiftBackend(), ...(options.posV2 ?? {}) },
+    // F5-E2: agenda tipada em memória.
+    { backend: inMemoryAppointmentBackend(), ...(options.appointments ?? {}) },
+    // F5-D4: maquininha/TEF em memória, sem provedor (o teste que quer o simulador passa `provider`).
+    { backend: inMemoryTefBackend(), provider: null, ...(options.posTef ?? {}) },
+    // F5-C2: recebimento em memória (o teste do fluxo inteiro passa `backend` com o cenário dele).
+    (() => {
+      const ledgerRepository = new InMemoryStockLedgerRepository();
+      return { backend: inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) }), ...(options.purchaseReceipts ?? {}) };
+    })(),
+    // F5-B3: lotes e alertas de vencimento em memória.
+    { backend: inMemoryInventoryLotsBackend(), ...(options.inventoryLots ?? {}) },
+    // F5-B4: reservas/bloqueios e transferências em memória.
+    { backend: inMemoryHoldBackend(), ...(options.inventoryReservations ?? {}) },
+    { backend: inMemoryTransferBackend(), ...(options.inventoryTransfers ?? {}) },
+    // F5-B5: inventário em memória.
+    { backend: inMemoryCountBackend(), ...(options.inventoryCounts ?? {}) },
+    // F5-B6: ficha técnica e produção em memória.
+    { backend: inMemoryProductionBackend(), ...(options.inventoryProduction ?? {}) },
+    // F5-C3: entrada por XML em memória (o teste do fluxo inteiro passa `backend` com o cenário dele).
+    (() => {
+      const ledgerRepository = new InMemoryStockLedgerRepository();
+      const receiptBackend = inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) });
+      return {
+        backend: inMemoryXmlEntryBackend({ receiptBackend, documents: new InMemoryReceivedDocuments(), entries: new InMemoryXmlEntryRepository() }),
+        ...(options.purchaseXmlEntry ?? {}),
+      };
+    })(),
+    // F5-D3: venda do PDV v2 com backend de teste em memória, sem maquininha e sem espelho em Vendas.
+    { backend: fakeSaleV2Backend().backend, tefProvider: null, salesSync: async () => true, ...(options.posV2Sales ?? {}) },
+    // F5-B7: indicadores sobre um razão em memória vazio (o teste da rota passa `backend` com o cenário dele).
+    { backend: inMemoryInventoryAnalyticsBackend(new InMemoryInventoryAnalyticsRepository(new InMemoryStockLedgerRepository())), ...(options.inventoryAnalytics ?? {}) },
+    // F5-C4: vínculo nota × recebimento e custo de compra em memória (o teste do fluxo inteiro passa os backends do cenário dele).
+    (() => {
+      // JUNCAO-O11 (triagem O10, T9): os backends trocados pelo teste valem também para o recebimento manual em aberto.
+      const overrides = options.purchasePayables ?? {};
+      const ledgerRepository = new InMemoryStockLedgerRepository();
+      const receiptBackend = overrides.receiptBackend ?? inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) });
+      const payablesBackend = overrides.payablesBackend ?? inMemoryPayablesBackend();
+      const entries = overrides.entries ?? new InMemoryXmlEntryRepository();
+      return {
+        receiptBackend, payablesBackend, entries,
+        // FIX-O10B: recebimento manual em aberto sobre os recebimentos, o cadastro e as notas desta mesma memória.
+        openReceipts: memoryOpenManualReceipts(receiptBackend, payablesBackend, entries),
+        ...overrides,
+      };
+    })(),
+    // F5-E3: execução da OS sobre o MESMO backend em memória das OS.
+    { backend: serviceOrderBackend, ...(options.serviceOrdersExecution ?? {}) },
+    // F5-D5: conciliação de cartões em memória (o teste do fluxo passa `backend` com as vendas dele).
+    { backend: inMemoryCardReconBackend(), ownerBusinessUnitIds: async () => [], ...(options.cardReconciliation ?? {}) },
+    // F5-C5: devolução de compra sobre um recebimento em memória vazio, sem porta financeira (o teste da rota passa o backend do cenário dele).
+    (() => {
+      const ledgerRepository = new InMemoryStockLedgerRepository();
+      return { backend: inMemoryPurchaseReturnBackend(inMemoryReceiptBackend({ ledgerRepository, ledger: new StockLedgerService(ledgerRepository) })),
+        ...(options.purchaseReturns ?? {}) };
+    })(),
+    // F5-D6: venda offline do PDV sobre a fila falsa (sem espelho em Vendas).
+    { backend: fakeOfflineSync().backend, salesSync: async () => true, ...(options.posSync ?? {}) },
+    // F5-E4: faturamento da OS sobre o MESMO backend em memória das OS.
+    { backend: serviceOrderBackend, ...(options.serviceOrdersBilling ?? {}) },
+    // F5-H3: visão do caixa com leitor falso neutro (zero turnos, zero pendências); o teste da rota passa o leitor do cenário dele.
+    {
+      reader: { read: async () => ({ openCount: 0, longOpenCount: 0, longOpen: [], offlinePendingCount: 0 }) },
+      ownerBusinessUnitIds: async () => [],
+      ...(options.posOverview ?? {}),
+    },
+    // F5-R1: relatório de vendas do caixa com leitor falso neutro (nenhuma venda); o teste da rota passa o leitor do cenário dele.
+    {
+      reader: { read: async () => ({ kind: 'ok' as const, sales: [], items: [], payments: [] }) },
+      ownerBusinessUnitIds: async () => [],
+      ...(options.posReports ?? {}),
+    },
   );
 
   return {
@@ -714,4 +901,42 @@ function inMemoryIntegrationHealthRegistry(config: ConfigService): ProviderHealt
     workerRows: async (scope) => (await store.list(scope)).filter((row) => row.providerId.startsWith(FINANCE_WORKER_HEALTH_PREFIX)),
   });
   return new ProviderHealthRegistry({ entries, store });
+}
+
+/**
+ * FIX-O10B / JUNCAO-O11 (triagem O10, T9): o recebimento manual em aberto da memória sobre os recebimentos, o cadastro e as notas
+ * dos backends dados. A emissão da nota vira `AAAA-MM-DDT12:00:00.000Z` (antes a data se perdia e a janela de 90 dias não valia);
+ * nota sem chave de acesso não tem entrada.
+ */
+export function memoryOpenManualReceipts(
+  receiptBackend: NonNullable<PurchasePayablesPluginDependencies['receiptBackend']>,
+  payablesBackend: NonNullable<PurchasePayablesPluginDependencies['payablesBackend']>,
+  entries: NonNullable<PurchasePayablesPluginDependencies['entries']>,
+): InMemoryOpenManualReceiptStore {
+  return new InMemoryOpenManualReceiptStore({
+    receipts: (scope) => (listsAllReceipts(receiptBackend.receipts) ? receiptBackend.receipts.allOf(scope) : []),
+    partyDocument: (scope, partyId) => entries.partyDocument(undefined, scope, partyId),
+    note: memoryOpenReceiptNote(payablesBackend, entries),
+  });
+}
+
+/**
+ * JUNCAO-O12 (T-O11-14 c): qualquer loja de recebimentos que saiba listar tudo (`allOf`) serve — não só a classe da memória —, para
+ * um dublê personalizado não sumir em silêncio com `[]`.
+ */
+function listsAllReceipts(store: object): store is Pick<InMemoryReceiptRepository, 'allOf'> {
+  return typeof (store as { allOf?: unknown }).allOf === 'function';
+}
+
+/** A nota vista pelo recebimento manual em aberto (memória): emitente, emissão ISO (meio-dia UTC) e se já tem entrada. */
+export function memoryOpenReceiptNote(
+  payablesBackend: NonNullable<PurchasePayablesPluginDependencies['payablesBackend']>,
+  entries: NonNullable<PurchasePayablesPluginDependencies['entries']>,
+): (scope: { tenantId: string; companyId: string }, noteId: string) => Promise<{ emitterCnpj: string; issuedAt: string | null; entered: boolean } | null> {
+  return async (scope, noteId) => {
+    const note = await payablesBackend.notes.find(undefined, scope, noteId);
+    if (!note) return null;
+    const entered = typeof note.accessKey === 'string' && note.accessKey !== '' ? (await entries.findByAccessKey(undefined, scope, note.accessKey)) !== null : false;
+    return { emitterCnpj: note.emitterCnpj, issuedAt: note.issuedOn ? `${note.issuedOn}T12:00:00.000Z` : null, entered };
+  };
 }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { SALES_LIMITS } from '../../../../shared/src/sales.js';
 import { CRM_LIMITS, CRM_OPPORTUNITY_STATUSES, CRM_STAGE_KINDS } from '../../crm/crm.types.js';
+import { SALES_ITEM_COST_NOTE } from '../sales/sales.schemas.js';
 
 /**
  * F2-C7: validação (zod, estrita) e documentação OpenAPI (esquema Fastify) da API do funil.
@@ -292,7 +293,7 @@ export const quoteOpportunityRouteSchema = {
     + 'O orçamento segue as regras da API de vendas (alçada de desconto, cliente ativo). Converter o orçamento em venda marca a oportunidade como ganha.',
   params: id,
   body: { type: 'object', properties: { idempotencyKey: { type: 'string' }, items: { type: 'array', items: { type: 'object', additionalProperties: true } }, priceListId: { type: 'string' }, validUntil: { type: 'string' }, notes: { type: 'string' } } },
-  response: { 200: ok('{ opportunity, quote }'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
+  response: { 200: ok(`{ opportunity, quote }. ${SALES_ITEM_COST_NOTE}`), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
 export const winOpportunityRouteSchema = {

@@ -54,6 +54,9 @@ export interface PreparedCatalogItem {
   variants: PreparedVariant[];
   kit: CatalogKit | null;
   active: boolean;
+  /** FIX-O11B: controle de lote e de validade (`catalog_items.tracks_lots/tracks_expiry`). */
+  tracksLots: boolean;
+  tracksExpiry: boolean;
   importBatchId?: string;
   isDemo: boolean;
   legacySource?: string;
@@ -92,6 +95,8 @@ export function prepareCatalogItem(input: CatalogItemInput, context: CatalogRule
     })),
     kit,
     active: normalized.active ?? true,
+    tracksLots: normalized.tracksLots === true,
+    tracksExpiry: normalized.tracksExpiry === true,
     ...optional('importBatchId', normalized.importBatchId),
     isDemo: normalized.isDemo ?? false,
     ...optional('legacySource', normalized.legacySource),
@@ -118,6 +123,8 @@ export function mergeCatalogPatch(before: CatalogItem, patch: CatalogItemPatch):
     variants: before.variants.map((variant) => ({ ...variant })),
     kit: before.kit ? { pricing: before.kit.pricing, components: before.kit.components.map((component) => ({ ...component })) } : null,
     active: before.active,
+    tracksLots: before.tracksLots === true,
+    tracksExpiry: before.tracksExpiry === true,
     ...optional('importBatchId', before.importBatchId),
     isDemo: before.isDemo,
   };
@@ -239,6 +246,8 @@ function normalizeCatalogInput(input: CatalogItemInput): CatalogItemInput {
         }
       : null,
     active: input.active ?? true,
+    tracksLots: input.tracksLots === true,
+    tracksExpiry: input.tracksExpiry === true,
     ...optional('importBatchId', trim(input.importBatchId)),
     isDemo: input.isDemo ?? false,
     ...optional('legacySource', trim(input.legacySource)),

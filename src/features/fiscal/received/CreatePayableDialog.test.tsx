@@ -156,6 +156,18 @@ describe("CreatePayableDialog — conta a pagar sugerida (F4-I4)", () => {
     expect(within(alert).getByRole("link", { name: "Ver a conta a pagar" })).toHaveAttribute("href", `/dashboard/financeiro?aba=pagar&registro=${PAYABLE_DOC}`);
   });
 
+  it("FIX-O10B: recebimento feito à mão com conta (409): mostra o aviso e leva ao vínculo em Compras, sem lançar outra conta", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await pickCategory(user);
+    fake.forced.set(`POST /api/fiscal/v2/received/${NOTE_1}/payable`, () => {
+      throw apiError(409, "FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT", "Este fornecedor tem recebimento de compra lançado à mão, sem nota ligada, que já gerou conta a pagar.", { openManualReceipts: 1 });
+    });
+    await user.click(await launch());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("recebimento de compra lançado à mão");
+    expect(within(alert).getByRole("link", { name: "Ligar a nota ao recebimento em Compras" })).toHaveAttribute("href", "/dashboard/compras?aba=notas");
+  });
   it("o servidor recusou as parcelas (422): a mensagem dele aparece e dá para corrigir", async () => {
     const user = userEvent.setup();
     renderDialog();

@@ -49,7 +49,7 @@ export type SalesReportsPluginDependencies = {
   /** Consultas de crédito (data da última). Sem ele: Postgres. */
   creditChecks?: PartySummaryReaders['creditChecks'];
   now?: () => Date;
-  /** Hoje (AAAA-MM-DD, Brasília): período padrão e parcela vencida. */
+  /** Hoje (AAAA-MM-DD, Brasília): período padrão do relatório. */
   today?: () => string;
 };
 
@@ -82,7 +82,6 @@ export async function registerSalesReportsRoutes(app: FastifyInstance, dependenc
     sales,
     receivables: dependencies.receivables,
     creditChecks: dependencies.creditChecks ?? drizzleCreditChecksStore(app.database),
-    today,
   });
   const partyReceivables = dependencies.partyReceivables
     ?? (hasListForParty(dependencies.receivables) ? dependencies.receivables : createLedgerReceivablesAdapter(app.database));
@@ -324,14 +323,15 @@ export const salesReportCsvRouteSchema = {
   summary: 'Relatório de vendas em CSV (BOM, ";", cabeçalho "Grupo;Vendas;Valor líquido (R$)", linha Total)',
   description: `Mesma consulta e mesmo acesso de /api/sales/reports/summary. ${reportDescription}`,
   querystring: reportQueryDoc,
-  response: { 200: { description: 'Arquivo CSV (text/csv; charset=utf-8)', type: 'string' }, 400: E400, 401: E401, 403: E403Sales, 422: E422 },
+  // F5-J1: o 200 é um arquivo (text/csv), não JSON; o mesmo corte da FIX-R1 F-07 em /api/pos/v2/reports/sales.csv.
+  response: { 200: { description: 'Arquivo CSV (text/csv; charset=utf-8)', content: { 'text/csv': { schema: { type: 'string' } } } }, 400: E400, 401: E401, 403: E403Sales, 422: E422 },
 } as const;
 
 export const partySummaryRouteSchema = {
   tags: ['parties'], security,
   summary: 'Resumo do cliente: vendas, em aberto, vencido, orçamentos abertos e crédito',
   description: 'Exige ver a pessoa (senão 404, como a inexistente). salesCount, lastSaleAt, totalSoldCents e quotesOpen com sales.view ("só os seus": só os dele); '
-    + 'openReceivablesCents (todas as origens) e overdueReceivablesCents (parcelas vencidas das vendas) com finance_receivables.view livre; '
+    + 'openReceivablesCents (todas as origens) e overdueReceivablesCents (contas a receber vencidas, de todas as origens, no mesmo corte de dia útil do em aberto) com finance_receivables.view livre; '
     + 'lastCreditCheckAt com credit_checks.view. Pessoa anonimizada (LGPD): creditStatus e lastCreditCheckAt null e anonymized: true. Sem o acesso, a parte vem null e o nome dela em restricted (sales, receivables, credit_checks).',
   params: { type: 'object', properties: { id: { type: 'string' } } },
   response: { 200: ok('{ partyId, salesCount, lastSaleAt, totalSoldCents, openReceivablesCents, overdueReceivablesCents, quotesOpen, creditStatus, lastCreditCheckAt, anonymized, restricted }'), 400: E400, 401: E401, 403: E403Party, 404: E404 },

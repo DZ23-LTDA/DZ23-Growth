@@ -1,9 +1,11 @@
 import { businessToday } from '../../../shared/src/finance.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, businessTimeZoneOf } from '../companies/business-time-zone.js';
 import { DrizzleCrmRepository } from '../crm/crm.repository.js';
 import { postgresFinanceReadBackend } from '../finance/finance-read-backend.js';
 import { MAX_TITLES_PAGE_SIZE } from '../finance/ledger/ledger.types.js';
 import { DrizzleContractsRepository } from '../recurring-contracts/contracts.repository.js';
 
+import type { BusinessTimeZoneSource } from '../companies/business-time-zone.js';
 import type { CrmOpportunity, CrmOpportunityPage, CrmOpportunityQuery, CrmScope } from '../crm/crm.types.js';
 import type { DatabaseService } from '../database/index.js';
 import type { FinanceReadBackend } from '../finance/finance-read-backend.js';
@@ -20,7 +22,7 @@ export type SchedulerCommercialReaders = {
   contracts: { list(scope: CrmScope, query?: ContractQuery): Promise<RecurringContractSummary[]> };
   /** F3-C4: razão (parcelas a receber vencidas). Sem ele, `receivable.overdue` não gera candidato. */
   finance?: FinanceReadBackend<unknown>;
-  /** "Hoje" (dia de São Paulo) para o corte de vencida; padrão: agora. */
+  /** Agora (o "hoje" do corte de vencida é o dia da empresa neste instante); padrão: o relógio. */
   now?: () => Date;
 };
 
@@ -49,8 +51,9 @@ export function schedulerCommercialSource(readers: SchedulerCommercialReaders): 
     async overdueReceivables(scope) {
       const finance = readers.finance;
       if (!finance) return [];
-      const today = businessToday(readers.now?.() ?? new Date());
       return finance.transaction(scope, async (tx) => {
+        // JUNÇÃO O15 (O15D): o corte de vencida usa o dia da EMPRESA (fuso dela, lido na transação), não o de São Paulo fixo.
+        const today = businessToday(readers.now?.() ?? new Date(), await businessTimeZoneOf(finance.ledger as BusinessTimeZoneSource<unknown>, tx, scope));
         const items: Array<Record<string, unknown>> = [];
         for (let page = 1; page <= MAX_PAGES; page += 1) {
           const result = await finance.ledger.listTitles(tx, scope, { direction: 'receber', status: 'vencida', today, page, pageSize: MAX_TITLES_PAGE_SIZE }, SYSTEM_VIEW);
@@ -62,6 +65,12 @@ export function schedulerCommercialSource(readers: SchedulerCommercialReaders): 
         }
         return items;
       });
+    },
+    // JUNÇÃO O15 (O15D): o fuso da empresa para o dia da janela do agendador; sem o razão, o padrão (America/Sao_Paulo).
+    async businessTimeZone(scope) {
+      const finance = readers.finance;
+      if (!finance) return DEFAULT_BUSINESS_TIME_ZONE;
+      return finance.transaction(scope, (tx) => businessTimeZoneOf(finance.ledger as BusinessTimeZoneSource<unknown>, tx, scope));
     },
   };
 }

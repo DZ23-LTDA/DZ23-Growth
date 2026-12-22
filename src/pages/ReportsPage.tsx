@@ -24,6 +24,8 @@ import { crmKeys } from "@/features/crm/keys";
 import { listParties } from "@/features/parties/api";
 import { partiesKeys } from "@/features/parties/keys";
 import { useTenant } from "@/hooks/useTenant";
+import { useCompanyTimezone } from "@/features/finance-settings/hooks";
+import { hojeLocal, hojeNoFuso, instanteDoPrazo, isDateOnly } from "@/lib/date-br";
 
 /**
  * F2-I2: clientes, produtos e oportunidades vêm do domínio novo (`/api/parties`, `/api/catalog/items`,
@@ -58,6 +60,7 @@ function noReportData(data: unknown): boolean {
 }
 import { useFinance, useTasks } from "@/services/hooks";
 import { useInventoryMovements } from "@/services/hooks/useInventory";
+import { legacyMovementQuantity } from "@/features/inventory/format";
 import { usePosSales } from "@/services/hooks/usePos";
 import type { Invoice } from "@/features/finance/invoice-view";
 import { centsToReais, summarizeInvoices } from "@/features/finance/invoice-summary";
@@ -82,6 +85,41 @@ function inPeriod(iso: string | undefined, days: number | null): boolean {
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return false;
   return t >= Date.now() - days * 86_400_000;
+}
+
+/**
+ * T-O18-03: fuso do "hoje" dos Relatórios. `timeZone` é o da empresa (Dados da empresa); sem ele (quem não tem
+ * `settings.view` não lê o fuso, empresa sem fuso gravado ou leitura com erro) vale Brasília, o mesmo padrão do
+ * servidor. `pending` = o fuso ainda carrega: não se conta tarefa de data pura nem se escolhe o dia de um instante.
+ */
+interface ReportClock { timeZone: string | null; pending: boolean }
+
+/**
+ * Tarefa atrasada (T-O17-06, T-O18-03), mesma regra da saúde do cliente: prazo de data pura (AAAA-MM-DD, dia que existe)
+ * compara com o dia da empresa; prazo com horário compara pelo instante. Prazo vazio ou inválido nunca atrasa, e data
+ * pura nunca atrasa enquanto o fuso da empresa carrega.
+ */
+function isTaskOverdue(dueAt: string | undefined, nowMs: number, clock: ReportClock): boolean {
+  if (!dueAt) return false;
+  if (isDateOnly(dueAt)) {
+    if (clock.pending) return false;
+    const now = new Date(nowMs);
+    return dueAt < (clock.timeZone ? hojeNoFuso(clock.timeZone, now) : hojeLocal(now));
+  }
+  return instanteDoPrazo(dueAt) < nowMs;
+}
+
+/**
+ * Dia do prazo para a tabela e o CSV: data pura sai como está; instante sai com o dia da empresa (nunca o dia UTC);
+ * inválido (ou instante enquanto o fuso carrega) sai vazio.
+ */
+function taskDueDay(dueAt: string | undefined, clock: ReportClock): string {
+  if (!dueAt) return "";
+  if (isDateOnly(dueAt)) return dueAt;
+  const ms = instanteDoPrazo(dueAt);
+  if (!Number.isFinite(ms) || clock.pending) return "";
+  const instant = new Date(ms);
+  return clock.timeZone ? hojeNoFuso(clock.timeZone, instant) : hojeLocal(instant);
 }
 
 function exportCsv(filename: string, rows: Record<string, unknown>[]) {
@@ -217,6 +255,12 @@ export function ReportsPage() {
 
   const { tenant } = useTenant();
   const companyId = tenant?.company?.id ?? "";
+  // T-O18-03/T-O19-02: o fuso da empresa é lido por qualquer membro (GET /api/companies/:id/settings não exige
+  // permissão); com erro ou sem fuso gravado vale Brasília; enquanto carrega, data pura não atrasa.
+  const companyTimezone = useCompanyTimezone(true);
+  const clockTimeZone = companyTimezone.data ?? null;
+  const clockPending = companyTimezone.isLoading;
+  const clock = useMemo<ReportClock>(() => ({ timeZone: clockTimeZone, pending: clockPending }), [clockTimeZone, clockPending]);
   const customersQuery = useQuery({
     queryKey: partiesKeys.list(companyId, CUSTOMERS_TOTAL_PARAMS),
     queryFn: () => listParties(CUSTOMERS_TOTAL_PARAMS),
@@ -275,7 +319,7 @@ export function ReportsPage() {
     const won = pipeline.filter((d) => d.status === "ganha");
     const lost = pipeline.filter((d) => d.status === "perdida");
     const conversion = pipeline.length > 0 ? (won.length / pipeline.length) * 100 : 0;
-    const overdueTasks = tasks.filter((t) => t.status !== "Concluída" && t.dueAt && new Date(t.dueAt).getTime() < now);
+    const overdueTasks = tasks.filter((t) => t.status !== "Concluída" && isTaskOverdue(t.dueAt, now, clock));
     const pendingThreads = threads.filter((t) => t.status !== "Resolvida");
     const salesPeriod = sales.filter((s) => s.status === "concluida" && inPeriod(s.createdAt, days));
     const salesRevenue = salesPeriod.reduce((a, s) => a + s.total, 0);
@@ -298,7 +342,7 @@ export function ReportsPage() {
       pendingThreads,
       salesPeriod,
     };
-  }, [invoices, opportunities, tasks, threads, sales, days]);
+  }, [invoices, opportunities, tasks, threads, sales, days, clock]);
 
   // F1-FIX9: indicadores só das fontes que o perfil vê; um "0" de fonte proibida enganaria.
   const kpis: Metric[] = [
@@ -440,7 +484,7 @@ export function ReportsPage() {
               { label: "Alta prioridade", value: int(tasks.filter((t) => t.priority === "Alta").length) },
             ]}
             rows={tasks.map((t) => ({
-              Título: t.title, Responsável: t.owner, Prioridade: t.priority, Status: t.status, Prazo: t.dueAt?.slice(0, 10) ?? "",
+              Título: t.title, Responsável: t.owner, Prioridade: t.priority, Status: t.status, Prazo: taskDueDay(t.dueAt, clock),
             }))}
           />
         )}
@@ -475,7 +519,8 @@ export function ReportsPage() {
             ]}
             rows={invMovements.filter((m) => inPeriod(m.createdAt, days)).map((m) => ({
               Produto: products.find((p) => p.id === m.productId)?.name ?? m.productId,
-              Tipo: m.type, Qtd: m.quantity, Motivo: m.reason ?? "", Data: m.createdAt.slice(0, 10),
+              // FIX-O13B (T-O12-03): linha em contagem cega diz "Oculto (contagem cega)" na tabela, nos cartões e no CSV.
+              Tipo: m.type, Qtd: legacyMovementQuantity(m), Motivo: m.reason ?? "", Data: m.createdAt.slice(0, 10),
             }))}
           />
         )}

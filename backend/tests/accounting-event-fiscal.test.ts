@@ -93,10 +93,12 @@ const forbiddenPersonal = /Cliente|Maria|Silva|@|52998224725|11222333000181|Rua|
 
 describe('F4-H3: catálogo do contrato (ADR-0003 + ADR-0006)', () => {
   it('domínio fiscal, tipos fiscais e de retenção, papéis e estornos novos, sem tirar nenhum da F3', () => {
-    expect(ACCOUNTING_SOURCE_DOMAINS).toEqual(['finance', 'payments', 'banking', 'fiscal']);
+    // F5-H1 acrescentou o domínio `inventory` e os 7 tipos do estoque (inventory-accounting-events.test.ts); a F4 continua inteira.
+    expect(ACCOUNTING_SOURCE_DOMAINS).toEqual(['finance', 'payments', 'banking', 'fiscal', 'inventory']);
     for (const type of ['fiscal.document.authorized', 'fiscal.document.cancelled', 'fiscal.document.returned', 'fiscal.received.registered',
       'finance.withholding.recorded', 'finance.withholding.reversed'] as const) expect(ACCOUNTING_EVENT_TYPES).toContain(type);
-    expect(ACCOUNTING_EVENT_TYPES).toHaveLength(23);
+    expect(ACCOUNTING_EVENT_TYPES).toHaveLength(30);
+    expect(ACCOUNTING_EVENT_TYPES.filter((type) => !type.startsWith('inventory.'))).toHaveLength(23);
     for (const role of ['valor_documento', 'tributo_destacado', 'tributo_retido', 'tributo_informativo', 'retencao'] as const) expect(ACCOUNTING_VALUE_ROLES).toContain(role);
     expect(ACCOUNTING_REVERSAL_TYPES).toEqual(expect.arrayContaining(['fiscal.document.cancelled', 'finance.withholding.reversed', 'finance.settlement.reversed']));
     // O catálogo de tributos do evento é o mesmo do motor (C1).

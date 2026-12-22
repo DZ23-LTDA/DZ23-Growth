@@ -176,6 +176,8 @@ export async function registerPublicFiscalFocusRoutes(
 
   app.post('/api/fiscal/imports/received-nfe', {
     ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'create' }),
+    // F5-L1: o contrato da resposta, com `stockEntry` (a importação não dá entrada no estoque), documentado no OpenAPI.
+    schema: receivedInvoiceImportRouteSchema,
     config: mutationConfig,
   }, async (request) => {
     const scope = requireIntegrationScope(request, true);
@@ -290,6 +292,55 @@ export async function registerPublicFiscalFocusRoutes(
 const protectedSchema = {
   tags: ['fiscal'],
   security: [{ bearerAuth: [] }],
+};
+
+/**
+ * FIX-F5-O4c (B3): resposta da importação de produtos pela chave de uma NF-e recebida (`FiscalProductImportResult`). Os objetos
+ * aceitam campos a mais (`additionalProperties`): o esquema documenta, não corta a resposta.
+ */
+export const receivedInvoiceImportRouteSchema = {
+  ...protectedSchema,
+  summary: 'Importa os produtos de uma NF-e recebida pela chave de acesso',
+  description: 'Lê a nota recebida na Focus NFe pela chave de acesso e cria ou atualiza os produtos dela no catálogo. Não dá entrada '
+    + 'no estoque (F5-L1): `stockEntry.next` aponta a entrada por XML em Compras. Repetir a mesma chave devolve o mesmo resultado '
+    + '(`replayed`). Exige fiscal: criar.',
+  response: {
+    200: {
+      description: 'Importação feita (ou repetida)',
+      type: 'object',
+      additionalProperties: true,
+      properties: {
+        success: { type: 'boolean' },
+        data: {
+          type: 'object',
+          additionalProperties: true,
+          properties: {
+            accessKey: { type: 'string', description: 'Chave de acesso da nota (44 dígitos).' },
+            businessUnitId: { type: 'string', description: 'Presente só quando a entrada foi feita numa unidade de negócio.' },
+            created: { type: 'integer', description: 'Produtos criados no catálogo.' },
+            updated: { type: 'integer', description: 'Produtos já existentes atualizados.' },
+            products: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: true,
+                properties: { id: { type: 'string' }, sku: { type: 'string' }, name: { type: 'string' } },
+              },
+            },
+            replayed: { type: 'boolean', description: 'true quando a mesma chave já tinha sido importada (nada gravado de novo).' },
+            stockEntry: {
+              type: 'object',
+              additionalProperties: false,
+              description: 'F5-L1: a importação não muda o estoque. `next` é a tela da entrada por XML (Compras → Notas para dar entrada).',
+              properties: { entered: { type: 'boolean', enum: [false] }, message: { type: 'string' }, next: { type: 'string' } },
+            },
+          },
+        },
+        requestId: { type: 'string' },
+        timestamp: { type: 'string', format: 'date-time' },
+      },
+    },
+  },
 };
 
 /**

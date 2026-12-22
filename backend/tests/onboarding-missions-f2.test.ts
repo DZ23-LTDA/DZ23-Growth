@@ -29,10 +29,11 @@ const F1 = { phase: 'F1' as const };
 const F2 = { phase: 'F2' as const };
 
 describe('missões novas da F2 (F2-I1)', () => {
-  it('F4-J1: a fase atual das missões é F4; as da F2 (orçamento e venda) e as do financeiro continuam valendo e entra a emissão de notas', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F4');
-    // Na virada da F4 (J1) o conjunto do ramo é o conjunto inteiro (com emissao_notas); na fase F2 as do financeiro ficam de fora.
-    expect(missionSetFor('comercio')).toEqual(MISSION_SETS.comercio);
+  it('F5-J1: a fase atual das missões é F5; as da F2 (orçamento e venda), as do financeiro, a emissão de notas e as da F5 valem', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F5');
+    // Na virada da F5 (J1) o conjunto do ramo é o conjunto inteiro (com as da F5); na F4 as da F5 ficam de fora; na fase F2 as do financeiro também.
+    expect(missionSetFor('comercio')).toEqual([...MISSION_SETS.comercio]);
+    expect(missionSetFor('comercio', 'F4')).toEqual(MISSION_SETS.comercio.filter((id) => MISSION_AVAILABLE_FROM[id] !== 'F5'));
     expect(missionSetFor('comercio', 'F2')).toEqual(MISSION_SETS.comercio.filter((id) => ['F1', 'F2'].includes(MISSION_AVAILABLE_FROM[id])));
     expect(missionSetFor('industria')).toContain('primeira_venda');
   });
@@ -42,7 +43,7 @@ describe('missões novas da F2 (F2-I1)', () => {
     expect(MISSION_IDS).toContain('primeira_venda');
     expect(MISSION_AVAILABLE_FROM.primeiro_orcamento).toBe('F2');
     expect(MISSION_AVAILABLE_FROM.primeira_venda).toBe('F2');
-    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas'].includes(item))) {
+    for (const id of MISSION_IDS.filter((item) => !['primeiro_orcamento', 'primeira_venda', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os'].includes(item))) {
       expect(MISSION_AVAILABLE_FROM[id], id).toBe('F1');
     }
   });
@@ -85,14 +86,17 @@ describe('módulo desligado tira a missão do total (F2-I1)', () => {
   it('caixa desligado: comércio fica sem primeira_venda_caixa na lista e no total', () => {
     const response = computeMissions(context({ disabledModules: ['pos'] }));
     expect(ids(response)).not.toContain('primeira_venda_caixa');
-    // F4-J1: comércio na F4 tem 13 (8 da F2 + 4 do financeiro + emissão de notas); sem o caixa, 12.
-    expect(response).toMatchObject({ done: 0, total: 12 });
+    // F5-J1: comércio na F5 tem 16 (8 da F2 + 4 do financeiro + emissão de notas + depósito, entrada e turno do caixa); sem o caixa
+    // saem as duas missões do módulo (a primeira venda e o primeiro turno), ficam 14.
+    expect(ids(response)).not.toContain('primeiro_turno_caixa');
+    expect(response).toMatchObject({ done: 0, total: 14 });
   });
 
   it('módulo desligado vale mesmo com a missão feita (sai da conta)', () => {
     const response = computeMissions(context({ branch: 'servicos', facts: facts({ hasCalendarEvent: true }), disabledModules: ['calendar'] }));
     expect(ids(response)).not.toContain('primeiro_compromisso');
-    expect(response).toMatchObject({ done: 0, total: 12 });
+    // F5-J1: serviços na F5 tem 14 (a OS entra); sem a agenda, 13.
+    expect(response).toMatchObject({ done: 0, total: 13 });
   });
 
   it('dependência desligada desliga quem depende dela (estoque desligado → compras fora)', () => {
@@ -111,6 +115,6 @@ describe('módulo desligado tira a missão do total (F2-I1)', () => {
 
   it('missão sem módulo (empresa, equipe) nunca sai; nada desligado = lista inteira', () => {
     expect(missionModuleDisabled('empresa', new Set(['pos', 'calendar']))).toBe(false);
-    expect(computeMissions(context({ disabledModules: [] }))).toMatchObject({ total: 13 });
+    expect(computeMissions(context({ disabledModules: [] }))).toMatchObject({ total: 16 });
   });
 });

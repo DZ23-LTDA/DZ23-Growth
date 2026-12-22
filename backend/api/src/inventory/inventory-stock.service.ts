@@ -1,20 +1,30 @@
-import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 
+import { multiplyQty, numericToQtyMilli, parseQuantityMachine, quantityToDecimalString } from '../../../shared/src/quantity.js';
+import { toCents } from '../../../shared/src/money.js';
 import { PosError } from '../pos/pos.errors.js';
+import { InventoryLedgerError, PostgresStockLedgerRepository, StockLedgerService, numericToFactor4 } from './ledger/index.js';
 
-import type { DatabaseClient, DatabaseTransaction } from '../database/connection/client.js';
+import { auditTrail, computeAuditChanges } from '../audit-trail/index.js';
+import type { DatabaseTransaction } from '../database/connection/client.js';
 import type { DatabaseService } from '../database/index.js';
 import type { PosSaleItem, PosScope } from '../pos/pos.types.js';
+import type { LedgerAuditEvent, LedgerSqlClient, PostedMovement, RoundedToZeroComponent, StockLedgerRepository, StockMovementRequest, StoredMovementRow } from './ledger/index.js';
 
 /**
- * F2-I3: o estoque lê o CATÁLOGO NOVO (`catalog_items` / `catalog_item_variants` / `catalog_kit_components`)
- * e o saldo da empresa fica em `inventory_item_stock` (um por item ou variação; antes em
- * `workspace_records.products.data.stock`, copiado pela migração 20261202002600 para o item de mesmo
- * id). O PDV vende item criado só no catálogo novo: serviço sem saldo; produto (ou variação) com o
- * saldo que as entradas registraram — sem linha de saldo, o saldo é zero. Kit não tem saldo próprio:
- * baixa os componentes. Toda mudança de saldo grava movimento em `inventory_stock_movements` na mesma
- * transação (o gatilho adiado `trg_inventory_item_stock_ledger` recusa saldo sem movimento).
+ * F2-I3 → F5-B2: o estoque lê o CATÁLOGO NOVO (`catalog_items` / `catalog_item_variants` / `catalog_kit_components`) e,
+ * desde a F5-B2, TODA escrita passa pelo razão (`inventory/ledger`, `StockLedgerPort.post`): venda e estorno do PDV antigo
+ * e o movimento manual da tela antiga entram pela porta, que grava o movimento com depósito, valor (custo médio) e os três
+ * saldos (empresa, unidade e depósito × lote) — antes o PDV baixava só a empresa e a venda num caixa com unidade era
+ * recusada pelo banco (ADR-0007 P-05, provado no passo 0 da B2). O contrato público desta classe (PDV antigo, rotas
+ * antigas) não mudou: quantidade em `Number` por fora, milésimos inteiros por dentro.
+ *
+ * - Depósito: o padrão de venda da unidade da venda (sem unidade → o da empresa). Empresa/unidade sem nenhum depósito
+ *   (criada depois da abertura da F5-B1) ganha o mesmo depósito que a abertura cria (ver `defaultSalesLocation`).
+ * - Chave de efeito: a chave por operação do PDV antigo vira `<chave>:<productId>` por movimento (ADR-0007 §2.10); o
+ *   estorno aponta cada saída original (`reversesMovementId`) e volta pelo valor exato dela.
+ * - Venda/estorno gravados ANTES da B2 (movimento legado com a chave exata) continuam reconhecidos (idempotência antiga).
+ * - Kit não tem saldo próprio: baixa os componentes (fator de 4 casas, NBR 5891 por componente, `multiplyQty`).
  */
 export type StockProductRow = {
   /** Id que o PDV vende (item ou variação). */
@@ -27,11 +37,11 @@ export type StockProductRow = {
   priceCents: number;
 };
 
-export type KitComponent = { productId: string; quantity: number };
+/** Componente do kit: `quantity` em Number (contrato antigo) e, quando vem do banco, o fator exato de 4 casas (×10⁴). */
+export type KitComponent = { productId: string; quantity: number; factor4?: number };
 
-type StockLevel = { stock: number; minStock?: number };
-
-type ScopedDatabaseClient = DatabaseClient | DatabaseTransaction;
+/** Junção O3: só transação (o PDV antigo já chama dentro de `withTenantScope`; `LedgerSqlClient` = transação). */
+type ScopedDatabaseClient = DatabaseTransaction;
 
 type StockEffectInput = PosScope & {
   db: ScopedDatabaseClient;
@@ -63,71 +73,109 @@ export type InventoryMovementView = {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
+/** O razão que esta classe usa (Postgres por padrão; o teste injeta o de memória). */
+export type InventoryStockLedger = {
+  service: StockLedgerService<ScopedDatabaseClient>;
+  repository: StockLedgerRepository<ScopedDatabaseClient>;
+};
+
+export function postgresInventoryStockLedger(): InventoryStockLedger {
+  const repository: StockLedgerRepository<LedgerSqlClient> = new PostgresStockLedgerRepository();
+  return { service: new StockLedgerService(repository), repository };
+}
+
+/**
+ * Trilha do estoque do PDV antigo na MESMA transação da venda (junção O3, auditoria F5-O2: a trilha
+ * `inventory.component.rounded_to_zero` nunca era gravada porque o PDV antigo não passava escritor ao `post`).
+ */
+export type PosInventoryAuditWriter = (event: LedgerAuditEvent, tx: ScopedDatabaseClient, context: { scope: PosScope; actorId: string }) => Promise<void>;
+
+/** Padrão: grava em `audit_trail` pela transação recebida (o PDV antigo não tem a requisição aqui: sem ip/requestId). */
+export const recordPosInventoryAudit: PosInventoryAuditWriter = async (event, tx, { scope, actorId }) => {
+  await tx.insert(auditTrail).values({
+    tenantId: scope.tenantId, companyId: scope.companyId, actorId, actorKind: 'user', action: event.action, resource: event.resource,
+    recordId: event.recordId, summary: event.summary, changes: computeAuditChanges(event.before, event.after), requestId: null, ipHash: null,
+  }).execute();
+};
+
 export class InventoryStockService {
-  constructor(private readonly database?: DatabaseService) {}
+  private readonly ledger: InventoryStockLedger;
+  private readonly audit: PosInventoryAuditWriter;
+
+  constructor(private readonly database?: DatabaseService, ledger?: InventoryStockLedger, audit: PosInventoryAuditWriter = recordPosInventoryAudit) {
+    this.ledger = ledger ?? postgresInventoryStockLedger();
+    this.audit = audit;
+  }
 
   async decrementForPosSale(input: StockEffectInput): Promise<PosInventoryEffect> {
-    if (await effectExists(input.db, input, input.effectKey)) return { items: [], lowStockProductIds: [] };
+    if (await this.ledger.repository.movementByExactEffectKey(input.db, input, input.effectKey)) return { items: [], lowStockProductIds: [] };
     const items = consolidateItems(input.items);
     const products = await loadCatalogProducts(input.db, input, items.map((item) => item.productId));
     const components = await loadKitComponents(input.db, input, kitIdsOf(products, items));
     const missing = [...new Set([...components.values()].flat().map((component) => component.productId))].filter((id) => !products.has(id));
     if (missing.length > 0) for (const [id, row] of await loadCatalogProducts(input.db, input, missing)) products.set(id, row);
-    const stockItems = expandInventoryStockItems(products, components, items);
-    const physical = stockItems.filter((item) => requiredProduct(products, item.productId).type === 'produto');
-    const levels = await lockStock(input.db, input, physical.map((item) => requiredProduct(products, item.productId)), input.actorId);
-    const lowStockProductIds: string[] = [];
-
-    for (const item of physical) {
-      const level = requiredLevel(levels, item.productId);
-      const previousStock = level.stock;
-      if (previousStock < item.quantity) {
-        throw new PosError(
-          'POS_INSUFFICIENT_STOCK',
-          `Insufficient stock for product ${item.productId}.`,
-          409,
-        );
-      }
-      const resultingStock = normalizeQuantity(previousStock - item.quantity);
-      if (crossesMinimumStock(previousStock, resultingStock, level.minStock)) {
-        lowStockProductIds.push(item.productId);
-      }
-      await persistStock(input.db, input, item.productId, resultingStock, input.actorId);
-      await insertMovement(input.db, input, {
-        productId: item.productId,
-        movementType: 'pos_sale',
-        quantity: -item.quantity,
-        previousStock,
-        resultingStock,
-      });
+    const expanded = expandToMilli(products, components, items, { kind: 'pdv_venda', id: input.saleId ?? input.effectKey });
+    const physical = expanded.lines.filter((line) => requiredProduct(products, line.productId).type === 'produto');
+    if (physical.length === 0) {
+      // Nada físico sai (só serviço, ou kit com TODOS os componentes zerados): a trilha do componente zerado sai mesmo assim.
+      if (expanded.roundedToZero.length > 0) await this.postForPos(input, [], expanded.roundedToZero);
+      return { items: expanded.lines.map(toLegacyItem), lowStockProductIds: [] };
     }
-    return { items: stockItems, lowStockProductIds: [...new Set(lowStockProductIds)] };
+
+    const location = await this.ledger.service.resolveDefaultSalesLocation(input.db, input, input.actorId, input.businessUnitId ?? null);
+    const requests: StockMovementRequest[] = physical.map((line) => ({
+      kind: 'pos_sale',
+      productId: line.productId,
+      locationId: location.id,
+      lotId: null,
+      qtyMilli: line.qtyMilli,
+      origin: { kind: 'pdv_venda', id: input.saleId ?? input.effectKey, lineId: line.productId },
+      effectKey: `${input.effectKey}:${line.productId}`,
+      reason: input.reason,
+      ...(input.saleId ? { posSaleId: input.saleId } : {}),
+    }));
+    const posted = await this.postForPos(input, requests, expanded.roundedToZero);
+    return {
+      items: expanded.lines.map(toLegacyItem),
+      lowStockProductIds: [...new Set(posted.filter((movement) => movement.lowStock).map((movement) => movement.productId))],
+    };
   }
 
   /**
-   * Devolve ao saldo o que a venda baixou. `items` são os itens FÍSICOS gravados no efeito da venda
-   * (componentes do kit já expandidos); serviço e item sem cadastro físico não voltam.
+   * Devolve ao saldo o que a venda baixou: cada saída original (`pos_sale` com a chave da venda) volta pelo valor EXATO dela
+   * (`pos_reversal` com `reversesMovementId`). `items` são os itens FÍSICOS gravados no efeito da venda; serviço e item sem
+   * baixa não voltam. Venda gravada antes da B2 (legado, sem depósito) volta para o depósito padrão pelo custo médio atual.
    */
   async reversePosSale(input: StockEffectInput & { originalEffectKey: string }): Promise<void> {
-    if (await effectExists(input.db, input, input.effectKey)) return;
-    if (!await effectExists(input.db, input, input.originalEffectKey)) return;
-    const items = consolidateItems(input.items);
-    const products = await loadCatalogProducts(input.db, input, items.map((item) => item.productId));
-    const physical = items.filter((item) => requiredProduct(products, item.productId).type === 'produto');
-    const levels = await lockStock(input.db, input, physical.map((item) => requiredProduct(products, item.productId)), input.actorId);
-
-    for (const item of physical) {
-      const previousStock = requiredLevel(levels, item.productId).stock;
-      const resultingStock = normalizeQuantity(previousStock + item.quantity);
-      await persistStock(input.db, input, item.productId, resultingStock, input.actorId);
-      await insertMovement(input.db, input, {
-        productId: item.productId,
-        movementType: 'pos_reversal',
-        quantity: item.quantity,
-        previousStock,
-        resultingStock,
-      });
-    }
+    if (await this.ledger.repository.movementByExactEffectKey(input.db, input, input.effectKey)) return;
+    const originals = (await this.ledger.repository.movementsByEffectPrefix(input.db, input, 'pos_sale', input.originalEffectKey))
+      .map((row) => ({ id: row.id, productId: row.productId.toLowerCase(), locationId: row.locationId, qtyMilli: Math.abs(row.qtyMilli) }));
+    if (originals.length === 0) return;
+    const wanted = new Set(consolidateItems(input.items).map((item) => item.productId.toLowerCase()));
+    const chosen = originals.filter((original) => wanted.has(original.productId));
+    if (chosen.length === 0) return;
+    const needsDefault = chosen.some((original) => original.locationId === null);
+    const fallback = needsDefault ? await this.ledger.service.resolveDefaultSalesLocation(input.db, input, input.actorId, input.businessUnitId ?? null) : null;
+    const perProduct = new Map<string, number>();
+    for (const original of chosen) perProduct.set(original.productId, (perProduct.get(original.productId) ?? 0) + 1);
+    const seen = new Map<string, number>();
+    const requests: StockMovementRequest[] = chosen.map((original) => {
+      const position = (seen.get(original.productId) ?? 0) + 1;
+      seen.set(original.productId, position);
+      return {
+        kind: 'pos_reversal',
+        productId: original.productId,
+        locationId: original.locationId ?? fallback!.id,
+        lotId: null,
+        qtyMilli: original.qtyMilli,
+        reversesMovementId: original.id,
+        origin: { kind: 'pdv_cancelamento', id: input.saleId ?? input.effectKey, lineId: original.id },
+        effectKey: perProduct.get(original.productId)! > 1 ? `${input.effectKey}:${original.productId}:${position}` : `${input.effectKey}:${original.productId}`,
+        reason: input.reason,
+        ...(input.saleId ? { posSaleId: input.saleId } : {}),
+      };
+    });
+    await this.postForPos(input, requests, []);
   }
 
   async recordManualMovement(input: PosScope & {
@@ -140,61 +188,80 @@ export class InventoryStockService {
     idempotencyKey: string;
   }): Promise<InventoryMovementView> {
     if (!this.database) throw new Error('INVENTORY_DATABASE_REQUIRED');
-    return this.database.withTenantScope(input, async (db) => {
-      const effectKey = `inventory-manual:${input.tenantId}:${input.companyId}:${input.businessUnitId ?? 'legacy'}:${input.idempotencyKey}`;
-      await db.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${effectKey}, 0))`);
-      const existing = await movementByEffect(db, input, effectKey);
-      if (existing) return existing;
-
-      const products = await loadCatalogProducts(db, input, [input.productId]);
-      const product = requiredProduct(products, input.productId);
-      if (product.type !== 'produto') {
-        throw new PosError('INVENTORY_SERVICE_ITEM_UNSUPPORTED', 'Services and kits do not have their own physical stock.', 409);
-      }
-      const levels = await lockStock(db, input, [product], input.actorId);
-      const previousStock = requiredLevel(levels, product.id).stock;
-      const businessUnitId = input.businessUnitId;
-      const previousUnitStock = businessUnitId
-        ? await lockUnitBalance(db, { ...input, businessUnitId }, product.id, input.actorId)
-        : previousStock;
-      const resultingUnitStock = input.type === 'entrada'
-        ? normalizeQuantity(previousUnitStock + input.quantity)
-        : input.type === 'saida'
-          ? normalizeQuantity(previousUnitStock - input.quantity)
-          : normalizeQuantity(input.quantity);
-      if (resultingUnitStock < 0) {
-        throw new PosError('INVENTORY_INSUFFICIENT_STOCK', 'Stock cannot become negative.', 409);
-      }
-      const delta = normalizeQuantity(resultingUnitStock - previousUnitStock);
-      const resultingStock = normalizeQuantity(previousStock + delta);
-      if (resultingStock < 0) {
-        throw new PosError('INVENTORY_LEDGER_INCONSISTENT', 'Company stock cannot become negative.', 409);
-      }
-      if (businessUnitId) {
-        await persistUnitBalance(db, { ...input, businessUnitId }, product.id, resultingUnitStock, input.actorId);
-      }
-      await persistStock(db, input, product.id, resultingStock, input.actorId);
-      return insertMovement(db, {
-        db,
-        ...input,
-        effectKey,
-        items: [],
-        reason: input.reason ?? manualReason(input.type),
-      }, {
-        productId: product.id,
-        movementType: input.type === 'entrada' ? 'entry' : input.type === 'saida' ? 'output' : 'adjustment',
-        quantity: delta,
-        previousStock,
-        resultingStock,
-        ...(businessUnitId ? { previousUnitStock, resultingUnitStock } : {}),
-      });
-    });
+    return this.database.withTenantScope(input, async (db) => this.recordManualMovementIn(db, input));
   }
 
-  async listMovements(scope: PosScope & { productId?: string; businessUnitIds?: string[]; includeLegacy?: boolean }): Promise<InventoryMovementView[]> {
+  private async recordManualMovementIn(db: ScopedDatabaseClient, input: PosScope & {
+    businessUnitId?: string; productId: string; type: 'entrada' | 'saida' | 'ajuste'; quantity: number; reason?: string; actorId: string; idempotencyKey: string;
+  }): Promise<InventoryMovementView> {
+    const effectKey = `inventory-manual:${input.tenantId}:${input.companyId}:${input.businessUnitId ?? 'legacy'}:${input.idempotencyKey}`;
+    const existing = await this.ledger.repository.movementByExactEffectKey(db, input, effectKey);
+    if (existing) return storedToView(existing);
+
+    const products = await loadCatalogProducts(db, input, [input.productId]);
+    const product = requiredProduct(products, input.productId);
+    if (product.type !== 'produto') {
+      throw new PosError('INVENTORY_SERVICE_ITEM_UNSUPPORTED', 'Serviço e kit não têm estoque próprio: o kit baixa os componentes e o serviço não movimenta estoque.', 409);
+    }
+    const quantityMilli = legacyQuantityMilli(input.quantity, input.type === 'ajuste');
+    const location = await this.ledger.service.resolveDefaultSalesLocation(db, input, input.actorId, input.businessUnitId ?? null);
+    // T3 antes de ler o saldo da unidade/empresa (o ajuste é para um valor absoluto): quem muda o saldo trava T3 primeiro.
+    const ledgerProducts = await this.ledger.repository.loadProducts(db, input, [product.id]);
+    const company = (await this.ledger.repository.lockCompanyStock(db, input, input.actorId, [...ledgerProducts.values()])).get(product.id.toLowerCase());
+    const companyBefore = company?.qtyMilli ?? 0;
+    const unitBefore = input.businessUnitId ? await this.ledger.repository.readUnitStock(db, input, input.businessUnitId, product.id) : null;
+    const reference = unitBefore ?? companyBefore;
+    const delta = input.type === 'entrada' ? quantityMilli : input.type === 'saida' ? -quantityMilli : quantityMilli - reference;
+    const reason = input.reason ?? manualReason(input.type);
+    if (delta === 0) {
+      // Ajuste para o mesmo saldo: nada muda (o razão novo não grava movimento de quantidade zero).
+      return {
+        id: effectKey, productId: product.id, ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}), type: 'ajuste', quantity: 0, reason,
+        reference: effectKey, previousStock: legacyNumber(reference), resultingStock: legacyNumber(reference), createdAt: new Date().toISOString(),
+      };
+    }
+    const kind = input.type === 'entrada' ? 'entry' : input.type === 'saida' ? 'output' : 'adjustment';
+    let posted: PostedMovement[];
+    try {
+      posted = await this.ledger.service.post(db, input, input.actorId, [{
+        kind,
+        productId: product.id,
+        locationId: location.id,
+        lotId: null,
+        qtyMilli: Math.abs(delta),
+        ...(kind === 'adjustment' ? { direction: delta > 0 ? 'in' as const : 'out' as const } : {}),
+        origin: { kind: 'estoque_manual', id: input.idempotencyKey.slice(0, 200), lineId: product.id },
+        effectKey,
+        reason,
+      }]);
+    } catch (error) {
+      throw manualError(error);
+    }
+    const first = posted[0]!;
+    const last = posted[posted.length - 1]!;
+    const companyAfter = last.resulting.companyQtyMilli;
+    return {
+      id: first.id,
+      productId: product.id,
+      ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),
+      type: input.type,
+      quantity: legacyNumber(Math.abs(delta)),
+      reason,
+      reference: effectKey,
+      previousStock: legacyNumber(unitBefore ?? companyBefore),
+      resultingStock: legacyNumber(unitBefore === null ? companyAfter : unitBefore + delta),
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Movimentos da empresa. Unidade: `allUnits` (só o DONO — FIX-F5-O3b, B9) = todas, com e sem unidade; `includeLegacy` = só os
+   * sem unidade (empresa sem unidades); `businessUnitIds` = só as unidades da lista (vazia = nenhum, falha fechada).
+   */
+  async listMovements(scope: PosScope & { productId?: string; businessUnitIds?: string[]; includeLegacy?: boolean; allUnits?: true }): Promise<InventoryMovementView[]> {
     if (!this.database) throw new Error('INVENTORY_DATABASE_REQUIRED');
     const productFilter = scope.productId ? sql`AND product_id::text = ${scope.productId}` : sql``;
-    const unitFilter = scope.includeLegacy
+    const unitFilter = scope.allUnits === true ? sql`` : scope.includeLegacy
       ? sql`AND business_unit_id IS NULL`
       : scope.businessUnitIds?.length
         ? sql`AND business_unit_id::text IN (${sql.join(scope.businessUnitIds.map((id) => sql`${id}`), sql`, `)})`
@@ -210,7 +277,7 @@ export class InventoryStockService {
           AND company_id = ${scope.companyId}
           ${productFilter}
           ${unitFilter}
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT 500
       `));
     return result.rows.map(toMovementView);
@@ -231,7 +298,7 @@ export class InventoryStockService {
         ${productFilter}
       GROUP BY product_id
     `));
-    return new Map(result.rows.map((row) => [String(row.product_id), normalizeQuantity(Number(row.stock))]));
+    return new Map(result.rows.map((row) => [String(row.product_id), legacyNumber(numericToQtyMilli(String(row.stock)))]));
   }
 
   async hasBusinessUnits(scope: PosScope): Promise<boolean> {
@@ -243,51 +310,143 @@ export class InventoryStockService {
     `));
     return result.rows.length > 0;
   }
+
+  /**
+   * FIX-F5-O3c (B3): a unidade existe NESTA empresa? Unidade de outra empresa e inexistente dão o mesmo `false` (RLS e filtro
+   * por inquilino e empresa); texto que não é UUID também (sem erro de conversão no banco). Só leitura.
+   */
+  async businessUnitExists(scope: PosScope, businessUnitId: string): Promise<boolean> {
+    if (!this.database) throw new Error('INVENTORY_DATABASE_REQUIRED');
+    if (!UUID_PATTERN.test(businessUnitId)) return false;
+    const result = await this.database.withTenantScope(scope, async (db) => db.execute(sql`
+      SELECT 1 FROM business_units
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${businessUnitId.toLowerCase()}::uuid
+      LIMIT 1
+    `));
+    return result.rows.length > 0;
+  }
+
+  /** Pedidos do PDV antigo pela porta; saldo insuficiente mantém o código do PDV (`POS_INSUFFICIENT_STOCK`, 409). */
+  private async postForPos(input: StockEffectInput, requests: StockMovementRequest[], roundedToZero: RoundedToZeroComponent[]): Promise<PostedMovement[]> {
+    try {
+      return await this.ledger.service.post(input.db, input, input.actorId, requests, {
+        roundedToZero,
+        audit: (event, tx) => this.audit(event, tx, { scope: input, actorId: input.actorId }),
+      });
+    } catch (error) {
+      if (error instanceof InventoryLedgerError && error.code === 'INVENTORY_INSUFFICIENT_STOCK') {
+        throw Object.assign(new PosError('POS_INSUFFICIENT_STOCK', error.message, 409), { details: error.details });
+      }
+      throw error;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Catálogo, kit e quantidade (contrato antigo em Number; por dentro, milésimos)
+ * ---------------------------------------------------------------------------------------------- */
+
+type MilliLine = { productId: string; name: string; unitPrice: number; qtyMilli: number };
+
+/** Quantidade do contrato antigo (Number) → milésimos, sem float: lida como texto de máquina (até 3 casas). */
+function legacyQuantityMilli(quantity: number, allowZero = false): number {
+  if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity < 0 || (!allowZero && quantity === 0)) {
+    throw new PosError('INVENTORY_QUANTITY_INVALID', 'Quantidade fora do formato: informe um número maior que zero com até 3 casas decimais.', 422);
+  }
+  try {
+    return parseQuantityMachine(String(quantity));
+  } catch {
+    throw new PosError('INVENTORY_QUANTITY_INVALID', 'Quantidade com mais de 3 casas decimais: o estoque guarda até o milésimo (0,001). Arredonde a quantidade e tente de novo.', 422);
+  }
+}
+
+/** Milésimos → Number do contrato antigo (pelo texto exato do numeric). */
+function legacyNumber(qtyMilli: number): number {
+  return Number(quantityToDecimalString(qtyMilli));
+}
+
+function toLegacyItem(line: MilliLine): PosSaleItem {
+  return { productId: line.productId, name: line.name, unitPrice: line.unitPrice, quantity: legacyNumber(line.qtyMilli) };
 }
 
 /**
- * Kits viram os componentes físicos (quantidade do kit × quantidade do componente); serviço e
- * produto passam como estão. Confere o preço do carrinho com o do catálogo (1 centavo de folga).
+ * Kits viram os componentes físicos (quantidade do kit × fator do componente, NBR 5891 em 3 casas, por componente);
+ * serviço e produto passam como estão. Confere o preço do carrinho com o do catálogo (1 centavo de folga).
  */
 export function expandInventoryStockItems(
   products: Map<string, StockProductRow>,
   components: Map<string, KitComponent[]>,
   saleItems: PosSaleItem[],
 ): PosSaleItem[] {
-  const expanded: PosSaleItem[] = [];
+  return expandToMilli(products, components, saleItems, { kind: 'pdv_venda', id: 'previa' }).lines.map(toLegacyItem);
+}
+
+function expandToMilli(
+  products: Map<string, StockProductRow>,
+  components: Map<string, KitComponent[]>,
+  saleItems: PosSaleItem[],
+  origin: { kind: string; id: string },
+): { lines: MilliLine[]; roundedToZero: RoundedToZeroComponent[] } {
+  const lines: MilliLine[] = [];
+  const roundedToZero: RoundedToZeroComponent[] = [];
   for (const item of saleItems) {
     const product = requiredProduct(products, item.productId);
     assertCatalogIdentity(product, item);
-    if (product.type !== 'kit') { expanded.push(item); continue; }
+    const qtyMilli = legacyQuantityMilli(item.quantity);
+    if (product.type !== 'kit') { lines.push({ productId: item.productId, name: item.name, unitPrice: item.unitPrice, qtyMilli }); continue; }
     const parts = components.get(product.id) ?? [];
-    if (parts.length === 0) throw new PosError('POS_KIT_COMPONENTS_REQUIRED', `Kit ${product.id} has no components.`, 409);
+    if (parts.length === 0) {
+      throw new PosError('POS_KIT_COMPONENTS_REQUIRED', `O kit ${product.name} está sem componentes. Cadastre os componentes do kit no catálogo antes de vender.`, 409);
+    }
     for (const component of parts) {
       const componentProduct = requiredProduct(products, component.productId);
-      if (componentProduct.type !== 'produto') throw new PosError('POS_KIT_COMPONENT_INVALID', `Kit ${product.id} contains an invalid component.`, 409);
-      expanded.push({
-        productId: componentProduct.id,
-        name: componentProduct.name,
-        unitPrice: componentProduct.priceCents / 100,
-        quantity: normalizeQuantity(item.quantity * component.quantity),
-      });
+      if (componentProduct.type !== 'produto') {
+        throw new PosError('POS_KIT_COMPONENT_INVALID', `O kit ${product.name} tem um componente que não é produto. Corrija os componentes do kit no catálogo.`, 409);
+      }
+      const factor4 = component.factor4 ?? numericToFactor4(String(component.quantity));
+      const componentMilli = multiplyQty(qtyMilli, factor4);
+      if (componentMilli === 0) {
+        roundedToZero.push({
+          kitProductId: product.id, componentProductId: componentProduct.id, qtyMilli, factor4,
+          exactQuantity: exactQuantity(qtyMilli, factor4), origin,
+        });
+        continue;
+      }
+      lines.push({ productId: componentProduct.id, name: componentProduct.name, unitPrice: componentProduct.priceCents / 100, qtyMilli: componentMilli });
     }
   }
-  return consolidateItems(expanded);
+  return { lines: consolidateMilli(lines), roundedToZero };
+}
+
+function exactQuantity(qtyMilli: number, factor4: number): string {
+  const scaled = BigInt(qtyMilli) * BigInt(factor4);
+  return `${(scaled / 10_000_000n).toString()}.${(scaled % 10_000_000n).toString().padStart(7, '0')}`;
 }
 
 function kitIdsOf(products: Map<string, StockProductRow>, items: PosSaleItem[]): string[] {
   return [...new Set(items.map((item) => products.get(item.productId)).filter((product): product is StockProductRow => product?.type === 'kit').map((product) => product.id))];
 }
 
-function consolidateItems(items: PosSaleItem[]): PosSaleItem[] {
-  const grouped = new Map<string, PosSaleItem>();
-  for (const item of items) {
-    const current = grouped.get(item.productId);
-    grouped.set(item.productId, current
-      ? { ...current, quantity: normalizeQuantity(current.quantity + item.quantity) }
-      : { ...item, quantity: normalizeQuantity(item.quantity) });
+function consolidateMilli(lines: MilliLine[]): MilliLine[] {
+  const grouped = new Map<string, MilliLine>();
+  for (const line of lines) {
+    const current = grouped.get(line.productId);
+    grouped.set(line.productId, current ? { ...current, qtyMilli: current.qtyMilli + line.qtyMilli } : { ...line });
   }
   return [...grouped.values()].sort((left, right) => left.productId.localeCompare(right.productId));
+}
+
+/** Soma os itens repetidos (em milésimos, sem float) e devolve no contrato antigo, em ordem de produto. */
+function consolidateItems(items: PosSaleItem[]): PosSaleItem[] {
+  const grouped = new Map<string, { item: PosSaleItem; qtyMilli: number }>();
+  for (const item of items) {
+    const current = grouped.get(item.productId);
+    const qtyMilli = legacyQuantityMilli(item.quantity);
+    grouped.set(item.productId, current ? { item: current.item, qtyMilli: current.qtyMilli + qtyMilli } : { item, qtyMilli });
+  }
+  return [...grouped.values()]
+    .map(({ item, qtyMilli }) => ({ ...item, quantity: legacyNumber(qtyMilli) }))
+    .sort((left, right) => left.productId.localeCompare(right.productId));
 }
 
 /** Item (ou variação) do catálogo, não excluído, desta empresa. Id que não é UUID nunca acha nada. */
@@ -332,62 +491,30 @@ async function loadKitComponents(db: ScopedDatabaseClient, scope: PosScope, kitI
   `);
   const components = new Map<string, KitComponent[]>();
   for (const row of result.rows as Array<Record<string, unknown>>) {
-    const quantity = finiteNumber(row.quantity);
-    if (quantity === undefined || quantity <= 0) continue;
+    const factor4 = numericToFactor4(String(row.quantity));
+    if (factor4 <= 0) continue;
     const kitId = String(row.kit_id);
-    components.set(kitId, [...(components.get(kitId) ?? []), { productId: String(row.product_id), quantity }]);
+    components.set(kitId, [...(components.get(kitId) ?? []), { productId: String(row.product_id), quantity: Number(String(row.quantity)), factor4 }]);
   }
   return components;
 }
 
-/**
- * Trava o saldo da empresa dos produtos (cria a linha zerada de quem ainda não tem — item novo do
- * catálogo) e devolve saldo e mínimo. Ordem fixa por id (sem impasse entre vendas simultâneas).
- */
-async function lockStock(db: ScopedDatabaseClient, scope: PosScope, products: StockProductRow[], actorId: string): Promise<Map<string, StockLevel>> {
-  const unique = [...new Map(products.map((product) => [product.id, product])).values()].sort((left, right) => left.id.localeCompare(right.id));
-  if (unique.length === 0) return new Map();
-  await db.execute(sql`
-    INSERT INTO public.inventory_item_stock (tenant_id, company_id, product_id, item_id, variant_id, stock, created_by, updated_by)
-    VALUES ${sql.join(unique.map((product) => sql`(${scope.tenantId}, ${scope.companyId}, ${product.id}::uuid, ${product.itemId}::uuid, ${product.variantId ?? null}::uuid, 0, ${actorId}, ${actorId})`), sql`, `)}
-    ON CONFLICT (tenant_id, company_id, product_id) DO NOTHING
-  `);
-  const result = await db.execute(sql`
-    SELECT product_id::text AS product_id, stock::text AS stock, min_stock::text AS min_stock
-      FROM public.inventory_item_stock
-     WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}
-       AND product_id::text IN (${sql.join(unique.map((product) => sql`${product.id}`), sql`, `)})
-     ORDER BY product_id
-     FOR UPDATE
-  `);
-  return new Map((result.rows as Array<Record<string, unknown>>).map((row) => {
-    const stock = finiteNumber(row.stock);
-    if (stock === undefined || stock < 0) {
-      throw new PosError('POS_PRODUCT_STOCK_INVALID', `Product ${String(row.product_id)} has invalid stock.`, 409);
-    }
-    const minimum = finiteNumber(row.min_stock);
-    return [String(row.product_id), {
-      stock: normalizeQuantity(stock),
-      ...(minimum !== undefined && minimum > 0 ? { minStock: normalizeQuantity(minimum) } : {}),
-    }];
-  }));
-}
-
 function requiredProduct(products: Map<string, StockProductRow>, productId: string): StockProductRow {
   const product = products.get(productId);
-  if (!product) throw new PosError('POS_PRODUCT_NOT_FOUND', `Product ${productId} was not found.`, 404);
+  if (!product) throw new PosError('POS_PRODUCT_NOT_FOUND', `Produto ${productId} não encontrado no catálogo desta empresa. Atualize o carrinho.`, 404);
   return product;
 }
 
-function requiredLevel(levels: Map<string, StockLevel>, productId: string): StockLevel {
-  const level = levels.get(productId);
-  if (!level) throw new PosError('POS_PRODUCT_STOCK_INVALID', `Product ${productId} has invalid stock.`, 409);
-  return level;
-}
-
+/** Preço do carrinho (reais, contrato antigo) × catálogo (centavos), com 1 centavo de folga — sem `Math.round(reais × 100)`. */
 function assertCatalogIdentity(product: StockProductRow, item: PosSaleItem): void {
-  if (!Number.isFinite(item.unitPrice) || Math.abs(Math.round(item.unitPrice * 100) - product.priceCents) > 1) {
-    throw new PosError('POS_PRODUCT_PRICE_MISMATCH', `Product ${product.id} price changed. Refresh the cart.`, 409);
+  let cents: number;
+  try {
+    cents = toCents(item.unitPrice);
+  } catch {
+    cents = Number.NaN;
+  }
+  if (!Number.isSafeInteger(cents) || Math.abs(cents - product.priceCents) > 1) {
+    throw new PosError('POS_PRODUCT_PRICE_MISMATCH', `O preço de ${product.name} mudou no catálogo. Atualize o carrinho e confira o valor.`, 409);
   }
 }
 
@@ -395,151 +522,17 @@ export function crossesMinimumStock(previousStock: number, resultingStock: numbe
   return minimumStock !== undefined && minimumStock > 0 && previousStock > minimumStock && resultingStock <= minimumStock;
 }
 
-async function persistStock(db: ScopedDatabaseClient, scope: PosScope, productId: string, stock: number, actorId: string): Promise<void> {
-  await db.execute(sql`
-    UPDATE public.inventory_item_stock
-    SET stock = ${stock}, updated_by = ${actorId}, updated_at = now()
-    WHERE tenant_id = ${scope.tenantId}
-      AND company_id = ${scope.companyId}
-      AND product_id::text = ${productId}
-  `);
-}
 
-async function lockUnitBalance(
-  db: ScopedDatabaseClient,
-  scope: PosScope & { businessUnitId: string },
-  productId: string,
-  actorId: string,
-): Promise<number> {
-  await db.execute(sql`
-    INSERT INTO inventory_stock_balances (
-      tenant_id, company_id, business_unit_id, product_id, stock, updated_by, created_at, updated_at
-    ) VALUES (${scope.tenantId}, ${scope.companyId}, ${scope.businessUnitId}::uuid, ${productId}::uuid, 0, ${actorId}, now(), now())
-    ON CONFLICT (tenant_id, company_id, business_unit_id, product_id) DO NOTHING
-  `);
-  const result = await db.execute(sql`
-    SELECT stock::text
-    FROM inventory_stock_balances
-    WHERE tenant_id = ${scope.tenantId}
-      AND company_id = ${scope.companyId}
-      AND business_unit_id = ${scope.businessUnitId}::uuid
-      AND product_id = ${productId}::uuid
-    FOR UPDATE
-  `);
-  const stock = Number(result.rows[0]?.stock);
-  if (!Number.isFinite(stock) || stock < 0) {
-    throw new PosError('INVENTORY_UNIT_STOCK_INVALID', 'Business unit stock is invalid.', 409);
-  }
-  return normalizeQuantity(stock);
-}
 
-async function persistUnitBalance(
-  db: ScopedDatabaseClient,
-  scope: PosScope & { businessUnitId: string },
-  productId: string,
-  stock: number,
-  actorId: string,
-): Promise<void> {
-  await db.execute(sql`
-    UPDATE inventory_stock_balances
-    SET stock = ${stock}, updated_by = ${actorId}, updated_at = now()
-    WHERE tenant_id = ${scope.tenantId}
-      AND company_id = ${scope.companyId}
-      AND business_unit_id = ${scope.businessUnitId}::uuid
-      AND product_id = ${productId}::uuid
-  `);
-}
 
-async function insertMovement(
-  db: ScopedDatabaseClient,
-  input: StockEffectInput,
-  movement: {
-    productId: string;
-    movementType: 'entry' | 'output' | 'adjustment' | 'pos_sale' | 'pos_reversal';
-    quantity: number;
-    previousStock: number;
-    resultingStock: number;
-    previousUnitStock?: number;
-    resultingUnitStock?: number;
-  },
-): Promise<InventoryMovementView> {
-  const id = randomUUID();
-  await db.execute(sql`
-    INSERT INTO inventory_stock_movements (
-      id, tenant_id, company_id, product_id, sale_id, business_unit_id, movement_type,
-      quantity, previous_stock, resulting_stock, previous_unit_stock, resulting_unit_stock,
-      reason, effect_key, created_by, created_at
-    ) VALUES (
-      ${id}::uuid, ${input.tenantId}, ${input.companyId}, ${movement.productId}::uuid,
-      ${input.saleId ?? null}::uuid, ${input.businessUnitId ?? null}::uuid, ${movement.movementType},
-      ${movement.quantity}, ${movement.previousStock}, ${movement.resultingStock},
-      ${movement.previousUnitStock ?? null}, ${movement.resultingUnitStock ?? null},
-      ${input.reason}, ${input.effectKey}, ${input.actorId}, now()
-    )
-  `);
-  return {
-    id,
-    productId: movement.productId,
-    ...(input.businessUnitId ? { businessUnitId: input.businessUnitId } : {}),
-    type: movement.movementType === 'entry' ? 'entrada' : movement.movementType === 'output' ? 'saida' : 'ajuste',
-    quantity: Math.abs(movement.quantity),
-    reason: input.reason,
-    reference: input.effectKey,
-    previousStock: movement.previousUnitStock ?? movement.previousStock,
-    resultingStock: movement.resultingUnitStock ?? movement.resultingStock,
-    createdAt: new Date().toISOString(),
-  };
-}
-
-async function movementByEffect(db: ScopedDatabaseClient, scope: PosScope, effectKey: string): Promise<InventoryMovementView | undefined> {
-  const result = await db.execute(sql`
-    SELECT id::text, product_id::text AS product_id, business_unit_id::text AS business_unit_id,
-      movement_type, quantity::text,
-      COALESCE(previous_unit_stock, previous_stock)::text AS previous_stock,
-      COALESCE(resulting_unit_stock, resulting_stock)::text AS resulting_stock,
-      reason, effect_key, created_at
-    FROM inventory_stock_movements
-    WHERE tenant_id = ${scope.tenantId}
-      AND company_id = ${scope.companyId}
-      AND effect_key = ${effectKey}
-    LIMIT 1
-  `);
-  return result.rows[0] ? toMovementView(result.rows[0]) : undefined;
-}
-
-async function effectExists(
-  db: ScopedDatabaseClient,
-  scope: PosScope,
-  effectKey: string,
-): Promise<boolean> {
-  const result = await db.execute(sql`
-    SELECT 1
-    FROM inventory_stock_movements
-    WHERE tenant_id = ${scope.tenantId}
-      AND company_id = ${scope.companyId}
-      AND effect_key = ${effectKey}
-    LIMIT 1
-  `);
-  return result.rows.length > 0;
-}
-
-function finiteNumber(value: unknown): number | undefined {
-  if (value === null || value === undefined || value === '') return undefined;
-  const number = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(number) ? number : undefined;
-}
 
 /** `numeric(14,2)` em texto → centavos (sem float). */
 function numericCents(value: unknown): number {
-  const text = typeof value === 'string' ? value.trim() : typeof value === 'number' ? value.toFixed(2) : '';
+  const text = typeof value === 'string' ? value.trim() : '';
   const match = /^(-?)(\d+)(?:\.(\d{1,2}))?$/u.exec(text);
   if (!match) return 0;
   const cents = Number(match[2]) * 100 + Number((match[3] ?? '').padEnd(2, '0'));
   return match[1] === '-' ? -cents : cents;
-}
-
-function normalizeQuantity(value: number): number {
-  return Number(value.toFixed(3));
 }
 
 function toMovementView(row: Record<string, unknown>): InventoryMovementView {
@@ -549,12 +542,29 @@ function toMovementView(row: Record<string, unknown>): InventoryMovementView {
     productId: String(row.product_id),
     ...(typeof row.business_unit_id === 'string' && row.business_unit_id ? { businessUnitId: row.business_unit_id } : {}),
     type: movementType === 'entry' ? 'entrada' : movementType === 'output' || movementType === 'pos_sale' ? 'saida' : 'ajuste',
-    quantity: Math.abs(Number(row.quantity)),
+    quantity: Math.abs(legacyNumber(numericToQtyMilli(String(row.quantity)))),
     ...(typeof row.reason === 'string' && row.reason ? { reason: row.reason } : {}),
     ...(typeof row.effect_key === 'string' && row.effect_key ? { reference: row.effect_key } : {}),
-    previousStock: Number(row.previous_stock),
-    resultingStock: Number(row.resulting_stock),
+    previousStock: legacyNumber(numericToQtyMilli(String(row.previous_stock))),
+    resultingStock: legacyNumber(numericToQtyMilli(String(row.resulting_stock))),
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+  };
+}
+
+/** Movimento gravado (qualquer caminho) → visão do contrato antigo (saldo da unidade quando há unidade). */
+function storedToView(row: StoredMovementRow): InventoryMovementView {
+  const resulting = row.resultingUnitMilli ?? row.resultingStockMilli;
+  return {
+    id: row.id,
+    productId: row.productId,
+    ...(row.businessUnitId ? { businessUnitId: row.businessUnitId } : {}),
+    type: row.kind === 'entry' ? 'entrada' : row.kind === 'output' || row.kind === 'pos_sale' ? 'saida' : 'ajuste',
+    quantity: Math.abs(legacyNumber(row.qtyMilli)),
+    ...(row.reason ? { reason: row.reason } : {}),
+    ...(row.effectKey ? { reference: row.effectKey } : {}),
+    previousStock: legacyNumber(resulting - row.qtyMilli),
+    resultingStock: legacyNumber(resulting),
+    createdAt: row.createdAt,
   };
 }
 
@@ -562,4 +572,12 @@ function manualReason(type: 'entrada' | 'saida' | 'ajuste'): string {
   if (type === 'entrada') return 'Entrada manual';
   if (type === 'saida') return 'Saída manual';
   return 'Ajuste manual';
+}
+
+/** Erros do razão no caminho manual antigo: mesmo código, mensagem em português. */
+function manualError(error: unknown): unknown {
+  if (error instanceof InventoryLedgerError && error.code === 'INVENTORY_INSUFFICIENT_STOCK') {
+    return Object.assign(new PosError('INVENTORY_INSUFFICIENT_STOCK', error.message, 409), { details: error.details });
+  }
+  return error;
 }

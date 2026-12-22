@@ -18,23 +18,25 @@ import type { DemoFixture } from '../api/src/onboarding-missions/demo-fixtures.j
  * crm_opportunities e sales_documents com is_demo = true, o lote removível e o RLS entre empresas
  * estão em demo-data.integration.test.ts):
  *   - pessoas (clientes), itens do catálogo, oportunidades e 2 orçamentos — nenhuma venda, nenhum título;
- *   - tarefas e compromissos continuam nos registros genéricos (não migraram na F2);
+ *   - tarefas continuam nos registros genéricos (não migraram na F2); compromisso não entra mais na demonstração (F5-L1:
+ *     a agenda antiga não grava; a agenda nova é a tabela appointments);
  *   - nada vai para contacts, products ou deals (recursos antigos que a I3 fecha).
  */
 const NOW = new Date('2026-12-02T12:00:00.000Z');
 const of = (fixtures: readonly DemoFixture[], resource: DemoFixture['resource']) => fixtures.filter((fixture) => fixture.resource === resource);
 
 describe('demonstração no domínio novo (F2-I1)', () => {
-  it('recursos: pessoas, itens, oportunidades e orçamentos no domínio novo; tarefas e compromissos nos registros', () => {
+  it('recursos: pessoas, itens, oportunidades e orçamentos no domínio novo; só tarefas nos registros (sem compromisso)', () => {
     expect([...DEMO_DOMAIN_RESOURCES].sort()).toEqual(['catalog_items', 'crm_opportunities', 'parties', 'sales_quotes']);
-    expect([...DEMO_WORKSPACE_RESOURCES].sort()).toEqual(['calendar', 'tasks']);
+    // F5-L1: compromisso não é mais gravado no JSON antigo de agenda (a agenda é a tabela appointments).
+    expect([...DEMO_WORKSPACE_RESOURCES].sort()).toEqual(['tasks']);
     expect([...DEMO_RESOURCES].sort()).toEqual([...DEMO_DOMAIN_RESOURCES, ...DEMO_WORKSPACE_RESOURCES].sort());
     for (const legacy of ['contacts', 'products', 'deals', 'finance', 'pos-quotes']) expect(DEMO_RESOURCES as readonly string[]).not.toContain(legacy);
-    expect(DEMO_COUNTS).toEqual({ parties: 5, catalog_items: 5, tasks: 3, calendar: 2, crm_opportunities: 3, sales_quotes: 2 });
-    expect(DEMO_RECORD_TOTAL).toBe(20);
+    expect(DEMO_COUNTS).toEqual({ parties: 5, catalog_items: 5, tasks: 3, crm_opportunities: 3, sales_quotes: 2 });
+    expect(DEMO_RECORD_TOTAL).toBe(18);
   });
 
-  it.each(BUSINESS_BRANCHES)('ramo %s: 20 registros; nenhuma venda e nenhum título', (branch) => {
+  it.each(BUSINESS_BRANCHES)('ramo %s: 18 registros; nenhuma venda e nenhum título', (branch) => {
     const fixtures = demoFixturesFor(branch, NOW);
     expect(fixtures).toHaveLength(DEMO_RECORD_TOTAL);
     for (const resource of DEMO_RESOURCES) expect(of(fixtures, resource), resource).toHaveLength(DEMO_COUNTS[resource]);

@@ -29,6 +29,10 @@ type FactsRow = {
   has_reconciliation: boolean;
   has_charge: boolean;
   has_fiscal_setup: boolean;
+  has_stock_setup?: boolean;
+  has_purchase_entry?: boolean;
+  has_shift?: boolean;
+  has_service_order?: boolean;
 };
 
 /**
@@ -45,6 +49,14 @@ type FactsRow = {
  * As tabelas `fin_*` não têm demonstração; o RLS por empresa vale (sem escopo de conta: o fato é da empresa).
  * F4-PEND-SRV (I7): emissão configurada = emissor fiscal com conexão validada (open_notas_br ou Focus) E certificado A1 ativo
  * (o último de um estabelecimento ativo, sem remoção e dentro da validade), como a guarda da emissão o enxerga.
+ * FIX-O7 (P-a): compra = pedido de compra da F5 (`purchase_orders`, qualquer situação; a tabela não tem demonstração).
+ * Junção O9 (F5-L1): o JSON antigo (`workspace_records`, recursos `calendar` e `purchases`) deixou de contar: a L1 migrou os
+ * pedidos abertos e a agenda e recusa escrita nesses recursos. Compromisso = agendamento da agenda tipada (`appointments`,
+ * qualquer situação; sem demonstração; RLS também pela unidade do usuário); compra = pedido de compra.
+ * F5-H3: estoque = há saldo em algum depósito (`inventory_location_balances.on_hand > 0`) ou um saldo inicial já foi lançado
+ * (movimento `opening_balance`); entrada de compra = recebimento confirmado (`purchase_receipts`); turno = qualquer turno não
+ * apagado (`pos_cash_registers`, RLS também pelas unidades do usuário); OS = qualquer ordem (`service_orders`). Nenhuma dessas
+ * tabelas tem demonstração; cada fato é um EXISTS sobre índice da empresa.
  */
 export class PostgresMissionsRepository implements MissionsRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -61,13 +73,6 @@ export class PostgresMissionsRepository implements MissionsRepository {
           FROM public.company_settings
           WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND deleted_at IS NULL
           LIMIT 1
-        ),
-        real_records AS (
-          SELECT resource, data
-          FROM public.workspace_records
-          WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND deleted_at IS NULL
-            AND resource IN ('calendar', 'purchases')
-            AND COALESCE(data ->> '__demo', '') <> 'true'
         )
         SELECT
           s.legal_name, s.city, s.business_branch, s.branch_confirmed, s.dismissed,
@@ -100,8 +105,10 @@ export class PostgresMissionsRepository implements MissionsRepository {
           EXISTS (SELECT 1 FROM public.pos_sales p
             WHERE p.tenant_id = ${tenantId} AND p.company_id = ${companyId}
               AND p.status = 'concluida' AND p.deleted_at IS NULL) AS has_pos_sale,
-          EXISTS (SELECT 1 FROM real_records r WHERE r.resource = 'calendar') AS has_calendar_event,
-          EXISTS (SELECT 1 FROM real_records r WHERE r.resource = 'purchases') AS has_purchase,
+          EXISTS (SELECT 1 FROM public.appointments ap
+            WHERE ap.tenant_id = ${tenantId} AND ap.company_id = ${companyId}) AS has_calendar_event,
+          EXISTS (SELECT 1 FROM public.purchase_orders po
+            WHERE po.tenant_id = ${tenantId} AND po.company_id = ${companyId}) AS has_purchase,
           (EXISTS (SELECT 1 FROM public.evolution_tenant_instances e
              WHERE e.tenant_id::text = ${tenantId} AND e.company_id::text = ${companyId}
                AND e.deleted_at IS NULL AND e.connection_state = 'open')
@@ -131,7 +138,17 @@ export class PostgresMissionsRepository implements MissionsRepository {
                ON e.tenant_id = ${tenantId} AND e.company_id = ${companyId} AND e.id = latest.establishment_id AND e.active
              WHERE latest.not_after > now()
                AND NOT EXISTS (SELECT 1 FROM public.fiscal_certificate_removals r
-                 WHERE r.tenant_id = ${tenantId} AND r.company_id = ${companyId} AND r.certificate_id = latest.id))) AS has_fiscal_setup
+                 WHERE r.tenant_id = ${tenantId} AND r.company_id = ${companyId} AND r.certificate_id = latest.id))) AS has_fiscal_setup,
+          (EXISTS (SELECT 1 FROM public.inventory_location_balances b
+             WHERE b.tenant_id = ${tenantId} AND b.company_id = ${companyId} AND b.on_hand > 0)
+           OR EXISTS (SELECT 1 FROM public.inventory_stock_movements sm
+             WHERE sm.tenant_id = ${tenantId} AND sm.company_id = ${companyId} AND sm.movement_type = 'opening_balance')) AS has_stock_setup,
+          EXISTS (SELECT 1 FROM public.purchase_receipts pr
+            WHERE pr.tenant_id = ${tenantId} AND pr.company_id = ${companyId} AND pr.status = 'confirmado') AS has_purchase_entry,
+          EXISTS (SELECT 1 FROM public.pos_cash_registers cr
+            WHERE cr.tenant_id = ${tenantId} AND cr.company_id = ${companyId} AND cr.deleted_at IS NULL) AS has_shift,
+          EXISTS (SELECT 1 FROM public.service_orders so
+            WHERE so.tenant_id = ${tenantId} AND so.company_id = ${companyId}) AS has_service_order
         FROM (SELECT 1) AS one
         LEFT JOIN settings s ON true
       `),
@@ -162,6 +179,10 @@ export class PostgresMissionsRepository implements MissionsRepository {
         hasReconciliation: row.has_reconciliation === true,
         hasCharge: row.has_charge === true,
         hasFiscalSetup: row.has_fiscal_setup === true,
+        hasStockSetup: row.has_stock_setup === true,
+        hasPurchaseEntry: row.has_purchase_entry === true,
+        hasShift: row.has_shift === true,
+        hasServiceOrder: row.has_service_order === true,
       },
     };
   }

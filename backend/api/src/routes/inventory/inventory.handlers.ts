@@ -1,53 +1,54 @@
 import { canViewAllOf, requireAccess } from '../../access-control/require-access.js';
+import { blindScopeOf, postgresCompanyBlindCounts, seesBlindCounts, withoutFields } from '../../plugins/inventory-blind-count.js';
 import { successResponse } from '../../core/responses.js';
+import { RouteMovedError } from '../../core/route-moved.js';
 import { PosError } from '../../pos/index.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/index.js';
-import { inventoryCompanyQuerySchema, inventoryMovementBodySchema } from './inventory.schemas.js';
+import { inventoryCompanyQuerySchema } from './inventory.schemas.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+
+/** FIX-O12B (T-O11-01): o que some da linha do movimento em contagem cega (tudo que é número de estoque). */
+const BLIND_MOVEMENT_FIELDS = ['quantity', 'previousStock', 'resultingStock'] as const;
 
 export async function handleListInventoryMovements(request: FastifyRequest, app: FastifyInstance) {
   const query = inventoryCompanyQuerySchema.parse(request.query);
   const scope = resolveScope(request, query.companyId, 'workspace:data:read');
   // F1-FIX13: o perfil de acesso decide antes do módulo e do banco (sem `inventory.view`: 403).
-  await requireAccess(request, { resource: 'inventory', action: 'view' });
+  const access = await requireAccess(request, { resource: 'inventory', action: 'view' });
   await app.workspaceModuleAccess.assertEnabled(scope, 'inventory');
   // Movimento não tem dono: com "só os seus" no estoque, nenhum (falha fechada, como no PDV).
   if (!(await canViewAllOf(request, 'inventory'))) return successResponse([], request.id);
-  const unitScope = await resolveInventoryUnitScope(request, app, scope, query.businessUnitId, 'workspace:data:read');
-  return successResponse(await app.inventoryStock.listMovements({
+  const unitScope = await resolveInventoryUnitScope(request, app, scope, query.businessUnitId, 'workspace:data:read', access.isOwner === true);
+  const movements = await app.inventoryStock.listMovements({
     ...scope,
     ...(query.productId ? { productId: query.productId } : {}),
     ...unitScope,
-  }), request.id);
+  });
+  // FIX-O11A (REQ-F5-025): a rota antiga ainda responde o saldo antes/depois de cada movimento. Com contagem CEGA ativa, quem não
+  // aprova inventário recebe o movimento SEM esses saldos (`blindCount: true`) para o produto em contagem (depósito inteiro em
+  // contagem: todos). O dono e quem aprova veem tudo.
+  // FIX-O12B (T-O11-01): sem a QUANTIDADE também — com o tipo (entrada/saída) e a quantidade, somar as linhas do produto
+  // reconstruiria o saldo escondido (o mesmo furo do I1 da O10 no extrato v2). Ficam tipo, motivo, referência e data.
+  if (movements.length === 0 || await seesBlindCounts(request)) return successResponse(movements, request.id);
+  const blind = blindScopeOf(await app.database.withTenantScope(scope, (tx) => postgresCompanyBlindCounts(tx, scope)));
+  return successResponse(blind.active
+    ? movements.map((movement) => (blind.hidesCompany(movement.productId) ? withoutFields(movement, BLIND_MOVEMENT_FIELDS) : movement))
+    : movements, request.id);
 }
 
-export async function handleCreateInventoryMovement(request: FastifyRequest, app: FastifyInstance) {
-  const actor = requireAuthentication(request);
-  const query = inventoryCompanyQuerySchema.pick({ companyId: true, businessUnitId: true }).parse(request.query);
-  const scope = resolveScope(request, query.companyId, 'workspace:data:write');
-  // F1-FIX13: sem `inventory.create`, 403 antes de validar o corpo ou tocar o saldo.
+/**
+ * F5-L1 (ADR-0007 §2.1): o movimento manual pela rota antiga saiu — perfil (inventory.create) e depois 410 RESOURCE_MOVED com
+ * o caminho novo (razão v2, com depósito, custo médio e chave de efeito). Nada é lido nem gravado.
+ */
+export async function handleCreateInventoryMovement(request: FastifyRequest, app: FastifyInstance): Promise<never> {
+  void app;
+  requireAuthentication(request);
+  resolveScope(request, undefined, 'workspace:data:write');
   await requireAccess(request, { resource: 'inventory', action: 'create' });
-  const body = inventoryMovementBodySchema.parse(request.body);
-  const requestedBusinessUnitId = body.businessUnitId ?? query.businessUnitId;
-  if (body.businessUnitId && query.businessUnitId && body.businessUnitId !== query.businessUnitId) {
-    throw new PosError('INVENTORY_BUSINESS_UNIT_MISMATCH', 'A unidade informada é inconsistente.', 400);
-  }
-  const businessUnitId = await resolveInventoryWriteUnit(request, app, scope, requestedBusinessUnitId);
-  if (businessUnitId) {
-    requirePermission(request, 'workspace:data:write', { ...scope, businessUnitId, scope: 'company' });
-  }
-  return successResponse(await app.inventoryStock.recordManualMovement({
-    ...scope,
-    ...(businessUnitId ? { businessUnitId } : {}),
-    productId: body.productId,
-    type: body.type,
-    quantity: body.quantity,
-    ...(body.reason ? { reason: body.reason } : {}),
-    actorId: actor.id,
-    idempotencyKey: readIdempotencyKey(request),
-  }), request.id);
+  throw new RouteMovedError('/api/inventory/v2/movements',
+    'Movimentar o estoque pelo caminho antigo foi desligado: o movimento usa o depósito e o custo médio do razão (/api/inventory/v2/movements).');
 }
 
 async function resolveInventoryUnitScope(
@@ -56,7 +57,15 @@ async function resolveInventoryUnitScope(
   scope: { tenantId: string; companyId: string },
   requestedBusinessUnitId: string | undefined,
   permission: 'workspace:data:read' | 'workspace:data:write',
-): Promise<{ businessUnitIds?: string[]; includeLegacy?: boolean }> {
+  owner: boolean,
+): Promise<{ businessUnitIds?: string[]; includeLegacy?: boolean; allUnits?: true }> {
+  // FIX-F5-O3b (B9): o DONO vê todas as unidades (como nas rotas novas do estoque), mesmo sem linha de vínculo de unidade:
+  // sem unidade pedida, todos os movimentos da empresa; com unidade pedida, os dela. Quem não é dono continua como antes.
+  if (owner) {
+    if (!requestedBusinessUnitId) return { allUnits: true };
+    await assertOwnerUnitOfCompany(app, scope, requestedBusinessUnitId);
+    return { businessUnitIds: [requestedBusinessUnitId] };
+  }
   const ids = [...new Set(request.authContext?.businessUnitIds ?? [])].sort();
   if (requestedBusinessUnitId) {
     requirePermission(request, permission, {
@@ -71,22 +80,16 @@ async function resolveInventoryUnitScope(
   return await app.inventoryStock.hasBusinessUnits(scope) ? { businessUnitIds: [] } : { includeLegacy: true };
 }
 
-async function resolveInventoryWriteUnit(
-  request: FastifyRequest,
-  app: FastifyInstance,
-  scope: { tenantId: string; companyId: string },
-  requestedBusinessUnitId: string | undefined,
-): Promise<string | undefined> {
-  if (requestedBusinessUnitId) return requestedBusinessUnitId;
-  const ids = [...new Set(request.authContext?.businessUnitIds ?? [])];
-  if (ids.length === 1) return ids[0];
-  if (ids.length > 1) {
-    throw new PosError('INVENTORY_BUSINESS_UNIT_REQUIRED', 'Selecione a unidade para movimentar o estoque.', 400);
+
+/**
+ * FIX-F5-O3c (B3): o dono não passa pelo vínculo de unidade (B9), então a unidade pedida é conferida aqui, ANTES de tocar o
+ * estoque: de outra empresa ou inexistente → 404 igual nos dois casos (antes caía em 409 "depósito padrão" e podia tentar
+ * criar depósito para a unidade). Quem não é dono já é barrado pelo vínculo (403).
+ */
+async function assertOwnerUnitOfCompany(app: FastifyInstance, scope: { tenantId: string; companyId: string }, businessUnitId: string): Promise<void> {
+  if (!(await app.inventoryStock.businessUnitExists(scope, businessUnitId))) {
+    throw new PosError('INVENTORY_BUSINESS_UNIT_NOT_FOUND', 'Unidade não encontrada nesta empresa. Escolha uma unidade da lista e tente de novo.', 404);
   }
-  if (await app.inventoryStock.hasBusinessUnits(scope)) {
-    throw new PosError('INVENTORY_BUSINESS_UNIT_FORBIDDEN', 'Você não possui acesso a uma unidade de estoque.', 403);
-  }
-  return undefined;
 }
 
 function resolveScope(
@@ -99,11 +102,3 @@ function resolveScope(
   return scope;
 }
 
-function readIdempotencyKey(request: FastifyRequest): string {
-  const raw = request.headers['idempotency-key'];
-  const value = Array.isArray(raw) ? raw[0] : raw;
-  if (!value || value.trim().length < 8 || value.length > 200) {
-    throw new PosError('INVENTORY_IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required.', 400);
-  }
-  return value.trim();
-}

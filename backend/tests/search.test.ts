@@ -89,7 +89,8 @@ const ROWS: SearchCandidate[] = [
   candidate('finance', 'f-ba2', { description: 'Aluguel filial', direction: 'receber', ownerId: 'u-dono', installmentOwnerIds: ['u-dono'], costCenterIds: ['cc2'], allocationWithoutCenter: false }),
   candidate('finance', 'f-sem-conta', { description: 'Aluguel antigo', direction: 'receber', ownerId: 'u-dono', installmentOwnerIds: ['u-dono'], costCenterIds: [], allocationWithoutCenter: true }),
   candidate('finance', 'f-pagar-ba1', { description: 'Fornecedor', direction: 'pagar', ownerId: 'u-dono', installmentOwnerIds: ['u-dono'], costCenterIds: ['cc1'], allocationWithoutCenter: false }),
-  candidate('purchase', 'pc1', { number: 'PC-10', supplier: 'Fornecedor X' }),
+  // FIX-O7 (P-a): o pedido de compra da F5 sempre traz a unidade (null = da empresa); sem a chave, a busca fecha.
+  candidate('purchase', 'pc1', { number: 'PC-10', supplier: 'Fornecedor X', businessUnitId: null }),
   candidate('contract', 'ct1', { title: 'Contrato de manutenção' }),
   candidate('document', 'd1', { title: 'Procuração' }),
   candidate('task', 't1', { title: 'Ligar para o João' }),
@@ -159,6 +160,8 @@ describe('consulta e tipos (F1-G1)', () => {
       'customer', 'product', 'sale', 'finance', 'purchase', 'contract', 'document', 'task', 'fiscal_document', 'conversation',
       // F2-I1: fornecedor e oportunidade (consultados só a partir da F2; ver search-f2-sources.test.ts).
       'supplier', 'opportunity',
+      // F5-H3: ordem de serviço (consultada só a partir da F5; ver f5-h3-busca.test.ts).
+      'service_order',
     ]);
     expect(parseSearchTypes(undefined)).toEqual([...SEARCH_TYPES]);
     expect(parseSearchTypes('')).toEqual([...SEARCH_TYPES]);
@@ -312,7 +315,9 @@ describe('SearchService: acesso efetivo e falha fechada (F1-G1)', () => {
     const filters = repository.calls[0]!.types;
     expect(filters.map((filter) => filter.type).sort()).toEqual(['customer', 'purchase', 'task']);
     expect(filters.find((filter) => filter.type === 'task')).toMatchObject({ businessUnitIds: ['bu-1', 'bu-2'] });
-    expect(filters.find((filter) => filter.type === 'purchase')).toMatchObject({ businessUnitIds: ['bu-1', 'bu-2'] });
+    // FIX-O7 (P-a): o pedido de compra da F5 segue a lista de pedidos — o DONO vê todas as unidades (sem recorte); os outros
+    // levam a lista (search-f5-compras.test.ts: membro com unidade, sem unidade = lista vazia).
+    expect(filters.find((filter) => filter.type === 'purchase')).not.toHaveProperty('businessUnitIds');
     expect(filters.find((filter) => filter.type === 'customer')).not.toHaveProperty('businessUnitIds');
     expect(repository.calls[0]).toMatchObject({ tenantId: TENANT, companyId: COMPANY_A, term: 'jo', compact: null });
   });

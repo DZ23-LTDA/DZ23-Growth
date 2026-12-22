@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { dbSelect, openRoute, type F4Company } from "./f4-aceite";
+import { dbSelect, openRoute, runFiscalWorker, type F4Company } from "./f4-aceite";
 
 /**
  * F4-J2 — a nota pela tela (reaproveitável pela M9): prévia, confirmação, situação, detalhe, arquivos, cancelamento e o
@@ -65,6 +65,26 @@ export async function accountingEvents(page: Page, company: F4Company, documentI
   const rows = await dbSelect<{ event_type: string }>(page, company,
     "SELECT event_type FROM public.accounting_events WHERE source_domain = 'fiscal' AND source_entity_id = $1 ORDER BY seq", [documentId]);
   return rows.map((row) => row.event_type);
+}
+
+/**
+ * FIX-O10D — roda a rotina `conferencia-liquidacao` do worker fiscal até o vínculo nota × recebimento GRAVADO ficar no estado
+ * esperado; devolve quantas rodadas foram precisas. Uma rodada só não basta: a rotina lê o log contábil por cursor e só anda até
+ * o "limite seguro" (FIX-O17, `accounting-events/event-cursor.ts`) — se houver uma transação de escrita aberta em QUALQUER banco
+ * do mesmo Postgres no instante da leitura, a rodada termina sem passar do evento do recebimento (no ar, a rodada seguinte, 10 min
+ * depois, passa; no `--once` do teste a marca da rodada se perde com o processo). Foi o "Pendente" intermitente da F5-J3 com a
+ * máquina carregada. A espera é no estado do banco, não em tempo: sem carga, a 1ª rodada já resolve.
+ */
+export async function runSettlementCheckUntil(page: Page, company: F4Company, documentId: string, state: "conferido" | "divergente" = "conferido"): Promise<number> {
+  let rounds = 0;
+  await expect.poll(async () => {
+    rounds += 1;
+    await runFiscalWorker(page, company, "conferencia-liquidacao");
+    const rows = await dbSelect<{ state: string }>(page, company,
+      "SELECT state FROM public.fiscal_settlement_links WHERE fiscal_document_id = $1 ORDER BY fin_document_id", [documentId]);
+    return rows.map((row) => row.state).join(",");
+  }, { message: `vínculo nota × recebimento da nota ${documentId} no estado ${state}`, intervals: [0, 1_000, 2_000, 5_000], timeout: 180_000 }).toBe(state);
+  return rounds;
 }
 
 /** Cancela pela tela, com a justificativa; devolve o texto do resultado. */

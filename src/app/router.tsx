@@ -60,6 +60,11 @@ const SalesSettingsPage = lazyNamed(() => import("@/pages/settings/SalesSettings
 const FinanceSettingsPage = lazyNamed(() => import("@/pages/settings/FinanceSettingsPage"), "FinanceSettingsPage");
 const PrivacyRequestsPage = lazyNamed(() => import("@/pages/settings/PrivacyRequestsPage"), "PrivacyRequestsPage");
 const ImportDataPage = lazyNamed(() => import("@/pages/settings/ImportDataPage"), "ImportDataPage");
+const InventorySettingsPage = lazyNamed(() => import("@/pages/settings/InventorySettingsPage"), "InventorySettingsPage");
+const AgendaSettingsPage = lazyNamed(() => import("@/pages/settings/AgendaSettingsPage"), "AgendaSettingsPage");
+const PosSettingsPage = lazyNamed(() => import("@/pages/settings/PosSettingsPage"), "PosSettingsPage");
+const ServiceOrderPage = lazyNamed(() => import("@/pages/ServiceOrderPage"), "ServiceOrderPage");
+const ChecklistModelosPage = lazyNamed(() => import("@/pages/ChecklistModelosPage"), "ChecklistModelosPage");
 
 const PlansPage = lazyNamed(() => import("@/pages/PlansPage"), "PlansPage");
 const NotFoundPage = lazyNamed(() => import("@/pages/errors/NotFoundPage"), "NotFoundPage");
@@ -171,6 +176,10 @@ export const router = createBrowserRouter([
       protectedRoute("dashboard/vendas/novo", <SalesFormScreen />, { access: { resource: "sales", action: "create" } }),
       // F4-I2: detalhe da nota fiscal (a lista, a venda e o PDV apontam para cá).
       protectedRoute("dashboard/fiscal/:id", <FiscalDocumentPage />, { access: { resource: "fiscal", action: "view" } }),
+      // FIX-O11C: modelos de checklist da OS (dentro das ordens de serviço; sem item no menu principal).
+      protectedRoute("dashboard/ordens-de-servico/modelos-de-checklist", <ChecklistModelosPage />, { access: { resource: "service_orders", action: "view" } }),
+      // F5-E5 (junção da onda 7): detalhe da ordem de serviço (a lista vem do registro; o kardex do estoque aponta para cá).
+      protectedRoute("dashboard/ordens-de-servico/:id", <ServiceOrderPage />, { access: { resource: "service_orders", action: "view" } }),
       ...migratedProtectedRoute("whatsapp", "dashboard/whatsapp", <WhatsappPage />, { access: { resource: "inbox" } }),
       // F0-B5: the duplicated WhatsApp providers page left; old links land on the WhatsApp page.
       { path: "whatsapp/provedores", element: <Navigate to="/dashboard/whatsapp" replace /> },
@@ -192,6 +201,13 @@ export const router = createBrowserRouter([
       protectedRoute("dashboard/configuracoes/financeiro", <FinanceSettingsPage />, { access: { resource: "finance_setup", action: "view" } }),
       // F4-I5: configurações fiscais (ler: fiscal_setup.view; gravar: edit; produção e envio automático: approve, conferido pelo servidor).
       protectedRoute("dashboard/configuracoes/fiscal", <FiscalSettingsPage />, { access: { resource: "fiscal_setup", action: "view" } }),
+      // F5-F2 (junção da onda 7): Configurações › Estoque (depósitos; ver: inventory.view; gravar: inventory.edit, conferido pelo servidor).
+      protectedRoute("dashboard/configuracoes/estoque", <InventorySettingsPage />, { access: { resource: "inventory", action: "view" } }),
+      // F5-E6 (junção da onda 8): Configurações › Agenda (expediente e folgas; ver: calendar.view; gravar: calendar.edit, conferido pelo servidor).
+      protectedRoute("dashboard/configuracoes/agenda", <AgendaSettingsPage />, { access: { resource: "calendar", action: "view" } }),
+      // FIX-O8 (P-D7-c, junção): Configurações › Caixa (venda sem internet, fechamento cego e etiqueta de balança; ver: pos.view, o
+      // mesmo do caixa; gravar: pos.approve da empresa inteira, conferido pelo servidor).
+      protectedRoute("dashboard/configuracoes/caixa", <PosSettingsPage />, { access: { resource: "pos", action: "view" } }),
       // F2-H4: fila de pedidos de titulares (LGPD).
       protectedRoute("dashboard/configuracoes/privacidade-titulares", <PrivacyRequestsPage />, { access: { resource: "privacy_requests", action: "view" } }),
       // F2-G7: importar dados (planilha e migração de outro ERP); o servidor também exige create no destino.

@@ -32,6 +32,15 @@ describe("edição com o mesmo formulário (F2-G5)", () => {
     expect(values.paymentMode).toBe("avista");
   });
 
+  it("FIX-O10A (M-02): documento SEM costCents (quem não vê custo) abre a edição sem custo na linha; com custo, a linha guarda o custo", () => {
+    const withoutCost = formFromDocument(doc(), "Maria");
+    expect(withoutCost.items[0]).not.toHaveProperty("costCents");
+    expect(computeFormTotals(withoutCost).totals.totalCents).toBe(4248);
+    const [line] = doc().items;
+    const withCost = formFromDocument(doc({ items: [{ ...line!, costCents: 600 }] }), "Maria");
+    expect(withCost.items[0]).toMatchObject({ costCents: 600 });
+  });
+
   it("parcelas iguais às automáticas seguem automáticas; parcelas mexidas à mão viram 'Editar parcelas'", () => {
     const automatic = formFromDocument(doc({
       totals: { itemsCents: 3000, discountCents: 0, freightCents: 0, otherCostsCents: 0, totalCents: 3000 },

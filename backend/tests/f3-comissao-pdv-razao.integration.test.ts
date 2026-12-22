@@ -100,8 +100,11 @@ describeWithDatabase('F3-C2: comissões e PDV no razão (PostgreSQL)', () => {
       [ITEM_A, tenantId, companyA, `SKU-C2-${randomUUID()}`, CATEGORY_A]);
     await admin.query(`INSERT INTO public.salespeople (id, tenant_id, company_id, name, user_id, created_by) VALUES ($1, $2, $3, 'Lucas', 'user-lucas', 'teste:fixture')`, [LUCAS, tenantId, companyA]);
     await admin.query(`INSERT INTO public.commission_rules (tenant_id, company_id, salesperson_id, scope, percent_bp, base, created_by) VALUES ($1, $2, NULL, 'geral', 150, 'faturamento', 'teste:fixture')`, [tenantId, companyA]);
-    await asAppCommit(companyA, `INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, operator, status, initial_amount, opened_at) VALUES ($1, $2, $3, 'Operadora', 'aberto', 0, now())`,
-      [REGISTER_A, tenantId, companyA]);
+    // F5-L1: turno com terminal (NOT NULL) e dinheiro só em centavos (a coluna antiga em reais é só leitura para o app).
+    const terminalA = randomUUID();
+    await admin.query("INSERT INTO public.pos_terminals (id, tenant_id, company_id, name, code, created_by, updated_by) VALUES ($1, $2, $3, 'Caixa F3-C2', 'F3C2', 'dono', 'dono')", [terminalA, tenantId, companyA]);
+    await asAppCommit(companyA, `INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, terminal_id, operator, status, initial_amount_cents, opened_at) VALUES ($1, $2, $3, $4, 'Operadora', 'aberto', 0, now())`,
+      [REGISTER_A, tenantId, companyA, terminalA]);
   }, 60_000);
 
   afterAll(async () => {
@@ -194,10 +197,15 @@ describeWithDatabase('F3-C2: comissões e PDV no razão (PostgreSQL)', () => {
     });
   }
 
+  /**
+   * F5-L1 (antigo → novo): a venda do PDV era gravada pelo app nas colunas em reais (discount, subtotal, total) e o gatilho
+   * da D1 calculava os centavos. Desde o corte o app grava só os centavos (a coluna em reais é só leitura e o banco a
+   * calcula); a garantia do teste (o efeito da venda no razão) é a mesma.
+   */
   async function newPosSale(total: number): Promise<string> {
     const id = randomUUID();
-    await asAppCommit(companyA, `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, client_id, discount, subtotal, total, status)
-      VALUES ($1, $2, $3, $4, $5, 0, $6, $6, 'concluida')`, [id, tenantId, companyA, REGISTER_A, PARTY_A, total]);
+    await asAppCommit(companyA, `INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, client_id, discount_cents, subtotal_cents, total_cents, status)
+      VALUES ($1, $2, $3, $4, $5, 0, $6, $6, 'concluida')`, [id, tenantId, companyA, REGISTER_A, PARTY_A, Math.round(total * 100)]);
     return id;
   }
 
@@ -346,9 +354,10 @@ describeWithDatabase('F3-C2: comissões e PDV no razão (PostgreSQL)', () => {
     const entryId = rows[0].id as string;
     const installmentA = rows[0].installment as string;
     const otherSale = await newPosSale(10);
+    // F5-L1: o efeito grava o valor só em centavos (amount_cents); a coluna antiga em reais é só leitura para o app.
     const insert = (installment: string | null, record: string | null, sale = otherSale) => app.query(`INSERT INTO pos_finance_ledger_entries
-      (id, tenant_id, company_id, sale_id, workspace_record_id, fin_installment_id, movement_type, payment_index, payment_method, amount, status, effect_key, created_by)
-      VALUES ($1, $2, $3, $4, $5, $6, 'pos_sale', 0, 'pix', 10, 'paid', $7, 'teste')`, [randomUUID(), tenantId, companyA, sale, record, installment, `teste-${randomUUID()}`]);
+      (id, tenant_id, company_id, sale_id, workspace_record_id, fin_installment_id, movement_type, payment_index, payment_method, amount_cents, status, effect_key, created_by)
+      VALUES ($1, $2, $3, $4, $5, $6, 'pos_sale', 0, 'pix', 1000, 'paid', $7, 'teste')`, [randomUUID(), tenantId, companyA, sale, record, installment, `teste-${randomUUID()}`]);
 
     // Parcela de outra venda (mesma empresa) → recusada pelo gatilho.
     const mismatch = await errorOf(asApp(companyA, () => insert(installmentA, null)));
@@ -358,8 +367,8 @@ describeWithDatabase('F3-C2: comissões e PDV no razão (PostgreSQL)', () => {
     expect(pgCode(none)).toBe('23514');
     // Parcela de outra empresa: a guarda não acha a parcela na B e recusa; a FK é composta pela empresa.
     const crossEntry = await errorOf(admin.query(`INSERT INTO pos_finance_ledger_entries
-      (id, tenant_id, company_id, sale_id, fin_installment_id, movement_type, payment_index, payment_method, amount, status, effect_key, created_by)
-      VALUES ($1, $2, $3, $4, $5, 'pos_reversal', 0, 'pix', -10, 'reversed', $6, 'teste')`, [randomUUID(), tenantId, companyB, saleId, installmentA, `teste-${randomUUID()}`]));
+      (id, tenant_id, company_id, sale_id, fin_installment_id, movement_type, payment_index, payment_method, amount_cents, status, effect_key, created_by)
+      VALUES ($1, $2, $3, $4, $5, 'pos_reversal', 0, 'pix', -1000, 'reversed', $6, 'teste')`, [randomUUID(), tenantId, companyB, saleId, installmentA, `teste-${randomUUID()}`]));
     expect(pgMessage(crossEntry)).toContain('POS_FINANCE_ENTRY_INSTALLMENT_MISMATCH');
     const fks = await admin.query(`SELECT con.conname, pg_catalog.array_length(con.conkey, 1) AS columns, con.confrelid::regclass::text AS target
       FROM pg_constraint AS con WHERE con.conname IN ('pos_finance_ledger_entries_fin_installment_fkey', 'commission_payouts_fin_installment_fkey') ORDER BY con.conname`);
@@ -372,8 +381,8 @@ describeWithDatabase('F3-C2: comissões e PDV no razão (PostgreSQL)', () => {
     try {
       await admin.query('ALTER TABLE pos_finance_ledger_entries DISABLE TRIGGER trg_pos_finance_entries_installment_guard');
       const fkOnly = await errorOf(admin.query(`INSERT INTO pos_finance_ledger_entries
-        (id, tenant_id, company_id, sale_id, fin_installment_id, movement_type, payment_index, payment_method, amount, status, effect_key, created_by)
-        VALUES ($1, $2, $3, $4, $5, 'pos_reversal', 0, 'pix', -10, 'reversed', $6, 'teste')`, [randomUUID(), tenantId, companyB, saleId, installmentA, `teste-${randomUUID()}`]));
+        (id, tenant_id, company_id, sale_id, fin_installment_id, movement_type, payment_index, payment_method, amount_cents, status, effect_key, created_by)
+        VALUES ($1, $2, $3, $4, $5, 'pos_reversal', 0, 'pix', -1000, 'reversed', $6, 'teste')`, [randomUUID(), tenantId, companyB, saleId, installmentA, `teste-${randomUUID()}`]));
       expect(pgCode(fkOnly)).toBe('23503');
     } finally {
       await admin.query('ROLLBACK');

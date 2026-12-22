@@ -62,8 +62,21 @@ export const ACCOUNTING_EVENT_TYPES = [
   'fiscal.received.registered',
   'finance.withholding.recorded',
   'finance.withholding.reversed',
+  // F5-H1 (ADR-0007 §2.13): fatos do razão de estoque (domínio `inventory`), um evento por operação e tipo, sem conta contábil.
+  'inventory.receipt.posted',
+  'inventory.cogs.posted',
+  'inventory.adjustment.posted',
+  'inventory.production.posted',
+  'inventory.service_order.consumed',
+  'inventory.movement.reversed',
+  'inventory.purchase_return.posted',
 ] as const;
 export type AccountingEventType = (typeof ACCOUNTING_EVENT_TYPES)[number];
+
+/** F5-H1: os tipos do domínio `inventory` (o banco confere a mesma lista: `c_inventory_types`). */
+export const INVENTORY_ACCOUNTING_EVENT_TYPES = ['inventory.receipt.posted', 'inventory.cogs.posted', 'inventory.adjustment.posted', 'inventory.production.posted',
+  'inventory.service_order.consumed', 'inventory.movement.reversed', 'inventory.purchase_return.posted'] as const satisfies readonly AccountingEventType[];
+export type InventoryAccountingEventType = (typeof INVENTORY_ACCOUNTING_EVENT_TYPES)[number];
 
 /** Versão do payload de cada tipo (sobe só com mudança incompatível daquele tipo). */
 export const ACCOUNTING_EVENT_TYPE_VERSIONS: Readonly<Record<AccountingEventType, number>> = Object.freeze(
@@ -72,7 +85,7 @@ export const ACCOUNTING_EVENT_TYPE_VERSIONS: Readonly<Record<AccountingEventType
 
 /** Tipos que desfazem outro evento: exigem `reversalOf` (e só eles podem ter). */
 export const ACCOUNTING_REVERSAL_TYPES: readonly AccountingEventType[] = ['finance.settlement.reversed', 'finance.transfer.reversed', 'banking.reconciliation.undone',
-  'fiscal.document.cancelled', 'finance.withholding.reversed'];
+  'fiscal.document.cancelled', 'finance.withholding.reversed', 'inventory.movement.reversed'];
 
 /** O que cada estorno desfaz (o banco confere igual: `DZ23_ACCOUNTING_EVENT_REVERSAL_TYPE`). */
 export const ACCOUNTING_REVERSAL_TARGETS: Readonly<Partial<Record<AccountingEventType, readonly AccountingEventType[]>>> = Object.freeze({
@@ -81,9 +94,13 @@ export const ACCOUNTING_REVERSAL_TARGETS: Readonly<Partial<Record<AccountingEven
   'banking.reconciliation.undone': ['banking.reconciliation.confirmed'],
   'fiscal.document.cancelled': ['fiscal.document.authorized', 'fiscal.document.returned'],
   'finance.withholding.reversed': ['finance.withholding.recorded'],
+  // F5-H1: estorno total (`reverses_movement_id`) de entrada, CMV, ajuste, produção ou consumo da OS. Devolução de compra não se
+  // estorna (corrige-se por outro documento) e não é alvo.
+  'inventory.movement.reversed': ['inventory.receipt.posted', 'inventory.cogs.posted', 'inventory.adjustment.posted', 'inventory.production.posted',
+    'inventory.service_order.consumed'],
 });
 
-export const ACCOUNTING_SOURCE_DOMAINS = ['finance', 'payments', 'banking', 'fiscal'] as const;
+export const ACCOUNTING_SOURCE_DOMAINS = ['finance', 'payments', 'banking', 'fiscal', 'inventory'] as const;
 export type AccountingSourceDomain = (typeof ACCOUNTING_SOURCE_DOMAINS)[number];
 
 export const ACCOUNTING_VALUE_ROLES = [
@@ -91,6 +108,8 @@ export const ACCOUNTING_VALUE_ROLES = [
   'transferencia_entrada', 'saldo_inicial', 'recebido_sem_titulo', 'estorno_provedor',
   // F4-H3: valores do documento fiscal (informativos, `basis: null`, fora do razão) e a retenção da H4 (no razão, competência).
   'valor_documento', 'tributo_destacado', 'tributo_retido', 'tributo_informativo', 'retencao',
+  // F5-H1: valor do movimento de estoque (com sinal; fora do razão financeiro: `basis: null`, sem conta). Só no domínio `inventory`.
+  'valor_estoque',
 ] as const;
 export type AccountingValueRole = (typeof ACCOUNTING_VALUE_ROLES)[number];
 
@@ -130,6 +149,11 @@ export interface AccountingEventLine {
   ledgerEntryId: string | null;
   /** F4-H3: tributo da linha — obrigatório nos papéis `tributo_*` e `retencao`, proibido nos demais. */
   taxKind?: AccountingTaxKind;
+  /** F5-H1: produto, depósito, lote (só se houver) e o movimento do razão de estoque — obrigatórios no domínio `inventory`, proibidos nos demais. */
+  productId?: string;
+  locationId?: string;
+  lotId?: string;
+  movementId?: string;
 }
 
 /** Ligações SEM dado pessoal (só ids e códigos). Campo novo opcional não muda versão. */
@@ -170,6 +194,12 @@ export interface AccountingEventRefs {
   receivedDocumentId?: string;
   /** Tributo retido (eventos `finance.withholding.*`). */
   taxKind?: AccountingWithholdingKind;
+  /** F5-H1: todos os movimentos do razão de estoque cobertos pelo evento (uma linha por movimento com valor). Só no `inventory`. */
+  movementIds?: string[];
+  /** F5-H1: evento da operação original de uma devolução parcial (venda, PDV, OS) ou de uma devolução de compra. */
+  returnOf?: string;
+  /** F5-H1: devolução de compra — desejado − efetivo (ADR-0007 §2.5 (3)), FORA das linhas (não entra no total). */
+  costDifferenceCents?: number;
 }
 
 /** O evento como é gravado em `accounting_events.payload` (sem `seq`, `recordedAt` e `payloadSha256`, que vêm do banco). */
@@ -281,12 +311,17 @@ const CODE = /^[a-z][a-z0-9_.-]{0,79}$/u;
 const ACCESS_KEY = /^(?:[0-9A-Z]{44}|[0-9]{50})$/u;
 /** Chaves de `refs` que só aceitam ids (uuid). */
 const REF_UUIDS = ['documentId', 'settlementId', 'transferId', 'renegotiationId', 'chargeId', 'batchId', 'batchItemId', 'reconciliationId', 'unappliedPaymentId',
-  'fiscalDocumentId', 'calculationId', 'returnedDocumentId', 'receivedDocumentId'] as const;
+  'fiscalDocumentId', 'calculationId', 'returnedDocumentId', 'receivedDocumentId', 'returnOf'] as const;
 const REF_UUID_LISTS = ['installmentIds', 'settlementIds', 'bankTransactionIds'] as const;
 const REF_CODES = ['origin', 'method', 'reason', 'fiscalModel', 'fiscalPurpose'] as const;
 const REF_KEYS = new Set<string>([...REF_UUIDS, ...REF_UUID_LISTS, ...REF_CODES, 'partyId', 'ruleId', 'previousDueDate', 'newDueDate', 'accessKey',
-  'fiscalEnvironment', 'taxKind']);
-const LINE_KEYS = ['role', 'amountCents', 'basis', 'categoryId', 'costCenterId', 'bankAccountId', 'ledgerEntryId', 'taxKind'];
+  'fiscalEnvironment', 'taxKind', 'movementIds', 'costDifferenceCents']);
+const INVENTORY_LINE_KEYS = ['productId', 'locationId', 'lotId', 'movementId'] as const;
+const LINE_KEYS = ['role', 'amountCents', 'basis', 'categoryId', 'costCenterId', 'bankAccountId', 'ledgerEntryId', 'taxKind', ...INVENTORY_LINE_KEYS];
+/** F5-H1: teto de linhas (e de movimentos) de UM evento do estoque; operação maior vira mais de um evento (`inventory.events.ts`). */
+export const INVENTORY_EVENT_MAX_MOVEMENTS = 2000;
+/** F5-H1: só as chaves do estoque (fora do domínio `inventory` são proibidas). */
+const INVENTORY_REF_KEYS = ['movementIds', 'returnOf', 'costDifferenceCents'] as const;
 
 const invalid = (message: string) => new AccountingEventError('ACCOUNTING_EVENT_INVALID', message);
 
@@ -318,6 +353,10 @@ export function validateAccountingEvent(payload: AccountingEventPayload): void {
   if (fiscal ? payload.establishmentId === null : payload.establishmentId !== null) {
     throw invalid(fiscal ? 'Evento fiscal sem o estabelecimento que emitiu ou recebeu a nota.' : 'Estabelecimento só nos eventos fiscais (o financeiro é da empresa).');
   }
+  const inventory = domain === 'inventory';
+  if (inventory !== (INVENTORY_ACCOUNTING_EVENT_TYPES as readonly string[]).includes(type)) {
+    throw invalid('Evento do estoque só no domínio inventory (e o domínio inventory só com evento do estoque).');
+  }
   if (typeof payload.occurredOn !== 'string' || !DATE.test(payload.occurredOn)) throw invalid('Data do fato: AAAA-MM-DD.');
   if (payload.competence !== null && (typeof payload.competence !== 'string' || !COMPETENCE.test(payload.competence))) throw invalid('Competência: AAAA-MM.');
   if (!isBusinessTimeZone(payload.timezone)) throw invalid('Fuso do evento desconhecido (nome IANA, ex.: America/Sao_Paulo).');
@@ -337,10 +376,12 @@ export function validateAccountingEvent(payload: AccountingEventPayload): void {
     if ((line.basis === null) !== (line.ledgerEntryId === null)) throw invalid('Linha com base precisa da linha do razão (e vice-versa).');
     if (Object.keys(line).some((key) => !LINE_KEYS.includes(key))) throw invalid('Linha com campo fora do contrato.');
     validateFiscalLine(line, role, fiscal, withholding, payload.refs);
+    validateInventoryLine(line, role, inventory);
     total += line.amountCents;
   }
   if (!Number.isSafeInteger(total) || payload.totalCents !== total) throw invalid('Total do evento diferente da soma das linhas.');
   validateRefs(payload.refs);
+  validateInventoryRefs(payload, type, inventory);
   if (fiscal && (payload.refs.fiscalEnvironment === undefined || (payload.refs.fiscalDocumentId === undefined) === (payload.refs.receivedDocumentId === undefined))) {
     throw invalid('Evento fiscal precisa do ambiente (simulação, homologação ou produção) e de UMA nota (emitida ou recebida).');
   }
@@ -387,6 +428,55 @@ function validateFiscalLine(line: AccountingEventLine, role: AccountingValueRole
   } else if (line.taxKind !== undefined) {
     throw invalid('Tipo do tributo só nas linhas de tributo.');
   }
+}
+
+/**
+ * F5-H1: a linha do estoque é o valor de UM movimento do razão de estoque — papel `valor_estoque`, fora do razão financeiro e sem
+ * conta (nada de categoria, centro, conta bancária ou linha do razão: a classificação é da F8), com produto, depósito e movimento
+ * (uuid) e o lote só quando há. Fora do domínio `inventory`, nem o papel nem esses campos.
+ */
+function validateInventoryLine(line: AccountingEventLine, role: AccountingValueRole, inventory: boolean): void {
+  if (inventory !== (role === 'valor_estoque')) throw invalid(inventory ? 'Evento do estoque só com o papel valor_estoque.' : 'Papel valor_estoque só no evento do estoque.');
+  if (!inventory) {
+    if (INVENTORY_LINE_KEYS.some((key) => line[key] !== undefined)) throw invalid('Produto, depósito, lote e movimento só nas linhas do estoque.');
+    return;
+  }
+  if (line.basis !== null || line.categoryId !== null || line.costCenterId !== null || line.bankAccountId !== null || line.ledgerEntryId !== null) {
+    throw invalid('Linha do estoque fica fora do razão financeiro e sem conta (base, categoria, centro, conta e linha do razão nulos).');
+  }
+  for (const key of ['productId', 'locationId', 'movementId'] as const) {
+    if (typeof line[key] !== 'string' || !UUID.test(line[key])) throw invalid(`Linha do estoque: ${key} (uuid minúsculo) obrigatório.`);
+  }
+  if (line.lotId !== undefined && (typeof line.lotId !== 'string' || !UUID.test(line.lotId))) throw invalid('Linha do estoque: lotId (uuid minúsculo) ou ausente.');
+}
+
+/**
+ * F5-H1: ligações do estoque — a lista de movimentos (obrigatória e sem repetição; toda linha aponta um movimento dela, uma linha
+ * por movimento), a devolução de compra com `costDifferenceCents` fora das linhas (só nela, sempre nela) e o evento original da
+ * devolução (`returnOf`, nunca em estorno). Nada disso fora do domínio `inventory`.
+ */
+function validateInventoryRefs(payload: AccountingEventPayload, type: AccountingEventType, inventory: boolean): void {
+  const refs = payload.refs;
+  if (!inventory) {
+    if (INVENTORY_REF_KEYS.some((key) => refs[key] !== undefined)) throw invalid('Movimentos, devolução e diferença de custo só no evento do estoque.');
+    return;
+  }
+  const ids = refs.movementIds;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > INVENTORY_EVENT_MAX_MOVEMENTS) {
+    throw invalid(`Evento do estoque: lista de movimentos (movementIds) de 1 a ${INVENTORY_EVENT_MAX_MOVEMENTS}.`);
+  }
+  for (const id of ids) uuidOrNull(id, 'movementIds');
+  if (new Set(ids).size !== ids.length) throw invalid('Evento do estoque: movimento repetido na lista.');
+  const lineIds = payload.lines.map((line) => line.movementId);
+  if (new Set(lineIds).size !== lineIds.length || lineIds.some((id) => id === undefined || !ids.includes(id))) {
+    throw invalid('Evento do estoque: uma linha por movimento, e só movimento da lista.');
+  }
+  const purchaseReturn = type === 'inventory.purchase_return.posted';
+  if (purchaseReturn !== (refs.costDifferenceCents !== undefined)) {
+    throw invalid(purchaseReturn ? 'Devolução de compra sem a diferença de custo (costDifferenceCents).' : 'Diferença de custo só na devolução de compra.');
+  }
+  if (refs.costDifferenceCents !== undefined && !Number.isSafeInteger(refs.costDifferenceCents)) throw invalid('Diferença de custo: centavos inteiros.');
+  if (refs.returnOf !== undefined && ACCOUNTING_REVERSAL_TYPES.includes(type)) throw invalid('Estorno aponta o original em reversalOf, não em returnOf.');
 }
 
 function validateRefs(refs: AccountingEventRefs): void {

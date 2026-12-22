@@ -1,5 +1,8 @@
 // Escopo do produto DZ23 (PLANO-MESTRE.md, decisões D2, D3, D4, D10 e D12).
 // Cada padrão é algo que NÃO pode existir no código ativo do DZ23.
+// R-F5-09 (FIX-F5-O0): o GOAL V3.2 §11 traz ordem de serviço e agenda para a F5; o item "ordens-servico" (D12, v1.1)
+// saiu. Os demais continuam: nenhum deles é escopo da F5 (compras, estoque, PDV/TEF, conciliação de cartões, OS,
+// agenda, ficha técnica/produção, venda offline). O autoteste confere a lista item a item.
 // O guarda (product-scope-guard.test.mjs) falha enquanto houver ocorrência.
 
 export const SCANNED_ROOTS = [
@@ -98,7 +101,6 @@ export const FORBIDDEN_PATTERNS = [
   { id: 'assinatura-avancada', regex: /\bsigning\/|SignPage|PublicSignPage|sign\/:token|sign\.service|dz23-sign\b/, motivo: 'Assinatura eletrônica avançada fora da v1 (D12).' },
   { id: 'campanhas', regex: /CampaignsPage|campaign-operations|campaigns\.service|['"/]campaigns['"/]/i, motivo: 'Campanhas fora da v1 (D12).' },
   { id: 'recuperacao-leads', regex: /lead[-_]?recovery|LeadRecovery/i, motivo: 'Recuperação de leads sai (vira parte do funil depois).' },
-  { id: 'ordens-servico', regex: /\b(work-orders|WorkOrders|workOrders|service-orders)\b/, motivo: 'Ordens de serviço ficam para a v1.1 (D12).' },
   { id: 'consultas', regex: /ConsultasPage/, motivo: 'Página de consultas sai; CEP/CNPJ ficam nos formulários.' },
   { id: 'marketplace', regex: /(?<!Contract)TemplatesPage|WhiteLabelPage|white-label|ModulesPage/i, motivo: 'Marketplace, modelos e white-label fora da v1 (D12).' },
   { id: 'n8n', regex: /n8n/i, motivo: 'Automações n8n fora do produto (D12).' },

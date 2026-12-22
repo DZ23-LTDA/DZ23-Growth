@@ -4,6 +4,7 @@ import { AuditWriteError, recordAuditMaybeInForeignTransaction } from '../../aud
 import { successResponse } from '../../core/responses.js';
 import { CrmApiError } from '../../crm/crm.types.js';
 import { canApproveSales, decideSalesRecord, salesListScope } from '../../sales/sales-access.js';
+import { salesCostVisible, salesDocumentForViewer } from '../../sales/sales-cost-visibility.js';
 import { salesDocumentNotFound } from '../../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
@@ -241,7 +242,7 @@ export async function handleMoveOpportunity(request: FastifyRequest, dependencie
 }
 
 export async function handleQuoteOpportunity(request: FastifyRequest, dependencies: CrmRouteDependencies) {
-  const { context } = await prepare(request, dependencies, 'workspace:data:write');
+  const { context, access } = await prepare(request, dependencies, 'workspace:data:write');
   const id = idOf(request);
   const body = quoteOpportunityBodySchema.parse(request.body);
   const result = await dependencies.service.createQuote(context, id, {
@@ -251,7 +252,8 @@ export async function handleQuoteOpportunity(request: FastifyRequest, dependenci
     ...(body.validUntil !== undefined ? { validUntil: body.validUntil } : {}),
     ...(body.notes !== undefined ? { notes: body.notes } : {}),
   });
-  return successResponse(result, request.id);
+  // FIX-O10A (M-02): o orçamento é documento de venda — custo do catálogo nos itens só para quem vê custo.
+  return successResponse({ ...result, quote: salesDocumentForViewer(result.quote, salesCostVisible(access)) }, request.id);
 }
 
 export async function handleWinOpportunity(request: FastifyRequest, dependencies: CrmRouteDependencies) {

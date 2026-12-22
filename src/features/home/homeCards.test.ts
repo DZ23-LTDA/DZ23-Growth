@@ -75,6 +75,16 @@ describe("cartões do Início (F1-F4)", () => {
     expect(ids).not.toContain("estoque_baixo");
   });
 
+  it("F5-H3: a partir da F5 o cartão 'Estoque' (servidor do estoque) substitui o 'Estoque baixo' do resumo — nunca dois do mesmo assunto", () => {
+    expect(HOME_CARDS.estoque_baixo).toMatchObject({ availableFrom: "F5", supersededFrom: "F5" });
+    for (const key of ["industria", "comercio", "misto"] as const) {
+      const ids = visibleHomeCards(BRANCH_PROFILES[key].homeCards, fakeAccess().can, new Set(), "F5").map((card) => card.id);
+      expect(ids, key).not.toContain("estoque_baixo");
+    }
+    // Os outros cartões do ramo seguem iguais na F5.
+    expect(visibleHomeCards(BRANCH_PROFILES.industria.homeCards, fakeAccess().can, new Set(), "F5").map((card) => card.id)).toEqual(["a_pagar", "a_receber", "vendas_mes"]);
+  });
+
   it("todo cartão diz de onde vem o número e qual relógio usa", () => {
     for (const card of Object.values(HOME_CARDS)) {
       expect(card.source.length).toBeGreaterThan(10);

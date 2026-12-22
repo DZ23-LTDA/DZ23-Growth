@@ -4,6 +4,7 @@ import { PostgresAccountingEventRepository } from '../../accounting-events/index
 import { DrizzleFinanceLedgerRepository } from '../../finance/ledger/index.js';
 import { PostgresFinancePartyReader } from '../../finance/ledger/ledger.service.js';
 import { DrizzleFinanceSetupRepository } from '../../finance/setup/index.js';
+import { PostgresOpenManualReceiptStore } from '../../purchases/payables/open-manual-receipts.js';
 import { centsFromDb } from '../db-cents.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
@@ -36,7 +37,10 @@ function documentKind(document: string): 'cpf' | 'cnpj' {
 }
 
 export function postgresReceivedPayableBackend(database: DatabaseService, storage?: ReceivedPayableStorage): ReceivedPayableBackend<DatabaseTransaction> {
+  const openReceipts = new PostgresOpenManualReceiptStore();
   return {
+    // FIX-O10B (M-03): a mesma regra da entrada por XML (e do gatilho do banco), só os recebimentos que já têm conta.
+    openManualReceiptsWithPayable: async (tx, scope, receivedId) => (await openReceipts.openFor(tx, scope, receivedId, { payableOnly: true })).length,
     transaction: (scope, work) => database.withTenantScope(scope, work),
     auditTransaction: (tx) => tx,
     received: {
@@ -130,6 +134,8 @@ export type InMemoryReceivedPayableBackend = ReceivedPayableBackend<unknown> & {
     addSupplier(scope: PayableScope, input: MemorySupplier): void;
     addDda(scope: PayableScope, input: MemoryDda): void;
     received(scope: PayableScope, id: string): ReceivedPayableSource | null;
+    /** JUNCAO-O11 (triagem O10, T6): recebimentos manuais em aberto COM conta para a nota (padrão 0). */
+    setOpenManualReceiptsWithPayable(scope: PayableScope, receivedId: string, count: number): void;
   };
 };
 
@@ -140,6 +146,7 @@ export function inMemoryReceivedPayableBackend(options: {
   const xmls = new Map<string, Uint8Array>();
   const suppliers = new Map<string, MemorySupplier>();
   const ddas = new Map<string, MemoryDda>();
+  const openWithPayable = new Map<string, number>();
   const key = (scope: PayableScope, id: string) => `${scope.tenantId}\u0000${scope.companyId}\u0000${id.toLowerCase()}`;
   const inScope = (scope: PayableScope, entryKey: string) => entryKey.startsWith(`${scope.tenantId}\u0000${scope.companyId}\u0000`);
   const register = (scope: PayableScope, supplier: MemorySupplier) => {
@@ -182,12 +189,14 @@ export function inMemoryReceivedPayableBackend(options: {
         .sort((left, right) => left.dueDate.localeCompare(right.dueDate) || left.id.localeCompare(right.id)),
     },
     ledger: { ledger: options.ledger, setup: options.setup, parties: options.parties, savepoint: (tx, work) => work(tx), ...(options.now ? { now: options.now } : {}) },
+    openManualReceiptsWithPayable: async (_tx, scope, receivedId) => openWithPayable.get(key(scope, receivedId)) ?? 0,
     memory: {
       addReceived: (scope, row) => { received.set(key(scope, row.id), { ...row, id: row.id.toLowerCase() }); },
       addXml: (scope, receivedId, body) => { xmls.set(key(scope, receivedId), body); },
       addSupplier: (scope, input) => register(scope, input),
       addDda: (scope, input) => { ddas.set(key(scope, input.id), input); },
       received: (scope, id) => received.get(key(scope, id)) ?? null,
+      setOpenManualReceiptsWithPayable: (scope, receivedId, count) => { openWithPayable.set(key(scope, receivedId), count); },
     },
   };
 }

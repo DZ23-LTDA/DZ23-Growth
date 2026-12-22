@@ -13,6 +13,7 @@ import {
   login,
   openCustomer,
   openRoute,
+  readRun,
   saveEvidence,
   setupSalespersonAndRule,
   startTrace,
@@ -60,6 +61,7 @@ test.describe("F2-J2 orçamento → venda → conta a receber", () => {
 
     await test.step("produto com variação e serviço", async () => {
       await createProductWithVariants(page);
+      await stockEntryForVariants(page);
       await createService(page);
     });
 
@@ -191,6 +193,47 @@ async function createProductWithVariants(page: Page) {
   await expect(dialog.getByRole("list", { name: "Variações" }).getByRole("listitem")).toHaveCount(2);
   await dialog.getByRole("button", { name: "Salvar", exact: true }).click();
   await expect(dialog).toBeHidden();
+}
+
+/**
+ * Junção F5 onda 3 (B8): a venda de Vendas baixa o estoque pelo razão — sem saldo, converter o orçamento em venda seria
+ * recusado (409 INVENTORY_INSUFFICIENT_STOCK). A camiseta entra no estoque (5 unidades de cada variação, com custo) pela API
+ * do razão v2 (`POST /api/inventory/v2/movements`), no depósito padrão de venda sem unidade (criado aqui se a empresa da
+ * execução ainda não tem nenhum). A tela de entrada de estoque é da F5-F2; quando existir, este passo passa a ser pela tela.
+ */
+async function stockEntryForVariants(page: Page) {
+  const { apiUrl } = readRun();
+  const waiting = page.waitForRequest((request) => request.url().startsWith(`${apiUrl}/api/`) && Boolean(request.headers().authorization));
+  await page.reload();
+  const sent = (await waiting).headers();
+  const headers = { authorization: sent.authorization!, ...(sent["x-tenant-id"] ? { "x-tenant-id": sent["x-tenant-id"] } : {}) };
+  const getJson = async (path: string) => {
+    const response = await page.request.get(`${apiUrl}${path}`, { headers });
+    expect(response.status(), path).toBe(200);
+    return (await response.json()) as { data: Record<string, unknown> };
+  };
+  const postJson = async (path: string, data: Record<string, unknown>) => {
+    const response = await page.request.post(`${apiUrl}${path}`, { headers, data });
+    expect([200, 201], `${path}: ${await response.text()}`).toContain(response.status());
+    return (await response.json()) as { data: Record<string, unknown> };
+  };
+  const listed = (await getJson(`/api/catalog/items?q=${encodeURIComponent("Camiseta J2")}`)).data.items as Array<{ id: string; name: string }>;
+  const shirt = listed.find((item) => item.name === "Camiseta J2");
+  expect(shirt, "Camiseta J2 no catálogo").toBeTruthy();
+  const item = (await getJson(`/api/catalog/items/${shirt!.id}`)).data.item as { variants?: Array<{ id: string }> };
+  expect(item.variants ?? []).toHaveLength(2);
+  type Location = { id: string; businessUnitId: string | null; isDefaultForSales: boolean };
+  let location = ((await getJson("/api/inventory/v2/locations")).data.items as Location[]).find((row) => row.businessUnitId === null && row.isDefaultForSales);
+  if (!location) {
+    const created = await postJson("/api/inventory/v2/locations", { idempotencyKey: `e2e-j2-deposito-${Date.now()}`, businessUnitId: null, name: "Depósito principal", code: "PRINCIPAL", isDefaultForSales: true });
+    location = created.data.location as Location;
+  }
+  for (const [index, variant] of (item.variants ?? []).entries()) {
+    await postJson("/api/inventory/v2/movements", {
+      idempotencyKey: `e2e-j2-entrada-${index}-${shirt!.id}`, kind: "entry", productId: variant.id, locationId: location.id,
+      qtyMilli: 5_000, valueCents: 25_000, reason: "Entrada SINTETICO do e2e (camiseta)",
+    });
+  }
 }
 
 async function createService(page: Page) {

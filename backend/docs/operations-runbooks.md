@@ -182,6 +182,20 @@ Confirm a database backup exists before:
 npm run db:migration:run
 ```
 
+### Índices criados sem CONCURRENTLY (F5)
+
+O motor aplica cada migração dentro de uma transação, então estes índices são criados com `CREATE INDEX` comum e
+travam escrita na tabela enquanto são montados. Em base pequena (implantação nova) isso é instantâneo; em base já
+populada, aplique estas migrações fora do horário de movimento:
+
+- `20261213001050_f5_venda_origem_os.sql`: `uq_sales_documents_service_order` em `public.sales_documents`.
+- `20261213001100_f5_evento_contabil_estoque.sql`: `accounting_events_one_reversal_key_f5` em `public.accounting_events`
+  (esta migração usa `lock_timeout` curto: com fila de trava ela falha rápido em vez de parar a API; basta rodar de novo
+  num momento calmo).
+
+Não crie esses índices à mão antes: as migrações usam `CREATE UNIQUE INDEX` sem `IF NOT EXISTS` e falhariam com o
+índice já existente. Meça o tamanho das duas tabelas antes (`SELECT count(*)`) para escolher a janela.
+
 ## Disaster Recovery
 
 Quarterly restore rehearsal:

@@ -59,6 +59,8 @@ export const ORIGIN_LABELS: Record<FinanceOrigin, string> = {
   cobranca: "Tarifa de cobrança",
   nota_fiscal: "Crédito de devolução (nota fiscal)",
   nota_recebida: "Nota fiscal recebida",
+  // F5-C4: conta a pagar de um recebimento de compra sem nota fiscal.
+  compra: "Recebimento de compra",
 };
 
 export const STATUS_LABELS: Record<InstallmentStatus | "vencida", string> = {

@@ -144,7 +144,8 @@ describeWithDatabase('PostgreSQL RLS for POS and fiscal imports', () => {
       `));
       expect(crossDelete.rows).toEqual([]);
 
-      await expect(context.database.withTenantScope({ ...unitAScope, businessUnitIds: [unitABusinessUnitId] }, async (tx) => tx.insert(posCashRegisters).values(seedRegister({ ...unitBScope, businessUnitIds: [unitBBusinessUnitId] }, randomUUID(), new Date('2026-09-06T00:00:00.000Z'), unitBBusinessUnitId)))).rejects.toMatchObject({ cause: { code: '42501' } });
+      // Junção O9 (F5-L1): o terminal (qualquer) não é visível na sessão da A; a recusa continua 42501 (RLS ou terminal fora do acesso).
+      await expect(context.database.withTenantScope({ ...unitAScope, businessUnitIds: [unitABusinessUnitId] }, async (tx) => tx.insert(posCashRegisters).values(seedRegister({ ...unitBScope, businessUnitIds: [unitBBusinessUnitId] }, randomUUID(), randomUUID(), new Date('2026-09-06T00:00:00.000Z'), unitBBusinessUnitId)))).rejects.toMatchObject({ cause: { code: '42501' } });
       await expect(context.database.withTenantScope({ ...unitAScope, businessUnitIds: [unitABusinessUnitId] }, async (tx) => tx.insert(posSales).values(seedSale({ ...unitBScope, businessUnitIds: [unitBBusinessUnitId] }, unitBIds.register, randomUUID(), new Date('2026-09-06T00:00:00.000Z'), unitBBusinessUnitId)))).rejects.toMatchObject({ cause: { code: '42501' } });
       await expect(context.database.withTenantScope({ ...unitAScope, businessUnitIds: [unitABusinessUnitId] }, async (tx) => tx.insert(posSaleItems).values(seedSaleItem({ ...unitBScope, businessUnitIds: [unitBBusinessUnitId] }, unitBIds.sale, randomUUID(), new Date('2026-09-06T00:00:00.000Z'))))).rejects.toMatchObject({ cause: { code: '42501' } });
       await expect(context.database.withTenantScope({ ...unitAScope, businessUnitIds: [unitABusinessUnitId] }, async (tx) => tx.insert(posSalePayments).values(seedSalePayment({ ...unitBScope, businessUnitIds: [unitBBusinessUnitId] }, unitBIds.sale, randomUUID(), new Date('2026-09-06T00:00:00.000Z'))))).rejects.toMatchObject({ cause: { code: '42501' } });
@@ -235,7 +236,11 @@ async function seedFixture(
 ) {
   const now = new Date('2026-09-06T00:00:00.000Z');
   await context.database.withTenantScope(scope, async (tx) => {
-    await tx.insert(posCashRegisters).values(seedRegister(scope, ids.register, now, businessUnitId));
+    // Junção O9 (F5-L1): terminal da empresa e da mesma unidade do turno (terminal_id é obrigatório desde o corte).
+    const terminalId = randomUUID();
+    await tx.execute(sql`INSERT INTO public.pos_terminals (id, tenant_id, company_id, business_unit_id, name, code, created_by, updated_by)
+      VALUES (${terminalId}::uuid, ${scope.tenantId}, ${scope.companyId}, ${businessUnitId ?? null}::uuid, 'Caixa SINTETICO', ${`RLS-${terminalId.slice(0, 8).toUpperCase()}`}, 'rls-test', 'rls-test')`);
+    await tx.insert(posCashRegisters).values(seedRegister(scope, ids.register, terminalId, now, businessUnitId));
     await tx.insert(posSales).values(seedSale(scope, ids.register, ids.sale, now, businessUnitId));
     await tx.insert(posSaleItems).values(seedSaleItem(scope, ids.sale, ids.item, now));
     await tx.insert(posSalePayments).values(seedSalePayment(scope, ids.sale, ids.payment, now));
@@ -302,14 +307,16 @@ async function resetFixtureDatabase(migrationPool: Pool) {
   }
 }
 
-function seedRegister(scope: Scope, id: string, now = new Date('2026-09-06T00:00:00.000Z'), businessUnitId?: string) {
+function seedRegister(scope: Scope, id: string, terminalId: string, now = new Date('2026-09-06T00:00:00.000Z'), businessUnitId?: string) {
   return {
     id,
     ...scope,
     ...(businessUnitId ? { businessUnitId } : {}),
+    // Junção O9 (F5-L1): o turno exige terminal e o dinheiro vai em centavos (a coluna antiga em reais só lê; o gatilho a preenche).
+    terminalId,
     operator: 'caixa',
     status: 'aberto',
-    initialAmount: '0.00',
+    initialAmountCents: 0,
     openedAt: now,
     createdBy: 'rls-test',
     updatedBy: 'rls-test',
@@ -324,9 +331,9 @@ function seedSale(scope: Scope, registerId: string, id: string, now = new Date('
     ...scope,
     ...(businessUnitId ? { businessUnitId } : {}),
     registerId,
-    discount: '0.00',
-    subtotal: '10.00',
-    total: '10.00',
+    discountCents: 0,
+    subtotalCents: 1000,
+    totalCents: 1000,
     status: 'concluida',
     synced: true,
     createdBy: 'rls-test',
@@ -343,9 +350,9 @@ function seedSaleItem(scope: Scope, saleId: string, id: string, now = new Date('
     saleId,
     productId: 'product-a',
     name: 'Produto A',
-    unitPrice: '10.00',
+    unitPriceCents: 1000,
     quantity: '1.000',
-    discount: '0.00',
+    discountCents: 0,
     createdAt: now,
   };
 }
@@ -356,7 +363,7 @@ function seedSalePayment(scope: Scope, saleId: string, id: string, now = new Dat
     ...scope,
     saleId,
     method: 'pix',
-    amount: '10.00',
+    amountCents: 1000,
     createdAt: now,
   };
 }
@@ -369,7 +376,7 @@ function seedMovement(scope: Scope, registerId: string, saleId: string, id: stri
     registerId,
     saleId,
     type: 'venda',
-    amount: '10.00',
+    amountCents: 1000,
     operator: 'caixa',
     createdBy: 'rls-test',
     createdAt: now,

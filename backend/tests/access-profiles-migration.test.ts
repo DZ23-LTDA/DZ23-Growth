@@ -15,8 +15,8 @@ import {
   PRESET_PROFILES,
   TENANT_ROLE_PRESETS,
 } from '../api/src/access-control/presets.js';
-import { ACCESS_ACTIONS, PRESET_PROFILE_KEYS } from '../shared/src/access-control.js';
-import { F1_ACCESS_RESOURCES, presetGrantCountsBeforeF3, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
+import { ACCESS_ACTIONS } from '../shared/src/access-control.js';
+import { F1_ACCESS_RESOURCES, PRE_F5_PRESET_PROFILE_KEYS, presetGrantCountsBeforeF3, presetGrantRowsBeforeF3 } from './helpers/access-matrix-history.js';
 
 /*
  * F1-C1: migração dos perfis de acesso por empresa. Teste estático (o efeito no banco real fica
@@ -125,7 +125,7 @@ describe(`migração ${name} (F1-C1)`, () => {
 
     const presetCheck = sql.match(/CONSTRAINT access_profiles_preset_key_check CHECK \(\(preset_key IS NULL\) OR \(preset_key IN \(([^)]*)\)\)\)/u);
     expect(presetCheck).not.toBeNull();
-    expect(quotedList(presetCheck![1]!)).toEqual([...PRESET_PROFILE_KEYS]);
+    expect(quotedList(presetCheck![1]!)).toEqual([...PRE_F5_PRESET_PROFILE_KEYS]);
 
     const scopeCheck = sql.match(/CONSTRAINT access_profile_scopes_scope_type_check CHECK \(scope_type IN \(([^)]*)\)\)/u);
     expect(scopeCheck).not.toBeNull();
@@ -160,7 +160,7 @@ describe(`migração ${name} (F1-C1)`, () => {
   it('grava em cada empresa os 8 perfis prontos com os nomes de presets.ts', () => {
     const values = block('CROSS JOIN (VALUES', ') AS preset(preset_key, name)');
     const rows = [...values.matchAll(/\('(\w+)', '([^']+)'\)/gu)].map((match) => [match[1], match[2]]);
-    expect(rows).toEqual(PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
+    expect(rows).toEqual(PRE_F5_PRESET_PROFILE_KEYS.map((key) => [key, PRESET_PROFILES[key].name]));
     // Toda empresa: as de companies e as que só aparecem em company_memberships (vínculo órfão).
     const companies = block('WITH company_scope AS (', ') AS preset(preset_key, name)');
     expect(companies).toContain('FROM public.companies AS company');

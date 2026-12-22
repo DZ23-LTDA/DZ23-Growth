@@ -10,13 +10,25 @@ export interface InventoryMovement {
   productId: string;
   businessUnitId?: string;
   type: MovementType;
-  quantity: number;
+  /**
+   * JUNCAO-O12 (FIX-O12B, T-O11-01): ausente na linha do produto em contagem cega para quem não aprova inventário (o servidor
+   * tira `quantity`, `previousStock` e `resultingStock` e marca `blindCount`); as telas mostram "—" e o saldo derivado ignora a linha.
+   */
+  quantity?: number;
   reason?: string;
   reference?: string;
   /** Saldo do item depois da movimentação (o servidor grava; F2-I4 usa como saldo atual). */
   resultingStock?: number;
   createdAt: string;
+  /** JUNCAO-O12 (FIX-O12B): a linha veio sem as quantidades por causa de uma contagem cega ativa. */
+  blindCount?: true;
 }
+
+/**
+ * FIX-O13B (T-O12-01): o tipo de ESCRITA do movimento (cadastro). A leitura tem `quantity?` (linha em contagem cega); o
+ * cadastro sempre manda a quantidade — sem ela, o compilador recusa em vez de o servidor responder 422.
+ */
+export type NewInventoryMovement = Omit<InventoryMovement, "id" | "createdAt" | "quantity" | "blindCount"> & { quantity: number };
 
 export interface InventoryMeta {
   productId: string;
@@ -30,7 +42,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 interface State {
   movements: InventoryMovement[];
   meta: Record<string, InventoryMeta>;
-  register: (m: Omit<InventoryMovement, "id" | "createdAt">) => InventoryMovement;
+  register: (m: NewInventoryMovement) => InventoryMovement;
   setMeta: (productId: string, patch: Partial<Omit<InventoryMeta, "productId">>) => void;
   byProduct: (productId: string) => InventoryMovement[];
 }

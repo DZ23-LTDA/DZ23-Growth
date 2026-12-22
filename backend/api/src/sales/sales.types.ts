@@ -49,6 +49,8 @@ export interface SalesDocumentDraft {
   fiscalOperationRuleId?: string;
   origin?: SalesOrigin;
   sourceDocumentId?: string;
+  /** F5-E4: OS faturada (só com origem `ordem_servico`, e só ela tem). Gravada na criação; nenhuma alteração muda. */
+  serviceOrderId?: string;
   opportunityId?: string;
   contractId?: string;
   ownerId: string;
@@ -108,6 +110,8 @@ export interface SalesRepository<Tx = DatabaseTransaction> {
   lock(tx: Tx, scope: SalesScope, id: string): Promise<SalesDocument | null>;
   /** Documento ativo (não cancelado) gerado a partir de `sourceDocumentId` com o tipo informado. */
   findActiveBySource(scope: SalesScope, sourceDocumentId: string, kind: SalesDocumentKind, tx?: Tx): Promise<SalesDocument | null>;
+  /** F5-E4: a venda viva (não cancelada) que faturou a OS; `null` se não há. */
+  findActiveByServiceOrder?(scope: SalesScope, serviceOrderId: string, tx?: Tx): Promise<SalesDocument | null>;
   list(scope: SalesScope, query: SalesListQuery, tx?: Tx): Promise<SalesListResult>;
   update(tx: Tx, scope: SalesScope, id: string, patch: SalesDocumentPatch, actorId: string): Promise<Change<SalesDocument>>;
   transition(tx: Tx, scope: SalesScope, id: string, to: SalesDocumentStatus, actorId: string, reason?: string): Promise<Change<SalesDocument>>;

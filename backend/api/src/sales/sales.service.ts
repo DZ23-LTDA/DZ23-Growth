@@ -118,6 +118,7 @@ const SALES_ERROR_STATUS: Partial<Record<SalesError['code'], number>> = {
   SALES_ID_DUPLICATE: 409,
   SALES_NUMBER_DUPLICATE: 409,
   SALES_SOURCE_ALREADY_CONVERTED: 409,
+  SALES_SERVICE_ORDER_ALREADY_BILLED: 409,
 };
 
 export function salesDocumentNotFound(): SalesApiError {
@@ -403,6 +404,9 @@ type Prepared = {
   totalCents: number;
 };
 
+/** F5-E4: venda confirmada preparada fora da transação (`prepareConfirmedSale`); só o serviço lê o conteúdo. */
+export type PreparedConfirmedSale = Readonly<{ id: string; totalCents: number; overrideCreditLimit: boolean; prepared: Readonly<Prepared> }>;
+
 type CreditDecision = { overridden: false } | { overridden: true; details: Record<string, unknown> };
 
 const ACTIVE_CONVERSION = new Set(['rascunho', 'enviado', 'aprovado']);
@@ -505,6 +509,45 @@ export class SalesService<Tx = unknown> {
       if (winner) return this.replayCreate(context, winner, input);
       throw translateSalesError(error);
     }
+  }
+
+  /**
+   * F5-E4 ("preparar fora, conferir dentro"): a parte de `createConfirmedSaleInTransaction` que só LÊ — pessoa, itens do
+   * catálogo, tabela de preço, referências do financeiro e a configuração — roda AQUI, antes de quem chama abrir a transação
+   * (nenhuma segunda conexão com transação aberta). `confirmPreparedSaleInTransaction` grava na transação de quem chama
+   * (crédito com a pessoa travada, número, venda, recebíveis, comissão, estoque e trilha), com o mesmo id derivado da chave.
+   */
+  async prepareConfirmedSale(
+    context: SalesContext,
+    input: SalesDocumentCommand & { idempotencyKey: string; origin?: SalesOrigin; serviceOrderId?: string },
+  ): Promise<PreparedConfirmedSale> {
+    const { scope, actorId } = context;
+    const id = idempotentSalesId(scope, actorId, 'confirmed', input.idempotencyKey);
+    try {
+      const settings = await this.store.repository.getSettings(scope);
+      const prepared = await this.prepareNew(context, 'venda', input, settings, {
+        id, origin: input.origin ?? 'manual', ...(input.serviceOrderId ? { serviceOrderId: input.serviceOrderId } : {}),
+      });
+      return Object.freeze({ id, totalCents: prepared.totalCents, overrideCreditLimit: input.overrideCreditLimit === true, prepared });
+    } catch (error) {
+      throw translateSalesError(error);
+    }
+  }
+
+  /** F5-E4: grava a venda preparada por `prepareConfirmedSale` na transação de quem chama; a mesma chave devolve a venda que já existe. */
+  async confirmPreparedSaleInTransaction(tx: Tx, context: SalesContext, prepared: PreparedConfirmedSale): Promise<SalesDocument> {
+    try {
+      const existing = await this.store.repository.get(context.scope, prepared.id, tx);
+      if (existing) return existing;
+      return await this.confirmSale(tx, context, prepared.prepared, prepared.overrideCreditLimit);
+    } catch (error) {
+      throw translateSalesError(error);
+    }
+  }
+
+  /** F5-E4: a venda viva que faturou a OS (na transação de quem chama, quando informada). */
+  async findActiveByServiceOrder(scope: SalesScope, serviceOrderId: string, tx?: Tx): Promise<SalesDocument | null> {
+    return this.store.repository.findActiveByServiceOrder ? this.store.repository.findActiveByServiceOrder(scope, serviceOrderId, tx) : null;
   }
 
   /**
@@ -971,7 +1014,7 @@ export class SalesService<Tx = unknown> {
     kind: SalesDocumentKind,
     command: SalesDocumentCommand,
     settings: SalesSettings,
-    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; inheritedApproval?: string; referencePricing?: boolean },
+    extra: { id: string; origin: SalesOrigin; sourceDocumentId?: string; serviceOrderId?: string; inheritedApproval?: string; referencePricing?: boolean },
   ): Promise<Prepared> {
     const { scope, actorId } = context;
     const party = await this.customer(scope, command.partyId);
@@ -1023,6 +1066,7 @@ export class SalesService<Tx = unknown> {
       fiscalOperationRuleId: command.fiscalOperationRuleId,
       origin: extra.origin,
       sourceDocumentId: extra.sourceDocumentId,
+      serviceOrderId: extra.serviceOrderId,
       opportunityId: command.opportunityId,
       contractId: command.contractId,
       ownerId,
@@ -1504,6 +1548,7 @@ function snapshot(doc: SalesDocument): Record<string, unknown> {
     ownerId: doc.ownerId,
     origin: doc.origin,
     sourceDocumentId: doc.sourceDocumentId,
+    serviceOrderId: doc.serviceOrderId,
     issueDate: doc.issueDate,
     totals: doc.totals,
     installments: doc.installments.length,

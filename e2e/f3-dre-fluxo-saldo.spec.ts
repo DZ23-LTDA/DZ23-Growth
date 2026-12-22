@@ -16,6 +16,7 @@ import {
   stopTrace,
   watchScreenErrors,
 } from "./helpers/f3-aceite";
+import { planDreMonth, type PlanoDoMes } from "./helpers/f3-vencimento";
 
 /**
  * F3-J2 passo 1 — "DRE, fluxo e saldo batem com os lançamentos", tudo local e de verdade.
@@ -29,20 +30,15 @@ import {
  * "Confere com os lançamentos" nos três; desfazer o pagamento (com motivo) volta o saldo para R$ 650,00 e o DRE
  * por caixa para −R$ 350,00; refazer o pagamento volta tudo.
  *
- * Relógio: o do navegador e o do servidor são o real; as datas são relativas a hoje (1º vencimento = hoje − 2 dias,
- * parcelas a cada N dias dentro do mês). Nos dois primeiros e nos dois últimos dias do mês não há como deixar as três
- * parcelas no mesmo mês: o spec se declara pulado (com o motivo) em vez de passar por acaso.
+ * Relógio: o do navegador e o do servidor são o real; as datas são relativas a hoje e vêm de planDreMonth (helpers/f3-vencimento.ts):
+ * o 1º vencimento é o dia ÚTIL bancário mais recente de hoje − 2 dias para trás (a regra de produto só conta atraso depois do
+ * próximo dia útil: vencimento em sábado, domingo ou feriado não ficava atrasado e a tela não dizia "Atrasada há 2 dias"), a baixa é
+ * lançada 2 dias corridos depois dele e as parcelas seguintes vencem a cada N dias, depois de hoje e dentro do mês. Vale em qualquer dia
+ * da semana (prova: src/test/e2e-f3-vencimento.test.ts). Quando não há como deixar as três parcelas no mês (começo e fim de mês), o
+ * spec se declara pulado, com o motivo, em vez de passar por acaso.
  */
 const DESCRICAO_RECEITA = "Serviço de consultoria J2";
 const DESCRICAO_DESPESA = "Aluguel da sala J2";
-
-function monthPlan() {
-  const today = isoDay(0);
-  const [year, month, day] = today.split("-").map(Number) as [number, number, number];
-  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const gap = Math.min(7, Math.floor((lastDay - (day - 2)) / 2));
-  return { today, ok: day >= 3 && gap >= 3, firstDue: isoDay(-2), gap, month: today.slice(0, 7) };
-}
 
 async function setupCostCenters(page: Page) {
   await openRoute(page, "/dashboard/configuracoes/financeiro");
@@ -75,11 +71,11 @@ async function openTitle(page: Page, description: string) {
   await page.getByRole("button", { name: new RegExp(`^Abrir .*${description}`, "u") }).first().click();
 }
 
-async function settleFirst(page: Page, plan: ReturnType<typeof monthPlan>) {
+async function settleFirst(page: Page, plan: PlanoDoMes) {
   await page.getByRole("button", { name: "Marcar como pago parcela 1" }).click();
   const dialog = page.getByRole("dialog", { name: "Marcar como pago" });
   await expect(dialog).toContainText(`vence em ${brDate(plan.firstDue)}`);
-  await dialog.getByLabel("Pago em").fill(plan.today);
+  await dialog.getByLabel("Pago em").fill(plan.payDate);
   await selectByText(dialog.getByLabel("Conta do pagamento"), "Banco Simulado");
   await expect(dialog.getByText("Atrasada há 2 dias.")).toBeVisible();
   await expect(dialog.getByLabel("Multa (R$)")).toHaveValue("8,00");
@@ -127,14 +123,14 @@ test.describe("F3-J2 DRE, fluxo e saldo batem com os lançamentos", () => {
   test.skip(!F3_ENABLED, F3_SKIP_REASON);
 
   test("conta, receita em 3 parcelas, despesa rateada paga, baixa com encargos, saldo/fluxo/DRE, desfazer e refazer", async ({ page, context }, testInfo) => {
-    const plan = monthPlan();
-    test.skip(!plan.ok, `hoje (${plan.today}) não cabe 1º vencimento −2 dias e 3 parcelas no mesmo mês`);
+    const plan = planDreMonth(isoDay(0));
+    test.skip(!plan.ok, `hoje (${plan.hoje}): ${plan.motivo}`);
     const company = companyFor("dre", testInfo);
     const blocked = await blockExternalNetwork(context);
     const screenErrors = await watchScreenErrors(page);
     await login(page, company.users.dono);
     await startTrace(context, `${testInfo.title} (${testInfo.project.name})`);
-    const summary: Record<string, unknown> = { hoje: plan.today, primeiroVencimento: plan.firstDue, intervaloDias: plan.gap };
+    const summary: Record<string, unknown> = { hoje: plan.hoje, primeiroVencimento: plan.firstDue, baixaEm: plan.payDate, intervaloDias: plan.gap };
 
     await test.step("centros de custo Comercial e Operações", async () => {
       await setupCostCenters(page);
@@ -150,7 +146,7 @@ test.describe("F3-J2 DRE, fluxo e saldo batem com os lançamentos", () => {
       const form = page.getByRole("form", { name: "Nova conta a receber" });
       await form.getByLabel("Descrição").fill(DESCRICAO_RECEITA);
       await form.getByLabel("Valor (R$)").fill("1.200,00");
-      await form.getByLabel("Competência").fill(plan.today);
+      await form.getByLabel("Competência").fill(plan.hoje);
       await selectByText(form.getByLabel("Categoria", { exact: true }), "Prestação de serviços");
       await selectByText(form.getByLabel("Centro de custo", { exact: true }), "Comercial");
       await form.getByText("Parcelado", { exact: true }).click();
@@ -168,7 +164,7 @@ test.describe("F3-J2 DRE, fluxo e saldo batem com os lançamentos", () => {
       const form = page.getByRole("form", { name: "Nova conta a pagar" });
       await form.getByLabel("Descrição").fill(DESCRICAO_DESPESA);
       await form.getByLabel("Valor (R$)").fill("350,00");
-      await form.getByLabel("Competência").fill(plan.today);
+      await form.getByLabel("Competência").fill(plan.hoje);
       await form.getByText("Dividir entre categorias e centros").click();
       await form.getByText("Por %", { exact: true }).click();
       for (const [index, center, percent] of [[1, "Comercial", "60"], [2, "Operações", "40"]] as const) {
@@ -177,9 +173,9 @@ test.describe("F3-J2 DRE, fluxo e saldo batem com os lançamentos", () => {
         await form.getByLabel(`Percentual da linha ${index}`).fill(percent);
       }
       await expect(form.getByText("O rateio fecha em R$ 350,00.")).toBeVisible();
-      await form.getByLabel("Vencimento").fill(plan.today);
+      await form.getByLabel("Vencimento").fill(plan.hoje);
       await form.getByText("Já está pago").click();
-      await form.getByLabel("Pago em").fill(plan.today);
+      await form.getByLabel("Pago em").fill(plan.hoje);
       await selectByText(form.getByLabel("Conta do pagamento"), "Banco Simulado");
       await page.getByRole("button", { name: "Salvar", exact: true }).click();
       await expect(form).toBeHidden();

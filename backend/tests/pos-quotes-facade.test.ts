@@ -17,6 +17,7 @@ import { RecordingCommissionsPort, RecordingInventoryPort, RecordingReceivablesP
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditEvent } from '../api/src/audit-trail/index.js';
+import type { PosSale } from '../api/src/pos/index.js';
 import type { PosQuoteInput } from '../api/src/pos/pos-quotes.facade.js';
 import type { SalesContext } from '../api/src/sales/sales.service.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
@@ -357,7 +358,9 @@ describe('F2-F2: rota /api/pos/advanced/quotes como fachada do domínio', () => 
     const context = await appWithDomain();
     contexts.push(context);
     const saleId = randomUUID();
-    vi.spyOn(context.app.pos, 'listSales').mockResolvedValue([{ id: saleId, status: 'concluida' }] as never);
+    // FIX-F5-O4c (M1): a conversão busca a venda concluída pelo id (`findSale`), não mais pela lista inteira do caixa.
+    const sale: PosSale = { id: saleId, registerId: randomUUID(), items: [], discount: 0, subtotal: 10, total: 10, payments: [], createdAt: '2026-12-14T10:00:00.000Z', status: 'concluida', synced: true };
+    const findSale = vi.spyOn(context.app.pos, 'findSale').mockImplementation(async (_scope, id) => (id === saleId ? sale : undefined));
     const first = (await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', routePayload('orcamento-rota-0002'))).json().data as { id: string };
     const second = (await send(context.app, 'vendedor-1', 'POST', '/api/pos/advanced/quotes', routePayload('orcamento-rota-0003'))).json().data as { id: string };
 
@@ -376,6 +379,8 @@ describe('F2-F2: rota /api/pos/advanced/quotes como fachada do domínio', () => 
     const converted = await send(context.app, 'vendedor-1', 'PATCH', `/api/pos/advanced/quotes/${second.id}`, { status: 'convertido', convertedSaleId: saleId });
     expect(converted.statusCode, converted.body).toBe(200);
     expect(converted.json().data).toMatchObject({ status: 'convertido', convertedSaleId: saleId });
+    // Só as duas buscas pelo id (a desconhecida e a da venda), com o escopo da empresa da sessão.
+    expect(findSale.mock.calls.map(([target, id]) => [target.tenantId, target.companyId, id === saleId])).toEqual([[tenant, company, false], [tenant, company, true]]);
     expect((await send(context.app, 'vendedor-1', 'GET', `/api/sales/documents/${second.id}`)).json().data.status).toBe('convertido');
     // Converter de novo em Vendas: 409 (a venda já existe, é a do caixa); nenhuma venda nova.
     const again = await send(context.app, 'vendedor-1', 'POST', `/api/sales/documents/${second.id}/convert`, { to: 'venda', idempotencyKey: 'converter-em-vendas-0001' });

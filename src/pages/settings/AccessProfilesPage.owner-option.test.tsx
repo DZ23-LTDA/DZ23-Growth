@@ -14,12 +14,13 @@ import { AccessProfilesPage } from "./AccessProfilesPage";
  * nega a um administrador dar o perfil Dono; a tela não oferece o que vai falhar.
  */
 const accessState = vi.hoisted(() => ({ isOwner: false }));
+// T-O18-05: a tela não decide por `can` (o guarda é da rota); só lê `access` (isDono). `can` nega tudo.
 vi.mock("@/features/access/useAccess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/access/useAccess")>()),
   useAccess: () => ({
     status: "ready",
     access: { profileId: "p", profileName: accessState.isOwner ? "Dono" : "Administrador", isOwner: accessState.isOwner, grants: [], scopes: { bankAccountIds: "all", costCenterIds: "all" } },
-    can: () => true,
+    can: () => false,
   }),
 }));
 

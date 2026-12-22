@@ -29,6 +29,8 @@ export interface AuditEventDto {
   changes: Record<string, [unknown, unknown]> | null;
   /** F1-FIX5: o perfil não vê a área do evento — resumo genérico, sem `changes` nem registro. */
   restricted?: boolean;
+  /** FIX-O15A (R4-B-04): a quantidade do estoque saiu do resumo e de `changes` por contagem cega ativa (quem lê não aprova inventário). */
+  blindCount?: boolean;
   requestId: string | null;
   ipHash: string | null;
 }

@@ -11,10 +11,11 @@ import {
   Target,
   Truck,
   Users,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 
-import { isAvailable, type ModuleEntry } from "@/app/modules/types";
+import { CURRENT_PHASE, isAvailable, type ModuleEntry, type Phase } from "@/app/modules/types";
 import { NEW_RECORD_TYPES, newRecordHref, type CanAccess, type NewRecordId } from "@/app/modules/shortcuts";
 import { FINANCE_RESULT_LABEL, type SearchRecordType } from "@/services/search.service";
 
@@ -51,11 +52,13 @@ export function buildCreateItems(
   visible: readonly ModuleEntry[],
   term: string,
   can: CanAccess = () => true,
+  phase: Phase = CURRENT_PHASE,
 ): PaletteCreateItem[] {
   const byId = new Map(visible.map((entry) => [entry.id, entry]));
   return NEW_RECORD_TYPES.flatMap((type) => {
     const entry = byId.get(type.moduleId);
-    if (!entry || !isAvailable(type.availableFrom) || !can(type.access.resource, type.access.action)) return [];
+    // F5-H3: o tipo que outro substitui nesta fase sai (a "Nova compra" dá lugar ao "Novo pedido de compra").
+    if (!entry || !isAvailable(type.availableFrom, phase) || (type.supersededFrom && isAvailable(type.supersededFrom, phase)) || !can(type.access.resource, type.access.action)) return [];
     if (!matchesTerm(term, ["criar", type.label, entry.label, ...type.keywords])) return [];
     return [{ id: type.id, label: type.label, href: newRecordHref(type.id, entry.path), icon: entry.icon }];
   });
@@ -73,7 +76,8 @@ export const SEARCH_TYPE_LABELS: Readonly<Record<SearchRecordType, { label: stri
   sale: { label: "Venda", icon: KanbanSquare },
   // F3-I8: é o título do razão (a receber ou a pagar); o nome vem da busca para os dois lugares dizerem a mesma coisa.
   finance: { label: FINANCE_RESULT_LABEL, icon: CreditCard },
-  purchase: { label: "Compra", icon: ShoppingCart },
+  // F5-H3: `purchase` é o pedido de compra da F5 (por número e fornecedor).
+  purchase: { label: "Pedido de compra", icon: ShoppingCart },
   contract: { label: "Contrato", icon: FileSignature },
   document: { label: "Documento", icon: FileText },
   task: { label: "Tarefa", icon: ListChecks },
@@ -81,6 +85,8 @@ export const SEARCH_TYPE_LABELS: Readonly<Record<SearchRecordType, { label: stri
   conversation: { label: "Conversa", icon: MessageSquare },
   supplier: { label: "Fornecedor", icon: Truck },
   opportunity: { label: "Oportunidade", icon: Target },
+  // F5-H3: ordem de serviço, por número e cliente.
+  service_order: { label: "Ordem de serviço", icon: Wrench },
 };
 
 export function searchTypeLabel(type: string): { label: string; icon: LucideIcon } {

@@ -134,7 +134,7 @@ async function conferirRotasDoApp(navegador) {
   const rotas = await carregarRotasPrincipais();
   for (const largura of LARGURAS_APP) {
     for (const rota of rotas) {
-      const endereco = alvo.url(HOST_DO_APP, rota.path);
+      const endereco = alvo.url(HOST_DO_APP, rota.url);
       const { contexto, barreira } = await abrirContexto(navegador, alvo, {
         baseURL: new URL(endereco).origin,
         viewport: { width: largura, height: 844 },
@@ -151,15 +151,15 @@ async function conferirRotasDoApp(navegador) {
       try {
         const { cortados, abrirRota } = await prepararSessaoApp(contexto, { hostDoAlvo: new URL(endereco).hostname });
         const pagina = await contexto.newPage();
-        await abrirRota(pagina, rota.path);
+        await abrirRota(pagina, rota.url);
         const caminho = new URL(pagina.url()).pathname;
         if (caminho !== rota.path) {
-          falhas.push(`${largura}px ${rota.path}: a rota caiu em ${caminho} (sessão simulada não abriu a tela)`);
+          falhas.push(`${largura}px ${rota.url}: a rota caiu em ${caminho} (sessão simulada não abriu a tela)`);
         } else {
-          registrarFalhas(`${largura}px ${rota.path}`, await diagnosticar(pagina));
+          registrarFalhas(`${largura}px ${rota.url}`, await diagnosticar(pagina));
         }
         // FIX10b: pedido para fora da máquina na sessão simulada é defeito, não aviso.
-        for (const origem of new Set(cortados)) falhas.push(`${largura}px ${rota.path}: pedido para fora da máquina (cortado pela sessão simulada) — ${origem}`);
+        for (const origem of new Set(cortados)) falhas.push(`${largura}px ${rota.url}: pedido para fora da máquina (cortado pela sessão simulada) — ${origem}`);
       } finally {
         await contexto.close();
       }

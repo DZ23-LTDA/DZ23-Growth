@@ -2,6 +2,10 @@ import type { BrowserContext, Page, Route } from "@playwright/test";
 import { ACCESS_ACTIONS, ACCESS_RESOURCES } from "../../backend/shared/src/access-control";
 import type { BusinessBranch } from "../../backend/shared/src/business-branch";
 import { missionSetFor } from "../../backend/shared/src/onboarding-missions";
+// F5-J2 (triagem T4 da J1): a mesma chave da tela do Caixa, sem cópia à mão (módulo sem importações, lido também pelos scripts).
+import { posLastShiftStorageKey } from "../../src/features/pos/storage-keys";
+import { F5_TERMINAL_ID, f5FixtureFor } from "./f5-fixtures";
+import { F5_SEED_SHIFT_ID } from "./f5-seed";
 import { fiscalFixtureFor } from "./fiscal-fixtures";
 
 /**
@@ -153,6 +157,11 @@ export async function answerApi(route: Route, branch: OwnerBranch) {
   // F4-J1: a nota fiscal do seed (lista, detalhe) e o que as telas fiscais leem para abrir (modelos, estabelecimento, contadores).
   const fiscal = fiscalFixtureFor(url.pathname, branch);
   if (fiscal !== undefined) return json(200, { success: true, data: fiscal });
+  // F5-J1: o seed da F5 (depósito com saldo e custo, pedido de compra, OS, agenda e turno fechado). Só leituras.
+  if (request.method() === "GET") {
+    const f5 = f5FixtureFor(url.pathname, url.searchParams);
+    if (f5 !== undefined) return json(200, { success: true, data: f5 });
+  }
   const fixture = OBJECT_FIXTURES[url.pathname];
   if (fixture) return json(200, { success: true, data: fixture(branch) });
   // Demais telas: lista vazia (estado "vazio" real de uma empresa recém-criada).
@@ -187,6 +196,10 @@ export async function prepareOwnerSession(
   await context.addInitScript((value: string) => {
     localStorage.setItem("dz23.auth", value);
   }, auth);
+  // F5-J1: o Caixa lembra, neste aparelho, o último turno de cada terminal; o do seed (já fechado) aparece nas abas Vendas do turno e Turno.
+  await context.addInitScript(([key, shiftId]: string[]) => {
+    localStorage.setItem(key, shiftId);
+  }, [posLastShiftStorageKey(COMPANY_A.id, F5_TERMINAL_ID), F5_SEED_SHIFT_ID]);
   return external;
 }
 

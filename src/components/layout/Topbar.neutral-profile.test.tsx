@@ -41,6 +41,10 @@ vi.mock("@/features/fiscal/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/fiscal/hooks")>()),
   useFiscalAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
 }));
+// F5-J1: com a fase em F5 o sino também lê os avisos de estoque, compras e caixa; aqui o servidor não tem nenhum (o sino em si tem teste próprio).
+vi.mock("@/features/home/useOperationsAlerts", () => ({
+  useOperationsAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
+}));
 vi.mock("@/features/branch/useBranchProfile", async () => {
   const { BRANCH_PROFILES } = await import("@/app/modules/branch-profiles");
   return { useBranchProfile: () => BRANCH_PROFILES.nao_definido };

@@ -96,7 +96,7 @@ describeWithDatabase('F2-C8: relatório de vendas e resumo do cliente no Postgre
     reports = new SalesReportService({
       sales, receivables, parties: new DrizzlePartiesRepository(database), salespeople: new DrizzlePricingRepository(database), now: () => NOW,
     });
-    summaries = new PartySummaryService({ sales, receivables, creditChecks: drizzleCreditChecksStore(database), today: () => '2026-12-20' });
+    summaries = new PartySummaryService({ sales, receivables, creditChecks: drizzleCreditChecksStore(database) });
     // Inquilino novo (UUID) a cada rodada: nada a limpar antes; a limpeza fica no afterAll.
     await createLedgerTestCompanies(admin, tenantId, [companyA, companyB], 'c8');
     for (const [company, party, name] of [[companyA, PARTY_A, 'Xis Comércio'], [companyB, PARTY_B, 'Empresa Bê']] as const) {

@@ -23,6 +23,8 @@ export const SEARCH_TYPES = [
   // F2-I1: fornecedor (parties com papel de fornecedor ou transportadora) e oportunidade (funil).
   'supplier',
   'opportunity',
+  // F5-H3: ordem de serviço (por número e cliente); vale a partir da F5 (a tela entra no menu na virada J1).
+  'service_order',
 ] as const;
 
 export type SearchType = (typeof SEARCH_TYPES)[number];
@@ -45,14 +47,22 @@ export const SEARCH_TYPE_AVAILABLE_FROM: Readonly<Record<SearchType, MissionPhas
   conversation: 'F1',
   supplier: 'F2',
   opportunity: 'F2',
+  service_order: 'F5',
 });
 
 export const SEARCH_CURRENT_PHASE: MissionPhase = MISSIONS_CURRENT_PHASE;
 
-/** Tipos que já valem na fase (na ordem de SEARCH_TYPES). Compara pelo número: "F10" > "F9". */
+/** F5-H3: o saldo do produto na busca (razão de estoque por depósito) vale a partir desta fase. */
+export const SEARCH_STOCK_AVAILABLE_FROM: MissionPhase = 'F5';
+
+/** A fase `phase` já chegou em `from`? Compara pelo número: "F10" > "F9". */
+export function searchPhaseReached(phase: MissionPhase, from: MissionPhase): boolean {
+  return Number(phase.slice(1)) >= Number(from.slice(1));
+}
+
+/** Tipos que já valem na fase (na ordem de SEARCH_TYPES), pela mesma regra de `searchPhaseReached`. */
 export function availableSearchTypes(phase: MissionPhase = SEARCH_CURRENT_PHASE): SearchType[] {
-  const current = Number(phase.slice(1));
-  return SEARCH_TYPES.filter((type) => Number(SEARCH_TYPE_AVAILABLE_FROM[type].slice(1)) <= current);
+  return SEARCH_TYPES.filter((type) => searchPhaseReached(phase, SEARCH_TYPE_AVAILABLE_FROM[type]));
 }
 
 export const SEARCH_QUERY_MIN_LENGTH = 2;

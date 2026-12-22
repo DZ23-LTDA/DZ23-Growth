@@ -316,11 +316,13 @@ describe('F2-C8: PartySummaryService (resumo do cliente)', () => {
     const { first } = await threeSales(f);
     await f.sale({ kind: 'orcamento', items: [{ itemId: ITEM_1, description: 'Consultoria', quantity: '1', unitPriceCents: 1000 }] });
     f.receivables.addOpen(PARTY_X, 777); // título de outra origem: conta no em aberto, não nas vendas
+    // FIX-O18C (T-O17-05): "vencido" é o status que o Financeiro gravou (corte de dia útil no fuso da empresa), não a data
+    // comparada aqui; a parcela de 10/12 está vencida porque o Financeiro a marcou.
+    f.receivables.markOverdue(first.id, 1);
     const service = new PartySummaryService({
       sales: f.store.repository,
       receivables: f.receivables,
       creditChecks: { list: async () => [{ createdAt: '2026-12-05T10:00:00.000Z' }] },
-      today: () => '2026-12-20',
     });
     const party = { id: PARTY_X, creditStatus: 'ok' as const };
     const summary = await service.summary(scope, party, { sales: { mode: 'all' }, receivables: true, creditChecks: true });
@@ -340,6 +342,21 @@ describe('F2-C8: PartySummaryService (resumo do cliente)', () => {
     expect(first.partyId).toBe(PARTY_X);
   });
 
+  it('FIX-O18C (T-O17-05): parcela `aberta` com data passada NÃO é vencida (o status é do Financeiro); `vencida` segue somando', async () => {
+    const f = await serviceFixture();
+    const { first } = await threeSales(f); // parcela 1 de 10/12 (4750) e parcela 2 de 10/01/2027, ambas abertas
+    const service = new PartySummaryService({
+      sales: f.store.repository,
+      receivables: f.receivables,
+      creditChecks: { list: async () => [] },
+    });
+    const access = { sales: { mode: 'all' as const }, receivables: true, creditChecks: true };
+    const party = { id: PARTY_X, creditStatus: 'ok' as const };
+    expect((await service.summary(scope, party, access)).overdueReceivablesCents).toBe(0);
+    f.receivables.markOverdue(first.id, 1);
+    expect((await service.summary(scope, party, access)).overdueReceivablesCents).toBe(4750);
+  });
+
   it('cada parte só com o seu acesso: "só os seus" nas vendas, sem financeiro → null, sem consulta de crédito → null', async () => {
     const f = await serviceFixture();
     await threeSales(f);
@@ -349,7 +366,6 @@ describe('F2-C8: PartySummaryService (resumo do cliente)', () => {
       sales: f.store.repository,
       receivables: f.receivables,
       creditChecks: { list: async () => { creditReads += 1; return []; } },
-      today: () => '2026-12-20',
     });
     const party = { id: PARTY_X, creditStatus: 'atencao' as const };
     const own = await service.summary(scope, party, { sales: { mode: 'own', ownerId: 'user-a' }, receivables: false, creditChecks: false });
@@ -369,7 +385,6 @@ describe('F2-C8: PartySummaryService (resumo do cliente)', () => {
       sales: f.store.repository,
       receivables: f.receivables,
       creditChecks: { list: async () => { creditReads += 1; return [{ createdAt: '2026-12-05T10:00:00.000Z' }]; } },
-      today: () => '2026-12-20',
     });
     const anonymized = { id: PARTY_X, creditStatus: 'bloqueado' as const, anonymizedAt: '2026-12-19T10:00:00.000Z' };
     const summary = await service.summary(scope, anonymized, { sales: { mode: 'all' }, receivables: true, creditChecks: true });

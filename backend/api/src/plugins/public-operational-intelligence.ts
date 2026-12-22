@@ -12,7 +12,10 @@ const scopeQuerySchema = z.object({ companyId: z.string().trim().min(1).optional
 const timelineQuerySchema = scopeQuerySchema.extend({ limit: z.coerce.number().int().min(1).max(250).default(100), resource: z.string().trim().min(1).max(80).optional(), recordId: z.string().trim().min(1).max(160).optional() });
 
 export async function registerPublicOperationalIntelligenceRoutes(app: FastifyInstance, config: ConfigService): Promise<void> {
-  const service = new OperationalIntelligenceService(app.database);
+  // FIX-O17C: fuso da empresa ilegível → a tarefa de data pura sai da conta das próximas ações e o erro fica registrado.
+  const service = new OperationalIntelligenceService(app.database, undefined, {
+    onBusinessTimeZoneError: (event) => app.log.warn({ event: 'operational_intelligence.business_time_zone_unavailable', ...event }, 'Company time zone could not be read'),
+  });
   const routeConfig = { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 120), timeWindow: config.get('RATE_LIMIT_WINDOW') } };
 
   app.get('/api/operational-intelligence/timeline', { config: routeConfig }, async (request) => {

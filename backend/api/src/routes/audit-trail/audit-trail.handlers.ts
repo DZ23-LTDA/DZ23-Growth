@@ -5,7 +5,12 @@ import {
   AUDIT_CSV_HEADER,
   AUDIT_CSV_LINE_END,
   AUDIT_EXPORT_PAGE_SIZE,
+  NO_AUDIT_BLIND_SCOPE,
+  auditChangesForCatalogCost,
+  auditChangesForCost,
   auditCsvLine,
+  auditEventForBlindCount,
+  auditResourceHasBlindQuantity,
   encodeAuditCursor,
   parseAuditExportQuery,
   parseAuditListQuery,
@@ -18,6 +23,7 @@ import { requireAuthentication } from '../../security/index.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type {
   AnonymizedSubjectResolver,
+  AuditBlindScope,
   AuditSink,
   AuditTrailCursor,
   AuditTrailEvent,
@@ -110,25 +116,48 @@ export type AuditTrailItem = {
    * Vendas alterado"), `changes` e `recordId` saem null. Quem, quando, ação e área continuam.
    */
   restricted: boolean;
+  /**
+   * FIX-O15A (R4-B-04): só presente (e `true`) quando a quantidade do estoque saiu do resumo e de `changes` por contagem cega
+   * ativa (quem lê não aprova inventário).
+   */
+  blindCount?: true;
   requestId: string | null;
   ipHash: string | null;
 };
+
+/**
+ * FIX-O15A (R4-B-04): o recorte da contagem cega só é lido quando algum evento cujo conteúdo sai tem quantidade que ela esconde.
+ */
+async function blindScopeForEvents(request: FastifyRequest, scope: AuditTrailScope, dependencies: Pick<AuditTrailRouteDependencies, 'access'>,
+  events: ReadonlyArray<{ resource: string }>, canSeeContent: (resource: string) => boolean) {
+  return events.some((event) => auditResourceHasBlindQuantity(event.resource) && canSeeContent(event.resource))
+    ? dependencies.access.blindScope(request, scope)
+    : NO_AUDIT_BLIND_SCOPE;
+}
 
 export async function handleListAuditTrail(request: FastifyRequest, dependencies: AuditTrailRouteDependencies) {
   const scope = await authorizeAuditView(request, dependencies);
   const query = parseAuditListQuery(request.query);
   // F1-FIX5: conteúdo só das áreas que o perfil vê inteiras.
   const canSeeContent = await dependencies.access.contentVisibility(request);
+  // Junção O3 (R-F5-08): custo do estoque na trilha só para quem pode ver custo.
+  const canSeeCost = await dependencies.access.costVisibility(request);
+  // F5-J2D (I2): custo cadastrado do catálogo só para quem pode ver esse custo.
+  const canSeeCatalogCost = await dependencies.access.catalogCostVisibility(request);
   // Um a mais que o limite: diz se há próxima página sem uma consulta extra.
   const page = await dependencies.queryRepository.list(scope, query.filters, query.after, query.limit + 1);
   const listed = page.slice(0, query.limit);
   const nextCursor = page.length > query.limit ? encodeAuditCursor(listed.at(-1)!.cursor) : null;
   const items = await withoutAnonymizedSubjects(scope, listed, dependencies);
   const names = await dependencies.actorNames(items.map((item) => item.actorId));
+  // FIX-O15A (R4-B-04): quantidade em contagem cega só para quem aprova inventário (e o dono).
+  const blind = await blindScopeForEvents(request, scope, dependencies, items, canSeeContent);
   return successResponse({
     items: items.map((item) => {
       const full = toItem(item, item.cursor.occurredAt, names.get(item.actorId) ?? null);
-      return canSeeContent(item.resource) ? full : restrictItem(full);
+      return canSeeContent(item.resource)
+        ? auditEventForBlindCount({ ...full, changes: auditChangesForCatalogCost(full.resource, auditChangesForCost(full.resource, full.changes, canSeeCost), canSeeCatalogCost) }, blind)
+        : restrictItem(full);
     }),
     nextCursor,
   }, request.id);
@@ -153,8 +182,17 @@ export async function handleRecordHistory(request: FastifyRequest, dependencies:
     AUDIT_RECORD_HISTORY_LIMIT,
   ), dependencies);
   const names = await dependencies.actorNames(events.map((event) => event.actorId));
+  // Junção O3 (R-F5-08): no histórico de um registro do estoque, custo só para quem pode ver custo.
+  const canSeeCost = await dependencies.access.costVisibility(request);
+  // F5-J2D (I2, R-F5-08): no histórico do item do catálogo, o custo cadastrado só para quem pode ver esse custo.
+  const canSeeCatalogCost = await dependencies.access.catalogCostVisibility(request);
+  // FIX-O15A (R4-B-04): no histórico do registro também (quem vê o registro vê o conteúdo; a quantidade em contagem cega, não).
+  const blind = await blindScopeForEvents(request, scope, dependencies, events, () => true);
   return successResponse({
-    items: events.map((event) => toItem(event, event.occurredAt.toISOString(), names.get(event.actorId) ?? null)),
+    items: events.map((event) => {
+      const item = toItem(event, event.occurredAt.toISOString(), names.get(event.actorId) ?? null);
+      return auditEventForBlindCount({ ...item, changes: auditChangesForCatalogCost(item.resource, auditChangesForCost(item.resource, item.changes, canSeeCost), canSeeCatalogCost) }, blind);
+    }),
   }, request.id);
 }
 
@@ -186,7 +224,15 @@ export async function handleExportAuditTrail(
   });
 
   const canSeeContent = await dependencies.access.contentVisibility(request);
-  return reply.send(Readable.from(csvChunks(scope, filters, dependencies, canSeeContent)));
+  // FIX-O15A (R4-B-04): o recorte da contagem cega é lido uma vez, na primeira página que precisar dele.
+  let blind: Promise<AuditBlindScope> | null = null;
+  const blindFor = (events: ReadonlyArray<{ resource: string }>) => {
+    if (blind === null && events.some((event) => auditResourceHasBlindQuantity(event.resource) && canSeeContent(event.resource))) {
+      blind = dependencies.access.blindScope(request, scope);
+    }
+    return blind ?? Promise.resolve(NO_AUDIT_BLIND_SCOPE);
+  };
+  return reply.send(Readable.from(csvChunks(scope, filters, dependencies, canSeeContent, blindFor)));
 }
 
 /**
@@ -223,6 +269,7 @@ async function* csvChunks(
   filters: AuditTrailFilters,
   dependencies: Pick<AuditTrailRouteDependencies, 'queryRepository' | 'anonymizedSubjects'>,
   canSeeContent: (resource: string) => boolean,
+  blindFor: (events: ReadonlyArray<{ resource: string }>) => Promise<AuditBlindScope>,
 ): AsyncGenerator<string> {
   yield `${AUDIT_CSV_BOM}${AUDIT_CSV_HEADER}${AUDIT_CSV_LINE_END}`;
   let after: AuditTrailCursor | null = null;
@@ -231,6 +278,8 @@ async function* csvChunks(
     if (listed.length === 0) return;
     // F2-FIX8: pessoa anonimizada sai redigida também no arquivo (o cursor segue o da página lida).
     const page = await withoutAnonymizedSubjects(scope, listed, dependencies);
+    // FIX-O15A (R4-B-04): resumo sem a quantidade em contagem cega para quem não aprova inventário.
+    const blind = await blindFor(page);
     // F1-FIX5: o CSV não tem `changes`; de área que o perfil não vê, sai sem registro e com resumo genérico.
     yield page.map((event) => {
       const visible = canSeeContent(event.resource);
@@ -241,7 +290,7 @@ async function* csvChunks(
         action: event.action,
         resource: event.resource,
         recordId: visible ? event.recordId : null,
-        summary: visible ? event.summary : restrictedAuditSummary(event.resource, event.action),
+        summary: visible ? auditEventForBlindCount(event, blind).summary : restrictedAuditSummary(event.resource, event.action),
         ipHash: event.ipHash,
         requestId: event.requestId,
       })}${AUDIT_CSV_LINE_END}`;

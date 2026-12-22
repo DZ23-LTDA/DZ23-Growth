@@ -1,6 +1,7 @@
 import { AccessDeniedError, accessDeniedMessage, canViewAllOf, requireAccess } from '../../access-control/require-access.js';
 import { AuditWriteError, auditHook } from '../../audit-trail/audit-writer.js';
 import { CatalogError } from '../../catalog/catalog.errors.js';
+import { canViewCatalogCost, withoutCatalogCost } from '../../inventory/ledger/cost-visibility.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 import { resolveWorkspaceRecordScope } from '../../workspace-records/workspace-records.validation.js';
@@ -69,6 +70,21 @@ async function requireItemAccess(request: FastifyRequest, item: CatalogItem, act
   await requireAccess(request, { resource: 'products', action, record: { ownerId: item.ownerId, bankAccountId: null, costCenterId: null } });
 }
 
+/**
+ * F5-J2D (triagem I2, R-F5-08): o custo cadastrado (`costPriceCents` do item e das variantes) só sai para quem pode ver custo
+ * (`canViewCatalogCost`): dono, concessões da R-F5-08 ou `products.edit`. Quem só vê produtos (vendedor, operador de caixa,
+ * técnico) recebe o item sem a chave. Erro ao ler o acesso: sem custo (falha fechada).
+ */
+async function catalogCostVisible(request: FastifyRequest): Promise<boolean> {
+  try {
+    return canViewCatalogCost(await request.server.access.forRequest(request));
+  } catch (error) {
+    // JUNCAO-O11 (TRIAGEM-J2BE T2): continua fechado (sem custo), mas deixa rastro — sem custo nem dado no log.
+    request.log?.warn?.({ event: 'catalog_cost_visibility_failed', errorName: error instanceof Error ? error.name : typeof error }, 'custo oculto: acesso não lido');
+    return false;
+  }
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /**
@@ -113,7 +129,8 @@ export async function handleListCatalogItems(request: FastifyRequest, dependenci
       page: query.page,
       pageSize: query.pageSize,
     });
-    return { items: result.items, total: result.total, page: query.page, pageSize: query.pageSize };
+    const canViewCost = await catalogCostVisible(request);
+    return { items: result.items.map((item) => withoutCatalogCost(item, canViewCost)), total: result.total, page: query.page, pageSize: query.pageSize };
   }), request.id);
 }
 
@@ -121,14 +138,15 @@ export async function handleGetCatalogItem(request: FastifyRequest, dependencies
   const session = sessionOf(request, 'workspace:data:read');
   const item = await run(() => dependencies.service.get(session.scope, idParam(request)));
   await requireItemAccess(request, item, 'view');
-  return successResponse({ item, warnings: await run(() => dependencies.service.warningsFor(session.scope, item)) }, request.id);
+  const warnings = await run(() => dependencies.service.warningsFor(session.scope, item));
+  return successResponse({ item: withoutCatalogCost(item, await catalogCostVisible(request)), warnings }, request.id);
 }
 
 export async function handleCreateCatalogItem(request: FastifyRequest, reply: FastifyReply, dependencies: CatalogRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:write');
   const { idempotencyKey, ...body } = createCatalogItemBodySchema.parse(request.body);
   const result = await run(() => dependencies.service.create(contextOf(request, dependencies, session), body as CatalogItemInput, idempotencyKey), 'item');
-  return reply.status(201).send(successResponse({ item: result.item, warnings: result.warnings }, request.id));
+  return reply.status(201).send(successResponse({ item: withoutCatalogCost(result.item, await catalogCostVisible(request)), warnings: result.warnings }, request.id));
 }
 
 export async function handleUpdateCatalogItem(request: FastifyRequest, dependencies: CatalogRouteDependencies) {
@@ -139,7 +157,9 @@ export async function handleUpdateCatalogItem(request: FastifyRequest, dependenc
   const patch = updateCatalogItemBodySchema.parse(request.body ?? {});
   // F2-FIX2: o dono é reconferido com o item travado, dentro da transação (dono trocado no meio → 403).
   const result = await run(() => dependencies.service.update(contextOf(request, dependencies, session), id, patch as CatalogItemPatch, (locked) => requireItemAccess(request, locked, 'edit')), 'item');
-  return successResponse(result, request.id);
+  // JUNCAO-O11 (TRIAGEM-J2BE T1): o mesmo corte de custo das outras respostas do item (defesa em profundidade: hoje quem edita vê
+  // custo, mas a resposta não pode depender de as duas regras ficarem iguais para sempre).
+  return successResponse({ ...result, item: withoutCatalogCost(result.item, await catalogCostVisible(request)) }, request.id);
 }
 
 export async function handleDeleteCatalogItem(request: FastifyRequest, reply: FastifyReply, dependencies: CatalogRouteDependencies) {
@@ -158,7 +178,7 @@ export async function handleDuplicateCatalogItem(request: FastifyRequest, reply:
   await requireItemAccess(request, source, 'view');
   const body = duplicateCatalogItemBodySchema.parse(request.body ?? {});
   const result = await run(() => dependencies.service.duplicate(contextOf(request, dependencies, session), id, body.idempotencyKey), 'item');
-  return reply.status(201).send(successResponse({ item: result.item, warnings: result.warnings }, request.id));
+  return reply.status(201).send(successResponse({ item: withoutCatalogCost(result.item, await catalogCostVisible(request)), warnings: result.warnings }, request.id));
 }
 
 export async function handleListCatalogCategories(request: FastifyRequest, dependencies: CatalogRouteDependencies) {
@@ -245,6 +265,9 @@ const STATUS: Readonly<Record<CatalogErrorCode, number>> = {
   CATEGORY_CYCLE: 409,
   CATALOG_QUERY_INVALID: 400,
   CATALOG_SCOPE_REQUIRED: 403,
+  LOT_CONTROL_STOCK_WITHOUT_LOT: 409,
+  LOT_CONTROL_LOTS_WITH_STOCK: 409,
+  EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY: 409,
 };
 
 /**

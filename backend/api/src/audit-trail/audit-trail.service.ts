@@ -37,13 +37,26 @@ export interface AuditEvent {
   actorId?: string;
 }
 
+/**
+ * FIX-F5-O3 (B4): o que a trilha lê da requisição — a do HTTP (`FastifyRequest` cabe aqui) ou a sintética das rotinas e do
+ * sistema (`{ id, ip: undefined, authenticated: false }`), sem cast. O ator vem do evento (`actorId`/`actorKind`) quando a
+ * requisição não tem sessão.
+ */
+export type AuditRequest = {
+  readonly id?: string;
+  readonly ip?: string | undefined;
+  readonly authenticated?: boolean;
+  readonly actor?: FastifyRequest['actor'] | undefined;
+  readonly membershipContext?: FastifyRequest['membershipContext'] | undefined;
+};
+
 export interface AuditSink {
-  record(request: FastifyRequest, event: AuditEvent): Promise<void>;
+  record(request: AuditRequest, event: AuditEvent): Promise<void>;
   /**
    * F1-FIX3 item 6: grava o evento na transação da mudança (`transaction` é a de withTenantScope
    * do repositório que muda). Se falhar, a mudança é desfeita junto.
    */
-  recordInTransaction?(request: FastifyRequest, event: AuditEvent, transaction: DatabaseTransaction): Promise<void>;
+  recordInTransaction?(request: AuditRequest, event: AuditEvent, transaction: DatabaseTransaction): Promise<void>;
 }
 
 export type AuditTrailErrorCode =
@@ -91,12 +104,12 @@ export class AuditTrailService implements AuditSink {
     this.ipSalt = salt || developmentIpSalt;
   }
 
-  async record(request: FastifyRequest, event: AuditEvent): Promise<void> {
+  async record(request: AuditRequest, event: AuditEvent): Promise<void> {
     await this.repository.insert(this.buildRow(request, event));
   }
 
   /** F1-FIX3 item 6: sem gravação transacional no repositório, falha (nunca grava fora da transação). */
-  async recordInTransaction(request: FastifyRequest, event: AuditEvent, transaction: DatabaseTransaction): Promise<void> {
+  async recordInTransaction(request: AuditRequest, event: AuditEvent, transaction: DatabaseTransaction): Promise<void> {
     const row = this.buildRow(request, event);
     if (!this.repository.insertInTransaction) {
       throw new AuditTrailError('AUDIT_EVENT_INVALID', 'repositório da trilha sem gravação na transação da mudança.');
@@ -104,7 +117,7 @@ export class AuditTrailService implements AuditSink {
     await this.repository.insertInTransaction(transaction, row);
   }
 
-  buildRow(request: FastifyRequest, event: AuditEvent): AuditTrailInsertRow {
+  buildRow(request: AuditRequest, event: AuditEvent): AuditTrailInsertRow {
     const tenantId = (event.scope?.tenantId ?? request.membershipContext?.tenantId ?? request.actor?.tenantId)?.trim();
     const companyId = (event.scope?.companyId ?? request.membershipContext?.companyId ?? request.actor?.companyId)?.trim();
     if (!tenantId || !companyId) {
@@ -169,7 +182,7 @@ function messageListChange(value: unknown): unknown {
   return Array.isArray(value) ? messageCountLabel(value) : redactAuditValue(value);
 }
 
-function actorKindFromRequest(request: FastifyRequest): AuditActorKind {
+function actorKindFromRequest(request: AuditRequest): AuditActorKind {
   if (!request.authenticated || !request.actor || request.actor.role === 'system') return 'system';
   const membership = request.membershipContext;
   const roles = [membership?.companyRole, membership?.tenantRole, request.actor.membershipRole];

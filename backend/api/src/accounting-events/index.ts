@@ -4,4 +4,6 @@ export * from './accounting-event.repository.js';
 export * from './event-cursor.js';
 export * from './fiscal-accounting.recorder.js';
 export * from './fiscal.events.js';
+export * from './inventory-accounting.recorder.js';
+export * from './inventory.events.js';
 export * from './opening-balance.event.js';

@@ -18,7 +18,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
-import { useCalendar, useDocuments, useFinance, useTasks, useWhatsapp } from "@/services/hooks";
+import { useDocuments, useFinance, useTasks, useWhatsapp } from "@/services/hooks";
+import { useAccess } from "@/features/access/useAccess";
+import { addDays, startOfDayIso, timeBr, todayInAgenda } from "@/features/appointments/api";
+import { useAppointments } from "@/features/appointments/hooks";
 import { centsToReais, summarizeInvoices } from "@/features/finance/invoice-summary";
 import { InvoiceTruncatedNotice } from "@/features/finance/InvoiceTruncatedNotice";
 import { useIntegrationConnections } from "@/services/integration-connections.service";
@@ -69,21 +72,15 @@ function money(value: number): string {
   return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
-function sameDay(value: string, today: Date): boolean {
-  const date = new Date(value);
-  return (
-    Number.isFinite(date.getTime()) &&
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate()
-  );
-}
-
 export function OperationalOverview() {
   const { user } = useAuth();
   const tasksQuery = useTasks();
   const conversationsQuery = useWhatsapp();
-  const calendarQuery = useCalendar();
+  // F5-L1 (G-28): os compromissos de hoje vêm da agenda nova (/api/appointments, dia de Brasília), com o gate calendar.view.
+  const { can } = useAccess();
+  const canCalendar = can("calendar", "view");
+  const agendaToday = todayInAgenda();
+  const calendarQuery = useAppointments({ from: startOfDayIso(agendaToday), to: startOfDayIso(addDays(agendaToday, 1)) }, canCalendar);
   const financeQuery = useFinance();
   const documentsQuery = useDocuments();
   const integrationsQuery = useIntegrationConnections();
@@ -91,7 +88,7 @@ export function OperationalOverview() {
 
   const tasks = useMemo(() => records(tasksQuery.data), [tasksQuery.data]);
   const conversations = useMemo(() => records(conversationsQuery.data), [conversationsQuery.data]);
-  const appointments = useMemo(() => records(calendarQuery.data), [calendarQuery.data]);
+  const appointments = useMemo(() => calendarQuery.data ?? [], [calendarQuery.data]);
   const finance = useMemo(() => records(financeQuery.data), [financeQuery.data]);
   const documents = useMemo(() => records(documentsQuery.data), [documentsQuery.data]);
   const isLoading =
@@ -115,14 +112,10 @@ export function OperationalOverview() {
     const reviewDocuments = documents.filter((item) =>
       ["review", "revisao", "revisão", "pending_review"].includes(normalizedStatus(item)),
     );
-    const today = new Date();
+    // A lista já é do dia (o servidor filtra pelo período); cancelado não conta. Ordem: início e id (estável).
     const todayAppointments = appointments
-      .filter(
-        (item) =>
-          sameDay(text(item, "startAt", "startsAt", "date"), today) &&
-          normalizedStatus(item) !== "cancelado",
-      )
-      .sort((a, b) => text(a, "startAt", "startsAt").localeCompare(text(b, "startAt", "startsAt")));
+      .filter((item) => item.status !== "cancelado")
+      .sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.id.localeCompare(b.id));
     // F3-FIX12: só contas a receber, em centavos inteiros; "A receber" pelo que falta pagar.
     const financeSummary = summarizeInvoices(financeQuery.data ?? [], { days: null });
     const received = centsToReais(financeSummary.paidRevenueCents);
@@ -316,13 +309,10 @@ export function OperationalOverview() {
               {summary.todayAppointments.slice(0, 3).map((item) => (
                 <div key={item.id} className="flex items-center justify-between gap-3 text-sm">
                   <span className="truncate font-medium">
-                    {text(item, "title", "name") || "Compromisso"}
+                    {item.title || "Compromisso"}
                   </span>
-                  <time className="shrink-0 text-muted-foreground">
-                    {new Date(text(item, "startAt", "startsAt")).toLocaleTimeString("pt-BR", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
+                  <time className="shrink-0 text-muted-foreground" dateTime={item.startsAt}>
+                    {timeBr(item.startsAt)}
                   </time>
                 </div>
               ))}

@@ -26,7 +26,8 @@ const tenant = 'tenant_1';
 const company = 'company-1';
 const members = {
   'dono-1': { role: 'company_owner' },
-  'contador-1': { role: 'accountant' },
+  // F5-A1: o contador passou a ver o caixa; quem não tem o PDV no perfil é o atendente (papel operator).
+  'atendente-1': { role: 'operator' },
 } as const;
 type Member = keyof typeof members;
 
@@ -127,6 +128,12 @@ const posRoutes: Route[] = [
   { method: 'POST', url: '/api/pos/advanced/audit', payload: { operator: 'Caixa', action: 'sangria' } },
 ];
 
+/** F5-L1: escritas antigas do PDV cortadas (410 RESOURCE_MOVED depois do perfil, do módulo e da licença). */
+const legacyWriteRoutes = new Set([
+  'POST /api/pos/registers/open', `POST /api/pos/registers/${id}/close`, `POST /api/pos/registers/${id}/reopen`,
+  'POST /api/pos/sales/finalize', `POST /api/pos/sales/${id}/cancel`, 'POST /api/pos/cash-movements',
+]);
+
 async function send(app: FastifyInstance, actor: Member, route: Route) {
   return app.inject({
     method: route.method,
@@ -201,10 +208,19 @@ describe('F1-FIX16: o PDV confere módulo e licença em todas as rotas', () => {
     const context = await appFor({ billing: cobrancaComPlano('business', tenant, company), moduleAccess });
     try {
       for (const route of posRoutes) {
+        const before = context.serviceCalls();
         const response = await send(context.app, 'dono-1', route);
         const code = errorCode(response.body) ?? '';
         expect(/MODULE|BILLING|LICENSE/u.test(code), `${route.method} ${route.url} → ${response.statusCode} ${code}`).toBe(false);
         expect(response.statusCode, `${route.method} ${route.url} → ${response.body}`).toBeLessThan(500);
+        // Junção O9 (F5-L1): a escrita antiga do PDV foi cortada. Ordem: perfil (403) → módulo/licença (409/403, testes acima)
+        // → 410 RESOURCE_MOVED com o caminho novo em `details.next`, sem tocar o PDV nem os registros.
+        if (legacyWriteRoutes.has(`${route.method} ${route.url}`)) {
+          expect(response.statusCode, `${route.method} ${route.url}`).toBe(410);
+          expect(code).toBe('RESOURCE_MOVED');
+          expect((JSON.parse(response.body) as { error?: { details?: { next?: string } } }).error?.details?.next ?? '').toMatch(/^\/api\/pos\/v2\//u);
+          expect(context.serviceCalls() - before, `${route.method} ${route.url}`).toBe(0);
+        }
       }
     } finally {
       await context.close();
@@ -217,9 +233,9 @@ describe('F1-FIX16: o PDV confere módulo e licença em todas as rotas', () => {
     const context = await appFor({ billing: cobrancaSemPdv(), moduleAccess });
     try {
       const problems: string[] = [];
-      // O contador não tem o PDV nem vendas: toda rota com ação do perfil dá 403 do perfil.
+      // O atendente não tem o PDV nem cria/edita/exclui vendas: toda rota com ação do perfil dá 403 do perfil.
       for (const route of posRoutes.filter((candidate) => candidate.method !== 'GET' || candidate.url === '/api/pos/register/current' || candidate.url === '/api/pos/integration-outbox/status')) {
-        const response = await send(context.app, 'contador-1', route);
+        const response = await send(context.app, 'atendente-1', route);
         const code = errorCode(response.body);
         if (response.statusCode !== 403 || code !== 'ACCESS_ACTION_DENIED') problems.push(`${route.method} ${route.url} → ${response.statusCode} ${code ?? ''}`);
       }

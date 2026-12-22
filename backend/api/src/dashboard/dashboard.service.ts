@@ -1,4 +1,6 @@
+import { businessToday, zonedInstant } from '../../../shared/src/business-date.js';
 import { sumCents as addCents } from '../../../shared/src/money.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
 import { dashboardResources, isDashboardLedgerResource } from './dashboard.types.js';
 
 import type { WorkspaceRecordData } from '../workspace-records/index.js';
@@ -51,10 +53,42 @@ export class DashboardService {
      * pela rota). Sem ele, o dataset fica indisponível (nunca zero falso).
      */
     private readonly finance?: DashboardFinanceLoader,
+    /**
+     * JUNÇÃO O15 (O15D): o fuso de negócio da empresa (`companies.timezone`, lido com a RLS da empresa) para o "hoje" das tarefas
+     * (prazo hoje e vencidas de data pura). Sem ele, `America/Sao_Paulo` (o padrão da empresa), nunca o dia UTC.
+     */
+    private readonly businessTimeZone?: (scope: { tenantId: string; companyId: string }) => Promise<string>,
   ) {}
 
+  /**
+   * O "hoje" da empresa; `undefined` quando o fuso não pôde ser lido (as contas de prazo ficam indisponíveis, nunca no dia errado).
+   * O erro de leitura vai em `failure` (o nome do erro) para quem chama registrar no conjunto que ficou indisponível.
+   */
+  private async businessDay(query: DashboardQuery): Promise<{ day?: BusinessDay; failure?: string }> {
+    try {
+      const timeZone = this.businessTimeZone
+        ? checkedTimeZone(await this.businessTimeZone({ tenantId: query.tenantId, companyId: query.companyId }))
+        : DEFAULT_BUSINESS_TIME_ZONE;
+      return { day: { today: businessToday(this.now(), timeZone), timeZone } };
+    } catch (error) {
+      return { failure: error instanceof Error ? error.name : 'UnknownError' };
+    }
+  }
+
   async summary(query: DashboardQuery, access: DashboardAccess = new Set(dashboardResources)): Promise<DashboardSummary> {
-    const resources = await Promise.all(dashboardResources.map((resource) => this.load(query, resource, access)));
+    const loaded = await Promise.all(dashboardResources.map((resource) => this.load(query, resource, access)));
+    // JUNÇÃO O15 (O15D): o "hoje" das tarefas é o dia da EMPRESA (fuso dela), não o dia UTC (21h-24h de Brasília já era amanhã).
+    // FIX-O16B (observação 3 da revisão 5): sem o fuso lido, o conjunto de tarefas também fica indisponível no painel
+    // (`availability`, `datasets` e métrica), não só o bloco de tarefas do Início.
+    // FIX-O17B (T-O16-02): a cobrança vencida do razão também conta dias no calendário da empresa; por isso o "hoje" é lido quando
+    // há tarefas OU razão disponíveis (uma só leitura), e sem o fuso lido os dois conjuntos ficam indisponíveis, pelo mesmo padrão.
+    const dayDependent = (result: ResourceResult): boolean => result.available && (result.resource === 'tasks' || isDashboardLedgerResource(result.resource));
+    const { day, failure } = loaded.some(dayDependent) ? await this.businessDay(query) : {};
+    const resources = loaded.map((result): ResourceResult => {
+      if (day !== undefined || !dayDependent(result)) return result;
+      this.onDatasetError?.({ resource: result.resource, tenantId: query.tenantId, companyId: query.companyId, ...(query.requestId !== undefined ? { requestId: query.requestId } : {}), errorName: failure ?? 'UnknownError' });
+      return { resource: result.resource, records: [], available: false };
+    });
     const byResource = new Map(resources.map((result) => [result.resource, result]));
     const customers = this.inPeriod(byResource.get('customers')?.records ?? [], query, 'created');
     const opportunities = byResource.get('opportunities')?.records ?? [];
@@ -94,7 +128,7 @@ export class DashboardService {
       .filter((item): item is DashboardActivity => item !== undefined)
       .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt) || left.id.localeCompare(right.id));
     const offset = (query.page - 1) * query.pageSize;
-    const attention = attentionItems(tasks, ledger, automations, this.now());
+    const attention = attentionItems(tasks, ledger, automations, this.now(), day);
     // Vencidas além das listadas (até 200) entram no total da atenção, sem item.
     const hiddenOverdue = ledger ? Math.max(0, ledger.overdueReceivablesTotal - ledger.overdueReceivables.length) : 0;
     const availableCount = resources.filter((result) => result.available).length;
@@ -123,7 +157,7 @@ export class DashboardService {
       commercialJourney: commercialJourney(byResource, finance, query),
       financeOverview: financeOverview(ledger),
       serviceOverview: serviceOverview(byResource.get('whatsapp'), query, this.now()),
-      operationOverview: operationOverview(byResource.get('tasks'), byResource.get('modules'), this.now()),
+      operationOverview: operationOverview(byResource.get('tasks'), byResource.get('modules'), this.now(), day),
       recentActivity: {
         items: activities.slice(offset, offset + query.pageSize), total: activities.length,
         page: query.page, pageSize: query.pageSize, hasNextPage: offset + query.pageSize < activities.length,
@@ -342,14 +376,14 @@ function serviceOverview(result: ResourceResult | undefined, query: DashboardQue
   };
 }
 
-function operationOverview(tasks: ResourceResult | undefined, modules: ResourceResult | undefined, now: Date): DashboardOperationOverview {
+function operationOverview(tasks: ResourceResult | undefined, modules: ResourceResult | undefined, now: Date, day: BusinessDay | undefined): DashboardOperationOverview {
   const open = tasks?.available ? tasks.records.filter((record) => !closedTaskStatuses.has(status(record))) : [];
-  const today = localDateKey(now);
   return {
-    tasks: tasks?.available ? {
+    // JUNÇÃO O15 (O15D): "prazo hoje" e "vencidas" no dia da empresa; sem o fuso lido, indisponível (nunca o dia UTC).
+    tasks: tasks?.available && day !== undefined ? {
       status: 'available', open: open.length,
-      dueToday: open.filter((record) => dateKey(record, 'dueAt', 'dueDate', 'deadline') === today).length,
-      overdue: open.filter((record) => (dateFrom(record, 'dueAt', 'dueDate', 'deadline') ?? Number.MAX_SAFE_INTEGER) < now.getTime()).length,
+      dueToday: open.filter((record) => taskDueDay(record, day.timeZone) === day.today).length,
+      overdue: open.filter((record) => taskOverdue(record, now, day)).length,
     } : { status: 'unavailable', open: null, dueToday: null, overdue: null },
     enabledOptionalModules: modules?.available ? modules.records.filter((record) => string(record, 'recordType') === 'module_state' && record.enabled === true).map((record) => string(record, 'moduleId')).filter(Boolean).sort() : [],
   };
@@ -373,35 +407,66 @@ function zonedDay(date: Date, timezone: string): string {
   const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '00';
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
-function localDateKey(date: Date): string { return date.toISOString().slice(0, 10); }
-function dateKey(record: DashboardRecord, ...keys: string[]): string { const value = dateFrom(record, ...keys); return value === undefined ? '' : new Date(value).toISOString().slice(0, 10); }
+/** O "hoje" da empresa e o fuso dela (JUNÇÃO O15, O15D). */
+type BusinessDay = { today: string; timeZone: string };
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/u;
+const TASK_DUE_KEYS = ['dueAt', 'dueDate', 'deadline'] as const;
+/**
+ * Dia do prazo da tarefa no calendário da empresa: data pura (AAAA-MM-DD) é o próprio dia; instante vira o dia no fuso da empresa
+ * (antes era o dia UTC: das 21h às 24h de Brasília o prazo de amanhã contava como "hoje").
+ */
+function taskDueDay(record: DashboardRecord, timeZone: string): string {
+  const raw = string(record, ...TASK_DUE_KEYS);
+  if (DATE_ONLY.test(raw)) return raw;
+  const value = dateFrom(record, ...TASK_DUE_KEYS);
+  return value === undefined ? '' : zonedDay(new Date(value), timeZone);
+}
+/** Vencida: data pura antes do dia da empresa (não à meia-noite UTC); instante antes de agora. */
+function taskOverdue(record: DashboardRecord, now: Date, day: BusinessDay): boolean {
+  const raw = string(record, ...TASK_DUE_KEYS);
+  if (DATE_ONLY.test(raw)) return raw < day.today;
+  return (dateFrom(record, ...TASK_DUE_KEYS) ?? Number.MAX_SAFE_INTEGER) < now.getTime();
+}
 
-function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapshot | undefined, automations: DashboardRecord[], now: Date): DashboardAttentionItem[] {
+function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapshot | undefined, automations: DashboardRecord[], now: Date, day: BusinessDay | undefined): DashboardAttentionItem[] {
   const nowMs = now.getTime();
   const taskItems = tasks.flatMap((record): DashboardAttentionItem[] => {
-    const dueAt = dateFrom(record, 'dueAt', 'dueDate', 'deadline');
+    const dueAt = dateFrom(record, ...TASK_DUE_KEYS);
     if (closedTaskStatuses.has(status(record)) || dueAt === undefined || dueAt >= nowMs) return [];
-    const days = overdueDays(dueAt, nowMs);
+    // JUNÇÃO O15 (O15D): prazo de data pura só vence depois do dia da empresa (não à meia-noite UTC, 21h de Brasília); sem o
+    // fuso lido, a tarefa de data pura não entra na atenção (nunca "atrasada" no dia errado).
+    if (DATE_ONLY.test(string(record, ...TASK_DUE_KEYS)) && (day === undefined || !taskOverdue(record, now, day))) return [];
+    // FIX-O16B (T-O15-02): data pura conta dias de CALENDÁRIO da empresa (hoje da empresa − dia do prazo, no mínimo 1); só o
+    // prazo com horário (instante) segue contado pelo instante.
+    const rawDue = string(record, ...TASK_DUE_KEYS);
+    const dateOnly = DATE_ONLY.test(rawDue) && day !== undefined;
+    const days = dateOnly ? Math.max(1, calendarDaysBetween(rawDue, day.today)) : overdueDays(dueAt, nowMs);
     return [{
       id: `overdue_task:${record.id}`, kind: 'overdue_task', severity: days >= 7 ? 'critical' : days >= 2 ? 'high' : 'medium',
       title: string(record, 'title', 'name') || 'Tarefa sem título', description: `Tarefa atrasada há ${days} ${days === 1 ? 'dia' : 'dias'}.`,
-      dueAt: new Date(dueAt).toISOString(), responsible: nullableString(record, 'owner', 'responsibleName', 'assignee'),
+      // FIX-O17B (T-O16-03): prazo de data pura vai como dia puro (`dueDate`, a tela mostra sem hora e sem fuso) e `dueAt` é o início
+      // desse dia no fuso da empresa (nunca a meia-noite UTC, que o navegador mostrava como o dia anterior às 21h).
+      dueAt: dateOnly ? zonedInstant(rawDue, 0, day.timeZone).toISOString() : new Date(dueAt).toISOString(), dueDate: dateOnly ? rawDue : null,
+      responsible: nullableString(record, 'owner', 'responsibleName', 'assignee'),
       impact: 'Prazo operacional vencido', impactAmount: null, actionLabel: 'Abrir tarefa', actionHref: '/dashboard/tarefas', source: 'tasks', sourceId: record.id,
     }];
   });
   // F3-C4: parcelas a receber vencidas do razão (já filtradas pela visibilidade do perfil e pelo corte de
-  // vencida da lista de títulos). O vencimento é o dia (meia-noite de São Paulo).
-  const financeItems = (ledger?.overdueReceivables ?? []).map((row): DashboardAttentionItem => {
-    const dueAt = Date.parse(`${row.dueDate}T03:00:00.000Z`);
+  // vencida da lista de títulos). O vencimento é o DIA: FIX-O17B (T-O16-02/03) conta dias de calendário da empresa (hoje da empresa
+  // − dia do vencimento, no mínimo 1) e manda o dia puro em `dueDate`; `dueAt` é o início desse dia no fuso da empresa. Sem o
+  // "hoje" lido não há razão (o conjunto fica indisponível em `summary`), então nenhuma conta usa um dia inventado.
+  const financeItems = (ledger?.overdueReceivables ?? []).flatMap((row): DashboardAttentionItem[] => {
+    if (day === undefined) return [];
+    const dueAt = zonedInstant(row.dueDate, 0, day.timeZone).toISOString();
     const value = reais(row.openCents);
-    const days = overdueDays(dueAt, nowMs);
-    return {
+    const days = Math.max(1, calendarDaysBetween(row.dueDate, day.today));
+    return [{
       id: `overdue_receivable:${row.installmentId}`, kind: 'overdue_receivable', severity: days >= 30 || row.openCents >= 1_000_000 ? 'critical' : days >= 7 || row.openCents >= 200_000 ? 'high' : 'medium',
       title: row.title.trim() || 'Recebível sem identificação',
-      description: `Cobrança vencida há ${days} ${days === 1 ? 'dia' : 'dias'}.`, dueAt: new Date(dueAt).toISOString(),
+      description: `Cobrança vencida há ${days} ${days === 1 ? 'dia' : 'dias'}.`, dueAt, dueDate: row.dueDate,
       responsible: null, impact: `Valor em atraso: ${formatBrl(value)}`, impactAmount: value,
       actionLabel: 'Revisar cobrança', actionHref: '/dashboard/financeiro', source: 'finance', sourceId: row.installmentId,
-    };
+    }];
   });
   const automationItems = automations.flatMap((record): DashboardAttentionItem[] => {
     if (string(record, 'recordType') !== 'automation_run' || !new Set(['failed', 'dead_letter']).has(status(record))) return [];
@@ -410,7 +475,7 @@ function attentionItems(tasks: DashboardRecord[], ledger: DashboardFinanceSnapsh
       id: `failed_automation:${record.id}`, kind: 'failed_automation', severity: 'high',
       title: string(record, 'ruleName', 'name', 'title', 'templateKey') || 'Execução de automação sem identificação',
       description: failedAt ? `Falha registrada em ${new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC' }).format(new Date(failedAt))}.` : 'A execução registrada terminou com falha.',
-      dueAt: null, responsible: nullableString(record, 'responsibleName', 'owner'),
+      dueAt: null, dueDate: null, responsible: nullableString(record, 'responsibleName', 'owner'),
       impact: 'Fluxo automático interrompido', impactAmount: null, actionLabel: 'Ver status e logs', actionHref: '/dashboard/monitoramento', source: 'automations', sourceId: record.id,
     }];
   });
@@ -434,6 +499,11 @@ function nullableDate(record: DashboardRecord, ...keys: string[]): string | null
 
 function nullableString(record: DashboardRecord, ...keys: string[]): string | null {
   return string(record, ...keys) || null;
+}
+
+/** Dias de calendário entre duas datas AAAA-MM-DD (sem relógio, sem fuso: as duas já estão no calendário da empresa). */
+function calendarDaysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`)) / 86_400_000);
 }
 
 function overdueDays(dueAt: number, now: number): number {

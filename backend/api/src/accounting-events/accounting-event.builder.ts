@@ -80,10 +80,21 @@ function cleanRefs(refs: AccountingEventRefs | undefined): AccountingEventRefs {
   return out as AccountingEventRefs;
 }
 
+function inventoryLineFields(line: AccountingEventLine): Pick<AccountingEventLine, 'productId' | 'locationId' | 'lotId' | 'movementId'> {
+  const out: Pick<AccountingEventLine, 'productId' | 'locationId' | 'lotId' | 'movementId'> = {};
+  for (const key of ['productId', 'locationId', 'lotId', 'movementId'] as const) {
+    const value = line[key];
+    if (value !== undefined) out[key] = typeof value === 'string' ? lower(value) : value;
+  }
+  return out;
+}
+
 export function buildAccountingEvent(scope: AccountingScope, draft: AccountingEventDraft): AccountingEventPayload {
   const lines: AccountingEventLine[] = draft.lines.map((line) => ({ role: line.role, ...(line.taxKind === undefined ? {} : { taxKind: line.taxKind }),
     amountCents: line.amountCents, basis: line.basis, categoryId: lowerOrNull(line.categoryId), costCenterId: lowerOrNull(line.costCenterId),
-    bankAccountId: lowerOrNull(line.bankAccountId), ledgerEntryId: lowerOrNull(line.ledgerEntryId) }));
+    bankAccountId: lowerOrNull(line.bankAccountId), ledgerEntryId: lowerOrNull(line.ledgerEntryId),
+    // F5-H1: campos da linha do estoque (só quando vierem; ids em minúsculas).
+    ...inventoryLineFields(line) }));
   let total = 0;
   for (const line of lines) total += line.amountCents;
   const source = { domain: draft.source.domain, entity: draft.source.entity, entityId: lower(draft.source.entityId), eventId: draft.source.eventId };

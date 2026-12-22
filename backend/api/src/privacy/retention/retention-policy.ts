@@ -19,6 +19,8 @@ export const RETENTION_POLICY_VERSION = 1;
 
 export const RETENTION_POLICY_CLASSES = [
   'titulo', 'razao', 'extrato', 'aviso_provedor', 'nota_fiscal', 'contrato', 'cadastro', 'auditoria', 'log_tecnico',
+  // Junção F5 onda 1 (F5-E1, PEND-85): classe 19 da matriz, semeada pela 20261213000360_f5_guarda_ordem_servico.sql.
+  'ordem_servico',
 ] as const;
 export type RetentionPolicyClass = (typeof RETENTION_POLICY_CLASSES)[number];
 
@@ -27,20 +29,22 @@ export type RetentionPolicyClass = (typeof RETENTION_POLICY_CLASSES)[number];
  * - `dias` / `meses`: data do fato + `amount` dias / meses (mês curto: último dia, 31/01 + 1 mês = 28/02 ou 29/02);
  * - `maior_ligado`: o maior prazo entre os registros ligados. F3-FIX9 (item 13): sem nenhum ligado o prazo é NULO (não
  *   vence; falha fechada) até existir o prazo de inatividade da classe 7 (PEND-07) — antes vencia no dia seguinte ao fato.
+ * - `indeterminado` (junção F5 onda 1): prazo ainda a validar com contador e advogado (PEND-85) — NÃO vence (`null`),
+ *   com ou sem registro ligado, até a validação entrar como versão nova da classe.
  */
-export type RetentionRule = 'fim_do_ano' | 'dias' | 'meses' | 'maior_ligado';
+export type RetentionRule = 'fim_do_ano' | 'dias' | 'meses' | 'maior_ligado' | 'indeterminado';
 export type RetentionAfterPeriod = 'anonimizar' | 'nao_apagar' | 'eliminar_arquivo' | 'eliminar_corpo' | 'a_definir' | 'eliminar';
 export type RetentionValueOrigin = 'minimo_legal' | 'proposta_tecnica' | 'vinculo';
 
 export interface RetentionPolicy {
   policyClass: RetentionPolicyClass;
-  /** Número da classe na matriz (1–9). */
+  /** Número da classe na matriz (1–9 da F3; 19 = ordem de serviço, F5). */
   classNumber: number;
   version: number;
   title: string;
   referenceFact: string;
   rule: RetentionRule;
-  /** Anos, dias ou meses da regra; `null` em `maior_ligado`. */
+  /** Anos (`fim_do_ano`), dias (`dias`) ou meses (`meses`) da regra; `null` em `maior_ligado` e em `indeterminado`. */
   amount: number | null;
   /** O prazo é o maior entre o da própria regra e o dos registros ligados (razão → título; extrato conciliado → título). */
   followsLinked: boolean;
@@ -126,6 +130,15 @@ export const RETENTION_POLICIES: readonly RetentionPolicy[] = Object.freeze([
     rule: 'meses', amount: 6, followsLinked: false, extendedHold: false,
     legalBasis: 'Marco Civil da Internet (Lei 12.965/2014) art. 15 — log técnico e de acesso: 6 meses (mínimo legal); máximo a definir',
     afterPeriod: 'eliminar', valueOrigin: 'minimo_legal', aValidar: true,
+  },
+  {
+    // Junção F5 onda 1 (F5-E1, PEND-85): anexos (fotos e traço), aceite, OS e linha do tempo. Enquanto a validar, não vence.
+    policyClass: 'ordem_servico', classNumber: 19, version: 1,
+    title: 'Ordem de serviço (fotos, traço e aceite do cliente)',
+    referenceFact: 'conclusao_faturamento_ou_cancelamento_da_os',
+    rule: 'indeterminado', amount: null, followsLinked: false, extendedHold: true,
+    legalBasis: 'LGPD art. 16, I; CDC arts. 26 e 27; CC art. 206, §5º, I (a validar) — ordem de serviço, fotos, traço e aceite: prazo a validar com contador e advogado (PEND-85); enquanto a validar, não expira. Proposta técnica: 31/12 do 5º ano depois da conclusão',
+    afterPeriod: 'a_definir', valueOrigin: 'proposta_tecnica', aValidar: true,
   },
 ].map((policy) => Object.freeze(policy as RetentionPolicy)));
 
@@ -232,13 +245,16 @@ function latest(dates: readonly string[]): string | null {
  */
 export function retentionUntil(policyClass: RetentionPolicyClass, input: RetentionInput): RetentionDecision {
   const policy = retentionPolicy(policyClass);
-  const fact = retentionDate(input.factDate);
   const linked = input.linkedUntil ?? [];
   const holds = policy.extendedHold ? [...new Set(input.holds ?? [])] : [];
-  const linkedHeld = (policy.followsLinked || policy.rule === 'maior_ligado') && policy.extendedHold && linked.some((date) => date === null);
   const decision = (until: string | null): RetentionDecision => ({
     policyClass, policyVersion: policy.version, legalBasis: policy.legalBasis, until, held: until === null, holds,
   });
+  // Junção F5 onda 1 (PEND-85): prazo a validar — não vence, com ou sem ligado (o mesmo ramo da função do banco).
+  // FIX-F5-O1: decide ANTES de validar a data do fato (OS ainda sem conclusão), na mesma ordem da função do banco.
+  if (policy.rule === 'indeterminado') return decision(null);
+  const fact = retentionDate(input.factDate);
+  const linkedHeld = (policy.followsLinked || policy.rule === 'maior_ligado') && policy.extendedHold && linked.some((date) => date === null);
   if (holds.length > 0 || linkedHeld) return decision(null);
   const linkedDates = linked.filter((date): date is string => date !== null).map(retentionDate);
   const amount = policy.amount ?? 0;

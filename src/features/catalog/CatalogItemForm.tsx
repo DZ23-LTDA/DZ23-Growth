@@ -285,6 +285,25 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
               </label>
             </FormSection>
 
+            {values.type === "produto" ? (
+              <FormSection title="Estoque" description="Lote e validade valem para o produto e todas as variações.">
+                <InventoryControlFields
+                  baseId={baseId}
+                  tracksLots={values.tracksLots === true}
+                  tracksExpiry={values.tracksLots === true && values.tracksExpiry === true}
+                  errors={errors}
+                  onChange={(next) => {
+                    setValues((current) => ({ ...current, ...next }));
+                    setErrors((current) => {
+                      if (!("tracksLots" in current) && !("tracksExpiry" in current)) return current;
+                      const { tracksLots: _lots, tracksExpiry: _expiry, ...rest } = current;
+                      return rest;
+                    });
+                  }}
+                />
+              </FormSection>
+            ) : null}
+
             {values.type === "produto" && values.format === "com_variacao" ? (
               <FormSection title="Variações">
                 <VariantsEditor
@@ -348,6 +367,59 @@ function CatalogItemFormBody({ open, onOpenChange, target, categories, onSaved, 
       </SidePanel>
       <DraftFormGuard form={form} />
     </>
+  );
+}
+
+/**
+ * FIX-O11B (ADR-0007 §2.7): "Controla lote" e "Controla validade". A tela só liga e desliga: a validade fica desativada sem
+ * lote (e desmarcar o lote desmarca a validade); a conferência do estoque é do servidor, e o texto dele (409/422) aparece no
+ * campo, ligado pelo `aria-describedby`.
+ */
+function InventoryControlFields({ baseId, tracksLots, tracksExpiry, errors, onChange }: {
+  baseId: string;
+  tracksLots: boolean;
+  tracksExpiry: boolean;
+  errors: Record<string, string>;
+  onChange: (next: { tracksLots: boolean; tracksExpiry: boolean }) => void;
+}) {
+  const lotsHelp = `${baseId}-lote-ajuda`;
+  const lotsError = `${baseId}-lote-erro`;
+  const expiryHelp = `${baseId}-validade-ajuda`;
+  const expiryError = `${baseId}-validade-erro`;
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1">
+        <label className="flex min-h-11 cursor-pointer items-start gap-3 text-sm sm:min-h-0">
+          <input
+            type="checkbox"
+            className="mt-0.5 size-5 shrink-0 cursor-pointer accent-primary sm:size-4"
+            checked={tracksLots}
+            aria-invalid={errors.tracksLots ? true : undefined}
+            aria-describedby={describedBy(errors.tracksLots && lotsError, lotsHelp)}
+            onChange={(event) => onChange({ tracksLots: event.target.checked, tracksExpiry: event.target.checked && tracksExpiry })}
+          />
+          <span className="font-medium">Controla lote</span>
+        </label>
+        <p id={lotsHelp} className="pl-8 text-xs text-muted-foreground sm:pl-7">A entrada pede o lote; a saída sem lote informado tira do lote que vence primeiro.</p>
+        <div className="pl-8 sm:pl-7"><FieldError id={lotsError} message={errors.tracksLots} /></div>
+      </div>
+      <div className="space-y-1">
+        <label className={`flex min-h-11 items-start gap-3 text-sm sm:min-h-0 ${tracksLots ? "cursor-pointer" : "cursor-not-allowed text-muted-foreground"}`}>
+          <input
+            type="checkbox"
+            className="mt-0.5 size-5 shrink-0 cursor-pointer accent-primary disabled:cursor-not-allowed sm:size-4"
+            checked={tracksExpiry}
+            disabled={!tracksLots}
+            aria-invalid={errors.tracksExpiry ? true : undefined}
+            aria-describedby={describedBy(errors.tracksExpiry && expiryError, expiryHelp)}
+            onChange={(event) => onChange({ tracksLots, tracksExpiry: event.target.checked })}
+          />
+          <span className="font-medium">Controla validade</span>
+        </label>
+        <p id={expiryHelp} className="pl-8 text-xs text-muted-foreground sm:pl-7">Cada lote precisa da data de validade. Exige o controle de lote.</p>
+        <div className="pl-8 sm:pl-7"><FieldError id={expiryError} message={errors.tracksExpiry} /></div>
+      </div>
+    </div>
   );
 }
 

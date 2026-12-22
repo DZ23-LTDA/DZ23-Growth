@@ -1,6 +1,6 @@
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
-import { PRESET_PROFILE_KEYS } from '../api/src/access-control/access.types.js';
 import { ROUTE_ACCESS_FRAGMENTS } from '../api/src/access-control/route-inventory/index.js';
+import { PRE_F5_PRESET_PROFILE_KEYS } from './helpers/access-matrix-history.js';
 
 import type { AccessAction, AccessGrant, AccessResource, AccessScopes, EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
 
@@ -208,11 +208,16 @@ export const SCOPE_IDS = {
 export const CUSTOM_PROFILE_KEYS = ['restrito_conta_x', 'restrito_centro_comercial', 'financeiro_sem_approve'] as const;
 export type CustomProfileKey = (typeof CUSTOM_PROFILE_KEYS)[number];
 export type MatrixProfileKey = PresetProfileKey | CustomProfileKey;
-export const MATRIX_PROFILE_KEYS: readonly MatrixProfileKey[] = [...PRESET_PROFILE_KEYS, ...CUSTOM_PROFILE_KEYS];
+// F5-A1: a matriz do financeiro (F3) segue com os 8 perfis prontos da F3. Os 3 presets da F5 não têm nada do financeiro
+// (access-presets-f5.test.ts confere o quadro inteiro deles) e, somados aqui, as rotas de escrita estouram o limite de
+// requisições do portão (429) antes de o teste terminar.
+export const MATRIX_PROFILE_KEYS: readonly MatrixProfileKey[] = [...PRE_F5_PRESET_PROFILE_KEYS, ...CUSTOM_PROFILE_KEYS];
 
 export const PROFILE_LABELS: Readonly<Record<MatrixProfileKey, string>> = {
   dono: 'Dono', administrador: 'Administrador', financeiro: 'Financeiro', vendedor: 'Vendedor', comprador: 'Comprador',
   atendente: 'Atendente', contador: 'Contador', somente_leitura: 'Somente leitura',
+  // F5-A1: presets novos (fora da matriz da F3; rótulo só para o tipo completo).
+  operador_caixa: 'Operador de caixa', tecnico: 'Técnico', estoquista: 'Estoquista',
   restrito_conta_x: 'Financeiro só conta X', restrito_centro_comercial: 'Financeiro só centro Comercial', financeiro_sem_approve: 'Financeiro sem aprovar',
 };
 

@@ -58,6 +58,30 @@ import { fiscalAutoIssueRouteAccess } from './f4-emissao-automatica.js';
 import { fiscalRulesRouteAccess } from './f4-regras-fiscais.js';
 import { fiscalReceivedPayablesRouteAccess } from './f4-recebidas-a-pagar.js';
 import { fiscalBellRouteAccess } from './f4-sino-fiscal.js';
+import { inventoryLocationsRouteAccess } from './f5-depositos.js';
+import { purchasesRouteAccess } from './f5-compras.js';
+import { posTerminalsRouteAccess } from './f5-pdv-terminais.js';
+import { serviceOrdersRouteAccess } from './f5-ordens-servico.js';
+import { inventoryLedgerRouteAccess } from './f5-estoque.js';
+import { posShiftRouteAccess } from './f5-pdv-turno.js';
+import { appointmentsRouteAccess } from './f5-agenda.js';
+import { posTefRouteAccess } from './f5-pdv-tef.js';
+import { purchaseReceiptsRouteAccess } from './f5-recebimentos.js';
+import { inventoryLotsRouteAccess } from './f5-lotes.js';
+import { inventoryHoldsTransfersRouteAccess } from './f5-reservas-transferencias.js';
+import { inventoryCountsRouteAccess } from './f5-inventario.js';
+import { inventoryProductionRouteAccess } from './f5-producao.js';
+import { purchaseXmlEntryRouteAccess } from './f5-entrada-xml.js';
+import { posSaleV2RouteAccess } from './f5-pdv-venda.js';
+import { inventoryAnalyticsRouteAccess } from './f5-indicadores.js';
+import { purchasePayablesRouteAccess } from './f5-compra-a-pagar.js';
+import { serviceOrderExecutionRouteAccess } from './f5-os-execucao.js';
+import { cardReconciliationRouteAccess } from './f5-conciliacao-cartoes.js';
+import { purchaseReturnsRouteAccess } from './f5-devolucao-compra.js';
+import { posOfflineSyncRouteAccess } from './f5-pdv-sincronizacao.js';
+import { serviceOrderBillingRouteAccess } from './f5-os-faturamento.js';
+import { posOverviewRouteAccess } from './f5-pdv-visao.js';
+import { posSalesReportRouteAccess } from './f5-pdv-relatorio.js';
 
 /**
  * F2-A1: inventário de rotas por fragmento.
@@ -81,7 +105,7 @@ export type RouteAccessFragment = {
 };
 
 /** Fragmentos da F2, na ordem em que as tarefas os acrescentam (uma linha por fragmento). */
-export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess, financeSetupRouteAccess, bankStatementsRouteAccess, integrationHealthRouteAccess, bankConnectionsRouteAccess, chargesRouteAccess, financeTitlesRouteAccess, cashFlowRouteAccess, financeDreRouteAccess, financeRecurrencesRouteAccess, paymentWebhooksRouteAccess, pixMandatesRouteAccess, paymentBatchesRouteAccess, reconciliationRouteAccess, ddaRouteAccess, dunningRouteAccess, dunningDeliveryRouteAccess, establishmentsRouteAccess, fiscalProfileRouteAccess, fiscalCertificatesRouteAccess, fiscalDocumentsRouteAccess, fiscalWebhooksRouteAccess, fiscalModelsRouteAccess, fiscalFilesRouteAccess, fiscalPreviewRouteAccess, fiscalTransportRouteAccess, fiscalDceRouteAccess, fiscalCancellationRouteAccess, fiscalReceivedRouteAccess, fiscalTransportPreviewRouteAccess, fiscalCorrectionLetterRouteAccess, fiscalManifestRouteAccess, fiscalNumberVoidRouteAccess, fiscalDeliveryRouteAccess, salesFiscalRouteAccess, focusConnectionRouteAccess, fiscalReturnRouteAccess, fiscalAutoIssueRouteAccess, fiscalRulesRouteAccess, fiscalReceivedPayablesRouteAccess, fiscalBellRouteAccess, fiscalTelecomRouteAccess, fiscalGasRouteAccess, fiscalCarrierRouteAccess]);
+export const ROUTE_ACCESS_FRAGMENTS: readonly RouteAccessFragment[] = Object.freeze([companiesRouteAccess, fiscalReferenceRouteAccess, partiesRouteAccess, catalogRouteAccess, creditRouteAccess, pricingRouteAccess, commissionsRouteAccess, salesRouteAccess, contractsRouteAccess, importsRouteAccess, salesReportsRouteAccess, crmRouteAccess, contractAdjustmentsRouteAccess, lgpdTitularRouteAccess, quoteShareRouteAccess, partyReceivablesRouteAccess, financeSetupRouteAccess, bankStatementsRouteAccess, integrationHealthRouteAccess, bankConnectionsRouteAccess, chargesRouteAccess, financeTitlesRouteAccess, cashFlowRouteAccess, financeDreRouteAccess, financeRecurrencesRouteAccess, paymentWebhooksRouteAccess, pixMandatesRouteAccess, paymentBatchesRouteAccess, reconciliationRouteAccess, ddaRouteAccess, dunningRouteAccess, dunningDeliveryRouteAccess, establishmentsRouteAccess, fiscalProfileRouteAccess, fiscalCertificatesRouteAccess, fiscalDocumentsRouteAccess, fiscalWebhooksRouteAccess, fiscalModelsRouteAccess, fiscalFilesRouteAccess, fiscalPreviewRouteAccess, fiscalTransportRouteAccess, fiscalDceRouteAccess, fiscalCancellationRouteAccess, fiscalReceivedRouteAccess, fiscalTransportPreviewRouteAccess, fiscalCorrectionLetterRouteAccess, fiscalManifestRouteAccess, fiscalNumberVoidRouteAccess, fiscalDeliveryRouteAccess, salesFiscalRouteAccess, focusConnectionRouteAccess, fiscalReturnRouteAccess, fiscalAutoIssueRouteAccess, fiscalRulesRouteAccess, fiscalReceivedPayablesRouteAccess, fiscalBellRouteAccess, fiscalTelecomRouteAccess, fiscalGasRouteAccess, fiscalCarrierRouteAccess, inventoryLocationsRouteAccess, purchasesRouteAccess, posTerminalsRouteAccess, serviceOrdersRouteAccess, inventoryLedgerRouteAccess, posShiftRouteAccess, appointmentsRouteAccess, posTefRouteAccess, purchaseReceiptsRouteAccess, inventoryLotsRouteAccess, inventoryHoldsTransfersRouteAccess, inventoryCountsRouteAccess, inventoryProductionRouteAccess, purchaseXmlEntryRouteAccess, posSaleV2RouteAccess, inventoryAnalyticsRouteAccess, purchasePayablesRouteAccess, serviceOrderExecutionRouteAccess, cardReconciliationRouteAccess, purchaseReturnsRouteAccess, posOfflineSyncRouteAccess, serviceOrderBillingRouteAccess, posOverviewRouteAccess, posSalesReportRouteAccess]);
 
 /**
  * Devolve um objeto novo com a base mais as rotas de cada fragmento. Não altera `base`.

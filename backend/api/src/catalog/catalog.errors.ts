@@ -15,7 +15,10 @@ export type CatalogErrorCode =
   | 'CATEGORY_IN_USE'
   | 'CATEGORY_CYCLE'
   | 'CATALOG_QUERY_INVALID'
-  | 'CATALOG_SCOPE_REQUIRED';
+  | 'CATALOG_SCOPE_REQUIRED'
+  | 'LOT_CONTROL_STOCK_WITHOUT_LOT'
+  | 'LOT_CONTROL_LOTS_WITH_STOCK'
+  | 'EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY';
 
 const messages: Record<CatalogErrorCode, string> = {
   CATALOG_ITEM_INVALID: 'Há campos para corrigir no item. Veja a lista e tente de novo.',
@@ -33,6 +36,9 @@ const messages: Record<CatalogErrorCode, string> = {
   CATEGORY_CYCLE: 'A categoria-pai escolhida fica dentro desta categoria (formaria um ciclo). Escolha outra categoria-pai.',
   CATALOG_QUERY_INVALID: 'Filtro inválido. Use página a partir de 1 e até 200 itens por página.',
   CATALOG_SCOPE_REQUIRED: 'Empresa não identificada. Entre de novo e escolha a empresa.',
+  LOT_CONTROL_STOCK_WITHOUT_LOT: 'Este produto tem saldo em estoque sem lote. Para ligar o controle de lote, zere esse saldo (saída ou ajuste em Estoque) e depois dê entrada informando o lote.',
+  LOT_CONTROL_LOTS_WITH_STOCK: 'Este produto tem saldo em lote. Para desligar o controle de lote, primeiro zere o saldo dos lotes (saída ou ajuste em Estoque).',
+  EXPIRY_CONTROL_LOTS_WITHOUT_EXPIRY: 'Há lote deste produto com saldo e sem validade (a validade não muda depois do primeiro movimento). Para exigir validade, zere o saldo desses lotes e dê entrada de novo informando a validade.',
 };
 
 /**

@@ -15,6 +15,7 @@ import { FiscalOriginError } from '../api/src/fiscal/origins/origin.types.js';
 import { StandingApprovalService } from '../api/src/fiscal/origins/standing-approval.service.js';
 import { CompanyTaxRulesService, postgresCompanyTaxRulesBackend, recordCompanyTaxRuleVersion } from '../api/src/fiscal/tax-rules/index.js';
 import { validEnv } from './helpers/env.js';
+import { runRoundsUntil } from './helpers/event-rounds.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
@@ -250,11 +251,27 @@ describeWithDatabase('F4-H2: emissão automática no PostgreSQL', () => {
     const consumer = new FiscalAutoIssueConsumer({ backend, approvals, port, clock: { now: () => new Date(Date.now() + 5_000) }, graceMs: 0 });
     const audits: AutoIssueAuditEvent[] = [];
     const run = (scope: Scope) => consumer.run(scope, { audit: async (_scope, event) => { audits.push(event); }, issueAudit: async () => undefined });
+    // JUNCAO-O10: o limite seguro do cursor (FIX-O17, `event-cursor.ts`) lê o retrato do SERVIDOR inteiro; com escrita concorrente
+    // em outro banco do mesmo Postgres, UMA rodada pode parar antes do evento (anda até a marca de uma rodada anterior). Espera
+    // determinística (FIX-O21B, `helpers/event-rounds.ts`): repete rodadas até o cursor chegar ao seq esperado (limite de rodadas, sem
+    // passar dele) e soma o que cada uma fez — o total tem de ser o mesmo de uma rodada só (nada processado em dobro, nenhum bloqueio).
+    const runUntil = async (scope: Scope, target: string) => {
+      const { rounds, results } = await runRoundsUntil(() => run(scope), (round) => BigInt(String(round.cursor)) >= BigInt(target));
+      const total = { processed: 0, issued: 0, pendings: 0, blocked: false, cursor: '0', rounds };
+      for (const round of results) {
+        total.processed += round.processed;
+        total.issued += round.issued;
+        total.pendings += round.pendings;
+        total.blocked ||= round.blocked;
+        total.cursor = String(round.cursor);
+      }
+      return total;
+    };
 
     // B não tem nada ligado: o cursor dele pula para o fim do log DELE, sem tocar no da A.
-    const b = await run(companyB);
+    const b = await runUntil(companyB, seqB);
     expect(b).toMatchObject({ processed: 0, issued: 0, pendings: 0, cursor: seqB });
-    const a = await run(companyA);
+    const a = await runUntil(companyA, seqA);
     expect(a).toMatchObject({ processed: 1, issued: 0, pendings: 1, blocked: false, cursor: seqA });
     expect(previews).toBe(1);
     expect(audits.map((event) => event.action)).toEqual(['fiscal.auto_issue.pending']);
@@ -283,7 +300,13 @@ describeWithDatabase('F4-H2: emissão automática no PostgreSQL', () => {
       const again = await tryOnce(app, () => app.query("UPDATE public.fiscal_auto_issue_pendings SET status = 'resolvida', resolution = 'de novo', resolved_by = 'x' WHERE id = $1", [pending!.id]));
       expect(again!.message).toContain('FISCAL_AUTO_ISSUE_PENDING_TRANSITION');
     });
-  });
+
+    // FIX-O21B (T-O20-04): o evento novo é processado uma vez só e o cursor chega ao seq dele, em quantas rodadas forem precisas
+    // (escrita em outro banco do mesmo servidor atrasa o cursor uma rodada). "Uma rodada quando ninguém mais escreve" é provado sem
+    // depender do servidor em `f4-fix-o17.integration.test.ts` (`ownTransactionsWatermark`).
+    const seqA2 = await settlementEvent(companyA, await financeDocument(companyA, randomUUID()));
+    expect(await runUntil(companyA, seqA2)).toMatchObject({ processed: 1, pendings: 1, blocked: false, cursor: seqA2 });
+  }, 60_000);
 
   it('certificado removido: só-inserção, o atual passa a nenhum, estado "removido", B não vê; bloqueio pela emissão automática ligada', async () => {
     const store = postgresCertificateStore(database);
