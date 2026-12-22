@@ -30,6 +30,7 @@
     "worker:contratos": "node dist/api/src/scheduler/recurring-contracts.main.js",
     "worker:financeiro": "node dist/api/src/scheduler/finance.main.js",
     "worker:operacoes": "node dist/api/src/scheduler/operations.main.js",
+    "worker:relatorios": "node dist/api/src/scheduler/reports.main.js",
     "simulador:open-finance": "tsx scripts/simuladores/open-finance-simulador.ts",
     "simulador:pix": "tsx scripts/simuladores/pix-bcb-simulador.ts",
     "simulador:parceiro": "tsx scripts/simuladores/parceiro-simulador.ts",

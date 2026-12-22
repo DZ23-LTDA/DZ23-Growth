@@ -54,7 +54,11 @@ export interface ReceivedDocumentSnapshot {
 }
 
 export interface ReceivedDocumentReader<Tx> {
-  read(tx: Tx, scope: PurchaseScope, receivedDocumentId: string, options?: { lock?: boolean }): Promise<ReceivedDocumentSnapshot | null>;
+  /**
+   * `at`: instante de "hoje" do relógio injetado do serviço (ISO), usado no lugar da emissão quando a nota não tem a data
+   * gravada (vigência do perfil fiscal, FIX-PEND-78). Sem ele, o relógio do banco (FIX-F6-W3: o serviço sempre passa).
+   */
+  read(tx: Tx, scope: PurchaseScope, receivedDocumentId: string, options?: { lock?: boolean; at?: string }): Promise<ReceivedDocumentSnapshot | null>;
 }
 
 /** Bytes do XML guardado, lidos FORA da transação e conferidos (tamanho e sha256). */
@@ -85,9 +89,11 @@ export function verifiedXml(file: ReceivedXmlFile, body: Uint8Array): Uint8Array
  * ---------------------------------------------------------------------------------------------- */
 
 export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<DatabaseTransaction> {
-  async read(tx: DatabaseTransaction, scope: PurchaseScope, receivedDocumentId: string, options: { lock?: boolean } = {}): Promise<ReceivedDocumentSnapshot | null> {
+  async read(tx: DatabaseTransaction, scope: PurchaseScope, receivedDocumentId: string, options: { lock?: boolean; at?: string } = {}): Promise<ReceivedDocumentSnapshot | null> {
     // A nota recebida tem empresa em uuid: escopo fora desse formato não tem nota (e o cast não chega a falhar).
     if (!UUID.test(receivedDocumentId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return null;
+    // FIX-F6-W3: "hoje" da vigência (nota sem emissão) vem do relógio injetado do serviço (ADR-0002), não do banco.
+    const today = options.at === undefined ? sql`pg_catalog.now()` : sql`${new Date(options.at).toISOString()}::timestamptz`;
     const rows = await queryRows(tx, sql`
       SELECT r.id::text AS id, r.access_key, r.model, r.environment, r.issuer_cnpj, r.issuer_name, r.provider_status, r.manifestation_status,
              r.payable_document_id::text AS payable_document_id, r.issued_at, f.object_key, f.sha256, f.size_bytes,
@@ -104,8 +110,8 @@ export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<Da
           SELECT version.regime, version.pis_cofins_regime FROM public.fiscal_profile_versions AS version
            WHERE version.tenant_id = r.tenant_key AND version.company_id = r.company_key AND version.establishment_id = r.establishment_id
              AND version.superseded_at IS NULL
-             AND version.valid_from <= (COALESCE(r.issued_at, pg_catalog.now()) AT TIME ZONE establishment.time_zone)::date
-             AND (version.valid_to IS NULL OR version.valid_to > (COALESCE(r.issued_at, pg_catalog.now()) AT TIME ZONE establishment.time_zone)::date)
+             AND version.valid_from <= (COALESCE(r.issued_at, ${today}) AT TIME ZONE establishment.time_zone)::date
+             AND (version.valid_to IS NULL OR version.valid_to > (COALESCE(r.issued_at, ${today}) AT TIME ZONE establishment.time_zone)::date)
            ORDER BY version.valid_from DESC, version.id DESC LIMIT 1) AS profile ON true
        WHERE r.tenant_id = ${scope.tenantId}::uuid AND r.company_id = ${scope.companyId}::uuid AND r.id = ${receivedDocumentId}::uuid
        ${options.lock ? sql`FOR UPDATE OF r` : sql``}`);

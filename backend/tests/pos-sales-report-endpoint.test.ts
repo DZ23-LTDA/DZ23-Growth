@@ -200,7 +200,8 @@ describe('F5-R1: fragmento de acesso e junção', () => {
       expect(F5_OWN_SCOPE[route]).toBe('dono');
     }
     // Fecha a lista de fragmentos da F5, logo depois da visão do caixa (H3); JUNCAO-F6-W2: a biblioteca de relatórios da F6 (B2) vem depois.
-    expect(ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name).slice(-3)).toEqual(['f5-pdv-visao', 'f5-pdv-relatorio', 'f6-relatorios-biblioteca']);
+    // JUNCAO-F6-W4: depois da biblioteca, os fragmentos da onda 4 (I1, D1, D2).
+    expect(ROUTE_ACCESS_FRAGMENTS.map((fragment) => fragment.name).slice(-6)).toEqual(['f5-pdv-visao', 'f5-pdv-relatorio', 'f6-relatorios-biblioteca', 'f6-indicadores', 'f6-relatorios-construtor', 'f6-relatorios-exportacoes']);
   });
 
   it('o app de teste (app.ts real) registra GET e HEAD das duas rotas; o leitor padrão do app de teste é neutro (zero)', async () => {
@@ -216,7 +217,8 @@ describe('F5-R1: fragmento de acesso e junção', () => {
     const signature = app.slice(app.indexOf('export async function buildApp('), app.indexOf('): Promise<FastifyInstance> {'));
     const params = [...signature.matchAll(/^ {2}(\w+): \w+PluginDependencies = \{\},$/gmu)].map((match) => match[1]);
     // JUNCAO-F6-W2: posReports é o último parâmetro da F5; o da biblioteca de relatórios da F6 (B2) vem logo depois.
-    expect(params.slice(-3)).toEqual(['posOverview', 'posReports', 'reportsLibrary']);
+    // JUNCAO-F6-W4: depois da biblioteca, os parâmetros da onda 4 (I1, D1, D2).
+    expect(params.slice(-6)).toEqual(['posOverview', 'posReports', 'reportsLibrary', 'reportsOperationalSummary', 'reportsBuilder', 'reportsExports']);
     const overview = app.indexOf('await registerPosOverviewRoutes(app, posOverview);');
     const reports = app.indexOf('await registerPosReportsRoutes(app, posReports);');
     expect(overview).toBeGreaterThan(-1);

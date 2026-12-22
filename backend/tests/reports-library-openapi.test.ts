@@ -43,13 +43,16 @@ describe('OpenAPI da biblioteca: um só comportamento para o perfil sem relatór
     const list = (await routeSchemas()).get('/api/reports/library')!;
     expect(list.description).toMatch(/perfil sem nenhum → lista vazia/u);
     expect(list.response['403']!.description).not.toMatch(/nenhum relatório/u);
-    expect(codes(list, '403')).toEqual(['AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED']);
+    // FIX-F6-W3: os dois códigos reais primeiro; os do perfil entram só pelo contrato F2-H5 (a descrição diz que não saem).
+    expect(codes(list, '403')).toEqual(['AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED']);
+    expect(list.response['403']!.description).toMatch(/A lista não recusa pelo perfil/u);
   });
 
-  it('no documento gerado, a lista leva o 403 padrão de lista filtrada do inventário (convenção F2-H5), sem contradição', async () => {
+  it('o 403 da lista cumpre o contrato F2-H5 (o gerador o mantém) e o padrão do inventário para lista filtrada é o de lista vazia, sem contradição', async () => {
     const list = (await routeSchemas()).get('/api/reports/library')!;
-    // O 403 próprio da lista não traz ACCESS_ACTION_DENIED (a lista não recusa pelo perfil): o gerador usa o do inventário.
-    expect(hasAccessErrorContract(list.response['403'])).toBe(false);
+    // FIX-F6-W3: antes era `false` e o documento gerado perdia AUTH_PERMISSION_DENIED e WORKSPACE_RECORD_COMPANY_DENIED
+    // (ver `fix-f6-w3-openapi-lista.test.ts`).
+    expect(hasAccessErrorContract(list.response['403'])).toBe(true);
     const documented = documentedErrorResponses('GET', '/api/reports/library')[403]!;
     expect(documented.description).toMatch(/perfil sem acesso recebe a lista vazia/u);
     expect(documented.description).not.toMatch(/nenhum relatório/u);

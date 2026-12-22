@@ -21,7 +21,7 @@
  * Caminho fora do prefixo da empresa da rodada nunca é apagado. Erro de um anexo não para os outros; erro ou mais vencidos que o teto
  * → `FinanceJobDegradedError` (saúde degrada, sem laço apertado). Nada de caminho do arquivo, nome ou conteúdo na trilha ou no log.
  *
- * Junção (não aplicada nesta tarefa): `scheduler/operations-jobs.ts` ganha `mediaRetentionOperationsJob` (ver o README da FIX-PEND-88).
+ * Registro: `scheduler/operations-jobs.ts` (lista `OPERATIONS_JOBS`, junção aplicada na JUNCAO-W3; `operations-worker.test.ts`).
  */
 import { sql } from 'drizzle-orm';
 

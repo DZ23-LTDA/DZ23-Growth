@@ -74,9 +74,15 @@ const E400 = errorEnvelope(400, ['REPORT_PAGE_INVALID', 'REPORT_QUERY_INVALID'],
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil não abre nenhum relatório da biblioteca (ou não vê nenhuma métrica), o acesso à fonte é restrito (só os seus ou escopo de centro/conta numa fonte da empresa inteira), ou a empresa pedida não é a da sessão');
-/** FIX-F6-W2: a LISTA não recusa o perfil sem relatório (devolve lista vazia); o 403 dela é só o do RBAC e o da empresa. */
-const E403_LIST = errorEnvelope(403, ['AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
-  'Sem a permissão de leitura de dados da empresa, ou a empresa pedida não é a da sessão (sem relatório que o perfil possa abrir, a resposta é 200 com a lista vazia)');
+/**
+ * FIX-F6-W2: a LISTA não recusa o perfil sem relatório (devolve lista vazia); o 403 que ela devolve é o do RBAC
+ * (AUTH_PERMISSION_DENIED) e o da empresa (WORKSPACE_RECORD_COMPANY_DENIED).
+ * FIX-F6-W3: o enum leva também os códigos do perfil, porque a F2-H5 exige ACCESS_ACTION_DENIED no 403 de toda rota do
+ * inventário pelo perfil (`openapi-access-responses-f2.test.ts`); sem eles o gerador trocava este 403 pelo padrão de lista
+ * filtrada, que perdia os dois códigos reais e o `required` do envelope. A descrição diz que a lista não usa os ACCESS_*.
+ */
+const E403_LIST = errorEnvelope(403, ['AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED'],
+  'Sem a permissão de leitura de dados da empresa (AUTH_PERMISSION_DENIED), ou a empresa pedida não é a da sessão (WORKSPACE_RECORD_COMPANY_DENIED). A lista não recusa pelo perfil: sem relatório que o perfil possa abrir, a resposta é 200 com a lista vazia; os códigos ACCESS_* são o contrato comum das rotas pelo perfil e não saem desta lista');
 const E404 = errorEnvelope(404, ['REPORT_NOT_FOUND', 'REPORT_METRIC_NOT_FOUND'], 'Relatório ou métrica desconhecidos, sem acesso para o perfil ou de módulo desligado (a mesma resposta)');
 const E422 = errorEnvelope(422, ['REPORT_PERIOD_INVALID', 'REPORT_PERIOD_TOO_LONG'], 'Período impossível (data que não existe, início depois do fim) ou longo demais (366 dias por dia ou semana; 24 meses por mês)');
 const E503 = errorEnvelope(503, ['REPORT_TIMEOUT'], 'O relatório demorou demais: escolha um período menor ou menos filtros');

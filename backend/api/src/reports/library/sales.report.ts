@@ -136,13 +136,28 @@ const add = (left: number, right: number): number => assertSafeCents(left + righ
 
 type PosSaleFacts = { sale: PosReportSaleRow; totalCents: number; products: Array<{ productId: string; name: string; totalCents: number }> };
 
+/** Linhas por venda, na ordem em que vieram do leitor. */
+function groupBySale<Row extends { saleId: string }>(rows: readonly Row[]): Map<string, Row[]> {
+  const bySale = new Map<string, Row[]>();
+  for (const row of rows) {
+    const saleId = row.saleId;
+    const list = bySale.get(saleId);
+    if (list) list.push(row);
+    else bySale.set(saleId, [row]);
+  }
+  return bySale;
+}
+
 /** Cada venda VÁLIDA do caixa pelo próprio `buildPosSalesReportBody` (F5-R1): total e produtos com o desconto rateado. */
 function posSaleFacts(rows: Extract<PosSalesReportReadResult, { kind: 'ok' }>): PosSaleFacts[] {
+  // FIX-F6-W3: itens e pagamentos agrupados por venda UMA vez (antes, cada venda filtrava as listas inteiras: N × M).
+  const itemsBySale = groupBySale(rows.items);
+  const paymentsBySale = groupBySale(rows.payments);
   const facts: PosSaleFacts[] = [];
   for (const sale of rows.sales) {
     if (sale.status !== 'concluida') continue;
-    const items = rows.items.filter((item) => item.saleId === sale.id);
-    const payments = rows.payments.filter((payment) => payment.saleId === sale.id);
+    const items = itemsBySale.get(sale.id) ?? [];
+    const payments = paymentsBySale.get(sale.id) ?? [];
     const body = buildPosSalesReportBody({ sales: [sale], items, payments });
     // Uma venda com mais produtos diferentes do que a lista do caixa traz não pode ser aberta por produto sem perder linha.
     if (body.byProduct.count > body.byProduct.items.length) throw new Error('REPORT_SALES_POS_SALE_TOO_MANY_PRODUCTS');
@@ -244,9 +259,12 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
           for (const seller of pos.bySeller) bucket(`pdv:${seller.sellerId ?? 'sem-vendedor'}`, seller.sellerId ? seller.sellerName : NO_SELLER, 'pdv', seller.salesCount, seller.totalCents);
         } else if (pos && grouping === 'cliente') {
           const names = reader.salesReaders(ctx.tx, 'todas').parties;
+          // FIX-F6-W3: o nome de cada cliente é lido uma vez (antes, uma consulta por venda do caixa).
+          const labels = new Map<string, string>();
           for (const fact of posFacts) {
             const clientId = fact.sale.clientId;
-            const label = clientId ? (await names.get(scope, clientId))?.name ?? 'Cliente do caixa sem cadastro' : NO_CLIENT;
+            if (clientId && !labels.has(clientId)) labels.set(clientId, (await names.get(scope, clientId))?.name ?? 'Cliente do caixa sem cadastro');
+            const label = clientId ? labels.get(clientId) ?? 'Cliente do caixa sem cadastro' : NO_CLIENT;
             bucket(`pdv:${clientId ?? 'sem-cliente'}`, label, 'pdv', 1, fact.totalCents);
           }
         } else if (pos && grouping === 'item') {

@@ -363,7 +363,8 @@ export class PurchaseXmlEntryService<Tx = unknown> {
   }
 
   private async readDocument(tx: Tx, scope: PurchaseScope, id: string, lock = false): Promise<ReceivedDocumentSnapshot> {
-    const document = await this.backend.documents.read(tx, scope, id, { lock });
+    // FIX-F6-W3: "hoje" da vigência do perfil fiscal (nota sem emissão) é o do relógio injetado, não o do banco.
+    const document = await this.backend.documents.read(tx, scope, id, { lock, at: (this.backend.now?.() ?? new Date()).toISOString() });
     if (!document) throw new PurchaseXmlError('PURCHASE_XML_DOCUMENT_NOT_FOUND');
     return document;
   }

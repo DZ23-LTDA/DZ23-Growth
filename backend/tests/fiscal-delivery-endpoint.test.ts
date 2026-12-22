@@ -74,7 +74,8 @@ describe('F4-G2: rotas de envio e exportação', () => {
   it('toda rota do plugin tem decisão no fragmento f4-envio-fiscal e vice-versa', async () => {
     const fixture = await buildFixture();
     const registered = fixture.app.routePolicyInventory
-      .filter((route) => route.method !== 'HEAD' && /\/(deliveries|delivery-settings|exports|public\/fiscal\/files|download-selection|public\/fiscal\/selection)/u.test(route.path))
+      // JUNCAO-F6-W4: /api/reports/exports* é da exportação de relatórios (F6-D2, fragmento f6-relatorios-exportacoes), não do envio fiscal.
+      .filter((route) => route.method !== 'HEAD' && !route.path.startsWith('/api/reports/') && /\/(deliveries|delivery-settings|exports|public\/fiscal\/files|download-selection|public\/fiscal\/selection)/u.test(route.path))
       .map((route) => `${route.method} ${route.path}`).sort();
     expect(registered).toEqual(Object.keys(fiscalDeliveryRouteAccess.routes).sort());
   });

@@ -233,6 +233,12 @@ import type { ServiceOrderBillingPluginDependencies } from '../../api/src/plugin
 import type { PosOverviewPluginDependencies } from '../../api/src/plugins/pos-overview.js';
 import type { PosReportsPluginDependencies } from '../../api/src/plugins/pos-reports.js';
 import type { ReportsLibraryPluginDependencies } from '../../api/src/plugins/reports-library.js';
+import type { OperationalSummaryPluginDependencies } from '../../api/src/plugins/reports-operational-summary.js';
+import type { ReportsBuilderPluginDependencies } from '../../api/src/plugins/reports-builder.js';
+import { InMemoryDefinitionsRepository } from '../../api/src/reports/builder/in-memory-definitions.repository.js';
+import { InMemoryViewsRepository } from '../../api/src/reports/views/index.js';
+import type { ReportsExportsPluginDependencies } from '../../api/src/plugins/reports-exports.js';
+import { InMemoryReportExportBackend } from '../../api/src/reports/export/in-memory-export.repository.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -390,6 +396,9 @@ export type BuildTestAppOptions = {
   /** F5-R1: relatório de vendas do caixa (padrão: leitor falso neutro — nenhuma venda — e nenhuma unidade da empresa). */
   posReports?: PosReportsPluginDependencies;
   reportsLibrary?: ReportsLibraryPluginDependencies;
+  reportsOperationalSummary?: OperationalSummaryPluginDependencies;
+  reportsBuilder?: ReportsBuilderPluginDependencies;
+  reportsExports?: ReportsExportsPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -849,6 +858,13 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     },
     // F6-B2: biblioteca sem banco (a real começa vazia): fuso padrão e transação que recusa; o teste da rota passa a biblioteca e o executor dele.
     { timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.reportsLibrary ?? {}) },
+    // F6-I1: resumo operacional sem banco: fuso padrão e transação que recusa; o teste da rota passa o leitor e o executor dele.
+    { timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.reportsOperationalSummary ?? {}) },
+    // F6-D1: construtor sem banco: repositórios em memória, fuso padrão e transação de leitura que recusa; o teste da rota passa os dele.
+    { definitions: new InMemoryDefinitionsRepository(), views: new InMemoryViewsRepository(), timeZoneOf: async () => 'America/Sao_Paulo',
+      executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.reportsBuilder ?? {}) },
+    // F6-D2: exportações sem banco: pedidos em memória, fuso padrão e transação que recusa; o teste da rota passa as dependências dele.
+    { backend: new InMemoryReportExportBackend(), timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.reportsExports ?? {}) },
   );
 
   return {

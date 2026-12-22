@@ -19,6 +19,7 @@ import { serasaHealthEntry } from './providers/serasa.health.js';
 import { stripeCardHealthEntry } from './providers/stripe-card.health.js';
 import { tefHealthEntry } from '../../pos/tef/tef.health.js';
 import { operationsWorkerHealthEntry } from '../../scheduler/operations-jobs.js';
+import { reportsWorkerHealthEntry } from '../../scheduler/reports-jobs.js';
 
 import type { ProviderHealthDeps, ProviderHealthEntry, ProviderHealthEntryFactory } from './registry.js';
 
@@ -46,6 +47,8 @@ export const PROVIDER_HEALTH_FACTORIES: readonly ProviderHealthEntryFactory[] = 
   // F5-B3: rotinas do worker de operações (alertas de validade, conferência do estoque, reconsulta da maquininha, limpeza de
   // fotos da OS e reservas expiradas da B4).
   operationsWorkerHealthEntry,
+  // F6-D2: rotinas do worker:relatorios (exportações pendentes e limpeza das exportações vencidas).
+  reportsWorkerHealthEntry,
 ]);
 
 export function createProviderHealthEntries(deps: ProviderHealthDeps): ProviderHealthEntry[] {

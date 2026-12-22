@@ -205,6 +205,7 @@ const FORWARD_MIGRATIONS = [
   '20261221000200_f6_relatorios.sql', // F6-B1: f6-relatorios-migration.test.ts, f6-relatorios.integration.test.ts
   '20261222000200_f6_expurgo_midia_os.sql', // FIX-PEND-88: f6-expurgo-midia-os-migration.test.ts, f6-expurgo-midia-os.integration.test.ts
   '20261222000300_fix_pend_89_atendente_agenda_os.sql', // FIX-PEND-89: fix-pend-89-atendente-agenda-os.test.ts, fix-pend-89-atendente-agenda-os-migration.test.ts, fix-pend-89-atendente-agenda-os.integration.test.ts
+  '20261222000400_f6_exportacoes_filtros.sql', // F6-D2: f6-exportacoes-migration.test.ts, f6-exportacoes.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

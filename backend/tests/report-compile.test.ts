@@ -130,7 +130,10 @@ describe('F6-B3 — compilador: tudo parametrizado', () => {
 
     const gerente = compile('vendas_itens', { measures: ['faturamento_liquido'] }, GERENTE_VENDAS);
     expect(gerente.text).not.toMatch(/s\.owner_id =/u);
-    expect(gerente.compiled.partial).toBe(false);
+    // F6-D1: vendas_itens tem o canal PDV (regra da C5); sem o caixa (pos.view) o canal fica de fora e o resultado é parcial, como na biblioteca.
+    expect(gerente.compiled.partial).toBe(true);
+    expect(gerente.text).not.toMatch(/public\.pos_sales/u);
+    expect(compile('vendas_itens', { measures: ['faturamento_liquido'] }, DONO).compiled.partial).toBe(false);
     expect(compile('vendas_itens', { measures: ['faturamento_liquido'] }, DONO).text).not.toMatch(/owner_id =/u);
   });
 
