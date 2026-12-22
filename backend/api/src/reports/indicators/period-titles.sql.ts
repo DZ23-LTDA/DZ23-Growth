@@ -1,0 +1,60 @@
+import { sql } from 'drizzle-orm';
+
+import type { SQL } from 'drizzle-orm';
+import type { FinanceDirection } from '../../../../shared/src/finance.js';
+import type { Period } from '../../../../shared/src/report-period.js';
+import type { TitleVisibility } from '../../finance/ledger/ledger.types.js';
+
+/*
+ * FIX-L1 (R-F6-33): as "Faturas" do período, a regra da antiga página de Relatórios, num SQL só. A contagem do resumo e a lista
+ * exportada usam este mesmo trecho, então não têm como divergir.
+ *
+ * - Parcela PAGA entra pelo dia do pagamento (a última baixa não estornada, como na lista de títulos);
+ * - as demais (abertas, parciais, canceladas e renegociadas) entram pelo dia em que o título foi criado, no fuso da empresa.
+ *
+ * Visibilidade por direção: os mesmos critérios de `titleConditions` (`finance/ledger/ledger.repository.ts`): "só os seus", todo o
+ * rateio em centros visíveis e a conta esperada no escopo. Direção que o perfil não vê (`null`) não entra.
+ */
+export type TitleViews = Readonly<Record<FinanceDirection, TitleVisibility | null>>;
+
+export interface PeriodTitlesScope { tenantId: string; companyId: string; timeZone: string; period: Period }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const uuids = (ids: readonly string[]): SQL => sql`${`{${ids.filter((id) => UUID.test(id)).map((id) => id.toLowerCase()).join(',')}}`}::uuid[]`;
+
+function visibleBranch(direction: FinanceDirection, view: TitleVisibility): SQL {
+  const parts: SQL[] = [sql`d.direction = ${direction}`];
+  if (view.ownerId !== undefined) parts.push(sql`i.owner_id = ${view.ownerId}`);
+  if (view.costCenterIds !== 'all') {
+    parts.push(sql`NOT EXISTS (SELECT 1 FROM public.fin_allocations AS a
+      WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id
+        AND (a.cost_center_id IS NULL OR NOT (a.cost_center_id = ANY (${uuids(view.costCenterIds)}))))`);
+  }
+  if (view.bankAccountIds !== 'all') parts.push(sql`(i.expected_bank_account_id IS NULL OR i.expected_bank_account_id = ANY (${uuids(view.bankAccountIds)}))`);
+  return sql`(${sql.join(parts, sql` AND `)})`;
+}
+
+/** Quem vê o quê: as direções visíveis juntas; nenhuma → nada (nunca "sem filtro"). */
+export function titleViewsCondition(views: TitleViews): SQL {
+  const branches = (['receber', 'pagar'] as const).flatMap((direction) => {
+    const view = views[direction];
+    return view === null ? [] : [visibleBranch(direction, view)];
+  });
+  return branches.length === 0 ? sql`FALSE` : sql`(${sql.join(branches, sql` OR `)})`;
+}
+
+/** `FROM … WHERE …` das parcelas do período (`i` = parcela, `d` = documento, `pago.paid_on` = dia do pagamento). */
+export function periodTitlesFromWhere(scope: PeriodTitlesScope, views: TitleViews): SQL {
+  return sql`FROM public.fin_installments AS i
+    JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+    LEFT JOIN LATERAL (
+      SELECT pg_catalog.max(s.paid_on) AS paid_on FROM public.fin_settlements AS s
+       WHERE i.status = 'paga' AND s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id AND s.kind = 'baixa'
+         AND NOT EXISTS (SELECT 1 FROM public.fin_settlements AS r
+                          WHERE r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.kind = 'estorno' AND r.reversal_of = s.id)
+    ) AS pago ON TRUE
+    WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND ${titleViewsCondition(views)}
+      AND CASE WHEN i.status = 'paga' THEN pago.paid_on BETWEEN ${scope.period.from}::date AND ${scope.period.to}::date
+               ELSE d.created_at >= ((${scope.period.from}::date)::timestamp AT TIME ZONE ${scope.timeZone})
+                AND d.created_at < ((${scope.period.to}::date + 1)::timestamp AT TIME ZONE ${scope.timeZone}) END`;
+}

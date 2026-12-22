@@ -1,3 +1,4 @@
+import type { NoteAmountDue, NoteAmountDueSource, ReformTreatment } from '../../../../shared/src/acquisition-reform.js';
 import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 
 /**
@@ -97,6 +98,30 @@ export interface ReceiptLine {
    * linha, ADR-0007 §2.3) e `unitPriceCents` é só a referência (vProd ÷ quantidade, meio-par) para a divergência de preço.
    */
   xmlItemNumber?: number | null;
+  /** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da linha, só na entrada por XML de nota emitida de 01/01/2027 em diante. */
+  reform?: ReceiptLineReform;
+}
+
+/**
+ * FIX-CUSTO-2027 (R-F6-35): os impostos por fora da linha, gravados à parte em `purchase_receipt_line_reform_taxes` (só inserção).
+ * O crédito de CBS e IBS fica SEPARADO do de ICMS, PIS e COFINS e nasce `a_confirmar`: não é saldo disponível (a apropriação é da F8).
+ * `payableCents` = a parte da linha no valor cobrado pelo fornecedor (Σ das linhas = valor devido da nota): a devolução abate por ela.
+ */
+export interface ReceiptLineReform {
+  issuedOn: string;
+  treatment: ReformTreatment;
+  cbsCents: number;
+  ibsCents: number;
+  monoCbsCents: number;
+  monoIbsCents: number;
+  selectiveCents: number;
+  /** Quanto desses impostos já está dentro do `costCents` da linha. */
+  addedToCostCents: number;
+  cbsCreditCents: number;
+  ibsCreditCents: number;
+  creditStatus: 'a_confirmar' | 'sem_credito';
+  payableCents: number;
+  amountDueSource: Exclude<NoteAmountDueSource, 'vnf'>;
 }
 
 /**
@@ -114,6 +139,8 @@ export interface XmlReceiptDraft {
   receivedFiscalDocumentId: string;
   /** Conta a pagar que a nota já tem (F4): o recebimento só liga; sem ela, a porta da C4 (se ligada) cria. */
   notePayableDocumentId: string | null;
+  /** FIX-CUSTO-2027: o valor devido lido do XML nesta entrada (a conta da nota nasce por ele). */
+  noteAmountDue?: NoteAmountDue;
   /** Despesas do cabeçalho do XML que não vieram por item (já rateadas nas linhas). */
   header: ReceiptHeaderCosts;
   lines: Array<Omit<ReceiptLine, 'stockMovementId' | 'lotId'> & { xmlItemNumber: number }>;
@@ -251,7 +278,9 @@ export interface ReceiptConfirmResult {
 }
 
 /** O recebimento como a porta de conta a pagar (C4) recebe, na transação do confirm. */
-export type ConfirmedReceipt = Receipt & { purchaseOrderNumber: string | null; paymentTerms: Array<{ days: number; percentPpm: number }> | null };
+export type ConfirmedReceipt = Receipt & { purchaseOrderNumber: string | null; paymentTerms: Array<{ days: number; percentPpm: number }> | null;
+  /** FIX-CUSTO-2027: valor devido lido do XML na própria entrada; ausente = o gravado na captura da nota. */
+  noteAmountDue?: NoteAmountDue };
 
 /**
  * Porta da conta a pagar do recebimento (a C4 liga). Chamada na MESMA transação do confirm, depois do estoque e do

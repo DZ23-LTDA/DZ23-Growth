@@ -178,8 +178,8 @@ describe('F5-R1: GET /api/pos/v2/reports/sales.csv', () => {
     expect(response.headers['content-disposition']).toBe('attachment; filename="vendas-caixa-2026-12-01-a-2026-12-19.csv"');
     expect(response.headers['cache-control']).toBe('no-store');
     expect(response.body.split('\r\n')).toEqual([
-      '\uFEFFData;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação',
-      `18/12/2026 10:00;v1;Vera SINTETICO;;;Caixa 1 SINTETICO;${SHIFT};10,00;0,00;Concluída`,
+      '\uFEFFData;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação;Itens',
+      `18/12/2026 10:00;v1;Vera SINTETICO;;;Caixa 1 SINTETICO;${SHIFT};10,00;0,00;Concluída;1`,
       '',
     ]);
   });

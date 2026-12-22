@@ -121,6 +121,7 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
     key: STOCK_MOVEMENTS_REPORT_KEY,
     title: STOCK_MOVEMENTS_REPORT_TITLE,
     module: INVENTORY_REPORT_MODULE,
+    longPeriod: true,
     access(actorId, access) {
       const decision = inventoryReport.access(actorId, access);
       return decision.allowed && reportOwnOnly(access, 'inventory') ? { allowed: false, code: 'ACCESS_OWN_ONLY' } : decision;

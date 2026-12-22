@@ -1,6 +1,8 @@
 import { Plus, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useBusinessDayField } from "@/hooks/useBusinessDay";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { MetricValue } from "@/components/ds/MetricValue";
 import { SidePanel } from "@/components/ds/SidePanel";
@@ -15,7 +17,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { financeErrorInfo, type BatchPaymentMethod, type PaymentBatchDetail } from "./api";
-import { approvalsText, brl, dayBr, METHOD_LABEL, requiredApprovalsFor, todayIso } from "./format";
+import { approvalsText, brl, dayBr, METHOD_LABEL, requiredApprovalsFor } from "./format";
 import { useApprovalPolicies, useCreateBatch, useEditBatchItems, usePayables, useSubmitBatch } from "./hooks";
 import { checkTarget } from "./target-check";
 
@@ -77,9 +79,13 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
   const seeded = useRef(editing !== null);
   const fieldRefs = useRef(new Map<string, HTMLInputElement | null>());
 
-  const today = todayIso();
+  // FUSO-TELAS: a data do pagamento de um lote novo nasce com o dia da EMPRESA e segue a virada do dia; lote em edição mantém a dele.
+  const dayField = useBusinessDayField();
+  const today = dayField.day.today;
   const [bankAccountId, setBankAccountId] = useState(editing?.batch.bankAccountId ?? "");
-  const [scheduledFor, setScheduledFor] = useState(editing?.batch.scheduledFor ?? today);
+  const [chosenDate, setChosenDate] = useState<string | null>(editing?.batch.scheduledFor ?? null);
+  const scheduledFor = chosenDate ?? dayField.value;
+  const setScheduledFor = (value: string) => { if (editing) setChosenDate(value); else dayField.set(value); };
   const [description, setDescription] = useState(editing?.batch.description ?? "");
   const [lines, setLines] = useState<Line[]>(() => editing?.items.map((item) => ({
     installmentId: item.installmentId, description: item.description ?? `Parcela ${item.installmentNumber ?? item.line}`, partyName: null, dueDate: item.dueDate,
@@ -157,9 +163,12 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
     setProblem(null);
     if (lines.length === 0) { setProblem("Adicione pelo menos uma conta a pagar ao lote."); return; }
     if (!bankAccountId) { setProblem("Escolha a conta de saída."); return; }
-    if (!scheduledFor) { setProblem("Escolha a data do pagamento."); return; }
-    if (scheduledFor < today && scheduledFor !== originalDate) { setProblem("A data do pagamento não pode ser antes de hoje."); return; }
-    const invalid = lines.filter((line) => lineError(line) !== null || checkTarget({ method: line.method, target: line.target, amountCents: line.amountCents, payOn: scheduledFor }) !== null);
+    // O dia que vale é o do relógio da empresa neste instante (tela aberta desde ontem).
+    const payOn = editing ? scheduledFor : dayField.current();
+    const todayNow = dayField.day.todayNow();
+    if (!payOn) { setProblem("Escolha a data do pagamento."); return; }
+    if (payOn < todayNow && payOn !== originalDate) { setProblem("A data do pagamento não pode ser antes de hoje."); return; }
+    const invalid = lines.filter((line) => lineError(line) !== null || checkTarget({ method: line.method, target: line.target, amountCents: line.amountCents, payOn }) !== null);
     if (invalid.length > 0) {
       setProblem(`Corrija ${invalid.length} ${invalid.length === 1 ? "item" : "itens"} antes de seguir.`);
       fieldRefs.current.get(invalid[0]!.installmentId)?.focus();
@@ -170,19 +179,19 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
     const items = lines.map((line) => ({ installmentId: line.installmentId, method: line.method, target: line.target.trim() }));
     let saved: PaymentBatchDetail | null = null;
     try {
-      const linesPrint = JSON.stringify({ scheduledFor, items });
+      const linesPrint = JSON.stringify({ scheduledFor: payOn, items });
       if (editing) {
-        saved = await editMutation.mutateAsync({ id: editing.batch.id, items, scheduledFor });
+        saved = await editMutation.mutateAsync({ id: editing.batch.id, items, scheduledFor: payOn });
       } else if (draft && draft.fingerprint === linesPrint) {
         // O rascunho já está gravado com estas mesmas linhas: só falta (de novo) mandar para aprovação.
         saved = draft.detail;
       } else if (draft) {
         // Mudou as linhas depois do rascunho: altera os itens do mesmo lote em vez de criar outro.
-        saved = await editMutation.mutateAsync({ id: draft.id, items, scheduledFor });
+        saved = await editMutation.mutateAsync({ id: draft.id, items, scheduledFor: payOn });
         setDraft({ id: draft.id, fingerprint: linesPrint, detail: saved });
       } else {
-        const fingerprint = JSON.stringify({ bankAccountId, scheduledFor, description, items });
-        saved = await createMutation.mutateAsync({ bankAccountId, scheduledFor, ...(description.trim() ? { description: description.trim() } : {}), items, idempotencyKey: keeper.current.keyFor(fingerprint) });
+        const fingerprint = JSON.stringify({ bankAccountId, scheduledFor: payOn, description, items });
+        saved = await createMutation.mutateAsync({ bankAccountId, scheduledFor: payOn, ...(description.trim() ? { description: description.trim() } : {}), items, idempotencyKey: keeper.current.keyFor(fingerprint) });
         setDraft({ id: saved.batch.id, fingerprint: linesPrint, detail: saved });
       }
       if (submit) saved = await submitMutation.mutateAsync(saved.batch.id);
@@ -241,8 +250,9 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
             </NativeSelect>
           </Field>
           <Field label="Data do pagamento">
-            <Input type="date" value={scheduledFor} min={today} disabled={busy} onChange={(event) => setScheduledFor(event.target.value)} />
+            <Input type="date" value={scheduledFor} min={today || undefined} disabled={busy} onChange={(event) => setScheduledFor(event.target.value)} />
           </Field>
+          {editing ? null : <BusinessDayNotice day={dayField.day} />}
         </div>
         {editing ? null : (
           <Field label="Descrição (opcional)">

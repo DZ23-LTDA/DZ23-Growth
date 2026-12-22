@@ -190,7 +190,7 @@ export function SaveViewPanel(props: SaveViewPanelProps) {
   const latest = async (): Promise<SavedView | null> => {
     if (!editing) return null;
     try {
-      const found = (await listViews()).find((item) => item.id === view.id) ?? null;
+      const found = (await listViews()).items.find((item) => item.id === view.id) ?? null;
       if (!found) setFailure("Esta visão não existe mais ou deixou de aparecer para você. Feche este painel e abra a lista de novo.");
       return found;
     } catch (error) {

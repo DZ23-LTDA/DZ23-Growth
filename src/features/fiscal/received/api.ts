@@ -34,6 +34,8 @@ export interface ReceivedNote {
   recipientCnpj: string | null;
   /** `null` = o emissor não informou o valor (a nota não vira conta a pagar). */
   totalCents: number | null;
+  /** FIX-CUSTO-2027: o que o fornecedor cobra na nota de 2027 em diante (com CBS e IBS); ausente = vale o `totalCents`. */
+  amountDue?: { source: "vnftot" | "calculado"; cents: number };
   issuedAt: string | null;
   providerStatus: ReceivedProviderStatus;
   payloadKind: "resumo" | "completo";

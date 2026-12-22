@@ -14,6 +14,7 @@
  *  - XML completo (quando o emissor já entrega) vai para o arquivo fiscal da G1 (`xml_recebido`, sha256, só-inserção).
  */
 
+import type { NoteAmountDue } from '../../../../shared/src/acquisition-reform.js';
 import type { FiscalReformTaxes } from '../issuance/fiscal-document.types.js';
 import type { FiscalEnvironment, FiscalProviderId, ManifestKind, ProviderContext } from '../providers/fiscal-provider.port.js';
 
@@ -145,6 +146,11 @@ export interface ReceivedDocument {
   lastSeenAt: string;
   /** F4-SRV-TELAS (F): IBS e CBS destacados, lidos do XML guardado (a view sempre traz; a linha pode não ter). */
   reformTaxes?: ReceivedReformTaxesView;
+  /**
+   * FIX-CUSTO-2027: o que o fornecedor cobra na nota de 2027 em diante (com CBS, IBS e Imposto Seletivo; `totalCents` é o vNF, sem eles).
+   * `calculado` = a nota não traz o vNFTot. Ausente na nota de 2026 e enquanto o XML não foi lido.
+   */
+  amountDue?: Exclude<NoteAmountDue, { source: 'vnf' }>;
 }
 
 /**
@@ -166,6 +172,8 @@ export interface ReceivedRow extends ReceivedDocument {
   reformReadAt?: string | null;
   /** Valores lidos (null = lido sem destaque, ou não lido). */
   reformRead?: FiscalReformTaxes | null;
+  /** FIX-CUSTO-2027: valor devido lido do XML (`vnf` = nota de 2026); ausente/null = não lido. */
+  amountDueRead?: NoteAmountDue | null;
 }
 
 /** F4-SRV-TELAS (F): soma por fornecedor (CNPJ do emitente) no período, só de recebidas autorizadas com XML guardado. */

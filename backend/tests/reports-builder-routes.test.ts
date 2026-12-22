@@ -71,7 +71,7 @@ afterEach(async () => {
   while (fixtures.length) await fixtures.pop()!.close();
 });
 
-async function buildFixture(options: { empty?: boolean } = {}) {
+async function buildFixture(options: { empty?: boolean; profiles?: Partial<Record<AccessTestMember, EffectiveAccess>> } = {}) {
   const definitions = new InMemoryDefinitionsRepository();
   const views = new InMemoryViewsRepository();
   const events: AuditEvent[] = [];
@@ -100,7 +100,7 @@ async function buildFixture(options: { empty?: boolean } = {}) {
     if (options.empty) return EMPTY_ACCESS;
     const id = (request.actor?.id ?? '') as AccessTestMember;
     if (!(id in ACCESS_TEST_MEMBERS)) throw new Error(`perfil de teste ausente para ${id}`);
-    return preset(id);
+    return options.profiles?.[id] ?? preset(id);
   });
   fixtures.push({ close: () => context.close() });
   const send = (actor: AccessTestMember, method: HttpMethod, url: string, payload?: unknown) => sendAs(context.app, actor, { method, url, ...(payload === undefined ? {} : { payload }) });
@@ -273,5 +273,79 @@ describe('F6-D1: conjuntos e visões pelas rotas', () => {
     const missing = await send('leitura-1', 'GET', `${VIEWS}/00000000-0000-4000-8000-00000000abcd/run`);
     expect(missing.statusCode).toBe(404);
     expect(JSON.parse(missing.body).error.message).not.toMatch(PALAVRAS_EM_INGLES);
+  });
+});
+
+/*
+ * JUNCAO-W6 (F2B, R-F6-26): `capabilities` é a resposta do SERVIDOR para "que botão mostrar". A prova é por equivalência: o que ele
+ * diz é comparado com o que a rota faz de verdade (corpo inválido ou versão velha, para não gravar): 403 ⇔ false.
+ */
+describe('JUNCAO-W6: capabilities por item e por lista batem com o que as rotas aceitam', () => {
+  const TUDO_EM_RELATORIOS: EffectiveAccess = { profileId: 'p-custom', profileName: 'Personalizado SINTETICO', isOwner: false,
+    grants: [{ resource: 'reports', actions: ['view', 'create', 'edit', 'delete'], ownOnly: false }, { resource: 'finance_receivables', actions: ['view'], ownOnly: false }, { resource: 'finance_payables', actions: ['view'], ownOnly: false }],
+    scopes: { bankAccountIds: 'all', costCenterIds: 'all' } };
+  const NADA = { edit: false, archive: false, share: false };
+  type Caps = { edit: boolean; archive: boolean; share: boolean };
+  type Item = { id: string; ownerId: string; version: number; capabilities: Caps };
+  const data = (response: { body: string }) => JSON.parse(response.body).data;
+
+  async function seeded(profiles: Partial<Record<AccessTestMember, EffectiveAccess>> = {}) {
+    const fixture = await buildFixture({ profiles });
+    const { send } = fixture;
+    // Do administrador, compartilhados com a empresa; do financeiro, privados e só dele.
+    const shared = data(await send('admin-1', 'POST', DEF, { name: 'Da empresa SINTETICO', definition: TITULOS })).definition as Item;
+    const hash = data(await send('admin-1', 'POST', `${DEF}/${shared.id}/share/preview`, {})).previewHash as string;
+    const afterShare = data(await send('admin-1', 'POST', `${DEF}/${shared.id}/share`, { previewHash: hash })).definition as Item;
+    const mine = data(await send('financeiro-1', 'POST', DEF, { name: 'Do financeiro SINTETICO', definition: TITULOS })).definition as Item;
+    const view = (name: string) => ({ name, target: { kind: 'biblioteca', reportKey: 'vendas' }, filters: { canal: 'pdv' } });
+    const sharedView = data(await send('admin-1', 'POST', VIEWS, view('Visão da empresa SINTETICO'))).view as Item;
+    const viewHash = data(await send('admin-1', 'POST', `${VIEWS}/${sharedView.id}/share/preview`, {})).previewHash as string;
+    await send('admin-1', 'POST', `${VIEWS}/${sharedView.id}/share`, { previewHash: viewHash });
+    await send('financeiro-1', 'POST', VIEWS, view('Visão do financeiro SINTETICO'));
+    return { ...fixture, afterShare, mine };
+  }
+
+  const MEMBERS = ['dono-1', 'admin-1', 'financeiro-1', 'contador-1', 'leitura-1'] as const;
+  it.each(MEMBERS)('%s: cada true é aceito e cada false é recusado com 403, em relatórios e visões', async (member) => {
+    const { send } = await seeded();
+    for (const base of [DEF, VIEWS]) {
+      const list = data(await send(member, 'GET', base)) as { items: Item[]; capabilities: { create: boolean; saveView: boolean } };
+      expect(list.items.length).toBeGreaterThan(0);
+      expect((await send(member, 'POST', DEF, { lixo: true })).statusCode === 403).toBe(!list.capabilities.create);
+      expect((await send(member, 'POST', VIEWS, { lixo: true })).statusCode === 403).toBe(!list.capabilities.saveView);
+      for (const item of list.items) {
+        const label = `${member} ${base} de ${item.ownerId}`;
+        // versão impossível: quem pode chega ao 409; quem não pode para no 403. Nada é gravado.
+        const edit = await send(member, 'PATCH', `${base}/${item.id}`, { expectedVersion: 99, name: 'Outro SINTETICO' });
+        expect(edit.statusCode, `${label} editar`).toBe(item.capabilities.edit ? 409 : 403);
+        const share = await send(member, 'POST', `${base}/${item.id}/share/preview`, {});
+        expect(share.statusCode, `${label} compartilhar`).toBe(item.capabilities.share ? 200 : 403);
+        const archive = await send(member, 'DELETE', `${base}/${item.id}`);
+        expect(archive.statusCode, `${label} arquivar`).toBe(item.capabilities.archive ? 200 : 403);
+        if (archive.statusCode === 200) expect((data(archive).definition ?? data(archive).view).capabilities).toEqual(NADA);
+      }
+    }
+  });
+
+  it('valores fechados à mão: administrador mexe em tudo; financeiro só no que é dele; somente leitura em nada', async () => {
+    const { send, afterShare, mine } = await seeded();
+    expect(afterShare.capabilities).toEqual({ edit: true, archive: true, share: true });
+    expect(mine.capabilities).toEqual({ edit: true, archive: true, share: false });
+    const fin = data(await send('financeiro-1', 'GET', DEF));
+    expect(fin.capabilities).toEqual({ create: true, saveView: true });
+    expect(Object.fromEntries(fin.items.map((item: Item) => [item.ownerId, item.capabilities]))).toEqual({ 'admin-1': NADA, 'financeiro-1': { edit: true, archive: true, share: false } });
+    const leitura = data(await send('leitura-1', 'GET', VIEWS));
+    expect(leitura.capabilities).toEqual({ create: false, saveView: false });
+    expect(leitura.items.map((item: Item) => item.capabilities)).toEqual([NADA]);
+    expect(data(await send('financeiro-1', 'GET', `${DEF}/${mine.id}`)).definition.capabilities).toEqual({ edit: true, archive: true, share: false });
+    expect(data(await send('financeiro-1', 'GET', `${DEF}/${mine.id}/run`)).definition.capabilities).toEqual({ edit: true, archive: true, share: false });
+  });
+
+  it('perfil com tudo em relatórios, mas papel da empresa que só lê: nenhuma escrita (o RBAC vem antes do perfil)', async () => {
+    const { send } = await seeded({ 'leitura-1': TUDO_EM_RELATORIOS });
+    const list = data(await send('leitura-1', 'GET', DEF));
+    expect(list.capabilities).toEqual({ create: false, saveView: false });
+    expect(list.items.map((item: Item) => item.capabilities)).toEqual([NADA]);
+    expect(errorCode((await send('leitura-1', 'POST', DEF, { lixo: true })).body)).toBe('AUTH_PERMISSION_DENIED');
   });
 });

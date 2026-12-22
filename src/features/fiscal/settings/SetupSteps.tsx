@@ -1,8 +1,7 @@
 import { AlertCircle, CheckCircle2, CircleDashed } from "lucide-react";
-import { useState } from "react";
 
 import { useFiscalModels } from "../hooks";
-import { hojeLocal } from "@/lib/date-br";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 
 import { useCertificateView, useFiscalProfile, useOperationRulesList } from "./hooks";
 import type { SettingsEstablishment } from "./api";
@@ -46,11 +45,14 @@ const UNSURE_TEXT: Partial<Record<StepState, string>> = { checking: "Conferindo�
  * com o que falta em destaque. Só lê o que o servidor diz (as mesmas consultas das seções); erro ao ler nunca vira "falta".
  */
 export function SetupSteps({ establishments, establishment }: { establishments: readonly SettingsEstablishment[]; establishment: SettingsEstablishment | null }) {
-  const [today] = useState(() => hojeLocal());
+  // FUSO-TELAS: regime pelo dia do ESTABELECIMENTO em foco; regras de operação pelo dia da EMPRESA. Sem dia, a consulta fica
+  // desligada e o passo mostra "Não deu para conferir agora" (nunca "falta").
+  const day = useBusinessDay({ timeZone: establishment?.timeZone ?? null });
+  const companyDay = useBusinessDay();
   const id = establishment?.id ?? "";
-  const profile = useFiscalProfile(id, today);
+  const profile = useFiscalProfile(id, day.today);
   const certificate = useCertificateView(id);
-  const rules = useOperationRulesList(today);
+  const rules = useOperationRulesList(companyDay.today);
   const models = useFiscalModels();
 
   const active = establishments.filter((item) => item.active);
@@ -70,7 +72,7 @@ export function SetupSteps({ establishments, establishment }: { establishments: 
   if (!establishment) {
     steps.push(needsEstablishment("regime", "Regime tributário", "regime"), needsEstablishment("certificado", "Certificado digital A1", "certificado"));
   } else {
-    const regimeUnsure = unsure(profile);
+    const regimeUnsure = day.state === "error" ? "unknown" : unsure(profile);
     steps.push(regimeUnsure
       ? { id: "regime", title: "Regime tributário", anchor: "regime", state: regimeUnsure, text: UNSURE_TEXT[regimeUnsure] ?? "" }
       : profile.data?.profile
@@ -98,7 +100,7 @@ export function SetupSteps({ establishments, establishment }: { establishments: 
         ? { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: "simulated", text: "Emissor em simulação: as notas não têm valor fiscal. Conecte o emissor real para emitir." }
         : { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: "done", text: environment ? `Pronto (ambiente de ${environment === "producao" ? "produção" : "homologação"})` : "Pronto" });
 
-  const rulesUnsure = unsure(rules);
+  const rulesUnsure = companyDay.state === "error" ? "unknown" : unsure(rules);
   steps.push(rulesUnsure
     ? { id: "regras", title: "Regras por operação", anchor: "regras", state: rulesUnsure, text: UNSURE_TEXT[rulesUnsure] ?? "" }
     : (rules.data?.length ?? 0) === 0

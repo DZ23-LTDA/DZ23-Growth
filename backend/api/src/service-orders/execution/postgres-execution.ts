@@ -51,6 +51,10 @@ function cents(value: unknown): number {
 export class PostgresExecutionReads implements ExecutionReads<Tx> {
   constructor(private readonly ledger = new PostgresStockLedgerRepository()) {}
 
+  businessTimeZone(tx: Tx, scope: InventoryScope): Promise<string> {
+    return this.ledger.businessTimeZone(tx, scope);
+  }
+
   products(tx: Tx, scope: InventoryScope, productIds: readonly string[]): Promise<Map<string, LedgerProductRow>> {
     return this.ledger.loadProducts(tx, scope, productIds.filter((id) => UUID.test(id)));
   }

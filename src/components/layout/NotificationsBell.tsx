@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useFiscalAlerts } from "@/features/fiscal/hooks";
 import { useOperationsAlerts } from "@/features/home/useOperationsAlerts";
+import { useReconciliationAlerts } from "@/features/reports/useReconciliationAlerts";
 import { useScheduleAlerts } from "@/features/reports/useScheduleAlerts";
 
 /** Preferências de notificação (não há central de avisos própria além dos avisos fiscais da F4). */
@@ -91,12 +92,13 @@ function OperationsAlertsMenu({ phase }: { phase: Phase }) {
   const fiscal = useFiscalAlerts({ enabled: true });
   const operations = useOperationsAlerts({ enabled: true });
   const reports = useScheduleAlerts({ enabled: isAvailable(REPORTS_ALERTS_AVAILABLE_FROM, phase) });
-  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts, ...reports.alerts]);
+  const reconciliation = useReconciliationAlerts({ enabled: isAvailable(REPORTS_ALERTS_AVAILABLE_FROM, phase) });
+  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts, ...reports.alerts, ...reconciliation.alerts]);
   const state: AlertsMenuState = {
     alerts,
-    loading: (fiscal.loading || operations.loading || reports.loading) && alerts.length === 0,
-    failed: [...fiscal.failed, ...operations.failed, ...reports.failed],
-    refetch: () => { fiscal.refetch(); operations.refetch(); reports.refetch(); },
+    loading: (fiscal.loading || operations.loading || reports.loading || reconciliation.loading) && alerts.length === 0,
+    failed: [...fiscal.failed, ...operations.failed, ...reports.failed, ...reconciliation.failed],
+    refetch: () => { fiscal.refetch(); operations.refetch(); reports.refetch(); reconciliation.refetch(); },
   };
   return <AlertsMenu state={state} />;
 }

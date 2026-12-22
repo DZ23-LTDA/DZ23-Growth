@@ -1,7 +1,8 @@
+import { businessToday } from '../../../shared/src/business-date.js';
 import { posMoneyCents, posQuantity, resolvePosSalesperson } from '../commissions/pos-commission.bridge.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
-import { SalesApiError, SalesService, idempotentSalesId, postgresSalesLookups, postgresSalesStore, todayInBrazil } from '../sales/sales.service.js';
+import { SalesApiError, SalesService, idempotentSalesId, postgresSalesLookups, postgresSalesStore, salesTimeZoneOf } from '../sales/sales.service.js';
 import { DrizzlePosCatalogPort, catalogRepositoryPosCatalog, posProductNotFound } from './pos-catalog.port.js';
 import { readPosQuoteMarker, writePosQuoteMarker } from './pos-quote-marker.js';
 import { DrizzlePosConsumerParties, posConsumerPartyId } from './pos-sales.bridge.js';
@@ -94,7 +95,7 @@ export interface PosQuotesFacadeOptions<Tx> {
   salespeople: PosSalespeopleReader;
   consumers: PosConsumerParties;
   catalog: PosCatalogPort<never>;
-  /** Hoje (AAAA-MM-DD, Brasília): validade e data de emissão. */
+  /** Dia fixo (AAAA-MM-DD) da validade e da emissão, para teste. Sem ele: o dia de agora no fuso da EMPRESA. */
   today?: () => string;
 }
 
@@ -145,18 +146,21 @@ type NameReader = {
 
 export class PosQuotesFacade<Tx = unknown> {
   private readonly service: SalesService<Tx>;
-  private readonly today: () => string;
 
   constructor(readonly options: PosQuotesFacadeOptions<Tx>) {
-    this.today = options.today ?? (() => todayInBrazil());
     this.service = new SalesService<Tx>({
       store: options.store,
       lookups: options.lookups,
       receivables: noReceivables as ReceivablesPort<Tx>,
       commissions: noCommissions as CommissionsPort<Tx>,
       inventory: new NoopInventoryPort<Tx>(),
-      today: this.today,
+      ...(options.today ? { today: options.today } : {}),
     });
+  }
+
+  /** O dia de negócio da empresa (validade do orçamento). */
+  private async todayOf(scope: Scope): Promise<string> {
+    return this.options.today?.() ?? businessToday(new Date(), await salesTimeZoneOf(this.options.store, scope));
   }
 
   /** O orçamento do PDV com este id; outro documento (ou nenhum) → `null`. */
@@ -172,11 +176,12 @@ export class PosQuotesFacade<Tx = unknown> {
       kind: 'orcamento', origin: 'pdv', ...(filter.ownerIds ? { ownerIds: filter.ownerIds } : {}), pageSize: LIST_LIMIT,
     });
     const names = this.nameReader(scope);
+    const today = await this.todayOf(scope);
     const quotes: PosQuote[] = [];
     for (const summary of items) {
       // Itens só dos abertos (os que o caixa pode converter); os fechados vêm com `items: []`.
       const full = OPEN_STATUSES.has(summary.status) ? await this.service.get(scope, summary.id) : null;
-      quotes.push(await this.toQuote(full ?? summary, names));
+      quotes.push(await this.toQuote(full ?? summary, names, today));
     }
     return quotes;
   }
@@ -243,7 +248,7 @@ export class PosQuotesFacade<Tx = unknown> {
     const current = await this.get(scope, id);
     if (!current) throw posQuoteNotFound();
     context.authorize(current.ownerId, 'edit');
-    const state = this.statusOf(current);
+    const state = this.statusOf(current, await this.todayOf(scope));
     switch (input.status) {
       case 'cancelado':
         return this.cancelDoc(context, current);
@@ -314,15 +319,15 @@ export class PosQuotesFacade<Tx = unknown> {
   }
 
   private async result(scope: Scope, doc: SalesDocument, changed: boolean): Promise<PosQuoteResult> {
-    return { quote: await this.toQuote(doc, this.nameReader(scope)), changed };
+    return { quote: await this.toQuote(doc, this.nameReader(scope), await this.todayOf(scope)), changed };
   }
 
-  private statusOf(doc: Pick<SalesDocument, 'status' | 'validUntil'>): PosQuoteStatus {
+  private statusOf(doc: Pick<SalesDocument, 'status' | 'validUntil'>, today: string): PosQuoteStatus {
     switch (doc.status) {
       case 'convertido': return 'convertido';
       case 'recusado': return 'cancelado';
       case 'expirado': return 'expirado';
-      default: return doc.validUntil && doc.validUntil < this.today() ? 'expirado' : 'aberto';
+      default: return doc.validUntil && doc.validUntil < today ? 'expirado' : 'aberto';
     }
   }
 
@@ -359,7 +364,7 @@ export class PosQuotesFacade<Tx = unknown> {
     };
   }
 
-  private async toQuote(doc: SalesDocument | SalesDocumentSummary, names: NameReader & { consumerId: string }): Promise<PosQuote> {
+  private async toQuote(doc: SalesDocument | SalesDocumentSummary, names: NameReader & { consumerId: string }, today: string): Promise<PosQuote> {
     const marker = readPosQuoteMarker(doc.internalNotes) ?? {};
     const consumer = doc.partyId === names.consumerId;
     const partyName = consumer ? undefined : await names.party(doc.partyId);
@@ -386,7 +391,7 @@ export class PosQuotesFacade<Tx = unknown> {
       items,
       discount: reais(doc.totals.discountCents),
       total: reais(doc.totals.totalCents),
-      status: this.statusOf(doc),
+      status: this.statusOf(doc, today),
       ...(marker.convertedSaleId ? { convertedSaleId: marker.convertedSaleId } : {}),
       ...(doc.notes ? { notes: doc.notes } : {}),
       ownerId: doc.ownerId,

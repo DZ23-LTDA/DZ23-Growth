@@ -1,3 +1,4 @@
+import { NO_REFORM_TAXES, outsideTaxesCents, usesReformCost } from '../../../shared/src/acquisition-reform.js';
 import { InventoryMathError, parseQuantityMachine } from '../../../shared/src/quantity.js';
 import { xmlItemCosts } from '../purchases/xml-entry/xml-entry-lines.js';
 import { PurchaseXmlError } from '../purchases/xml-entry/xml-entry.errors.js';
@@ -68,6 +69,8 @@ export interface FiscalImportedStockInfo {
    * `allocatePurchaseCosts`): vProd − vDesc + frete + seguro + outras + IPI + ST, com a parte do cabeçalho (o que o total da
    * nota tem a mais que a soma dos itens). Algum valor fora do formato, total que não fecha com os itens ou rateio impossível
    * → null em TODA a nota (entra 0 com custo desconhecido, ADR-0007 §2.6; nunca o vProd bruto).
+   * FIX-CUSTO-2027: na nota emitida de 01/01/2027 em diante soma CBS, IBS, monofásico e Imposto Seletivo, que vêm por fora. A importação
+   * não conhece o regime da empresa, então não presume crédito (o número é só informativo; a entrada em Compras usa o perfil fiscal).
    */
   costCents: number | null;
   itemNumber: number;
@@ -79,15 +82,15 @@ export interface FiscalImportedStockInfo {
 export type FiscalImportedStockProduct = FiscalImportedProduct & { stock: FiscalImportedStockInfo };
 
 /** Os valores de custo de um item como vieram (centavos; `null` = o item não trouxe o campo) e se algum estava fora do formato. */
-type ItemMoney = { cost: XmlCostItem; invalid: boolean };
+type ItemMoney = { cost: XmlCostItem; invalid: boolean; reform: { cents: number; invalid: boolean } };
 
 export function parseReceivedInvoiceProducts(payload: Record<string, unknown>): FiscalImportedStockProduct[] {
-  const { items: candidates, totals } = findProductItems(payload);
+  const { items: candidates, totals, issuedOn } = findProductItems(payload);
   const normalized = candidates.map((candidate, index) => normalizeItem(candidate, index + 1)).filter(isNormalized);
   // FIX-F5-O4b (B2): item descartado (sem código, nome, quantidade ou preço) leva os valores dele junto: o frete, o seguro, as
   // outras despesas e o desconto que estão no total virariam "cabeçalho" e iriam para os outros itens. Algum item descartado →
   // custo desconhecido na nota TODA (entra 0, ADR-0007 §2.6), como valor fora do formato.
-  const costs = normalized.length === candidates.length ? noteCosts(normalized.map((entry) => entry.money), totals) : null;
+  const costs = normalized.length === candidates.length ? noteCosts(normalized.map((entry) => entry.money), totals, issuedOn !== null && usesReformCost(issuedOn)) : null;
   const products = normalized.map(({ product }) => ({ ...product, stock: { ...product.stock, costCents: costs?.get(product.stock.itemNumber) ?? null } }));
   const consolidated = new Map<string, FiscalImportedStockProduct>();
   for (const product of products) {
@@ -121,8 +124,8 @@ function sameLot(left: NonNullable<FiscalImportedStockInfo['lot']>, right: NonNu
  * (frete, seguro, outras e desconto); vProd, IPI e ST do total, quando vêm, têm de bater com a soma dos itens. Qualquer
  * coisa fora disso → null (custo desconhecido em toda a nota).
  */
-function noteCosts(items: readonly ItemMoney[], totals: Record<string, unknown>): Map<number, number> | null {
-  if (items.length === 0 || items.some((item) => item.invalid)) return null;
+function noteCosts(items: readonly ItemMoney[], totals: Record<string, unknown>, reform2027: boolean): Map<number, number> | null {
+  if (items.length === 0 || items.some((item) => item.invalid || (reform2027 && item.reform.invalid))) return null;
   const total = (...names: string[]) => moneyField(firstOf(totals, names));
   const fields = {
     productCents: total('vProd', 'valor_produtos'), ipiCents: total('vIPI', 'valor_ipi'), icmsStCents: total('vST', 'valor_icms_st', 'icms_valor_total_st'),
@@ -149,24 +152,44 @@ function noteCosts(items: readonly ItemMoney[], totals: Record<string, unknown>)
   };
   if (Object.values(header).some((value) => value === null)) return null;
   try {
-    return xmlItemCosts([...items.map((item) => item.cost)].sort((left, right) => left.itemNumber - right.itemNumber), header as Record<keyof typeof header, number>);
+    return xmlItemCosts([...items.map((item) => item.cost)].sort((left, right) => left.itemNumber - right.itemNumber), header as Record<keyof typeof header, number>,
+      undefined, reform2027 ? new Map(items.map((item) => [item.cost.itemNumber, item.reform.cents])) : undefined);
   } catch (error) {
     if (error instanceof PurchaseXmlError) return null;
     throw error;
   }
 }
 
-function findProductItems(payload: Record<string, unknown>): { items: Record<string, unknown>[]; totals: Record<string, unknown> } {
+/** Data civil da emissão como veio (`dhEmi` do XML ou `data_emissao` da lista plana); null = sem data (vale a regra de 2026). */
+function issuedOnOf(value: unknown): string | null {
+  return /^(\d{4}-\d{2}-\d{2})(?:T|$)/u.exec(text(value))?.[1] ?? null;
+}
+
+/** CBS, IBS, monofásico e Imposto Seletivo do item: nomes do XML (NT 2025.002) ou da lista plana da Focus (`cbs_valor`, `ibs_valor`). */
+function reformOf(imposto: Record<string, unknown>, product: Record<string, unknown>, value: Record<string, unknown>): ItemMoney['reform'] {
+  const group = record(imposto.IBSCBS);
+  const regular = record(group.gIBSCBS);
+  const mono = record(group.gIBSCBSMono);
+  const flat = (name: string) => product[name] ?? value[name];
+  const fields = {
+    cbsCents: moneyField(record(regular.gCBS).vCBS ?? flat('cbs_valor')), ibsCents: moneyField(regular.vIBS ?? flat('ibs_valor')),
+    monoCbsCents: moneyField(mono.vTotCBSMonoItem), monoIbsCents: moneyField(mono.vTotIBSMonoItem), selectiveCents: moneyField(record(imposto.IS).vIS),
+  };
+  const cents = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.cents ?? 0])) as Record<keyof typeof fields, number>;
+  return { cents: outsideTaxesCents({ ...NO_REFORM_TAXES, ...cents }), invalid: Object.values(fields).some((field) => field.invalid) };
+}
+
+function findProductItems(payload: Record<string, unknown>): { items: Record<string, unknown>[]; totals: Record<string, unknown>; issuedOn: string | null } {
   for (const key of ['items', 'itens', 'det']) {
     const value = payload[key];
     // Formato plano (lista de itens no topo): os totais da nota no topo também (valor_frete, valor_desconto…).
-    if (Array.isArray(value)) return { items: value.map(record), totals: payload };
+    if (Array.isArray(value)) return { items: value.map(record), totals: payload, issuedOn: issuedOnOf(payload.data_emissao ?? payload.dhEmi) };
   }
   const nested = nestedRecord(payload, ['nfeProc', 'NFe', 'infNFe'])
     ?? nestedRecord(payload, ['NFe', 'infNFe'])
     ?? nestedRecord(payload, ['nfe', 'infNFe']);
   const details = nested?.det;
-  return { items: Array.isArray(details) ? details.map(record) : [], totals: record(record(nested?.total).ICMSTot) };
+  return { items: Array.isArray(details) ? details.map(record) : [], totals: record(record(nested?.total).ICMSTot), issuedOn: issuedOnOf(record(nested?.ide).dhEmi) };
 }
 
 function firstOf(value: Record<string, unknown>, names: readonly string[]): unknown {
@@ -217,6 +240,7 @@ function normalizeItem(value: Record<string, unknown>, fallbackNumber: number): 
       insuranceCents: fields.insurance.cents, otherCents: fields.other.cents, ipiCents: fields.ipi.cents ?? 0, icmsStCents: fields.st.cents ?? 0,
     },
     invalid: lineTotalCents === null || Object.values(fields).some((field) => field.invalid),
+    reform: reformOf(imposto, product, value),
   };
   return {
     money,

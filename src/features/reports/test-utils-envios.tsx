@@ -51,8 +51,10 @@ export const ACCESS = {
   dono: profile("Dono", true, []),
   /** Administrador: relatórios com todas as ações e sem "só os seus". */
   administrador: profile("Administrador", false, [{ resource: "reports", actions: ALL_ACTIONS, ownOnly: false }]),
-  /** Financeiro: cria, edita e exclui, mas NÃO autoriza (R-F6-01). */
-  financeiro: profile("Financeiro", false, [{ resource: "reports", actions: ["view", "create", "edit", "delete"], ownOnly: false }]),
+  /** Financeiro: o perfil pronto do servidor (`presets.ts`): cria, edita e exclui SÓ os seus e não autoriza (R-F6-01). */
+  financeiro: profile("Financeiro", false, [{ resource: "reports", actions: ["view", "create", "edit", "delete"], ownOnly: true }]),
+  /** Perfil personalizado que edita o de qualquer dono, mas não autoriza. */
+  editaTodos: profile("Edita todos", false, [{ resource: "reports", actions: ["view", "create", "edit", "delete"], ownOnly: false }]),
   /** Perfil com "autorizar", mas só nos próprios registros: o servidor recusa, então a tela não mostra "Autorizar". */
   autorizaSoOsSeus: profile("Autoriza só os seus", false, [{ resource: "reports", actions: ALL_ACTIONS, ownOnly: true }]),
   /** Só vê relatórios. */

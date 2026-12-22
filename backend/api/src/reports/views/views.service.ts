@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { resolvePeriod } from '../../../../shared/src/report-period.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import {
-  IDEMPOTENCY_KEY, ReportBuilderServiceError, assertReportsShare, assertReportsTouch, parseRequest, reportFingerprint, reportsActionAllowed, reportsItemVisible,
+  IDEMPOTENCY_KEY, ReportBuilderServiceError, assertReportsShare, assertReportsTouch, definitionCapabilities, parseRequest, reportFingerprint, reportsActionAllowed, reportsItemVisible,
 } from '../builder/definitions.service.js';
 import { isUuid } from '../builder/compile.js';
 import { ReportEngineError, parsePageRequest, resolveBaseFilters, runReport } from '../engine/index.js';
@@ -13,7 +13,7 @@ import { ReportEngineError, parsePageRequest, resolveBaseFilters, runReport } fr
 import type { ComparisonMode } from '../../../../shared/src/report-compare.js';
 import type { Period } from '../../../../shared/src/report-period.js';
 import type { CompanyScope } from '../builder/definitions.repository.js';
-import type { ReportActor, ReportDefinitionsService } from '../builder/definitions.service.js';
+import type { ReportActor, ReportDefinitionsService, ReportItemCapabilities } from '../builder/definitions.service.js';
 import type { AnyLibraryReport, MetricLookup, ReportReadExecutor, ReportScope } from '../engine/index.js';
 import type { ReportResult } from '../types.js';
 import type { StoredView, ViewTarget, ViewsRepository } from './views.repository.js';
@@ -106,9 +106,20 @@ function outputOf(view: StoredView, scope: Pick<ReportScope, 'actorId'>): ViewOu
 }
 
 /** Editar/arquivar: a própria visão PRIVADA com relatórios: ver (A1); senão "só os seus" de relatórios: editar/excluir. */
+type ViewOwnership = Pick<StoredView, 'ownerId' | 'visibility'>;
+const ownPrivateView = (scope: Pick<ReportScope, 'actorId' | 'access'>, view: ViewOwnership): boolean =>
+  view.ownerId === scope.actorId && view.visibility === 'privada' && reportsActionAllowed(scope, 'view');
+
 function assertViewTouch(scope: ReportScope, view: StoredView, action: 'edit' | 'delete'): void {
-  if (view.ownerId === scope.actorId && view.visibility === 'privada' && reportsActionAllowed(scope, 'view')) return;
+  if (ownPrivateView(scope, view)) return;
   assertReportsTouch(scope, view.ownerId, action);
+}
+
+/** O que a pessoa pode fazer com a visão, pelas mesmas regras de `assertViewTouch` e `assertReportsShare` (JUNCAO-W6, F2B). */
+export function viewCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, view: ViewOwnership & Pick<StoredView, 'archivedAt'>, canWrite: boolean): ReportItemCapabilities {
+  const rules = definitionCapabilities(scope, view, canWrite);
+  const own = canWrite && view.archivedAt === null && ownPrivateView(scope, view);
+  return { ...rules, edit: rules.edit || own, archive: rules.archive || own };
 }
 
 export class ReportViewsService<Tx> {

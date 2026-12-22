@@ -107,15 +107,16 @@ export const LIBRARY_COMPLETA: ReportLibraryItem[] = [
 export function sinteticoSummary(overrides: Partial<OperationalSummary> = {}): OperationalSummary {
   return {
     period: { from: "2026-11-22", to: "2026-12-21" },
+    allTime: false,
     timeZone: "America/Sao_Paulo",
     today: "2026-12-21",
     blocks: {
       clientes: { totalCount: 5, newCount: 2 },
       crm: { openCount: 2, wonCount: 2, lostCount: 1, conversionBp: 6667, openValueCents: 150000 },
-      tarefas: { openCount: 2, overdueCount: 1 },
-      produtos: { activeCount: 2 },
-      conversas: { pendingCount: 2 },
-      financeiro: { receivedCents: 30000, openCents: 70000, overdueCents: 15000 },
+      tarefas: { totalCount: 9, openCount: 2, doneCount: 7, overdueCount: 1, highPriorityCount: 4 },
+      produtos: { totalCount: 6, activeCount: 2, productsCount: 3, servicesCount: 1 },
+      conversas: { totalCount: 8, pendingCount: 2, overdueCount: 1, resolvedCount: 6 },
+      financeiro: { receivedCents: 30000, openCents: 70000, overdueCents: 15000, periodTitlesCount: 1234 },
       caixa: { salesCents: 20000, salesCount: 2 },
     },
     restricted: [],

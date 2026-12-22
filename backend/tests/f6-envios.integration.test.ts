@@ -19,6 +19,7 @@ import { ReportExportService } from '../api/src/reports/export/export.service.js
 import { RESERVATION_STALE_MS, ScheduledDeliveryRunner } from '../api/src/reports/schedules/delivery.job.js';
 import { createReportEmailResolver } from '../api/src/reports/schedules/report-email.js';
 import { readReportsEmailEnv } from '../api/src/reports/schedules/schedule-env.js';
+import { workerModuleEnabled } from '../api/src/reports/schedules/module-enabled.js';
 import { postgresReportScheduleBackend } from '../api/src/reports/schedules/schedule.repository.js';
 import { ReportScheduleService } from '../api/src/reports/schedules/schedule.service.js';
 import { startMessagesSimulator } from '../scripts/simuladores/mensagens-simulador.js';
@@ -102,7 +103,7 @@ describeWithDatabase('F6-E1: envios agendados no Postgres real (dz23_app, RLS fo
     }
   };
   const service = () => new ReportScheduleService<unknown>({ backend: postgresReportScheduleBackend(database), reports: [RELATORIO], clock: () => clock.now });
-  function runner(email?: ReportEmailResolver) {
+  function runner(email?: ReportEmailResolver, moduleEnabled?: (scope: { tenantId: string; companyId: string }) => Promise<boolean>) {
     const exportsBackend = postgresReportExportBackend(database);
     return new ScheduledDeliveryRunner<unknown>({
       backend: postgresReportScheduleBackend(database), reports: [RELATORIO], publicBaseUrl: 'http://localhost:5173', clock: () => clock.now,
@@ -115,6 +116,7 @@ describeWithDatabase('F6-E1: envios agendados no Postgres real (dz23_app, RLS fo
       }),
       requesterAccess: postgresRequesterAccess(exportsBackend, new AccessService(new DatabaseAccessRepository(database))),
       email: email ?? createReportEmailResolver({ env: readReportsEmailEnv({ NODE_ENV: 'test', REPORTS_EMAIL_PROVIDER: 'simulador', MESSAGES_SIMULATOR_URL: simulator.url }) }),
+      ...(moduleEnabled ? { moduleEnabled } : {}),
     });
   }
   const rodar = (email?: ReportEmailResolver) => runner(email).run({ scope: { ...A, timeZone: TZ }, now: clock.now, audit: audit() });
@@ -314,6 +316,32 @@ describeWithDatabase('F6-E1: envios agendados no Postgres real (dz23_app, RLS fo
     }
     expect((await admin.query('SELECT status, suspended_reason FROM public.report_schedules WHERE id = $1', [id])).rows[0]).toEqual({ status: 'suspenso', suspended_reason: 'dono_fora_da_empresa' });
     expect((await admin.query("SELECT count(*)::int AS n FROM public.audit_trail WHERE action = 'reports.schedule.suspended' AND record_id = $1", [id])).rows[0].n).toBe(1);
+  });
+
+  it('FIX-F6-W5: módulo desligado na empresa (registro do banco, sem Fastify) → suspenso, nenhum e-mail; ligado de novo e autorizado → sai', async () => {
+    // Módulo sem chave de plano: a resposta vem só do registro da empresa.
+    const perguntar = workerModuleEnabled(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl })), database);
+    const estoque = () => perguntar(A, 'documents');
+    expect(await estoque()).toBe(true);
+    // Sem licença gravada, um módulo do plano fica fechado, como na API.
+    expect(await perguntar(A, 'contracts')).toBe(false);
+    const id = await agendar([users.dono]);
+    const before = simulator.sent.email.length;
+    const record = randomUUID();
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data) VALUES ($1, $2, $3, 'modules', '{"recordType":"module_state","moduleId":"documents","enabled":false}'::jsonb)`, [record, A.tenantId, A.companyId]);
+    try {
+      expect(await estoque()).toBe(false);
+      expect(await perguntar(B, 'documents')).toBe(true);
+      expect(await runner(undefined, estoque).run({ scope: { ...A, timeZone: TZ }, now: clock.now, audit: audit() })).toMatchObject({ suspended: 1, sent: 0 });
+      expect((await admin.query('SELECT status, suspended_reason FROM public.report_schedules WHERE id = $1', [id])).rows[0]).toEqual({ status: 'suspenso', suspended_reason: 'modulo_desligado' });
+      expect(simulator.sent.email).toHaveLength(before);
+    } finally {
+      await admin.query('DELETE FROM public.workspace_records WHERE id = $1', [record]);
+    }
+    const { previewHash } = await service().authorizationPreview(donoCtx(), id);
+    await service().authorize(donoCtx(), id, { previewHash });
+    clock.now = new Date('2026-12-28T11:00:00.000Z');
+    expect(await runner(undefined, estoque).run({ scope: { ...A, timeZone: TZ }, now: clock.now, audit: audit() })).toMatchObject({ suspended: 0, sent: 1 });
   });
 
   it('ciclo up → down → up da 20261222000500 numa transação desfeita; o down recusa com reserva gravada', async () => {

@@ -403,3 +403,18 @@ export function formFromDraft(draft: DocumentDraft, options: { today: string; pa
     notes: draft.notes ?? "",
   };
 }
+
+/** Campos de data que nascem com o "hoje" da empresa (FUSO-TELAS): seguem a virada do dia enquanto a pessoa não mexe. */
+export const TITLE_SEEDED_DAYS = ["competenceDate", "firstDueDate", "paidOn"] as const satisfies readonly (keyof TitleFormValues)[];
+
+/**
+ * FUSO-TELAS: na hora de salvar, o dia vem do relógio da empresa neste instante. Se a tela abriu ontem e o temporizador do dia
+ * ainda não rodou, o campo que continua no dia da tela (`from`) passa para o dia de agora (`to`). Campo que a pessoa mudou
+ * ou apagou fica como está. Sem dia de agora (fuso sem leitura) devolve os mesmos valores.
+ */
+export function reseedDays(values: TitleFormValues, from: string, to: string, keys: readonly (keyof TitleFormValues)[] = TITLE_SEEDED_DAYS): TitleFormValues {
+  if (!from || !to || from === to) return values;
+  let next = values;
+  for (const key of keys) if (values[key] === from) next = { ...next, [key]: to };
+  return next;
+}

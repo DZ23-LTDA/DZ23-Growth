@@ -158326,6 +158326,7 @@
                             "PAYABLE_ALREADY_CREATED",
                             "FISCAL_RECEIVED_PAYABLE_NOT_ALLOWED",
                             "FISCAL_RECEIVED_PAYABLE_HOMOLOGATION",
+                            "FISCAL_RECEIVED_PAYABLE_TOTAL_UNAVAILABLE",
                             "FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT"
                           ]
                         },
@@ -178552,7 +178553,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Consulta: preset (hoje | ontem | ultimos_7_dias | ultimos_30_dias | mes_atual | mes_anterior | trimestre_atual | ano_atual | ano_anterior | personalizado; padrão ultimos_30_dias), from e to (AAAA-MM-DD, só no personalizado; dias de negócio no fuso da empresa; até 366 dias). Devolve { summary } com os blocos clientes (totalCount, newCount), crm (openCount, wonCount, lostCount, conversionBp = ganhas ÷ (ganhas + perdidas) em pontos-base, null sem base; openValueCents), tarefas (openCount, overdueCount pelo dia da empresa), produtos (activeCount), conversas (pendingCount), financeiro (receivedCents do caixa, openCents e overdueCents em aberto — a regra do Início) e caixa (salesCents, salesCount das vendas concluídas do PDV). Bloco ausente = módulo desligado; null = sem acesso à fonte (nome em restricted); partial = parte cortada pelo acesso de quem vê. Traz metrics e metricBases (catálogo), limitações, generatedAt, dataAsOf (instante do retrato) e timeZone. Só leitura, numa transação READ ONLY REPEATABLE READ com tempo-limite.",
+        "description": "Consulta: preset (hoje | ontem | ultimos_7_dias | ultimos_30_dias | mes_atual | mes_anterior | trimestre_atual | ano_atual | ano_anterior | personalizado, e só nesta rota ultimos_90_dias | ultimo_ano (365 dias) | todo_o_periodo; padrão ultimos_30_dias), from e to (AAAA-MM-DD, só no personalizado; dias de negócio no fuso da empresa; até 366 dias; todo_o_periodo vai do primeiro registro até hoje e volta com allTime = true). Devolve { summary } com os blocos clientes (totalCount, newCount), crm (openCount, wonCount, lostCount, conversionBp = ganhas ÷ (ganhas + perdidas) em pontos-base, null sem base; openValueCents), tarefas (totalCount, openCount, doneCount, overdueCount pelo dia da empresa, highPriorityCount), produtos (totalCount, activeCount, productsCount, servicesCount), conversas (totalCount, pendingCount, overdueCount, resolvedCount), financeiro (receivedCents do caixa, openCents e overdueCents em aberto — a regra do Início —, periodTitlesCount = faturas do período) e caixa (salesCents, salesCount das vendas concluídas do PDV). Bloco ausente = módulo desligado; null = sem acesso à fonte (nome em restricted); partial = parte cortada pelo acesso de quem vê. Traz metrics e metricBases (catálogo), limitações, generatedAt, dataAsOf (instante do retrato) e timeZone. Só leitura, numa transação READ ONLY REPEATABLE READ com tempo-limite do resumo inteiro.",
         "security": [
           {
             "bearerAuth": []
@@ -180134,7 +180135,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados.",
+        "description": "Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.",
         "security": [
           {
             "bearerAuth": []
@@ -182949,7 +182950,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "As próprias e as compartilhadas com a empresa, sem as arquivadas.",
+        "description": "As próprias e as compartilhadas com a empresa, sem as arquivadas. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.",
         "security": [
           {
             "bearerAuth": []
@@ -201316,7 +201317,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?: [{ xmlItem (nItem), productId, orderLineId? (ausente = a linha do pedido do mesmo produto, unidade e fator; null = nenhuma), conversionFactor4 (×10⁴; \"CX com 12\" = 120000), saveLink? (grava o vínculo fornecedor × cProd × uCom), newLot? { code, expiresOn?, manufacturedOn? } (produto com lote e XML sem rastro) }] — sem escolha vale a sugestão. }. Devolve, por item, a sugestão de vínculo (vinculo_salvo > gtin > codigo_fornecedor > pedido > nenhum), a quantidade do estoque convertida, o custo de aquisição do XML rateado (vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST) e o custo médio ESTIMADO (fora do hash, R-F5-04); itens sem produto (bloqueiam), divergências com o pedido (regras da C2), a conta a pagar que a nota já tem e o previewHash. Custo só para quem vê custo (R-F5-08). Não grava nada. JUNCAO-O13 (aviso da R2-M-01, fora do hash): manualReceiptsInReview [{ id, status (rascunho | em_conferencia), openedAt, purchaseOrderId }] lista os recebimentos manuais ainda abertos, sem nota, do fornecedor emitente (que a pessoa vê; hiddenManualReceiptsInReview conta os demais) — se esta nota entrar agora, o confirm deles recusa com 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED (entrada e conta em dobro). Confira se a mercadoria é a mesma antes de dar entrada. Com pedido na entrada e no recebimento, o recebimento não aparece (o pedido já confere). FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, o item de produto em contagem cega em qualquer depósito sai sem o custo médio estimado (blindCount: true) e o topo traz blindCountActive: true.",
+        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?: [{ xmlItem (nItem), productId, orderLineId? (ausente = a linha do pedido do mesmo produto, unidade e fator; null = nenhuma), conversionFactor4 (×10⁴; \"CX com 12\" = 120000), saveLink? (grava o vínculo fornecedor × cProd × uCom), newLot? { code, expiresOn?, manufacturedOn? } (produto com lote e XML sem rastro) }] — sem escolha vale a sugestão. }. Devolve, por item, a sugestão de vínculo (vinculo_salvo > gtin > codigo_fornecedor > pedido > nenhum), a quantidade do estoque convertida, o custo de aquisição do XML rateado (vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST) e o custo médio ESTIMADO (fora do hash, R-F5-04); itens sem produto (bloqueiam), divergências com o pedido (regras da C2), a conta a pagar que a nota já tem e o previewHash. Custo só para quem vê custo (R-F5-08). Não grava nada. JUNCAO-O13 (aviso da R2-M-01, fora do hash): manualReceiptsInReview [{ id, status (rascunho | em_conferencia), openedAt, purchaseOrderId }] lista os recebimentos manuais ainda abertos, sem nota, do fornecedor emitente (que a pessoa vê; hiddenManualReceiptsInReview conta os demais) — se esta nota entrar agora, o confirm deles recusa com 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED (entrada e conta em dobro). Confira se a mercadoria é a mesma antes de dar entrada. Com pedido na entrada e no recebimento, o recebimento não aparece (o pedido já confere). FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, o item de produto em contagem cega em qualquer depósito sai sem o custo médio estimado (blindCount: true) e o topo traz blindCountActive: true. FIX-CUSTO-2027 (nota emitida de 01/01/2027 em diante): reform traz o tratamento da CBS e do IBS pelo regime do estabelecimento (credito_a_confirmar | soma_ao_custo), amountDue { cents, source: vnftot | calculado } (o valor cobrado, que vira a conta a pagar), totals e reviews [{ id, code, blocking, xmlItem, message, expectedCents?, foundCents? }]; pendingReviewIds são as conferências que travam a confirmação até o aceite. Cada linha traz reform com os impostos, o que somou ao custo e o crédito a confirmar (não é saldo disponível). Nota de 2026: sem esses campos.",
         "security": [
           {
             "bearerAuth": []
@@ -201612,7 +201613,8 @@
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
                             "INVENTORY_LEDGER_INCONSISTENT",
-                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT"
+                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT",
+                            "PURCHASE_XML_REVIEW_REQUIRED"
                           ]
                         },
                         "message": {
@@ -201726,7 +201728,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?, previewHash, idempotencyKey (16 a 128), acceptedDivergenceIds? }. Numa transação: a nota travada, o recebimento de origem xml (C2) com as linhas e o custo do XML, o razão (purchase_receipt por linha, lote do rastro), o pedido e a entrada da nota (uma por chave de acesso, entre a entrada por XML e a importação de produtos F2-I2). A conta a pagar que a nota já tem é reaproveitada; a C3 não cria título. Mesma chave e corpo → 200 com o mesmo resultado (replayed). FIX-O14A (R3-M-02): para quem não aprova inventário, o movimento de produto em contagem cega sai sem companyQtyMilli, companyValueCents e averageUnitCost, com blindCount: true.",
+        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?, previewHash, idempotencyKey (16 a 128), acceptedDivergenceIds?, acceptedReviewIds? (as conferências de imposto da nota de 2027 em diante, reform.pendingReviewIds da prévia; faltando alguma → 409 PURCHASE_XML_REVIEW_REQUIRED com details.reviews) }. Numa transação: a nota travada, o recebimento de origem xml (C2) com as linhas e o custo do XML, o razão (purchase_receipt por linha, lote do rastro), o pedido e a entrada da nota (uma por chave de acesso, entre a entrada por XML e a importação de produtos F2-I2). A conta a pagar que a nota já tem é reaproveitada; a C3 não cria título. Mesma chave e corpo → 200 com o mesmo resultado (replayed). FIX-O14A (R3-M-02): para quem não aprova inventário, o movimento de produto em contagem cega sai sem companyQtyMilli, companyValueCents e averageUnitCost, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -202034,7 +202036,8 @@
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
                             "INVENTORY_LEDGER_INCONSISTENT",
-                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT"
+                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT",
+                            "PURCHASE_XML_REVIEW_REQUIRED"
                           ]
                         },
                         "message": {
@@ -221623,7 +221626,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia da venda, fuso de Brasília). totals: salesCount e totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: { count, limit, items [{ productId, name, qtyMilli, totalCents }] } com o desconto da venda rateado: count é o total de produtos diferentes e items traz só os limit mais vendidos; a soma de TODOS os produtos é totalCents (a de items só fecha quando count <= limit). \"Só os seus\" (decidido pelo perfil, não é parâmetro; a resposta traz ownOnly: true): só as vendas dos turnos que a pessoa abriu; outro vendedor ou turno alheio = 404. Tudo em centavos e milésimos inteiros.",
+        "description": "Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia da venda no fuso da empresa). totals: salesCount e totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: { count, limit, items [{ productId, name, qtyMilli, totalCents }] } com o desconto da venda rateado: count é o total de produtos diferentes e items traz só os limit mais vendidos; a soma de TODOS os produtos é totalCents (a de items só fecha quando count <= limit). \"Só os seus\" (decidido pelo perfil, não é parâmetro; a resposta traz ownOnly: true): só as vendas dos turnos que a pessoa abriu; outro vendedor ou turno alheio = 404. Tudo em centavos e milésimos inteiros.",
         "parameters": [
           {
             "schema": {
@@ -221632,7 +221635,7 @@
             "in": "query",
             "name": "from",
             "required": false,
-            "description": "AAAA-MM-DD (dia em Brasília), obrigatório"
+            "description": "AAAA-MM-DD (dia no fuso da empresa), obrigatório"
           },
           {
             "schema": {
@@ -221641,7 +221644,7 @@
             "in": "query",
             "name": "to",
             "required": false,
-            "description": "AAAA-MM-DD (dia em Brasília), obrigatório; até 366 dias depois de from"
+            "description": "AAAA-MM-DD (dia no fuso da empresa), obrigatório; até 366 dias depois de from"
           },
           {
             "schema": {
@@ -222243,7 +222246,7 @@
             "in": "query",
             "name": "from",
             "required": false,
-            "description": "AAAA-MM-DD (dia em Brasília), obrigatório"
+            "description": "AAAA-MM-DD (dia no fuso da empresa), obrigatório"
           },
           {
             "schema": {
@@ -222252,7 +222255,7 @@
             "in": "query",
             "name": "to",
             "required": false,
-            "description": "AAAA-MM-DD (dia em Brasília), obrigatório; até 366 dias depois de from"
+            "description": "AAAA-MM-DD (dia no fuso da empresa), obrigatório; até 366 dias depois de from"
           },
           {
             "schema": {

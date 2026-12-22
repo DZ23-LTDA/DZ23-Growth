@@ -1,3 +1,4 @@
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { allocateProportionally } from '../../../../shared/src/money.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { csvMoney, csvText } from '../../sales-reports/index.js';
@@ -7,7 +8,7 @@ import type { PosPaymentMethod } from '../pos.types.js';
 /**
  * F5-R1: relatório de vendas do caixa (PDV v2), calculado no SERVIDOR. Substitui a antiga aba "Relatórios" do caixa, que somava as
  * vendas no navegador e saiu na F5-L1 (mapeamento no README da FIX-O9-D, G-03). Lê as tabelas v2 do PDV (`pos_sales`, itens e
- * pagamentos em centavos e milésimos inteiros) e devolve, para o período (obrigatório, dias no fuso de Brasília) e os filtros de turno,
+ * pagamentos em centavos e milésimos inteiros) e devolve, para o período (obrigatório, dias no fuso da EMPRESA: R-F6-31) e os filtros de turno,
  * terminal e vendedor:
  *   - totais: vendas válidas (quantidade, total, descontos de linha + da venda, ticket médio) e cancelamentos (quantidade e valor);
  *   - por forma de pagamento: só vendas válidas, com o troco descontado do dinheiro (Σ formas = total válido);
@@ -23,10 +24,9 @@ export const POS_SALES_REPORT_MAX_DAYS = 366;
 export const POS_SALES_REPORT_MAX_SALES = 20_000;
 /** Quantos produtos a lista traz (os mais vendidos); `count` é o total de produtos diferentes. */
 export const POS_SALES_REPORT_PRODUCT_LIMIT = 100;
-export const POS_SALES_REPORT_TIME_ZONE = 'America/Sao_Paulo';
 
 export const POS_SALES_REPORT_CSV_BOM = String.fromCharCode(0xfeff);
-export const POS_SALES_REPORT_CSV_HEADER = 'Data;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação';
+export const POS_SALES_REPORT_CSV_HEADER = 'Data;Venda;Vendedor;Vendedor informado;Cliente;Terminal;Turno;Total (R$);Desconto (R$);Situação;Itens';
 export const POS_SALES_REPORT_CSV_LINE_END = '\r\n';
 
 export type PosSalesReportScope = { tenantId: string; companyId: string; businessUnitIds: readonly string[] };
@@ -105,6 +105,8 @@ export type PosSalesReportReadResult =
   | { kind: 'terminal_not_found' };
 
 export interface PosSalesReportReader {
+  /** Fuso da empresa (`companies.timezone`), numa leitura ANTES da do relatório (nunca dentro dela). Sem ele (memória): o padrão. */
+  businessTimeZone?(scope: PosSalesReportScope): Promise<string>;
   read(scope: PosSalesReportScope, query: PosSalesReportReadQuery): Promise<PosSalesReportReadResult>;
 }
 
@@ -306,24 +308,23 @@ export function buildPosSalesReportBody(rows: { sales: readonly PosReportSaleRow
  * CSV venda a venda
  * ---------------------------------------------------------------------------------------------- */
 
-const CSV_DATE_TIME = new Intl.DateTimeFormat('pt-BR', {
-  day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: POS_SALES_REPORT_TIME_ZONE,
-});
-
-function csvDateTime(iso: string): string {
-  return CSV_DATE_TIME.format(new Date(iso)).replace(',', '');
-}
-
-/** Uma linha por venda (válidas e canceladas), em ordem de data e id. Texto seguro para planilha; valores em reais com vírgula. */
-export function posSalesReportCsv(sales: readonly PosReportSaleRow[], items: readonly PosReportItemRow[]): string {
+/** Uma linha por venda (válidas e canceladas), em ordem de data e id; data e hora no fuso da empresa. Texto seguro para planilha; valores em reais com vírgula. */
+export function posSalesReportCsv(sales: readonly PosReportSaleRow[], items: readonly PosReportItemRow[], timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): string {
+  const dateTime = new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone,
+  });
   const names = sellerNames(sales);
   const lineDiscounts = new Map<string, number>();
-  for (const row of items) lineDiscounts.set(row.saleId, add(lineDiscounts.get(row.saleId) ?? 0, row.discountCents));
+  const itemCounts = new Map<string, number>();
+  for (const row of items) {
+    lineDiscounts.set(row.saleId, add(lineDiscounts.get(row.saleId) ?? 0, row.discountCents));
+    itemCounts.set(row.saleId, add(itemCounts.get(row.saleId) ?? 0, 1));
+  }
   const ordered = [...sales].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   const lines = [`${POS_SALES_REPORT_CSV_BOM}${POS_SALES_REPORT_CSV_HEADER}`];
   for (const sale of ordered) {
     lines.push([
-      csvDateTime(sale.createdAt),
+      dateTime.format(new Date(sale.createdAt)).replace(',', ''),
       csvText(sale.id),
       csvText(names.get(sale.ownerId) ?? NO_SELLER),
       csvText(sale.vendor ?? ''),
@@ -333,6 +334,7 @@ export function posSalesReportCsv(sales: readonly PosReportSaleRow[], items: rea
       csvMoney(sale.totalCents),
       csvMoney(add(sale.discountCents, lineDiscounts.get(sale.id) ?? 0)),
       sale.status === 'cancelada' ? 'Cancelada' : 'Concluída',
+      String(itemCounts.get(sale.id) ?? 0),
     ].join(';'));
   }
   return `${lines.join(POS_SALES_REPORT_CSV_LINE_END)}${POS_SALES_REPORT_CSV_LINE_END}`;
@@ -352,11 +354,11 @@ export class PosSalesReportService {
   }
 
   async report(scope: PosSalesReportScope, filter: PosSalesReportFilter, viewer: PosSalesReportViewer): Promise<PosSalesReport> {
-    const rows = await this.load(scope, filter, viewer);
+    const { timeZone, ...rows } = await this.load(scope, filter, viewer);
     return {
       from: filter.from,
       to: filter.to,
-      timeZone: POS_SALES_REPORT_TIME_ZONE,
+      timeZone,
       generatedAt: this.now().toISOString(),
       ownOnly: viewer.ownOnly,
       filters: { shiftId: filter.shiftId ?? null, terminalId: filter.terminalId ?? null, sellerId: filter.sellerId ?? null },
@@ -366,7 +368,7 @@ export class PosSalesReportService {
 
   async csv(scope: PosSalesReportScope, filter: PosSalesReportFilter, viewer: PosSalesReportViewer): Promise<{ filename: string; body: string }> {
     const rows = await this.load(scope, filter, viewer);
-    return { filename: `vendas-caixa-${filter.from}-a-${filter.to}.csv`, body: posSalesReportCsv(rows.sales, rows.items) };
+    return { filename: `vendas-caixa-${filter.from}-a-${filter.to}.csv`, body: posSalesReportCsv(rows.sales, rows.items, rows.timeZone) };
   }
 
   private async load(scope: PosSalesReportScope, filter: PosSalesReportFilter, viewer: PosSalesReportViewer) {
@@ -375,10 +377,12 @@ export class PosSalesReportService {
     if (viewer.ownOnly && filter.sellerId !== undefined && filter.sellerId !== viewer.actorId) throw new PosSalesReportError('POS_REPORT_SELLER_NOT_FOUND');
     // Unidades SEMPRE como lista (cópia ordenada, sem repetição): lista vazia nunca vira "sem filtro".
     const units = [...new Set(scope.businessUnitIds)].sort();
-    const result = await this.reader.read({ ...scope, businessUnitIds: units }, {
+    const target = { ...scope, businessUnitIds: units };
+    const timeZone = this.reader.businessTimeZone ? await this.reader.businessTimeZone(target) : DEFAULT_BUSINESS_TIME_ZONE;
+    const result = await this.reader.read(target, {
       from: filter.from,
       to: filter.to,
-      timeZone: POS_SALES_REPORT_TIME_ZONE,
+      timeZone,
       ownerId: viewer.ownOnly ? viewer.actorId : (filter.sellerId ?? null),
       visibleOwnerId: viewer.ownOnly ? viewer.actorId : null,
       shiftId: filter.shiftId ?? null,
@@ -388,6 +392,6 @@ export class PosSalesReportService {
     if (result.kind === 'shift_not_found') throw new PosSalesReportError('POS_REPORT_SHIFT_NOT_FOUND');
     if (result.kind === 'terminal_not_found') throw new PosSalesReportError('POS_REPORT_TERMINAL_NOT_FOUND');
     if (result.kind === 'too_large') throw new PosSalesReportError('POS_REPORT_TOO_LARGE', { maxSales: POS_SALES_REPORT_MAX_SALES });
-    return result;
+    return { ...result, timeZone };
   }
 }

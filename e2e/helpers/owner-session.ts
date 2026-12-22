@@ -47,7 +47,8 @@ function meBody(branch: OwnerBranch) {
       companies: [{ id: COMPANY_A.id, companyId: COMPANY_A.id, tenantId: "tenant-a", name: COMPANY_A.name, businessBranch: branch, role: "company_owner" }],
       activeCompanyId: COMPANY_A.id,
       memberships: { tenantRole: "tenant_owner", companyRole: "company_owner", status: "active", roles: ["tenant_owner"] },
-      permissions: [],
+      // JUNCAO-W6 (F2B): o que o servidor devolve ao dono em relação a dados da empresa.
+      permissions: ["company:read", "workspace:data:read", "workspace:data:write"],
       access: ownerAccess,
       onboardingRequired: false,
       nextRoute: null,
@@ -100,6 +101,9 @@ const OBJECT_FIXTURES: Record<string, (branch: OwnerBranch) => unknown> = {
   }),
   // F2-J1: a empresa nova já tem o funil padrão (o servidor cria na primeira leitura, F2-C7).
   "/api/crm/pipelines": () => ({ items: [DEFAULT_PIPELINE] }),
+  // JUNCAO-W6 (F2B): as listas dizem o que a pessoa pode criar; os botões de Relatórios seguem `capabilities`.
+  "/api/reports/definitions": () => ({ items: [], capabilities: { create: true, saveView: true } }),
+  "/api/reports/views": () => ({ items: [], capabilities: { create: true, saveView: true } }),
   "/api/profile": () => ({
     name: "Dono A",
     email: "dono.a@teste.local",
@@ -148,7 +152,7 @@ export async function answerApi(route: Route, branch: OwnerBranch) {
   // Menu por ramo (decisão de 08/12/2026): `useBranchProfile` lê o ramo das configurações da empresa; sem esta resposta o menu
   // cairia em "ramo não definido" e o teste conferiria o menu errado.
   if (url.pathname === `/api/companies/${COMPANY_A.id}/settings`) {
-    return json(200, { success: true, data: { tenantId: "tenant-a", companyId: COMPANY_A.id, businessBranch: branch, branchSource: "manual" } });
+    return json(200, { success: true, data: { tenantId: "tenant-a", companyId: COMPANY_A.id, businessBranch: branch, branchSource: "manual", businessTimezone: "America/Sao_Paulo" } });
   }
   // F3-J1: página pública da cobrança (sem sessão): boleto com Pix de uma parcela, sem documento nem contato da pessoa.
   if (url.pathname.startsWith("/api/public/charges/")) {

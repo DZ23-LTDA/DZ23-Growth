@@ -3,11 +3,15 @@ import { Download } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { diasDepoisLocal, hojeLocal } from "@/lib/date-br";
+import { runLibraryReport, type ReportRow } from "@/features/reports/api";
+import { formatDateBR } from "@/features/reports/format";
+import { addDaysIso } from "@/features/sales/sales-form.schema";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { ApiError } from "@/lib/http/ApiError";
 import { cn } from "@/lib/utils";
 
@@ -23,12 +27,12 @@ import {
 } from "./reports-api";
 
 const INT = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
-const TIME = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 const SELECT_CLASS = "flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-/** Últimos 30 dias até hoje, no fuso de Brasília (o mesmo dia de negócio do servidor). */
-function last30Days(): { from: string; to: string } {
-  return { from: diasDepoisLocal(-29), to: hojeLocal() };
+/** Hora do cálculo no relógio da EMPRESA (FUSO-TELAS, J2); sem o fuso lido a hora não é mostrada. */
+function calculatedAtText(iso: string, timeZone: string | null): string {
+  if (timeZone === null) return "";
+  return ` · calculado pelo servidor às ${new Intl.DateTimeFormat("pt-BR", { timeZone, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(iso))}`;
 }
 
 function validatePeriod(from: string, to: string): { from?: string; to?: string } {
@@ -77,6 +81,7 @@ function Row({ label, cells }: { label: string; cells: string[] }) {
 }
 
 function ReportBody({ report }: { report: PosSalesReport }) {
+  const { timeZone } = useBusinessDay();
   const { totals } = report;
   return (
     <div className="space-y-4">
@@ -133,8 +138,56 @@ function ReportBody({ report }: { report: PosSalesReport }) {
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        Período {report.from.split("-").reverse().join("/")} a {report.to.split("-").reverse().join("/")} · calculado pelo servidor às {TIME.format(new Date(report.generatedAt))}
+        Período {report.from.split("-").reverse().join("/")} a {report.to.split("-").reverse().join("/")}{calculatedAtText(report.generatedAt, timeZone)}
       </p>
+    </div>
+  );
+}
+
+/** Quantas vendas a tela mostra (as mais novas), como na página antiga; todas saem no CSV. */
+const SALES_SHOWN = 8;
+const cellText = (value: unknown): string => (typeof value === "string" && value !== "" ? value : "—");
+const cellInteger = (value: unknown): string => (typeof value === "number" ? INT.format(value) : "—");
+const cellMoney = (value: unknown): string => (typeof value === "number" ? formatCents(value) : "—");
+
+/**
+ * FIX-L1 (R-F6-33) — vendas uma a uma, com os ITENS de cada uma: a coluna que a página de Relatórios antiga tinha. Lê o relatório
+ * `vendas_do_caixa` da biblioteca (o mesmo período e os mesmos filtros da tela); a contagem é do servidor. Falha aqui não derruba o
+ * resto do painel. Relatório fora da biblioteca (404) → a seção não aparece.
+ */
+function SalesOneByOne({ params }: { params: PosSalesReportParams }) {
+  const companyId = usePosCompanyId();
+  const sales = useQuery({
+    queryKey: [...posKeys.salesReport(companyId, params), "uma-a-uma"],
+    queryFn: () => runLibraryReport("vendas_do_caixa", {
+      preset: "personalizado", from: params.from, to: params.to, comparison: "nenhuma", page: 1, pageSize: SALES_SHOWN,
+      filters: { terminalId: params.terminalId ?? "", vendedorId: params.sellerId ?? "", turnoId: params.shiftId ?? "" },
+    }),
+    retry: false,
+    placeholderData: (previous) => previous,
+  });
+  if (sales.isError && !sales.data) {
+    if (sales.error instanceof ApiError && sales.error.httpStatus === 404) return null;
+    return (
+      <div className="flex flex-col gap-2 rounded-lg border border-dashed p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-muted-foreground">Não foi possível carregar as vendas uma a uma.</p>
+        <Button type="button" variant="outline" className="h-11" aria-label="Carregar as vendas de novo" onClick={() => void sales.refetch()}>Tentar de novo</Button>
+      </div>
+    );
+  }
+  if (!sales.data || sales.data.rows.length === 0) return null;
+  const { rows, page } = sales.data;
+  return (
+    <div className="space-y-1">
+      <Table caption="Vendas, uma a uma" head={["Data", "Itens", "Total", "Vendedor"]}>
+        {rows.map((row: ReportRow, index) => (
+          <Row key={typeof row.id === "string" ? row.id : index} label={typeof row.data === "string" ? formatDateBR(row.data) : "—"}
+            cells={[cellInteger(row.itens), cellMoney(row.totalCents), cellText(row.vendedor)]} />
+        ))}
+      </Table>
+      {page !== null && page.total > rows.length ? (
+        <p className="text-xs text-muted-foreground">Mostrando {INT.format(rows.length)} de {INT.format(page.total)} vendas, das mais novas para as mais antigas. O CSV traz todas.</p>
+      ) : null}
     </div>
   );
 }
@@ -172,9 +225,13 @@ export function PosSalesReportPanel({ currentShiftId = null, initialPeriod }: { 
   const sellerId = useId();
   const shiftId = useId();
   const companyId = usePosCompanyId();
-  const [defaults] = useState(() => initialPeriod ?? last30Days());
-  const [from, setFrom] = useState(defaults.from);
-  const [to, setTo] = useState(defaults.to);
+  // FUSO-TELAS (J2): sem escolha da pessoa, são os últimos 30 dias até hoje NO DIA DA EMPRESA (segue a virada do dia).
+  const day = useBusinessDay();
+  const [fromChosen, setFromChosen] = useState<string | null>(initialPeriod?.from ?? null);
+  const [toChosen, setToChosen] = useState<string | null>(initialPeriod?.to ?? null);
+  const from = fromChosen ?? (day.today === "" ? "" : addDaysIso(day.today, -29));
+  const to = toChosen ?? day.today;
+  const waitingDay = (fromChosen === null || toChosen === null) && day.state === "loading";
   const [terminal, setTerminal] = useState("");
   const [seller, setSeller] = useState("");
   const [onlyShift, setOnlyShift] = useState(false);
@@ -182,8 +239,8 @@ export function PosSalesReportPanel({ currentShiftId = null, initialPeriod }: { 
   const [downloading, setDownloading] = useState(false);
   const terminals = useTerminals();
 
-  const errors = validatePeriod(from, to);
-  const valid = !errors.from && !errors.to;
+  const errors = waitingDay ? {} : validatePeriod(from, to);
+  const valid = !waitingDay && !errors.from && !errors.to;
   const params = useMemo<PosSalesReportParams>(() => ({
     from, to,
     ...(terminal ? { terminalId: terminal } : {}),
@@ -241,6 +298,7 @@ export function PosSalesReportPanel({ currentShiftId = null, initialPeriod }: { 
     body = (
       <div aria-busy={query.isFetching} className={cn("transition-opacity", query.isFetching && "opacity-70")}>
         <ReportBody report={query.data} />
+        <div className="mt-4"><SalesOneByOne params={params} /></div>
       </div>
     );
   }
@@ -267,13 +325,13 @@ export function PosSalesReportPanel({ currentShiftId = null, initialPeriod }: { 
       <div data-testid="pdv-relatorio-filtros" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-1">
           <Label htmlFor={fromId} className="text-xs text-muted-foreground">De</Label>
-          <Input id={fromId} type="date" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} className="h-11"
+          <Input id={fromId} type="date" value={from} max={to || undefined} onChange={(event) => setFromChosen(event.target.value)} className="h-11"
             aria-invalid={errors.from ? true : undefined} aria-describedby={errors.from ? `${fromId}-erro` : undefined} />
           {errors.from ? <p id={`${fromId}-erro`} className="text-xs text-danger">{errors.from}</p> : null}
         </div>
         <div className="space-y-1">
           <Label htmlFor={toId} className="text-xs text-muted-foreground">Até</Label>
-          <Input id={toId} type="date" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} className="h-11"
+          <Input id={toId} type="date" value={to} min={from || undefined} onChange={(event) => setToChosen(event.target.value)} className="h-11"
             aria-invalid={errors.to ? true : undefined} aria-describedby={errors.to ? `${toId}-erro` : undefined} />
           {errors.to ? <p id={`${toId}-erro`} className="text-xs text-danger">{errors.to}</p> : null}
         </div>
@@ -301,6 +359,8 @@ export function PosSalesReportPanel({ currentShiftId = null, initialPeriod }: { 
           </div>
         ) : null}
       </div>
+
+      {fromChosen === null || toChosen === null ? <BusinessDayNotice day={day} /> : null}
 
       {body}
     </section>

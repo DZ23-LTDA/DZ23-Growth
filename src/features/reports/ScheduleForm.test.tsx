@@ -196,6 +196,26 @@ describe("ScheduleForm — criar e editar um envio agendado (REQ-F6-018)", () =>
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("volta a aguardar autorização")));
   });
 
+  it("FIX-F6-W5: editar não apaga os filtros que a tela não mostra (produto, depósito); o envio não fica mais largo calado", async () => {
+    const filters = { preset: "mes_anterior", granularity: "dia", tipo: "saida", produtoIds: ["p-1", "p-2"], depositoIds: "d-1" };
+    mount(makeSchedule({ source: { kind: "biblioteca", reportKey: "movimentacoes_estoque" }, filters }));
+    const user = userEvent.setup();
+    expect(await screen.findByText(/Este envio tem filtros que esta tela não mostra/u)).toBeInTheDocument();
+    await user.selectOptions(await field("Tipo"), "entrada");
+    await user.click(screen.getByRole("button", { name: "Salvar envio" }));
+    await waitFor(() => expect(editSchedule).toHaveBeenCalledTimes(1));
+    expect(editSchedule.mock.calls[0]?.[2]).toMatchObject({ filters: { preset: "mes_anterior", granularity: "dia", tipo: "entrada", produtoIds: ["p-1", "p-2"], depositoIds: "d-1" } });
+  });
+
+  it("FIX-F6-W5: envio com datas fixas (criado pela API) mantém as datas e diz quais são", async () => {
+    mount(makeSchedule({ filters: { preset: "personalizado", from: "2026-01-01", to: "2026-01-31", canal: "todos", agruparPor: "canal" } }));
+    const period = await field("Período de cada envio");
+    expect(period).toHaveDisplayValue("Datas fixas: 01/01/2026 a 31/01/2026");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Salvar envio" }));
+    await waitFor(() => expect(editSchedule).toHaveBeenCalledTimes(1));
+    expect(editSchedule.mock.calls[0]?.[2]).toMatchObject({ filters: { preset: "personalizado", from: "2026-01-01", to: "2026-01-31" } });
+  });
+
   it("editar com a versão velha (409): mostra a mensagem do servidor e pede para recarregar", async () => {
     editSchedule.mockRejectedValue(apiError(409, "REPORT_CONCURRENT_UPDATE", "Outra pessoa mudou este envio depois que você abriu. Recarregue a página e refaça a alteração."));
     mount(makeSchedule());

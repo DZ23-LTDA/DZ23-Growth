@@ -76,6 +76,8 @@ export interface PurchaseReturnPreviewLine {
   desiredValueCents?: number;
   estimatedValueCents?: number;
   estimatedCostDifferenceCents?: number;
+  /** FIX-CUSTO-2027: a parte da conta do fornecedor que volta (nota de 2027 em diante); ausente = o valor que sai do estoque. */
+  payableValueCents?: number;
 }
 
 export interface PurchaseReturnPreview {
@@ -112,6 +114,11 @@ export interface PurchaseReturnLine {
   valueCents: number;
   /** Desejado (custo da entrada) − efetivo, com sinal. */
   costDifferenceCents: number;
+  /**
+   * FIX-CUSTO-2027: quanto a linha volta na conta do fornecedor, proporcional ao que ele cobrou pela linha na entrada (`reform.payableCents`,
+   * com CBS e IBS; a última devolução leva o resto). null/ausente = nota de 2026 ou recebimento manual: a conta volta pelo `valueCents`.
+   */
+  payableValueCents?: number | null;
 }
 
 export interface PurchaseReturn {
@@ -124,6 +131,8 @@ export interface PurchaseReturn {
   reason: string | null;
   valueCents: number;
   costDifferenceCents: number;
+  /** FIX-CUSTO-2027: Σ das linhas (nota de 2027 em diante): o valor do abatimento e do crédito do fornecedor. null/ausente = `valueCents`. */
+  payableValueCents?: number | null;
   payableDocumentId: string | null;
   financeOutcome: PurchaseReturnFinanceOutcome | null;
   abatedCents: number;
@@ -163,7 +172,7 @@ export interface PurchaseReturnFinanceInput {
   /** Conta a pagar do recebimento (C4); null = o recebimento não tem conta (tudo vira crédito do fornecedor). */
   payableDocumentId: string | null;
   supplierPartyId: string;
-  /** Valor EFETIVO da devolução (o que saiu do estoque). */
+  /** Valor EFETIVO da devolução (o que saiu do estoque); na nota de 2027 em diante, a parte do que o fornecedor cobrou (FIX-CUSTO-2027). */
   amountCents: number;
 }
 

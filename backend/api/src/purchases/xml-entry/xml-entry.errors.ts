@@ -18,6 +18,7 @@ export type PurchaseXmlErrorCode =
   | 'PURCHASE_XML_PREVIEW_STALE'
   | 'PURCHASE_XML_IDEMPOTENCY_CONFLICT'
   | 'PURCHASE_XML_CONCURRENT_UPDATE'
+  | 'PURCHASE_XML_REVIEW_REQUIRED'
   | 'PURCHASE_XML_OPEN_MANUAL_RECEIPT';
 
 export const PURCHASE_XML_ERRORS: Readonly<Record<PurchaseXmlErrorCode, { status: number; message: string }>> = {
@@ -70,6 +71,11 @@ export const PURCHASE_XML_ERRORS: Readonly<Record<PurchaseXmlErrorCode, { status
   PURCHASE_XML_CONCURRENT_UPDATE: {
     status: 409,
     message: 'A nota ou o estoque mudou ao mesmo tempo por outra operação. Abra a prévia de novo e confirme.',
+  },
+  // FIX-CUSTO-2027: dúvida de imposto ou soma que não fecha na nota de 2027 em diante (details.reviews). Nada é estimado nem ajustado.
+  PURCHASE_XML_REVIEW_REQUIRED: {
+    status: 409,
+    message: 'Esta nota tem pontos de imposto que precisam da sua conferência antes de entrar no estoque. Veja cada um na prévia, confira com o fornecedor ou o contador e marque como conferido.',
   },
   // FIX-O10B (M-03): a mercadoria deste fornecedor já entrou por um recebimento manual sem nota; entrar pela nota dobraria o estoque e a conta.
   PURCHASE_XML_OPEN_MANUAL_RECEIPT: {

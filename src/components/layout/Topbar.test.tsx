@@ -47,6 +47,9 @@ vi.mock("@/features/home/useOperationsAlerts", () => ({
   useOperationsAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
 }));
 // F6-F3: o sino também lê o aviso de envio agendado suspenso (só a partir da F6); aqui não há nenhum (o sino em si tem teste próprio).
+vi.mock("@/features/reports/useReconciliationAlerts", () => ({
+  useReconciliationAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
+}));
 vi.mock("@/features/reports/useScheduleAlerts", () => ({
   useScheduleAlerts: () => ({ alerts: [], loading: false, failed: [], refetch: vi.fn() }),
 }));

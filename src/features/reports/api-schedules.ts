@@ -89,7 +89,7 @@ export interface ScheduleInput {
   name: string;
   reportKey: string;
   format: string;
-  filters: Record<string, string>;
+  filters: Record<string, string | string[]>;
   frequency: ScheduleFrequency;
   weekday?: number | undefined;
   monthDay?: number | undefined;
@@ -160,7 +160,7 @@ function scheduleOf(data: unknown): ReportSchedule {
   return schedule;
 }
 
-const withoutEmpty = (filters: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
+const withoutEmpty = (filters: ScheduleInput["filters"]): ScheduleInput["filters"] => Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
 
 /** Só o dia que a frequência usa: semanal leva o dia da semana, mensal o dia do mês, diária nenhum. */
 function timingOf(input: Pick<ScheduleInput, "frequency" | "weekday" | "monthDay">): { weekday?: number; monthDay?: number } {
@@ -326,10 +326,16 @@ export function deliveryStatusText(delivery: Pick<ScheduleDelivery, "status" | "
 
 export const NO_PROVIDER_NOTICE = "E-mail ainda não configurado — pronto, aguardando credencial.";
 
+/** Falha do envio do e-mail (os códigos dos canais e da conexão), não da geração do arquivo. */
+const EMAIL_FAILURE = /^(?:EMAIL|SMTP|RESEND|INTEGRATION|CHANNEL)_/u;
+
 /** Explicação de uma linha da entrega, em linguagem simples, com o que fazer. `null` quando a entrega foi normal. */
 export function deliveryHelp(delivery: Pick<ScheduleDelivery, "status" | "reason">): string | null {
   if (delivery.status === "incerta") {
     return "Não sabemos se o e-mail saiu. O sistema não vai mandar de novo sozinho, para ninguém receber duas vezes. Pergunte à pessoa se recebeu; se não, peça o relatório de novo na aba Exportações.";
+  }
+  if (delivery.status === "falhou" && delivery.reason !== null && EMAIL_FAILURE.test(delivery.reason)) {
+    return "O e-mail não saiu: o serviço de e-mail recusou. O arquivo foi gerado e está na aba Exportações da pessoa por 7 dias. Confira o endereço dela e a conexão de e-mail da empresa; a próxima ocorrência tenta de novo.";
   }
   if (delivery.status === "falhou") return exportFailureText(delivery.reason);
   if (delivery.status !== "pulada") return null;

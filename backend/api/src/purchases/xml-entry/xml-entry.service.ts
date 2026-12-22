@@ -11,22 +11,29 @@ import { isConcurrencyFailure } from '../purchases.errors.js';
 import { NO_BLIND_SCOPE, purchaseBlindScope } from '../purchase-blind-count.js';
 import { DEFAULT_FACTOR4, orderLineFor, suggestMatch } from './item-matching.js';
 import { readNfeItems } from './xml-items.js';
-import { buildXmlLines, xmlItemCosts, xmlItemCredits, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
+import { buildXmlLines, xmlItemCosts, xmlItemCredits, xmlItemReforms, xmlPreviewHash, xmlReceiptId } from './xml-entry-lines.js';
 import { NO_ACQUISITION_CREDIT, acquisitionCreditRules } from '../../../../shared/src/acquisition-credits.js';
+import { issuedMonthOfAccessKey, reformCostRules, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
+import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
+import { noteAmountDue } from '../../fiscal/received/reform-xml.js';
+import { buildReformReviews } from './reform-review.js';
 import { PurchaseXmlError } from './xml-entry.errors.js';
 import { XmlEntryConflict } from './xml-entry.repository.js';
 
 import type { AcquisitionCreditRules, RecoverableCredits } from '../../../../shared/src/acquisition-credits.js';
+import type { NoteAmountDueSource, ReformCostRules } from '../../../../shared/src/acquisition-reform.js';
+import type { NfeReformFacts } from '../../fiscal/received/reform-xml.js';
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { OpenManualReceiptStore } from '../payables/open-manual-receipts.js';
 import type { BlindScope } from '../purchase-blind-count.js';
 import type { PurchaseOrderRecord } from '../orders/order.types.js';
 import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { PurchaseReceiptService } from '../receipts/receipt.service.js';
-import type { ConfirmedMovementView, Divergence, Receipt, ReceiptLine, ReceiptLot } from '../receipts/receipt.types.js';
+import type { ConfirmedMovementView, Divergence, Receipt, ReceiptLine, ReceiptLineReform, ReceiptLot } from '../receipts/receipt.types.js';
 import type { MatchReason, MatchSuggestion } from './item-matching.js';
 import type { ReceivedDocumentReader, ReceivedDocumentSnapshot, ReceivedXmlStore } from './received-document.reader.js';
 import type { XmlEntryLine, XmlLineChoice } from './xml-entry-lines.js';
+import type { ReformReview } from './reform-review.js';
 import type { XmlEntryRecord, XmlEntryRepository } from './xml-entry.repository.js';
 import type { XmlHeader, XmlItem } from './xml-items.js';
 
@@ -51,11 +58,18 @@ import type { XmlHeader, XmlItem } from './xml-items.js';
  * inexistente; pedido ou depósito fora do alcance → as respostas da C2 (404 / 422), iguais às do inexistente.
  * Acesso (A1): prévia e confirmação = `purchases.create` ("create … entrada por XML"); aceitar divergência = `approve`;
  * consultar a situação da nota = `view`. Custo só para quem vê custo (R-F5-08).
+ * FIX-CUSTO-2027 (R-F6-35): a nota emitida de 01/01/2027 em diante (data escrita pelo emitente no `dhEmi`; sem ela, a gravada na nota e,
+ * por último, o mês da chave de acesso)
+ * traz CBS, IBS e Imposto Seletivo por fora: o custo segue o regime (`acquisition-reform.ts`), o crédito fica guardado "a confirmar",
+ * a conta a pagar é o `vNFTot` (ou o calculado, avisado) e o que não dá para afirmar vai para a conferência da pessoa
+ * (409 PURCHASE_XML_REVIEW_REQUIRED sem `acceptedReviewIds`). A nota de 2026 segue exatamente como antes.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const HASH = /^[0-9a-f]{64}$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const LOT_CODE = /^[\p{L}\p{N}._/-]{1,60}$/u;
+/** FIX-CUSTO-2027: `CÓDIGO` ou `CÓDIGO:nItem`. */
+const REVIEW_ID = /^[A-Z0-9_]{1,60}(:\d{1,3})?$/u;
 const MAX_FACTOR4 = 9_999_999_999;
 const ENTERABLE_MODEL = 'nfe';
 const ENTERABLE_STATUS = 'autorizada';
@@ -84,6 +98,22 @@ export interface XmlEntryConfirmInput extends XmlEntryPreviewInput {
   previewHash: string;
   idempotencyKey: string;
   acceptedDivergenceIds?: string[];
+  /** FIX-CUSTO-2027: conferências da nota de 2027 que a pessoa marcou como conferidas (`reform.pendingReviewIds` da prévia). */
+  acceptedReviewIds?: string[];
+}
+
+/** FIX-CUSTO-2027: a parte da reforma na prévia; ausente na nota de 2026. Valores só para quem vê custo. */
+export interface XmlEntryReformPreview {
+  treatment: ReformCostRules['treatment'];
+  reason: ReformCostRules['reason'];
+  message: string;
+  issuedOn: string;
+  /** O que o fornecedor cobra e a conta a pagar usa; `calculado` = a nota não traz o vNFTot. */
+  amountDue?: { cents: number; source: Exclude<NoteAmountDueSource, 'vnf'> };
+  totals?: { cbsCents: number; ibsCents: number; monophasicCents: number; selectiveCents: number; addedToCostCents: number; creditToConfirmCents: number };
+  reviews: ReformReview[];
+  /** As que travam a confirmação até o aceite. */
+  pendingReviewIds: string[];
 }
 
 export interface XmlEntryPreviewLine {
@@ -117,6 +147,8 @@ export interface XmlEntryPreviewLine {
    * item com lotes repete o valor do item em cada linha (o custo de cada lote já vem repartido). Só para quem vê custo.
    */
   recoverableCredits?: RecoverableCredits;
+  /** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da linha (nota de 2027 em diante). Só para quem vê custo. */
+  reform?: ReceiptLineReform;
   /**
    * Custo médio da empresa depois da entrada, ESTIMADO na posição de agora (fora do hash, R-F5-04). FIX-O14A (R3-M-02): ausente
    * quando o produto está em contagem cega e quem pede não aprova inventário (`blindCount: true`).
@@ -140,6 +172,7 @@ export interface XmlEntryPreview {
    * nunca). Sem perfil na data → nada é abatido (`reason: 'sem_perfil_fiscal'`).
    */
   acquisitionCredit: AcquisitionCreditRules;
+  reform?: XmlEntryReformPreview;
   /** Itens sem produto (sem vínculo, GTIN nem código): bloqueiam a confirmação. */
   unmatchedItems: number[];
   divergences: Array<Omit<Divergence, 'acceptedAt' | 'acceptedBy'>>;
@@ -219,7 +252,46 @@ type Prepared = {
   /** FIX-PEND-78: as regras do regime e o crédito recuperável de cada item (centavos do XML). */
   creditRules: AcquisitionCreditRules;
   credits: Map<number, RecoverableCredits>;
+  /** FIX-CUSTO-2027: null = nota de 2026. */
+  reform: PreparedReform | null;
 };
+
+type PreparedReform = {
+  rules: ReformCostRules;
+  issuedOn: string;
+  amountDue: { cents: number; source: Exclude<NoteAmountDueSource, 'vnf'> };
+  items: Map<number, ReceiptLineReform>;
+  reviews: ReformReview[];
+};
+
+/** FIX-CUSTO-2027: a nota de 2027 em diante, com o que cada imposto por fora virou. Null = nota de 2026 (nada muda). */
+function prepareReform(document: ReceivedDocumentSnapshot, items: readonly XmlItem[], header: XmlHeader, facts: NfeReformFacts, now: Date): PreparedReform | null {
+  const issuedOn = facts.issuedOn ?? document.issuedOn ?? (document.issuedAt ? businessDateOf(new Date(document.issuedAt), DEFAULT_BUSINESS_TIME_ZONE) : null)
+    ?? issuedMonthOfAccessKey(document.accessKey) ?? businessDateOf(now, DEFAULT_BUSINESS_TIME_ZONE);
+  if (!usesReformCost(issuedOn)) return null;
+  if (facts.invalidField !== null) throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: `${facts.invalidField}_fora_do_formato` });
+  const due = noteAmountDue(facts, issuedOn);
+  if (due === null || due.source === 'vnf') throw new PurchaseXmlError('PURCHASE_XML_INVALID', undefined, { reason: 'vNF_ausente' });
+  const amountDue = { cents: due.cents, source: due.source };
+  const rules = reformCostRules(document.acquisitionCredit ?? NO_ACQUISITION_CREDIT);
+  const { reforms, grossCents } = xmlItemReforms(items, header, { rules, issuedOn, amountDue, taxes: new Map(facts.items.map((item) => [item.itemNumber, item.taxes])) });
+  return {
+    rules, issuedOn, amountDue,
+    items: new Map([...reforms].map(([itemNumber, value]) => [itemNumber, { issuedOn, treatment: rules.treatment, ...value, amountDueSource: amountDue.source }])),
+    reviews: buildReformReviews({ facts, items, rules, amountDueCents: amountDue.cents, amountDueSource: amountDue.source, grossCents }),
+  };
+}
+
+const pendingReviews = (reform: PreparedReform): ReformReview[] => reform.reviews.filter((item) => item.blocking);
+
+/** Σ da nota inteira, dos itens (a mesma conta das linhas). */
+function reformTotals(reform: PreparedReform): NonNullable<XmlEntryReformPreview['totals']> {
+  const sum = (pick: (item: ReceiptLineReform) => number) => [...reform.items.values()].reduce((total, item) => total + pick(item), 0);
+  return {
+    cbsCents: sum((item) => item.cbsCents), ibsCents: sum((item) => item.ibsCents), monophasicCents: sum((item) => item.monoCbsCents + item.monoIbsCents),
+    selectiveCents: sum((item) => item.selectiveCents), addedToCostCents: sum((item) => item.addedToCostCents), creditToConfirmCents: sum((item) => item.cbsCreditCents + item.ibsCreditCents),
+  };
+}
 
 /** FIX-PEND-78: Σ dos créditos abatidos dos itens que viram linha (item sem produto não entra nem abate). */
 function enteringCreditCents(prepared: Pick<Prepared, 'lines' | 'credits'>): number {
@@ -295,7 +367,7 @@ function assertEnterable(document: ReceivedDocumentSnapshot): void {
 
 const scopeOf = (scope: PurchaseScope): PurchaseScope => ({ tenantId: scope.tenantId, companyId: scope.companyId });
 const COST_FIELDS = ['productCents', 'discountCents', 'freightCents', 'insuranceCents', 'otherCents', 'ipiCents', 'icmsStCents', 'costCents', 'estimatedAverageCost',
-  'recoverableCredits'] as const;
+  'recoverableCredits', 'reform'] as const;
 
 export class PurchaseXmlEntryService<Tx = unknown> {
   private readonly newId: () => string;
@@ -421,6 +493,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
           ipiCents: line?.ipiCents ?? item.ipiCents, icmsStCents: line?.icmsStCents ?? item.icmsStCents,
           ...(line ? { costCents: line.costCents, estimatedAverageCost: estimates.get(line.id) ?? '0.0000' } : {}),
           recoverableCredits: { ...prepared.credits.get(item.itemNumber)! },
+          ...(prepared.reform ? { reform: { ...(line?.reform ?? prepared.reform.items.get(item.itemNumber)!) } } : {}),
         };
         if (!costVisible) for (const field of COST_FIELDS) delete row[field];
         // FIX-O14A (R3-M-02): (V + c) / (Q + q) com o custo médio atual deixaria achar Q — o produto em contagem cega sai sem o estimado.
@@ -447,6 +520,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
           recoverableCreditCents: enteringCreditCents(prepared) },
       } : {}),
       acquisitionCredit: { ...prepared.creditRules, abates: { ...prepared.creditRules.abates } },
+      ...(prepared.reform ? { reform: this.shapeReform(prepared.reform, costVisible) } : {}),
       unmatchedItems: prepared.unmatched,
       divergences: prepared.divergences.map(({ acceptedAt: _at, acceptedBy: _by, ...rest }) => rest),
       pendingDivergenceIds,
@@ -458,6 +532,16 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       manualReceiptsInReview: prepared.inReview.visible,
       hiddenManualReceiptsInReview: prepared.inReview.hidden,
       ...(prepared.lines.some((line) => prepared.blind.hidesCompany(line.productId)) ? { blindCountActive: true as const } : {}),
+    };
+  }
+
+  /** FIX-CUSTO-2027: a mensagem e as conferências para todos; os valores só para quem vê custo (R-F5-08). */
+  private shapeReform(reform: PreparedReform, costVisible: boolean): XmlEntryReformPreview {
+    return {
+      treatment: reform.rules.treatment, reason: reform.rules.reason, message: reform.rules.message, issuedOn: reform.issuedOn,
+      ...(costVisible ? { amountDue: { ...reform.amountDue }, totals: reformTotals(reform) } : {}),
+      reviews: reform.reviews.map(({ expectedCents, foundCents, ...rest }) => ({ ...rest, ...(costVisible && expectedCents !== undefined && foundCents !== undefined ? { expectedCents, foundCents } : {}) })),
+      pendingReviewIds: pendingReviews(reform).map((item) => item.id),
     };
   }
 
@@ -494,9 +578,11 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     const strange = choicesIn.find((choice) => !known.has(choice.xmlItem));
     if (strange) throw new PurchaseXmlError('PURCHASE_XML_CHOICE_INVALID', `O item ${strange.xmlItem} não existe nesta nota.`, { xmlItem: strange.xmlItem });
     // FIX-PEND-78 (CPC 16): o crédito recuperável pelo regime do estabelecimento que recebeu a nota (lido na leitura 1).
-    const creditRules = acquisitionCreditRules(document.acquisitionCredit ?? NO_ACQUISITION_CREDIT);
+    // FIX-CUSTO-2027: na nota de 2027 em diante, CBS, IBS e Imposto Seletivo por fora (null = nota de 2026).
+    const reform = prepareReform(document, parsed.items, parsed.header, parsed.reform, this.backend.now?.() ?? new Date());
+    const creditRules = acquisitionCreditRules(document.acquisitionCredit ?? NO_ACQUISITION_CREDIT, { reform2027: reform !== null });
     const credits = xmlItemCredits(parsed.items, creditRules);
-    const costs = xmlItemCosts(parsed.items, parsed.header, creditRules);
+    const costs = xmlItemCosts(parsed.items, parsed.header, creditRules, reform ? new Map([...reform.items].map(([itemNumber, item]) => [itemNumber, item.addedToCostCents])) : undefined);
 
     /* leitura 2: pedido, fornecedor, depósito, vínculos, catálogo, regras de lote e posição do estoque */
     const receipts = this.backend.receipts;
@@ -560,7 +646,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       const unmatched = parsed.items.filter((item) => !choices.has(item.itemNumber)).map((item) => item.itemNumber);
       const receiptId = xmlReceiptId(ctx.scope, document.id);
       const tracksLots = (productId: string) => rules.get(productId)?.tracksLots === true;
-      const lines = buildXmlLines(receiptId, parsed.items, costs, choices, tracksLots);
+      const lines = buildXmlLines(receiptId, parsed.items, costs, choices, tracksLots, reform?.items);
       const lotMissing = new Set(lines.filter((line) => {
         const rule = rules.get(line.productId);
         return rule?.tracksLots === true && (!line.lot || (rule.tracksExpiry && !line.lot.expiresOn));
@@ -578,13 +664,14 @@ export class PurchaseXmlEntryService<Tx = unknown> {
       const previewHash = xmlPreviewHash({
         receivedDocumentId: document.id, accessKey: document.accessKey, xmlSha256: document.xmlFile!.sha256, purchaseOrderId: order?.id ?? null,
         supplierPartyId: supplier.partyId, locationId: location.id, header: parsed.header, lines, unmatchedItems: unmatched, divergences,
+        ...(reform ? { reform: { treatment: reform.rules.treatment, amountDueCents: reform.amountDue.cents, amountDueSource: reform.amountDue.source, reviews: reform.reviews } } : {}),
       });
       const inReview = mode === 'preview' ? await this.manualReceiptsInReview(tx, ctx, document.id, order?.id ?? null) : { visible: [], hidden: 0 };
       // FIX-O14A (R3-M-02): lido na mesma transação da posição (falha fechada sem a porta: tudo oculto para quem não aprova).
       const blind = mode === 'preview' ? await purchaseBlindScope(tx, ctx, receipts.backend.blindCounts) : NO_BLIND_SCOPE;
       return {
         document, xmlSha256: document.xmlFile!.sha256, items: parsed.items, header: parsed.header, supplier, order, location, receiptId, suggestions, choices, lines,
-        unmatched, lotMissing, divergences, positions, previewHash, inReview, blind, creditRules, credits,
+        unmatched, lotMissing, divergences, positions, previewHash, inReview, blind, creditRules, credits, reform,
       };
     });
   }
@@ -601,12 +688,16 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     }
     const accepted = [...new Set((input.acceptedDivergenceIds ?? []).map((value) => uuidOf(value, 'Divergência aceita')))].sort();
     if (accepted.length > 0) this.assertAction(ctx, 'approve');
+    if (input.acceptedReviewIds !== undefined && (!Array.isArray(input.acceptedReviewIds) || input.acceptedReviewIds.length > 4000 || input.acceptedReviewIds.some((id) => typeof id !== 'string' || !REVIEW_ID.test(id)))) {
+      throw invalid('acceptedReviewIds: lista das conferências da nota marcadas na prévia.');
+    }
+    const acceptedReviews = [...new Set(input.acceptedReviewIds ?? [])].sort();
     const receivedDocumentId = uuidOf(input.receivedDocumentId, 'Nota recebida');
     const fingerprint = purchaseFingerprint({
       kind: 'purchase-xml-entry-confirm:v1', receivedDocumentId, locationId: uuidOf(input.locationId, 'Depósito'),
       purchaseOrderId: input.purchaseOrderId === undefined || input.purchaseOrderId === null ? null : uuidOf(input.purchaseOrderId, 'Pedido de compra'),
       choices: normalizeChoices(input.choices).map((choice) => ({ ...choice, orderLineId: choice.orderLineId === undefined ? '(sugestao)' : choice.orderLineId })),
-      previewHash: input.previewHash, accepted,
+      previewHash: input.previewHash, accepted, ...(acceptedReviews.length > 0 ? { acceptedReviews } : {}),
     });
 
     // Repetição (mesma chave e mesmo corpo) ou nota já entrada: decidido ANTES de preparar (nada é relido do armazenamento).
@@ -620,6 +711,14 @@ export class PurchaseXmlEntryService<Tx = unknown> {
     const prepared = await this.prepare(ctx, input, 'confirm');
     if (prepared.previewHash !== input.previewHash) throw new PurchaseXmlError('PURCHASE_XML_PREVIEW_STALE');
     if (prepared.unmatched.length > 0) throw new PurchaseXmlError('PURCHASE_XML_ITEM_UNMATCHED', undefined, { items: prepared.unmatched });
+    // FIX-CUSTO-2027: cada ponto de conferência da nota precisa do aceite explícito (nada é estimado nem ajustado sem a pessoa ver).
+    const pending = prepared.reform ? pendingReviews(prepared.reform) : [];
+    const strangeReview = acceptedReviews.find((id) => !pending.some((item) => item.id === id));
+    if (strangeReview) throw invalid('Uma das conferências marcadas não existe nesta nota. Abra a prévia de novo.', { reviewId: strangeReview });
+    const missing = pending.filter((item) => !acceptedReviews.includes(item.id));
+    if (missing.length > 0) {
+      throw new PurchaseXmlError('PURCHASE_XML_REVIEW_REQUIRED', undefined, { reviews: missing.map(({ id, code, xmlItem, message }) => ({ id, code, xmlItem, message })) });
+    }
 
     try {
       return await this.run(ctx.scope, async (tx) => {
@@ -636,6 +735,7 @@ export class PurchaseXmlEntryService<Tx = unknown> {
         const confirmed = await this.backend.receipts.enterFromXml(tx, ctx, {
           receiptId: prepared.receiptId, purchaseOrderId: prepared.order?.id ?? null, supplierPartyId: prepared.supplier.partyId, locationId: prepared.location.id,
           receivedFiscalDocumentId: document.id, notePayableDocumentId: document.payableDocumentId,
+          noteAmountDue: prepared.reform ? { ...prepared.reform.amountDue } : { source: 'vnf', cents: null },
           header: { freightCents: prepared.header.freightCents, insuranceCents: prepared.header.insuranceCents, otherCents: prepared.header.otherCents,
             discountCents: prepared.header.discountCents },
           lines: prepared.lines.map((line, index) => ({ ...asReceiptLine(line), lineNo: index + 1 })),
@@ -666,7 +766,10 @@ export class PurchaseXmlEntryService<Tx = unknown> {
             supplierPartyId: prepared.supplier.partyId, lines: prepared.lines.length, payableDocumentId: confirmed.receipt.payableDocumentId, savedLinks,
             // FIX-PEND-78 (CPC 16): o regime usado e o crédito abatido do custo ficam na trilha (o custo gravado já vem líquido).
             acquisitionCredit: { regime: prepared.creditRules.regime, reason: prepared.creditRules.reason, abates: { ...prepared.creditRules.abates },
-              recoverableCreditCents: enteringCreditCents(prepared) } } }, auditTx);
+              recoverableCreditCents: enteringCreditCents(prepared) },
+            // FIX-CUSTO-2027: o que a nota de 2027 cobrou, o que entrou no custo, o crédito a confirmar e o que a pessoa conferiu.
+            ...(prepared.reform ? { reform: { treatment: prepared.reform.rules.treatment, reason: prepared.reform.rules.reason, issuedOn: prepared.reform.issuedOn,
+              amountDueCents: prepared.reform.amountDue.cents, amountDueSource: prepared.reform.amountDue.source, ...reformTotals(prepared.reform), acceptedReviews } } : {}) } }, auditTx);
         for (const link of savedLinks) {
           await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.supplier_link.save', resource: 'purchase_supplier_product_links', recordId: prepared.supplier.partyId,
             summary: `Vínculo do item ${link.xmlItem} da nota salvo (versão ${link.version})`, after: { xmlItem: link.xmlItem, version: link.version } }, auditTx);
@@ -719,6 +822,7 @@ function asReceiptLine(line: XmlEntryLine): Omit<ReceiptLine, 'stockMovementId' 
     id: line.id, lineNo: 0, orderLineId: line.orderLineId, productId: line.productId, qtyMilli: line.qtyMilli, purchaseUnit: line.purchaseUnit,
     conversionFactor4: line.conversionFactor4, stockQtyMilli: line.stockQtyMilli, unitPriceCents: line.unitPriceCents, discountCents: line.discountCents,
     ipiCents: line.ipiCents, icmsStCents: line.icmsStCents, productCents: line.productCents, costCents: line.costCents, lot: line.lot, xmlItemNumber: line.xmlItemNumber,
+    ...(line.reform ? { reform: line.reform } : {}),
     stockMovementId: null, lotId: null,
   };
 }

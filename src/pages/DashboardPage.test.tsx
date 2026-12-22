@@ -124,6 +124,17 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     expect(screen.getByLabelText("Selecionar período global")).toBeInTheDocument();
   });
 
+  it("F6-L1: os títulos do dinheiro dizem 'Recebido', nunca 'Receita' (mesma palavra da I1; só texto, o cálculo não muda)", async () => {
+    state.allow = ["finance_receivables", "finance_payables"];
+    state.branch = "comercio";
+    renderPage();
+
+    expect(await screen.findByRole("heading", { name: "Recebido e fluxo de caixa" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Recebido e fluxo de caixa" })).toBeInTheDocument();
+    expect(screen.queryByText("Receita e fluxo de caixa")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Receita e fluxo de caixa" })).not.toBeInTheDocument();
+  });
+
   it("distinguishes partial data from a legitimate zero", async () => {
     state.result = summary("partial");
     renderPage();

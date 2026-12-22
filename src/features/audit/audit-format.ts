@@ -29,6 +29,7 @@ export const AUDIT_RESOURCE_LABELS: Readonly<Record<string, string>> = {
   session: "Sessão",
   auth: "Entrada no sistema",
   demo: "Dados de demonstração",
+  report_reconciliation: "Conferência dos relatórios",
 };
 
 const ACTION_LABELS: Readonly<Record<string, string>> = {
@@ -47,6 +48,8 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   "demo.load": "Carregou dados de demonstração",
   "demo.remove": "Removeu os dados de demonstração",
   "audit.export": "Exportou a auditoria",
+  "reports.reconciliation.ok": "Conferiu os relatórios",
+  "reports.reconciliation.divergent": "Achou um relatório que não bate com a fonte",
 };
 
 const FIELD_LABELS: Readonly<Record<string, string>> = {

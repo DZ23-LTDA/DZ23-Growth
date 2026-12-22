@@ -40,6 +40,8 @@ describe("Biblioteca de relatórios por ramo (DEC-63)", () => {
     renderWithProviders(<ReportLibrary onOpen={() => undefined} />);
     await screen.findByText(presentes[0]!);
     for (const title of presentes) expect(screen.getAllByText(title).length).toBeGreaterThan(0);
+    // Tudo o que o servidor listou aparece (não só os exemplos).
+    for (const { title } of lista) expect(screen.getAllByText(title).length, title).toBeGreaterThan(0);
     for (const title of ausentes) expect(screen.queryByText(title)).toBeNull();
   });
 

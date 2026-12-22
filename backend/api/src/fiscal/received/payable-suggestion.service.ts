@@ -1,3 +1,4 @@
+import { issuedMonthOfAccessKey, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
 import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { toCents } from '../../../../shared/src/money.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
@@ -6,7 +7,9 @@ import { FinanceLedgerService, financeDocumentIdFor } from '../../finance/ledger
 import { CTE_XML_ROOTS, NFE_XML_ROOTS, NFSE_XML_ROOTS, tryParseFiscalXmlTree } from '../archive/xml-inspector.js';
 import { generatesFinancialEffect } from '../issuance/financial-effects.js';
 import { isOpenManualReceiptDbError } from '../../purchases/payables/open-manual-receipts.js';
+import { readNoteAmountDue } from './reform-xml.js';
 
+import type { NoteAmountDue } from '../../../../shared/src/acquisition-reform.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
@@ -31,6 +34,8 @@ import type { FinanceLedgerServiceDeps } from '../../finance/ledger/ledger.servi
  * - FIX-O8: duplicatas do XML que somam diferente do total da nota só viram conta com `acceptTotalMismatch: true` (senão 422
  *   `PAYABLE_TOTAL_MISMATCH` com `noteTotalCents` e `payableTotalCents`); a trilha guarda o total da nota, o lançado e quem
  *   aceitou. Parcelas informadas que somam o total da nota não precisam de aceite.
+ * - FIX-CUSTO-2027 (R-F6-35): na NF-e emitida de 01/01/2027 em diante o total da nota é o valor DEVIDO (`vNFTot`, ou vNF + CBS + IBS +
+ *   Imposto Seletivo calculado, com aviso), nunca o vNF. Sem o XML para ler → 409 `FISCAL_RECEIVED_PAYABLE_TOTAL_UNAVAILABLE`.
  * Trilha `fiscal_received.payable.create` e a da F3 (`finance.document.create`) na MESMA transação.
  */
 
@@ -51,6 +56,8 @@ export interface ReceivedPayableSource {
   environment: string;
   /** Fuso do estabelecimento destinatário (data da emissão); sem ele, America/Sao_Paulo. */
   timeZone?: string;
+  /** FIX-CUSTO-2027: valor devido gravado na captura; ausente/null = não lido. */
+  amountDue?: NoteAmountDue | null;
 }
 
 export interface ReceivedDdaCandidate { id: string; amountCents: number; dueDate: string; beneficiaryName: string }
@@ -133,6 +140,11 @@ const ERRORS = {
   FISCAL_RECEIVED_PAYABLE_HOMOLOGATION: {
     status: 409,
     message: 'Nota de homologação (teste junto à SEFAZ, sem valor fiscal) não vira conta a pagar. Lance a conta pela nota de produção ou à mão em Contas a pagar.',
+  },
+  FISCAL_RECEIVED_PAYABLE_TOTAL_UNAVAILABLE: {
+    status: 409,
+    message: 'Esta nota é de 2027 em diante e o valor com CBS e IBS não foi lido do XML. Lançar pelo valor da lista deixaria a conta menor que a cobrança. '
+      + 'Baixe o XML completo da nota e tente de novo.',
   },
   FISCAL_RECEIVED_PAYABLE_INVALID: { status: 422, message: 'Dados da conta a pagar inválidos: confira a categoria, os vencimentos e se as parcelas somam o valor da nota.' },
   FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT: {
@@ -218,6 +230,17 @@ function issueDate(source: ReceivedPayableSource): string | null {
   return businessDateOf(new Date(parsed), isBusinessTimeZone(source.timeZone) ? source.timeZone : DEFAULT_BUSINESS_TIME_ZONE);
 }
 
+/** FIX-CUSTO-2027: o total que a conta usa. `source` null = nota de 2026 ou outro modelo (o total da nota, como sempre); `cents` null = não dá para saber. */
+type NoteTotal = { cents: number | null; source: 'vnftot' | 'calculado' | null };
+
+function noteTotalOf(received: ReceivedPayableSource, xml: Uint8Array | null, competenceDate: string): NoteTotal {
+  if (received.model !== 'nfe') return { cents: received.totalCents, source: null };
+  const date = issueDate(received) ?? issuedMonthOfAccessKey(received.accessKey) ?? competenceDate;
+  const due = (xml ? readNoteAmountDue(xml, date) : null) ?? received.amountDue ?? null;
+  if (due) return due.source === 'vnf' ? { cents: received.totalCents, source: null } : { cents: due.cents, source: due.source };
+  return { cents: usesReformCost(date) ? null : received.totalCents, source: null };
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const BLOCKED_MANIFESTATIONS = new Set(['desconhecimento', 'nao_realizada']);
 const invalid = (message: string) => new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_INVALID', undefined, message);
@@ -245,7 +268,7 @@ export class ReceivedPayableService<Tx = unknown> {
     const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
     return this.deps.backend.transaction(scope, async (tx) => {
       const received = await this.received(tx, scope, receivedId, false);
-      return this.suggestion(tx, scope, received);
+      return (await this.suggestion(tx, scope, received)).suggestion;
     });
   }
 
@@ -264,13 +287,14 @@ export class ReceivedPayableService<Tx = unknown> {
       if (openWithPayable > 0 && !received.payableDocumentId) {
         throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT', { openManualReceipts: openWithPayable, linkScreen: '/dashboard/compras?aba=notas' });
       }
-      const noteTotalCents = received.totalCents;
       const ledgerKey = `fiscal-recebida:${received.id}:${input.idempotencyKey}`;
       const expectedId = financeDocumentIdFor(scope, ledgerKey);
       if (received.payableDocumentId && received.payableDocumentId !== expectedId) {
         throw new ReceivedPayableError('PAYABLE_ALREADY_CREATED', { payableDocumentId: received.payableDocumentId });
       }
-      const suggestion = await this.suggestion(tx, scope, received);
+      const { suggestion, noteTotal } = await this.suggestion(tx, scope, received);
+      const noteTotalCents = noteTotal.cents;
+      if (noteTotalCents === null || noteTotalCents <= 0) throw new ReceivedPayableError('FISCAL_RECEIVED_PAYABLE_TOTAL_UNAVAILABLE', { receivedId: received.id });
       const installments = input.installments ?? suggestion.installments.map((row) => ({ dueDate: row.dueDate, amountCents: row.amountCents }));
       const total = installments.reduce((sum, row) => sum + row.amountCents, 0);
       // Vale o total da nota; a soma das duplicatas do XML (quando difere dele) só com o aceite explícito da pessoa.
@@ -289,7 +313,8 @@ export class ReceivedPayableService<Tx = unknown> {
         direction: 'pagar', partyId, description: `Nota recebida ${received.model === 'cte' ? 'CT-e' : received.model === 'nfe' ? 'NF-e' : 'NFS-e'} de ${suggestion.supplier.name}`.slice(0, 300),
         ...(suggestion.documentNumber ? { documentNumber: suggestion.documentNumber } : {}), competenceDate: suggestion.competenceDate, origin: 'nota_recebida',
         originRef: received.id, ownerId: ctx.actorId, allocations: [{ categoryId: input.categoryId, ...(input.costCenterId ? { costCenterId: input.costCenterId } : {}), amountCents: total }],
-        installments, idempotencyKey: ledgerKey, notes: `Chave de acesso ${received.accessKey}`,
+        installments, idempotencyKey: ledgerKey,
+        notes: `Chave de acesso ${received.accessKey}${noteTotal.source === 'calculado' ? '; valor calculado (a nota não traz o total com CBS e IBS): confira com o boleto ou a fatura' : ''}`,
       });
       if (!view.replayed) {
         if (!(await backend.received.setPayable(tx, scope, received.id, view.document.id, ctx.actorId))) {
@@ -298,7 +323,7 @@ export class ReceivedPayableService<Tx = unknown> {
         await ctx.audit({ action: RECEIVED_PAYABLE_ACTION, resource: 'fiscal_received', recordId: received.id, scope,
           summary: `Nota recebida lançada como conta a pagar (${view.installments.length} parcela(s))`,
           after: { payableDocumentId: view.document.id, totalCents: total, noteTotalCents, totalMismatch, installments: view.installments.length, supplierCreated: created,
-            source: suggestion.source } },
+            source: suggestion.source, ...(noteTotal.source ? { amountDueSource: noteTotal.source } : {}) } },
         backend.auditTransaction(tx));
       }
       return {
@@ -323,11 +348,18 @@ export class ReceivedPayableService<Tx = unknown> {
     return row;
   }
 
-  private async suggestion(tx: Tx, scope: PayableScope, received: ReceivedPayableSource): Promise<PayableSuggestion> {
+  private async suggestion(tx: Tx, scope: PayableScope, received: ReceivedPayableSource): Promise<{ suggestion: PayableSuggestion; noteTotal: NoteTotal }> {
     const warnings: string[] = [];
     const competenceDate = issueDate(received) ?? businessDateOf(this.deps.now?.() ?? new Date(), DEFAULT_BUSINESS_TIME_ZONE);
     const xml = await this.deps.backend.xml.read(tx, scope, received.id);
     const parsed = xml ? readPayableInstallments(xml) : { installments: [], valid: true };
+    const noteTotal = noteTotalOf(received, xml, competenceDate);
+    if (noteTotal.cents === null && received.totalCents !== null) {
+      warnings.push('Nota de 2027 em diante: o valor com CBS e IBS não foi lido do XML. A conta só pode ser lançada depois que o XML completo for baixado.');
+    }
+    if (noteTotal.source === 'calculado') {
+      warnings.push('A nota não traz o total com CBS e IBS: o valor foi calculado (valor da nota mais CBS, IBS e Imposto Seletivo). Confira com o boleto ou a fatura.');
+    }
     if (!xml) warnings.push('O XML completo ainda não foi guardado: a sugestão usa uma parcela pelo valor da nota.');
     if (!parsed.valid) warnings.push('As duplicatas do XML estão fora do leiaute: a sugestão usa uma parcela pelo valor da nota.');
     if (!generatesFinancialEffect(received.environment)) warnings.push('Nota de homologação (teste, sem valor fiscal): ela não vira conta a pagar.');
@@ -335,10 +367,11 @@ export class ReceivedPayableService<Tx = unknown> {
       warnings.push('Este fornecedor tem recebimento lançado à mão, sem nota, que já gerou conta a pagar: ligue a nota a ele em Compras → Notas para dar entrada em vez de lançar outra conta.');
     }
     const fromXml = parsed.valid && parsed.installments.length > 0;
-    const installments = fromXml ? parsed.installments : [{ number: '1', dueDate: competenceDate, amountCents: received.totalCents ?? 0 }];
+    const unavailable = noteTotal.cents === null && received.totalCents !== null;
+    const installments = fromXml ? parsed.installments : unavailable ? [] : [{ number: '1', dueDate: competenceDate, amountCents: noteTotal.cents ?? 0 }];
     const totalCents = installments.reduce((sum, row) => sum + row.amountCents, 0);
-    if (fromXml && received.totalCents !== null && totalCents !== received.totalCents) {
-      warnings.push(`As duplicatas do XML somam ${totalCents} centavos e a nota vale ${received.totalCents}: confira descontos e retenções na fatura. `
+    if (fromXml && noteTotal.cents !== null && totalCents !== noteTotal.cents) {
+      warnings.push(`As duplicatas do XML somam ${totalCents} centavos e a nota vale ${noteTotal.cents}: confira descontos e retenções na fatura. `
         + 'Para lançar pelas duplicatas, confirme a divergência.');
     }
     const supplier = await this.deps.backend.suppliers.findByDocument(tx, scope, received.issuerCnpj);
@@ -349,10 +382,10 @@ export class ReceivedPayableService<Tx = unknown> {
       if (installment) return [{ ...boleto, matches: 'parcela' as const, installmentNumber: installment.number }];
       return boleto.amountCents === totalCents ? [{ ...boleto, matches: 'total' as const, installmentNumber: null }] : [];
     });
-    return {
+    return { noteTotal, suggestion: {
       receivedId: received.id, payableDocumentId: received.payableDocumentId, totalCents, competenceDate, documentNumber: numberFromKey(received.model, received.accessKey),
       source: fromXml ? 'xml' : 'total', installments, supplier: { document: received.issuerCnpj, name: supplier?.name ?? name, partyId: supplier?.id ?? null, willCreate: !supplier },
       ddaMatches, warnings,
-    };
+    } };
   }
 }

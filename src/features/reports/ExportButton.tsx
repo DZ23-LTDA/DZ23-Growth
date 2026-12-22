@@ -9,7 +9,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { EXPORT_FORMATS, exportFileName, exportLibraryReport, type ExportFormat, type Period, type ReportQuery } from "./api";
-import { exportErrorMessage, exportFilters, exportsKeys, isTooLargeForNow, requestReportExport, saveBlobAs } from "./api-exports";
+import { exportErrorMessage, exportFilters, exportsKeys, isKeyTaken, isTooLargeForNow, requestReportExport, saveBlobAs } from "./api-exports";
 import { useReportsCompanyId } from "./hooks";
 
 export interface ExportButtonProps {
@@ -26,7 +26,9 @@ export interface ExportButtonProps {
  * F6-F3 (REQ-F6-016, R-F6-18) — exportar um relatório pelo SERVIDOR. Os botões vêm da lista de formatos (`EXPORT_FORMATS`: o PDF
  * entra com uma linha na lista) e só aparecem para quem tem "relatórios: ver". Até 5.000 linhas o arquivo desce na hora; acima
  * disso o servidor responde que é grande demais, e a tela faz o pedido em segundo plano (idempotente: a mesma chave devolve o mesmo
- * pedido) e manda acompanhar na aba Exportações. Nada é calculado aqui.
+ * pedido) e manda acompanhar na aba Exportações. A chave só vale enquanto o pedido está na fila: se o servidor devolve um pedido já
+ * encerrado (falhou, venceu ou já ficou pronto) ou diz que ela é de outro período, a tela pede de novo com chave nova (FIX-F6-W5: antes
+ * dizia "Vamos gerar" e nada era gerado). Nada é calculado aqui.
  */
 export function ExportButton({ reportKey, query, period, disabled = false }: ExportButtonProps) {
   const { can } = useAccess();
@@ -37,6 +39,18 @@ export function ExportButton({ reportKey, query, period, disabled = false }: Exp
   const [queued, setQueued] = useState(false);
 
   if (!can("reports", "view")) return null;
+
+  const requestInBackground = async (format: ExportFormat) => {
+    const request = () => requestReportExport({ reportKey, format, query, idempotencyKey: keeper.current.keyFor(`${reportKey}|${format}|${JSON.stringify(exportFilters(query))}`) });
+    try {
+      const { export: found, replayed } = await request();
+      if (!replayed || found.status === "pendente" || found.status === "gerando") return;
+    } catch (error) {
+      if (!isKeyTaken(error)) throw error;
+    }
+    keeper.current.reset();
+    await request();
+  };
 
   const runExport = async (format: ExportFormat) => {
     if (!period) return;
@@ -50,8 +64,7 @@ export function ExportButton({ reportKey, query, period, disabled = false }: Exp
         toast.error(exportErrorMessage(error));
       } else {
         try {
-          const key = keeper.current.keyFor(`${reportKey}|${format}|${JSON.stringify(exportFilters(query))}`);
-          await requestReportExport({ reportKey, format, query, idempotencyKey: key });
+          await requestInBackground(format);
           setQueued(true);
           void queryClient.invalidateQueries({ queryKey: exportsKeys.list(companyId) });
         } catch (requestError) {

@@ -18,6 +18,7 @@ import {
 } from './receipt-math.js';
 import { PurchaseReceiptError } from './receipt.errors.js';
 
+import type { NoteAmountDue } from '../../../../shared/src/acquisition-reform.js';
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { PurchaseOrderRecord } from '../orders/order.types.js';
@@ -498,7 +499,7 @@ export class PurchaseReceiptService<Tx = unknown> {
    * sem ela, a porta da C4 (se ligada) decide.
    */
   private async finishConfirm(tx: Tx, ctx: PurchaseActorContext, before: ReceiptRecord, accepted: string[], key: string, confirmFingerprint: string,
-    notePayableDocumentId: string | null): Promise<ReceiptConfirmResult> {
+    notePayableDocumentId: string | null, noteAmountDue?: NoteAmountDue): Promise<ReceiptConfirmResult> {
     /* T2–T5 — o razão (uma chamada; lote novo e saldos travados pelo próprio post) */
     const requests: StockMovementRequest[] = before.lines.map((line) => ({
       kind: 'purchase_receipt', productId: line.productId, locationId: before.locationId, lotId: null,
@@ -561,6 +562,7 @@ export class PurchaseReceiptService<Tx = unknown> {
     const confirmedFor = (): ConfirmedReceipt => ({
       ...toView(confirmed), purchaseOrderNumber: order?.number ?? null,
       paymentTerms: order ? order.paymentTerms.installments.map((item) => ({ days: item.days, percentPpm: item.percentPpm })) : null,
+      ...(noteAmountDue ? { noteAmountDue } : {}),
     });
     if (notePayableDocumentId !== null) {
       // F5-C3 (decisão 7): a nota recebida já virou conta (tela da F4) — o recebimento reaproveita a conta; nada é criado.
@@ -678,7 +680,7 @@ export class PurchaseReceiptService<Tx = unknown> {
     await ctx.audit({ scope: scopeOf(ctx.scope), action: 'purchases.receipt.create', resource: 'purchase_receipts', recordId: record.id,
       summary: `Recebimento de compra iniciado pela entrada por XML da nota recebida${draft.purchaseOrderId ? ', a partir do pedido' : ', sem pedido'}`,
       after: { ...auditState(conferred), source: 'xml', receivedFiscalDocumentId: draft.receivedFiscalDocumentId } }, auditTx);
-    return this.finishConfirm(tx, ctx, conferred, accepted, key, draft.confirmFingerprint, draft.notePayableDocumentId);
+    return this.finishConfirm(tx, ctx, conferred, accepted, key, draft.confirmFingerprint, draft.notePayableDocumentId, draft.noteAmountDue);
   }
 
   /**

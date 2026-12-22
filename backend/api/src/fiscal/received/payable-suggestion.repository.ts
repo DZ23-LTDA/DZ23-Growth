@@ -6,6 +6,7 @@ import { PostgresFinancePartyReader } from '../../finance/ledger/ledger.service.
 import { DrizzleFinanceSetupRepository } from '../../finance/setup/index.js';
 import { PostgresOpenManualReceiptStore } from '../../purchases/payables/open-manual-receipts.js';
 import { centsFromDb } from '../db-cents.js';
+import { receivedAmountDueFrom } from './received.repository.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { InMemoryFinanceLedgerRepository } from '../../finance/ledger/index.js';
@@ -30,7 +31,8 @@ export interface ReceivedPayableStorage {
 }
 
 type ReceivedDb = { id: string; model: ReceivedPayableSource['model']; access_key: string; issuer_cnpj: string; issuer_name: string | null; total_cents: string | number | null;
-  issued_at: string | Date | null; provider_status: string; manifestation_status: string; payable_document_id: string | null; environment: string; time_zone: string | null };
+  issued_at: string | Date | null; provider_status: string; manifestation_status: string; payable_document_id: string | null; environment: string; time_zone: string | null;
+  amount_due_source: string | null; amount_due_cents: string | number | null };
 
 function documentKind(document: string): 'cpf' | 'cnpj' {
   return document.length === 11 ? 'cpf' : 'cnpj';
@@ -47,7 +49,7 @@ export function postgresReceivedPayableBackend(database: DatabaseService, storag
       async find(tx, scope, id, options = {}) {
         if (!UUID.test(id)) return null;
         const result = await tx.execute(sql`SELECT r.id::text AS id, r.model, r.access_key, r.issuer_cnpj, r.issuer_name, r.total_cents, r.issued_at, r.provider_status,
-            r.manifestation_status, r.payable_document_id::text AS payable_document_id, r.environment, e.time_zone
+            r.manifestation_status, r.payable_document_id::text AS payable_document_id, r.environment, e.time_zone, r.amount_due_source, r.amount_due_cents
           FROM public.fiscal_received_documents AS r
           LEFT JOIN public.company_establishments AS e ON e.tenant_id = r.tenant_key AND e.company_id = r.company_key AND e.id = r.establishment_id
           WHERE r.tenant_id = ${scope.tenantId}::uuid AND r.company_id = ${scope.companyId}::uuid AND r.id = ${id}::uuid
@@ -59,7 +61,7 @@ export function postgresReceivedPayableBackend(database: DatabaseService, storag
           totalCents: row.total_cents === null ? null : centsFromDb(row.total_cents, 'recebidas.total_cents'),
           issuedAt: row.issued_at === null ? null : row.issued_at instanceof Date ? row.issued_at.toISOString() : new Date(row.issued_at).toISOString(),
           providerStatus: row.provider_status, manifestationStatus: row.manifestation_status, payableDocumentId: row.payable_document_id, environment: row.environment,
-          ...(row.time_zone ? { timeZone: row.time_zone } : {}),
+          ...(row.time_zone ? { timeZone: row.time_zone } : {}), amountDue: receivedAmountDueFrom(row.amount_due_source, row.amount_due_cents),
         };
       },
       async setPayable(tx, scope, id, financeDocumentId, actorId) {

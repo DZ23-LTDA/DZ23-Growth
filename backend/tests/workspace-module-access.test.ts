@@ -53,6 +53,14 @@ describe('native module access boundary', () => {
     expect(requireFeature).toHaveBeenCalledWith({ ...scope, featureKey: 'modules.premium' });
   });
 
+  it('JUNCAO-W6: o estado do módulo é lido só por inquilino e empresa, mesmo que quem chama mande um escopo maior (o dos relatórios traz businessUnitIds: "all")', async () => {
+    const listAll = vi.fn(async () => []);
+    const access = new WorkspaceModuleAccessService({ list: vi.fn(), listAll });
+    const reportScope = { tenantId: 'tenant-a', companyId: 'company-b', actorId: 'dono-1', businessUnitIds: 'all', timeZone: 'America/Rio_Branco' };
+    await expect(access.assertEnabled(reportScope, 'inventory', { requireExternalReadiness: false })).resolves.toBeUndefined();
+    expect(listAll.mock.calls).toEqual([[{ tenantId: 'tenant-a', companyId: 'company-b', resource: 'modules' }]]);
+  });
+
   it('does not invent a premium feature for an installed free module', async () => {
     const records = [{ id: 'inventory-state', recordType: 'module_state', moduleId: 'inventory', enabled: true }];
     const requireFeature = vi.fn();

@@ -218,6 +218,12 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
     expect(screen.queryByRole("button", { name: "Novo envio" })).toBeNull();
   });
 
+  it("FIX-F6-W5: perdeu o acesso no meio (403) → a tela mostra o motivo do servidor, não 'algo deu errado do nosso lado'", async () => {
+    fns.listSchedules.mockRejectedValueOnce(new ApiError({ code: "forbidden", httpStatus: 403, message: "O seu perfil não vê relatórios. Peça acesso a quem administra a empresa." }));
+    renderReports(<SchedulesList />);
+    expect(await screen.findByText("Não foi possível carregar os envios agendados")).toBeInTheDocument();
+    expect(screen.getByText("O seu perfil não vê relatórios. Peça acesso a quem administra a empresa.")).toBeInTheDocument();
+  });
   it("erro ao ler os envios: mensagem com 'Tentar de novo', nunca lista vazia", async () => {
     fns.listSchedules.mockRejectedValueOnce(new ApiError({ code: "server", httpStatus: 500, message: "falhou" }));
     renderReports(<SchedulesList />);

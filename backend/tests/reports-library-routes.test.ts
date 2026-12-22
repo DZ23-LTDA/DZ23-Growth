@@ -148,8 +148,9 @@ describe('F6-B2: fragmento de acesso e lista da biblioteca', () => {
     expect(reportsLibraryRouteAccess.routes[`GET ${METRICS}/:key`]).toMatchObject({ kind: 'profile', probe: 'record', checks: [['reports', 'view']] });
   });
 
-  it('a biblioteca real só tem os relatórios da Parte C que entraram pelas junções (W2: compras; W3: cmv, contratos, DRE, fluxo, vendas, estoque; W4: indicadores; W5: movimentações de estoque) e a lista de teste passa na conferência', async () => {
-    expect(REPORTS_LIBRARY.map((report) => report.key)).toEqual(['compras', 'cmv', 'contratos', 'dre_gerencial', 'fluxo_caixa', 'vendas', 'estoque', 'movimentacoes_estoque', 'indicadores']);
+  it('a biblioteca real só tem os relatórios da Parte C que entraram pelas junções (W2: compras; W3: cmv, contratos, DRE, fluxo, vendas, estoque; W4: indicadores; W5: movimentações de estoque; FIX-L1: o resumo e as listas da página antiga) e a lista de teste passa na conferência', async () => {
+    expect(REPORTS_LIBRARY.map((report) => report.key)).toEqual(['compras', 'cmv', 'contratos', 'dre_gerencial', 'fluxo_caixa', 'vendas', 'estoque', 'movimentacoes_estoque', 'indicadores',
+      'resumo_operacional', 'contas_do_periodo', 'oportunidades', 'tarefas', 'catalogo_itens', 'atendimentos', 'vendas_do_caixa']);
     expect(Object.isFrozen(REPORTS_LIBRARY)).toBe(true);
     const { app } = await buildFixture();
     await expect(registerReportsLibraryRoutes(app, { reports: [REPORTS[0]!, REPORTS[0]!] })).rejects.toThrow('REPORT_LIBRARY_DUPLICATE');

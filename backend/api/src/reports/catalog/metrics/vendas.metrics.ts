@@ -17,7 +17,7 @@ import type { MetricDefinition } from '../../../../../shared/src/report-metric.t
 const REVEALED_BY: MetricDefinition['revealedBy'] = [{ resource: 'sales', action: 'view' }, { resource: 'pos', action: 'view' }];
 
 const CHANNELS = 'Canal Vendas: vendas confirmadas de Vendas pela data de emissão, sem as vendas do PDV espelhadas (origem pdv). '
-  + 'Canal PDV: vendas concluídas do caixa (PDV v2) pelo dia da venda em Brasília (regra do relatório do caixa). '
+  + 'Canal PDV: vendas concluídas do caixa (PDV v2) pelo dia da venda no fuso da empresa (regra do relatório do caixa). '
   + 'A venda do PDV espelhada em Vendas conta UMA vez, no canal PDV.';
 const NO_UNIT = 'Vendas de Vendas não têm unidade de negócio (somam a empresa inteira); as do caixa respeitam a unidade de quem vê (sem unidade sempre; com unidade, só as suas; o dono vê todas).';
 const ACCESS = 'Respeita o "só os seus" de cada canal (Vendas: o dono da venda; caixa: quem abriu o turno). Sem acesso ao caixa (pos.view), o canal PDV fica restrito e o total é só do canal Vendas.';

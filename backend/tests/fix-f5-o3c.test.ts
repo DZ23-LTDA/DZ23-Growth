@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { InMemoryStockLedgerRepository, InventoryLedgerError, StockLedgerService, saoPauloEndOfDay } from '../api/src/inventory/ledger/index.js';
+import { InMemoryStockLedgerRepository, InventoryLedgerError, StockLedgerService, businessEndOfDay } from '../api/src/inventory/ledger/index.js';
 import { InMemoryLotRepository, LotService } from '../api/src/inventory/lots/index.js';
 import { InMemorySalesInventoryReads, SalesInventoryAdapter } from '../api/src/inventory/sales-inventory.adapter.js';
 import { containsCardNumber, isCardNumber } from '../api/src/pos/tef/card-terminal.port.js';
@@ -89,7 +89,7 @@ describe('M1/B1/B2: detector de número de cartão — janelas na corrente, espa
  * B4 — fim do dia em America/Sao_Paulo
  * ---------------------------------------------------------------------------------------------- */
 
-describe('B4: saoPauloEndOfDay nas viradas de ano, no 29/02 e no horário de verão antigo', () => {
+describe('B4: fim do dia em America/Sao_Paulo nas viradas de ano, no 29/02 e no horário de verão antigo', () => {
   it.each([
     ['2026-12-31', '2027-01-01T03:00:00.000Z'],
     ['2028-02-29', '2028-03-01T03:00:00.000Z'],
@@ -101,13 +101,13 @@ describe('B4: saoPauloEndOfDay nas viradas de ano, no 29/02 e no horário de ver
     // 2019: o horário de verão terminou à 0h de 17/02 (relógio voltou para 23h de 16/02): o dia 16/02 tem 25 horas.
     ['2019-02-16', '2019-02-17T03:00:00.000Z'],
   ])('%s termina em %s', (date, expected) => {
-    expect(saoPauloEndOfDay(date)).toBe(expected);
+    expect(businessEndOfDay(date, 'America/Sao_Paulo')).toBe(expected);
   });
 
   it('data que não existe (29/02 de ano comum) ou fora do formato → INVENTORY_REQUEST_INVALID', () => {
     for (const date of ['2027-02-29', '2026-13-01', '13/12/2026']) {
-      expect(() => saoPauloEndOfDay(date), date).toThrow(InventoryLedgerError);
-      expect((() => { try { saoPauloEndOfDay(date); return null; } catch (error) { return (error as InventoryLedgerError).code; } })(), date).toBe('INVENTORY_REQUEST_INVALID');
+      expect(() => businessEndOfDay(date, 'America/Sao_Paulo'), date).toThrow(InventoryLedgerError);
+      expect((() => { try { businessEndOfDay(date, 'America/Sao_Paulo'); return null; } catch (error) { return (error as InventoryLedgerError).code; } })(), date).toBe('INVENTORY_REQUEST_INVALID');
     }
   });
 });

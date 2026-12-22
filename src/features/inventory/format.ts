@@ -82,11 +82,6 @@ export function formatDateTimeBR(iso: string | null | undefined): string {
   return `${pick("day")}/${pick("month")}/${pick("year")} ${pick("hour")}:${pick("minute")}`;
 }
 
-/** Hoje (AAAA-MM-DD) no fuso de São Paulo: a data de negócio da empresa. */
-export function todayInSaoPaulo(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: SAO_PAULO, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-}
-
 function parseDay(day: string): number {
   const [year, month, date] = day.split("-").map(Number) as [number, number, number];
   return Date.UTC(year, month - 1, date);

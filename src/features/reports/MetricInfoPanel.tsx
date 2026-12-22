@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/http/ApiError";
 
 import type { MetricBasis, MetricDefinition } from "./api";
-import { useMetricDefinition } from "./hooks";
+import { useMetricCatalog, useMetricDefinition } from "./hooks";
 
 /** Base de período por extenso (o que o número mede): GOAL §9, faturamento, receita, recebido e saldo não são sinônimos. */
 export const BASIS_TEXT: Readonly<Record<MetricBasis, string>> = {
@@ -33,6 +33,18 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** As partes de uma métrica composta pelo nome do catálogo; a que o perfil não revela fica com a chave (melhor que sumir). */
+function MetricComponents({ components }: { components: NonNullable<MetricDefinition["components"]> }) {
+  const labels = new Map((useMetricCatalog().data ?? []).map((metric) => [metric.key, metric.label] as const));
+  return (
+    <ul className="list-disc space-y-0.5 pl-5">
+      {components.map((component) => (
+        <li key={`${component.metricKey}-${component.basis}`}>{`${labels.get(component.metricKey) ?? component.metricKey}: ${BASIS_TEXT[component.basis]}`}</li>
+      ))}
+    </ul>
+  );
+}
+
 function MetricInfoBody({ metric }: { metric: MetricDefinition }) {
   const bases = metric.allowedBases && metric.allowedBases.length > 1 ? metric.allowedBases : null;
   return (
@@ -52,13 +64,7 @@ function MetricInfoBody({ metric }: { metric: MetricDefinition }) {
       </Section>
       <Section title="Período">
         <p>{BASIS_TEXT[metric.basis]}</p>
-        {metric.components && metric.components.length > 0 ? (
-          <ul className="list-disc space-y-0.5 pl-5">
-            {metric.components.map((component) => (
-              <li key={`${component.metricKey}-${component.basis}`}>{component.metricKey}: {BASIS_TEXT[component.basis]}</li>
-            ))}
-          </ul>
-        ) : null}
+        {metric.components && metric.components.length > 0 ? <MetricComponents components={metric.components} /> : null}
         {bases ? <p>O relatório informa a base usada. Bases possíveis: {bases.join(", ")}.</p> : null}
       </Section>
       <Section title="Atualização">

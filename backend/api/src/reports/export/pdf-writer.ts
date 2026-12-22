@@ -16,6 +16,7 @@
  */
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 
+import { extraReportTotal } from '../../../../shared/src/report-totals.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { bpToPercentString, centsToDecimalString, dateToBrString, normalizeCell, qtyMilliToDecimalString, ReportExportError } from './cells.js';
 
@@ -137,23 +138,6 @@ const KIND_OF_UNIT: Readonly<Record<MetricUnit, ExportColumnKind>> = {
   centavos: 'centavos', milesimos: 'milesimos', contagem: 'inteiro', pontos_base: 'pontos_base', dias: 'dias',
 };
 
-/** Totais dos relatórios da biblioteca que não são coluna nem métrica do catálogo. */
-const EXTRA_TOTALS: ReadonlyMap<string, Pick<PdfTotal, 'label' | 'kind'>> = new Map([
-  ['ticketMedioCents', { label: 'Ticket médio', kind: 'centavos' }],
-  ['faturamentoVendasCents', { label: 'Faturamento (canal vendas)', kind: 'centavos' }],
-  ['vendasVendas', { label: 'Quantidade de vendas (canal vendas)', kind: 'inteiro' }],
-  ['faturamentoPdvCents', { label: 'Faturamento (canal PDV)', kind: 'centavos' }],
-  ['vendasPdv', { label: 'Quantidade de vendas (canal PDV)', kind: 'inteiro' }],
-  ['estoqueQuantidadeMilli', { label: 'Quantidade em estoque', kind: 'milesimos' }],
-  ['estoqueValorCents', { label: 'Valor do estoque', kind: 'centavos' }],
-]);
-
-function kindOfKey(key: string): ExportColumnKind {
-  if (key.endsWith('Cents')) return 'centavos';
-  if (key.endsWith('Milli')) return 'milesimos';
-  return key.endsWith('Bp') ? 'pontos_base' : 'inteiro';
-}
-
 function totalsOf(doc: ExportDocument, totals: Readonly<Record<string, number | null>>): PdfTotal[] {
   // Indicadores: cada linha já É o total do indicador; repetir a lista embaixo só duplicaria os números.
   if (doc.reportKey === 'indicadores') return [];
@@ -162,9 +146,7 @@ function totalsOf(doc: ExportDocument, totals: Readonly<Record<string, number | 
     if (column) return { key, label: column.label, kind: column.kind, value };
     const metric = METRICS.get(key);
     if (metric) return { key, label: metric.label, kind: KIND_OF_UNIT[metric.unit], value };
-    const extra = EXTRA_TOTALS.get(key);
-    // Total novo sem rótulo: aparece com a chave (melhor um rótulo técnico do que esconder um número do relatório).
-    return { key, label: extra?.label ?? key, kind: extra?.kind ?? kindOfKey(key), value };
+    return { key, ...extraReportTotal(key), value };
   });
 }
 

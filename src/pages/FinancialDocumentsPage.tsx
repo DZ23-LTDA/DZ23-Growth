@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   FileText,
@@ -62,7 +62,8 @@ import {
 } from "@/stores/financialDocumentsStore";
 import { formatBRL } from "@/lib/credit-calculations";
 import { downloadFinancialDocumentPdf } from "@/services/financial-document-pdf.service";
-import { hojeLocal } from "@/lib/date-br";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay, type BusinessDay } from "@/hooks/useBusinessDay";
 
 const TYPES: FinancialDocumentType[] = [
   "recibo",
@@ -72,8 +73,8 @@ const TYPES: FinancialDocumentType[] = [
   "contrato-parcelamento",
 ];
 
-function emptyDoc(type: FinancialDocumentType): Partial<FinancialDocument> {
-  const today = hojeLocal();
+/** `today` é o dia da EMPRESA; "" (fuso ainda sem leitura) deixa a emissão vazia para a pessoa escolher. */
+function emptyDoc(type: FinancialDocumentType, today: string): Partial<FinancialDocument> {
   return {
     type,
     number: `DOC-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
@@ -112,8 +113,14 @@ export function FinancialDocumentsPage() {
     });
   }, [items, search, typeFilter]);
 
+  const day = useBusinessDay();
+  // FUSO-TELAS: documento novo aberto antes do fuso chegar: a emissão (ainda vazia) recebe o dia da empresa quando ele chega.
+  useEffect(() => {
+    if (editing && !editing.id && editing.issueDate === "" && day.today) setEditing({ ...editing, issueDate: day.today });
+  }, [day.today, editing]);
+
   const handleNew = (type: FinancialDocumentType) => {
-    setEditing(emptyDoc(type));
+    setEditing(emptyDoc(type, day.todayNow()));
     setOpen(true);
   };
 
@@ -121,6 +128,10 @@ export function FinancialDocumentsPage() {
     if (!editing) return;
     if (!editing.creditor?.trim() || !editing.debtor?.trim()) {
       toast.error("Credor e devedor são obrigatórios.");
+      return;
+    }
+    if (!editing.issueDate) {
+      toast.error("Informe a data de emissão.");
       return;
     }
     if (editing.id) {
@@ -293,6 +304,7 @@ export function FinancialDocumentsPage() {
         doc={editing}
         setDoc={setEditing}
         onSave={handleSave}
+        day={day}
       />
       <DocViewer
         doc={viewing}
@@ -310,12 +322,14 @@ function DocFormDialog({
   doc,
   setDoc,
   onSave,
+  day,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   doc: Partial<FinancialDocument> | null;
   setDoc: (d: Partial<FinancialDocument> | null) => void;
   onSave: () => void;
+  day: BusinessDay;
 }) {
   if (!doc) return null;
   const set = <K extends keyof FinancialDocument>(k: K, v: FinancialDocument[K]) =>
@@ -342,6 +356,7 @@ function DocFormDialog({
               onChange={(e) => set("issueDate", e.target.value)}
             />
           </Field>
+          {doc.id ? null : <div className="col-span-2"><BusinessDayNotice day={day} /></div>}
           <Field label="Credor">
             <Input value={doc.creditor ?? ""} onChange={(e) => set("creditor", e.target.value)} />
           </Field>

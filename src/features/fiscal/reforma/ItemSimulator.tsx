@@ -8,8 +8,10 @@ import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 import { parseMoneyCents, parseQuantity } from "@/features/sales/sales-form.schema";
-import { hojeLocal } from "@/lib/date-br";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 
+import { dayForSave } from "../day";
 import { fiscalErrorInfo } from "../api";
 import { FiscalEnvironmentSeal } from "../FiscalStatusBadge";
 import { brl, dateBr } from "../format";
@@ -83,9 +85,9 @@ interface FormValues {
   selectiveTrigger: boolean;
 }
 
-function initialValues(): FormValues {
+function initialValues(today: string): FormValues {
   return {
-    kind: "produto", establishmentId: "", ruleId: "", factDate: hojeLocal(), description: "", ncm: "", origin: "0", nbs: "", lc116: "", cclasstrib: "",
+    kind: "produto", establishmentId: "", ruleId: "", factDate: today, description: "", ncm: "", origin: "0", nbs: "", lc116: "", cclasstrib: "",
     quantity: "1", unitPrice: "", recipientKind: "pj", uf: "", cityIbge: "", icmsTaxpayer: "1", finalConsumer: false, selectiveTrigger: false,
   };
 }
@@ -297,12 +299,26 @@ function SimulationFailure({ error }: { error: unknown }) {
 }
 
 function SimulatorBody() {
-  const [values, setValues] = useState<FormValues>(initialValues);
-  const rules = useOperationRules(true, values.factDate);
+  // FUSO-TELAS: a data do fato gerador começa no dia da EMPRESA e acompanha a virada do dia enquanto a pessoa não a muda.
+  const day = useBusinessDay();
+  const [values, setValues] = useState<FormValues>(() => initialValues(day.today));
+  useSeedDays(day, setValues, ["factDate"]);
+  const rules = useOperationRules(true, values.factDate, day.today);
   const establishments = useFiscalEstablishments(true);
   const simulation = useReformaSimulation();
   const [errors, setErrors] = useState<Errors>({});
 
+  // Sem o dia (fuso lido com erro) e sem data escolhida não há regra vigente para pedir: a pessoa escolhe a data para o simulador abrir.
+  if (!rules.isEnabled && day.state !== "loading") {
+    return (
+      <div className="space-y-3">
+        <BusinessDayNotice day={day} />
+        <FieldBox label="Data do fato gerador">
+          {(aria) => <Input type="date" value={values.factDate} onChange={(event) => setValues((current) => ({ ...current, factDate: event.target.value }))} {...aria} />}
+        </FieldBox>
+      </div>
+    );
+  }
   if (rules.isPending || establishments.isPending) return <ScreenState kind="loading" title="Carregando o simulador…" />;
   if (rules.isError) {
     const info = fiscalErrorInfo(rules.error);
@@ -338,7 +354,7 @@ function SimulatorBody() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const built = buildInput(values, { establishmentId, ruleId });
+    const built = buildInput({ ...values, factDate: dayForSave(values.factDate, day) }, { establishmentId, ruleId });
     if ("errors" in built) {
       setErrors(built.errors);
       return;

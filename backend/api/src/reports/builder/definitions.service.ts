@@ -111,9 +111,12 @@ export function reportsActsOnAnyOwner(scope: Pick<ReportScope, 'actorId' | 'acce
 }
 
 /** "Só os seus" para editar e arquivar: o próprio item com a ação, ou qualquer item sem "só os seus". */
+export function reportsTouchAllowed(scope: Pick<ReportScope, 'actorId' | 'access'>, ownerId: string, action: AccessAction): boolean {
+  return (ownerId === scope.actorId && reportsActionAllowed(scope, action)) || reportsActsOnAnyOwner(scope, action);
+}
+
 export function assertReportsTouch(scope: Pick<ReportScope, 'actorId' | 'access'>, ownerId: string, action: AccessAction): void {
-  if (ownerId === scope.actorId && reportsActionAllowed(scope, action)) return;
-  if (reportsActsOnAnyOwner(scope, action)) return;
+  if (reportsTouchAllowed(scope, ownerId, action)) return;
   const code = reportsActionAllowed(scope, action) ? 'ACCESS_OWN_ONLY' : 'ACCESS_ACTION_DENIED';
   throw new AccessDeniedError(code, accessDeniedMessage(code, { resource: 'reports', action }));
 }
@@ -123,6 +126,26 @@ export function assertReportsShare(scope: Pick<ReportScope, 'actorId' | 'access'
   if (reportsActsOnAnyOwner(scope, 'edit')) return;
   if (reportsActionAllowed(scope, 'edit')) throw new AccessDeniedError('ACCESS_OWN_ONLY', SHARE_MESSAGE);
   throw new AccessDeniedError('ACCESS_ACTION_DENIED', SHARE_MESSAGE);
+}
+
+/**
+ * O que a pessoa pode fazer, dito PELO SERVIDOR com as mesmas regras das rotas (JUNCAO-W6, F2B): a tela só mostra o botão que vier `true`.
+ * `canWrite` é o RBAC de gravação da empresa, que toda rota de escrita exige antes do perfil. As rotas conferem tudo de novo.
+ */
+export interface ReportItemCapabilities { edit: boolean; archive: boolean; share: boolean }
+export interface ReportListCapabilities { create: boolean; saveView: boolean }
+
+export function definitionCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, item: { ownerId: string; archivedAt: string | null }, canWrite: boolean): ReportItemCapabilities {
+  const active = canWrite && item.archivedAt === null;
+  return {
+    edit: active && reportsTouchAllowed(scope, item.ownerId, 'edit'),
+    archive: active && reportsTouchAllowed(scope, item.ownerId, 'delete'),
+    share: active && reportsActsOnAnyOwner(scope, 'edit'),
+  };
+}
+
+export function reportListCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, canWrite: boolean): ReportListCapabilities {
+  return { create: canWrite && reportsActionAllowed(scope, 'create'), saveView: canWrite && reportsActionAllowed(scope, 'view') };
 }
 
 /** Item que a pessoa pode ABRIR: o próprio, o da empresa, ou qualquer um para quem edita qualquer um. Sem passar o dono. */

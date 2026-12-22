@@ -2,12 +2,12 @@ import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { REPORT_DATASETS } from '../reports/builder/datasets/index.js';
-import { ReportDefinitionsService, assertReportsShare } from '../reports/builder/definitions.service.js';
+import { ReportDefinitionsService, assertReportsShare, definitionCapabilities, reportListCapabilities } from '../reports/builder/definitions.service.js';
 import { CONSTRUTOR_METRICS } from '../reports/catalog/metrics/construtor.metrics.js';
 import { METRIC_CATALOG } from '../reports/catalog/index.js';
 import { buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor } from '../reports/engine/index.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
-import { ReportViewsService, postgresDefinitionsRepository, postgresViewsRepository } from '../reports/views/index.js';
+import { ReportViewsService, postgresDefinitionsRepository, postgresViewsRepository, viewCapabilities } from '../reports/views/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -18,9 +18,9 @@ import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { DatabaseTransaction } from '../database/connection/client.js';
 import type { Dataset } from '../reports/builder/dataset.types.js';
 import type { DefinitionsRepository } from '../reports/builder/definitions.repository.js';
-import type { ReportActor } from '../reports/builder/definitions.service.js';
+import type { DefinitionView, ReportActor } from '../reports/builder/definitions.service.js';
 import type { AnyLibraryReport, ReportReadExecutor, ReportScope, ReportScopeDependencies } from '../reports/engine/index.js';
-import type { ViewsRepository } from '../reports/views/index.js';
+import type { ViewOutput, ViewsRepository } from '../reports/views/index.js';
 
 /**
  * F6-D1 (REQ-F6-010, REQ-F6-011, REQ-F6-012, REQ-F6-013, REQ-F6-030, REQ-F6-036, REQ-F6-045): construtor, definições
@@ -145,6 +145,17 @@ function sessionOf(request: FastifyRequest, permission: Permission): void {
   requirePermission(request, permission, { ...scope, scope: 'company' });
 }
 
+/** O papel da pessoa grava nesta empresa? A MESMA pergunta das rotas de escrita, sem recusar o pedido (só para `capabilities`). */
+function canWrite(request: FastifyRequest): boolean {
+  try {
+    sessionOf(request, 'workspace:data:write');
+    return true;
+  } catch (error) {
+    if ((error as { statusCode?: unknown })?.statusCode === 403) return false;
+    throw error;
+  }
+}
+
 const reportsFirst = (action: AccessAction, permission: Permission) => async (request: FastifyRequest): Promise<void> => {
   sessionOf(request, permission);
   await requireAccess(request, { resource: 'reports', action });
@@ -212,6 +223,11 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     },
   });
   const created = (replayed: boolean) => (replayed ? 200 : 201);
+  /** Todo item sai com `capabilities` (JUNCAO-W6, F2B): a tela mostra o botão que o servidor aceita, sem refazer a regra. */
+  const definitionOf = (request: FastifyRequest, scope: ReportScope) => <T extends { definition: DefinitionView }>(result: T) => (
+    { ...result, definition: { ...result.definition, capabilities: definitionCapabilities(scope, result.definition, canWrite(request)) } });
+  const viewOf = (request: FastifyRequest, scope: ReportScope) => <T extends { view: ViewOutput }>(result: T) => (
+    { ...result, view: { ...result.view, capabilities: viewCapabilities(scope, result.view, canWrite(request)) } });
 
   /* Conjuntos ---------------------------------------------------------------------------------- */
 
@@ -240,26 +256,33 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('create', 'workspace:data:write'),
   }, async (request, reply) => {
     const scope = await scopeOf(request);
-    const result = await definitions.create(actorOf(request, scope, definitionsRepository.persistent), request.body);
+    const result = definitionOf(request, scope)(await definitions.create(actorOf(request, scope, definitionsRepository.persistent), request.body));
     return reply.status(created(result.replayed)).send(successResponse(result, request.id));
   });
 
   app.get('/api/reports/definitions', {
-    schema: schema('Relatórios personalizados', 'Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados.', list),
+    schema: schema('Relatórios personalizados', 'Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.', list),
     preValidation: reportsFirst('view', 'workspace:data:read'),
-  }, async (request) => successResponse({ items: await definitions.list(await scopeOf(request)) }, request.id));
+  }, async (request) => {
+    const scope = await scopeOf(request);
+    const items = (await definitions.list(scope)).map((definition) => definitionOf(request, scope)({ definition }).definition);
+    return successResponse({ items, capabilities: reportListCapabilities(scope, canWrite(request)) }, request.id);
+  });
 
   app.get('/api/reports/definitions/:id', {
     schema: schema('Um relatório personalizado', 'Privado de outra pessoa, arquivado ou de outra empresa → o mesmo 404.', read, true),
     preValidation: reportsFirst('view', 'workspace:data:read'),
-  }, async (request) => successResponse({ definition: await definitions.get(await scopeOf(request), idOf(request)) }, request.id));
+  }, async (request) => {
+    const scope = await scopeOf(request);
+    return successResponse(definitionOf(request, scope)({ definition: await definitions.get(scope, idOf(request)) }), request.id);
+  });
 
   app.patch('/api/reports/definitions/:id', {
     schema: schema('Altera um relatório personalizado', 'Corpo { expectedVersion, name?, description?, definition? }. Grava a versão nova; volta para privado; versão velha → 409.', write, true),
     preValidation: reportsFirst('edit', 'workspace:data:write'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(await definitions.edit(actorOf(request, scope, definitionsRepository.persistent), idOf(request), request.body), request.id);
+    return successResponse(definitionOf(request, scope)(await definitions.edit(actorOf(request, scope, definitionsRepository.persistent), idOf(request), request.body)), request.id);
   });
 
   app.delete('/api/reports/definitions/:id', {
@@ -267,13 +290,16 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('delete', 'workspace:data:write'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(await definitions.archive(actorOf(request, scope, definitionsRepository.persistent), idOf(request)), request.id);
+    return successResponse(definitionOf(request, scope)(await definitions.archive(actorOf(request, scope, definitionsRepository.persistent), idOf(request))), request.id);
   });
 
   app.get('/api/reports/definitions/:id/run', {
     schema: schema('Executa um relatório personalizado', 'Consulta: page, pageSize (1–500). Roda com o acesso de quem abre numa transação só de leitura. Devolve { definition, report }.', read, true),
     preValidation: reportsFirst('view', 'workspace:data:read'),
-  }, async (request) => successResponse(await definitions.run(await scopeOf(request), idOf(request), request.query), request.id));
+  }, async (request) => {
+    const scope = await scopeOf(request);
+    return successResponse(definitionOf(request, scope)(await definitions.run(scope, idOf(request), request.query)), request.id);
+  });
 
   app.post('/api/reports/definitions/:id/share/preview', {
     schema: schema('Prévia do compartilhamento com a empresa', 'Só dono e administrador. Devolve { preview, previewHash }: o que vai (só a configuração) e para quem.', write, true),
@@ -285,22 +311,26 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: shareFirst,
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(await definitions.share(actorOf(request, scope, definitionsRepository.persistent), idOf(request), request.body), request.id);
+    return successResponse(definitionOf(request, scope)(await definitions.share(actorOf(request, scope, definitionsRepository.persistent), idOf(request), request.body)), request.id);
   });
 
   /* Visões ------------------------------------------------------------------------------------- */
 
   app.get('/api/reports/views', {
-    schema: schema('Visões salvas', 'As próprias e as compartilhadas com a empresa, sem as arquivadas.', list),
+    schema: schema('Visões salvas', 'As próprias e as compartilhadas com a empresa, sem as arquivadas. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.', list),
     preValidation: reportsFirst('view', 'workspace:data:read'),
-  }, async (request) => successResponse({ items: await views.list(await scopeOf(request)) }, request.id));
+  }, async (request) => {
+    const scope = await scopeOf(request);
+    const items = (await views.list(scope)).map((view) => viewOf(request, scope)({ view }).view);
+    return successResponse({ items, capabilities: reportListCapabilities(scope, canWrite(request)) }, request.id);
+  });
 
   app.post('/api/reports/views', {
     schema: schema('Salva uma visão', 'Corpo { name, target: { kind: biblioteca, reportKey } | { kind: personalizado, definitionId }, filters, comparison?, idempotencyKey? }. Nasce privada.', write),
     preValidation: reportsFirst('view', 'workspace:data:write'),
   }, async (request, reply) => {
     const scope = await scopeOf(request);
-    const result = await views.create(actorOf(request, scope, viewsRepository.persistent), request.body);
+    const result = viewOf(request, scope)(await views.create(actorOf(request, scope, viewsRepository.persistent), request.body));
     return reply.status(created(result.replayed)).send(successResponse(result, request.id));
   });
 
@@ -309,7 +339,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('view', 'workspace:data:write'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(await views.edit(actorOf(request, scope, viewsRepository.persistent), idOf(request), request.body), request.id);
+    return successResponse(viewOf(request, scope)(await views.edit(actorOf(request, scope, viewsRepository.persistent), idOf(request), request.body)), request.id);
   });
 
   app.delete('/api/reports/views/:id', {
@@ -317,13 +347,16 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('view', 'workspace:data:write'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(await views.archive(actorOf(request, scope, viewsRepository.persistent), idOf(request)), request.id);
+    return successResponse(viewOf(request, scope)(await views.archive(actorOf(request, scope, viewsRepository.persistent), idOf(request))), request.id);
   });
 
   app.get('/api/reports/views/:id/run', {
     schema: schema('Abre uma visão salva', 'Consulta: page, pageSize. Roda com o acesso de QUEM ABRE (compartilhar não empresta permissão). Devolve { view, report }.', read, true),
     preValidation: reportsFirst('view', 'workspace:data:read'),
-  }, async (request) => successResponse(await views.run(await scopeOf(request), idOf(request), request.query), request.id));
+  }, async (request) => {
+    const scope = await scopeOf(request);
+    return successResponse(viewOf(request, scope)(await views.run(scope, idOf(request), request.query)), request.id);
+  });
 
   app.post('/api/reports/views/:id/share/preview', {
     schema: schema('Prévia do compartilhamento da visão', 'Só dono e administrador; a visão de personalizado exige o relatório já da empresa. Devolve { preview, previewHash }.', write, true),
@@ -335,6 +368,6 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: shareFirst,
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(await views.share(actorOf(request, scope, viewsRepository.persistent), idOf(request), request.body), request.id);
+    return successResponse(viewOf(request, scope)(await views.share(actorOf(request, scope, viewsRepository.persistent), idOf(request), request.body)), request.id);
   });
 }

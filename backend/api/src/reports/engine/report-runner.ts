@@ -97,7 +97,8 @@ function oneOf<T extends string>(value: string | undefined, allowed: readonly T[
 }
 
 /** Base comum da consulta, resolvida com o "hoje" da empresa. Período padrão: mês atual; comparação: nenhuma; dia. */
-export function resolveBaseFilters(rawQuery: unknown, today: string, maxPageSize: number = MAX_REPORT_PAGE_SIZE): { base: ReportBaseFilters; rest: Record<string, unknown> } {
+/** `longPeriod` do relatório tira só o limite de tamanho do período; data inválida ou invertida continua recusada. */
+export function resolveBaseFilters(rawQuery: unknown, today: string, maxPageSize: number = MAX_REPORT_PAGE_SIZE, limits: { longPeriod?: boolean | undefined } = {}): { base: ReportBaseFilters; rest: Record<string, unknown> } {
   const query = plainQuery(rawQuery);
   const preset = oneOf<PeriodPreset>(single(query.preset, 'preset'), PERIOD_PRESETS, 'mes_atual', 'preset');
   const from = single(query.from, 'from');
@@ -106,7 +107,7 @@ export function resolveBaseFilters(rawQuery: unknown, today: string, maxPageSize
   const granularity = oneOf<Granularity>(single(query.granularity, 'granularity'), GRANULARITIES, 'dia', 'granularity');
   const { page, pageSize } = parsePageRequest({ page: query.page, pageSize: query.pageSize }, maxPageSize);
   const period = resolvePeriod({ preset, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) }, today);
-  assertPeriodLimit(period, granularity);
+  if (limits.longPeriod !== true) assertPeriodLimit(period, granularity);
   const rest = reportOwnFilters(query);
   return { base: { period, comparison, granularity, page, pageSize }, rest };
 }
@@ -141,7 +142,7 @@ export async function runReport<F extends ReportBaseFilters, R>(report: LibraryR
   const maxPageSize = Math.min(options.maxPageSize ?? MAX_REPORT_PAGE_SIZE, MAX_REPORT_PAGE_SIZE);
   const statementTimeoutMs = checkedStatementTimeout(options.statementTimeoutMs);
   const now = options.now ?? (() => new Date());
-  const { base, rest } = resolveBaseFilters(rawQuery, scope.today, maxPageSize);
+  const { base, rest } = resolveBaseFilters(rawQuery, scope.today, maxPageSize, { longPeriod: report.longPeriod });
 
   const parsed = report.filters.safeParse({ ...rest, ...base });
   if (!parsed.success) throw new ReportEngineError('REPORT_QUERY_INVALID', { issues: issuesOf(parsed.error) });

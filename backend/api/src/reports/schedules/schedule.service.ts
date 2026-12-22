@@ -77,6 +77,7 @@ export const SUSPENSION_MESSAGES = Object.freeze({
   dono_fora_da_empresa: 'Quem criou este envio não é mais membro ativo da empresa. Crie outro envio com um responsável atual.',
   dono_sem_permissao: 'Quem criou este envio não pode mais criar relatórios. Ajuste o perfil da pessoa e autorize de novo.',
   fonte_indisponivel: 'O relatório deste envio foi arquivado ou quem criou o envio não tem mais acesso a ele. Escolha outro relatório ou ajuste o acesso e autorize de novo.',
+  modulo_desligado: 'O módulo deste relatório está desligado nesta empresa (ou fora do plano), então ninguém conseguiria abrir o arquivo. Ligue o módulo e autorize de novo.',
   autorizacao_invalida: 'A configuração não é mais a que foi autorizada. Confira a prévia e autorize de novo.',
 });
 export type SuspensionReason = keyof typeof SUSPENSION_MESSAGES;

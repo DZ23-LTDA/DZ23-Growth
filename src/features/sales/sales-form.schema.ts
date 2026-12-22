@@ -492,9 +492,28 @@ function discountBody(values: SalesFormValues) {
   return cents > 0 ? { type: "valor" as const, value: cents } : undefined;
 }
 
-/** Corpo do POST /api/sales/documents (sem a chave de idempotência). */
-export function toSalesDocumentBody(values: SalesFormValues, totals: FormTotals, options: { defaultValidityDays?: number } = {}): SalesDocumentBody {
+/**
+ * FUSO-TELAS: dia que a tela sugeriu (o "hoje" da empresa) e que a pessoa não mexeu. Na hora de salvar vale o dia do relógio da
+ * empresa NESTE instante: o campo que ainda está no dia da tela (`from`) passa para o dia de agora (`to`). Campo que a pessoa
+ * mudou ou apagou fica como está. Sem dia de agora (fuso sem leitura) devolve os mesmos valores.
+ */
+export function reseedSalesDays(values: SalesFormValues, from: string, to: string): SalesFormValues {
+  if (!from || !to || from === to) return values;
+  let next = values;
+  if (values.issueDate === from) next = { ...next, issueDate: to };
+  if (values.firstDueDate === from) next = { ...next, firstDueDate: to };
+  if (values.recurrence.startDate === from) next = { ...next, recurrence: { ...next.recurrence, startDate: to } };
+  return next;
+}
+
+/**
+ * Corpo do POST /api/sales/documents (sem a chave de idempotência). `issueDate: "empresa"` (FUSO-TELAS): a pessoa não escolheu
+ * outro dia, então a emissão NÃO vai no corpo e o servidor usa o dia da empresa. A validade em branco continua saindo da data que
+ * a tela mostra (é a que a pessoa viu na dica "vale N dias, até …").
+ */
+export function toSalesDocumentBody(values: SalesFormValues, totals: FormTotals, options: { defaultValidityDays?: number; issueDate?: "informada" | "empresa" } = {}): SalesDocumentBody {
   const kind = values.kind === "orcamento" ? "orcamento" : "venda";
+  const serverFills = options.issueDate === "empresa";
   let validUntil = values.validUntil;
   if (kind === "orcamento" && !validUntil && options.defaultValidityDays) validUntil = addDaysIso(values.issueDate, options.defaultValidityDays);
   const discount = discountBody(values);
@@ -503,7 +522,7 @@ export function toSalesDocumentBody(values: SalesFormValues, totals: FormTotals,
   return {
     kind,
     partyId: values.partyId,
-    issueDate: values.issueDate,
+    ...(serverFills ? {} : { issueDate: values.issueDate }),
     ...optional({
       salespersonId: values.salespersonId,
       priceListId: values.priceListId,

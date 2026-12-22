@@ -209,6 +209,7 @@ const FORWARD_MIGRATIONS = [
   '20261222000500_f6_reservas_entrega.sql', // F6-E1: f6-envios-migration.test.ts, f6-envios.integration.test.ts
   '20261222000600_f6_guarda_classes_19_20.sql', // FIX-GUARDA-19: f6-guarda-classes-19-20-migration.test.ts, f6-guarda-classes-19-20.integration.test.ts
   '20261222000700_f6_exportacoes_recorte_tentativas.sql', // FIX-F6-W4: f6-exportacao-recorte-migration.test.ts, f6-exportacao-recorte.integration.test.ts
+  '20261222000870_f6_custo_compra_2027.sql', // FIX-CUSTO-2027: fix-custo-2027-migration.test.ts, fix-custo-2027.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

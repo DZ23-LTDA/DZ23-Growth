@@ -182,6 +182,12 @@ describe("EmailIntegrationConsumer", () => {
     html: "<p>Seu pedido foi confirmado.</p>",
   };
 
+  const smtpFailure = (service: ReturnType<typeof connections>, fields: Record<string, unknown>) => new EmailIntegrationConsumer({
+    connections: service,
+    resolve: publicDns,
+    createTransport: () => ({ verify: vi.fn(), sendMail: async () => { throw Object.assign(new Error("falha SINTETICO"), fields); }, close: vi.fn() }),
+  }).sendSmtpEmail(context, message);
+
   it("sends through Resend and records a safe operation result", async () => {
     const service = connections("resend", resendCredentials);
     const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
@@ -297,6 +303,38 @@ describe("EmailIntegrationConsumer", () => {
       "failure",
       "SMTP_RECIPIENT_REJECTED",
     );
+  });
+
+  // FIX-F6-W5: o servidor pode ter aceitado a mensagem antes de a conexão cair; dizer "recusado" faria o registro mentir.
+  it.each([
+    ["tempo esgotado depois de conectar", { code: "ETIMEDOUT", timeoutType: "SOCKET_TIMEOUT", command: "CONN" }],
+    ["conexão fechada sem resposta", { code: "ECONNECTION", command: "CONN" }],
+    ["conexão derrubada no meio", { code: "ESOCKET", originalCode: "ECONNRESET", syscall: "read", command: "CONN" }],
+    ["erro sem código", {}],
+  ])("SMTP: %s → dúvida (504), nunca recusa", async (_name, fields) => {
+    const service = connections("smtp", smtpCredentials);
+    await expect(smtpFailure(service, fields)).rejects.toMatchObject({ code: "SMTP_DELIVERY_UNCERTAIN", statusCode: 504 });
+    expect(service.recordRuntimeOperation).toHaveBeenCalledWith(context, "smtp", "send_email", "failure", "SMTP_DELIVERY_UNCERTAIN");
+  });
+
+  it.each([
+    ["mensagem recusada depois do DATA", { code: "EMESSAGE", responseCode: 554, command: "DATA" }],
+    ["servidor ocupado", { code: "ECONNECTION", responseCode: 421, command: "CONN" }],
+    ["destinatário recusado", { code: "EENVELOPE", responseCode: 550, command: "RCPT TO" }],
+    ["senha recusada", { code: "EAUTH", responseCode: 535, command: "AUTH PLAIN" }],
+    ["nem conectou: recusada", { code: "ESOCKET", originalCode: "ECONNREFUSED", syscall: "connect", command: "CONN" }],
+    ["nem conectou: tempo esgotado", { code: "ETIMEDOUT", timeoutType: "CONNECT_TIMEOUT", command: "CONN" }],
+    ["sem saudação", { code: "ETIMEDOUT", timeoutType: "GREETING_TIMEOUT", command: "CONN" }],
+    ["TLS falhou", { code: "ETLS", command: "STARTTLS" }],
+  ])("SMTP: %s → recusado (400)", async (_name, fields) => {
+    await expect(smtpFailure(connections("smtp", smtpCredentials), fields)).rejects.toMatchObject({ code: "SMTP_REQUEST_REJECTED", statusCode: 400 });
+  });
+
+  it("SMTP: a conferência da conexão continua 400 no tempo esgotado (nada é enviado)", async () => {
+    await expect(validateSmtpCredentials(smtpCredentials, {
+      resolve: publicDns,
+      createTransport: () => ({ verify: async () => { throw Object.assign(new Error("x"), { code: "ETIMEDOUT", timeoutType: "SOCKET_TIMEOUT" }); }, sendMail: vi.fn(), close: vi.fn() }),
+    })).rejects.toMatchObject({ code: "SMTP_REQUEST_REJECTED", statusCode: 400 });
   });
 
   it("rejects header injection and oversized bodies before sending", async () => {

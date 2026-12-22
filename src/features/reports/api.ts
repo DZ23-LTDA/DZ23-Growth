@@ -50,15 +50,20 @@ export type OperationalBlockKey = "clientes" | "crm" | "tarefas" | "produtos" | 
 export interface OperationalSummaryBlocks {
   clientes?: { totalCount: number; newCount: number } | null;
   crm?: { openCount: number; wonCount: number; lostCount: number; conversionBp: number | null; openValueCents: number } | null;
-  tarefas?: { openCount: number; overdueCount: number } | null;
-  produtos?: { activeCount: number } | null;
-  conversas?: { pendingCount: number } | null;
-  financeiro?: { receivedCents: number; openCents: number; overdueCents: number } | null;
+  tarefas?: { totalCount: number; openCount: number; doneCount: number; overdueCount: number; highPriorityCount: number } | null;
+  produtos?: { totalCount: number; activeCount: number; productsCount: number; servicesCount: number } | null;
+  conversas?: { totalCount: number; pendingCount: number; overdueCount: number; resolvedCount: number } | null;
+  financeiro?: { receivedCents: number; openCents: number; overdueCents: number; periodTitlesCount: number } | null;
   caixa?: { salesCents: number; salesCount: number } | null;
 }
 
+/** Períodos do resumo: os dos relatórios e os corridos que a tela antiga tinha (só a rota do resumo os aceita). */
+export type SummaryPreset = PeriodPreset | "ultimos_90_dias" | "ultimo_ano" | "todo_o_periodo";
+
 export interface OperationalSummary {
   period: Period;
+  /** O período é "todo o período": do primeiro registro até hoje. */
+  allTime: boolean;
   timeZone: string;
   today: string;
   /** Bloco ausente = módulo desligado; `null` = sem acesso à fonte (o nome vem em `restricted`). */
@@ -191,7 +196,7 @@ export async function getMetricDefinition(key: string): Promise<MetricDefinition
   return metric;
 }
 
-export async function getOperationalSummary(query: { preset: PeriodPreset; from?: string; to?: string }): Promise<OperationalSummary> {
+export async function getOperationalSummary(query: { preset: SummaryPreset; from?: string; to?: string }): Promise<OperationalSummary> {
   const params: Record<string, string> = { preset: query.preset, ...(query.preset === "personalizado" && query.from && query.to ? { from: query.from, to: query.to } : {}) };
   const data = unwrap(await api.get("/api/reports/indicators/operational-summary", { query: params, ...QUIET }));
   const summary = isRecord(data) ? data.summary : null;

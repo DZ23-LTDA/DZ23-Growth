@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
+import { hojeNoFuso } from "@/lib/date-br";
 import { ApiError } from "@/lib/http/ApiError";
 
 import {
@@ -102,8 +103,8 @@ describe("API de comissões (F2-G6)", () => {
   });
 
   it("período padrão: do dia 1º do mês até hoje (Brasília)", () => {
-    expect(defaultPeriod(new Date("2026-12-15T15:00:00.000Z"))).toEqual({ from: "2026-12-01", to: "2026-12-15" });
+    expect(defaultPeriod(hojeNoFuso("America/Sao_Paulo", new Date("2026-12-15T15:00:00.000Z")))).toEqual({ from: "2026-12-01", to: "2026-12-15" });
     // 23h30 de 31/12 em Brasília ainda é dezembro.
-    expect(defaultPeriod(new Date("2027-01-01T02:30:00.000Z"))).toEqual({ from: "2026-12-01", to: "2026-12-31" });
+    expect(defaultPeriod(hojeNoFuso("America/Sao_Paulo", new Date("2027-01-01T02:30:00.000Z")))).toEqual({ from: "2026-12-01", to: "2026-12-31" });
   });
 });

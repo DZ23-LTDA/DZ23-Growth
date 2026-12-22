@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useTenant } from "@/hooks/useTenant";
-import { hojeLocal } from "@/lib/date-br";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 
 import { addDays } from "./finance-answers";
 import { operationsKeys } from "./keys";
@@ -45,11 +45,12 @@ export const useServiceOrderCounts = (enabled: boolean) => useOperationsRead(ope
 export function useServiceOrdersToday(enabled: boolean) {
   const { tenant } = useTenant();
   const companyId = tenant.company.id;
-  const today = hojeLocal();
+  // FUSO-TELAS: o dia é o da EMPRESA; sem o fuso lido (carregando ou erro) a consulta espera, nunca pergunta por um dia chutado.
+  const today = useBusinessDay().today;
   return useQuery({
     queryKey: operationsKeys.serviceOrdersToday(companyId, today),
     queryFn: () => getServiceOrdersOpenedOn(today),
-    enabled: enabled && companyId !== "",
+    enabled: enabled && companyId !== "" && today !== "",
     staleTime: STALE_MS,
     retry: false,
   });
@@ -59,11 +60,12 @@ export function useServiceOrdersToday(enabled: boolean) {
 export function useStaleEnterableNotes(enabled: boolean) {
   const { tenant } = useTenant();
   const companyId = tenant.company.id;
-  const to = addDays(hojeLocal(), -STALE_NOTE_DAYS);
+  const today = useBusinessDay().today;
+  const to = today ? addDays(today, -STALE_NOTE_DAYS) : "";
   return useQuery({
     queryKey: operationsKeys.staleNotes(companyId, to),
     queryFn: () => getStaleEnterableNotesCount(to),
-    enabled: enabled && companyId !== "",
+    enabled: enabled && companyId !== "" && to !== "",
     staleTime: STALE_MS,
     retry: false,
   });

@@ -132,18 +132,19 @@ function isCivilDate(date: string): boolean {
 /**
  * FIX-F6-W4: instante (ms) de um texto ISO com dia E hora. Com fuso escrito (`Z`, `-03:00`) vale ele; SEM fuso, a hora é a do
  * relógio da empresa — `Date.parse` leria no fuso do servidor, e a resposta mudaria com a máquina. Só o dia, texto fora do
- * formato, dia ou hora que não existe → `undefined`.
+ * formato, dia, hora ou deslocamento que não existe (`+99:99`) → `undefined`.
  */
 export function instantOfLocalText(text: string, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): number | undefined {
   const match = LOCAL_DATE_TIME.exec(text.trim());
   if (!match) return undefined;
-  const [, date, hour, minute, second = '0', fraction = '0', offset] = match as unknown as [string, string, string, string, string?, string?, string?];
+  const [, date = '', hour = '', minute = '', second = '0', fraction = '0', offset] = match;
   if (!isCivilDate(date) || Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59) return undefined;
   const minutes = Number(hour) * 60 + Number(minute);
   const rest = Number(second) * 1000 + Number(fraction.padEnd(3, '0').slice(0, 3));
   if (offset === undefined) return zonedInstant(date, minutes, timeZone).getTime() + rest;
-  const digits = offset.slice(1).replace(':', '');
-  const shift = offset.toUpperCase() === 'Z' ? 0 : (offset.startsWith('-') ? -1 : 1) * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2)));
+  const digits = offset.toUpperCase() === 'Z' ? '0000' : offset.slice(1).replace(':', '');
+  if (Number(digits.slice(0, 2)) > 23 || Number(digits.slice(2)) > 59) return undefined;
+  const shift = (offset.startsWith('-') ? -1 : 1) * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2)));
   return Date.parse(`${date}T00:00:00.000Z`) + (minutes - shift) * 60_000 + rest;
 }
 

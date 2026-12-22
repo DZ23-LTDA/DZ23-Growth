@@ -1,3 +1,5 @@
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { useId, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { Link } from "react-router";
@@ -89,9 +91,11 @@ function PosCard() {
 /** Ordens de serviço: abertas hoje e aguardando o aceite do cliente (números do servidor). */
 function ServiceOrdersCard() {
   const today = useServiceOrdersToday(true);
+  const businessDay = useBusinessDay();
   const counts = useServiceOrderCounts(true);
   return (
     <CardShell card={OPERATIONS_CARDS.ordens_servico}>
+      {businessDay.state === "error" ? <BusinessDayNotice day={businessDay} /> : null}
       <HomeCountRow label="Abertas hoje" query={today} value={today.data ?? null} to="/dashboard/ordens-de-servico" toLabel="Ver as ordens de serviço abertas hoje" />
       <HomeCountRow label="Aguardando aceite" query={counts} value={counts.data?.aguardando_aceite ?? null} to="/dashboard/ordens-de-servico" toLabel="Ver as ordens aguardando aceite" alert />
     </CardShell>

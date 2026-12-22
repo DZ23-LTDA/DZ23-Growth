@@ -34,7 +34,8 @@ import { ApiKeysSection } from "@/components/settings/ApiKeysSection";
 import { WebhooksSection } from "@/components/settings/WebhooksSection";
 import { BillingSection } from "@/components/settings/BillingSection";
 import { toast } from "sonner";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { financeSettingsKeys } from "@/features/finance-settings/keys";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -546,6 +547,7 @@ function EmpresaSection() {
   // F3-FIX-TELAS2 item 5: fuso de negócio da empresa. `loadedTimezone` é o que o servidor tem; só vai no PATCH se mudar.
   const [timezone, setTimezone] = useState(DEFAULT_BUSINESS_TIMEZONE);
   const [loadedTimezone, setLoadedTimezone] = useState<string>();
+  const queryClient = useQueryClient();
   const logoInput = useRef<HTMLInputElement>(null);
   const canUseApi = runtime.USE_REST_API && !!tenant.company.id;
   const cnpjLookup = useCnpjLookup((data) => setForm((current) => ({
@@ -661,6 +663,8 @@ function EmpresaSection() {
         ...(timezone !== (loadedTimezone ?? DEFAULT_BUSINESS_TIMEZONE) ? { businessTimezone: timezone } : {}),
       });
       setLoadedTimezone(saved.businessTimezone ?? timezone);
+      // FUSO-TELAS: o "hoje" das telas lê este fuso (`useBusinessDay`); trocou, as telas passam a usar o novo na hora.
+      void queryClient.invalidateQueries({ queryKey: financeSettingsKeys.timezone(tenant.company.id) });
       setTimezone(saved.businessTimezone ?? timezone);
       const next = mergeCompanySettings(savedCompany.name, form, saved);
       const auth = useAuthStore.getState();

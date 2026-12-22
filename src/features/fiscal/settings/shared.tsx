@@ -9,6 +9,11 @@ export interface SectionEstablishment {
   name: string;
   /** `false` = filial. Ausente = a página não informou (a seção não decide nada por isso). */
   isHeadOffice?: boolean;
+  /**
+   * Fuso do estabelecimento (IANA). O dia fiscal é o dele (o servidor confere a data por ele). Seções que sugerem "hoje" (regime,
+   * emissor) leem o dia daqui; sem o fuso a seção avisa e não sugere dia nenhum.
+   */
+  timeZone?: string | null;
 }
 
 export interface SettingsSectionProps {

@@ -11,7 +11,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { formatBRL } from '../../../../shared/src/money.js';
-import { saoPauloToday } from '../../inventory/ledger/index.js';
+import { businessToday } from '../../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { fingerprintText } from '../orders/order.service.js';
 import { canonicalServiceOrderJson } from '../acceptance/content-hash.js';
 import { ServiceOrderError } from '../service-order.errors.js';
@@ -75,6 +76,11 @@ export class ServiceOrderLaborService<Tx> {
     return this.core.deps.clock.now();
   }
 
+  /** O dia de negócio da empresa (FUSO-EMPRESA): a vigência da tabela de preço da hora. */
+  private async todayOf(tx: Tx, ctx: ServiceOrderContext): Promise<string> {
+    return businessToday(this.now(), await businessTimeZoneOf(this.core.repository, tx, scopeOf(ctx)));
+  }
+
   private technicianOf(ctx: ServiceOrderContext, requested: unknown): string {
     if (requested === undefined || requested === null) return ctx.actorId;
     if (typeof requested !== 'string' || !MEMBER_PATTERN.test(requested)) throw new ServiceOrderError('SERVICE_ORDER_MEMBER_NOT_FOUND', { field: 'técnico' });
@@ -108,7 +114,7 @@ export class ServiceOrderLaborService<Tx> {
   }
 
   private async rateOf(tx: Tx, ctx: ServiceOrderContext, row: OrderRow, serviceProductId: string) {
-    const rate = await this.repository.laborRate(tx, scopeOf(ctx), { serviceProductId, customerPartyId: row.customerPartyId, on: saoPauloToday(() => this.now()) });
+    const rate = await this.repository.laborRate(tx, scopeOf(ctx), { serviceProductId, customerPartyId: row.customerPartyId, on: await this.todayOf(tx, ctx) });
     if (!rate) throw new ServiceOrderError('SERVICE_ORDER_LABOR_SERVICE_INVALID', { serviceProductId });
     return rate;
   }
@@ -188,7 +194,7 @@ export class ServiceOrderLaborService<Tx> {
       if (minutes > MAX_LABOR_MINUTES) throw new ServiceOrderError('SERVICE_ORDER_LABOR_INVALID', { field: 'fim', maxMinutes: MAX_LABOR_MINUTES });
       // O valor hora já está gravado no apontamento: a leitura do catálogo aqui é só o nome. Serviço desativado (ou apagado)
       // depois do início não impede parar o cronômetro (E-04).
-      const rate = await this.repository.laborRate(tx, scopeOf(ctx), { serviceProductId: entry.serviceProductId, customerPartyId: row.customerPartyId, on: saoPauloToday(() => this.now()) });
+      const rate = await this.repository.laborRate(tx, scopeOf(ctx), { serviceProductId: entry.serviceProductId, customerPartyId: row.customerPartyId, on: await this.todayOf(tx, ctx) });
       const closing: LaborEntryRow = { ...entry, endedAt: new Date(endedMs).toISOString(), minutes, totalCents: laborTotalCents(minutes, entry.hourlyRateCents) };
       const { order, item } = await this.postItem(tx, ctx, row, closing, rate?.serviceName ?? 'Serviço');
       const next = await this.save(tx, ctx, entry, { ...closing, status: 'lancado', itemId: item.id });

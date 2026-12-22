@@ -4,7 +4,7 @@ import { useTenant } from "@/hooks/useTenant";
 
 import {
   getMetricDefinition, getOperationalSummary, listMetricCatalog, listReportLibrary, runLibraryReport,
-  type PeriodPreset, type ReportQuery,
+  type ReportQuery, type SummaryPreset,
 } from "./api";
 import { reportsKeys } from "./keys";
 
@@ -51,7 +51,7 @@ export function useMetricDefinition(key: string | null) {
   });
 }
 
-export function useOperationalSummary(preset: PeriodPreset) {
+export function useOperationalSummary(preset: SummaryPreset) {
   const companyId = useReportsCompanyId();
   return useQuery({
     queryKey: reportsKeys.summary(companyId, preset),

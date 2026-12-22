@@ -20,6 +20,7 @@ import {
   type ReportSchedule, type ScheduleFrequency, type ScheduleInput,
 } from "./api-schedules";
 import { useReportsCompanyId } from "./hooks";
+import { formatDateBR } from "./format";
 import { reportsKeys } from "./keys";
 import { PERIOD_PRESET_LABELS, WHOLE_MONTH_PRESETS } from "./PeriodPicker";
 import { REPORT_FILTER_FIELDS, defaultFiltersFor, requiresWholeMonths } from "./ReportFilters";
@@ -50,6 +51,22 @@ function presetsFor(wholeMonths: boolean): ReadonlyArray<readonly [PeriodPreset,
 }
 
 const selectFieldNames = (reportKey: string): string[] => (REPORT_FILTER_FIELDS[reportKey] ?? []).flatMap((field) => (field.kind === "select" ? [field.name] : []));
+
+/**
+ * FIX-F6-W5: os filtros gravados no envio que esta tela não edita (produto, depósito, data da posição, granularidade…). Editar precisa
+ * devolvê-los como estão: sem isso, mudar só o nome apagava o filtro e o envio passava a levar mais dados.
+ */
+function untouchedFilters(schedule: ReportSchedule | null, edited: readonly string[]): Record<string, string | string[]> {
+  const handled = ["preset", "from", "to", ...edited];
+  return Object.fromEntries(Object.entries(schedule?.filters ?? {}).filter((entry): entry is [string, string | string[]] => !handled.includes(entry[0])
+    && (typeof entry[1] === "string" || (Array.isArray(entry[1]) && entry[1].every((item) => typeof item === "string")))));
+}
+
+/** Datas fixas de um envio criado pela API; a tela não cria envio assim, mas não pode apagá-las. */
+function fixedDates(schedule: ReportSchedule | null): { from: string; to: string } | null {
+  const { preset, from, to } = schedule?.filters ?? {};
+  return preset === "personalizado" && typeof from === "string" && typeof to === "string" ? { from, to } : null;
+}
 
 function initialValues(schedule: ReportSchedule | null, library: readonly ReportLibraryItem[]): FormValues {
   if (!schedule) {
@@ -138,6 +155,10 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
   const presets = presetsFor(wholeMonths);
   const selectFields = (REPORT_FILTER_FIELDS[values.reportKey] ?? []).flatMap((field) => (field.kind === "select" ? [field] : []));
 
+  const kept = untouchedFilters(schedule, selectFields.map((field) => field.name));
+  const hasHiddenFilters = Object.keys(kept).some((name) => name !== "granularity");
+  const dates = fixedDates(schedule);
+
   const changeReport = (reportKey: string) => {
     const filters = defaultFiltersFor(reportKey);
     setValues((current) => ({ ...current, reportKey, filters, preset: requiresWholeMonths(reportKey, filters) && !WHOLE_MONTH_PRESETS.includes(current.preset) ? DEFAULT_PRESET : current.preset }));
@@ -174,7 +195,7 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
       name: values.name.trim(),
       reportKey: values.reportKey,
       format: values.format,
-      filters: { preset: values.preset, ...Object.fromEntries(selectFields.map((field) => [field.name, values.filters[field.name] ?? ""])) },
+      filters: { ...kept, preset: values.preset, ...(values.preset === "personalizado" && dates ? dates : {}), ...Object.fromEntries(selectFields.map((field) => [field.name, values.filters[field.name] ?? ""])) },
       frequency: values.frequency,
       ...(values.frequency === "semanal" ? { weekday: Number(values.weekday) } : {}),
       ...(values.frequency === "mensal" ? { monthDay: Number(values.monthDay) } : {}),
@@ -238,6 +259,7 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Período de cada envio" id={`${baseId}-periodo`}>
                 <select id={`${baseId}-periodo`} className={SELECT_CLASS} value={values.preset} onChange={(event) => set("preset", event.target.value as PeriodPreset)}>
+                  {dates ? <option value="personalizado">{`Datas fixas: ${formatDateBR(dates.from)} a ${formatDateBR(dates.to)}`}</option> : null}
                   {presets.map(([preset, label]) => <option key={preset} value={preset}>{label}</option>)}
                 </select>
               </Field>
@@ -254,6 +276,7 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
                 </select>
               </Field>
             </div>
+            {hasHiddenFilters ? <p className="text-xs text-muted-foreground">Este envio tem filtros que esta tela não mostra. Eles continuam valendo; a prévia da autorização mostra todos.</p> : null}
             {wholeMonths ? <p className="text-xs text-muted-foreground">Este relatório só aceita meses inteiros, por isso o período é o mês anterior ou o ano anterior.</p> : null}
 
             <div className="grid gap-4 sm:grid-cols-3">

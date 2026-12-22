@@ -19,6 +19,12 @@ export function formatCentsOrDash(cents: number | null | undefined): string {
   return typeof cents === "number" ? formatCents(cents) : "—";
 }
 
+/** Valor da nota na lista: o que o fornecedor cobra (nota de 2027 em diante, com CBS e IBS) ou o total da nota. FIX-CUSTO-2027. */
+export function noteAmountText(note: { totalCents: number | null; amountDue?: { cents: number } }, missing: string): string {
+  const cents = note.amountDue?.cents ?? note.totalCents;
+  return cents === null ? missing : formatCents(cents);
+}
+
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/u;
 const DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/u;
 const SAO_PAULO_DATE = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Sao_Paulo" });

@@ -51,8 +51,8 @@ export type PricingRouteDependencies = {
   audit: AuditSink | undefined;
   /** O usuário é membro ATIVO da empresa da sessão? (vínculo do vendedor). */
   isActiveMember: (request: FastifyRequest, userId: string) => Promise<boolean>;
-  /** Hoje (AAAA-MM-DD) para o preço unitário sem `on`. */
-  today: () => string;
+  /** Hoje da EMPRESA (AAAA-MM-DD) para o preço unitário sem `on`. */
+  today: (scope: PricingScope) => Promise<string>;
 };
 
 type Session = { scope: PricingScope; actorId: string };
@@ -258,7 +258,7 @@ export async function handleDeleteCommissionRule(request: FastifyRequest, reply:
 export async function handleUnitPrice(request: FastifyRequest, dependencies: PricingRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:read');
   const query = unitPriceQuerySchema.parse(request.query ?? {});
-  const result = await dependencies.service.unitPrice(session.scope, { ...exact(query), on: query.on ?? dependencies.today() });
+  const result = await dependencies.service.unitPrice(session.scope, { ...exact(query), on: query.on ?? await dependencies.today(session.scope) });
   return successResponse(result, request.id);
 }
 

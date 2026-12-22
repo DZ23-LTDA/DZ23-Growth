@@ -7,8 +7,10 @@
  * movimento (`409 INVENTORY_LOT_EXPIRY_LOCKED`) — e o lote nasce junto com a entrada, então na prática nunca. Não mexe em
  * saldo nem custo (nenhuma trava T3–T5).
  *
- * "Hoje" é a data de negócio injetada (`today()`), sem `new Date()` solto.
+ * "Hoje" é o dia do relógio (`now`) no fuso da EMPRESA, lido na transação da consulta (FUSO-EMPRESA).
  */
+import { businessToday } from '../../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { isExpired } from '../ledger/fefo.js';
 import { InventoryLotError, daysBetween, expiryAlertTitle, isIsoDate } from './lot.types.js';
 
@@ -23,14 +25,20 @@ export interface LotServiceDeps<Tx> {
   transaction<T>(scope: InventoryScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
-  /** Data de negócio de hoje (AAAA-MM-DD). */
-  today(): string;
+  /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de `now` no fuso da empresa. */
+  today?: (() => string) | undefined;
+  /** Relógio. Padrão: agora. */
+  now?: () => Date;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 export class LotService<Tx> {
   constructor(private readonly deps: LotServiceDeps<Tx>) {}
+
+  private async todayOf(tx: Tx, scope: InventoryScope): Promise<string> {
+    return this.deps.today?.() ?? businessToday(this.deps.now?.() ?? new Date(), await businessTimeZoneOf(this.deps.repository, tx, scope));
+  }
 
   /**
    * Lotes com saldo por depósito, em ordem de validade (sem validade por último; depois código, lote, depósito). Só os
@@ -42,10 +50,12 @@ export class LotService<Tx> {
     const pageSize = query.pageSize ?? 50;
     const page = query.page ?? 1;
     const locationIds = query.locationId === undefined ? query.locationIds : query.locationIds.filter((id) => id.toLowerCase() === query.locationId!.toLowerCase());
-    const today = this.deps.today();
-    const result = await this.deps.transaction(scope, (tx) => this.deps.repository.listLotBalances(tx, scope, {
-      locationIds, ...(query.productId === undefined ? {} : { productId: query.productId }),
-      ...(query.expiringBefore === undefined ? {} : { expiringBefore: query.expiringBefore }), limit: pageSize, offset: (page - 1) * pageSize,
+    const { today, ...result } = await this.deps.transaction(scope, async (tx) => ({
+      today: await this.todayOf(tx, scope),
+      ...(await this.deps.repository.listLotBalances(tx, scope, {
+        locationIds, ...(query.productId === undefined ? {} : { productId: query.productId }),
+        ...(query.expiringBefore === undefined ? {} : { expiringBefore: query.expiringBefore }), limit: pageSize, offset: (page - 1) * pageSize,
+      })),
     }));
     return {
       total: result.total,
@@ -113,8 +123,9 @@ export class LotService<Tx> {
    * primeiro (validade, faixa, mais recente, id). `count` = todos os acionáveis; `alerts` = os primeiros `limit`.
    */
   async expiryAlerts(scope: InventoryScope, query: { locationIds: readonly string[]; limit: number }): Promise<{ count: number; alerts: LotExpiryAlertView[] }> {
-    const today = this.deps.today();
-    const result = await this.deps.transaction(scope, (tx) => this.deps.repository.listExpiryAlerts(tx, scope, query));
+    const { today, ...result } = await this.deps.transaction(scope, async (tx) => ({
+      today: await this.todayOf(tx, scope), ...(await this.deps.repository.listExpiryAlerts(tx, scope, query)),
+    }));
     return {
       count: result.total,
       alerts: result.rows.map((row) => {

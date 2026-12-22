@@ -1,6 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 
+import { keepWithinCompany } from "@/features/keep-within-company";
+
+
 import { useFiscalCompanyId } from "../hooks";
 import { fiscalKeys } from "../keys";
 
@@ -54,14 +57,31 @@ export function useCertificateView(establishmentId: string) {
   return useQuery({ queryKey: fiscalKeys.certificateView(companyId, establishmentId), queryFn: () => getCertificateView(establishmentId), retry: false, enabled: establishmentId !== "" });
 }
 
+/**
+ * `on` é o dia da consulta (o servidor exige). FUSO-TELAS: sem dia ("" = fuso ainda não lido ou com erro) a consulta fica
+ * desligada, nunca vai com um dia chutado. Na virada do dia a tela mantém a resposta anterior até a nova chegar (o formulário
+ * aberto não some com o que a pessoa digitou).
+ */
 export function useFiscalProfile(establishmentId: string, on: string) {
   const companyId = useFiscalCompanyId();
-  return useQuery({ queryKey: fiscalKeys.profile(companyId, establishmentId, on), queryFn: () => getFiscalProfile(establishmentId, on), retry: false, enabled: establishmentId !== "" });
+  return useQuery({
+    queryKey: fiscalKeys.profile(companyId, establishmentId, on),
+    queryFn: () => getFiscalProfile(establishmentId, on),
+    retry: false,
+    enabled: establishmentId !== "" && on !== "",
+    placeholderData: keepWithinCompany(companyId),
+  });
 }
 
 export function useOperationRulesList(on: string) {
   const companyId = useFiscalCompanyId();
-  return useQuery({ queryKey: fiscalKeys.operationRules(companyId, on), queryFn: () => listOperationRules(on), retry: false });
+  return useQuery({
+    queryKey: fiscalKeys.operationRules(companyId, on),
+    queryFn: () => listOperationRules(on),
+    retry: false,
+    enabled: on !== "",
+    placeholderData: keepWithinCompany(companyId),
+  });
 }
 
 export function useDeliverySettings(establishmentId: string, enabled: boolean) {

@@ -26,15 +26,22 @@ function arquivosDeProducao(dir: string): string[] {
   });
 }
 
-const ALVOS = [...arquivosDeProducao(join(ROOT, "src", "features", "reports")), join(ROOT, "src", "pages", "ReportsPage.tsx")];
+// F6-L1: a saúde do cliente (tela e api) também é número de relatório: o servidor calcula, a tela só mostra.
+const ALVOS = [
+  ...arquivosDeProducao(join(ROOT, "src", "features", "reports")),
+  ...arquivosDeProducao(join(ROOT, "src", "features", "health-score")),
+  join(ROOT, "src", "pages", "ReportsPage.tsx"),
+  join(ROOT, "src", "pages", "HealthScorePage.tsx"),
+];
 
-describe("sem cálculo no navegador (src/features/reports/** e src/pages/ReportsPage.tsx)", () => {
+describe("sem cálculo no navegador (src/features/reports/**, src/features/health-score/**, ReportsPage e HealthScorePage)", () => {
   it("a varredura enxerga a tela e os componentes de Relatórios", () => {
     const nomes = ALVOS.map((file) => relative(ROOT, file).replaceAll("\\", "/"));
     expect(nomes).toEqual(expect.arrayContaining([
       "src/pages/ReportsPage.tsx", "src/features/reports/api.ts", "src/features/reports/ReportViewer.tsx", "src/features/reports/OperationalSummary.tsx",
       "src/features/reports/ReportLibrary.tsx", "src/features/reports/MetricInfoPanel.tsx", "src/features/reports/ComparisonBadge.tsx",
       "src/features/reports/ReconciliationNotice.tsx", "src/features/reports/PeriodPicker.tsx", "src/features/reports/ReportFilters.tsx",
+      "src/pages/HealthScorePage.tsx", "src/features/health-score/healthScoreSettingsApi.ts",
     ]));
   });
 
