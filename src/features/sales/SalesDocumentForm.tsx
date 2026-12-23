@@ -605,7 +605,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
               </div>
             </div>
           ) : !sees.customers ? (
-            <RestrictedField label="Cliente *" what="você não vê os clientes, e a venda precisa de um" />
+            <RestrictedField label="Cliente *" what="você não vê os clientes, e a venda precisa de um" error={err("partyId")} />
           ) : (
             <SearchPicker
               label="Cliente *"

@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -237,7 +237,8 @@ describe("WorkspaceProvider", () => {
         profileId: "p", profileName: "Vendedora", isOwner: false, scopes: { bankAccountIds: "all", costCenterIds: "all" }, grants: [{ resource: "sales", actions: ["view"], ownOnly: true }],
       } });
     });
-    afterEach(() => { useAuthStore.getState().clear(); });
+    // A tela sai antes de o acesso ser limpo: limpar com ela montada muda o estado fora do act.
+    afterEach(() => { cleanup(); useAuthStore.getState().clear(); });
 
     it("atalho para tela que a pessoa não pode abrir não aparece; o resto continua, inclusive a subpágina", async () => {
       workspaceServiceMock.load.mockResolvedValue({

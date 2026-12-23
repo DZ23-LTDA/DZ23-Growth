@@ -67,7 +67,9 @@ describe('WorkspaceRecordsRepository SQL pagination', () => {
     expect(query.sql).toContain('"workspace_records"."company_id" = $2');
     expect(query.sql).toContain('"workspace_records"."resource" = $3');
     expect(query.sql).toContain('"workspace_records"."deleted_at" is null');
-    expect(query.params).toEqual(['tenant-a', 'company-a', 'contacts']);
+    // J2-D3: os atalhos pessoais ficam fora de toda lista e de todo total (IS DISTINCT FROM não perde registro sem recordType).
+    expect(query.sql).toContain(`"workspace_records"."data"->>'recordType' IS DISTINCT FROM $4`);
+    expect(query.params).toEqual(['tenant-a', 'company-a', 'contacts', 'workspace_layout_pessoa']);
   });
 
   it('pushes trimmed case-insensitive q search and optional filters into both SQL queries', async () => {
@@ -84,6 +86,7 @@ describe('WorkspaceRecordsRepository SQL pagination', () => {
     expect(query.sql).toContain('"workspace_records"."data"::text ILIKE');
     expect(query.sql).not.toContain("->>'memberId'");
     expect(query.sql).toContain("->>'recordType'");
+    expect(query.params).toContain('notice'); // o filtro pedido, e não só o que esconde os atalhos pessoais
     expect(query.params).toContain('%Ana%');
     expect(state.whereConditions[1]).toBe(state.whereConditions[0]);
   });

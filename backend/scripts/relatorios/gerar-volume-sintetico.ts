@@ -13,7 +13,8 @@
  * Os números fecham entre si: a conferência diária da F6-H1 roda sobre este volume sem divergência.
  *
  * SÓ PARA BANCO DESCARTÁVEL DE TESTE. Grava direto nas tabelas, com os gatilhos de usuário desligados dentro da transação (chaves
- * estrangeiras e CHECKs continuam valendo). Recusa servidor que não seja desta máquina e exige `--confirmar`.
+ * estrangeiras e CHECKs continuam valendo). Recusa servidor que não seja desta máquina e banco que não seja de teste pelo NOME
+ * (`dz23_test`, o do CI, ou `dz23_f6_<tarefa>`), também quando chamado por um teste, e exige `--confirmar`.
  *
  *   DATABASE_MIGRATION_URL=... npx tsx scripts/relatorios/gerar-volume-sintetico.ts --confirmar [--escala 1]
  *
@@ -88,6 +89,7 @@ export async function generateReportsVolume(client: Client, options: VolumeOptio
   if (!/^[a-z0-9-]{1,40}$/u.test(label)) throw new Error('VOLUME_LABEL_INVALID');
   const n = (full: number): number => Math.max(1, Math.round(full * scale));
   const id = (key: string): string => volumeId(label, key);
+  await assertDisposableConnection(client);
 
   const tenantId = id('tenant');
   const companyId = id('company');
@@ -472,10 +474,27 @@ export async function generateReportsVolume(client: Client, options: VolumeOptio
   }
 }
 
-/** Só esta máquina e nunca produção: o gerador desliga gatilhos de proteção durante a carga. */
+const LOCAL_HOSTS: readonly string[] = ['127.0.0.1', 'localhost', '::1', '[::1]'];
+/** `dz23_test` é o banco do CI; `dz23_f6_<tarefa>`, o descartável de cada tarefa. Qualquer outro nome é recusado. */
+const DISPOSABLE_DATABASE = /^dz23_(?:test|f6_[a-z0-9_]+)$/u;
+
+function assertDisposableTarget(host: unknown, database: unknown, environment: string | undefined): void {
+  if (environment === 'production' || typeof host !== 'string' || !LOCAL_HOSTS.includes(host)) throw new Error('VOLUME_DATABASE_NOT_LOCAL');
+  if (typeof database !== 'string' || !DISPOSABLE_DATABASE.test(database)) throw new Error('VOLUME_DATABASE_NOT_DISPOSABLE');
+}
+
+/** Só esta máquina, só banco de teste pelo nome e nunca produção: o gerador desliga gatilhos de proteção durante a carga. */
 export function assertDisposableDatabase(url: string, environment: string | undefined): void {
-  const host = new URL(url).hostname;
-  if (environment === 'production' || !['127.0.0.1', 'localhost', '[::1]'].includes(host)) throw new Error('VOLUME_DATABASE_NOT_LOCAL');
+  const target = new URL(url);
+  // Parâmetro na URL (`?host=`) troca o servidor de verdade: não é aceito.
+  if (target.search !== '') throw new Error('VOLUME_DATABASE_NOT_LOCAL');
+  assertDisposableTarget(target.hostname, target.pathname.slice(1), environment);
+}
+
+/** A mesma regra na conexão já aberta, com o nome que o próprio banco responde: cobre quem chama o gerador sem passar pela linha de comando. */
+async function assertDisposableConnection(client: Client): Promise<void> {
+  const { rows } = await client.query<{ name: string }>('SELECT current_database()::text AS name');
+  assertDisposableTarget(client.host, rows[0]?.name, process.env.NODE_ENV);
 }
 
 async function main(): Promise<void> {

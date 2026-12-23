@@ -6,7 +6,8 @@ import type { SQL } from 'drizzle-orm';
 import {
   COMMON_MISSIONS, MISSION_AVAILABLE_FROM, MISSION_IDS, MISSION_MODULE, MISSION_SETS, MISSIONS_CURRENT_PHASE, missionSetFor,
 } from '../shared/src/onboarding-missions.js';
-import { computeMissions, emptyMissionFacts } from '../api/src/onboarding-missions/missions.service.js';
+import { emptyMissionFacts } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 import { PostgresMissionsRepository } from '../api/src/onboarding-missions/missions.repository.js';
 
 import type { DatabaseService } from '../api/src/database/index.js';

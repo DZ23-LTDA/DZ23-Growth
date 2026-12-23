@@ -17,7 +17,7 @@ import { buildTestApp } from './helpers/app.js';
 import type { z } from 'zod';
 import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
 import type { DatabaseTransaction } from '../api/src/database/connection/client.js';
-import type { AnyLibraryReport, ReportScope } from '../api/src/reports/engine/index.js';
+import type { AnyLibraryReport, ReportReadExecutor, ReportScope } from '../api/src/reports/engine/index.js';
 import type { StoredSchedule } from '../api/src/reports/schedules/schedule.repository.js';
 import type { LibraryReport } from '../api/src/reports/types.js';
 
@@ -66,7 +66,7 @@ describe('B1: envio e visão salva aceitam o período que a tela do relatório a
   envios.setMember(A, 'ana', { name: 'Ana SINTETICO', email: 'ana@empresa.test', userActive: true });
   const servico = new ReportScheduleService<unknown>({ backend: envios, reports: RELATORIOS, clock: () => NOW });
   const tx = { execute: async () => ({ rows: [] }) } as unknown as DatabaseTransaction;
-  const executor = { run: async (_input: unknown, work: (input: { tx: DatabaseTransaction; dataAsOf: Date }) => Promise<unknown>) => work({ tx, dataAsOf: NOW }) } as never;
+  const executor: ReportReadExecutor = { run: async (_input, work) => work({ tx, dataAsOf: NOW }) };
   const visoes = new ReportViewsService({
     repository: new InMemoryViewsRepository(), definitions: new ReportDefinitionsService({ repository: new InMemoryDefinitionsRepository(), now: () => NOW, run: { executor } }), now: () => NOW,
     library: { reports: RELATORIOS, moduleEnabled: async () => true }, run: { executor, metricLookup: lookup },
@@ -180,7 +180,7 @@ describe('B7: ao abrir para edição um relatório compartilhado, o servidor diz
   beforeEach(() => { atual = preset('dono'); pessoas({ 'dono-1': 'dono', ana: 'administrador', bia: 'financeiro', leo: 'somente_leitura', caio: 'vendedor' }, envios); });
 
   const pede = async (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) => {
-    const response = await sendAs(contexto.app, 'dono-1', { method, url, ...(payload === undefined ? {} : { payload: payload as never }) });
+    const response = await sendAs(contexto.app, 'dono-1', { method, url, ...(payload === undefined ? {} : { payload }) });
     expect(response.statusCode, response.body).toBeLessThan(300);
     return JSON.parse(response.body).data;
   };

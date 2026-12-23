@@ -33,8 +33,8 @@ vi.mock("@/features/access/useAccess", () => ({ useAccess: () => fakeAccess(acce
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-1" } } }) }));
 vi.mock("@/lib/api", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/api")>();
-  /** Resposta vazia que serve de lista e de página ao mesmo tempo. */
-  const empty = () => Object.assign([] as unknown[], { items: [], total: 0, page: 1, pageSize: 20, orders: [], today: "2026-12-23", models: [], primary: [], secondary: [] });
+  /** Resposta vazia que serve de lista, de página e de cadastro (`name`, sempre presente no servidor) ao mesmo tempo. */
+  const empty = () => Object.assign([] as unknown[], { name: "Maria SINTETICA", items: [], total: 0, page: 1, pageSize: 20, orders: [], today: "2026-12-23", models: [], primary: [], secondary: [] });
   const get = async (path: string, options?: { query?: Record<string, unknown> }) => {
     net.paths.push(`${path}?${JSON.stringify(options?.query ?? {})}`);
     return { success: true, data: empty() };

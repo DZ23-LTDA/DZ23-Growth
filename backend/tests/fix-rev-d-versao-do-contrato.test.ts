@@ -8,7 +8,7 @@ import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-tra
 import { InMemoryCatalogRepository } from '../api/src/catalog/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
-import { registerRecurringContractsAdjustmentsRoutes } from '../api/src/plugins/recurring-contracts-adjustments.js';
+import { editAdjustmentRouteSchema, registerRecurringContractsAdjustmentsRoutes } from '../api/src/plugins/recurring-contracts-adjustments.js';
 import { registerRecurringContractsRoutes } from '../api/src/plugins/recurring-contracts.js';
 import { InMemoryPartiesRepository } from '../api/src/parties/index.js';
 import { InMemoryPricingRepository } from '../api/src/pricing/index.js';
@@ -196,6 +196,16 @@ describe('FIX-REV-D: percentual do reajuste', () => {
     expect(await f.call('POST', `${f.path}/edit`, { percentBp: 350 })).toMatchObject({ status: 400, error: { code: 'CONTRACT_VERSION_REQUIRED', details: { fields: ['version', 'adjustmentVersion'] } } });
     expect(await f.call('POST', `${f.path}/edit`, { percentBp: 350, version: f.version })).toMatchObject({ status: 400, error: { details: { fields: ['adjustmentVersion'] } } });
     expect((await f.call('POST', `${f.path}/edit`, { percentBp: 350, version: f.version, adjustmentVersion: f.record.version })).status).toBe(200);
+  });
+
+  it('FIX-AUD-W8: o esquema publicado lista os três campos obrigatórios da edição, e a recusa continua dizendo o que falta', async () => {
+    expect(editAdjustmentRouteSchema.body).toMatchObject({ required: ['percentBp', 'version', 'adjustmentVersion'] });
+    const f = await proposed();
+    const versions = { version: f.version, adjustmentVersion: f.record.version };
+    for (const body of [undefined, versions, { percentBp: 'muito', ...versions }]) {
+      expect(await f.call('POST', `${f.path}/edit`, body)).toMatchObject({ status: 400, error: { code: 'VALIDATION_ERROR' } });
+    }
+    expect((await f.call('GET', '/adjustments')).data.items[0]).toMatchObject({ status: 'proposto', version: f.record.version });
   });
 
   it('outra pessoa mudou os itens: editar ou recusar com a versão antiga → 409, e o reajuste fica como estava', async () => {

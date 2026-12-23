@@ -9,7 +9,8 @@ import {
   MISSIONS_CURRENT_PHASE,
   missionSetFor,
 } from '../shared/src/onboarding-missions.js';
-import { computeMissions, emptyMissionFacts, missionModuleDisabled } from '../api/src/onboarding-missions/missions.service.js';
+import { emptyMissionFacts, missionModuleDisabled } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 
 import type { MissionContext, MissionFacts } from '../api/src/onboarding-missions/missions.service.js';
 import type { MissionId, MissionsResponse } from '../shared/src/onboarding-missions.js';

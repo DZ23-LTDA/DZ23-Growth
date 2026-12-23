@@ -178,7 +178,15 @@ describe('FIX-O11B: API do cadastro (criar e editar)', () => {
     expect(tracked).toMatchObject({ tracksLots: true, tracksExpiry: true });
     const read = await call(app, 'dono', 'GET', `/api/catalog/items/${tracked.id}`);
     expect(read.body.data.item).toMatchObject({ tracksLots: true, tracksExpiry: true });
-    expect((await call(app, 'dono', 'PATCH', `/api/catalog/items/${tracked.id}`, { salePriceCents: 650, tracksLots: true, tracksExpiry: true })).status).toBe(200);
+    // R-F6-75: mudar o preço exige a versão lida; o resto do cadastro (como as marcas de lote) continua sem exigir, e criar nunca pede.
+    const semVersao = await call(app, 'dono', 'PATCH', `/api/catalog/items/${tracked.id}`, { salePriceCents: 650, tracksLots: true, tracksExpiry: true });
+    expect(semVersao.status).toBe(400);
+    expect(semVersao.body.error?.code).toBe('CATALOG_VERSION_REQUIRED');
+    const comVersao = await call(app, 'dono', 'PATCH', `/api/catalog/items/${tracked.id}`, { salePriceCents: 650, tracksLots: true, tracksExpiry: true, version: read.body.data.item.version });
+    expect(comVersao.status).toBe(200);
+    expect(comVersao.body.data.item).toMatchObject({ salePriceCents: 650, tracksLots: true, tracksExpiry: true });
+    const semPreco = await call(app, 'dono', 'PATCH', `/api/catalog/items/${tracked.id}`, { name: 'Iogurte natural 170 g', tracksLots: true, tracksExpiry: true });
+    expect(semPreco.status).toBe(200);
     expect(reads).toEqual([]);
   });
 

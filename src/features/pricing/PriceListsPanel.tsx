@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 
-import { ChangedMeanwhile, type ChangedRow } from "@/components/ds/ChangedMeanwhile";
+import { ChangedMeanwhile, type ChangedByOthersRow, type ChangedRow } from "@/components/ds/ChangedMeanwhile";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -38,7 +38,7 @@ import {
   type PriceListSummary,
 } from "./api";
 import { pricingKeys } from "./keys";
-import { changedHeader, mergedItems, priceListDifferences } from "./price-list-edit";
+import { changedByOthers, changedHeader, mergedItems, priceListDifferences, rebasedBody } from "./price-list-edit";
 import { useCatalogNames, usePricingCompanyId, validityText } from "./pricing-hooks";
 import { CatalogItemSearch, ConfirmDelete, StatusBadge, TextField } from "./pricing-ui";
 
@@ -70,7 +70,7 @@ interface PriceListFormValues {
 
 const EMPTY_LIST: PriceListFormValues = { name: "", kind: "percentual", adjustment: "", appliesTo: "todos", validFrom: "", validTo: "", active: true, items: [] };
 
-function formFromList(list: PriceList): PriceListFormValues {
+function formFromList(list: PriceListBody & { items: PriceListItem[] }): PriceListFormValues {
   return {
     name: list.name,
     kind: list.kind,
@@ -225,9 +225,11 @@ function PriceListForm({ list: loaded, onClose, onChanged, onKeepCurrent }: { li
   const queryClient = useQueryClient();
   // FIX-REV-E: a tabela como a pessoa a abriu, parada: se ela for relida por trás, o que se digita e a versão que vai não mudam.
   const [list] = useState(loaded);
+  /** Com o que se compara o que ela digitou: a tabela aberta e, depois de um 409, a relida (os campos que ela não tocou vão junto). */
+  const [base, setBase] = useState(loaded);
   /** A tabela que a pessoa viu por último (muda quando um 409 mostra o que vale agora). */
   const [seen, setSeen] = useState(loaded);
-  const [changed, setChanged] = useState<ChangedRow[] | null>(null);
+  const [changed, setChanged] = useState<{ mine: ChangedRow[]; others: ChangedByOthersRow[] } | null>(null);
   const [alertTick, setAlertTick] = useState(0);
   const alertRef = useRef<HTMLDivElement>(null);
   const initial = useMemo(() => (list ? formFromList(list) : EMPTY_LIST), [list]);
@@ -241,10 +243,10 @@ function PriceListForm({ list: loaded, onClose, onChanged, onKeepCurrent }: { li
   const keeper = useRef(createIdempotencyKeeper("tabela-preco"));
   const save = useMutation({
     mutationFn: async (input: { body: PriceListBody; key: string }) => {
-      if (!list || !seen) return createPriceList(input.body, input.key);
-      const items = input.body.kind === "fixa" ? mergedItems(input.body.items ?? [], list, seen) : null;
+      if (!list || !base || !seen) return createPriceList(input.body, input.key);
+      const items = input.body.kind === "fixa" ? mergedItems(input.body.items ?? [], base, seen) : null;
       // Nada mudou: vai só o nome, igual, para conferir a versão.
-      const header = changedHeader(input.body, list) ?? (items ? null : { name: input.body.name });
+      const header = changedHeader(input.body, base) ?? (items ? null : { name: input.body.name });
       let { version } = seen;
       if (header) {
         const saved = await updatePriceList(list.id, { ...header, version });
@@ -263,16 +265,32 @@ function PriceListForm({ list: loaded, onClose, onChanged, onKeepCurrent }: { li
     alertRef.current?.focus({ preventScroll: true });
   }, [alertTick]);
 
-  /** 409 de tabela que mudou: relê o que vale agora, sem mexer no que a pessoa digitou; ela decide. */
+  /** 409 de tabela que mudou: relê, põe o valor de agora só no que a pessoa não tocou e diz item por item o que mudou; ela decide. */
   const explainChanged = async (opened: PriceList, body: PriceListBody, message: string) => {
     try {
       const fresh = await queryClient.fetchQuery({ queryKey: pricingKeys.priceList(companyId, opened.id), queryFn: () => getPriceList(opened.id), staleTime: 0 });
-      setSeen(fresh);
-      setChanged(priceListDifferences(fresh, opened, body, {
-        itemName: (item) => rowName(values.items.find((row) => rowKey(row) === rowKey(item)) ?? { ...item, price: "" }) + (item.variantId ? " (variação)" : ""),
+      const texts = {
+        itemName: (item: Pick<PriceListItem, "itemId" | "variantId">) => rowName(values.items.find((row) => rowKey(row) === rowKey(item)) ?? { ...item, price: "" }) + (item.variantId ? " (variação)" : ""),
         appliesTo: APPLIES_LABELS,
         validity: validityText,
-      }));
+      };
+      const next = rebasedBody(body, opened, fresh);
+      setSeen(fresh);
+      setBase(fresh);
+      setValues((current) => {
+        const typedRows = new Map(current.items.map((row) => [rowKey(row), row]));
+        const form = formFromList(next);
+        return {
+          ...form,
+          // O preço que não mudou fica com o texto que a pessoa escreveu ("26", não "26,00").
+          items: next.items.map((item, index) => {
+            const row = typedRows.get(rowKey(item));
+            const parsed = row ? parseMoneyToCents(row.price) : null;
+            return row && parsed && "cents" in parsed && parsed.cents === item.priceCents ? row : { ...row, ...form.items[index]! };
+          }),
+        };
+      });
+      setChanged({ mine: priceListDifferences(fresh, fresh, next, texts), others: changedByOthers(fresh, opened, body, texts) });
       setProblem(message);
     } catch {
       setProblem(`${message} Não foi possível carregar os valores atuais agora; o que você digitou continua aqui.`);
@@ -359,7 +377,7 @@ function PriceListForm({ list: loaded, onClose, onChanged, onKeepCurrent }: { li
         return;
       }
       if (list && info.serverCode === "PRICE_LIST_CHANGED") {
-        await explainChanged(list, body, info.message);
+        await explainChanged(base ?? list, body, info.message);
         return;
       }
       if (info.field && info.field !== "items") setErrors({ [info.field]: info.message });
@@ -387,7 +405,7 @@ function PriceListForm({ list: loaded, onClose, onChanged, onKeepCurrent }: { li
             {problem ? (
               <div ref={alertRef} role="alert" tabIndex={-1} className="space-y-2 rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-danger outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <p>{problem}</p>
-                {changed ? <ChangedMeanwhile rows={changed} busy={save.isPending} onKeepTyped={() => void submit()} onKeepCurrent={() => { form.clearOnSave(); onKeepCurrent?.(); }} /> : null}
+                {changed ? <ChangedMeanwhile rows={changed.mine} others={changed.others} busy={save.isPending} onKeepTyped={() => void submit()} onKeepCurrent={() => { form.clearOnSave(); onKeepCurrent?.(); }} /> : null}
               </div>
             ) : null}
             <TextField id={`${baseId}-nome`} label="Nome" value={values.name} maxLength={500} placeholder="Ex.: Atacado" error={errors.name} onChange={(value) => set("name", value)} />

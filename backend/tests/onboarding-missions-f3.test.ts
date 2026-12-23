@@ -14,9 +14,9 @@ import {
 import {
   MissionNotFoundError,
   OnboardingMissionsService,
-  computeMissions,
   emptyMissionFacts,
 } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 
 import type { MissionContext, MissionFacts, MissionsRepository } from '../api/src/onboarding-missions/missions.service.js';
 import type { MissionId, MissionsResponse } from '../shared/src/onboarding-missions.js';

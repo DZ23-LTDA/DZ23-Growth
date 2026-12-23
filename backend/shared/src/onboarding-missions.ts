@@ -153,11 +153,40 @@ export const MISSION_MODULE: Readonly<Record<MissionId, string | null>> = Object
   primeira_visao_relatorio: 'reports',
 });
 
+/** O que a pessoa precisa poder para fazer a missão: a ação no recurso (e ver a tela de destino) e, se dito, ser dona ou administradora. */
+export type MissionAccess = Readonly<{ resource: AccessResource; action: AccessAction; adminOnly?: true }>;
+
 /**
- * F6-J1: acesso que a PESSOA precisa ter para receber a missão. Missão fora desta lista vale para todo membro; a que está nela
- * só aparece, e só entra na conta, para quem tem o acesso (o servidor decide a cada pedido, com falha fechada).
+ * J2-D14 (antes, F6-J1 só para a visão de relatório): acesso que a PESSOA precisa ter para receber cada missão. O tipo exige TODAS:
+ * missão nova sem acesso declarado não compila. A missão só aparece, e só entra na conta, para quem pode fazê-la (o servidor decide a
+ * cada pedido, com falha fechada). Cada par é o que a rota que conclui a missão exige (`ROUTE_ACCESS_INVENTORY`).
  */
-export const MISSION_ACCESS: Readonly<Partial<Record<MissionId, { resource: AccessResource; action: AccessAction }>>> = Object.freeze({
+export const MISSION_ACCESS: Readonly<Record<MissionId, MissionAccess>> = Object.freeze({
+  // PATCH /api/companies/:id e /settings.
+  empresa: Object.freeze({ resource: 'settings', action: 'edit' } as const),
+  // A seção Equipe abre com settings.view; convidar é do papel (DEC-64: dono ou administrador), não do perfil.
+  equipe: Object.freeze({ resource: 'settings', action: 'view', adminOnly: true } as const),
+  primeiro_cliente: Object.freeze({ resource: 'customers', action: 'create' } as const),
+  primeiro_produto: Object.freeze({ resource: 'products', action: 'create' } as const),
+  primeiro_servico: Object.freeze({ resource: 'products', action: 'create' } as const),
+  primeira_venda_caixa: Object.freeze({ resource: 'pos', action: 'create' } as const),
+  primeiro_compromisso: Object.freeze({ resource: 'calendar', action: 'create' } as const),
+  primeira_compra: Object.freeze({ resource: 'purchases', action: 'create' } as const),
+  // A seção WhatsApp abre com settings.view; conectar o canal é do papel (dono ou administrador).
+  whatsapp: Object.freeze({ resource: 'settings', action: 'view', adminOnly: true } as const),
+  primeiro_orcamento: Object.freeze({ resource: 'sales', action: 'create' } as const),
+  primeira_venda: Object.freeze({ resource: 'sales', action: 'create' } as const),
+  conta_bancaria: Object.freeze({ resource: 'bank_accounts', action: 'create' } as const),
+  extrato_importado: Object.freeze({ resource: 'reconciliation', action: 'create' } as const),
+  primeiras_conciliadas: Object.freeze({ resource: 'reconciliation', action: 'create' } as const),
+  primeira_cobranca: Object.freeze({ resource: 'charges', action: 'create' } as const),
+  // Certificado A1 e emissor: Configurações fiscais, editar.
+  emissao_notas: Object.freeze({ resource: 'fiscal_setup', action: 'edit' } as const),
+  // Cadastrar depósito é "editar" no estoque (F5-A1), não "criar".
+  primeiro_deposito: Object.freeze({ resource: 'inventory', action: 'edit' } as const),
+  primeira_entrada_compra: Object.freeze({ resource: 'purchases', action: 'create' } as const),
+  primeiro_turno_caixa: Object.freeze({ resource: 'pos', action: 'create' } as const),
+  primeira_os: Object.freeze({ resource: 'service_orders', action: 'create' } as const),
   primeira_visao_relatorio: Object.freeze({ resource: 'reports', action: 'view' } as const),
 });
 

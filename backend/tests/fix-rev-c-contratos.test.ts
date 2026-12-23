@@ -131,16 +131,33 @@ describe('FIX-REV-C 1B-2: contrato que já está com a data parada', () => {
     expect((await last.store.repository.get(scope, short.id))?.status).toBe('encerrado');
   });
 
-  it('competência com cobrança cancelada também não é cobrada de novo', async () => {
-    const { store, sales, job } = setup();
+  it('FIX-AUD-W8: competência com cobrança cancelada não é cobrada de novo nem pulada: fica parada, com falha visível, até uma pessoa decidir', async () => {
+    const { store, sales, job, notices, events, runs } = setup();
     const created = await contract(store);
     await job.run({ now: at('2027-01-10') });
     const [billing] = await store.repository.listBillings(scope, created.id);
     await store.transaction(scope, (tx) => store.repository.updateBilling(tx, scope, billing!.id, { status: 'cancelada' }, OWNER));
     await park(store, created.id, '2027-01-10');
-    await job.run({ now: at('2027-01-11') });
+    for (const day of ['2027-01-11', '2027-01-12']) {
+      const result = (await job.run({ now: at(day) })).companies[0]!;
+      expect(result).toMatchObject({ generated: 0, ended: 0, failures: 1, errors: [{ contractId: created.id, competence: '2027-01', code: 'BILLING_COMPETENCE_CANCELLED' }] });
+      expect(runs.rows.at(-1)).toMatchObject({ failures: 1 });
+    }
     expect(sales).toHaveLength(1);
-    expect((await store.repository.get(scope, created.id))?.nextBillingDate).toBe('2027-02-10');
+    expect(await store.repository.get(scope, created.id)).toMatchObject({ status: 'ativo', nextBillingDate: '2027-01-10', billingsGenerated: 1 });
+    // Um aviso só, que diz o motivo e a saída que funciona (não promete que o gerador resolve sozinho).
+    expect(notices.notices).toEqual([expect.objectContaining({ kind: 'cobranca_falhou', code: 'BILLING_COMPETENCE_CANCELLED', competence: '2027-01', ownerId: OWNER, message: expect.stringContaining('está cancelada') })]);
+    expect(notices.notices[0]!.message).toContain('suspenda e retome');
+    expect(notices.notices[0]!.message).not.toContain('tenta de novo');
+    expect(events.map((event) => event.action)).toContain('contract.billing.fail');
+    expect(events.map((event) => event.action)).not.toContain('contract.billing.date_repair');
+
+    // A saída do aviso: suspender e retomar depois do vencimento volta a cobrar no mês seguinte.
+    const people = service(store, '2027-01-12');
+    await people.suspend(context, created.id);
+    await people.resume(context, created.id);
+    await job.run({ now: at('2027-02-10') });
+    expect(sales.map((sale) => sale.competence)).toEqual(['2027-01', '2027-02']);
   });
 
   it('contrato que muda em toda tentativa vira falha com aviso, nunca silêncio', async () => {

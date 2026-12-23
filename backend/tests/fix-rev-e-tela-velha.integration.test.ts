@@ -231,7 +231,7 @@ describeWithDatabase('FIX-REV-E: a tela velha não salva por cima (PostgreSQL)',
     const [first, second] = [await createCatalogProduct(admin, scope, { name: 'Item A da tabela' }), await createCatalogProduct(admin, scope, { name: 'Item B da tabela' })];
     const service = pricing();
     const { priceList: list } = await service.createPriceList(manager(ANA), randomUUID(),
-      { name: `Atacado ${randomUUID()} SINTETICO`, kind: 'fixa', appliesTo: 'todos', active: true, items: [{ itemId: first!, priceCents: 900 }] } as never);
+      { name: `Atacado ${randomUUID()} SINTETICO`, kind: 'fixa', appliesTo: 'todos', active: true, items: [{ itemId: first!, priceCents: 900 }] });
     return { service, first: first!, second: second!, seen: await service.getPriceList(scope, list.id) };
   }
   const listPrices = async (id: string) => (await admin.query<{ price: string }>(
@@ -269,7 +269,7 @@ describeWithDatabase('FIX-REV-E: a tela velha não salva por cima (PostgreSQL)',
   const createRecurrence = async (service: RecurrencesService<DatabaseTransaction>) => (await service.create(finance(ANA), {
     idempotencyKey: randomUUID(), direction: 'pagar', description: 'Aluguel SINTETICO', frequency: 'mensal', dayOfMonth: 28, startDate: '2027-01-28',
     end: { mode: 'sem_fim' }, template: template(250_000),
-  } as never) as unknown as { recurrence: { id: string; version: string } }).recurrence;
+  })).recurrence;
   const recurrenceAmount = async (id: string) => Number((await admin.query<{ cents: string }>(
     "SELECT template #>> '{allocations,0,amountCents}' AS cents FROM public.fin_recurrences WHERE id = $1", [id])).rows[0]!.cents);
 
@@ -292,15 +292,15 @@ describeWithDatabase('FIX-REV-E: a tela velha não salva por cima (PostgreSQL)',
 
   /* ------------------------------------------------------ 5. régua e alçadas ------------------------------------------------------ */
 
-  const dunning = () => new DunningService({
+  const dunning = () => new DunningService<DatabaseTransaction>({
     backend: { repository: new DrizzleDunningRepository(database), transaction: (s, work) => database.withTenantScope(s, work) },
     channels: new StaticChannelResolver({}),
     tokenSecret: 'segredo-de-teste-SINTETICO-com-tamanho-suficiente',
     publicBaseUrl: 'https://app.exemplo.test',
     systemAudit: nothing,
     now: () => NOW,
-  } as never);
-  const collector = (actorId: string) => ({ actorId, audit: nothing, authorizeInstallment: () => undefined, authorizeParty: () => undefined }) as never;
+  });
+  const collector = (actorId: string) => ({ actorId, audit: nothing, authorizeInstallment: () => undefined, authorizeParty: () => undefined });
   const steps = (offsets: readonly number[]) => DEFAULT_POLICY_STEPS.filter((step) => offsets.includes(step.offsetDays))
     .map(({ offsetDays, channels, templateKey, attachCharge }) => ({ offsetDays, channels, templateKey, attachCharge }));
   const activeSteps = async () => (await admin.query<{ day: number }>(
@@ -326,7 +326,7 @@ describeWithDatabase('FIX-REV-E: a tela velha não salva por cima (PostgreSQL)',
 
   const batches = () => new PaymentBatchesService<DatabaseTransaction>({
     backend: postgresPaymentBatchesBackend(database),
-    partner: createBatchPartnerResolver({ env: { PAYMENT_BOLETO_PROVIDER: 'none', PAYMENT_BATCH_PROVIDER: 'none' } as never, connections: NO_PAYMENT_CONNECTIONS }),
+    partner: createBatchPartnerResolver({ env: { PAYMENT_BOLETO_PROVIDER: 'none', PAYMENT_BATCH_PROVIDER: 'none' }, connections: NO_PAYMENT_CONNECTIONS }),
     systemAudit: nothing,
     now: () => NOW,
   });

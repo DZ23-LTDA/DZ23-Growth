@@ -122,6 +122,13 @@ describe("perfil que vende sem ver clientes nem financeiro", () => {
     expect(refused(access)).toEqual([]);
   });
 
+  it("formulário novo: salvar sem cliente mostra a falta junto do motivo, sem enviar", async () => {
+    await mount(<SalesDocumentForm initialKind="venda" onDone={noop} />, access);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Salvar" }));
+    expect(screen.getByRole("group", { name: "Cliente *" })).toHaveAccessibleDescription("Escolha o cliente.");
+    expect(server.calls.filter((call) => call.method !== "GET")).toEqual([]);
+  });
+
   it("editar: abre (não fica carregando para sempre) e não deixa trocar por um cliente que a pessoa não vê", async () => {
     await mount(<SalesEditScreen documentId={DOC} onSaved={noop} onCancel={noop} />, access);
     expect(await screen.findByRole("form")).toBeInTheDocument();

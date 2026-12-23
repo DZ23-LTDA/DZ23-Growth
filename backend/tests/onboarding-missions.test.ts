@@ -12,7 +12,7 @@ import {
 import {
   MissionNotFoundError,
   OnboardingMissionsService,
-  computeMissions,
+  computeMissions as rawComputeMissions,
   emptyMissionFacts,
 } from '../api/src/onboarding-missions/missions.service.js';
 import { AccessService } from '../api/src/access-control/access.service.js';
@@ -29,6 +29,7 @@ import type {
 } from '../api/src/onboarding-missions/missions.service.js';
 import type { MissionId, MissionsResponse } from '../shared/src/onboarding-missions.js';
 import { InMemoryAccessStore } from './helpers/in-memory-access.repository.js';
+import { OWNER_MISSIONS, OwnerMissionsService, computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 import '../api/src/plugins/auth.js';
 
 /*
@@ -106,7 +107,7 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
 describe('cálculo das missões (F1-F2)', () => {
   it('empresa comércio sem nada: 16 missões a fazer (F5-J1: com a emissão de notas e as 3 da F5 do comércio); a da F6 só com a permissão', () => {
     const response = computeMissions(context());
-    // F6-J1: sem dizer o que a pessoa pode ver, a missão que depende de permissão fica de fora (falha fechada).
+    // J2-D14: a dona pode todas as outras; a da visão de relatório é concedida à parte (OWNER_MISSIONS).
     expect(response.missions.map((mission) => mission.id)).toEqual(missionSetFor('comercio').filter((id) => id !== 'primeira_visao_relatorio'));
     expect(response.missions.every((mission) => mission.status === 'a_fazer')).toBe(true);
     expect(response).toMatchObject({ done: 0, total: 16 });
@@ -170,8 +171,12 @@ describe('cálculo das missões (F1-F2)', () => {
     expect(response).toMatchObject({ done: 0, total: 4 });
   });
 
+  it('J2-D14: sem dizer o que a pessoa pode fazer, nenhuma missão entra (falha fechada)', () => {
+    expect(rawComputeMissions(context())).toEqual({ missions: [], done: 0, total: 0 });
+  });
+
   it('F6-J1: a visão de relatório só entra com a permissão dita, conclui com a visão salva e sai com o módulo desligado', () => {
-    const granted = new Set<MissionId>(['primeira_visao_relatorio']);
+    const granted = new Set<MissionId>([...OWNER_MISSIONS, 'primeira_visao_relatorio']);
     for (const branch of ['comercio', 'servicos', 'industria', 'misto'] as const) {
       const without = computeMissions(context({ branch }));
       const withAccess = computeMissions(context({ branch }), { granted });
@@ -223,7 +228,7 @@ const SCOPE = { tenantId: TENANT, companyId: COMPANY_A, businessUnitIds: [] as s
 describe('serviço de missões (F1-F2)', () => {
   it('dispensar e restaurar mexem só na lista de dispensadas', async () => {
     const repository = new MemoryMissionsRepository({ branch: 'comercio', facts: facts() });
-    const service = new OnboardingMissionsService({ repository });
+    const service = new OwnerMissionsService({ repository });
     expect(await service.list(SCOPE)).toMatchObject({ total: 16 });
     const afterDismiss = await service.dismiss({ ...SCOPE, actorId: 'u-dono' }, 'whatsapp');
     expect(afterDismiss).toMatchObject({ total: 15 });
@@ -246,7 +251,7 @@ describe('serviço de missões (F1-F2)', () => {
 
   it('missão de fase futura: 404 também (nada anunciado sem funcionar)', async () => {
     const repository = new MemoryMissionsRepository({ branch: 'comercio', facts: facts() });
-    const service = new OnboardingMissionsService({ repository, availableFrom: { ...MISSION_AVAILABLE_FROM, whatsapp: 'F7' } });
+    const service = new OwnerMissionsService({ repository, availableFrom: { ...MISSION_AVAILABLE_FROM, whatsapp: 'F7' } });
     expect((await service.list(SCOPE)).missions.map((mission) => mission.id)).not.toContain('whatsapp');
     await expect(service.dismiss({ ...SCOPE, actorId: 'u-dono' }, 'whatsapp')).rejects.toBeInstanceOf(MissionNotFoundError);
   });
@@ -326,9 +331,9 @@ describe('rotas /api/onboarding/missions (F1-F2)', () => {
   it('GET devolve { missions, done, total } da empresa da sessão, com a unidade de negócio', async () => {
     const { service, repository } = fixture();
     const app = await buildApp(service);
-    const response = await call(app, 'GET', '/api/onboarding/missions', 'leitura');
+    const response = await call(app, 'GET', '/api/onboarding/missions', 'dono');
     expect(response.status).toBe(200);
-    // F6-J1: 16 do comércio + a da visão de relatório (o perfil Somente leitura vê Relatórios).
+    // F6-J1: 16 do comércio + a da visão de relatório (o dono pode todas).
     expect(response.body?.data).toMatchObject({ done: 1, total: 17 });
     expect(response.body?.data?.missions).toHaveLength(17);
     expect(repository.calls).toEqual([`load:${TENANT}/${COMPANY_A}`]);
@@ -387,30 +392,26 @@ describe('rotas /api/onboarding/missions (F1-F2)', () => {
     await app.close();
   });
 
-  // F6-J1: "Salve sua primeira visão de relatório" só para quem tem reports.view.
-  it('missão que depende de permissão: aparece e conta para quem vê Relatórios; para quem não vê, nem na lista nem no total', async () => {
+  // F6-J1 e J2-D14: cada pessoa recebe só o que o perfil dela deixa fazer (o preset de cada papel).
+  it('missão que depende de permissão: aparece e conta para quem pode fazê-la; para quem não pode, nem na lista nem no total', async () => {
     const { service } = fixture();
     const app = await buildApp(service);
     const view = async (actor: string) => (await call(app, 'GET', '/api/onboarding/missions', actor)).body!.data!;
-    for (const actor of ['dono', 'leitura']) {
-      const data = await view(actor);
-      expect(statusOf(data, 'primeira_visao_relatorio'), actor).toBe('a_fazer');
-      expect(data.total, actor).toBe(17);
-    }
-    const operador = await view('operador');
-    expect(statusOf(operador, 'primeira_visao_relatorio')).toBeUndefined();
-    expect(operador).toMatchObject({ done: 1, total: 16 });
+    expect((await view('dono')).missions.map((mission) => mission.id)).toEqual(missionSetFor('comercio'));
+    // Somente leitura vê Relatórios (salvar a própria visão pede só ver) e não cadastra nada.
+    expect(await view('leitura')).toEqual({ missions: [expect.objectContaining({ id: 'primeira_visao_relatorio', status: 'a_fazer' })], done: 0, total: 1 });
+    // Atendente cadastra cliente; caixa, estoque, compras, financeiro e configurações não são dele.
+    expect(await view('operador')).toEqual({ missions: [expect.objectContaining({ id: 'primeiro_cliente', status: 'feita' })], done: 1, total: 1 });
     await app.close();
   });
 
-  it('decisão de acesso que falha esconde a missão (falha fechada) e não derruba os primeiros passos', async () => {
+  it('decisão de acesso que falha esconde todas as missões (falha fechada) e não derruba o Início', async () => {
     const { service } = fixture();
     const app = await buildApp(service);
     app.access.forRequest = async () => { throw new Error('perfil fora do ar SINTETICO'); };
     const response = await call(app, 'GET', '/api/onboarding/missions', 'dono');
     expect(response.status).toBe(200);
-    expect(statusOf(response.body!.data!, 'primeira_visao_relatorio')).toBeUndefined();
-    expect(response.body?.data).toMatchObject({ total: 16 });
+    expect(response.body?.data).toEqual({ missions: [], done: 0, total: 0 });
     await app.close();
   });
 

@@ -87,7 +87,7 @@ export function ServiceOrderItems({ drafts, onChange, problems }: ServiceOrderIt
                       unitPrice: draft.unitPrice.trim() === "" ? centsToField(picked.salePriceCents) : draft.unitPrice,
                     });
                   }}
-                /> : <RestrictedField label={isService ? "Serviço do catálogo" : "Peça do catálogo"} what={draft.productId ? "você não vê os produtos e serviços; o deste item fica como está" : "você não vê os produtos e serviços, e o item precisa de um"} />}
+                /> : <RestrictedField label={isService ? "Serviço do catálogo" : "Peça do catálogo"} what={draft.productId ? "você não vê os produtos e serviços; o deste item fica como está" : "você não vê os produtos e serviços, e o item precisa de um"} error={issue.product} />}
                 <Field label="Descrição">
                   <Input value={draft.description} maxLength={500} aria-invalid={issue.description ? true : undefined} onChange={(event) => update(draft.key, { description: event.target.value })} />
                 </Field>

@@ -1,5 +1,4 @@
 import {
-  MISSION_ACCESS,
   MISSION_AVAILABLE_FROM,
   MISSION_MODULE,
   MISSIONS_CURRENT_PHASE,
@@ -157,8 +156,8 @@ export type ComputeMissionsOptions = {
   phase?: MissionPhase;
   availableFrom?: Readonly<Record<MissionId, MissionPhase>>;
   /**
-   * F6-J1: missões com acesso próprio (MISSION_ACCESS) que a pessoa da sessão pode receber. Ausente: nenhuma delas entra (falha
-   * fechada); as missões sem acesso próprio não dependem disto.
+   * J2-D14: missões que a pessoa da sessão pode fazer (MISSION_ACCESS declara o acesso de todas). Ausente: nenhuma entra (falha
+   * fechada).
    */
   granted?: GrantedMissions;
 };
@@ -194,7 +193,7 @@ export function computeMissions(context: MissionContext, options: ComputeMission
   const disabled = new Set(context.disabledModules ?? []);
   const granted = options.granted ?? NO_GRANTED_MISSIONS;
   const set = missionSetFor(context.branch, options.phase, options.availableFrom)
-    .filter((id) => !missionModuleDisabled(id, disabled) && (!MISSION_ACCESS[id] || granted.has(id)));
+    .filter((id) => !missionModuleDisabled(id, disabled) && granted.has(id));
   const missions = set.map((id) => {
     const status: MissionStatus = context.facts[MISSION_FACT[id]] ? 'feita' : dismissed.has(id) ? 'dispensada' : 'a_fazer';
     return { id, status };
@@ -222,7 +221,7 @@ export class OnboardingMissionsService {
     };
   }
 
-  /** `granted`: as missões com acesso próprio que quem pede pode receber (F6-J1). */
+  /** `granted`: as missões que quem pede pode fazer (J2-D14). */
   async list(scope: MissionScope, granted: GrantedMissions = NO_GRANTED_MISSIONS): Promise<MissionsResponse> {
     return computeMissions(await this.repository.loadContext(scope), { ...this.options, granted });
   }

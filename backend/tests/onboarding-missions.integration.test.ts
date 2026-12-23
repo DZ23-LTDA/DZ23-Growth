@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { PostgresMissionsRepository } from '../api/src/onboarding-missions/missions.repository.js';
-import { OnboardingMissionsService } from '../api/src/onboarding-missions/missions.service.js';
+import { OwnerMissionsService } from './helpers/owner-missions.js';
 import { validEnv } from './helpers/env.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -47,7 +47,7 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', () => {
   let fixtures: Pool;
   let database: DatabaseService;
-  let service: OnboardingMissionsService;
+  let service: OwnerMissionsService;
 
   const scope = (companyId: string) => ({ tenantId, companyId, businessUnitIds: [] as string[] });
   const actorScope = (companyId: string) => ({ ...scope(companyId), actorId: owner });
@@ -216,7 +216,7 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
       DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000',
     })));
     // F2-J1: a fase padrão virou F2; este arquivo prova as regras da F1 com a fase explícita (a F2 usa `f2`).
-    service = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F1' });
+    service = new OwnerMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F1' });
 
     await fixtures.query('INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, $3, $4)', [tenantId, `f2-${run}`, 'Inquilino F2', 'active']);
     await fixtures.query(
@@ -334,7 +334,7 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
   });
 
   it('F2-I1: primeiro_orcamento feita com orçamento real, não com o de demonstração; primeira_venda só com venda confirmada', async () => {
-    const f2 = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F2' });
+    const f2 = new OwnerMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F2' });
     // Na F1 as duas nem aparecem.
     expect((await service.list(scope(companyA))).missions.map((mission) => mission.id)).not.toContain('primeiro_orcamento');
 
@@ -476,7 +476,7 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
       [companyV, companyW, tenantId, `f6-v-${run}`, `f6-w-${run}`]);
     await settings(companyV, { branch: 'servicos', confirmed: true });
     await settings(companyW, { branch: 'servicos', confirmed: true });
-    const f6 = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F6' });
+    const f6 = new OwnerMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F6' });
     const granted = new Set<MissionId>(['primeira_visao_relatorio']);
     const status = async (companyId: string) => statusOf(await f6.list(scope(companyId), granted), 'primeira_visao_relatorio');
     const save = (companyId: string, archived: boolean) => withScope(companyId, (client) => client.query(
@@ -494,7 +494,7 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
 
   /* F3-FIX11 item 1 (junção J1 da I8): os quatro fatos do financeiro no Postgres, com o papel da aplicação e RLS. */
   it('F3-FIX11: conta ativa, extrato, conciliação (desfeita e ignorada não contam) e cobrança (criando/falhou não contam)', async () => {
-    const f3 = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F3' });
+    const f3 = new OwnerMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F3' });
     const companyF = randomUUID();
     const companyG = randomUUID();
     await fixtures.query(`INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $3, $4, 'Empresa F3', 'active'), ($2, $3, $5, 'Empresa F3 outra', 'active')`,

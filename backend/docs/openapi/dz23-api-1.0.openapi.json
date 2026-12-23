@@ -57341,6 +57341,11 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": [
+                  "percentBp",
+                  "version",
+                  "adjustmentVersion"
+                ],
                 "properties": {
                   "percentBp": {
                     "type": "integer",

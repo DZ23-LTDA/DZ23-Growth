@@ -148,7 +148,7 @@ function FormBody({ order, onClose, onSaved }: { order: ServiceOrderFormProps["o
           listLabel="Clientes encontrados"
           placeholder="Digite o nome do cliente"
           {...(fieldErrors.customer ? { error: fieldErrors.customer } : {})}
-        /> : <RestrictedField label="Cliente" what={editing ? "você não vê os clientes; o da OS fica como está" : "você não vê os clientes, e a OS precisa de um"} />}
+        /> : <RestrictedField label="Cliente" what={editing ? "você não vê os clientes; o da OS fica como está" : "você não vê os clientes, e a OS precisa de um"} error={fieldErrors.customer} />}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Equipamento">
             <Input value={equipment} maxLength={200} onChange={(event) => setEquipment(event.target.value)} />

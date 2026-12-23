@@ -196,9 +196,16 @@ describe('F6-C5: posição de estoque valorizada por depósito × lote', () => {
     expect(buyer.totals).toEqual({ estoqueQuantidadeMilli: null, estoqueValorCents: null });
     expect(buyer.reconciliation).toEqual([]);
     expect(buyer.partial).toBe(true);
+    // FIX-AUD-W8: na página em que nenhuma linha está em contagem, o sinal do conjunto inteiro continua.
+    const clear = String(buyer.rows.findIndex((row) => !row.contagemCega) + 1);
+    const page = await execute({ data: '2026-12-21', page: clear, pageSize: '1' }, { access: BUYER, units: [UNIT_1] }, { blind });
+    expect(page.rows.map((row) => row.contagemCega)).toEqual([false]);
+    expect(page.totals.estoqueQuantidadeMilli).toBeNull();
+    expect(page.blindCount).toBe(true);
     // O dono vê tudo mesmo com a contagem aberta.
     const owner = await execute({ data: '2026-12-21' }, {}, { blind });
     expect(owner.totals.estoqueQuantidadeMilli).toBe(22_000);
+    expect(owner).not.toHaveProperty('blindCount');
   });
 
   it('ABC e reposição iguais aos do serviço da F5-B7 (/api/inventory/v2/analytics/abc) no mesmo retrato', async () => {

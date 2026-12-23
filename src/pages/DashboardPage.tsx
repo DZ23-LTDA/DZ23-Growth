@@ -32,7 +32,8 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
-import { useAccess } from "@/features/access/useAccess";
+import { useAccess, type UseAccessResult } from "@/features/access/useAccess";
+import type { AccessResource } from "../../backend/shared/src/access-control";
 import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTenant } from "@/hooks/useTenant";
@@ -59,6 +60,7 @@ import { FinanceAnswers } from "@/features/home/FinanceAnswers";
 import { FiscalNotesCard } from "@/features/home/FiscalNotesCard";
 import { HomeCard } from "@/features/home/HomeCard";
 import { homeCardState, visibleHomeCards } from "@/features/home/homeCards";
+import { homeAreasNotSeen } from "@/features/home/homeAccess";
 import { OperationsCards } from "@/features/home/OperationsCards";
 import { MissionsPanel } from "@/features/missions/MissionsPanel";
 import { useMissions } from "@/features/missions/useMissions";
@@ -102,7 +104,7 @@ export function DashboardPage() {
   usePageTitle("Início");
   const { tenant } = useTenant();
   const { user } = useAuth();
-  const { can } = useAccess();
+  const { can, status: accessStatus } = useAccess();
   const branchProfile = useBranchProfile();
   const missionsQuery = useMissions();
   const enabledWidgets = useDashboardPrefsStore((state) => state.enabled);
@@ -123,6 +125,12 @@ export function DashboardPage() {
   const canUseFinance = can("finance_receivables") || can("finance_payables");
   const canUseAutomations = can("settings");
   const canUseSofia = can("sofia");
+  // J2-D13: "você não vê…" só com o acesso já respondido; enquanto carrega (ou se falhou) ninguém é chamado de sem acesso.
+  const accessLoading = accessStatus === "loading";
+  const cannotSee = (resource: AccessResource) => accessStatus === "ready" && !can(resource);
+  const canCreateDeal = can("sales", "create");
+  const canCreateTask = can("tasks", "create");
+  const canCreateContact = can("customers", "create");
   const summaryQuery = useQuery({
     queryKey: dashboardQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardSummary(filters),
@@ -140,8 +148,8 @@ export function DashboardPage() {
   });
 
   const availabilityNotice = useMemo(
-    () => buildAvailabilityNotice(summaryQuery.data),
-    [summaryQuery.data],
+    () => buildAvailabilityNotice(summaryQuery.data, accessStatus === "ready" ? homeAreasNotSeen(branchProfile.branch, (resource) => can(resource)) : []),
+    [summaryQuery.data, accessStatus, branchProfile.branch, can],
   );
   const deniedResources = useMemo(
     () => new Set(availabilityNotice?.deniedResources ?? []),
@@ -270,11 +278,11 @@ export function DashboardPage() {
             <Button variant="outline" onClick={handleExport} disabled={!summaryQuery.data}>
               <Download className="h-4 w-4" /> Exportar
             </Button>
-            {canUseCrm ? (
+            {canCreateDeal ? (
               <Button asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button>
-            ) : canUseTasks ? (
+            ) : canCreateTask ? (
               <Button onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button>
-            ) : canUseContacts ? (
+            ) : canCreateContact ? (
               <Button asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button>
             ) : null}
           </div>
@@ -328,9 +336,11 @@ export function DashboardPage() {
                 />
               ))}
             </div>
-          ) : (
+          ) : accessLoading ? <Skeleton className="h-32 w-full rounded-lg" /> : (
             <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-              Seu perfil não tem acesso às áreas destes cartões. Peça a um administrador da empresa para liberar.
+              {accessStatus === "error"
+                ? "Não foi possível conferir o seu acesso agora. Recarregue a página para ver os cartões."
+                : "Seu perfil não tem acesso às áreas destes cartões. Peça a um administrador da empresa para liberar."}
             </p>
           )}
           {/* F4-I7: o cartão das notas fiscais lê o servidor das notas, não o resumo; só a partir da F4 e para quem vê notas. */}
@@ -358,8 +368,9 @@ export function DashboardPage() {
               || (item.source === "finance" && canUseFinance)
               || (item.source === "automations" && canUseAutomations))}
           total={summaryQuery.data?.attention.total ?? 0}
-          loading={summaryQuery.isLoading}
-          partial={summaryQuery.data?.availability === "partial"}
+          loading={summaryQuery.isLoading || accessLoading}
+          partial={summaryQuery.data?.availability === "partial" || accessStatus === "error"}
+          sight={sightOf([canUseTasks, canUseFinance, canUseAutomations], accessStatus)}
         />
         {canUseSofia ? (
           <SofiaExecutiveSummary
@@ -371,7 +382,7 @@ export function DashboardPage() {
         ) : null}
       </section> : null}
 
-      {hasWidget("revenueChart") && dashboardDataAvailable ? (
+      {hasWidget("revenueChart") && dashboardDataAvailable && !(cannotSee("finance_receivables") && cannotSee("finance_payables")) ? (
         <section aria-label="Recebido e fluxo de caixa">
           <Suspense fallback={<Skeleton className="h-96 rounded-xl" />}>
             <DashboardRevenueChart data={summaryQuery.data?.revenue ?? []} loading={summaryQuery.isLoading} />
@@ -380,29 +391,37 @@ export function DashboardPage() {
       ) : null}
 
       {dashboardDataAvailable && summaryQuery.data ? (
-        <CommercialJourney stages={summaryQuery.data.commercialJourney} />
+        <CommercialJourney stages={summaryQuery.data.commercialJourney} sight={sightOf([canUseContacts, canUseCrm, can("inbox"), can("finance_receivables")], accessStatus)} />
       ) : null}
 
-      {dashboardDataAvailable && summaryQuery.data ? (
-        <section aria-label="Financeiro, atendimento e operação" className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          {canUseFinance ? <FinanceOverview data={summaryQuery.data.financeOverview} /> : null}
-          <ServiceOverview data={summaryQuery.data.serviceOverview} />
-          <OperationOverview data={summaryQuery.data.operationOverview} />
-        </section>
-      ) : null}
+      {/* J2-D13: cada bloco diz o que a pessoa não vê, mesmo se o resumo não veio; com acesso e sem resumo, o bloco não aparece. */}
+      <section aria-label="Financeiro, atendimento e operação" className="grid grid-cols-1 gap-4 empty:hidden xl:grid-cols-2">
+        <FinanceOverview
+          data={dashboardDataAvailable ? summaryQuery.data?.financeOverview : undefined}
+          noReceivables={cannotSee("finance_receivables")}
+          noPayables={cannotSee("finance_payables")}
+        />
+        <ServiceOverview data={dashboardDataAvailable ? summaryQuery.data?.serviceOverview : undefined} noAccess={cannotSee("inbox")} />
+        <OperationOverview
+          data={dashboardDataAvailable ? summaryQuery.data?.operationOverview : undefined}
+          noTasks={cannotSee("tasks")}
+          noCalendar={cannotSee("calendar")}
+          seesCalendar={can("calendar")}
+        />
+      </section>
 
       {dashboardDataAvailable ? <IntegrationsHealth /> : null}
 
-      {(hasWidget("quickActions") && (canUseContacts || canUseTasks || canUseCrm)) || (hasWidget("activityFeed") && dashboardDataAvailable) ? <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {hasWidget("quickActions") ? <Card className="rounded-xl">
+      {(hasWidget("quickActions") && (canCreateContact || canCreateTask || canCreateDeal)) || (hasWidget("activityFeed") && dashboardDataAvailable) ? <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {hasWidget("quickActions") && (canCreateContact || canCreateTask || canCreateDeal) ? <Card className="rounded-xl">
           <CardHeader><CardTitle className="text-base">Ações rápidas</CardTitle></CardHeader>
           <CardContent className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11.5rem,1fr))]">
-            {can("customers", "create") ? <Button variant="outline" asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button> : null}
-            {can("tasks", "create") ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
-            {can("sales", "create") ? <Button variant="outline" asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button> : null}
+            {canCreateContact ? <Button variant="outline" asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button> : null}
+            {canCreateTask ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
+            {canCreateDeal ? <Button variant="outline" asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button> : null}
           </CardContent>
         </Card> : null}
-        {hasWidget("activityFeed") && dashboardDataAvailable ? <RecentActivity summary={summaryQuery.data} loading={summaryQuery.isLoading} /> : null}
+        {hasWidget("activityFeed") && dashboardDataAvailable ? <RecentActivity summary={summaryQuery.data} loading={summaryQuery.isLoading || accessLoading} sight={sightOf([canUseContacts, canUseCrm, can("inbox"), canUseFinance, canUseTasks, canUseAutomations], accessStatus)} /> : null}
       </section> : null}
 
       {enabledWidgets.length === 0 ? (
@@ -419,7 +438,29 @@ export function DashboardPage() {
   );
 }
 
-function AttentionPanel({ items, total, loading, partial }: { items: DashboardAttentionItemDto[]; total: number; loading: boolean; partial: boolean }) {
+/** Quanto das áreas de um bloco o perfil vê. Sem a resposta do acesso, nunca se diz "sem acesso". */
+type Sight = "all" | "some" | "none";
+
+function sightOf(seen: readonly boolean[], status: UseAccessResult["status"]): Sight {
+  if (status !== "ready" || seen.every(Boolean)) return "all";
+  return seen.some(Boolean) ? "some" : "none";
+}
+
+/** J2-D13: no lugar do dado que o perfil não vê. `what` começa com o artigo ("a agenda"). */
+function NotSeen({ what }: { what: string }) {
+  return <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Você não vê {what}. Peça acesso a quem administra a empresa.</p>;
+}
+
+function attentionEmptyText(sight: Sight, partial: boolean): { title: string; description: string } {
+  if (sight === "none") return { title: "Seu perfil não vê as áreas desta lista", description: "As pendências vêm de Tarefas, Financeiro e Automações. Peça acesso a quem administra a empresa." };
+  if (sight === "some") return { title: "Nas áreas que o seu perfil vê, nada precisa de você agora", description: "As outras áreas ficam fora desta lista." };
+  return {
+    title: "Nenhuma pendência comprovada agora",
+    description: partial ? "Nenhuma pendência foi encontrada nas fontes disponíveis; parte dos dados está indisponível." : "Não encontramos tarefas vencidas, cobranças atrasadas ou automações com falha.",
+  };
+}
+
+function AttentionPanel({ items, total, loading, partial, sight }: { items: DashboardAttentionItemDto[]; total: number; loading: boolean; partial: boolean; sight: Sight }) {
   const visible = items.slice(0, 5);
   return (
     <Card className="rounded-xl" aria-labelledby="attention-title">
@@ -431,7 +472,7 @@ function AttentionPanel({ items, total, loading, partial }: { items: DashboardAt
       </CardHeader>
       <CardContent>
         {loading ? <Skeleton className="h-52 w-full rounded-lg" /> : items.length === 0 ? (
-          <EmptyState title="Nenhuma pendência comprovada agora" description={partial ? "Nenhuma pendência foi encontrada nas fontes disponíveis; parte dos dados está indisponível." : "Não encontramos tarefas vencidas, cobranças atrasadas ou automações com falha."} />
+          <EmptyState {...attentionEmptyText(sight, partial)} />
         ) : (
           <>
             <ul className="space-y-3">
@@ -478,14 +519,20 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
   );
 }
 
-function RecentActivity({ summary, loading }: { summary: Awaited<ReturnType<typeof getDashboardSummary>> | undefined; loading: boolean }) {
+const NO_ACTIVITY: Record<Sight, { title: string; description: string }> = {
+  all: { title: "Sem atividades no período", description: "Novas movimentações autorizadas aparecerão aqui." },
+  some: { title: "Sem atividades no período nas áreas que o seu perfil vê", description: "As movimentações das outras áreas não aparecem aqui." },
+  none: { title: "Seu perfil não vê as áreas destas atividades", description: "Peça acesso a quem administra a empresa." },
+};
+
+function RecentActivity({ summary, loading, sight }: { summary: Awaited<ReturnType<typeof getDashboardSummary>> | undefined; loading: boolean; sight: Sight }) {
   const companyZone = useCompanyZone();
   return (
     <Card className="rounded-xl">
       <CardHeader><CardTitle className="text-base">Atividades recentes</CardTitle></CardHeader>
       <CardContent>
         {loading ? <Skeleton className="h-36 w-full rounded-lg" /> : !summary?.recentActivity.items.length ? (
-          <EmptyState title="Sem atividades no período" description="Novas movimentações autorizadas aparecerão aqui." />
+          <EmptyState {...NO_ACTIVITY[sight]} />
         ) : (
           <ul className="divide-y divide-border">
             {summary.recentActivity.items.map((item) => (
@@ -510,7 +557,7 @@ const JOURNEY_LABELS: Record<DashboardJourneyStageDto["key"], string> = {
   receipts: "Recebimentos",
 };
 
-function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
+function CommercialJourney({ stages, sight }: { stages: DashboardJourneyStageDto[]; sight: Sight }) {
   const availableStages = stages.filter((stage) => stage.status === "available");
   return (
     <section aria-labelledby="commercial-journey-title">
@@ -520,7 +567,9 @@ function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
           Cada etapa diz se conta o movimento do período ou o que está parado nela agora.
         </p>
       </div>
-      {availableStages.length === 0 ? (
+      {availableStages.length === 0 && sight === "none" ? (
+        <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Seu perfil não vê as áreas desta jornada: clientes, conversas, vendas e recebimentos. Peça acesso a quem administra a empresa.</p>
+      ) : availableStages.length === 0 ? (
         <UnavailableSection message="A jornada comercial não está disponível para este acesso ou período." />
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
@@ -558,23 +607,39 @@ function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
   );
 }
 
-function FinanceOverview({ data }: { data: DashboardFinanceOverviewDto }) {
+function FinanceOverview({ data, noReceivables, noPayables }: { data: DashboardFinanceOverviewDto | undefined; noReceivables: boolean; noPayables: boolean }) {
+  const none = noReceivables && noPayables;
+  if (!data && !noReceivables && !noPayables) return null;
   return (
     <Card className="rounded-xl" aria-labelledby="finance-overview-title">
       <CardHeader>
         <h2 id="finance-overview-title" className="text-base font-semibold leading-none tracking-tight">Recebido e fluxo de caixa</h2>
         <p className="text-sm text-muted-foreground">Movimentações e obrigações confirmadas. Saldo líquido não representa lucro.</p>
       </CardHeader>
-      <CardContent>
-        {data.status === "unavailable" ? <UnavailableSection message="Os dados financeiros não estão disponíveis para este acesso ou período." /> : (
+      <CardContent className="space-y-3">
+        {noReceivables ? <NotSeen what="as contas a receber" /> : null}
+        {noPayables ? <NotSeen what="as contas a pagar" /> : null}
+        {!data || none ? null : data.status === "unavailable" ? <UnavailableSection message="Os dados financeiros não estão disponíveis para este acesso ou período." /> : (
           <dl className="grid gap-3 sm:grid-cols-2">
-            <OverviewValue label="Recebido" value={data.received} money />
-            <OverviewValue label="A receber no período" value={data.receivableForecast} money />
-            <OverviewValue label="A receber vencido" value={data.receivableOverdue} money />
-            <OverviewValue label="Contas a pagar em aberto" value={data.payablesOpen} money />
-            <OverviewValue label="Despesas pagas" value={data.expensesPaid} money />
-            <OverviewValue label="Movimento líquido de caixa" value={data.netCashFlow} money />
-            <OverviewValue label="Fluxo líquido projetado" value={data.projectedNetFlow} money />
+            {noReceivables ? null : (
+              <>
+                <OverviewValue label="Recebido" value={data.received} money />
+                <OverviewValue label="A receber no período" value={data.receivableForecast} money />
+                <OverviewValue label="A receber vencido" value={data.receivableOverdue} money />
+              </>
+            )}
+            {noPayables ? null : (
+              <>
+                <OverviewValue label="Contas a pagar em aberto" value={data.payablesOpen} money />
+                <OverviewValue label="Despesas pagas" value={data.expensesPaid} money />
+              </>
+            )}
+            {noReceivables || noPayables ? null : (
+              <>
+                <OverviewValue label="Movimento líquido de caixa" value={data.netCashFlow} money />
+                <OverviewValue label="Fluxo líquido projetado" value={data.projectedNetFlow} money />
+              </>
+            )}
           </dl>
         )}
       </CardContent>
@@ -582,8 +647,9 @@ function FinanceOverview({ data }: { data: DashboardFinanceOverviewDto }) {
   );
 }
 
-function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
+function ServiceOverview({ data, noAccess }: { data: DashboardServiceOverviewDto | undefined; noAccess: boolean }) {
   const companyZone = useCompanyZone();
+  if (!data && !noAccess) return null;
   return (
     <Card className="rounded-xl" aria-labelledby="service-overview-title">
       <CardHeader>
@@ -591,7 +657,7 @@ function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
         <p className="text-sm text-muted-foreground">Fila operacional comprovada pelas conversas autorizadas.</p>
       </CardHeader>
       <CardContent>
-        {data.status === "unavailable" ? <UnavailableSection message="Os dados de atendimento não estão disponíveis para este acesso ou período." /> : (
+        {!data || noAccess ? <NotSeen what="as conversas" /> : data.status === "unavailable" ? <UnavailableSection message="Os dados de atendimento não estão disponíveis para este acesso ou período." /> : (
           <div className="space-y-4">
             <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <OverviewValue label="Aguardando resposta" value={data.awaitingTeamResponse} />
@@ -623,7 +689,8 @@ function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
   );
 }
 
-function OperationOverview({ data }: { data: DashboardOperationOverviewDto }) {
+function OperationOverview({ data, noTasks, noCalendar, seesCalendar }: { data: DashboardOperationOverviewDto | undefined; noTasks: boolean; noCalendar: boolean; seesCalendar: boolean }) {
+  if (!data && !noTasks && !noCalendar) return null;
   return (
     <Card className="rounded-xl xl:col-span-2" aria-labelledby="operation-overview-title">
       <CardHeader>
@@ -631,14 +698,19 @@ function OperationOverview({ data }: { data: DashboardOperationOverviewDto }) {
         <p className="text-sm text-muted-foreground">Compromissos atuais e módulos opcionais habilitados para a empresa.</p>
       </CardHeader>
       <CardContent className="space-y-4">
-        {data.tasks.status === "unavailable" ? <UnavailableSection message="As tarefas operacionais não estão disponíveis para este acesso." /> : (
+        {noTasks ? <NotSeen what="as tarefas" /> : !data ? null : data.tasks.status === "unavailable" ? <UnavailableSection message="As tarefas operacionais não estão disponíveis para este acesso." /> : (
           <dl className="grid gap-3 sm:grid-cols-3">
             <OverviewValue label="Tarefas para hoje" value={data.tasks.dueToday} />
             <OverviewValue label="Tarefas atrasadas" value={data.tasks.overdue} />
             <OverviewValue label="Tarefas abertas" value={data.tasks.open} />
           </dl>
         )}
-        {data.enabledOptionalModules.length > 0 ? (
+        {noCalendar ? <NotSeen what="a agenda" /> : seesCalendar ? (
+          <Button asChild variant="outline" size="sm" className="min-h-11">
+            <Link to="/dashboard/agenda">Ver agenda</Link>
+          </Button>
+        ) : null}
+        {data && data.enabledOptionalModules.length > 0 ? (
           <div>
             <h3 className="text-sm font-semibold">Módulos opcionais ativos</h3>
             <ul className="mt-2 flex flex-wrap gap-2">

@@ -5,6 +5,7 @@ import {
   Building2,
   CreditCard,
   KeyRound,
+  ListChecks,
   MessageCircle,
   PanelLeft,
   Shield,
@@ -75,6 +76,7 @@ import { useCompanyStore, type CompanyInfo } from "@/stores/companyStore";
 import { useAuthStore } from "@/stores/authStore";
 import { useTeamStore, type TeamMember, type TeamRole } from "@/stores/teamStore";
 import { usePreferencesStore } from "@/stores/preferencesStore";
+import { MissionsPanel } from "@/features/missions/MissionsPanel";
 import { ShortcutsPreference } from "@/features/new-record/ShortcutsPreference";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { useAccess } from "@/features/access/useAccess";
@@ -121,6 +123,8 @@ const DEFAULT_BUSINESS_TIMEZONE = "America/Sao_Paulo";
 
 const SECTIONS = [
   { id: "perfil", label: "Minha conta", icon: User, personal: true },
+  // R-F6-77: abre para toda pessoa da empresa; as missões que aparecem são só as que o acesso dela permite (o servidor filtra).
+  { id: "primeiros-passos", label: "Primeiros passos", icon: ListChecks, personal: true },
   { id: "empresa", label: "Dados da empresa", icon: Building2 },
   { id: "equipe", label: "Equipe", icon: Users },
   { id: "menu", label: "Menu", icon: PanelLeft },
@@ -143,7 +147,7 @@ const RELATED_SETTINGS = [
 ] as const;
 
 const SETTINGS_GROUPS = [
-  { label: "Minha conta", sections: ["perfil", "seguranca", "notificacoes", "preferencias", "pwa"] },
+  { label: "Minha conta", sections: ["perfil", "seguranca", "notificacoes", "preferencias", "pwa", "primeiros-passos"] },
   { label: "Conta e empresa", sections: ["empresa", "equipe", "menu"] },
   { label: "Atendimento e canais", sections: ["atendimento", "whatsapp"] },
   { label: "Sofia e automações", links: [
@@ -272,6 +276,7 @@ export function SettingsPage() {
               />)}
           {!blocked && <>
           {active === "perfil" && <PerfilSection />}
+          {active === "primeiros-passos" && <MissionsPanel showWhenComplete />}
           {active === "empresa" && <EmpresaSection />}
           {active === "equipe" && <EquipeSection />}
           {active === "menu" && <ModulesSettings />}

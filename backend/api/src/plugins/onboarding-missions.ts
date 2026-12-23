@@ -1,5 +1,7 @@
 import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
+import { effectiveMembershipRole } from '../membership/context/effective-role.js';
+import { canManageMembers } from '../membership/policies/member-management-policy.js';
 import { PostgresDemoDataRepository } from '../onboarding-missions/demo-data.repository.js';
 import { DemoDataService } from '../onboarding-missions/demo-data.service.js';
 import { PostgresMissionsRepository } from '../onboarding-missions/missions.repository.js';
@@ -33,7 +35,7 @@ export type OnboardingMissionsPluginDependencies = {
  * Vale só a empresa da sessão (`?companyId` de outra: 403). Ler exige `workspace:data:read`
  * (todo membro vê o próprio Início); dispensar e restaurar mudam um estado da empresa e exigem
  * `settings.edit` no perfil de acesso (F1-FIX4 item 4; antes bastava `workspace:data:write`).
- * F6-J1: missão com acesso próprio (`MISSION_ACCESS`, hoje a da visão de relatório) só sai para quem tem o acesso.
+ * J2-D14: cada missão só sai (e só conta) para quem pode fazê-la (`MISSION_ACCESS` declara o acesso de todas).
  *
  * F1-F3: dados de demonstração rotulados (`data.__demo = true` + `data.__demoBatchId`).
  *   GET    /api/demo-data   → { loaded, records, canManage }   (workspace:data:read)
@@ -163,14 +165,21 @@ async function canManageDemo(request: FastifyRequest): Promise<boolean> {
   }
 }
 
-/** F6-J1: missões com acesso próprio que a pessoa da sessão pode receber. Sem decisão de acesso, nenhuma (falha fechada). */
+/** O mesmo papel que convidar pessoas e conectar o WhatsApp exigem: dono ou administrador, do inquilino ou da empresa. */
+function isCompanyAdmin(request: FastifyRequest): boolean {
+  const membership = request.membershipContext;
+  return membership !== undefined && canManageMembers(effectiveMembershipRole(membership.tenantRole, membership.companyRole)).allowed;
+}
+
+/** J2-D14: missões que a pessoa da sessão pode fazer (vê a tela de destino e tem a ação). Sem decisão de acesso, nenhuma (falha fechada). */
 async function grantedMissions(request: FastifyRequest): Promise<GrantedMissions> {
   const granted = new Set<(typeof MISSION_IDS)[number]>();
   for (const id of MISSION_IDS) {
-    const target = MISSION_ACCESS[id];
-    if (!target) continue;
+    const { resource, action, adminOnly } = MISSION_ACCESS[id];
+    if (adminOnly && !isCompanyAdmin(request)) continue;
     try {
-      await requireAccess(request, target);
+      await requireAccess(request, { resource, action: 'view' });
+      await requireAccess(request, { resource, action });
       granted.add(id);
     } catch {
       // Sem o acesso (ou sem conseguir decidir), a missão fica de fora.

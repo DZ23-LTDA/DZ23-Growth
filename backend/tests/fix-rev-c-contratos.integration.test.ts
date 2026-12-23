@@ -220,6 +220,29 @@ describeWithDatabase('FIX-REV-C: contrato recorrente não para nem dobra (Postgr
     await expectOneEach(id, ['2027-01', '2027-02', '2027-03']);
   }, 90_000);
 
+  it('FIX-AUD-W8: cobrança do mês cancelada: a data não anda, nada é cobrado, o dono é avisado uma vez; suspender e retomar volta a cobrar', async () => {
+    const id = await contract();
+    await run('2027-01-10');
+    await admin.query("UPDATE public.sales_contract_billings SET status = 'cancelada' WHERE tenant_id = $1 AND contract_id = $2", [tenantId, id]);
+    await admin.query("UPDATE public.sales_contracts SET next_billing_date = '2027-01-10' WHERE id = $1", [id]);
+    const cancelledNotices = () => count("SELECT count(*) AS n FROM public.workspace_records WHERE tenant_id = $1 AND resource = 'tasks' AND data::text LIKE '%' || $2 || '%' AND data::text LIKE '%está cancelada%'", [tenantId, id]);
+    for (const date of ['2027-01-11', '2027-03-10']) {
+      const report = (await run(date)).companies[0]!;
+      expect(report).toMatchObject({ generated: 0, failures: 1 });
+      expect(report.errors).toContainEqual(expect.objectContaining({ contractId: id, competence: '2027-01', code: 'BILLING_COMPETENCE_CANCELLED' }));
+      expect(await stateOf(id)).toMatchObject({ status: 'ativo', next: '2027-01-10', billings_generated: 1 });
+      await expectOneEach(id, ['2027-01']);
+      expect([await cancelledNotices(), await noticesOf(id)]).toEqual([1, 0]);
+    }
+    const db = database();
+    const service = new ContractsService({ store: postgresContractsStore(db), lookups: postgresContractLookups(db), indexProjection: postgresIndexProjection(db), now: () => at('2027-03-11') });
+    await service.suspend(ctx, id);
+    await service.resume(ctx, id);
+    expect(await stateOf(id)).toMatchObject({ status: 'ativo', next: '2027-04-10' });
+    await run('2027-04-10');
+    await expectOneEach(id, ['2027-01', '2027-04']);
+  }, 90_000);
+
   it('duas execuções ao mesmo tempo sobre o contrato parado: uma cobrança, uma venda e um título por competência', async () => {
     for (let round = 0; round < 3; round += 1) {
       const id = await contract();

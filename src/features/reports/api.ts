@@ -37,6 +37,8 @@ export interface ReportResult {
   metricBases: Record<string, MetricBasis>;
   partial: boolean;
   restricted: string[];
+  /** Contagem cega em alguma linha do relatório inteiro, não só desta página. Ausente = nenhuma. */
+  blindCount?: boolean;
   limitations: string[];
   generatedAt: string;
   dataAsOf: string;

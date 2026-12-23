@@ -92,7 +92,7 @@ export function CatalogItemSearch({ actionLabel, onPick, exclude, error }: Catal
     enabled: can("products") && query.length >= 2,
     staleTime: 30_000,
   });
-  if (!can("products")) return <RestrictedField label="Buscar item" what="você não vê os produtos e serviços, então não dá para escolher um aqui" />;
+  if (!can("products")) return <RestrictedField label="Buscar item" what="você não vê os produtos e serviços, então não dá para escolher um aqui" error={error} />;
   const results = (search.data?.items ?? []).filter((item) => !exclude?.has(item.id));
   const statusId = `${baseId}-situacao`;
   let status = "Digite 2 letras ou mais do nome, SKU ou código de barras.";

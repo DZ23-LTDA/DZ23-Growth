@@ -176,12 +176,23 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
   // Rascunho pendente (ainda não gravado), para gravar ao desmontar ou fechar a aba.
   const pendingRef = useRef<{ scope: DraftScope; formKey: string; values: T; sensitive: readonly string[]; saved: readonly string[] | undefined; day: string | undefined } | null>(null);
 
+  // FIX-AUD-W8: valores já salvos ou descartados não voltam a virar rascunho. Entre o salvar e o React limpar os efeitos ainda podem
+  // rodar o timer de 1 s e o efeito da última mudança; sem isto, a conta já salva voltava como "Recuperamos o que você estava preenchendo".
+  // Compara a referência, não o conteúdo: digitar o mesmo de novo (ou "criar outro igual") é preenchimento novo e tem rascunho.
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  const forgottenRef = useRef<{ values: T } | null>(null);
+  const forgetPending = useCallback(() => {
+    forgottenRef.current = { values: valuesRef.current };
+    pendingRef.current = null;
+  }, []);
+
   useEffect(() => {
     if (!canPersist || !scope) {
       pendingRef.current = null;
       return;
     }
-    if (!isDirty) {
+    if (!isDirty || forgottenRef.current?.values === values) {
       pendingRef.current = null;
       removeDraft(scope, formKey);
       return;
@@ -189,8 +200,9 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     const payload = { scope, formKey, values, sensitive, saved, day: markedDay };
     pendingRef.current = payload;
     const timer = window.setTimeout(() => {
+      if (pendingRef.current !== payload) return;
+      pendingRef.current = null;
       saveDraft(payload.scope, payload.formKey, payload.values, payload.sensitive, payload.saved, payload.day);
-      if (pendingRef.current === payload) pendingRef.current = null;
     }, DRAFT_AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
   }, [canPersist, scope, formKey, values, isDirty, sensitive, saved, markedDay]);
@@ -206,12 +218,12 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     const onCleared = (event: Event) => {
       const filter = ((event as CustomEvent<Partial<DraftScope>>).detail ?? {}) as Partial<DraftScope>;
       if (!matchesScope(filter, scope)) return;
-      pendingRef.current = null;
+      forgetPending();
       setClearTick((tick) => tick + 1);
     };
     window.addEventListener(DRAFTS_CLEARED_EVENT, onCleared);
     return () => window.removeEventListener(DRAFTS_CLEARED_EVENT, onCleared);
-  }, [scope]);
+  }, [scope, forgetPending]);
 
   useEffect(() => {
     if (!active || !isDirty) return;
@@ -233,16 +245,16 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
   }, []);
 
   const discardDraft = useCallback(() => {
-    pendingRef.current = null;
+    forgetPending();
     if (scope) removeDraft(scope, formKey);
     setState((prev) => ({ ...prev, values: initialRef.current, baselineSignature: draftSignature(initialRef.current), restored: false, origin: null }));
-  }, [scope, formKey]);
+  }, [scope, formKey, forgetPending]);
 
   const clearOnSave = useCallback(() => {
-    pendingRef.current = null;
+    forgetPending();
     if (scope) removeDraft(scope, formKey);
     setState((prev) => ({ ...prev, baselineSignature: draftSignature(prev.values), restored: false, origin: null }));
-  }, [scope, formKey]);
+  }, [scope, formKey, forgetPending]);
 
   const settleDraftDay = useCallback(() => setState((prev) => ({ ...prev, origin: null })), []);
 

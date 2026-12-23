@@ -213,6 +213,7 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
         reconciliation,
         metrics: [...METRIC_KEYS],
         partial: unitCut || anyHidden,
+        blindCount: anyHidden,
         restricted: [...(anyHidden ? QUANTITY_METRICS : []), ...(showValue ? [] : [VALUE_METRIC])],
         limitations: [
           ...BASE_LIMITATIONS,

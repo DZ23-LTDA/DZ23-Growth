@@ -301,6 +301,7 @@ export function createInventoryReport(options: InventoryReportOptions = {}): Lib
         reconciliation,
         metrics: [...METRIC_KEYS],
         partial: unitCut || anyHidden,
+        blindCount: anyHidden,
         restricted: canViewCost ? [] : ['estoque_valor', 'estoque_custo_medio_exibido'],
         limitations,
       }, lookup);

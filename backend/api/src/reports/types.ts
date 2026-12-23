@@ -71,6 +71,8 @@ export interface ReportResult<Row> {
   partial: boolean;
   /** Métricas ou colunas que o acesso de quem vê não revela (saem `null`). */
   restricted: string[];
+  /** Contagem cega em alguma linha do CONJUNTO inteiro, não só desta página: os totais `null` são por ela. Ausente = nenhuma. */
+  blindCount?: true;
   limitations: string[];
   /** Instante em que o relatório foi gerado (ISO 8601, UTC). */
   generatedAt: string;

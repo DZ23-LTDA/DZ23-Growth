@@ -10,9 +10,10 @@ import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
+import { FiscalCancellationService } from '../api/src/fiscal/events/index.js';
 import { FiscalReturnService, postgresFiscalReturnBackend, returnFinanceEffects, withFiscalReturns } from '../api/src/fiscal/events/returns/index.js';
 import { FiscalIssuanceService, postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
-import { postgresFiscalFinanceContract } from '../api/src/fiscal/settlement/index.js';
+import { postgresFiscalFinanceContract, withSettlementEffects } from '../api/src/fiscal/settlement/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { postgresReportReadExecutor, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
@@ -23,6 +24,7 @@ import { REPORT_CHECKS } from '../api/src/reports/reconciliation/index.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { abrirTurno, apagarClientes, espelhoDe, gravarClientes, gravarVendas } from './helpers/f6-vendas-em-massa.js';
+import { cancelRegistered } from './helpers/fiscal-cancellation-fakes.js';
 import { operationFor } from './helpers/fiscal-cenarios.js';
 import { FakeFiscalProvider, authorizedOutcome, fakeComposer, fakeOrigins, fakeQuota, fakeResolver } from './helpers/fiscal-issuance-fakes.js';
 import { NFE_MODEL_CAPABILITIES } from './helpers/fiscal-return-harness.js';
@@ -72,10 +74,11 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
   let location = '';
   let keys = 0;
   let outflow = '';
+  let returned = '';
+  let cancelNote: (documentId: string) => Promise<string>;
   const party = { ana: randomUUID(), bia: randomUUID() };
   const seller = randomUUID();
   const sold: Record<'aberta' | 'novembro' | 'cancelada', string> = { aberta: randomUUID(), novembro: randomUUID(), cancelada: randomUUID() };
-  const pos: Record<'dezembro' | 'semInternet', VendaCaixa> = {} as never;
 
   const open = <R extends AnyLibraryReport>(report: R, period: { from: string; to: string }, query: Record<string, string> = {}, viewer: { access?: EffectiveAccess; actorId?: string; units?: string[]; company?: EstoqueScope } = {}) =>
     runReport(report, reportScopeOf({ ...(viewer.company ?? A), actorId: viewer.actorId ?? 'u-dono', access: viewer.access ?? OWNER, memberBusinessUnitIds: viewer.units ?? [], timeZone: TZ, now: NOW }),
@@ -133,8 +136,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
       lines: [{ id: randomUUID(), item_id: product, description: 'Mesa SINTETICO', line_cents: cents, allocated_cents: 0 }] });
     const caixa = (day: string, cents: number): VendaCaixa => ({ id: randomUUID(), register_id: turno.register, terminal_id: turno.terminal, business_unit_id: unit, client_id: party.bia, status: 'concluida', discount_cents: 0, total_cents: cents,
       created_at: `${day}T15:00:00Z`, business_date: day, lines: [{ id: randomUUID(), product_id: product, name: 'Mesa SINTETICO', quantity: '1.000', unit_price_cents: cents, discount_cents: 0, created_at: `${day}T15:00:00Z` }] });
-    pos.dezembro = caixa('2026-12-06', 25_000);
-    pos.semInternet = caixa('2026-11-30', 8_000);
+    const pos = { dezembro: caixa('2026-12-06', 25_000), semInternet: caixa('2026-11-30', 8_000) };
     const mirrors = [pos.dezembro, pos.semInternet].map((sale, index) => espelhoDe(A, sale, { id: randomUUID(), number: 10 + index, party: party.bia, item: product }));
     await gravarVendas(admin, A, { caixa: [pos.dezembro, pos.semInternet], vendas: [venda(sold.aberta, 1, '2026-12-05', 50_000, 'u-ana'), venda(sold.cancelada, 2, '2026-12-07', 30_000, 'u-ana', 'cancelada'),
       venda(sold.novembro, 3, '2026-11-10', 40_000, 'u-bruno'), ...mirrors] }, [unit]);
@@ -159,7 +161,8 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     let seq = 0;
     const clock = { now: () => new Date(`${day}T15:00:00.000Z`) };
     const provider = new FakeFiscalProvider();
-    provider.issueScript = (_reference, type) => authorizedOutcome(type, ++seq);
+    provider.issueScript = (_reference, type) => authorizedOutcome(type, ++seq, { authorizedAt: `${day}T15:00:01.000Z` });
+    provider.cancelScript = (_reference, type) => cancelRegistered(type, 1, { registeredAt: '2026-12-15T16:00:00.000Z' });
     const base = provider.capabilities();
     provider.capabilities = () => ({ ...base, byModel: { ...base.byModel, nfe: NFE_MODEL_CAPABILITIES } });
     const composer = fakeComposer();
@@ -168,9 +171,16 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     const providers = fakeResolver(provider);
     const routing = withFiscalReturns({ origins: fakeOrigins(), composer }, backend, { establishment: async () => null });
     const calculations = new PostgresTaxCalculationRepository();
+    const accounting = new FiscalAccountingRecorder({ calculations, timeZones: postgresEstablishmentTimeZones });
     const issuance = new FiscalIssuanceService({ backend: documents, origins: routing.origins, composer: routing.composer, calculations, providers, quota: fakeQuota(), clock,
-      returnEffects: returnFinanceEffects(contract.returns), accounting: new FiscalAccountingRecorder({ calculations, timeZones: postgresEstablishmentTimeZones }) });
+      returnEffects: returnFinanceEffects(contract.returns), accounting });
     const actor: FiscalActorContext = { ...A, actorId: 'dono-1', actorKind: 'pessoa', ownOnly: false, audit: async () => undefined };
+    // O cancelamento com as mesmas peças do app: evento contábil estornado e efeitos no financeiro, na transação da nota.
+    const cancellation = new FiscalCancellationService({ backend: documents, providers, clock: { now: () => new Date('2026-12-15T15:30:00.000Z') }, accounting: withSettlementEffects(accounting, contract.settlement) });
+    cancelNote = async (documentId) => {
+      const { previewHash } = await cancellation.preview(actor, documentId);
+      return (await cancellation.cancel(actor, documentId, { justification: 'Devolução SINTETICO emitida por engano', previewHash, idempotencyKey: `cancelamento-${randomUUID()}` })).status;
+    };
     const originals: EmittedReturnOriginals = {
       async load(tx, asked, documentId) {
         const row = (await documents.repository.findById(tx, asked, documentId))!;
@@ -198,7 +208,7 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
       return document.id;
     };
     const aberta = await note({ kind: 'venda', sale: sold.aberta });
-    await giveBack(aberta, '2026-12-15');
+    returned = await giveBack(aberta, '2026-12-15');
     await giveBack(aberta, '2026-12-20');
     await giveBack(aberta, '2027-01-03');
     await giveBack(await note({ kind: 'venda', sale: sold.novembro }), '2026-12-20');
@@ -331,5 +341,22 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     }
     expect(report).toHaveBeenCalledTimes(4);
     expect(report.mock.calls.map(([event]) => event.sqlState)).toEqual(['22012', '57014', '22012', '57014']);
+  });
+
+  // Decidido (RETURN_CANCELLED em vendas.metrics.ts): cancelar a nota não desfaz o abatimento no financeiro, então os dois lados seguem descontando.
+  it('FIX-AUD-W8: nota de devolução cancelada continua descontada no relatório, na conferência e no razão', async () => {
+    const ledger = async () => (await admin.query(`SELECT e.id::text AS id, e.amount_cents::text AS cents, e.entry_date::text AS day FROM public.fin_ledger_entries AS e
+      WHERE e.tenant_id = $1 ORDER BY e.id`, [tenantId])).rows;
+    const before = { sales: await open(salesReport, DECEMBER, { agruparPor: 'dia' }), raw: await raw('vendas', DECEMBER), ledger: await ledger() };
+    expect(await cancelNote(returned)).toBe('cancelada');
+    expect((await admin.query('SELECT canonical_status, origin_kind FROM public.fiscal_documents WHERE id = $1', [returned])).rows).toEqual([{ canonical_status: 'cancelada', origin_kind: 'devolucao' }]);
+    const after = await open(salesReport, DECEMBER, { agruparPor: 'dia' });
+    expect(after.totals).toEqual(before.sales.totals);
+    expect(after.totals).toMatchObject({ devolucoesCents: 40_000, faturamentoLiquidoCents: 35_000 });
+    expect(after.rows.find((row) => row.chave === '2026-12-15')).toMatchObject({ devolucoesCents: NOTE });
+    expect(after.reconciliation.find((line) => line.label.startsWith('Devoluções'))).toMatchObject({ reportCents: 40_000, sourceCents: 40_000, differenceCents: 0 });
+    expect(await raw('vendas', DECEMBER)).toEqual(before.raw);
+    expect(before.raw).toMatchObject({ devolucoesCents: 40_000 });
+    expect(await ledger()).toEqual(before.ledger);
   });
 });

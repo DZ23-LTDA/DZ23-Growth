@@ -48,9 +48,12 @@ import type { ContractAdjustmentRecord, ContractBillingSettings, ContractDiscoun
  * e reconferida (mesma situação, mesma próxima data, mesmo `updatedAt`); quem chega depois vê o
  * contrato já andado e só segue para a próxima competência — nunca duas cobranças da mesma.
  *
- * FIX-REV-C 1B-2: contrato ativo com a próxima data parada numa competência JÁ cobrada (cobrança existente, inclusive
+ * FIX-REV-C 1B-2: contrato ativo com a próxima data parada numa competência JÁ cobrada (cobrança existente e não
  * cancelada) → o gerador acerta a data para a próxima do calendário, sem cobrar de novo e sem contar uma vez a mais,
  * avisa o dono (`proxima_cobranca_acertada`), registra `NEXT_BILLING_DATE_REPAIRED` e segue pelas competências vencidas.
+ * FIX-AUD-W8: se a cobrança dessa competência está CANCELADA, o gerador não cobra de novo nem pula o mês: a data fica onde
+ * está e é falha visível (`BILLING_COMPETENCE_CANCELLED`: aviso ao dono, trilha e registro da execução) até uma pessoa decidir.
+ * A saída é suspender e retomar o contrato depois do vencimento.
  * Contrato que não anda em nenhuma tentativa é falha visível (`BILLING_CONTRACT_BUSY`).
  *
  * F2-FIX12 (LGPD): pessoa do contrato anonimizada → a competência NÃO é gerada (nem cobrança, venda ou
@@ -208,6 +211,16 @@ class BillingAlreadyChargedError extends Error {
   }
 }
 
+/** FIX-AUD-W8: a cobrança da competência existe e está cancelada: pular o mês ou cobrar de novo é decisão de uma pessoa. */
+class BillingCompetenceCancelledError extends Error {
+  readonly code = 'BILLING_COMPETENCE_CANCELLED';
+
+  constructor() {
+    super('BILLING_COMPETENCE_CANCELLED');
+    this.name = 'BillingCompetenceCancelledError';
+  }
+}
+
 /** A venda saiu com total diferente da cobrança: desfaz tudo (nunca título com valor diferente). */
 class BillingAmountMismatchError extends Error {
   readonly code = 'BILLING_AMOUNT_MISMATCH';
@@ -249,6 +262,15 @@ const FAILURE_REASONS: Record<string, string> = {
   SALES_FINANCE_REF_UNKNOWN: 'a categoria, o centro de custo ou a conta do contrato não existe mais',
   PARTY_ANONYMIZED: 'o cliente do contrato foi anonimizado (LGPD) e não pode mais ser cobrado — encerre o contrato',
   BILLING_CONTRACT_BUSY: 'o contrato mudou várias vezes durante a cobrança',
+  BILLING_COMPETENCE_CANCELLED: 'a cobrança deste mês já existe e está cancelada',
+};
+
+const DEFAULT_FAILURE_ADVICE = 'Corrija o contrato ou o cadastro; o gerador tenta de novo na próxima execução.';
+/** O que a pessoa faz quando corrigir o cadastro não resolve. */
+const FAILURE_ADVICE: Record<string, string> = {
+  BILLING_COMPETENCE_CANCELLED: 'O sistema não cobra o mês de novo nem passa para o seguinte sozinho, e o contrato fica parado até você decidir. '
+    + 'Para seguir, suspenda e retome o contrato depois do vencimento deste mês: a cobrança volta na primeira data a partir do dia da retomada. '
+    + 'Meses vencidos antes da retomada não são cobrados; se algum deve ser cobrado, faça uma venda.',
 };
 
 /** Evento do gerador: quem age é o sistema (nunca a pessoa dona do contrato). */
@@ -614,7 +636,9 @@ export class RecurringBillingJob<Tx = unknown> {
     try {
       return await store.transaction(scope, async (tx) => {
         const billings = await store.repository.listBillings(scope, contract.id, tx);
-        if (!billings.some((billing) => billing.competence === competence)) throw new BillingRaceError();
+        const existing = billings.find((billing) => billing.competence === competence);
+        if (!existing) throw new BillingRaceError();
+        if (existing.status === 'cancelada') throw new BillingCompetenceCancelledError();
         // A contagem não anda (a cobrança existente já foi contada); só sobe se estiver menor que as cobranças gravadas.
         const billingsGenerated = Math.max(contract.billingsGenerated, billings.length);
         const [nextDate] = billingDates({ ...contract.billing, dayOfMonth: contract.billing.dayOfMonth!, alreadyGenerated: billingsGenerated }, addDays(dueDate, 1), 1);
@@ -692,7 +716,7 @@ export class RecurringBillingJob<Tx = unknown> {
       code,
       title: `Cobrança não gerada: contrato nº ${contract.number} (${monthLabel(competence)})`,
       message: `A cobrança de ${monthLabel(competence)} do contrato nº ${contract.number} não foi gerada porque ${reason}. `
-        + 'Corrija o contrato ou o cadastro; o gerador tenta de novo na próxima execução.',
+        + (FAILURE_ADVICE[code] ?? DEFAULT_FAILURE_ADVICE),
     };
     await this.options.store.transaction(scope, async (tx) => {
       if (!(await this.options.notices.notify(tx, scope, notice))) return;

@@ -76,8 +76,8 @@ export function ReportResultBody({ result, catalog, loading = false, onPage, not
     return metric ? UNIT_TO_KIND[metric.unit] : extraReportTotal(key).kind;
   };
   const metricKeyOf = (key: string): string | null => columnByKey.get(key)?.metricKey ?? (result.metrics.includes(key) ? key : null);
-  // Uma linha em contagem cega já esvazia os totais: o motivo é a contagem, não falta de base.
-  const hasBlindCount = result.rows.some((row) => row.contagemCega === true);
+  // Uma linha em contagem cega, em qualquer página, já esvazia os totais: o motivo é a contagem, não falta de base.
+  const hasBlindCount = result.blindCount === true || result.rows.some((row) => row.contagemCega === true);
   const estimated = result.metrics.some((key) => catalog?.get(key)?.estimate === true);
 
   const columns: DataTableColumn<{ id: string; row: ReportRow }>[] = result.columns.map((column) => ({

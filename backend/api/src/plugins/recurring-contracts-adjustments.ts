@@ -107,7 +107,7 @@ export const editAdjustmentRouteSchema = {
   description: 'Corpo { percentBp, version, adjustmentVersion }, os três obrigatórios (percentBp em pontos-base, −9.999 a 10.000; 525 = 5,25 %). Exige contracts.edit; só enquanto proposto. Recalcula o valor reajustado sobre os itens atuais '
     + '(o mesmo cálculo da aplicação). Evento contract.adjustment.edit na mesma transação.',
   params: adjustmentParams,
-  body: { type: 'object', properties: { percentBp: { type: 'integer', description: 'Pontos-base (525 = 5,25 %)' }, ...versionDocs } },
+  body: { type: 'object', required: ['percentBp', 'version', 'adjustmentVersion'], properties: { percentBp: { type: 'integer', description: 'Pontos-base (525 = 5,25 %)' }, ...versionDocs } },
   response: { 200: ok('O reajuste com o novo percentual'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 },
 } as const;
 
@@ -196,7 +196,8 @@ export async function registerRecurringContractsAdjustmentsRoutes(app: FastifyIn
     return successResponse(await service.reject(context, id, adjId, present(body)), request.id);
   });
 
-  app.post('/api/sales/contracts/:id/adjustments/:adjId/edit', { schema: editAdjustmentRouteSchema, preValidation: contractsAccessFirst('edit') }, async (request) => {
+  // `required` é para quem lê o OpenAPI. `attachValidation` deixa a recusa com o zod e o serviço, que dizem quais versões faltam (CONTRACT_VERSION_REQUIRED).
+  app.post('/api/sales/contracts/:id/adjustments/:adjId/edit', { schema: editAdjustmentRouteSchema, attachValidation: true, preValidation: contractsAccessFirst('edit') }, async (request) => {
     const context = await contractsContext(request, sink(), 'workspace:data:write');
     const { id, adjId } = adjustmentParamsSchema.parse(request.params);
     const { percentBp, ...read } = editBodySchema.parse(request.body);

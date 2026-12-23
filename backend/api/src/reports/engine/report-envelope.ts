@@ -106,6 +106,8 @@ export interface ReportResultInput<Row> {
   metricBases?: Record<string, PeriodBasis>;
   partial?: boolean;
   restricted?: string[];
+  /** Alguma linha do conjunto inteiro (qualquer página) está em contagem cega para quem vê. */
+  blindCount?: boolean;
   limitations?: string[];
 }
 
@@ -131,6 +133,7 @@ export function buildReportResult<Row>(ctx: Pick<ReportRunContext, 'timeZone' | 
     metricBases,
     partial: input.partial === true,
     restricted: [...(input.restricted ?? [])],
+    ...(input.blindCount === true ? { blindCount: true as const } : {}),
     limitations: [...(input.limitations ?? [])],
     generatedAt: ctx.generatedAt,
     dataAsOf: ctx.dataAsOf,

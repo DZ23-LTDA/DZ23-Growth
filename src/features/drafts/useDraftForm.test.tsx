@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { useMemo, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { createMemoryRouter, Link, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -63,6 +63,25 @@ function ClienteForm({ onClose = vi.fn(), onSave = vi.fn(), active = true }: { o
   );
 }
 
+/** Janela que fecha (desmonta o formulário) ao salvar ou descartar; `noMeio` roda antes de o React aplicar o fechamento. */
+function JanelaCliente({ noMeio }: { noMeio: () => void }) {
+  const [open, setOpen] = useState(true);
+  const fechar = () => { noMeio(); setOpen(false); };
+  return open ? <ClienteForm onSave={fechar} onClose={fechar} /> : <button type="button" onClick={() => setOpen(true)}>Novo cliente</button>;
+}
+
+/** Salva depois de a última mudança ir para a tela e ANTES de rodar o efeito que agenda o rascunho dela. */
+function SalvaAntesDoEfeito({ onClose }: { onClose: () => void }) {
+  const { setValues, clearOnSave } = useDraftForm<FormValues>({ formKey: "clientes:novo", initial });
+  const [salvo, setSalvo] = useState(false);
+  useLayoutEffect(() => {
+    if (!salvo) return;
+    clearOnSave();
+    onClose();
+  }, [salvo, clearOnSave, onClose]);
+  return <button type="button" onClick={() => { setValues((v) => ({ ...v, nome: "Ana" })); setSalvo(true); }}>Mudar e salvar</button>;
+}
+
 function digitar(rotulo: string, valor: string) {
   fireEvent.change(screen.getByLabelText(rotulo), { target: { value: valor } });
 }
@@ -123,6 +142,56 @@ describe("useDraftForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
     fireEvent.click(screen.getByRole("button", { name: "Descartar" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Nome")).toHaveValue("");
+    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+  });
+
+  it.each([["salvar", ["Salvar"]], ["descartar", ["Cancelar", "Descartar"]]])("FIX-AUD-W8: %s com a gravação automática vencendo antes de a janela sumir não deixa rascunho", (_caso, cliques) => {
+    render(<TenantWrapper current={tenant("a")}><JanelaCliente noMeio={() => vi.advanceTimersByTime(600)} /></TenantWrapper>);
+    digitar("Nome", "Ana");
+    act(() => { vi.advanceTimersByTime(500); });
+    for (const nome of cliques) fireEvent.click(screen.getByRole("button", { name: nome }));
+    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    avancarAutosave();
+    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Novo cliente" }));
+    expect(screen.getByLabelText("Nome")).toHaveValue("");
+    expect(screen.queryByText("Recuperamos o que você estava preenchendo")).not.toBeInTheDocument();
+    // O formulário novo volta a ter rascunho, mesmo digitando igual ao que foi salvo.
+    digitar("Nome", "Ana");
+    avancarAutosave();
+    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).not.toBeNull();
+  });
+
+  it("FIX-AUD-W8: salvar antes de rodar o efeito da última mudança e desmontar não regrava o rascunho", () => {
+    function Janela() {
+      const [open, setOpen] = useState(true);
+      const [fechar] = useState(() => () => setOpen(false));
+      return open ? <SalvaAntesDoEfeito onClose={fechar} /> : <p>Fechada</p>;
+    }
+    render(<TenantWrapper current={tenant("a")}><Janela /></TenantWrapper>);
+    fireEvent.click(screen.getByRole("button", { name: "Mudar e salvar" }));
+    expect(screen.getByText("Fechada")).toBeInTheDocument();
+    avancarAutosave();
+    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+  });
+
+  it("FIX-AUD-W8: depois de salvar com a tela aberta, uma mudança nova volta a ter rascunho", () => {
+    render(<TenantWrapper current={tenant("a")}><ClienteForm /></TenantWrapper>);
+    digitar("Nome", "Ana");
+    fireEvent.click(screen.getByRole("button", { name: "Salvar" }));
+    avancarAutosave();
+    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
+    digitar("Nome", "Ana Maria");
+    avancarAutosave();
+    expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toContain("Ana Maria");
+  });
+
+  it("FIX-AUD-W8: limpar os rascunhos (troca de empresa, logout) com a gravação automática vencendo no meio não traz o digitado de volta", () => {
+    render(<TenantWrapper current={tenant("a")}><ClienteForm /></TenantWrapper>);
+    digitar("Nome", "Ana");
+    act(() => { vi.advanceTimersByTime(500); });
+    act(() => { clearDrafts({ companyId: "a" }); vi.advanceTimersByTime(600); });
     expect(screen.getByLabelText("Nome")).toHaveValue("");
     expect(localStorage.getItem(buildDraftKey(scopeA, "clientes:novo"))).toBeNull();
   });

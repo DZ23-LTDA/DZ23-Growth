@@ -8,7 +8,8 @@ import {
   MISSION_SETS,
   missionSetFor,
 } from '../shared/src/onboarding-missions.js';
-import { computeMissions, emptyMissionFacts } from '../api/src/onboarding-missions/missions.service.js';
+import { emptyMissionFacts } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 
 import type { MissionContext } from '../api/src/onboarding-missions/missions.service.js';
 

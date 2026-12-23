@@ -203,7 +203,9 @@ export function clearDrafts(filter: Partial<DraftScope> = {}): number {
     if (matches) toRemove.push(key);
   }
   for (const key of toRemove) store.removeItem(key);
-  if (toRemove.length > 0 && typeof window !== "undefined") {
+  // FIX-AUD-W8: avisa mesmo sem nada gravado: o que foi digitado há menos de 1 s ainda está pendente no formulário aberto e seria
+  // gravado ao desmontar, depois do logout ou da troca de empresa.
+  if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(DRAFTS_CLEARED_EVENT, { detail: filter }));
   }
   return toRemove.length;

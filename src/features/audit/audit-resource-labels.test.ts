@@ -51,7 +51,17 @@ describe("J2-D6: áreas e ações da auditoria em português", () => {
   });
 
   it("toda área que o servidor escreve tem nome", () => {
-    expect(resources.filter((resource) => !Object.hasOwn(AUDIT_RESOURCE_LABELS, resource))).toEqual([]);
+    expect(resources.filter((resource) => resourceLabel(resource) === resource)).toEqual([]);
+  });
+
+  it("trilha do financeiro antigo aparece com o nome da área de hoje, sem o nome antigo na tabela nem repetir a opção no filtro", () => {
+    const old = resources.filter((resource) => resource.startsWith("finance-"));
+    expect(old).toEqual(["finance-categories", "finance-cost-centers"]);
+    expect(old.map(resourceLabel)).toEqual(["Categorias financeiras", "Centros de custo"]);
+    expect(old.filter((resource) => Object.hasOwn(AUDIT_RESOURCE_LABELS, resource))).toEqual([]);
+    expect(resourceLabel("fin_categories")).toBe("Categorias financeiras");
+    expect(resourceLabel("fin_cost_centers")).toBe("Centros de custo");
+    expect(resourceLabel("finance-desconhecido")).toBe("finance-desconhecido");
   });
 
   it("nenhum nome é código: começa com maiúscula e não tem traço baixo", () => {

@@ -93,7 +93,7 @@ describe("ContractsList (F2-G5)", () => {
       return panel;
     }
     /** O servidor muda enquanto a tela está aberta e só aceita a versão nova. */
-    function mudarNoServidor(code: string, record: Partial<typeof PROPOSTO> | { status: "aplicado" | "recusado" }, amountCents: number) {
+    function mudarNoServidor(code: string, record: Partial<typeof PROPOSTO> | { status: "aplicado" | "recusado" | "adiado" }, amountCents: number) {
       server.contracts = [makeContract({ version: NOVO.version, amountCents })];
       server.adjustments["contrato-1"] = [{ ...PROPOSTO, version: NOVO.adjustmentVersion, ...record }];
       const guard = (body: unknown) => {
@@ -166,6 +166,27 @@ describe("ContractsList (F2-G5)", () => {
       expect(within(panel).queryByRole("button", { name: /Salvar/u })).not.toBeInTheDocument();
       await user.click(within(panel).getByRole("button", { name: "Entendi" }));
       expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it.each(["ao salvar", "com a tela se atualizando sozinha"])("o robô adiou durante a edição (%s): avisa e mostra o que não foi gravado; depois fica o cartão de adiado", async (como) => {
+      const user = userEvent.setup();
+      const view = renderList("contrato-1");
+      const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+      await user.click(await within(panel).findByRole("button", { name: "Editar percentual" }));
+      await preencher(user, within(panel).getByLabelText("Novo percentual (%)"), "3,5");
+      mudarNoServidor("CONTRACT_ADJUSTMENT_NOT_PENDING", { status: "adiado" }, 25000);
+      if (como === "ao salvar") await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
+      else await view.client.invalidateQueries();
+      const alerta = await within(panel).findByRole("alert");
+      await waitFor(() => expect(alerta).toHaveTextContent(/já foi adiado/u));
+      expect(alerta).toHaveTextContent(/O índice do período ainda não saiu/u);
+      expect(alerta).toHaveTextContent(/R\$\s250,00/u);
+      expect(alerta).toHaveTextContent(/Você digitou 3,5\s?%.*não foi gravado/u);
+      expect(toast.success).not.toHaveBeenCalled();
+      await expectNoAxeViolations(panel);
+      await user.click(within(panel).getByRole("button", { name: "Entendi" }));
+      expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
+      expect(within(panel).getByText("Reajuste de janeiro de 2027 adiado")).toBeInTheDocument();
     });
 
     it("recusar manda as versões da tela; se já foi aplicado, avisa em vez de sumir", async () => {

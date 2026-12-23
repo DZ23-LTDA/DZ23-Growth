@@ -346,7 +346,7 @@ function AdjustmentCard({ contract, record, canEdit, onHold }: {
     }
   };
 
-  if (record.status === "adiado") {
+  if (record.status === "adiado" && !editing) {
     return (
       <div className="rounded-md border border-warning/40 bg-warning/10 p-3">
         <p className="font-medium">Reajuste de {competenceLabel(record.competence)} adiado</p>
@@ -356,11 +356,12 @@ function AdjustmentCard({ contract, record, canEdit, onHold }: {
   }
 
   if (record.status !== "proposto") {
-    // Decidido enquanto a pessoa mexia (a cobrança automática ou outra pessoa). O sucesso da própria recusa não passa por aqui.
+    // Decidido ou adiado enquanto a pessoa mexia (a cobrança automática ou outra pessoa). O sucesso da própria recusa não passa por aqui.
     if (reject.isPending || reject.isSuccess) return null;
     return (
       <div role="alert" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3">
         <p className="font-medium">O reajuste de {competenceLabel(record.competence)} já foi {record.status}</p>
+        {record.status === "adiado" ? <p>O índice do período ainda não saiu; o reajuste espera ele sair.</p> : null}
         <p className="tabular-nums">Agora cada cobrança vale {brl(contract.amountCents)}.</p>
         {percent.trim() ? <p>Você digitou {percent.trim()} %: não foi gravado.</p> : null}
         <Button type="button" size="sm" variant="outline" onClick={close}>Entendi</Button>

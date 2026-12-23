@@ -71,8 +71,6 @@ export const AUDIT_RESOURCE_LABELS: Readonly<Record<string, string>> = {
   commission_rules: "Regras de comissão",
   commission_payouts: "Pagamentos de comissão",
   finance: "Financeiro",
-  "finance-categories": "Categorias financeiras",
-  "finance-cost-centers": "Centros de custo",
   "financial-documents": "Documentos financeiros",
   fin_documents: "Contas a receber e a pagar",
   fin_installments: "Parcelas",
@@ -300,8 +298,12 @@ export function describeChanges(changes: AuditChanges | null | undefined, zone: 
   return Object.entries(changes).map(([key, pair]) => describeChange(key, pair, zone));
 }
 
+/** Trilha gravada antes do corte do financeiro antigo (F3-C5): o cadastro se chama hoje `fin_...`, e o nome na tela é o de hoje. */
+const currentResource = (resource: string) => (resource.startsWith("finance-") ? resource.replace("finance-", "fin_").replaceAll("-", "_") : resource);
+
 export function resourceLabel(resource: string): string {
-  return Object.hasOwn(AUDIT_RESOURCE_LABELS, resource) ? AUDIT_RESOURCE_LABELS[resource]! : resource;
+  const name = Object.hasOwn(AUDIT_RESOURCE_LABELS, resource) ? resource : currentResource(resource);
+  return Object.hasOwn(AUDIT_RESOURCE_LABELS, name) ? AUDIT_RESOURCE_LABELS[name]! : resource;
 }
 
 export function actionLabel(action: string): string {

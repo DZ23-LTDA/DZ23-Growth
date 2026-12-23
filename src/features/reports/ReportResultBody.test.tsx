@@ -77,6 +77,18 @@ describe("ReportResultBody — o que as duas telas precisam", () => {
     expect(screen.getByRole("cell", { name: "—" })).toBeInTheDocument();
   });
 
+  it("FIX-AUD-W8: a linha em contagem cega está em OUTRA página: o total diz o motivo pelo sinal do servidor; sem o sinal, continua sem base", () => {
+    const page = {
+      columns: [{ key: "produto", label: "Produto", kind: "texto" as const }, { key: "quantidadeMilli", label: "Quantidade em estoque", kind: "milesimos" as const }],
+      rows: [{ produto: "Açúcar SINTETICO", quantidadeMilli: 5000, contagemCega: false }], page: { page: 2, pageSize: 1, total: 2 }, totals: { estoqueQuantidadeMilli: null }, reconciliation: [],
+    };
+    const { unmount } = renderWithProviders(<ReportResultBody result={sinteticoResult({ ...page, blindCount: true })} />);
+    expect(screen.getByRole("group", { name: "Quantidade em estoque" })).toHaveTextContent(BLIND_COUNT_TEXT);
+    unmount();
+    renderWithProviders(<ReportResultBody result={sinteticoResult(page)} />);
+    expect(screen.getByRole("group", { name: "Quantidade em estoque" })).toHaveTextContent("sem base");
+  });
+
   it("J2-D7: valor de lista na tabela sai pelo nome, não pelo código", () => {
     const columns = [{ key: "tipo", label: "Tipo de movimento", kind: "texto" as const }, { key: "origem", label: "Origem", kind: "texto" as const }];
     renderWithProviders(<ReportResultBody result={sinteticoResult({ columns, rows: [{ tipo: "count_adjustment", origem: "ordem_servico" }], totals: {}, reconciliation: [] })} />);

@@ -158,6 +158,7 @@ describe("PriceListsPanel (F2-G4)", () => {
     it("409: mostra os dois preços, guarda o digitado e, ao confirmar, não apaga o preço que a outra pessoa pôs em outro item", async () => {
       mocks.get.mockResolvedValueOnce(OPENED).mockResolvedValue(CURRENT);
       mocks.replace.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({ ...CURRENT, version: "v3" });
+      mocks.items.mockResolvedValue({ items: [ARROZ, { ...ARROZ, id: FEIJAO, name: "Feijão 1 kg", sku: "FEI" }], total: 2, page: 1, pageSize: 200 });
       const user = userEvent.setup();
       const painel = await openAndType(user);
       await user.click(within(painel).getByRole("button", { name: "Salvar" }));
@@ -167,6 +168,11 @@ describe("PriceListsPanel (F2-G4)", () => {
       expect(within(lista).getAllByRole("listitem")).toHaveLength(1);
       expect(lista).toHaveTextContent(/Arroz 5 kg\. Agora: R\$\s27,50\. Você digitou: R\$\s26,00\./u);
       expect(within(painel).getByLabelText("Preço de Arroz 5 kg")).toHaveValue("26");
+      // J2: o item que só a outra pessoa mudou é nomeado, com o valor de agora, e o campo dele deixa de mostrar o antigo.
+      const daOutra = within(within(aviso).getByRole("list", { name: "O que a outra pessoa mudou" })).getAllByRole("listitem");
+      expect(daOutra).toHaveLength(1);
+      expect(daOutra[0]).toHaveTextContent(/Feijão 1 kg\. Agora: R\$\s9,90\. Quando você abriu: R\$\s9,00\./u);
+      expect(within(painel).getByLabelText("Preço de Feijão 1 kg")).toHaveValue("9,90");
       await expectNoAxeViolations(painel);
       await user.click(within(aviso).getByRole("button", { name: "Salvar com o que eu digitei" }));
       await waitFor(() => expect(mocks.replace).toHaveBeenLastCalledWith("l2", [{ itemId: ARROZ.id, priceCents: 2600 }, { itemId: FEIJAO, priceCents: 990 }], "v2"));

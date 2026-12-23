@@ -13,9 +13,11 @@ The container applies migrations first and removes `DATABASE_MIGRATION_URL` from
 O login da API não é dono das tabelas e, por isso, não pode rodar `ANALYZE` (o Postgres só avisa e pula a tabela). Ele continua assim: ao fim de uma importação por planilha a API apenas avisa pelo canal `dz23_import_statistics`, com o nome do destino e nenhum dado de empresa. Quem atualiza a estatística é a rotina abaixo, com o login de migração, em processo separado da API:
 
 - `npm run db:estatisticas:importacao`: uma vez, nas tabelas de importação com 500 ou mais linhas mexidas (para agendar ou rodar à mão);
-- `npm run db:estatisticas:importacao -- --ouvir`: fica de pé e atualiza a cada importação gravada.
+- `npm run db:estatisticas:importacao -- --ouvir`: fica de pé e atualiza a cada importação gravada. **Desligado por padrão: não ligar em produção até existir o papel dedicado descrito abaixo.**
 
-Sem a rotina nada quebra: a manutenção automática do Postgres atualiza sozinha em cerca de 1 minuto quando mais de 10% da tabela mudou. A rotina não sobe com a API; ligá-la em produção é uma decisão de implantação, porque mantém o login de migração em uso por um segundo processo.
+Sem a rotina nada quebra: a manutenção automática do Postgres atualiza sozinha em cerca de 1 minuto quando mais de 10% da tabela mudou. Nada no projeto sobe a rotina: nem a API, nem o contêiner, nem o CI.
+
+**Pendência (papel dedicado).** O modo `--ouvir` deixaria o login de migração, dono de todo o esquema, conectado o tempo todo num segundo processo. Antes de ligá-lo em produção é preciso um papel só para a estatística, sem ser dono das tabelas e sem ler os dados (no Postgres 17, o privilégio `MAINTAIN` só nas tabelas de `IMPORT_STATISTICS_TABLES`), e trocar por ele a conferência de papel de `assertStatisticsRole`. Até lá, em produção, use só a execução única, à mão ou agendada, que abre a conexão, atualiza e fecha.
 
 ## Provisioning by the database administrator
 
