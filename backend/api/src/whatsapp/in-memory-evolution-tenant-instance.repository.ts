@@ -44,11 +44,16 @@ export class InMemoryEvolutionTenantInstanceRepository implements EvolutionTenan
     if (!active) this.numbers.release(instance, 'evolution');
   }
 
-  async claimNumber(scope: EvolutionTenantScope, phone: string): Promise<void> {
-    this.numbers.claim(scope, 'evolution', phone);
+  async claimNumber(scope: EvolutionTenantScope, phone: string): Promise<boolean> {
+    return this.numbers.claim(scope, 'evolution', phone);
   }
 
   async hasNumber(scope: EvolutionTenantScope): Promise<boolean> {
     return this.numbers.has(scope, 'evolution');
+  }
+
+  async findScope(instanceName: string): Promise<EvolutionTenantScope | undefined> {
+    const found = this.routes.get(instanceName)?.instance;
+    return found && { tenantId: found.tenantId, companyId: found.companyId };
   }
 }

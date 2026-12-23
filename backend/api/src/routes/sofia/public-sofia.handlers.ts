@@ -165,6 +165,12 @@ async function handleTrustedEvolutionPayload(
       ),
     });
   }
+  if (eventName === 'connection.update' && key && stringAt(data, 'state') === 'open') {
+    // A pessoa pode ter ligado outro telefone (FIX-F7-W2D). Quem recusa e desliga é o serviço; a Evolution não precisa repetir o aviso.
+    await app.evolutionTenantInstances.confirmOpened(key).catch((error: unknown) => {
+      app.log.warn({ event: 'evolution_number_not_confirmed', channelKey: maskOperationalId(key), code: (error as { code?: unknown } | null)?.code, requestId: request.id }, 'WhatsApp number could not be confirmed after the connection opened.');
+    });
+  }
   const text = stringAt(data, 'message.conversation')
     ?? stringAt(data, 'message.extendedTextMessage.text')
     ?? stringAt(payload, 'text');

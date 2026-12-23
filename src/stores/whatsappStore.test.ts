@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/lib/http/ApiError";
 import { InboxApiClient } from "@/services/inbox-api-client";
+import { useAuthStore } from "./authStore";
 import { useWhatsappStore } from "./whatsappStore";
 
 vi.mock("@/config/runtime", () => ({
@@ -23,6 +25,7 @@ vi.mock("@/services/inbox-api-client", () => ({
     listThreads: vi.fn(),
     createThread: vi.fn(),
     updateThread: vi.fn(),
+    changeThread: vi.fn(),
     addMessage: vi.fn(),
   },
 }));
@@ -38,13 +41,79 @@ describe("whatsappStore backend routing", () => {
     vi.mocked(InboxApiClient.updateThread).mockResolvedValue(null);
   });
 
-  it("FIX-F7-W2B: marcar como lida devolve o responsável que veio do servidor, nunca o texto \"Você\"", async () => {
-    const base = { customer: "Maria", channel: "WhatsApp" as const, priority: "Média" as const, status: "Em atendimento" as const, tags: ["wa:5561999999999", "provider:evolution"], unread: true, unreadCount: 2,
-      slaDueAt: "2026-07-15T12:00:00.000Z", createdAt: "2026-07-15T10:00:00.000Z", updatedAt: "2026-07-15T10:00:00.000Z", messages: [], notes: [] };
-    vi.mocked(InboxApiClient.listThreads).mockResolvedValueOnce([{ ...base, id: "t-1", assignee: "8a1f0000-0000-4000-8000-000000000002" }]);
-    await useWhatsappStore.getState().loadConversations();
-    useWhatsappStore.getState().markConversationRead("t-1");
-    expect(InboxApiClient.updateThread).toHaveBeenCalledWith(expect.objectContaining({ assignee: "8a1f0000-0000-4000-8000-000000000002" }));
+  // FIX-F7-W2C: só vai o que a pessoa mudou, com a versão que ela viu. Prioridade, situação e responsável não vão junto.
+  describe("mudança na conversa", () => {
+    const COLLEAGUE = "8a1f0000-0000-4000-8000-000000000002";
+    const row = (over: object = {}) => ({ id: "t-1", version: 7, customer: "Maria", channel: "WhatsApp" as const, priority: "Alta" as const, status: "Aguardando" as const, assignee: COLLEAGUE, tags: ["wa:5561999999999", "provider:evolution"], unread: true, unreadCount: 2,
+      slaDueAt: "2026-07-15T12:00:00.000Z", createdAt: "2026-07-15T10:00:00.000Z", updatedAt: "2026-07-15T10:00:00.000Z", messages: [], notes: [], ...over });
+    const conflict = () => new ApiError({ code: "conflict", httpStatus: 409, message: "Outra pessoa mudou esta conversa agora." });
+    const shown = () => useWhatsappStore.getState().conversations[0];
+    const load = async (over: object = {}) => {
+      vi.mocked(InboxApiClient.listThreads).mockResolvedValueOnce([row(over)]);
+      await useWhatsappStore.getState().loadConversations();
+    };
+
+    it("marcar como lida manda só isso, com a versão", async () => {
+      vi.mocked(InboxApiClient.changeThread).mockResolvedValue(row({ version: 8, unread: false, unreadCount: 0 }));
+      await load();
+      useWhatsappStore.getState().markConversationRead("t-1");
+      expect(vi.mocked(InboxApiClient.changeThread).mock.calls).toEqual([["t-1", 7, { unreadCount: 0 }]]);
+      expect(InboxApiClient.updateThread).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(shown()).toMatchObject({ version: 8, unreadCount: 0, assigneeActorId: COLLEAGUE }));
+    });
+
+    it("conversa já lida não grava: subir a versão à toa recusaria o Assumir de um colega", async () => {
+      await load({ unread: false, unreadCount: 0 });
+      useWhatsappStore.getState().markConversationRead("t-1");
+      expect(InboxApiClient.changeThread).not.toHaveBeenCalled();
+    });
+
+    it("um colega mudou antes: a mudança dele aparece e a leitura é marcada sobre a versão nova, uma vez só", async () => {
+      const other = "8a1f0000-0000-4000-8000-000000000003";
+      vi.mocked(InboxApiClient.changeThread).mockRejectedValue(conflict());
+      await load();
+      vi.mocked(InboxApiClient.listThreads).mockResolvedValueOnce([row({ version: 9, assignee: other })]);
+      useWhatsappStore.getState().markConversationRead("t-1");
+      await vi.waitFor(() => expect(InboxApiClient.changeThread).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(InboxApiClient.changeThread).mock.calls[1]).toEqual(["t-1", 9, { unreadCount: 0 }]);
+      await new Promise((done) => setTimeout(done, 20));
+      expect(InboxApiClient.changeThread).toHaveBeenCalledTimes(2);
+      expect(shown()).toMatchObject({ assigneeActorId: other, version: 9 });
+    });
+
+    it("trocar o responsável manda só o responsável; se um colega trocou antes, vale a dele, sem tentar por cima", async () => {
+      vi.mocked(InboxApiClient.changeThread).mockRejectedValue(conflict());
+      await load();
+      vi.mocked(InboxApiClient.listThreads).mockResolvedValueOnce([row({ version: 8 })]);
+      useWhatsappStore.getState().setAssignee("t-1", null);
+      expect(vi.mocked(InboxApiClient.changeThread).mock.calls).toEqual([["t-1", 7, { assigneeActorId: null }]]);
+      await vi.waitFor(() => expect(shown()).toMatchObject({ version: 8, assignedTo: "colleague", assigneeActorId: COLLEAGUE }));
+      expect(InboxApiClient.changeThread).toHaveBeenCalledTimes(1);
+    });
+
+    // FIX-F7-W2D: "me" é só quem está logado; a conversa de um colega não entra em "Minhas".
+    const ME = "8a1f0000-0000-4000-8000-000000000001";
+    it.each([
+      ["quem está logado", ME, ME, "me"],
+      ["um colega", ME, COLLEAGUE, "colleague"],
+      ["a Sofia", ME, "Sofia", "sofia"],
+      ["ninguém", ME, null, null],
+      ["texto antigo \"Você\", que não diz quem era", ME, "Você", "colleague"],
+      ["alguém, com a sessão ainda sem pessoa", undefined, COLLEAGUE, "colleague"],
+    ])("responsável é %s", async (_name, logged, assignee, expected) => {
+      useAuthStore.setState({ user: (logged ? { id: logged, name: "Ana SINTETICO" } : null) as ReturnType<typeof useAuthStore.getState>["user"] });
+      await load({ assignee });
+      expect(shown()).toMatchObject({ assignedTo: expected, assigneeActorId: assignee });
+    });
+
+    it("assumir passa a conversa do colega para mim, com o meu id", async () => {
+      useAuthStore.setState({ user: { id: ME, name: "Ana SINTETICO" } as ReturnType<typeof useAuthStore.getState>["user"] });
+      vi.mocked(InboxApiClient.changeThread).mockResolvedValue(row({ version: 8, assignee: ME }));
+      await load();
+      useWhatsappStore.getState().setAssignee("t-1", "me");
+      expect(vi.mocked(InboxApiClient.changeThread).mock.calls).toEqual([["t-1", 7, { assigneeActorId: ME }]]);
+      expect(shown()).toMatchObject({ assignedTo: "me", assigneeActorId: ME });
+    });
   });
 
   it("queues a WhatsApp reply through the canonical persisted Inbox contract", async () => {

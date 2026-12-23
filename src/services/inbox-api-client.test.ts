@@ -27,6 +27,16 @@ describe("InboxApiClient canonical contract", () => {
     const [loaded] = await InboxApiClient.listThreads();
     expect(loaded!.messages[0]).toMatchObject({ id: "m2", messageType: "image", mediaAssetId: "asset-9" });
   });
+  it("FIX-F7-W2C: manda só o que mudou, com a versão, sem encostar em prioridade nem situação", async () => {
+    vi.mocked(api.patch).mockResolvedValueOnce({ data: { ...canonical, priority: "urgent", version: 4, unreadCount: 0 } });
+    await expect(InboxApiClient.changeThread(canonical.id, 3, { unreadCount: 0 })).resolves.toMatchObject({ version: 4, unread: false });
+    expect(api.patch).toHaveBeenCalledWith(`/api/inbox/conversations/${canonical.id}?companyId=company-1`, { expectedVersion: 3, unreadCount: 0 }, { retry: false, skipGlobalErrorHandler: true });
+  });
+  it("FIX-F7-W2C: lê do servidor as pessoas que podem atender", async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [{ id: "p-1", name: "Ana" }] });
+    await expect(InboxApiClient.listAttendants()).resolves.toEqual([{ id: "p-1", name: "Ana" }]);
+    expect(api.get).toHaveBeenCalledWith("/api/inbox/v2/attendants?companyId=company-1", { retry: false, skipGlobalErrorHandler: true });
+  });
   it("carries the plain-language delivery label and reason of an outbound message only (R-F7-55)", async () => {
     const reason = { code: "MESSAGE_WAITING_TURN", message: "Espera a vez.", nextStep: "Aguarde." };
     vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...canonical, messages: [{ ...canonical.messages[0], deliveryLabel: "x", reason }, { id: "m2", direction: "outbound", kind: "text", body: "Olá", deliveryStatus: "queued", deliveryLabel: "Na fila", reason, createdAt: canonical.createdAt }] }] });
@@ -68,6 +78,31 @@ describe("InboxApiClient canonical contract", () => {
     expect(resposta!.slaDueAt).toBe(canonical.firstResponseDueAt);
   });
   it("persists changes with CAS and company scope instead of replacing aggregate JSON", async () => { vi.mocked(api.patch).mockResolvedValueOnce({ data: { ...canonical, status: "resolved", priority: "low", version: 4, unreadCount: 0 } }); await InboxApiClient.updateThread({ id: canonical.id, version: 3, customer: "Maria", channel: "WhatsApp", priority: "Baixa", status: "Resolvida", assignee: null, tags: [], unread: false, unreadCount: 0, slaDueAt: canonical.firstResponseDueAt, createdAt: canonical.createdAt, updatedAt: canonical.updatedAt, messages: [], notes: [] }); expect(api.patch).toHaveBeenCalledWith(`/api/inbox/conversations/${canonical.id}?companyId=company-1`, { expectedVersion: 3, status: "resolved", priority: "low", assigneeActorId: null, unreadCount: 0 }, { retry: false, skipGlobalErrorHandler: true }); });
+  describe("FIX-F7-W2D: prioridade urgente", () => {
+    const load = async (priority: string) => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...canonical, priority }] });
+      return (await InboxApiClient.listThreads())[0]!;
+    };
+    const sent = () => vi.mocked(api.patch).mock.calls.at(-1)?.[1];
+
+    it.each([["urgent", "Urgente"], ["high", "Alta"], ["normal", "Média"], ["low", "Baixa"]])("%s aparece como %s e volta igual", async (code, label) => {
+      const thread = await load(code);
+      expect(thread.priority).toBe(label);
+      vi.mocked(api.patch).mockResolvedValueOnce({ data: { ...canonical, priority: code } });
+      await expect(InboxApiClient.updateThread(thread)).resolves.toMatchObject({ priority: label });
+      expect(sent()).toMatchObject({ priority: code });
+    });
+
+    it("salvar outra coisa não manda a prioridade; trocar a prioridade manda", async () => {
+      const before = await load("urgent");
+      vi.mocked(api.patch).mockResolvedValue({ data: { ...canonical, priority: "urgent" } });
+      await InboxApiClient.updateThread({ ...before, status: "Resolvida" }, before);
+      expect(sent()).toMatchObject({ expectedVersion: 3, status: "resolved" });
+      expect(sent()).not.toHaveProperty("priority");
+      await InboxApiClient.updateThread({ ...before, priority: "Alta" }, before);
+      expect(sent()).toMatchObject({ priority: "high" });
+    });
+  });
   it("uses canonical scoped contracts for Sofia intelligence and quality", async () => {
     vi.mocked(api.post).mockResolvedValueOnce({ data: { action: "suggest" } });
     vi.mocked(api.get).mockResolvedValueOnce({ data: { volume: 1, resolved: 0, slaBreaches: 0, reopened: 0, transferred: 0 } });

@@ -10,8 +10,10 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import { isPublicScope } from '../../../shared/src/public-scopes.js';
+import { scopeDenial } from './scope-situation.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { OAuthDenial, ScopeSituation } from './scope-situation.js';
 import type {
   OAuthAuditEvent,
   OAuthClientRecord,
@@ -33,6 +35,10 @@ export interface OAuthFamily {
   readonly client: OAuthClientRecord;
   /** A pessoa da autorização ainda tem vínculo ativo, com a conta e a empresa em uso? Lido na transação, na hora. */
   personActive(): Promise<boolean>;
+  /** Por que a autorização não pode ser usada agora; `null` = pode. Quem saiu da empresa vem antes da situação dela. */
+  denial(): Promise<OAuthDenial | null>;
+  /** Motivo do último registro da trilha desta autorização, se ele foi uma recusa. */
+  lastRefusal(): Promise<string | null>;
   code(codeHash: string): Promise<OAuthCodeRecord | undefined>;
   token(tokenHash: string): Promise<OAuthTokenRecord | undefined>;
   markCodeUsed(codeId: string, at: Date): Promise<void>;
@@ -62,8 +68,10 @@ export interface OAuthRepository {
   findCode(codeHash: string): Promise<OAuthCodeRecord | undefined>;
   findToken(tokenHash: string): Promise<OAuthTokenRecord | undefined>;
   listGrants(scope: OAuthScope, userId?: string): Promise<OAuthGrantSummary[]>;
-  /** A conta e a empresa estão em uso (nenhuma suspensa ou desligada)? Conferido a cada chamada do aplicativo. */
+  /** A conta e a empresa existem e estão em uso? Conferido a cada chamada do aplicativo. */
   scopeActive(scope: OAuthScope): Promise<boolean>;
+  /** Por que a conta ou a empresa não aceita aplicativos agora; `null` = aceita. */
+  scopeDenial(scope: OAuthScope): Promise<OAuthDenial | null>;
   /** `undefined` = a autorização não existe nesta empresa. Erro em `work` desfaz tudo. */
   withFamily<T>(scope: OAuthScope, grantId: string, work: (family: OAuthFamily) => Promise<T>): Promise<T | undefined>;
 }
@@ -78,9 +86,12 @@ const TOKEN = sql.raw('id::text AS id, tenant_id, company_id, family_id::text AS
 const inScope = (scope: OAuthScope) => sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}`;
 const iso = (value: Date) => value.toISOString();
 
-/** Em teste ou com pagamento atrasado a conta continua em uso: quem corta por plano é a licença, com aviso próprio. */
-const scopeInUse = (scope: OAuthScope) => sql`NOT EXISTS (SELECT 1 FROM public.companies WHERE tenant_id = ${scope.tenantId} AND id::text = ${scope.companyId} AND status <> 'active')
-  AND NOT EXISTS (SELECT 1 FROM public.tenants WHERE id::text = ${scope.tenantId} AND status NOT IN ('active', 'trial', 'past_due'))`;
+/** A situação das duas linhas; sem a linha vem nulo, e a regra (`scopeDenial`) recusa. */
+const situationOf = (scope: OAuthScope) => sql`(SELECT status FROM public.companies WHERE tenant_id = ${scope.tenantId} AND id::text = ${scope.companyId}) AS company_status,
+  (SELECT status FROM public.tenants WHERE id::text = ${scope.tenantId}) AS account_status`;
+const toSituation = (row: Row | undefined): ScopeSituation => ({
+  company: typeof row?.company_status === 'string' ? row.company_status : undefined, account: typeof row?.account_status === 'string' ? row.account_status : undefined,
+});
 
 export class PostgresOAuthRepository implements OAuthRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenantScope' | 'withRlsContext'>) {}
@@ -161,8 +172,12 @@ export class PostgresOAuthRepository implements OAuthRepository {
     });
   }
 
-  scopeActive(scope: OAuthScope): Promise<boolean> {
-    return this.database.withTenantScope(scope, async (tx) => (await first(tx, sql`SELECT 1 AS active WHERE ${scopeInUse(scope)}`)) !== undefined);
+  async scopeActive(scope: OAuthScope): Promise<boolean> {
+    return await this.scopeDenial(scope) === null;
+  }
+
+  scopeDenial(scope: OAuthScope): Promise<OAuthDenial | null> {
+    return this.database.withTenantScope(scope, async (tx) => scopeDenial(toSituation(await first(tx, sql`SELECT ${situationOf(scope)}`))));
   }
 
   withFamily<T>(scope: OAuthScope, grantId: string, work: (family: OAuthFamily) => Promise<T>): Promise<T | undefined> {
@@ -186,10 +201,20 @@ class PostgresFamily implements OAuthFamily {
 
   /** A mesma regra do acesso: os dois vínculos ativos, com a conta e a empresa em uso. */
   async personActive(): Promise<boolean> {
-    return (await first(this.tx, sql`SELECT 1 AS active FROM public.company_memberships AS company
-      JOIN public.tenant_memberships AS account ON account.tenant_id = company.tenant_id AND account.user_id = company.user_id AND account.status = 'active'
-      WHERE company.tenant_id = ${this.grant.tenantId} AND company.company_id = ${this.grant.companyId} AND company.user_id = ${this.grant.userId} AND company.status = 'active'
-        AND ${scopeInUse(this.grant)} LIMIT 1`)) !== undefined;
+    return await this.denial() === null;
+  }
+
+  async denial(): Promise<OAuthDenial | null> {
+    const row = await first(this.tx, sql`SELECT EXISTS (SELECT 1 FROM public.company_memberships AS company
+        JOIN public.tenant_memberships AS account ON account.tenant_id = company.tenant_id AND account.user_id = company.user_id AND account.status = 'active'
+        WHERE company.tenant_id = ${this.grant.tenantId} AND company.company_id = ${this.grant.companyId} AND company.user_id = ${this.grant.userId} AND company.status = 'active') AS member,
+      ${situationOf(this.grant)}`);
+    return row?.member === true ? scopeDenial(toSituation(row)) : { ends: true, reason: 'pessoa_sem_acesso' };
+  }
+
+  async lastRefusal(): Promise<string | null> {
+    const row = await first(this.tx, sql`SELECT outcome, reason_code FROM public.oauth_audit_events WHERE ${inScope(this.grant)} AND grant_id = ${this.grant.id}::uuid ORDER BY created_at DESC, id DESC LIMIT 1`);
+    return row?.outcome === 'recusado' ? String(row.reason_code) : null;
   }
 
   async code(codeHash: string): Promise<OAuthCodeRecord | undefined> {

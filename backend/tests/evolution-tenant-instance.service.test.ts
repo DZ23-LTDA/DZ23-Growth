@@ -258,8 +258,9 @@ class FakeRepository implements EvolutionTenantInstanceRepository {
   }
 
   readonly numbers = new Map<string, string>();
-  async claimNumber(target: EvolutionTenantScope, phone: string) { this.numbers.set(target.companyId, phone); }
+  async claimNumber(target: EvolutionTenantScope, phone: string) { const before = this.numbers.get(target.companyId); this.numbers.set(target.companyId, phone); return before !== undefined && before !== phone; }
   async hasNumber(target: EvolutionTenantScope) { return this.numbers.has(target.companyId); }
+  async findScope(instanceName: string) { return this.instances.find((item) => item.instanceName === instanceName); }
 }
 
 class NameCollisionRepository extends FakeRepository {

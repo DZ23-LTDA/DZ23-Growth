@@ -58,6 +58,7 @@ export type InboxMemberConfig = {
 };
 /** FIX-F7-W2B: pessoa da empresa, só com id e nome. */
 export type InboxPerson = { id: string; name: string };
+export type InboxThreadChange = { unreadCount: 0 } | { assigneeActorId: string | null };
 export type InboxBusinessHourConfig = {
   id: string;
   queueId: string;
@@ -121,9 +122,9 @@ const statusFromUi = (value: InboxThread["status"]): CanonicalConversation["stat
     }) as const
   )[value];
 const priorityToUi = (value: CanonicalConversation["priority"]): InboxThread["priority"] =>
-  value === "urgent" || value === "high" ? "Alta" : value === "normal" ? "Média" : "Baixa";
+  (({ urgent: "Urgente", high: "Alta", normal: "Média", low: "Baixa" }) as const)[value];
 const priorityFromUi = (value: InboxThread["priority"]): CanonicalConversation["priority"] =>
-  value === "Alta" ? "high" : value === "Média" ? "normal" : "low";
+  (({ Urgente: "urgent", Alta: "high", "Média": "normal", Baixa: "low" }) as const)[value];
 /** R-F7-55: só a mensagem que sai tem situação de entrega para explicar. */
 const deliveryText = (value: CanonicalMessage): Pick<InboxMessage, "deliveryLabel" | "reason"> => ({
   ...(value.direction === "outbound" && value.deliveryLabel ? { deliveryLabel: value.deliveryLabel } : {}),
@@ -201,6 +202,10 @@ export const InboxApiClient = {
   /** Quem pode receber a conversa agora. */
   async listAssignees(conversationId: string): Promise<InboxPerson[]> {
     return (await api.get<Envelope<InboxPerson[]>>(`/api/inbox/v2/conversations/${encodeURIComponent(conversationId)}/assignees${companyQuery()}`, options)).data;
+  },
+  /** FIX-F7-W2C: as pessoas da empresa que podem atender, para escolher quem entra numa fila. */
+  async listAttendants(): Promise<InboxPerson[]> {
+    return (await api.get<Envelope<InboxPerson[]>>(`/api/inbox/v2/attendants${companyQuery()}`, options)).data;
   },
   async listQueues() {
     return (
@@ -382,13 +387,18 @@ export const InboxApiClient = {
     );
     return thread(result.data);
   },
-  async updateThread(value: InboxThread): Promise<InboxThread | null> {
+  /** FIX-F7-W2C: grava só o que mudou, sobre a versão que a pessoa viu. O resto da conversa não vai no pedido. */
+  async changeThread(id: string, expectedVersion: number, change: InboxThreadChange): Promise<InboxThread> {
+    return thread((await api.patch<Envelope<CanonicalConversation>>(`/api/inbox/conversations/${encodeURIComponent(id)}${companyQuery()}`, { expectedVersion, ...change }, options)).data);
+  },
+  /** Com a conversa como estava (`before`), a prioridade só vai no pedido quando foi ela que mudou. */
+  async updateThread(value: InboxThread, before?: InboxThread): Promise<InboxThread | null> {
     const result = await api.patch<Envelope<CanonicalConversation>>(
       `/api/inbox/conversations/${encodeURIComponent(value.id)}${companyQuery()}`,
       {
         expectedVersion: value.version ?? 1,
         status: statusFromUi(value.status),
-        priority: priorityFromUi(value.priority),
+        ...(before?.priority === value.priority ? {} : { priority: priorityFromUi(value.priority) }),
         assigneeActorId: value.assignee,
         unreadCount: value.unread ? Math.max(1, value.unreadCount ?? 1) : 0,
       },

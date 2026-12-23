@@ -91,12 +91,12 @@ import {
   toBackendMembershipStatus,
 } from "@/services/team.service";
 
-import { useInboxStore, type InboxChannel, type InboxPriority } from "@/stores/inboxStore";
+import { INBOX_PRIORITIES, useInboxStore, type InboxChannel } from "@/stores/inboxStore";
 import {
   sanitizeServiceChannels,
   useServiceSettingsStore,
   WEEKDAY_LABELS,
-  serviceSlaKey,
+  slaMinutes,
   type WeekDay,
 } from "@/stores/serviceSettingsStore";
 import { cn } from "@/lib/utils";
@@ -261,7 +261,7 @@ export function SettingsPage() {
       <div className="grid gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
         <SettingsSectionNavigation active={active} onChange={setActive} />
 
-        <div className="w-full space-y-5">
+        <div className="w-full min-w-0 space-y-5">
           {blocked && (accessStatus === "loading"
             ? <ScreenState kind="loading" title="Conferindo o seu acesso…" />
             : <ScreenState
@@ -1273,7 +1273,6 @@ function NotificacoesSection() {
 /* ---------------- Atendimento (Wave 5) ---------------- */
 
 const CHANNELS: InboxChannel[] = ["WhatsApp", "Chat"];
-const PRIORITIES: InboxPriority[] = ["Alta", "Média", "Baixa"];
 const WEEKDAYS: WeekDay[] = [1, 2, 3, 4, 5, 6, 0];
 
 function AtendimentoSection() {
@@ -1362,7 +1361,7 @@ function AtendimentoLocalSection() {
           {WEEKDAYS.map((d) => {
             const cfg = svc.hours[d];
             return (
-              <div key={d} className="grid grid-cols-[110px_60px_1fr_1fr] items-center gap-2 rounded-md border border-border bg-secondary/30 p-2">
+              <div key={d} className="grid grid-cols-2 items-center sm:grid-cols-[110px_60px_1fr_1fr] gap-2 rounded-md border border-border bg-secondary/30 p-2">
                 <span className="text-sm">{WEEKDAY_LABELS[d]}</span>
                 <Switch checked={cfg.enabled} onCheckedChange={(v) => svc.setHours(d, { enabled: v })} />
                 <Input type="time" value={cfg.from} disabled={!cfg.enabled} onChange={(e) => svc.setHours(d, { from: e.target.value })} />
@@ -1396,20 +1395,20 @@ function AtendimentoLocalSection() {
             <thead>
               <tr className="text-left text-xs text-muted-foreground">
                 <th className="p-2">Canal</th>
-                {PRIORITIES.map((p) => <th key={p} className="p-2">{p}</th>)}
+                {INBOX_PRIORITIES.map((p) => <th key={p} className="p-2">{p}</th>)}
               </tr>
             </thead>
             <tbody>
               {CHANNELS.map((c) => (
                 <tr key={c} className="border-t border-border">
                   <td className="p-2 font-medium">{c}</td>
-                  {PRIORITIES.map((p) => (
+                  {INBOX_PRIORITIES.map((p) => (
                     <td key={p} className="p-2">
                       <Input
                         type="number"
                         min={1}
                         className="h-8 w-24"
-                        value={svc.sla[serviceSlaKey(c, p)] ?? 60}
+                        value={slaMinutes(svc.sla, c, p)}
                         onChange={(e) => svc.setSla(c, p, Number(e.target.value) || 1)}
                       />
                     </td>

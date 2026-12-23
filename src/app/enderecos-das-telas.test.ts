@@ -82,7 +82,7 @@ const files = readdirSync(SRC, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile() && /\.tsx?$/u.test(entry.name) && !/\.(?:test|spec|d)\.tsx?$/u.test(entry.name))
   .map((entry) => join(entry.parentPath, entry.name))
   // O Admin Master é outro aplicativo, com rotas próprias (ADM-SEP).
-  .filter((path) => !/[\\/](?:admin-master|test|tests)[\\/]|[\\/]AdminMasterRoot\.tsx$/u.test(path));
+  .filter((path) => !/[\\/](?:(?:admin-master|test|tests)[\\/].*|AdminMasterRoot\.tsx)$/u.test(path));
 const missing = (addresses: Address[]) => addresses.filter(({ address }) => !opensScreen(address)).map(({ file, line, address }) => `${file}:${line} -> ${address}`);
 
 describe("PONTOS-W2: todo endereço de tela abre uma tela", () => {

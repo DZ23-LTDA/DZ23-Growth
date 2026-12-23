@@ -80,6 +80,36 @@ describe('quem pode receber a conversa', () => {
   });
 });
 
+describe('FIX-F7-W2C: cadastro de pessoas na fila', () => {
+  const register = (t: ReturnType<typeof setup>, actorIdMember: string) => t.service.saveMember({ ...actor, teamId: 'equipe', queueId: 'fila', actorIdMember, capacity: 3, availability: 'online' })
+    .then((row) => row.actorId, (error: { code: string; message: string; statusCode: number }) => `${error.statusCode} ${error.code}: ${error.message}`);
+  const withTeam = () => { const t = setup(); t.repository.teams.push({ ...scope, id: 'equipe', queueId: 'fila', name: 'Equipe SINTETICO', active: true }); return t; };
+
+  it('só entra quem é da empresa e pode atender; nome digitado, outra empresa, inexistente e sem acesso: mesma recusa, nada gravado', async () => {
+    const t = withTeam();
+    const refusals = [];
+    for (const id of ['Maria Digitada', 'pessoa-de-outra-empresa', 'nao-existe', 'caio', 'davi', 'eva']) refusals.push(await register(t, id));
+    expect(new Set(refusals)).toEqual(new Set(['409 INBOX_ASSIGNEE_UNAVAILABLE: Esta pessoa não pode atender pela empresa. Escolha alguém da lista.']));
+    expect(t.repository.members).toEqual([]);
+    expect([await register(t, 'ana'), await register(t, 'bia')]).toEqual(['ana', 'bia']);
+  });
+
+  it('a lista para escolher traz os mesmos que o cadastro aceita, mesmo com gente já na fila', async () => {
+    const t = withTeam();
+    t.member('bia');
+    expect(await t.service.listAttendants(scope)).toEqual([{ id: 'ana', name: 'ana SINTETICO' }, { id: 'bia', name: 'bia SINTETICO' }]);
+  });
+
+  it('cadastro antigo com nome digitado continua na lista da fila e pode ser removido', async () => {
+    const t = withTeam();
+    t.member('Maria Digitada');
+    expect((await t.service.listMembers(scope, 'fila')).map((row) => row.actorId)).toEqual(['Maria Digitada']);
+    expect(await t.give('ana')).toBe('ana');
+    expect(await t.service.deleteMember({ ...actor, id: 'm-Maria Digitada' })).toEqual({ deleted: true, changed: true });
+    expect(await t.service.listMembers(scope, 'fila')).toEqual([]);
+  });
+});
+
 describe('responsável antigo e disputa', () => {
   it('conversa antiga com "Você" ou id desconhecido continua aceitando mudança; trocar o responsável é conferido', async () => {
     const t = setup();

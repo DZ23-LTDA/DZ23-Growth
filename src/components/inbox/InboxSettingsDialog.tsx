@@ -7,6 +7,7 @@ import {
   type InboxLabelConfig,
   type InboxMacroConfig,
   type InboxMemberConfig,
+  type InboxPerson,
   type InboxQueueConfig,
   type InboxTeamConfig,
 } from "@/services/inbox-api-client";
@@ -48,6 +49,8 @@ type State = {
   members: InboxMemberConfig[];
   holidays: InboxHolidayConfig[];
   audit: InboxAuditConfig[];
+  /** Quem pode atender na empresa; nulo enquanto o servidor não respondeu. */
+  attendants: InboxPerson[] | null;
 };
 const empty: State = {
   queues: [],
@@ -57,6 +60,7 @@ const empty: State = {
   members: [],
   holidays: [],
   audit: [],
+  attendants: null,
 };
 
 /**
@@ -81,7 +85,8 @@ export function InboxSettingsDialog() {
     [partial, setPartial] = useState<string | null>(null);
   const [name, setName] = useState(""),
     [detail, setDetail] = useState(""),
-    [capacity, setCapacity] = useState(5);
+    [capacity, setCapacity] = useState(5),
+    [personId, setPersonId] = useState("");
   const load = useCallback(
     async (refresh = false) => {
       setLoading(!refresh);
@@ -94,6 +99,7 @@ export function InboxSettingsDialog() {
         InboxApiClient.listLabels(),
         InboxApiClient.listMacros(),
         InboxApiClient.listAudit(),
+        canConfigure ? InboxApiClient.listAttendants() : none<InboxPerson>(),
       ]);
       const selected =
         base[0].status === "fulfilled"
@@ -116,6 +122,7 @@ export function InboxSettingsDialog() {
           labels: value(base[2], old.labels),
           macros: value(base[3], old.macros),
           audit: value(base[4], old.audit),
+          attendants: value(base[5], old.attendants),
           members: scoped[0] ? value(scoped[0], old.members) : [],
           holidays: scoped[1] ? value(scoped[1], old.holidays) : [],
         }));
@@ -137,6 +144,7 @@ export function InboxSettingsDialog() {
       await fn();
       setName("");
       setDetail("");
+      setPersonId("");
       await load(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Não foi possível salvar.");
@@ -146,6 +154,10 @@ export function InboxSettingsDialog() {
   };
   const queue = data.queues.find((q) => q.id === queueId),
     team = data.teams.find((t) => t.queueId === queueId);
+  const canAttend = new Set(data.attendants?.map((x) => x.id));
+  const choices = (data.attendants ?? []).filter((x) => !data.members.some((m) => m.teamId === team?.id && m.actorId === x.id));
+  // Trocar de fila muda quem falta: uma escolha que saiu da lista deixa de valer.
+  const chosen = choices.some((x) => x.id === personId) ? personId : "";
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -199,6 +211,33 @@ export function InboxSettingsDialog() {
                 />
               </div>
               )}
+              {canConfigure && (
+              <div className="sm:col-span-3">
+                <Label htmlFor="admin-person">Pessoa da equipe</Label>
+                <select
+                  id="admin-person"
+                  className="mt-1 h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm disabled:opacity-50"
+                  aria-describedby="admin-person-help"
+                  disabled={!team || !choices.length}
+                  value={chosen}
+                  onChange={(e) => setPersonId(e.target.value)}
+                >
+                  <option value="">Escolha uma pessoa</option>
+                  {choices.map((x) => (
+                    <option key={x.id} value={x.id}>{x.name}</option>
+                  ))}
+                </select>
+                <p id="admin-person-help" className="mt-1 text-xs text-muted-foreground">
+                  {data.attendants === null
+                    ? "Não foi possível carregar as pessoas. Feche e abra de novo."
+                    : !team
+                      ? "Crie uma equipe nesta fila para incluir pessoas."
+                      : choices.length
+                        ? "Depois de escolher, use o botão Membro para incluir na fila."
+                        : "Nenhuma outra pessoa da empresa pode atender. Convide alguém ou libere o acesso ao atendimento."}
+                </p>
+              </div>
+              )}
               <div className="flex flex-wrap gap-2 sm:col-span-3">
                 {canConfigure && (
                 <>
@@ -224,14 +263,14 @@ export function InboxSettingsDialog() {
                   Equipe
                 </Button>
                 <Button
-                  disabled={!team}
+                  disabled={!team || !chosen}
                   variant="secondary"
                   onClick={() =>
                     void mutate(() =>
                       InboxApiClient.saveMember({
                         queueId,
                         teamId: team!.id,
-                        actorId: name,
+                        actorId: chosen,
                         capacity,
                         availability: "online",
                       }),
@@ -349,7 +388,7 @@ export function InboxSettingsDialog() {
                 title="Membros / disponibilidade"
                 rows={data.members.map((x) => ({
                   id: x.id,
-                  text: `${personLabel(x.actorId, { people, currentUserId })} · ${availabilityLabel(x.availability)} · capacidade ${x.capacity}`,
+                  text: `${personLabel(x.actorId, { people: [...people, ...(data.attendants ?? [])], currentUserId })} · ${availabilityLabel(x.availability)} · capacidade ${x.capacity}${data.attendants && !canAttend.has(x.actorId) ? " · não recebe conversas" : ""}`,
                   kind: "members" as Kind,
                 }))}
                 mutate={mutate}
@@ -442,7 +481,7 @@ function Resources({
         <ul className="mt-2 space-y-1">
           {rows.map((x) => (
             <li key={x.id} className="flex items-center justify-between gap-2 text-sm">
-              <span className="truncate">{x.text}</span>
+              <span className="min-w-0 break-words">{x.text}</span>
               {canRemove && (
                 <Confirm
                   label={`Remover ${x.text}`}

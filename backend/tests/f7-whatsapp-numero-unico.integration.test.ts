@@ -12,6 +12,7 @@ import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleIntegrationConnectionRepository } from '../api/src/integration-connections/drizzle-integration-connection.repository.js';
 import { DrizzleEvolutionTenantInstanceRepository } from '../api/src/whatsapp/evolution-tenant-instance.repository.js';
 import { EvolutionTenantInstanceService } from '../api/src/whatsapp/evolution-tenant-instance.service.js';
+import { whatsAppNumberKey } from '../api/src/whatsapp/whatsapp-number-claims.js';
 
 import type { IntegrationConnectionRecord } from '../api/src/integration-connections/integration-connection.types.js';
 import type { EvolutionInstanceGateway } from '../api/src/whatsapp/evolution-tenant-instance.types.js';
@@ -44,14 +45,22 @@ describeWithDatabase('PONTOS-W2: um número, um caminho, uma empresa, no Postgre
   });
   const meta = () => new DrizzleIntegrationConnectionRepository(database);
   const saveMeta = (scope: Scope, phone: string) => meta().upsert(record(scope), { whatsappNumber: phone });
-  function evolution(phone: () => string) {
+  /** `hold`: a leitura do telefone já aconteceu, e a resposta demora. */
+  function evolution(phone: () => string, hold: () => Promise<void> | undefined = () => undefined) {
     const names: string[] = [];
+    const progress = { reading: 0 };
     const gateway: EvolutionInstanceGateway = {
       createOrGet: async (name) => { names.push(name); return { state: 'open', conflict: false, created: true }; },
       getConnectionState: async () => 'open', logout: async () => {}, deleteInstance: async () => {}, setWebhook: async () => {},
-      listInstances: async () => names.map((instanceName) => ({ instanceName, state: 'open' as const, ownerPhoneNumber: `+${phone()}` })),
+      listInstances: async () => {
+        const found = names.map((instanceName) => ({ instanceName, state: 'open' as const, ownerPhoneNumber: `+${phone()}` }));
+        const wait = hold();
+        if (wait) { progress.reading += 1; await wait; }
+        return found;
+      },
     };
-    return new EvolutionTenantInstanceService(new DrizzleEvolutionTenantInstanceRepository(database), gateway, { webhookUrl: 'https://api.example.com/x', instanceNamespaceSecret: `segredo-SINTETICO-${randomUUID()}` });
+    const service = new EvolutionTenantInstanceService(new DrizzleEvolutionTenantInstanceRepository(database), gateway, { webhookUrl: 'https://api.example.com/x', instanceNamespaceSecret: `segredo-SINTETICO-${randomUUID()}` });
+    return Object.defineProperty(service as typeof service & { reading: number }, 'reading', { get: () => progress.reading });
   }
   const outcome = (results: PromiseSettledResult<unknown>[]) => results.map((item) => (item.status === 'fulfilled' ? 'ligou' : (item.reason as { code?: string }).code ?? String(item.reason))).sort();
   const clean = async () => { for (const scope of [a, b, sameTenant]) { await meta().delete(scope, 'meta_whatsapp'); await evolution(() => '').delete(scope); } };
@@ -101,6 +110,68 @@ describeWithDatabase('PONTOS-W2: um número, um caminho, uma empresa, no Postgre
     await expect(saveMeta(a, other)).rejects.toMatchObject({ code: 'WHATSAPP_NUMBER_IN_USE' });
     await service.disconnect(b);
     await saveMeta(a, other);
+  });
+
+  const keyOf = async (scope: Scope) => database.withTenantScope(scope, async (tx) => (await tx.execute(sql`SELECT channel_key FROM public.channel_routing WHERE channel_key LIKE 'numero:%' AND project = 'numero_evolution' AND deleted_at IS NULL`)).rows.map((row) => row.channel_key));
+  const active = async (scope: Scope) => database.withTenantScope(scope, async (tx) => (await tx.execute(sql`SELECT 1 FROM public.channel_routing WHERE provider = 'evolution' AND status = 'active' AND deleted_at IS NULL`)).rows.length);
+
+  it('FIX-F7-W2D: duas empresas trocam para o MESMO telefone ao mesmo tempo, 20 vezes: uma fica, a outra desliga', async () => {
+    for (let round = 0; round < 20; round += 1) {
+      await clean();
+      const phones = [newPhone(), newPhone()];
+      const wanted = newPhone();
+      const rival = round % 2 ? sameTenant : b;
+      const [one, two] = [evolution(() => phones[0]!), evolution(() => phones[1]!)];
+      for (const [service, scope] of [[one, a], [two, rival]] as const) { await service.connect(scope); await service.activate(scope); }
+      phones.fill(wanted);
+      expect(outcome(await Promise.allSettled([one.state(a), two.state(rival)]))).toEqual(['WHATSAPP_NUMBER_IN_USE', 'ligou']);
+      expect([...await keyOf(a), ...await keyOf(rival)]).toEqual([whatsAppNumberKey(wanted)]);
+      expect(await active(a) + await active(rival)).toBe(1);
+    }
+  });
+
+  it('FIX-F7-W2D: conferência atrasada, com o telefone antigo na mão, não desfaz a troca', async () => {
+    await clean();
+    const [old, wanted] = [newPhone(), newPhone()];
+    let phone = old;
+    let hold: Promise<void> | undefined;
+    const service = evolution(() => phone, () => hold);
+    await service.connect(a);
+    await service.activate(a);
+    let release!: () => void;
+    hold = new Promise<void>((resolve) => { release = resolve; });
+    // Leu o telefone antigo e ficou parada antes de gravar.
+    const late = service.state(a);
+    await vi.waitFor(() => expect(service.reading).toBe(1));
+    hold = undefined;
+    phone = wanted;
+    await service.state(a);
+    expect(await keyOf(a)).toEqual([whatsAppNumberKey(wanted)]);
+    release();
+    await late;
+    expect(await keyOf(a)).toEqual([whatsAppNumberKey(wanted)]);
+    await saveMeta(b, old);
+  });
+
+  it('FIX-F7-W2D: o aviso acha a empresa pela instância, com a rota ligada ou desligada, e só a dela', async () => {
+    await clean();
+    let phone = newPhone();
+    const service = evolution(() => phone);
+    await service.connect(a);
+    const name = (await service.resolveOwnedInstanceName(a))!;
+    await service.confirmOpened(name);
+    expect(await keyOf(a)).toEqual([whatsAppNumberKey(phone)]);
+    await service.activate(a);
+    phone = newPhone();
+    await service.confirmOpened(name);
+    expect(await keyOf(a)).toEqual([whatsAppNumberKey(phone)]);
+    await saveMeta(b, phone = newPhone());
+    await expect(service.confirmOpened(name)).rejects.toMatchObject({ code: 'WHATSAPP_NUMBER_IN_USE' });
+    expect([await keyOf(a), await active(a)]).toEqual([[], 0]);
+    await service.confirmOpened('instancia-desconhecida-SINTETICA');
+    await service.delete(a);
+    await service.confirmOpened(name);
+    expect(await keyOf(a)).toEqual([]);
   });
 
   it('a trava não guarda o telefone, e uma empresa não enxerga a reserva da outra', async () => {

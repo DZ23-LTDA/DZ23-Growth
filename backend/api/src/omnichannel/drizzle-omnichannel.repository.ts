@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import type { DatabaseService } from '../database/index.js';
-import { inboxAuditEvents, inboxBusinessHours, inboxConversations, inboxHolidays, inboxMessages, inboxQueues } from '../inbox/inbox.schema.js';
+import { attendantsIn, attendsQueue } from '../inbox/inbox-people.js';
+import { inboxAuditEvents, inboxBusinessHours, inboxConversations, inboxHolidays, inboxMessages, inboxQueues, inboxTeamMembers, inboxTeams } from '../inbox/inbox.schema.js';
 import { InboxError } from '../inbox/inbox.types.js';
 import { firstResponseDue } from '../inbox/links/conversation-list.repository.js';
 import { PostgresLinksStore, replaceChannelIdentity, resolveChannelContact } from '../inbox/links/links.repository.js';
@@ -711,18 +712,14 @@ async function reopenConversation(tx: ScopedTx, conversation: typeof inboxConver
   return rows[0];
 }
 
-/** R-F7-20: membro ativo da conta e da empresa (a mesma regra do acesso) e de uma equipe ativa desta fila. */
+/** R-F7-20 e FIX-F7-W2C: a mesma regra do assumir (`InboxService.assertCanReceive`), menos o limite de conversas: quem já era responsável não é trocado por estar cheio. */
 async function stillAttends(tx: ScopedTx, conversation: typeof inboxConversations.$inferSelect, actorId: string): Promise<boolean> {
-  const rows = await tx.execute(sql`
-    SELECT 1 FROM inbox_team_members AS member
-    JOIN inbox_teams AS team ON team.tenant_id = member.tenant_id AND team.company_id = member.company_id AND team.id = member.team_id
-      AND team.active AND team.queue_id = ${conversation.queueId}
-    JOIN tenant_memberships AS account ON account.tenant_id = member.tenant_id AND account.user_id = member.actor_id AND account.status = 'active'
-    JOIN company_memberships AS company ON company.tenant_id = member.tenant_id AND company.company_id = member.company_id
-      AND company.user_id = member.actor_id AND company.status = 'active'
-    WHERE member.tenant_id = ${conversation.tenantId} AND member.company_id = ${conversation.companyId} AND member.actor_id = ${actorId}
-    LIMIT 1`);
-  return rows.rows.length > 0;
+  const scope = { tenantId: conversation.tenantId, companyId: conversation.companyId };
+  const members = await tx.select({ actorId: inboxTeamMembers.actorId, availability: inboxTeamMembers.availability }).from(inboxTeamMembers)
+    .innerJoin(inboxTeams, and(eq(inboxTeams.id, inboxTeamMembers.teamId), eq(inboxTeams.tenantId, scope.tenantId), eq(inboxTeams.companyId, scope.companyId)))
+    .where(and(eq(inboxTeamMembers.tenantId, scope.tenantId), eq(inboxTeamMembers.companyId, scope.companyId), eq(inboxTeams.queueId, conversation.queueId)));
+  const known = new Set((await attendantsIn(tx, scope, [actorId, ...members.map((member) => member.actorId)])).map((person) => person.id));
+  return attendsQueue(actorId, known, members);
 }
 
 /**

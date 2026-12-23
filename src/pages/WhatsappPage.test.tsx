@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getStatus = vi.fn();
 const getChannelPreference = vi.fn();
@@ -137,6 +137,60 @@ describe("WhatsappPage backend-backed controls", () => {
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText(/já está ligado em outra conexão do DZ23/u, undefined, { timeout: 6_000 })).toBeInTheDocument();
   }, 10_000);
+
+  // FIX-F7-W2D: número em uso não se resolve esperando; a consulta só volta com um QR Code novo.
+  describe("consulta da conexão com o QR Code aberto", () => {
+    const inUse = () => new ApiError({ code: "conflict", message: "Este número já está ligado em outra conexão do DZ23.", httpStatus: 409, details: { serverCode: "WHATSAPP_NUMBER_IN_USE" } });
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const openQr = async () => {
+      getChannelPreference.mockResolvedValue({ provider: "evolution", options: [{ provider: "evolution", connected: false, label: "Evolution API" }] });
+      getStatus.mockResolvedValue({ ...runtimeStatus(false), evolution: { ...runtimeStatus(false).evolution, connection: { state: "close", connected: false, checked: true } } });
+      render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+      await pass(0);
+      fireEvent.click(screen.getByRole("button", { name: "Conectar por QR Code" }));
+      await pass(0);
+    };
+    beforeEach(() => { getEvolutionConnectionState.mockReset(); vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("para no número em uso e volta quando a pessoa pede outro QR Code", async () => {
+      getEvolutionConnectionState.mockRejectedValue(inUse());
+      await openQr();
+      await pass(4_000);
+      expect(getEvolutionConnectionState).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/já está ligado em outra conexão/u)).toBeInTheDocument();
+      await pass(60_000);
+      expect(getEvolutionConnectionState).toHaveBeenCalledTimes(1);
+
+      getEvolutionConnectionState.mockResolvedValue({ connected: false, state: "connecting" });
+      fireEvent.click(screen.getByRole("button", { name: /Recarregar QR/u }));
+      await pass(0);
+      expect(screen.queryByText(/já está ligado em outra conexão/u)).not.toBeInTheDocument();
+      await pass(8_000);
+      expect(getEvolutionConnectionState).toHaveBeenCalledTimes(3);
+    });
+
+    it("outro erro não para a consulta", async () => {
+      getEvolutionConnectionState.mockRejectedValue(new Error("rede fora"));
+      await openQr();
+      await pass(12_000);
+      expect(getEvolutionConnectionState).toHaveBeenCalledTimes(3);
+    });
+
+    it("resposta atrasada do QR Code anterior não derruba o novo", async () => {
+      let late: ((error: unknown) => void) | undefined;
+      getEvolutionConnectionState.mockImplementationOnce(() => new Promise((_done, fail) => { late = fail; })).mockResolvedValue({ connected: false, state: "connecting" });
+      await openQr();
+      await pass(4_000);
+      fireEvent.click(screen.getByRole("button", { name: /Recarregar QR/u }));
+      await pass(0);
+      late?.(inUse());
+      await pass(0);
+      expect(screen.queryByText(/já está ligado em outra conexão/u)).not.toBeInTheDocument();
+      await pass(4_000);
+      expect(getEvolutionConnectionState).toHaveBeenCalledTimes(2);
+    });
+  });
 
   it("fechar o teste pelo Cancelar não deixa o resultado velho para a próxima vez (FIX-F7-W2)", async () => {
     vi.mocked(sendTestMessage).mockResolvedValue({ ok: false, provider: "meta_whatsapp", status: "failed", at: "", notice: { tone: "error", text: "Resultado antigo SINTETICO" } } as Awaited<ReturnType<typeof sendTestMessage>>);

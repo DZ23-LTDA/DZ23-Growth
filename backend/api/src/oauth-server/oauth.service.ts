@@ -25,6 +25,7 @@ import { appendRedirectParams, canonicalResource, isAcceptableIssuer, isAcceptab
 import { OAuthError } from './types.js';
 
 import type { OAuthFamily, OAuthGrantSummary, OAuthRepository } from './oauth.repository.js';
+import type { OAuthDenial } from './scope-situation.js';
 import type {
   OAuthAuditAction,
   OAuthAuditEvent,
@@ -103,6 +104,7 @@ const TEXT = {
   grant: 'O código ou token não vale mais. Autorize o aplicativo de novo.',
   secret: 'Não foi possível confirmar a identidade do aplicativo.',
   target: 'O recurso pedido não é o autorizado.',
+  paused: 'O acesso está bloqueado por enquanto. Tente de novo mais tarde, sem autorizar outra vez.',
 } as const;
 
 export class OAuthService {
@@ -125,7 +127,9 @@ export class OAuthService {
 
   /** Confere o pedido e devolve o que a pessoa precisa ver. Não grava nada. */
   async startAuthorization(params: OAuthAuthorizationParams, scope: OAuthScope): Promise<OAuthAuthorizationRequest> {
-    return (await this.validate(params, scope)).view;
+    const request = await this.validate(params, scope);
+    await this.assertScopeInUse(scope, request);
+    return request.view;
   }
 
   /**
@@ -134,7 +138,9 @@ export class OAuthService {
    */
   async approve(input: OAuthScope & { params: OAuthAuthorizationParams; userId: string; requestHash: string; requestId: string }): Promise<{ redirectTo: string }> {
     const scope = { tenantId: input.tenantId, companyId: input.companyId };
-    const { view, client, codeChallenge, state } = await this.validate(input.params, scope);
+    const request = await this.validate(input.params, scope);
+    const { view, client, codeChallenge, state } = request;
+    await this.assertScopeInUse(scope, request);
     if (!constantTimeEqual(view.requestHash, input.requestHash)) {
       throw new OAuthError('invalid_request', 'O pedido mudou desde que a tela foi aberta. Confira e autorize de novo.');
     }
@@ -161,6 +167,15 @@ export class OAuthService {
   async deny(params: OAuthAuthorizationParams, scope: OAuthScope): Promise<{ redirectTo: string }> {
     const { view, state } = await this.validate(params, scope);
     return { redirectTo: appendRedirectParams(view.redirectUri, { error: 'access_denied', state, iss: this.options.issuer }) };
+  }
+
+  /** Conta ou empresa suspensa, encerrada ou sem cadastro não autoriza aplicativo novo. Recusar continua podendo. */
+  private async assertScopeInUse(scope: OAuthScope, { view, state }: ValidatedRequest): Promise<void> {
+    const denial = await this.repository.scopeDenial(scope);
+    if (!denial) return;
+    const error = denial.ends ? 'access_denied' : 'temporarily_unavailable';
+    throw new OAuthError(error, denial.ends ? 'Esta empresa ou conta foi encerrada e não autoriza aplicativos.' : 'Esta empresa ou conta está suspensa. Autorize o aplicativo quando ela voltar.',
+      appendRedirectParams(view.redirectUri, { error, state, iss: this.options.issuer }));
   }
 
   private async validate(params: OAuthAuthorizationParams, scope: OAuthScope): Promise<ValidatedRequest> {
@@ -265,7 +280,8 @@ export class OAuthService {
       }
       if (family.grant.revokedAt) return refuse('invalid_grant', TEXT.grant, 'autorizacao_revogada');
       if (code.expiresAt.getTime() <= now.getTime()) return refuse('invalid_grant', TEXT.grant, 'codigo_vencido');
-      if (!await family.personActive()) return this.dropAbsent(family, now, input.requestId, refuse);
+      const denial = await family.denial();
+      if (denial) return this.refuseDenied(family, denial, now, input.requestId, 'codigo_recusado');
 
       await family.markCodeUsed(code.id, now);
       const response = await this.issue(family, now, family.grant.scopes, new Date(now.getTime() + REFRESH_TOKEN_TTL_MS));
@@ -303,7 +319,8 @@ export class OAuthService {
       const scopes = input.scope === undefined ? token.scopes : parseScopes(input.scope);
       if (!scopes || !scopes.every((scope) => token.scopes.includes(scope))) return refuse('invalid_scope', 'A renovação não pode pedir permissão nova.', 'escopo_maior');
 
-      if (!await family.personActive()) return this.dropAbsent(family, now, input.requestId, refuse);
+      const denial = await family.denial();
+      if (denial) return this.refuseDenied(family, denial, now, input.requestId, 'renovacao_recusada');
 
       await family.markRefreshUsed(token.id, now);
       await family.revokeAccessTokens(now, 'renovado');
@@ -414,10 +431,12 @@ export class OAuthService {
     return new Date(Math.max(this.now().getTime(), (family.grant.lastUsedAt ?? family.grant.createdAt).getTime()));
   }
 
-  /** A pessoa saiu da conta ou da empresa: derruba a família, para o acesso não voltar se ela voltar. */
-  private async dropAbsent(family: OAuthFamily, at: Date, requestId: string, refuse: ReturnType<OAuthService['refuser']>): Promise<OAuthError> {
-    await this.revokeFamily(family, at, 'pessoa_sem_acesso', requestId);
-    return refuse('invalid_grant', TEXT.grant, 'pessoa_sem_acesso');
+  /** A pessoa saiu ou a empresa encerrou: a família cai. Suspensão: nada é gasto nem derrubado, e os mesmos tokens valem na volta. */
+  private async refuseDenied(family: OAuthFamily, denial: OAuthDenial, at: Date, requestId: string, action: OAuthAuditAction): Promise<OAuthError> {
+    await applyDenial(family, denial, at, requestId, action);
+    if (!denial.ends) return new OAuthError('temporarily_unavailable', TEXT.paused);
+    await family.audit(event(family.grant, requestId, at, action, 'recusado', denial.reason));
+    return new OAuthError('invalid_grant', TEXT.grant);
   }
 
   private refuser(family: OAuthFamily, requestId: string, now: Date, action: OAuthAuditAction) {
@@ -428,9 +447,7 @@ export class OAuthService {
   }
 
   private async revokeFamily(family: OAuthFamily, at: Date, reason: OAuthRevocationReason, requestId: string): Promise<void> {
-    if (family.grant.revokedAt) return;
-    await family.revoke(at, reason);
-    await family.audit(event(family.grant, requestId, at, 'familia_revogada', 'sucesso', reason));
+    await revokeFamily(family, at, reason, requestId);
   }
 
   private async issue(family: OAuthFamily, now: Date, scopes: PublicScope[], refreshExpiresAt: Date): Promise<OAuthTokenResponse> {
@@ -456,6 +473,21 @@ export class OAuthService {
       ...(refreshToken ? { refresh_token: refreshToken } : {}),
     };
   }
+}
+
+async function revokeFamily(family: OAuthFamily, at: Date, reason: OAuthRevocationReason, requestId: string): Promise<void> {
+  if (family.grant.revokedAt) return;
+  await family.revoke(at, reason);
+  await family.audit(event(family.grant, requestId, at, 'familia_revogada', 'sucesso', reason));
+}
+
+/**
+ * R-F7-60, com a família travada: encerrou ou saiu, derruba; suspensa, só registra a recusa. O aplicativo insiste a cada chamada,
+ * então a mesma recusa seguida entra uma vez só na trilha.
+ */
+export async function applyDenial(family: OAuthFamily, denial: OAuthDenial, at: Date, requestId: string, action: OAuthAuditAction): Promise<void> {
+  if (denial.ends) await revokeFamily(family, at, denial.reason, requestId);
+  else if (!family.grant.revokedAt && await family.lastRefusal() !== denial.reason) await family.audit(event(family.grant, requestId, at, action, 'recusado', denial.reason));
 }
 
 /** Parâmetro repetido ou que não é texto é recusado (OAuth 2.1 §4.1.2.1); vazio conta como ausente. */

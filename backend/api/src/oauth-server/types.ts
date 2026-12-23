@@ -17,7 +17,9 @@ export type OAuthErrorCode =
   | 'invalid_target'
   | 'unauthorized_client'
   | 'unsupported_response_type'
-  | 'access_denied';
+  | 'access_denied'
+  /** Conta ou empresa suspensa. Não é `invalid_grant` de propósito: com ele o aplicativo jogaria fora um token que volta a valer. */
+  | 'temporarily_unavailable';
 
 /**
  * Erro do servidor OAuth. A mensagem é texto fixo: nunca leva token, código, segredo nem o valor recebido.
@@ -60,6 +62,8 @@ export type OAuthRevocationReason =
   | 'aplicativo'
   | 'pessoa'
   | 'pessoa_sem_acesso'
+  | 'empresa_encerrada'
+  | 'conta_encerrada'
   | 'cliente_desativado';
 
 export interface OAuthGrantRecord extends OAuthScope {

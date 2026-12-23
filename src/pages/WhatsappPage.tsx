@@ -62,6 +62,8 @@ export function WhatsappPage() {
   const [evoPairingCode, setEvoPairingCode] = useState<string | null>(null);
   const [evoConnecting, setEvoConnecting] = useState(false);
   const [evoError, setEvoError] = useState<string | null>(null);
+  /** Cada pedido de QR Code recomeça a consulta da conexão. */
+  const [evoAttempt, setEvoAttempt] = useState(0);
   const [preferenceSaving, setPreferenceSaving] = useState(false);
   const [serverChannelOptions, setServerChannelOptions] = useState<WhatsAppChannelPreferenceResult["options"]>([]);
   const [sofiaActivating, setSofiaActivating] = useState(false);
@@ -155,9 +157,11 @@ export function WhatsappPage() {
   useEffect(() => {
     if (!backendMode || modal !== "qr") return;
 
+    let current = true;
     const poll = setInterval(async () => {
       try {
         const state = await WhatsAppRuntimeApiClient.getEvolutionConnectionState();
+        if (!current) return;
         if (state.connected) {
           toast.success("WhatsApp conectado pelo QR Code");
           setModal(null);
@@ -166,18 +170,26 @@ export function WhatsappPage() {
           void refreshRuntimeStatus({ silent: true });
         }
       } catch (error) {
-        // PONTOS-W2: o número lido já está em outra conexão. Esperar não resolve: diz o que fazer.
+        if (!current) return;
+        // PONTOS-W2: o número lido já está em outra conexão. Esperar não resolve: diz o que fazer e para, até a pessoa pedir outro QR Code.
         const apiError = ApiError.from(error);
-        if (apiError.details?.serverCode === "WHATSAPP_NUMBER_IN_USE") setEvoError(apiError.message);
+        if (apiError.details?.serverCode === "WHATSAPP_NUMBER_IN_USE") {
+          clearInterval(poll);
+          setEvoError(apiError.message);
+        }
         // O resto fica em silêncio: a consulta continua, e "Recarregar QR" mostra o erro.
       }
     }, 4000);
 
-    return () => clearInterval(poll);
-  }, [backendMode, modal, refreshRuntimeStatus]);
+    return () => {
+      current = false;
+      clearInterval(poll);
+    };
+  }, [backendMode, evoAttempt, modal, refreshRuntimeStatus]);
 
   async function startEvolutionConnect() {
     setModal("qr");
+    setEvoAttempt((attempt) => attempt + 1);
     setEvoConnecting(true);
     setEvoError(null);
 

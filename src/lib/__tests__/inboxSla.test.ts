@@ -26,6 +26,14 @@ describe("computeSlaDueAt", () => {
     expect(due.getTime() - created.getTime()).toBe(60 * 60_000);
   });
 
+  // FIX-F7-W2D: regra salva antes de existir "Urgente" não pode dar à urgente um prazo maior que o da alta.
+  it("urgente sem prazo próprio usa o da alta; com prazo próprio, usa o dela", () => {
+    const created = new Date("2025-01-01T10:00:00Z");
+    const minutes = (rules: SlaMatrix) => (new Date(computeSlaDueAt("WhatsApp", "Urgente", rules, created)).getTime() - created.getTime()) / 60_000;
+    expect(minutes(matrix)).toBe(15);
+    expect(minutes({ ...matrix, [serviceSlaKey("WhatsApp", "Urgente")]: 5 })).toBe(5);
+  });
+
   it("falls back to 60min when key missing", () => {
     const created = new Date("2025-01-01T10:00:00Z");
     const due = new Date(computeSlaDueAt("Chat", "Média", matrix, created));

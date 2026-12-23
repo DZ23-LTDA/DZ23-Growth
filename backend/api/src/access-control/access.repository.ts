@@ -52,8 +52,29 @@ export class DatabaseAccessRepository implements AccessRepository {
 
   async findMemberProfile(scope: AccessScope, userId: string): Promise<StoredAccessProfile | null> {
     if (await this.disconnected()) return null;
-    return this.database.withTenantScope(scope, async (transaction) => {
-      const result = await (transaction as unknown as ExecuteClient).execute(sql`
+    return this.database.withTenantScope(scope, (transaction) => accessRepositoryIn(transaction).findMemberProfile(scope, userId));
+  }
+
+  async findPresetProfile(scope: AccessScope, presetKey: PresetProfileKey): Promise<StoredAccessProfile | null> {
+    if (await this.disconnected()) return null;
+    return this.database.withTenantScope(scope, (transaction) => accessRepositoryIn(transaction).findPresetProfile(scope, presetKey));
+  }
+
+  private async disconnected(): Promise<boolean> {
+    if (!this.options.fallbackWhenDisconnected) return false;
+    try {
+      return (await this.database.health()).status !== 'connected';
+    } catch {
+      return true;
+    }
+  }
+}
+
+/** FIX-F7-W2C: a mesma leitura dentro da transação de quem chama (uma conexão por transação). A transação já está no escopo da empresa. */
+export function accessRepositoryIn(transaction: DatabaseTransaction): AccessRepository {
+  return {
+    async findMemberProfile(scope, userId) {
+      const result = await transaction.execute(sql`
         SELECT profile.id::text AS id, profile.name, profile.preset_key, profile.is_system
           FROM public.company_memberships AS membership
           JOIN public.access_profiles AS profile
@@ -67,13 +88,9 @@ export class DatabaseAccessRepository implements AccessRepository {
          LIMIT 1
       `);
       return loadProfile(transaction, result.rows[0] as ProfileRow | undefined);
-    });
-  }
-
-  async findPresetProfile(scope: AccessScope, presetKey: PresetProfileKey): Promise<StoredAccessProfile | null> {
-    if (await this.disconnected()) return null;
-    return this.database.withTenantScope(scope, async (transaction) => {
-      const result = await (transaction as unknown as ExecuteClient).execute(sql`
+    },
+    async findPresetProfile(scope, presetKey) {
+      const result = await transaction.execute(sql`
         SELECT profile.id::text AS id, profile.name, profile.preset_key, profile.is_system
           FROM public.access_profiles AS profile
          WHERE profile.tenant_id = ${scope.tenantId}
@@ -83,17 +100,8 @@ export class DatabaseAccessRepository implements AccessRepository {
          LIMIT 1
       `);
       return loadProfile(transaction, result.rows[0] as ProfileRow | undefined);
-    });
-  }
-
-  private async disconnected(): Promise<boolean> {
-    if (!this.options.fallbackWhenDisconnected) return false;
-    try {
-      return (await this.database.health()).status !== 'connected';
-    } catch {
-      return true;
-    }
-  }
+    },
+  };
 }
 
 export async function loadProfile(transaction: DatabaseTransaction, row: ProfileRow | undefined): Promise<StoredAccessProfile | null> {

@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
+import type { InMemoryEvolutionTenantInstanceRepository } from '../api/src/whatsapp/in-memory-evolution-tenant-instance.repository.js';
+
 /*
  * PONTOS-W2 (item 2; B25 da triagem): um número de WhatsApp fica ativo em um caminho só (Meta ou Evolution) e em uma empresa só.
  * Aqui, pelas rotas, com a Graph e a Evolution trocadas por dublês. A corrida entre duas pessoas, no Postgres real, está em
@@ -11,6 +13,7 @@ import { cobrancaComPlano } from './helpers/entitlements.js';
  */
 const OWN_PHONE = '+55 11 98765-4321';
 const key = (id: string) => ({ accessToken: `token-da-empresa-SINTETICO-${id}`, phoneNumberId: `numero-SINTETICO-${id}`, wabaId: `waba-SINTETICA-${id}`, verifyToken: 'verificacao-SINTETICA-01', appSecret: 'segredo-app-SINTETICO-01' });
+const WEBHOOK_SECRET = 'segredo-do-aviso-SINTETICO-com-mais-de-32-letras';
 type Company = 'company-1' | 'company-2';
 const token = (companyId: Company) => new SignJWT({ tenantId: 'tenant_1', companyId, role: 'tenant_owner', allowedRoles: ['tenant_owner'], allowedCompanyIds: [{ companyId, tenantId: 'tenant_1' }] })
   .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject('tenant_owner-1').setIssuedAt().setExpirationTime('1h')
@@ -37,7 +40,7 @@ async function fixture(company: Company = 'company-1') {
     if (url.pathname.startsWith('/instance/connectionState/')) return Response.json({ instance: { state: evolution.state } });
     return Response.json({ instance: { status: 'created' } }, { status: 201 });
   }));
-  const context = await buildTestApp({ EVOLUTION_API_KEY: 'evolution-SINTETICA', EVOLUTION_URL: 'http://evolution-test:8080' }, { billing: cobrancaComPlano('business', 'tenant_1', company) });
+  const context = await buildTestApp({ EVOLUTION_API_KEY: 'evolution-SINTETICA', EVOLUTION_URL: 'http://evolution-test:8080', EVOLUTION_WEBHOOK_SECRET: WEBHOOK_SECRET }, { billing: cobrancaComPlano('business', 'tenant_1', company) });
   closers.push(() => context.close());
   const { app } = context;
   vi.spyOn(app.whatsappChannels, 'isExistingEvolution').mockResolvedValue(true);
@@ -55,7 +58,11 @@ async function fixture(company: Company = 'company-1') {
     return name;
   };
   const connection = (companyId: Company) => app.integrationConnections.resolveRuntimeCredentialSet({ tenantId: 'tenant_1', companyId }, 'meta_whatsapp');
-  return { app, evolution, metaPhones, call, saveMeta, scanEvolution, connection };
+  /** O aviso da Evolution de que a conexão mudou. */
+  const notice = (instance: string, state = 'open') => app.inject({ method: 'POST', url: '/api/webhooks/evolution/whatsapp', headers: { 'x-dz23-webhook-secret': WEBHOOK_SECRET }, payload: { event: 'connection.update', instance, data: { state } } });
+  // Sem banco, a rota da instância fica no repositório da Evolution.
+  const answers = (instance: string) => (Reflect.get(app.evolutionTenantInstances, 'repository') as InMemoryEvolutionTenantInstanceRepository).routes.get(instance)?.active;
+  return { app, evolution, metaPhones, call, saveMeta, scanEvolution, connection, notice, answers };
 }
 
 describe('PONTOS-W2: número que entra pela Meta', () => {
@@ -144,12 +151,14 @@ describe('PONTOS-W2: número que entra pela Evolution', () => {
     expect([activated.status, activated.code]).toEqual([409, 'EVOLUTION_NUMBER_UNKNOWN']);
   });
 
-  it('o telefone é lido uma vez: depois de reservado, acompanhar o estado não varre as instâncias de novo', async () => {
+  it('acompanhar o estado confere o telefone sempre; enviar mensagem, com o número reservado, não varre as instâncias', async () => {
     const f = await fixture();
     await f.scanEvolution('company-1');
     const state = () => f.call('company-1', 'GET', '/api/whatsapp/evolution/connection-state');
-    expect([(await state()).status, (await state()).status, (await state()).status]).toEqual([200, 200, 200]);
-    expect(f.evolution.lists).toBe(1);
+    expect([(await state()).status, (await state()).status]).toEqual([200, 200]);
+    expect(f.evolution.lists).toBe(2);
+    for (let send = 0; send < 3; send += 1) await f.app.evolutionTenantInstances.confirmNumber({ tenantId: 'tenant_1', companyId: 'company-1' });
+    expect(f.evolution.lists).toBe(2);
   });
 
   it('mensagem não sai pela instância cujo número pertence a outro caminho', async () => {
@@ -160,5 +169,55 @@ describe('PONTOS-W2: número que entra pela Evolution', () => {
     const { sendWhatsAppForScope } = await import('../api/src/routes/whatsapp/whatsapp-outbound.handlers.js');
     await expect(sendWhatsAppForScope(f.app, { tenantId: 'tenant_1', companyId: 'company-1', actorId: 'x', requestId: 'r', to: '5511911112222', text: 'oi', provider: 'evolution' }))
       .rejects.toMatchObject({ code: 'WHATSAPP_NUMBER_IN_USE' });
+  });
+});
+
+describe('FIX-F7-W2D: a pessoa troca o telefone da instância já ligada', () => {
+  const NEW = '5511911112222@s.whatsapp.net';
+  const linked = async () => {
+    const f = await fixture();
+    const name = await f.scanEvolution('company-1');
+    expect((await f.call('company-1', 'POST', '/api/whatsapp/evolution/activate')).status).toBe(200);
+    expect(f.answers(name)).toBe(true);
+    return { ...f, name, state: () => f.call('company-1', 'GET', '/api/whatsapp/evolution/connection-state') };
+  };
+
+  it.each(['consulta', 'aviso'] as const)('número novo livre, pela %s: a reserva troca, o antigo fica livre e a resposta automática continua', async (way) => {
+    const f = await linked();
+    f.evolution.list[0]!.ownerJid = NEW;
+    if (way === 'consulta') expect((await f.state()).status).toBe(200);
+    else expect((await f.notice(f.name)).statusCode).toBe(200);
+    expect((await f.saveMeta('company-1', 'b', '+55 11 91111-2222')).code).toBe('WHATSAPP_NUMBER_IN_USE');
+    const old = await f.saveMeta('company-1', 'a');
+    expect(old.status, old.body).toBe(200);
+    expect(f.answers(f.name)).toBe(true);
+  });
+
+  it.each(['consulta', 'aviso'] as const)('número novo já ligado pela Meta, pela %s: a instância desliga e nenhuma mensagem sai por ela', async (way) => {
+    const f = await linked();
+    expect((await f.saveMeta('company-1', 'b', '+55 11 91111-2222')).status).toBe(200);
+    f.evolution.list[0]!.ownerJid = NEW;
+    if (way === 'consulta') expect((await f.state()).code).toBe('WHATSAPP_NUMBER_IN_USE');
+    else {
+      const answer = await f.notice(f.name);
+      // A Evolution recebe 200: repetir o aviso não resolveria nada.
+      expect([answer.statusCode, answer.json().data.reasonCode]).toEqual([200, 'SOFIA_EVOLUTION_EVENT_IGNORED']);
+      expect(answer.body).not.toMatch(/91111|2222/u);
+    }
+    expect(f.answers(f.name)).toBe(false);
+    const { sendWhatsAppForScope } = await import('../api/src/routes/whatsapp/whatsapp-outbound.handlers.js');
+    await expect(sendWhatsAppForScope(f.app, { tenantId: 'tenant_1', companyId: 'company-1', actorId: 'x', requestId: 'r', to: '5511911113333', text: 'oi', provider: 'evolution' }))
+      .rejects.toMatchObject({ code: 'WHATSAPP_NUMBER_IN_USE' });
+  });
+
+  it('aviso de instância desconhecida, conexão que não abriu e Evolution fora do ar: 200, sem mudar nada', async () => {
+    const f = await linked();
+    f.evolution.list[0]!.ownerJid = NEW;
+    const lists = f.evolution.lists;
+    expect([(await f.notice('instancia-desconhecida')).statusCode, (await f.notice(f.name, 'connecting')).statusCode]).toEqual([200, 200]);
+    expect(f.evolution.lists).toBe(lists);
+    f.evolution.down = true;
+    expect((await f.notice(f.name)).statusCode).toBe(200);
+    expect(f.answers(f.name)).toBe(true);
   });
 });

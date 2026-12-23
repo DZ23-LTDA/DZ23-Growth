@@ -5,12 +5,10 @@ import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import type { InboxThread } from "@/stores/inboxStore";
+import { INBOX_PRIORITIES, type InboxThread } from "@/stores/inboxStore";
 import { useServiceSettingsStore } from "@/stores/serviceSettingsStore";
 
 import { tagLabel } from "./inbox-labels";
-
-const PRIORITY_RANK: Record<string, number> = { Alta: 0, "Média": 1, Baixa: 2 };
 
 function latestActivityFirst(a: InboxThread, b: InboxThread) {
   return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
@@ -64,7 +62,7 @@ export function ConversationList({ threads, activeId, onSelect }: Props) {
     });
     if (queueOrder === "priority") {
       list.sort((a, b) => (
-        (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9)
+        INBOX_PRIORITIES.indexOf(a.priority) - INBOX_PRIORITIES.indexOf(b.priority)
         || latestActivityFirst(a, b)
       ));
     } else if (queueOrder === "sla") {

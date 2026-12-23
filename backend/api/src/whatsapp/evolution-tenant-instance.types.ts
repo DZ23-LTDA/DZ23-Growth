@@ -31,9 +31,11 @@ export type EvolutionTenantInstanceRepository = {
   softDelete(scope: EvolutionTenantScope): Promise<void>;
   /** Desativar a rota também libera o número (PONTOS-W2). */
   ensureRoute(instance: EvolutionTenantInstance, active: boolean): Promise<void>;
-  /** Já ligado em outro caminho ou empresa → WHATSAPP_NUMBER_IN_USE. */
-  claimNumber(scope: EvolutionTenantScope, phone: string): Promise<void>;
+  /** `true` = trocou a reserva de outro número. Já ligado em outro caminho ou empresa → WHATSAPP_NUMBER_IN_USE. */
+  claimNumber(scope: EvolutionTenantScope, phone: string): Promise<boolean>;
   hasNumber(scope: EvolutionTenantScope): Promise<boolean>;
+  /** De qual empresa é a instância, com a resposta automática ligada ou não. */
+  findScope(instanceName: string): Promise<EvolutionTenantScope | undefined>;
 };
 
 export type EvolutionInstanceGateway = {

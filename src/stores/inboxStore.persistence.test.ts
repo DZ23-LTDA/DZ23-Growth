@@ -66,7 +66,7 @@ describe("Inbox store backend persistence", () => {
   it("FIX-F7-W2B: transferir manda o id e escreve o nome no aviso da conversa", async () => {
     updateThread.mockImplementationOnce(async (candidate: InboxThread) => candidate);
     await useInboxStore.getState().transfer(thread.id, { id: "pessoa-2", name: "Carla Dias" });
-    expect(updateThread).toHaveBeenCalledWith(expect.objectContaining({ assignee: "pessoa-2", status: "Em atendimento" }));
+    expect(updateThread).toHaveBeenCalledWith(expect.objectContaining({ assignee: "pessoa-2", status: "Em atendimento" }), expect.objectContaining({ assignee: null, status: "Aberta" }));
     expect(useInboxStore.getState().threads[0]?.messages.at(-1)?.body).toBe("Atendimento transferido para Carla Dias.");
   });
 
@@ -86,6 +86,21 @@ describe("Inbox store backend persistence", () => {
     useAuthStore.setState({ user: { id: "pessoa-1", name: "Ana SINTETICO" } as ReturnType<typeof useAuthStore.getState>["user"] });
     await useInboxStore.getState().addNote(thread.id, "Ligar amanhã");
     expect(useInboxStore.getState().threads[0]?.notes[0]).toMatchObject({ author: "pessoa-1", body: "Ligar amanhã" });
+  });
+
+  it("FIX-F7-W2D: toda mudança vai com a conversa como estava, para o cliente mandar a prioridade só quando ela mudou", async () => {
+    updateThread.mockImplementation(async (candidate: InboxThread) => candidate);
+    useInboxStore.setState({ threads: [{ ...thread, priority: "Urgente" }] });
+    const { take, resolve, reopen, markUnread, addTag, setPriority } = useInboxStore.getState();
+    for (const change of [() => take(thread.id, "pessoa-1"), () => resolve(thread.id), () => reopen(thread.id), () => markUnread(thread.id, true), () => addTag(thread.id, "vip")]) {
+      await change();
+      const [next, before] = updateThread.mock.calls.at(-1) as [InboxThread, InboxThread];
+      expect([before.priority, next.priority]).toEqual(["Urgente", "Urgente"]);
+    }
+    await setPriority(thread.id, "Alta");
+    const [next, before] = updateThread.mock.calls.at(-1) as [InboxThread, InboxThread];
+    expect([before.priority, next.priority]).toEqual(["Urgente", "Alta"]);
+    updateThread.mockReset();
   });
 
   it("propagates a backend failure and keeps the confirmed local state unchanged", async () => {

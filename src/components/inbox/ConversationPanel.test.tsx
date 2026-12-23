@@ -351,6 +351,20 @@ describe("ConversationPanel", () => {
     expect(loadThreads).toHaveBeenCalledWith({ silent: true });
   });
 
+  it("FIX-F7-W2D: a prioridade urgente aparece e pode ser escolhida", async () => {
+    Element.prototype.hasPointerCapture = vi.fn(() => false);
+    const setPriority = vi.fn().mockResolvedValue(undefined);
+    useInboxStore.setState({ setPriority });
+    const { container, rerender } = render(<ConversationPanel thread={{ ...thread, priority: "Urgente" }} />);
+    expect(container).toHaveTextContent("Prioridade: Urgente");
+    expect(screen.getByRole("combobox", { name: "Prioridade da conversa" })).toHaveTextContent("Urgente");
+    rerender(<ConversationPanel thread={{ ...thread, priority: "Alta" }} />);
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Prioridade da conversa" }), { key: "Enter" });
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual(["Urgente", "Alta", "Média", "Baixa"]);
+    fireEvent.click(screen.getByRole("option", { name: "Urgente" }));
+    await waitFor(() => expect(setPriority).toHaveBeenCalledWith(thread.id, "Urgente"));
+  });
+
   it("PONTOS-W2: responsável que está na equipe aparece pelo nome", () => {
     const { container } = render(<ConversationPanel thread={{ ...thread, assignee: "8a1f0000-0000-4000-8000-000000000002" }} />);
     expect(container).toHaveTextContent("Responsável: Carla Dias");

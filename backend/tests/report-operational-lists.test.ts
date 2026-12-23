@@ -143,7 +143,7 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
     // Prazo com hora vale no dia da empresa: 22/12 02:30 UTC é 21/12 em Brasília.
     expect(await csv('tarefas')).toEqual(expect.arrayContaining(['Ligar SINTETICO;Ana SINTETICO;Alta;Pendente;20/12/2026;Sim', 'Tarefa sem título;Sem responsável;Média;Concluída;21/12/2026;Não']));
     expect(await csv('catalogo_itens')).toEqual(expect.arrayContaining(['P-1;Pão SINTETICO;UN;12,34;Sim;Produto', 'S-1;Entrega SINTETICO;UN;50,00;Não;Serviço', 'K-1;Cesta SINTETICO;KIT;0,00;Sim;Kit']));
-    expect(await csv('atendimentos')).toEqual(expect.arrayContaining(['Bia SINTETICO;WhatsApp;Alta;Aguardando;u-1;Sim', 'Caio SINTETICO;Chat;Baixa;Resolvida;—;Não']));
+    expect(await csv('atendimentos')).toEqual(expect.arrayContaining(['Bia SINTETICO;WhatsApp;Urgente;Aguardando;u-1;Sim', 'Caio SINTETICO;Chat;Baixa;Resolvida;—;Não']));
     expect(await csv('vendas_do_caixa')).toEqual(expect.arrayContaining(['07/12/2026;3;120,00;Ana SINTETICO;aaaaaaaa-0000-4000-8000-000000000001', '06/12/2026;1;80,00;;aaaaaaaa-0000-4000-8000-000000000002']));
   });
 

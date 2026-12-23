@@ -14,6 +14,7 @@ import type {
   InboxScope,
   InboxStatus,
 } from './inbox.types.js';
+import { attendsQueue } from './inbox-people.js';
 import { addBusinessMinutes } from './inbox-sla.js';
 import { plainChannelAddress } from './links/contact-match.js';
 import type { OutboundMessageEnqueuer } from '../omnichannel/omnichannel.repository.js';
@@ -185,13 +186,17 @@ export class InboxService {
       (item) => item.id === input.teamId && item.queueId === input.queueId,
     );
     if (!team) throw new InboxError('INBOX_TEAM_NOT_FOUND', 'Team was not found.', 404);
+    const actorId = required(input.actorIdMember, 'INBOX_MEMBER_ACTOR_REQUIRED');
+    // FIX-F7-W2C: só entra pessoa da empresa que pode atender. De outra empresa e inexistente: a mesma recusa.
+    if (this.people && (await this.people.attendants(input, [actorId])).length === 0)
+      throw new InboxError('INBOX_ASSIGNEE_UNAVAILABLE', 'Esta pessoa não pode atender pela empresa. Escolha alguém da lista.', 409);
     const value = {
       tenantId: input.tenantId,
       companyId: input.companyId,
       id: randomUUID(),
       teamId: input.teamId,
       queueId: input.queueId,
-      actorId: required(input.actorIdMember, 'INBOX_MEMBER_ACTOR_REQUIRED'),
+      actorId,
       capacity: input.capacity,
       availability: input.availability,
     };
@@ -688,10 +693,13 @@ export class InboxService {
     if (!this.people) return [];
     const [people, members] = await Promise.all([this.people.attendants(scope), this.repository.listMembers(scope, queueId)]);
     const known = new Set(people.map((person) => person.id));
-    const staff = members.filter((member) => known.has(member.actorId));
-    if (staff.length === 0) return people;
-    const present = new Set(staff.filter((member) => member.availability !== 'offline').map((member) => member.actorId));
-    return people.filter((person) => present.has(person.id));
+    return people.filter((person) => attendsQueue(person.id, known, members));
+  }
+
+  /** FIX-F7-W2C: as pessoas da empresa que podem atender, para escolher quem entra numa fila. */
+  async listAttendants(scope: InboxScope): Promise<InboxPerson[]> {
+    validateScope(scope);
+    return this.people ? this.people.attendants(scope) : [];
   }
 
   /**

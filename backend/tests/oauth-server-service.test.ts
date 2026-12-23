@@ -331,6 +331,77 @@ describe('FIX-F7-W1: a pessoa saiu da empresa', () => {
   });
 });
 
+describe('R-F7-60: conta ou empresa fora de uso', () => {
+  const inUse = () => ({ company: 'active', account: 'active' });
+
+  it('suspensa: renovar é recusado sem gastar nada, com um registro só; ao voltar, os mesmos tokens valem', async () => {
+    const tokens = await exchange(await authorize());
+    const before = repository.state.events.length;
+    repository.situation = () => ({ company: 'suspended', account: 'active' });
+    // `invalid_grant` faria o aplicativo jogar o token fora; este código diz para tentar depois.
+    for (let attempt = 0; attempt < 5; attempt += 1) expect(await failure(refresh(tokens.refresh_token!))).toMatchObject({ error: 'temporarily_unavailable', statusCode: 400, redirectTo: undefined });
+    expect(repository.state.events.slice(before)).toMatchObject([{ action: 'renovacao_recusada', outcome: 'recusado', reasonCode: 'empresa_suspensa' }]);
+    repository.situation = inUse;
+    expect(await active(tokens)).toBe(true);
+    const renewed = await refresh(tokens.refresh_token!);
+    expect(await active(renewed)).toBe(true);
+    // Outra suspensão, outro registro.
+    repository.situation = () => ({ company: 'suspended', account: 'active' });
+    await failure(refresh(renewed.refresh_token!));
+    expect(reasons().filter((reason) => reason === 'empresa_suspensa')).toHaveLength(2);
+  });
+
+  it('suspensa: o código não é gasto e troca se ela voltar dentro do minuto', async () => {
+    const code = await authorize();
+    repository.situation = () => ({ company: 'active', account: 'suspended' });
+    expect(await failure(exchange(code))).toMatchObject({ error: 'temporarily_unavailable' });
+    expect(repository.state.tokens).toEqual([]);
+    expect(reasons().at(-1)).toBe('conta_suspensa');
+    repository.situation = inUse;
+    await expect(exchange(code)).resolves.toBeTruthy();
+  });
+
+  it('suspensa não esconde o reuso: renovação antiga reapresentada continua derrubando a família', async () => {
+    const first = await exchange(await authorize());
+    const second = await refresh(first.refresh_token!);
+    repository.situation = () => ({ company: 'suspended', account: 'active' });
+    expect(await failure(refresh(first.refresh_token!))).toMatchObject(GRANT_ERROR);
+    repository.situation = inUse;
+    expect(await active(second)).toBe(false);
+  });
+
+  it('encerrada: renovar derruba a família e reabrir não ressuscita', async () => {
+    const tokens = await exchange(await authorize());
+    repository.situation = () => ({ company: 'archived', account: 'active' });
+    expect(await failure(refresh(tokens.refresh_token!))).toMatchObject(GRANT_ERROR);
+    expect(reasons()).toContain('empresa_encerrada');
+    repository.situation = inUse;
+    expect(await active(tokens)).toBe(false);
+  });
+
+  it.each([
+    ['suspended', 'active', 'temporarily_unavailable'], ['active', 'suspended', 'temporarily_unavailable'], ['archived', 'active', 'access_denied'], [undefined, 'active', 'temporarily_unavailable'], ['active', undefined, 'temporarily_unavailable'],
+  ])('autorização nova com empresa %s e conta %s: nem abre nem aprova, e volta ao aplicativo', async (company, account, error) => {
+    const { requestHash } = await service.startAuthorization(params(), A);
+    repository.situation = () => ({ company, account });
+    for (const work of [service.startAuthorization(params(), A), service.approve({ ...A, params: params(), userId: 'pessoa-1', requestHash, requestId: 'r' })]) {
+      const refused = await failure(work);
+      expect(refused.error).toBe(error);
+      expect(Object.fromEntries(new URL(refused.redirectTo!).searchParams)).toEqual({ error, state: 'estado-sintetico', iss: ISSUER });
+    }
+    expect(repository.state.grants).toEqual([]);
+    await expect(service.deny(params(), A)).resolves.toBeTruthy();
+  });
+
+  it('em teste e com pagamento atrasado a conta continua em uso', async () => {
+    let tokens = await exchange(await authorize());
+    for (const account of ['trial', 'past_due', 'active']) {
+      repository.situation = () => ({ company: 'active', account });
+      tokens = await refresh(tokens.refresh_token!);
+    }
+  });
+});
+
 describe('FIX-F7-W1: servidores com relógios diferentes', () => {
   it('quem renova com o relógio atrasado não grava um token com mais de 30 dias nem data anterior à família', async () => {
     const tokens = await exchange(await authorize());

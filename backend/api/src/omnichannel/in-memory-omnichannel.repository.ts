@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { InMemoryInboxRepository } from '../inbox/in-memory-inbox.repository.js';
 import { InboxError } from '../inbox/inbox.types.js';
+import { attendsQueue } from '../inbox/inbox-people.js';
 import { planReopen } from './conversation-reopen.js';
 import { nextDeliveryStatus } from './delivery-status.js';
 import { assertTemplateParams, decideSend } from '../messaging-policy/index.js';
@@ -241,6 +242,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
       && value.companyId === conversation.companyId && value.queueId === conversation.queueId;
     const queue = this.inbox?.queues.find((value) => value.tenantId === conversation.tenantId && value.companyId === conversation.companyId && value.id === conversation.queueId);
     const assignee = conversation.assigneeActorId;
+    const staff = this.inbox?.members.filter(sameQueue) ?? [];
     const last = this.inbox?.audit.filter((value) => value.conversationId === conversation.id && value.action === 'conversation.reopened').at(-1);
     const plan = planReopen({
       conversation, trigger, startsAt: now, receivedAt: this.options.now?.() ?? new Date(),
@@ -248,9 +250,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
         timezone: queue?.timezone ?? 'UTC', windows: this.inbox?.businessHours.filter(sameQueue) ?? [],
         holidays: (this.inbox?.holidays.filter(sameQueue) ?? []).map((holiday) => holiday.holidayDate),
       },
-      keepAssignee: !!assignee && this.options.isActiveMember?.(conversation, assignee) === true
-        && !!this.inbox?.members.some((member) => sameQueue(member) && member.actorId === assignee
-          && this.inbox?.teams.some((team) => sameQueue(team) && team.id === member.teamId && team.active)),
+      keepAssignee: !!assignee && attendsQueue(assignee, new Set([assignee, ...staff.map((member) => member.actorId)].filter((id) => this.options.isActiveMember?.(conversation, id) === true)), staff),
       ...(last ? { lastReopen: last.metadata } : {}),
     });
     conversation.status = 'open'; conversation.version += 1; conversation.updatedAt = now;

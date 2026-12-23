@@ -263,11 +263,12 @@ describeWithDatabase('F7-A2: entrada e retornos da Meta no banco real', () => {
     await inbox.replaceBusinessHours({ ...actor(a), queueId: queue.id, windows });
     await inbox.createHoliday({ ...actor(a), queueId: queue.id, holidayDate: '2027-01-11', name: 'SINTETICO' });
     const team = await inbox.createTeam({ ...actor(a), queueId: queue.id, name: 'SINTETICA' });
-    const people = { fica: `fica-${run}`, saiu: `saiu-${run}` };
+    const people = { fica: randomUUID(), saiu: randomUUID() };
     for (const person of Object.values(people)) {
+      await rows(a, "INSERT INTO users (id, email, name, status) VALUES ($1, $2, 'Pessoa SINTETICA', 'active')", person, `${person}@exemplo.test`);
       await inbox.saveMember({ ...actor(a), teamId: team.id, queueId: queue.id, actorIdMember: person, capacity: 50, availability: 'online' });
-      await rows(a, "INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES (gen_random_uuid(), $1, $2, 'member', 'active')", a.tenantId, person);
-      await rows(a, "INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES (gen_random_uuid(), $1, $2, $3, 'member', $4)", a.tenantId, a.companyId, person, person === people.saiu ? 'suspended' : 'active');
+      await rows(a, "INSERT INTO tenant_memberships (id, tenant_id, user_id, role, status) VALUES (gen_random_uuid(), $1, $2, 'operator', 'active')", a.tenantId, person);
+      await rows(a, "INSERT INTO company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES (gen_random_uuid(), $1, $2, $3, 'operator', $4)", a.tenantId, a.companyId, person, person === people.saiu ? 'suspended' : 'active');
     }
     const at = new Date('2027-01-08T23:00:00Z'); // sexta, 20:00; segunda é feriado
     for (const person of Object.values(people)) {

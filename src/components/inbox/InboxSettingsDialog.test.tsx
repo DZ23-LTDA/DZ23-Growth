@@ -27,6 +27,7 @@ vi.mock("@/services/inbox-api-client", () => ({
     listMacros: vi.fn(),
     listAudit: vi.fn(),
     listMembers: vi.fn(),
+    listAttendants: vi.fn(),
     listHolidays: vi.fn(),
     createQueue: vi.fn(),
     createTeam: vi.fn(),
@@ -49,6 +50,7 @@ describe("InboxSettingsDialog", () => {
     vi.mocked(InboxApiClient.listMacros).mockResolvedValue([]);
     vi.mocked(InboxApiClient.listAudit).mockResolvedValue([]);
     vi.mocked(InboxApiClient.listMembers).mockResolvedValue([]);
+    vi.mocked(InboxApiClient.listAttendants).mockResolvedValue([]);
     vi.mocked(InboxApiClient.listHolidays).mockResolvedValue([]);
   });
 
@@ -127,6 +129,73 @@ describe("InboxSettingsDialog", () => {
     expect(dialog).toHaveTextContent("Sistema · Outra alteração");
     expect(dialog).toHaveTextContent("Carla Dias · Equipe criada");
     expect(dialog).not.toHaveTextContent(/8a1f0000|queue\.updated|acao\.nova|busy/u);
+  });
+
+  // FIX-F7-W2C (item 1): pessoa da fila é escolhida entre as pessoas da empresa, nunca digitada.
+  describe("pessoas da fila", () => {
+    const ANA = { id: "8a1f0000-0000-4000-8000-0000000000a1", name: "Ana Souza" };
+    const BIA = { id: "8a1f0000-0000-4000-8000-0000000000b1", name: "Bia Lima" };
+    const member = (id: string, actorId: string) => ({ id, queueId: "queue-1", teamId: "team-1", actorId, capacity: 3, availability: "online" as const });
+    const openDialog = async () => {
+      vi.mocked(InboxApiClient.saveMember).mockReset();
+      vi.mocked(InboxApiClient.listQueues).mockResolvedValue([{ id: "queue-1", name: "Suporte", routingMode: "manual", maxConcurrentPerAgent: 10, timezone: "UTC", active: true }]);
+      vi.mocked(InboxApiClient.listTeams).mockResolvedValue([{ id: "team-1", queueId: "queue-1", name: "Equipe A", active: true }]);
+      render(<InboxSettingsDialog />);
+      fireEvent.click(screen.getByRole("button", { name: "Configurar atendimento" }));
+      await screen.findByRole("heading", { name: "Filas" });
+      return screen.getByRole("dialog");
+    };
+
+    it("oferece quem pode atender e grava o id da pessoa escolhida, não o texto digitado", async () => {
+      vi.mocked(InboxApiClient.listAttendants).mockResolvedValue([ANA, BIA]);
+      await openDialog();
+      fireEvent.change(screen.getByLabelText("Nome ou título"), { target: { value: "Maria Digitada" } });
+      expect(screen.getByRole("button", { name: "Membro" })).toBeDisabled();
+      const people = screen.getByLabelText("Pessoa da equipe");
+      expect([...people.querySelectorAll("option")].map((option) => option.textContent)).toEqual(["Escolha uma pessoa", "Ana Souza", "Bia Lima"]);
+      fireEvent.change(people, { target: { value: BIA.id } });
+      fireEvent.click(screen.getByRole("button", { name: "Membro" }));
+      await waitFor(() => expect(InboxApiClient.saveMember).toHaveBeenCalledWith({ queueId: "queue-1", teamId: "team-1", actorId: BIA.id, capacity: 5, availability: "online" }));
+      await waitFor(() => expect(people).toHaveValue(""));
+    });
+
+    it("quem já está na equipe não é oferecido de novo; cadastro antigo com nome digitado aparece e pode ser removido", async () => {
+      vi.mocked(InboxApiClient.listAttendants).mockResolvedValue([ANA, BIA]);
+      vi.mocked(InboxApiClient.listMembers).mockResolvedValue([member("m-1", ANA.id), member("m-2", "Maria Digitada")]);
+      const dialog = await openDialog();
+      expect([...screen.getByLabelText("Pessoa da equipe").querySelectorAll("option")].map((option) => option.textContent)).toEqual(["Escolha uma pessoa", "Bia Lima"]);
+      expect(dialog).toHaveTextContent("Ana Souza · disponível · capacidade 3");
+      expect(dialog).not.toHaveTextContent("Ana Souza · disponível · capacidade 3 · não recebe conversas");
+      expect(dialog).toHaveTextContent("Maria Digitada · disponível · capacidade 3 · não recebe conversas");
+      fireEvent.click(screen.getByRole("button", { name: /^Remover Maria Digitada/u }));
+      fireEvent.click(await screen.findByRole("button", { name: "Confirmar" }));
+      await waitFor(() => expect(InboxApiClient.remove).toHaveBeenCalledWith("members", "m-2"));
+    });
+
+    it("sem ninguém para escolher, diz o que fazer; se a lista não veio, não afirma que ninguém atende", async () => {
+      await openDialog();
+      expect(screen.getByText(/^Nenhuma outra pessoa da empresa pode atender\./u)).toBeVisible();
+      expect(screen.getByLabelText("Pessoa da equipe")).toBeDisabled();
+    });
+
+    it("lista de pessoas indisponível: avisa, e o cadastro existente não é dado como inválido", async () => {
+      vi.mocked(InboxApiClient.listAttendants).mockRejectedValue(new Error("offline"));
+      vi.mocked(InboxApiClient.listMembers).mockResolvedValue([member("m-2", "Maria Digitada")]);
+      const dialog = await openDialog();
+      expect(screen.getByRole("status")).toHaveTextContent("1 seção");
+      expect(screen.getByText("Não foi possível carregar as pessoas. Feche e abra de novo.")).toBeVisible();
+      expect(dialog).not.toHaveTextContent("não recebe conversas");
+    });
+
+    it("sem Configurar, as pessoas nem são pedidas", async () => {
+      accessState.allowed = new Set(["inbox:view", "inbox:create"]);
+      vi.mocked(InboxApiClient.listAttendants).mockClear();
+      render(<InboxSettingsDialog />);
+      fireEvent.click(screen.getByRole("button", { name: "Etiquetas e respostas rápidas" }));
+      await screen.findByRole("heading", { name: "Etiquetas" });
+      expect(InboxApiClient.listAttendants).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("Pessoa da equipe")).not.toBeInTheDocument();
+    });
   });
 
   it("with settings.edit offers the company structure (queues, teams, hours, holidays)", async () => {

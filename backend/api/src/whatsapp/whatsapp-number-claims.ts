@@ -41,13 +41,13 @@ export function whatsAppNumberInUse(wanted: WhatsAppNumberPath, sameCompany: boo
   return new IntegrationConnectionError('WHATSAPP_NUMBER_IN_USE', message, 409);
 }
 
-/** Reserva o número; o que esta empresa tinha antes neste caminho fica livre. Ocupado → erro, e a transação de quem chamou se desfaz. */
-export async function claimWhatsAppNumber(tx: Executor, scope: Scope, path: WhatsAppNumberPath, phone: string): Promise<void> {
+/** Reserva o número; o que esta empresa tinha antes neste caminho fica livre, e aí devolve `true`. Ocupado → erro, e a transação de quem chamou se desfaz. */
+export async function claimWhatsAppNumber(tx: Executor, scope: Scope, path: WhatsAppNumberPath, phone: string): Promise<boolean> {
   const key = requiredKey(phone);
-  await tx.execute(sql`
+  const replaced = await tx.execute(sql`
     UPDATE public.channel_routing SET status = 'archived', deleted_at = now(), updated_at = now()
      WHERE tenant_id = ${scope.tenantId}::uuid AND company_id = ${scope.companyId}::uuid AND provider = ${PROVIDER}
-       AND project = ${project(path)} AND channel_key <> ${key} AND deleted_at IS NULL`);
+       AND project = ${project(path)} AND channel_key <> ${key} AND deleted_at IS NULL RETURNING id`);
   // Outra transação com o mesmo número: o banco espera ela terminar e só então decide.
   await tx.execute(sql`
     INSERT INTO public.channel_routing (tenant_id, company_id, provider, channel_key, display_name, project, qdrant_collection, auto_reply_enabled, status)
@@ -58,6 +58,7 @@ export async function claimWhatsAppNumber(tx: Executor, scope: Scope, path: What
      WHERE tenant_id = ${scope.tenantId}::uuid AND company_id = ${scope.companyId}::uuid AND provider = ${PROVIDER}
        AND channel_key = ${key} AND deleted_at IS NULL`)).rows;
   if (holder?.project !== project(path)) throw whatsAppNumberInUse(path, holder !== undefined);
+  return replaced.rows.length > 0;
 }
 
 export async function releaseWhatsAppNumber(tx: Executor, scope: Scope, path: WhatsAppNumberPath): Promise<void> {
@@ -78,13 +79,15 @@ export async function hasWhatsAppNumber(tx: Executor, scope: Scope, path: WhatsA
 export class InMemoryWhatsAppNumbers {
   private readonly claims = new Map<string, Scope & { path: WhatsAppNumberPath }>();
 
-  claim(scope: Scope, path: WhatsAppNumberPath, phone: string): void {
+  claim(scope: Scope, path: WhatsAppNumberPath, phone: string): boolean {
     const key = requiredKey(phone);
     const holder = this.claims.get(key);
     const mine = holder?.tenantId === scope.tenantId && holder.companyId === scope.companyId;
     if (holder && !(mine && holder.path === path)) throw whatsAppNumberInUse(path, mine);
+    const replaced = !holder && this.has(scope, path);
     this.release(scope, path);
     this.claims.set(key, { tenantId: scope.tenantId, companyId: scope.companyId, path });
+    return replaced;
   }
 
   release(scope: Scope, path: WhatsAppNumberPath): void {

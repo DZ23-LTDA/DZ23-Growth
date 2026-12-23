@@ -12,6 +12,7 @@
  *   POST /api/inbox/v2/conversations/:id/actions/charge        inbox: view + charges: create
  *   POST /api/inbox/v2/conversations/:id/actions/invoice-preview|invoice   inbox: view + fiscal: create
  *   GET  /api/inbox/v2/conversations/:id/assignees                 quem pode receber a conversa agora   inbox: view
+ *   GET  /api/inbox/v2/attendants                                  pessoas da empresa que podem atender, para o cadastro da fila   settings: edit
  *   GET  /api/inbox/queues/:id/response-time                inbox: view
  *   PUT  /api/inbox/queues/:id/response-time                { minutes } ou { minutes: null }      settings: edit
  *
@@ -227,6 +228,11 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
       throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversa não encontrada.', 404);
     return successResponse(await app.inbox.listAssignees(scope, conversation.queueId), request.id);
   });
+
+  // Só lê: assinatura vencida não esconde a lista (a gravação, em PUT /api/inbox/members, continua exigindo).
+  app.get('/api/inbox/v2/attendants', { preValidation: guard(['settings', 'edit'], { license: false }), schema: docs('Pessoas que podem atender',
+    'Só id e nome de quem trabalha na empresa e pode ver e mexer nas conversas. É quem pode entrar numa fila (PUT /api/inbox/members).') }, async (request) =>
+    successResponse(await app.inbox.listAttendants(sessionOf(request, 'workspace:data:write').scope), request.id));
 
   for (const [path, summary] of [['confirm', 'Confirma o cadastro sugerido'], ['link', 'Liga o contato a um cadastro']] as const) {
     app.post(`/api/inbox/v2/conversations/:id/contact/${path}`, { preValidation: guard(['inbox', 'edit'], { parties: true }), config: write, schema: docs(summary, 'Corpo { partyId }. Negócio já feito não muda de cliente.', partyBody) }, async (request) => {

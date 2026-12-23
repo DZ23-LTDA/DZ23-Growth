@@ -71,4 +71,21 @@ describe("ConversationList ordering", () => {
 
     expectBefore("Prioridade recente", "Prioridade antiga");
   });
+
+  it("FIX-F7-W2D: na ordem por prioridade, a urgente vem antes da alta", () => {
+    useServiceSettingsStore.setState({ queueOrder: "priority" });
+    render(
+      <ConversationList
+        threads={[
+          thread("Conversa baixa", "2026-08-13T12:00:00.000Z", "Baixa"),
+          thread("Conversa alta", "2026-08-12T12:00:00.000Z", "Alta"),
+          thread("Conversa urgente", "2026-08-10T12:00:00.000Z", "Urgente"),
+        ]}
+        activeId={null}
+        onSelect={() => undefined}
+      />,
+    );
+    expectBefore("Conversa urgente", "Conversa alta");
+    expectBefore("Conversa alta", "Conversa baixa");
+  });
 });

@@ -141,12 +141,20 @@ export class DrizzleEvolutionTenantInstanceRepository implements EvolutionTenant
     });
   }
 
-  async claimNumber(scope: EvolutionTenantScope, phone: string): Promise<void> {
-    await this.scoped(scope, (client) => claimWhatsAppNumber(client, scope, 'evolution', phone));
+  async claimNumber(scope: EvolutionTenantScope, phone: string): Promise<boolean> {
+    return this.scoped(scope, (client) => claimWhatsAppNumber(client, scope, 'evolution', phone));
   }
 
   async hasNumber(scope: EvolutionTenantScope): Promise<boolean> {
     return this.scoped(scope, (client) => hasWhatsAppNumber(client, scope, 'evolution'));
+  }
+
+  async findScope(instanceName: string): Promise<EvolutionTenantScope | undefined> {
+    // Ainda não se sabe a empresa: a política mostra só a linha desta chave (a mesma busca que acha a rota de uma mensagem).
+    const context: { keys: Record<string, string> } = { keys: { 'dz23.channel_route_provider': 'evolution', 'dz23.channel_route_key': instanceName } };
+    const [row] = await this.database.withRlsContext(context, async (tx) => (await tx.execute(sql`
+      SELECT tenant_id, company_id FROM public.channel_routing WHERE provider = 'evolution' AND channel_key = ${instanceName} AND deleted_at IS NULL`)).rows);
+    return row && { tenantId: String(row.tenant_id), companyId: String(row.company_id) };
   }
 
   // Dentro de withScopeLock a transação já tem o escopo; fora dela, abre uma com o escopo.

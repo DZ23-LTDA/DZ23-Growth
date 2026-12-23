@@ -1,5 +1,5 @@
 import type { BusinessHours, WeekDay, SlaMatrix, AutoAssignStrategy, ServiceSector } from "@/stores/serviceSettingsStore";
-import { serviceSlaKey } from "@/stores/serviceSettingsStore";
+import { slaMinutes } from "@/stores/serviceSettingsStore";
 import type { InboxChannel, InboxPriority, InboxThread } from "@/stores/inboxStore";
 import type { TeamMember } from "@/stores/teamStore";
 
@@ -23,7 +23,7 @@ export function computeSlaDueAt(
   matrix: SlaMatrix,
   createdAt: Date = new Date(),
 ): string {
-  const minutes = matrix[serviceSlaKey(channel, priority)] ?? 60;
+  const minutes = slaMinutes(matrix, channel, priority);
   return new Date(createdAt.getTime() + minutes * 60_000).toISOString();
 }
 

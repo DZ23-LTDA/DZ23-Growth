@@ -93,4 +93,24 @@ describe('emissor e recurso', () => {
     expect(canonicalResource('https://api.exemplo.com/mcp/')).toBe('https://api.exemplo.com/mcp/');
     for (const value of ['api.exemplo.com', 'https://api.exemplo.com/mcp#x', 'http://api.exemplo.com/mcp', 'urn:dz23:mcp']) expect(canonicalResource(value), value).toBeNull();
   });
+
+  it('FIX-F7-W2D: o host acaba na primeira barra ou interrogação, mesmo sem caminho', () => {
+    for (const [value, expected] of [
+      ['HTTPS://API.Exemplo.com', 'https://api.exemplo.com'], ['https://API.Exemplo.com?Q=/A', 'https://api.exemplo.com?Q=/A'], ['https://API.Exemplo.com//X://Y', 'https://api.exemplo.com//X://Y'],
+      ['HTTP://LOCALHOST:80/Mcp', 'http://localhost:80/Mcp'], ['http://[::1]:9/A', 'http://[::1]:9/A'],
+    ] as const) expect(canonicalResource(value), value).toBe(expected);
+    for (const value of ['https:api.exemplo.com/mcp', 'https:/api.exemplo.com/mcp', 'https:///api.exemplo.com/mcp', 'https://', 'https://usuario@a.exemplo/']) expect(canonicalResource(value), value).toBeNull();
+  });
+
+  it('FIX-F7-W2D: endereço hostil não gasta tempo, dentro ou fora do limite de tamanho', () => {
+    const dots = '..'.repeat(500_000);
+    const hostile = [`A://.${dots}`, `A://.${dots}?\n`, `https://a${dots}/\n`, `https://a.exemplo/${'://.'.repeat(500)}`, `https://${'a.'.repeat(1_000)}`];
+    const start = performance.now();
+    for (let turn = 0; turn < 20; turn += 1) for (const value of hostile) {
+      canonicalResource(value); isAcceptableRedirectUri(value); isAcceptableIssuer(value); matchesRegisteredRedirectUri(value, ['http://localhost/retorno']);
+    }
+    // Leva poucos milissegundos; a folga é para máquina ocupada. Com volta atrás, um só destes endereços levaria minutos.
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(canonicalResource(hostile[0]!)).toBeNull();
+  });
 });

@@ -59,7 +59,7 @@ const TITLE_STATUS: Readonly<Record<TitleFact['status'], string>> = { aberta: 'A
 const OPPORTUNITY_STATUS = { aberta: 'Aberta', ganha: 'Ganha', perdida: 'Perdida' } as const;
 const ITEM_TYPE: Readonly<Record<string, string>> = { produto: 'Produto', servico: 'Serviço', kit: 'Kit' };
 const CONVERSATION_STATUS: Readonly<Record<string, string>> = { open: 'Aberta', pending: 'Aguardando', assigned: 'Em atendimento', resolved: 'Resolvida' };
-const CONVERSATION_PRIORITY: Readonly<Record<string, string>> = { urgent: 'Alta', high: 'Alta', normal: 'Média', low: 'Baixa' };
+const CONVERSATION_PRIORITY: Readonly<Record<string, string>> = { urgent: 'Urgente', high: 'Alta', normal: 'Média', low: 'Baixa' };
 
 function taskStatusLabel(task: TaskFact): string {
   if (!isOpenTask(task)) return 'Concluída';

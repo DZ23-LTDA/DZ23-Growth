@@ -93,7 +93,8 @@ export type WhatsappMode = "sofia" | "human" | "hybrid";
 
 export type WaMessageStatus = "queued" | "sent" | "delivered" | "read" | "failed";
 export type WaMessageType = "text" | "image" | "file";
-export type WaAssignee = "me" | "sofia" | null;
+/** "me" é só quem está logado; a conversa de outra pessoa é "colleague" (quem é está em `assigneeActorId`). */
+export type WaAssignee = "me" | "colleague" | "sofia" | null;
 
 export interface WaMessage {
   id: string;
@@ -119,6 +120,8 @@ export interface WaConversation {
   assignedTo: WaAssignee;
   /** Responsável como o servidor guarda (id da pessoa). */
   assigneeActorId?: string | null;
+  /** Versão da conversa no servidor: sem ela, uma gravação daqui passaria por cima da de um colega. */
+  version?: number;
   messages: WaMessage[];
 }
 

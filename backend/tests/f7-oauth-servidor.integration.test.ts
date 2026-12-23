@@ -41,9 +41,9 @@ vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 type PgError = { code?: string; message?: string };
 
 describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
-  const tenantId = `f7a5-sintetico-${randomUUID()}`;
-  const A = { tenantId, companyId: 'empresa-a-sintetico' };
-  const B = { tenantId, companyId: 'empresa-b-sintetico' };
+  const tenantId = randomUUID();
+  const A = { tenantId, companyId: randomUUID() };
+  const B = { tenantId, companyId: randomUUID() };
   const admin = new Client({ connectionString: migrationUrl });
   const app = new Client({ connectionString: appUrl });
   let database: DatabaseService;
@@ -82,6 +82,22 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
     await admin.query(`INSERT INTO public.tenant_memberships (id, tenant_id, user_id, role, status) SELECT $1, $2, $3, 'member', 'active'
       WHERE NOT EXISTS (SELECT 1 FROM public.tenant_memberships WHERE tenant_id = $2 AND user_id = $3)`, [randomUUID(), scope.tenantId, userId]);
   };
+  /** Conta e empresas de verdade: sem a linha, o acesso é recusado. */
+  const account = async (...scopes: (typeof A)[]) => {
+    await admin.query("INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, 'Conta SINTETICA', 'active')", [scopes[0]!.tenantId, `f7a5-${scopes[0]!.tenantId}`]);
+    for (const scope of scopes) {
+      await admin.query("INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa SINTETICA', 'active')", [scope.companyId, scope.tenantId, `f7a5-${scope.companyId}`]);
+      await member(scope, 'pessoa-1');
+    }
+  };
+  const erase = async (id: string) => {
+    await admin.query('BEGIN');
+    await admin.query('ALTER TABLE public.oauth_audit_events DISABLE TRIGGER USER');
+    for (const table of [...TABLES, 'company_memberships', 'tenant_memberships', 'companies']) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [id]);
+    await admin.query('ALTER TABLE public.oauth_audit_events ENABLE TRIGGER USER');
+    await admin.query('DELETE FROM public.tenants WHERE id = $1', [id]);
+    await admin.query('COMMIT');
+  };
   const suspend = (table: 'company_memberships' | 'tenant_memberships', userId: string, status: string) =>
     admin.query(`UPDATE public.${table} SET status = $1 WHERE tenant_id = $2 AND user_id = $3`, [status, tenantId, userId]);
 
@@ -95,17 +111,12 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
     });
     await admin.connect();
     await app.connect();
-    for (const scope of [A, B]) await member(scope, 'pessoa-1');
+    await account(A, B);
   });
 
   afterAll(async () => {
     await admin.query('ROLLBACK').catch(() => undefined);
-    await admin.query('BEGIN');
-    await admin.query('ALTER TABLE public.oauth_audit_events DISABLE TRIGGER USER');
-    for (const table of TABLES) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
-    await admin.query('ALTER TABLE public.oauth_audit_events ENABLE TRIGGER USER');
-    for (const table of ['company_memberships', 'tenant_memberships']) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
-    await admin.query('COMMIT');
+    await erase(tenantId);
     await Promise.all([admin.end(), app.end(), database.shutdown()]);
   });
 
@@ -178,37 +189,56 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
     await expect(exchange(pending)).rejects.toMatchObject({ error: 'invalid_grant' });
   });
 
-  it.each(['companies', 'tenants'] as const)('FIX-F7-W2: suspensa em %s: não renova, não troca, e reativar não ressuscita; teste e atraso de pagamento continuam', async (table) => {
+  const alone = async (work: (own: typeof A, code: () => Promise<string>, setStatus: (table: 'companies' | 'tenants', status: string) => Promise<unknown>) => Promise<void>) => {
     const own = { tenantId: randomUUID(), companyId: randomUUID() };
-    await admin.query("INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, 'Conta SINTETICA', 'active')", [own.tenantId, `f7w2-${own.tenantId}`]);
-    await admin.query("INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa SINTETICA', 'active')", [own.companyId, own.tenantId, `f7w2-${own.companyId}`]);
-    await member(own, 'pessoa-1');
-    const setStatus = (status: string) => admin.query(`UPDATE public.${table} SET status = $1 WHERE id = $2`, [status, table === 'tenants' ? own.tenantId : own.companyId]);
-    const code = async () => {
-      const { requestHash } = await service.startAuthorization(params, own);
-      const { redirectTo } = await service.approve({ ...own, params, userId: 'pessoa-1', requestHash, requestId: 'req' });
-      return new URL(redirectTo).searchParams.get('code')!;
-    };
+    await account(own);
     try {
-      let tokens = await exchange(await code());
-      const pending = await code();
-      for (const status of table === 'tenants' ? ['trial', 'past_due', 'active'] : ['active']) {
-        await setStatus(status);
-        tokens = await refresh(tokens.refresh_token!);
-      }
-      await setStatus('suspended');
-      await expect(refresh(tokens.refresh_token!)).rejects.toMatchObject({ error: 'invalid_grant' });
-      await expect(exchange(pending)).rejects.toMatchObject({ error: 'invalid_grant' });
-      await setStatus('active');
-      await expect(refresh(tokens.refresh_token!)).rejects.toMatchObject({ error: 'invalid_grant' });
-      await expect(exchange(pending)).rejects.toMatchObject({ error: 'invalid_grant' });
+      await work(own, async () => {
+        const { requestHash } = await service.startAuthorization(params, own);
+        const { redirectTo } = await service.approve({ ...own, params, userId: 'pessoa-1', requestHash, requestId: 'req' });
+        return new URL(redirectTo).searchParams.get('code')!;
+      }, (table, status) => admin.query(`UPDATE public.${table} SET status = $1 WHERE id = $2`, [status, table === 'tenants' ? own.tenantId : own.companyId]));
     } finally {
-      await admin.query('BEGIN');
-      await admin.query('ALTER TABLE public.oauth_audit_events DISABLE TRIGGER USER');
-      for (const name of [...TABLES, 'company_memberships', 'tenant_memberships', 'companies']) await admin.query(`DELETE FROM public.${name} WHERE tenant_id = $1`, [own.tenantId]);
-      await admin.query('ALTER TABLE public.oauth_audit_events ENABLE TRIGGER USER');
-      await admin.query('DELETE FROM public.tenants WHERE id = $1', [own.tenantId]);
-      await admin.query('COMMIT');
+      await erase(own.tenantId);
+    }
+  };
+
+  it.each([['companies', 'empresa_suspensa'], ['tenants', 'conta_suspensa']] as const)('R-F7-60: suspensa em %s: não renova, não troca nem autoriza; ao reativar, os mesmos tokens valem', async (table, reason) => alone(async (own, code, setStatus) => {
+    let tokens = await exchange(await code());
+    const pending = await code();
+    for (const status of table === 'tenants' ? ['trial', 'past_due', 'active'] : ['active']) {
+      await setStatus(table, status);
+      tokens = await refresh(tokens.refresh_token!);
+    }
+    await setStatus(table, 'suspended');
+    // Dez ao mesmo tempo: todas recusadas e UM registro.
+    const refused = await Promise.allSettled(Array.from({ length: 10 }, () => refresh(tokens.refresh_token!)));
+    for (const result of refused) expect(result).toMatchObject({ status: 'rejected', reason: { error: 'temporarily_unavailable' } });
+    await expect(exchange(pending)).rejects.toMatchObject({ error: 'temporarily_unavailable' });
+    await expect(code()).rejects.toMatchObject({ error: 'temporarily_unavailable' });
+    const trail = (await admin.query<{ grants: number; n: number }>('SELECT count(DISTINCT grant_id)::int AS grants, count(*)::int AS n FROM public.oauth_audit_events WHERE tenant_id = $1 AND reason_code = $2', [own.tenantId, reason])).rows[0];
+    expect(trail).toEqual({ grants: 2, n: 2 });
+    await setStatus(table, 'active');
+    expect(await active(tokens)).toBe(true);
+    await expect(refresh(tokens.refresh_token!)).resolves.toBeTruthy();
+    await expect(exchange(pending)).resolves.toBeTruthy();
+  }));
+
+  it.each([['companies', 'archived', 'empresa_encerrada'], ['companies', 'inactive', 'empresa_encerrada'], ['tenants', 'inactive', 'conta_encerrada']] as const)('R-F7-60: %s em %s: a autorização cai e reabrir não a traz de volta', async (table, status, reason) => alone(async (_own, code, setStatus) => {
+    const tokens = await exchange(await code());
+    await setStatus(table, status);
+    await expect(refresh(tokens.refresh_token!)).rejects.toMatchObject({ error: 'invalid_grant' });
+    await setStatus(table, 'active');
+    expect((await tokensOf(tokens.access_token)).every((row) => row.revoked && row.grant_revoked && row.reason === reason)).toBe(true);
+    await expect(refresh(tokens.refresh_token!)).rejects.toMatchObject({ error: 'invalid_grant' });
+  }));
+
+  it('FIX-F7-W2D: empresa ou conta sem linha no banco não conta como em uso', async () => {
+    const repository = new PostgresOAuthRepository(database);
+    expect(await repository.scopeActive(A)).toBe(true);
+    for (const scope of [{ ...A, companyId: randomUUID() }, { tenantId: randomUUID(), companyId: A.companyId }, { tenantId: 'sem-linha-sintetico', companyId: 'sem-linha-sintetico' }]) {
+      expect(await repository.scopeActive(scope), JSON.stringify(scope)).toBe(false);
+      await expect(service.startAuthorization(params, scope)).rejects.toMatchObject({ error: 'temporarily_unavailable' });
     }
   });
 

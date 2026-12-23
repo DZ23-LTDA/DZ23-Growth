@@ -86,7 +86,7 @@ export class EvolutionTenantInstanceService {
 
   async state(scope: EvolutionTenantScope) {
     const observed = await this.observeState(scope);
-    if (observed.connected) await this.confirmNumber(scope);
+    if (observed.connected && observed.exists) await this.confirmPhone(scope, observed.instance);
     return observed;
   }
 
@@ -94,12 +94,31 @@ export class EvolutionTenantInstanceService {
    * PONTOS-W2: reserva o telefone da instância aberta para esta empresa e este caminho. Reservado, é só uma leitura no banco. Já ligado
    * em outro caminho ou empresa: erro, e a resposta automática desta instância fica desligada. Se a Evolution não disser o telefone
    * agora, a instância segue como estava e a próxima chamada tenta de novo.
+   *
+   * É o caminho do envio, por isso não pergunta à Evolution de novo. Quem percebe a troca de telefone é `state` e `confirmOpened`.
    */
   async confirmNumber(scope: EvolutionTenantScope): Promise<void> {
     const instance = await this.repository.find(scope);
     if (!instance || await this.repository.hasNumber(scope)) return;
-    const phone = await this.instancePhone(instance.instanceName).catch(() => undefined);
-    if (phone) await this.claimOrDisable(scope, instance.id, async (repository) => repository.claimNumber(scope, phone));
+    await this.confirmPhone(scope, instance);
+  }
+
+  /** A Evolution avisou que a conexão desta instância abriu: a pessoa pode ter lido o QR Code com outro telefone. */
+  async confirmOpened(instanceName: string): Promise<void> {
+    const scope = await this.repository.findScope(instanceName);
+    const instance = scope && await this.repository.find(scope);
+    if (scope && instance?.instanceName === instanceName) await this.confirmPhone(scope, instance);
+  }
+
+  /**
+   * FIX-F7-W2D: reserva o telefone que a instância tem AGORA; se era outro, a reserva troca na mesma transação. O telefone é lido fora da
+   * transação, então duas conferências podem chegar com leituras de momentos diferentes: quem trocou lê de novo, até a leitura bater.
+   */
+  private async confirmPhone(scope: EvolutionTenantScope, instance: EvolutionTenantInstance): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const phone = await this.instancePhone(instance.instanceName).catch(() => undefined);
+      if (!phone || !await this.claimOrDisable(scope, instance.id, async (repository) => repository.claimNumber(scope, phone))) return;
+    }
   }
 
   /** Quem está com este telefone aberto na Evolution agora, tenha reservado ou não. Evolution não configurada: ninguém. */

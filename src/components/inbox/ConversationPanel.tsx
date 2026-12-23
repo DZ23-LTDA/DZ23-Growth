@@ -18,7 +18,7 @@ import {
 import {
   Popover, PopoverTrigger, PopoverContent,
 } from "@/components/ui/popover";
-import { useInboxStore, type InboxThread, type InboxPriority } from "@/stores/inboxStore";
+import { INBOX_PRIORITIES, useInboxStore, type InboxThread, type InboxPriority } from "@/stores/inboxStore";
 import { runtime } from "@/config/runtime";
 import { useAuditActorNames } from "@/features/audit/useAuditActorNames";
 import { useAuthStore } from "@/stores/authStore";
@@ -272,11 +272,9 @@ export function ConversationPanel({ thread }: Props) {
         </div>
         <div className="flex items-center gap-1.5">
           <Select disabled={operationPending} value={thread.priority} onValueChange={(v) => void persistAction(() => setPriority(thread.id, v as InboxPriority))}>
-            <SelectTrigger className="h-8 w-28 text-xs"><SelectValue /></SelectTrigger>
+            <SelectTrigger aria-label="Prioridade da conversa" className="h-8 w-28 text-xs"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="Alta">Alta</SelectItem>
-              <SelectItem value="Média">Média</SelectItem>
-              <SelectItem value="Baixa">Baixa</SelectItem>
+              {INBOX_PRIORITIES.map((priority) => <SelectItem key={priority} value={priority}>{priority}</SelectItem>)}
             </SelectContent>
           </Select>
           <Button

@@ -2,7 +2,10 @@
  * F7-A5: a mesma guarda em memória, para testes e desenvolvimento sem banco. Uma família por vez e tudo ou nada, como a
  * transação do Postgres. Nunca em produção (`createOAuthRepository` recusa).
  */
+import { scopeDenial } from './scope-situation.js';
+
 import type { OAuthFamily, OAuthGrantSummary, OAuthRepository } from './oauth.repository.js';
+import type { OAuthDenial, ScopeSituation } from './scope-situation.js';
 import type { OAuthAuditEvent, OAuthClientRecord, OAuthCodeRecord, OAuthGrantRecord, OAuthScope, OAuthTokenRecord } from './types.js';
 
 interface State {
@@ -19,8 +22,8 @@ export class InMemoryOAuthRepository implements OAuthRepository {
   state: State = { clients: [], grants: [], codes: [], tokens: [], events: [] };
   /** Sem banco não há vínculo para ler: o teste diz quem saiu. */
   personActive: (scope: OAuthScope, userId: string) => boolean = () => true;
-  /** Conta e empresa em uso: idem. */
-  companyInUse: (scope: OAuthScope) => boolean = () => true;
+  /** Situação da empresa e da conta: idem. */
+  situation: (scope: OAuthScope) => ScopeSituation = () => ({ company: 'active', account: 'active' });
   private queue: Promise<unknown> = Promise.resolve();
 
   async findClient(scope: OAuthScope, clientId: string): Promise<OAuthClientRecord | undefined> {
@@ -68,7 +71,11 @@ export class InMemoryOAuthRepository implements OAuthRepository {
   }
 
   async scopeActive(scope: OAuthScope): Promise<boolean> {
-    return this.companyInUse(scope);
+    return await this.scopeDenial(scope) === null;
+  }
+
+  async scopeDenial(scope: OAuthScope): Promise<OAuthDenial | null> {
+    return scopeDenial(this.situation(scope));
   }
 
   withFamily<T>(scope: OAuthScope, grantId: string, work: (family: OAuthFamily) => Promise<T>): Promise<T | undefined> {
@@ -95,10 +102,16 @@ export class InMemoryOAuthRepository implements OAuthRepository {
     const revokeWhere = (at: Date, matches: (token: OAuthTokenRecord) => boolean) => {
       for (const token of family) if (!token.revokedAt && matches(token)) token.revokedAt = at;
     };
+    const denial = (): OAuthDenial | null => (this.personActive(grant, grant.userId) ? scopeDenial(this.situation(grant)) : { ends: true, reason: 'pessoa_sem_acesso' });
     return {
       grant: structuredClone(grant),
       client: structuredClone(client),
-      personActive: async () => this.companyInUse(grant) && this.personActive(grant, grant.userId),
+      personActive: async () => denial() === null,
+      denial: async () => denial(),
+      lastRefusal: async () => {
+        const last = events.filter((event) => event.grantId === grant.id).at(-1);
+        return last?.outcome === 'recusado' ? last.reasonCode : null;
+      },
       code: async (codeHash) => copy(codes.find((code) => code.grantId === grant.id && code.codeHash === codeHash)),
       token: async (tokenHash) => copy(family.find((token) => token.tokenHash === tokenHash)),
       markCodeUsed: async (codeId, at) => { mark(codes.find((code) => code.id === codeId), at); },

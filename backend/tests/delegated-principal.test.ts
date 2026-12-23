@@ -147,14 +147,41 @@ describe('F7-B3: quem é o token, a cada chamada', () => {
     expect(repository.state.events.at(-1)).toMatchObject({ action: 'familia_revogada', reasonCode: 'pessoa_sem_acesso' });
   });
 
-  it('FIX-F7-W2: conta ou empresa suspensa para na chamada seguinte, e reativar pede nova autorização', async () => {
+  it.each([
+    ['empresa suspensa', { company: 'suspended', account: 'active' }, 'empresa_suspensa'], ['conta suspensa', { company: 'active', account: 'suspended' }, 'conta_suspensa'],
+    ['empresa sem linha no banco', { company: undefined, account: 'active' }, 'empresa_desconhecida'], ['conta sem linha no banco', { company: 'active', account: undefined }, 'conta_desconhecida'],
+  ])('R-F7-60: %s só bloqueia: 401 enquanto durar, um registro na trilha, e volta sem nova autorização', async (_name, situation, reasonCode) => {
     const { repository, service, token } = setup();
     const value = await token();
-    repository.companyInUse = () => false;
-    await expect(service.resolve(value, API)).rejects.toMatchObject({ statusCode: 401, code: 'OAUTH_TOKEN_INVALID' });
-    repository.companyInUse = () => true;
+    const before = repository.state.events.length;
+    repository.situation = () => situation;
+    for (let call = 0; call < 5; call += 1) await expect(service.resolve(value, API)).rejects.toMatchObject({ statusCode: 401, code: 'OAUTH_TOKEN_INVALID' });
+    expect(repository.state.events.slice(before)).toMatchObject([{ outcome: 'recusado', reasonCode }]);
+    expect(repository.state.grants[0]!.revokedAt).toBeNull();
+    repository.situation = () => ({ company: 'active', account: 'active' });
+    await expect(service.resolve(value, API)).resolves.toMatchObject({ clientId: 'https://app.sintetico.exemplo/c.json' });
+  });
+
+  it.each([
+    ['empresa arquivada', { company: 'archived', account: 'active' }, 'empresa_encerrada'], ['empresa desativada', { company: 'inactive', account: 'suspended' }, 'empresa_encerrada'],
+    ['conta desativada', { company: 'suspended', account: 'inactive' }, 'conta_encerrada'],
+  ])('R-F7-60: %s derruba a autorização, e reabrir não a traz de volta', async (_name, situation, reasonCode) => {
+    const { repository, service, token } = setup();
+    const value = await token();
+    repository.situation = () => situation;
     await expect(service.resolve(value, API)).rejects.toMatchObject({ statusCode: 401 });
-    await expect(service.resolve(await token(), API)).resolves.toMatchObject({ clientId: 'https://app.sintetico.exemplo/c.json' });
+    expect(repository.state.events.at(-1)).toMatchObject({ action: 'familia_revogada', reasonCode });
+    repository.situation = () => ({ company: 'active', account: 'active' });
+    await expect(service.resolve(value, API)).rejects.toMatchObject({ statusCode: 401 });
+  });
+
+  it('R-F7-60: quem saiu perde a autorização mesmo com a empresa suspensa', async () => {
+    const { state, repository, service, token } = setup();
+    const value = await token();
+    repository.situation = () => ({ company: 'suspended', account: 'active' });
+    state.member = false;
+    await expect(service.resolve(value, API)).rejects.toMatchObject({ statusCode: 401 });
+    expect(repository.state.events.at(-1)).toMatchObject({ action: 'familia_revogada', reasonCode: 'pessoa_sem_acesso' });
   });
 
   it('leitura passageira sem vínculo não derruba a autorização de quem continua na empresa', async () => {

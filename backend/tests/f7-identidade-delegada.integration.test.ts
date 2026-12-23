@@ -199,18 +199,25 @@ describeWithDatabase('F7-B3: identidade delegada no app montado', () => {
     expect((await form('/oauth/token', { grant_type: 'refresh_token', client_id: CIMD, refresh_token: refresh })).json().error).toBe('invalid_grant');
   });
 
-  it.each(['companies', 'tenants'] as const)('FIX-F7-W2: suspensa em %s: o token para na chamada seguinte, e reativar pede nova autorização', async (table) => {
+  it.each([['companies', 'empresa_suspensa'], ['tenants', 'conta_suspensa']] as const)('R-F7-60: suspensa em %s: o token só para enquanto durar, com um registro na trilha, e volta sem nova autorização', async (table, reason) => {
     const { access_token: token, refresh_token: refresh } = await tokens(ana, {}, B);
     const setStatus = (value: string) => rows(B, `UPDATE public.${table} SET status = $1 WHERE id = $2`, value, table === 'tenants' ? B.tenantId : B.companyId);
+    const renew = async () => (await form('/oauth/token', { grant_type: 'refresh_token', client_id: CIMD, refresh_token: refresh })).json();
+    const trail = () => rows(B, 'SELECT outcome, reason_code FROM public.oauth_audit_events WHERE company_id = $1 AND grant_id = (SELECT family_id FROM public.oauth_tokens WHERE token_hash = $2) ORDER BY created_at DESC, id', B.companyId, createHash('sha256').update(token).digest('hex'));
     expect((await call(token)).status).toBe(200);
+    const before = (await trail()).length;
     await setStatus('suspended');
     try {
-      expect(await call(token)).toMatchObject({ status: 401, code: 'OAUTH_TOKEN_INVALID' });
+      const calls = await Promise.all(Array.from({ length: 8 }, () => call(token)));
+      for (const answer of calls) expect(answer).toMatchObject({ status: 401, code: 'OAUTH_TOKEN_INVALID' });
+      expect((await renew()).error).toBe('temporarily_unavailable');
+      expect(await trail()).toHaveLength(before + 1);
+      expect((await trail())[0]).toEqual({ outcome: 'recusado', reason_code: reason });
     } finally {
       await setStatus('active');
     }
-    expect((await call(token)).status).toBe(401);
-    expect((await form('/oauth/token', { grant_type: 'refresh_token', client_id: CIMD, refresh_token: refresh })).json().error).toBe('invalid_grant');
+    expect((await call(token)).status).toBe(200);
+    expect((await call((await renew()).access_token)).status).toBe(200);
   });
 
   it('token da empresa A não alcança a B, embora a pessoa seja dona das duas', async () => {

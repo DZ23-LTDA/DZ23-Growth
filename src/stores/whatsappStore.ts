@@ -2,7 +2,8 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { runtime } from "@/config/runtime";
 import { registerTenantStore, tenantStorage } from "@/lib/tenantStorage";
-import { InboxApiClient } from "@/services/inbox-api-client";
+import { ApiError } from "@/lib/http/ApiError";
+import { InboxApiClient, type InboxThreadChange } from "@/services/inbox-api-client";
 import { consolidateWhatsAppThreads } from "@/lib/whatsappIdentity";
 import { normalizeUnreadCount } from "@/stores/inboxUnread";
 import { useAuthStore } from "@/stores/authStore";
@@ -70,7 +71,7 @@ interface State extends WhatsappInstance {
   ) => Promise<WaMessageStatus | false>;
   receiveMessage: (conversationId: string, body: string) => void;
   markConversationRead: (conversationId: string) => void;
-  setAssignee: (conversationId: string, assignee: WaAssignee) => void;
+  setAssignee: (conversationId: string, assignee: Exclude<WaAssignee, "colleague">) => void;
 }
 
 function toWaMessage(message: InboxMessage): WaMessage {
@@ -109,6 +110,12 @@ function readThreadProvider(thread: InboxThread): WaConversation["provider"] {
   return provider === "meta_whatsapp" || provider === "evolution" ? provider : undefined;
 }
 
+function assigneeOf(actorId: string | null): WaAssignee {
+  if (!actorId) return null;
+  if (actorId === "Sofia") return "sofia";
+  return actorId === useAuthStore.getState().user?.id ? "me" : "colleague";
+}
+
 function threadToConversation(thread: InboxThread): WaConversation {
   const phoneNumber = readThreadTag(thread, "wa:") ?? "";
   const lastMessage = thread.messages.at(-1);
@@ -121,8 +128,9 @@ function threadToConversation(thread: InboxThread): WaConversation {
     ...(readThreadTag(thread, "channel:") ? { channelKey: readThreadTag(thread, "channel:") } : {}),
     lastMessageAt: lastMessage?.at ?? thread.updatedAt,
     unreadCount: normalizeUnreadCount(thread.unreadCount, thread.unread),
-    assignedTo: thread.assignee === "Sofia" ? "sofia" : thread.assignee ? "me" : null,
+    assignedTo: assigneeOf(thread.assignee),
     assigneeActorId: thread.assignee,
+    ...(thread.version ? { version: thread.version } : {}),
     messages: thread.messages.map(toWaMessage),
   };
 }
@@ -136,7 +144,9 @@ function conversationToThread(conversation: WaConversation): InboxThread {
     channel: "WhatsApp",
     priority: "Média",
     status: conversation.assignedTo ? "Em atendimento" : "Aberta",
-    assignee: conversation.assignedTo === "sofia" ? "Sofia" : conversation.assignedTo === "me" ? conversation.assigneeActorId ?? useAuthStore.getState().user?.id ?? null : null,
+    assignee: conversation.assignedTo === "sofia" ? "Sofia"
+      : conversation.assignedTo === "me" ? conversation.assigneeActorId ?? useAuthStore.getState().user?.id ?? null
+        : conversation.assignedTo === "colleague" ? conversation.assigneeActorId ?? null : null,
     tags: [
       ...(conversation.phoneNumber ? [`wa:${conversation.phoneNumber}`] : []),
       ...(conversation.provider ? [`provider:${conversation.provider}`] : []),
@@ -152,9 +162,25 @@ function conversationToThread(conversation: WaConversation): InboxThread {
   };
 }
 
-function persistConversation(conversation: WaConversation | undefined) {
-  if (!runtime.USE_REST_API || !conversation) return;
-  void InboxApiClient.updateThread(conversationToThread(conversation)).catch(() => undefined);
+/**
+ * FIX-F7-W2C: grava só a mudança, sobre a versão que a pessoa viu. Se um colega gravou antes, vale o que está no servidor; marcar como
+ * lida não disputa com ninguém e é refeita uma vez sobre a versão nova.
+ */
+async function persistChange(conversationId: string, change: InboxThreadChange, again = "unreadCount" in change): Promise<void> {
+  const find = () => useWhatsappStore.getState().conversations.find((item) => item.id === conversationId);
+  const version = find()?.version;
+  if (!runtime.USE_REST_API || !version) return;
+  try {
+    const saved = await InboxApiClient.changeThread(conversationId, version, change);
+    useWhatsappStore.setState((state) => ({
+      conversations: patchConversation(state.conversations, conversationId, (item) => ({ ...item, version: saved.version })),
+    }));
+  } catch (error) {
+    await useWhatsappStore.getState().loadConversations({ silent: true });
+    if (!again || !(error instanceof ApiError) || error.httpStatus !== 409 || !find()?.unreadCount) return;
+    useWhatsappStore.setState((state) => ({ conversations: patchConversation(state.conversations, conversationId, (item) => ({ ...item, unreadCount: 0 })) }));
+    await persistChange(conversationId, change, false);
+  }
 }
 
 function patchConversation(
@@ -397,24 +423,17 @@ export const useWhatsappStore = create<State>()(
           return { conversations };
         });
       },
-      markConversationRead: (conversationId) =>
-        set((state) => {
-          const conversations = patchConversation(state.conversations, conversationId, (conversation) => ({
-            ...conversation,
-            unreadCount: 0,
-          }));
-          persistConversation(conversations.find((conversation) => conversation.id === conversationId));
-          return { conversations };
-        }),
-      setAssignee: (conversationId, assignee) =>
-        set((state) => {
-          const conversations = patchConversation(state.conversations, conversationId, (conversation) => ({
-            ...conversation,
-            assignedTo: assignee,
-          }));
-          persistConversation(conversations.find((conversation) => conversation.id === conversationId));
-          return { conversations };
-        }),
+      markConversationRead: (conversationId) => {
+        // Conversa já lida não grava: subir a versão à toa recusaria o Assumir de um colega.
+        if (!useWhatsappStore.getState().conversations.find((item) => item.id === conversationId)?.unreadCount) return;
+        set((state) => ({ conversations: patchConversation(state.conversations, conversationId, (conversation) => ({ ...conversation, unreadCount: 0 })) }));
+        void persistChange(conversationId, { unreadCount: 0 });
+      },
+      setAssignee: (conversationId, assignee) => {
+        const assigneeActorId = assignee === "sofia" ? "Sofia" : assignee === "me" ? useAuthStore.getState().user?.id ?? null : null;
+        set((state) => ({ conversations: patchConversation(state.conversations, conversationId, (conversation) => ({ ...conversation, assignedTo: assignee, assigneeActorId })) }));
+        void persistChange(conversationId, { assigneeActorId });
+      },
     }),
     {
       name: "sofia.whatsapp",

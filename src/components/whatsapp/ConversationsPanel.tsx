@@ -19,7 +19,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/common/EmptyState";
+import { personLabel } from "@/components/inbox/inbox-labels";
 import { runtime } from "@/config/runtime";
+import { useAuditActorNames } from "@/features/audit/useAuditActorNames";
 import { cn } from "@/lib/utils";
 import { useWhatsappStore } from "@/stores/whatsappStore";
 import { useWhatsAppProvidersStore } from "@/stores/whatsappProvidersStore";
@@ -71,6 +73,16 @@ function StatusTicks({ status }: { status: WaMessage["status"] }) {
   );
 }
 
+const UNNAMED_COLLEAGUE = "Pessoa da equipe";
+
+function assigneeLabel(conversation: WaConversation, people: ReadonlyArray<{ id: string; name: string }>): string {
+  if (conversation.assignedTo === "sofia") return "Sofia IA";
+  if (conversation.assignedTo === "me") return "Atribuída a mim";
+  if (conversation.assignedTo !== "colleague") return "Não atribuída";
+  const name = personLabel(conversation.assigneeActorId, { people, empty: UNNAMED_COLLEAGUE });
+  return `Atribuída a ${name === UNNAMED_COLLEAGUE ? "outra pessoa da equipe" : name}`;
+}
+
 type FilterTab = "all" | "unread" | "mine" | "sofia";
 
 interface Pending {
@@ -97,6 +109,7 @@ export function ConversationsPanel({ selectedId, onSelect, onNewConversation, fa
   const receiveMessage = useWhatsappStore((s) => s.receiveMessage);
   const markRead = useWhatsappStore((s) => s.markConversationRead);
   const quickReplies = useWhatsappStore((s) => s.quickReplies);
+  const { members } = useAuditActorNames(backendMode);
 
   const [search, setSearch] = useState("");
   const [body, setBody] = useState("");
@@ -451,11 +464,7 @@ export function ConversationsPanel({ selectedId, onSelect, onNewConversation, fa
                   {provider === "meta_whatsapp" ? "Meta Cloud" : provider === "evolution" ? "Evolution" : "Canal não identificado"}
                 </Badge>
                 <Badge variant="outline" className="text-[10px]">
-                  {selected.assignedTo === "sofia"
-                    ? "Sofia IA"
-                    : selected.assignedTo === "me"
-                      ? "Atribuída a mim"
-                      : "Não atribuída"}
+                  {assigneeLabel(selected, members)}
                 </Badge>
               </div>
             </header>

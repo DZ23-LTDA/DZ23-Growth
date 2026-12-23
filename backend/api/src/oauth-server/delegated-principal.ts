@@ -8,15 +8,15 @@
  *   saber se a pessoa é o dono (só ele vê todas as unidades) usa `personIsOwner`.
  * - O vínculo sai recortado para a empresa do token: a pessoa pode ter outras, o token não.
  * - O papel antigo (RBAC) nunca passa de `operator`, e é `viewer` quando nenhum escopo grava.
- * - Quem saiu da empresa perde a autorização na primeira chamada, como na troca e na renovação (R-F7-36).
+ * - Quem saiu da empresa perde a autorização na primeira chamada, como na troca e na renovação (R-F7-36). Empresa ou conta encerrada
+ *   também; suspensa só bloqueia, e o mesmo token volta a valer com ela (R-F7-60).
  * - Não conseguir ler é negar: 503, sem tocar na autorização.
  */
-import { randomUUID } from 'node:crypto';
-
 import { PUBLIC_SCOPES } from '../../../shared/src/public-scopes.js';
 import { rolesFromMembership } from '../access-control/access.service.js';
 import { DefaultAuthContextProvider } from '../security/auth-context/default-auth-context.provider.js';
 import { createTenantContext } from '../tenant/index.js';
+import { applyDenial } from './oauth.service.js';
 
 import type { PublicScope } from '../../../shared/src/public-scopes.js';
 import type { AccessService } from '../access-control/access.service.js';
@@ -70,7 +70,7 @@ export interface DelegatedPrincipal {
 
 export interface DelegatedPrincipalDependencies {
   oauth: Pick<OAuthService, 'introspect'>;
-  repository: Pick<OAuthRepository, 'withFamily' | 'scopeActive'>;
+  repository: Pick<OAuthRepository, 'withFamily' | 'scopeDenial'>;
   users: Pick<UsersService, 'validateUserActive'>;
   membership: Pick<MembershipService, 'resolveMembership'>;
   access: Pick<AccessService, 'effectiveFor'>;
@@ -131,13 +131,13 @@ export class DelegatedPrincipalService {
     const tenantContext = createTenantContext({
       identity: { tenantId, actorId: userId, companyId }, scope: 'actor', source: 'authenticated_actor', policy: { allowedCompanyIds: [companyId] },
     });
-    const [user, membership, scopeInUse] = await Promise.all([
+    const [user, membership, denial] = await Promise.all([
       this.deps.users.validateUserActive({ userId, tokenUserId: userId }),
       this.deps.membership.resolveMembership(tenantContext, { actorId: userId, tenantId, companyId }),
-      this.deps.repository.scopeActive(token),
+      this.deps.repository.scopeDenial(token),
     ]);
-    if (!membership.success || !scopeInUse) {
-      await this.dropAbsent(token);
+    if (!membership.success || denial) {
+      await this.deny(token);
       return null;
     }
     if (!user.valid) return null;
@@ -158,16 +158,12 @@ export class DelegatedPrincipalService {
     };
   }
 
-  /** Confere de novo com a autorização travada: só derruba se a pessoa saiu mesmo, ou se a conta ou a empresa foi suspensa. */
-  private async dropAbsent(token: ActiveToken): Promise<void> {
+  /** Confere de novo com a autorização travada: leitura passageira não derruba nem registra nada. */
+  private async deny(token: ActiveToken): Promise<void> {
     await this.deps.repository.withFamily(token, token.grantId, async (family) => {
-      if (family.grant.revokedAt || await family.personActive()) return;
-      const at = this.now();
-      await family.revoke(at, 'pessoa_sem_acesso');
-      await family.audit({
-        id: randomUUID(), tenantId: token.tenantId, companyId: token.companyId, action: 'familia_revogada', outcome: 'sucesso', reasonCode: 'pessoa_sem_acesso',
-        grantId: token.grantId, clientId: token.clientId, userId: token.userId, requestId: `acesso-delegado-${token.tokenId}`, occurredAt: at,
-      });
+      const denial = await family.denial();
+      // A trilha não tem ação para "chamada recusada": é o token recusado sem ser revogado (`recusado`), com o motivo.
+      if (denial) await applyDenial(family, denial, this.now(), `acesso-delegado-${token.tokenId}`, 'token_revogado');
     });
   }
 }

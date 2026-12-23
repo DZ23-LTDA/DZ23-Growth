@@ -241,6 +241,10 @@ registerTenantStore(useServiceSettingsStore);
 
 export const serviceSlaKey = slaKey;
 
+/** Regra salva antes de existir "Urgente" não tem esse prazo: vale o da alta, como era. */
+export const slaMinutes = (matrix: SlaMatrix, channel: InboxChannel, priority: InboxPriority): number =>
+  matrix[slaKey(channel, priority)] ?? (priority === "Urgente" ? matrix[slaKey(channel, "Alta")] : undefined) ?? 60;
+
 export const WEEKDAY_LABELS: Record<WeekDay, string> = {
   0: "Domingo",
   1: "Segunda",

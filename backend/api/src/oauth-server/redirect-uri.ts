@@ -77,6 +77,10 @@ export function canonicalResource(value: string): string | null {
   const url = parse(value);
   if (!url || value.includes('#') || url.username || url.password) return null;
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalHostname(url.hostname))) return null;
-  const match = /^([A-Za-z]+:\/\/[^/?]+)(.*)$/u.exec(value);
-  return match ? `${match[1]!.toLowerCase()}${match[2]}` : null;
+  if (!/^https?:\/\/[^/?]/iu.test(value)) return null;
+  // Onde o host acaba é achado numa passada só: a expressão que separava host e resto podia voltar atrás a cada letra.
+  const hostStart = value.indexOf('//') + 2;
+  const hostLength = value.slice(hostStart).search(/[/?]/u);
+  const hostEnd = hostLength < 0 ? value.length : hostStart + hostLength;
+  return `${value.slice(0, hostEnd).toLowerCase()}${value.slice(hostEnd)}`;
 }

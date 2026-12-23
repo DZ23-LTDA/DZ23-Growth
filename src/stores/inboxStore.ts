@@ -12,7 +12,9 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 
 export type InboxChannel = "WhatsApp" | "Chat";
 export type InboxStatus = "Aberta" | "Aguardando" | "Em atendimento" | "Resolvida";
-export type InboxPriority = "Alta" | "Média" | "Baixa";
+export type InboxPriority = "Urgente" | "Alta" | "Média" | "Baixa";
+/** Da que passa na frente para a que espera. */
+export const INBOX_PRIORITIES: readonly InboxPriority[] = ["Urgente", "Alta", "Média", "Baixa"];
 
 export interface InboxMessage {
   id: string;
@@ -140,7 +142,7 @@ function mutateThread(
 
     const next = { ...mut(current), updatedAt: new Date().toISOString() };
     const persisted = runtime.USE_REST_API
-      ? await InboxApiClient.updateThread(next)
+      ? await InboxApiClient.updateThread(next, current)
       : next;
     if (!persisted) throw new Error("O backend não confirmou a atualização da conversa.");
 
