@@ -8,7 +8,7 @@ import {
   IDEMPOTENCY_KEY, ReportBuilderServiceError, assertReportsShare, assertReportsTouch, definitionCapabilities, parseRequest, reportFingerprint, reportsActionAllowed, reportsItemVisible,
 } from '../builder/definitions.service.js';
 import { isUuid } from '../builder/compile.js';
-import { ReportEngineError, parsePageRequest, resolveBaseFilters, runReport } from '../engine/index.js';
+import { MAX_REPORT_PAGE_SIZE, ReportEngineError, parsePageRequest, resolveBaseFilters, runReport } from '../engine/index.js';
 
 import type { ComparisonMode } from '../../../../shared/src/report-compare.js';
 import type { Period } from '../../../../shared/src/report-period.js';
@@ -160,7 +160,7 @@ export class ReportViewsService<Tx> {
       const reserved = Object.keys(raw).find((key) => RESERVED_LIBRARY_KEYS.has(key));
       if (reserved !== undefined) throw new ReportBuilderServiceError('REPORT_REQUEST_INVALID', { path: `filters.${reserved.slice(0, 40)}`, code: 'reservado' });
       const filters = parseRequest(LIBRARY_FILTERS, raw);
-      const { base, rest } = resolveBaseFilters(filters, scope.today);
+      const { base, rest } = resolveBaseFilters(filters, scope.today, MAX_REPORT_PAGE_SIZE, { longPeriod: report.longPeriod });
       const parsed = report.filters.safeParse({ ...rest, ...base });
       if (!parsed.success) {
         throw new ReportEngineError('REPORT_QUERY_INVALID', { issues: parsed.error.issues.slice(0, 20).map((issue) => ({ path: issue.path.map(String).join('.'), code: issue.code })) });

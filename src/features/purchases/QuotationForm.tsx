@@ -15,6 +15,7 @@ import { parseQuantity } from "../../../backend/shared/src/quantity";
 
 import { purchaseErrorInfo, type PurchaseErrorInfo, type Quotation } from "./api";
 import { useCreateQuotation } from "./hooks";
+import { RestrictedField, RestrictedNote } from "@/features/access/Restricted";
 import { useProductNames, useSupplierNames } from "./lookups";
 import { ActionError } from "./parts";
 
@@ -36,8 +37,8 @@ export function QuotationForm({ open, onOpenChange, onSaved }: QuotationFormProp
   const [failure, setFailure] = useState<PurchaseErrorInfo | null>(null);
   const create = useCreateQuotation();
   const keeper = useRef(createIdempotencyKeeper("compra-cotacao"));
-  const { suppliers } = useSupplierNames();
-  const { products } = useProductNames();
+  const { suppliers, canSee: seesSuppliers } = useSupplierNames();
+  const { products, canSee: seesProducts } = useProductNames();
 
   const reset = () => {
     setItems([{ productId: "", qty: "" }]);
@@ -96,12 +97,12 @@ export function QuotationForm({ open, onOpenChange, onSaved }: QuotationFormProp
           <legend className="text-sm font-semibold">Itens a cotar</legend>
           {items.map((item, index) => (
             <div key={index} className="space-y-3 rounded-md border border-border p-3">
-              <Field label="Produto">
+              {seesProducts ? <Field label="Produto">
                 <NativeSelect value={item.productId} onChange={(event) => setItems((current) => current.map((row, at) => (at === index ? { ...row, productId: event.target.value } : row)))}>
                   <option value="">Escolha o produto</option>
                   {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
                 </NativeSelect>
-              </Field>
+              </Field> : <RestrictedField label="Produto" what="você não vê os produtos, e a cotação precisa de um" />}
               <Field label="Quantidade">
                 <Input inputMode="decimal" value={item.qty} onChange={(event) => setItems((current) => current.map((row, at) => (at === index ? { ...row, qty: event.target.value } : row)))} />
               </Field>
@@ -119,7 +120,8 @@ export function QuotationForm({ open, onOpenChange, onSaved }: QuotationFormProp
 
         <fieldset className="space-y-2">
           <legend className="text-sm font-semibold">Fornecedores convidados</legend>
-          {suppliers.length === 0 ? <p className="text-xs text-muted-foreground">Nenhum fornecedor cadastrado. Cadastre em Pessoas e volte aqui.</p> : null}
+          {seesSuppliers ? null : <RestrictedNote what="você não vê os fornecedores, e a cotação precisa de pelo menos um" />}
+          {seesSuppliers && suppliers.length === 0 ? <p className="text-xs text-muted-foreground">Nenhum fornecedor cadastrado. Cadastre em Pessoas e volte aqui.</p> : null}
           {suppliers.map((supplier) => {
             const id = `cotacao-fornecedor-${supplier.id}`;
             return (

@@ -64,12 +64,13 @@ export function ledgerAccountsCondition(views: TitleViews): SQL {
 export function periodTitlesFromWhere(scope: PeriodTitlesScope, views: TitleViews): SQL {
   return sql`FROM public.fin_installments AS i
     JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
-    LEFT JOIN LATERAL (
-      SELECT pg_catalog.max(s.paid_on) AS paid_on FROM public.fin_settlements AS s
-       WHERE i.status = 'paga' AND s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id AND s.kind = 'baixa'
+    LEFT JOIN (
+      SELECT s.installment_id, pg_catalog.max(s.paid_on) AS paid_on FROM public.fin_settlements AS s
+       WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.kind = 'baixa'
          AND NOT EXISTS (SELECT 1 FROM public.fin_settlements AS r
                           WHERE r.tenant_id = s.tenant_id AND r.company_id = s.company_id AND r.kind = 'estorno' AND r.reversal_of = s.id)
-    ) AS pago ON TRUE
+       GROUP BY s.installment_id
+    ) AS pago ON pago.installment_id = i.id AND i.status = 'paga'
     WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND ${titleViewsCondition(views)}
       AND CASE WHEN i.status = 'paga' THEN pago.paid_on BETWEEN ${scope.period.from}::date AND ${scope.period.to}::date
                ELSE d.created_at >= ((${scope.period.from}::date)::timestamp AT TIME ZONE ${scope.timeZone})

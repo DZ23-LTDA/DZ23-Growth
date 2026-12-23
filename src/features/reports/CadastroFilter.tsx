@@ -2,6 +2,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 
+import { useSignedOut } from "@/hooks/useSignedOut";
 import { Button } from "@/components/ui/button";
 import { useAccess, type AccessAction, type AccessResource } from "@/features/access/useAccess";
 import { SearchPicker, type SearchPickerOption } from "@/features/sales/SearchPicker";
@@ -63,11 +64,12 @@ export interface CadastroFilterValue { values: string[]; labels: Record<string, 
 interface SearchState { data: SearchPickerOption[] | undefined; isFetching: boolean; isError: boolean; isSuccess: boolean }
 
 function useCadastroList(filterKey: string, source: CadastroSource, enabled: boolean) {
+  const signedOut = useSignedOut();
   const companyId = useReportsCompanyId();
   const { can } = useAccess();
   return useQuery({
     queryKey: [...reportsKeys.all(companyId), "cadastro-lista", filterKey, can("inventory", "view")] as const,
-    queryFn: () => source.load(can, ""), enabled: enabled && source.mode === "lista", retry: false, staleTime: 5 * 60_000,
+    queryFn: () => source.load(can, ""), enabled: enabled && !signedOut && source.mode === "lista", retry: false, staleTime: 5 * 60_000,
   });
 }
 

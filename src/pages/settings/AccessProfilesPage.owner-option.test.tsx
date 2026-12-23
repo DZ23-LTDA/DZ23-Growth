@@ -14,7 +14,7 @@ import { AccessProfilesPage } from "./AccessProfilesPage";
  * nega a um administrador dar o perfil Dono; a tela não oferece o que vai falhar.
  */
 const accessState = vi.hoisted(() => ({ isOwner: false }));
-// T-O18-05: a tela não decide por `can` (o guarda é da rota); só lê `access` (isDono). `can` nega tudo.
+// T-O18-05: o guarda é da rota; `can` só decide se as contas e os centros de custo são pedidos (FIX-J2). Aqui nega tudo.
 vi.mock("@/features/access/useAccess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/access/useAccess")>()),
   useAccess: () => ({

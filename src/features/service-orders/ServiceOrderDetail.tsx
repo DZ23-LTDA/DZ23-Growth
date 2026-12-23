@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
@@ -136,7 +137,7 @@ export function ServiceOrderDetail({ id }: { id: string }) {
     </>
   );
 
-  const customer = names.get(current.customerPartyId) ?? "Cliente";
+  const customer = names.get(current.customerPartyId) ?? (can("customers") || can("suppliers") ? "Cliente" : `Cliente: ${RESTRICTED.toLowerCase()}`);
 
   return (
     <div className="space-y-4">

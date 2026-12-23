@@ -192,7 +192,7 @@ describe('F6-C7: movimentações de estoque por período', () => {
 
   it('conferência: valor do período = diferença do saldo do razão entre o começo e o fim (inteiro e por depósito), diferença 0', async () => {
     const whole = await execute();
-    expect(whole.reconciliation).toEqual([expect.objectContaining({ reportCents: 16_350, sourceCents: 16_350, differenceCents: 0, source: expect.stringContaining('inventory_item_stock') })]);
+    expect(whole.reconciliation).toEqual([expect.objectContaining({ reportCents: 16_350, sourceCents: 16_350, differenceCents: 0, source: expect.stringContaining('Valor guardado por produto') })]);
     const filtered = await execute({ depositoIds: MAIN });
     expect(filtered.reconciliation).toEqual([expect.objectContaining({ reportCents: 10_350, sourceCents: 10_350, differenceCents: 0 })]);
     // Com filtro de tipo, a soma não é diferença de saldo: sem conferência, com o motivo escrito.

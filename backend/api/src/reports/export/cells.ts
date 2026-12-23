@@ -91,9 +91,13 @@ export function scaledIntegerToXlsxNumber(value: number, scale: number, keepScal
   return trimmed === '-0' ? '0' : trimmed;
 }
 
-const formulaStart = /^[=+\-@\t\r]/u;
+/**
+ * TAB ou CR no começo, ou um sinal de fórmula (= + - @, também os sinais largos ＝ ＋ － ＠) como primeiro caractere visível:
+ * espaço, quebra de linha, BOM e outros invisíveis antes dele não escondem a fórmula (FIX-REV-C 1B-6).
+ */
+const formulaStart = /^(?:[\t\r]|[\s\p{C}]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/u;
 
-/** Texto que começa com =, +, -, @, TAB ou CR ganha uma aspa simples na frente (vira texto na planilha). */
+/** Texto que a planilha poderia ler como fórmula ganha uma aspa simples na frente (vira texto). Só para texto: número não passa aqui. */
 export function protectText(value: string): string {
   return formulaStart.test(value) ? `'${value}` : value;
 }
@@ -127,6 +131,14 @@ export function parseBusinessDate(value: string): { year: number; month: number;
 export function dateToBrString(value: string): string {
   const { year, month, day } = parseBusinessDate(value);
   return `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${String(year)}`;
+}
+
+/** Instante ISO → "DD/MM/AAAA HH:MM" no fuso informado (o da empresa), igual nos três formatos do arquivo. */
+export function localInstant(iso: string, timeZone: string): string {
+  const parts = new Map(new Intl.DateTimeFormat('pt-BR', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(iso)).map((part) => [part.type, part.value]));
+  return `${parts.get('day')!}/${parts.get('month')!}/${parts.get('year')!} ${parts.get('hour')!}:${parts.get('minute')!}`;
 }
 
 /** Valor normalizado de uma célula, já conferido contra o tipo da coluna. `null` = célula vazia. */

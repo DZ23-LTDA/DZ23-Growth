@@ -105,7 +105,7 @@ const COLUMNS: readonly ReportColumn[] = Object.freeze([
 const METRIC_KEYS: readonly string[] = Object.freeze(COLUMNS.flatMap((column) => (column.metricKey ? [column.metricKey] : [])));
 
 const RECONCILIATION_LABEL = 'Faturado dos contratos × títulos a receber de origem contrato';
-const RECONCILIATION_SOURCE = 'Títulos a receber (fin_documents) de origem contrato, não cancelados, ligados às cobranças da competência';
+const RECONCILIATION_SOURCE = 'Títulos a receber de origem contrato, não cancelados, ligados às cobranças da competência';
 const FINANCE_RESTRICTED = 'finance_receivables';
 
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([

@@ -88,7 +88,7 @@ export function postgresReportReadExecutor(database: Pick<DatabaseService, 'getC
       const memberUnits = input.businessUnitIds === 'all' ? null : normalizedUnitIds(input.businessUnitIds);
       try {
         return await database.getClient().transaction(async (tx) => {
-          await tx.execute(sql`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true),
+          await tx.execute(sql`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true), set_config('jit', 'off', true),
             set_config('dz23.tenant_id', ${tenantId}, true), set_config('dz23.company_id', ${companyId}, true)`);
           const units = memberUnits ?? normalizedUnitIds(rowsOf(await tx.execute(sql`SELECT u.id::text AS id FROM public.business_units AS u
             WHERE u.tenant_id = ${tenantId} AND u.company_id::text = ${companyId} ORDER BY u.id`)).map((row) => row.id));

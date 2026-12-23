@@ -20,6 +20,8 @@ import { RulesPanel } from "./RulesPanel";
 import { StatementPdfReview } from "./StatementPdfReview";
 import { StatementUpload } from "./StatementUpload";
 
+const NO_BANK_ACCOUNTS = <ScreenState kind="forbidden" title="Sem acesso às contas bancárias" description="Para conciliar é preciso ver as contas bancárias. Peça acesso a quem administra a empresa para liberar “Contas bancárias: ver”." />;
+
 const TABS = ["conciliar", "conciliadas", "ignoradas", "regras"] as const;
 type TabId = (typeof TABS)[number];
 
@@ -55,7 +57,7 @@ function DraftsBanner({ bankAccountId, onOpen }: { bankAccountId: string; onOpen
  * "Conciliadas", "Ignoradas" e "Regras". O PDF lido abre a conferência no lugar das abas.
  */
 export function ReconciliationWorkspace() {
-  const { can } = useAccess();
+  const { can, status: accessStatus } = useAccess();
   const accounts = useBankAccountOptions();
   const [params, setParams] = useSearchParams();
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -77,12 +79,14 @@ export function ReconciliationWorkspace() {
     setParams((current) => { const next = new URLSearchParams(current); next.set(key, value); return next; }, { replace: true });
   }
 
+  // Sem o acesso o pedido nem sai (FIX-J2): o motivo vem antes do "Carregando".
+  if (accessStatus !== "loading" && !can("bank_accounts")) return NO_BANK_ACCOUNTS;
   if (accounts.isPending) {
     return <div role="status" aria-busy="true" className="space-y-3"><span className="sr-only">Carregando as contas…</span><Skeleton className="h-10 w-72" /><Skeleton className="h-24" /><Skeleton className="h-40" /></div>;
   }
   if (accounts.isError) {
     if (isForbiddenError(accounts.error)) {
-      return <ScreenState kind="forbidden" title="Sem acesso às contas bancárias" description="Para conciliar é preciso ver as contas bancárias. Peça acesso a quem administra a empresa para liberar “Contas bancárias: ver”." />;
+      return NO_BANK_ACCOUNTS;
     }
     return (
       <ScreenState

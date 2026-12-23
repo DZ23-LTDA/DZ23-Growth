@@ -23,7 +23,7 @@ function item(partial: Partial<CatalogItem> = {}): CatalogItem {
   return {
     id: "i-1", type: "produto", format: "simples", name: "Pão francês", sku: "PAO", unit: "UN",
     salePriceCents: 110, fiscal: {}, variants: [], kit: null, active: true,
-    ownerId: "u-1", isDemo: false, createdAt: "", updatedAt: "", ...partial,
+    ownerId: "u-1", isDemo: false, createdAt: "", updatedAt: "", version: "v1", ...partial,
   };
 }
 

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { MissionId, MissionsResponse } from "@/app/modules/missions";
+import { useSignedOut } from "@/hooks/useSignedOut";
 import { useTenant } from "@/hooks/useTenant";
 import { api } from "@/lib/api";
 
@@ -38,12 +39,13 @@ export function missionsQueryKey(companyId: string) {
 }
 
 export function useMissions() {
+  const signedOut = useSignedOut();
   const { tenant } = useTenant();
   const companyId = tenant.company.id;
   return useQuery({
     queryKey: missionsQueryKey(companyId),
     queryFn: () => MissionsApi.list(),
-    enabled: Boolean(companyId),
+    enabled: Boolean(companyId) && !signedOut,
     retry: false,
     staleTime: 60_000,
   });

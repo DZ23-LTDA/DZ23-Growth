@@ -84,6 +84,31 @@ describe("AuthorizeScheduleDialog — autorização com a prévia (REQ-F6-019)",
     expect(screen.getByText("Pessoa da empresa")).toBeInTheDocument();
   });
 
+  it("destinatários sem acesso ao relatório: diz quantos não vão receber e o que fazer, marca cada um e deixa autorizar (FIX-REV-B, B7)", async () => {
+    const mensagem = "2 de 3 destinatários não vão receber este envio, porque o acesso de hoje não abre este relatório. Se o relatório é privado, compartilhe-o com a empresa antes de autorizar.";
+    previewAuthorization.mockResolvedValue(makePreview({
+      destinatarios: [
+        { userId: "u-ana", name: "Ana Souza SINTETICO", temEmail: true, semAcesso: true },
+        { userId: "u-bruno", name: "Bruno Lima SINTETICO", temEmail: false, semAcesso: true },
+        { userId: "u-dono", name: "Dona SINTETICO", temEmail: true, semAcesso: false },
+      ],
+      semAcesso: { quantidade: 2, mensagem },
+    }));
+    const { container } = mount();
+    expect(await screen.findByRole("alert")).toHaveTextContent(mensagem);
+    const people = within(screen.getByRole("list", { name: "Quem recebe" })).getAllByRole("listitem").map((item) => item.textContent);
+    expect(people).toEqual(["Ana Souza SINTETICO — sem acesso a este relatório, não vai receber", "Bruno Lima SINTETICO — sem acesso a este relatório, não vai receber", "Dona SINTETICO"]);
+    expect(screen.getByRole("button", { name: "Autorizar envio" })).toBeEnabled();
+    await expectNoAxeViolations(container);
+  });
+
+  it("todos têm acesso: nenhum aviso", async () => {
+    previewAuthorization.mockResolvedValue(makePreview({ semAcesso: null }));
+    mount();
+    await screen.findByRole("button", { name: "Autorizar envio" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("sem acesso para autorizar (403): mostra a mensagem do servidor e não oferece o botão", async () => {
     previewAuthorization.mockRejectedValue(apiError(403, "ACCESS_OWN_ONLY", "Só o dono e o administrador autorizam envios agendados."));
     mount();

@@ -34,14 +34,19 @@ import type { ReportDefinitionFilter } from './definition.schema.js';
 
 export const BUILDER_ROW_LIMITS = Object.freeze({ defaultLimit: 500, maxLimit: 5001 });
 
+/** Só na exportação: até 50.001 linhas numa leitura (o teto do arquivo é 50.000; a linha a mais mostra que passou). */
+export const BUILDER_EXPORT_MAX_LIMIT = 50_001;
+
 /** Período máximo do construtor quando a consulta é mensal ou sem dimensão de dia (meses do calendário). */
 export const BUILDER_MAX_MONTHS = 24;
 
 export interface CompileOptions {
   /** Período a usar no lugar do da definição (ex.: o período anterior da comparação, calculado pelo executor). */
   period?: Period;
-  /** Linhas por página (padrão 500, até 5.001). */
+  /** Linhas por página (padrão 500, até 5.001; na exportação, até 50.001). */
   limit?: number;
+  /** Leitura da exportação: libera o teto `BUILDER_EXPORT_MAX_LIMIT`. */
+  forExport?: boolean;
   offset?: number;
 }
 
@@ -262,7 +267,8 @@ function periodCondition(dataset: Dataset, scope: DatasetScope, period: Period):
 function pageOf(options: CompileOptions | undefined): { limit: number; offset: number } {
   const limit = options?.limit ?? BUILDER_ROW_LIMITS.defaultLimit;
   const offset = options?.offset ?? 0;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > BUILDER_ROW_LIMITS.maxLimit || !Number.isSafeInteger(offset) || offset < 0) {
+  const maxLimit = options?.forExport === true ? BUILDER_EXPORT_MAX_LIMIT : BUILDER_ROW_LIMITS.maxLimit;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxLimit || !Number.isSafeInteger(offset) || offset < 0) {
     throw new ReportBuilderError('REPORT_PAGE_INVALID', { limit: Number.isFinite(limit) ? limit : null, offset: Number.isFinite(offset) ? offset : null });
   }
   return { limit, offset };
@@ -339,7 +345,7 @@ export function compileDefinition(dataset: Dataset, definition: unknown, scope: 
     ...measures.map((measure) => sql`${aggregateSql(measure)} AS ${sql.identifier(measure.key)}`),
   ], sql`, `);
   const where = sql.join([
-    dataset.base(scope),
+    dataset.base(scope, period),
     sql`(${periodCondition(dataset, scope, period)})`,
     ...filterValues.map(({ filter, value }) => sql`(${filter.sql(value, scope)})`),
   ], sql` AND `);

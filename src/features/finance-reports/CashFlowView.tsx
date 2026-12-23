@@ -9,6 +9,8 @@ import { useScreenState } from "@/components/ds/useScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { RestrictedNote } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { useBankAccounts } from "@/features/banking/hooks";
 import { cn } from "@/lib/utils";
 
@@ -73,7 +75,11 @@ function exportCsv(report: CashFlowReport) {
  */
 export function CashFlowView() {
   const today = useCompanyToday();
-  const accounts = useBankAccounts();
+  const { can, status: accessStatus } = useAccess();
+  const canAccounts = can("bank_accounts");
+  // A rota do fluxo aceita qualquer um dos três; sem nenhum, a tela explica e não pede (FIX-J2).
+  const canSeeFlow = canAccounts || can("finance_receivables") || can("finance_payables");
+  const accounts = useBankAccounts(canAccounts);
   const tableId = useId();
   const [granularity, setGranularity] = useState<CashGranularity>("mes");
   const [custom, setCustom] = useState<Partial<Record<CashGranularity, Range>>>({});
@@ -84,7 +90,7 @@ export function CashFlowView() {
 
   const range: Range | null = custom[granularity] ?? (today.data ? defaultRange(granularity, today.data) : null);
   const valid = range !== null && (granularity === "mes" ? MONTH_RE : DAY_RE).test(range.from) && (granularity === "mes" ? MONTH_RE : DAY_RE).test(range.to);
-  const params: CashFlowParams | null = range && valid
+  const params: CashFlowParams | null = canSeeFlow && range && valid
     ? { from: range.from, to: range.to, granularity, ...(picked && picked.length > 0 ? { bankAccountIds: picked } : {}) }
     : null;
 
@@ -109,7 +115,9 @@ export function CashFlowView() {
   const showFiltersHint = range !== null && !valid;
 
   let content;
-  if (today.isPending || (params !== null && kind === "loading")) {
+  if (!canSeeFlow && accessStatus !== "loading") {
+    content = <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil não vê o fluxo de caixa. Peça acesso a quem administra a empresa." />;
+  } else if (today.isPending || (params !== null && kind === "loading")) {
     content = (
       <div role="status" aria-busy="true" aria-label="Carregando o fluxo de caixa" className="space-y-3">
         <span className="sr-only">Carregando o fluxo de caixa…</span>
@@ -244,6 +252,7 @@ export function CashFlowView() {
             </div>
           </details>
         ) : null}
+        {canSeeFlow && !canAccounts ? <RestrictedNote what="você não vê as contas bancárias, então não dá para filtrar por conta" className="col-span-2 sm:max-w-xs" /> : null}
         <Button type="button" variant="outline" className="col-span-2 sm:col-auto sm:ml-auto" disabled={!report || report.rows.length === 0} onClick={() => report && exportCsv(report)}>
           <Download aria-hidden="true" />
           Exportar CSV

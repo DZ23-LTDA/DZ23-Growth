@@ -71,14 +71,14 @@ async function run(query: Record<string, unknown>, count = VENDAS) {
 describe('FIX-F6-W3: vendas por canal — leitura do caixa sem repetição', () => {
   it('por cliente: 40 vendas do caixa do MESMO cliente leem o nome dele uma vez só (antes: 40 consultas)', async () => {
     const { result, reads } = await run({ agruparPor: 'cliente', canal: 'pdv' });
-    expect(result.rows).toEqual([{ chave: `pdv:${CLIENTE}`, rotulo: 'Cliente SINTETICO', canal: 'pdv', vendas: VENDAS, faturamentoCents: VENDAS * 1000 }]);
+    expect(result.rows).toEqual([{ chave: `pdv:${CLIENTE}`, rotulo: 'Cliente SINTETICO', canal: 'pdv', vendas: VENDAS, faturamentoCents: VENDAS * 1000, devolucoesCents: 0, faturamentoLiquidoCents: VENDAS * 1000 }]);
     expect(result.totals.faturamentoCents).toBe(VENDAS * 1000);
     expect(reads.parties).toBe(1);
   });
 
   it('a lista de itens do caixa é percorrida uma vez (não N vendas × M itens)', async () => {
     const { result, reads } = await run({ agruparPor: 'dia', canal: 'pdv' });
-    expect(result.rows).toEqual([{ chave: '2026-12-06', rotulo: '06/12/2026', canal: 'pdv', vendas: VENDAS, faturamentoCents: VENDAS * 1000 }]);
+    expect(result.rows).toEqual([{ chave: '2026-12-06', rotulo: '06/12/2026', canal: 'pdv', vendas: VENDAS, faturamentoCents: VENDAS * 1000, devolucoesCents: 0, faturamentoLiquidoCents: VENDAS * 1000 }]);
     // Antes: 40 × 40 = 1600 leituras só no filtro (1840 no total). O serviço do caixa (F5-R1) lê de novo cada item da
     // própria venda um número FIXO de vezes; o que importa é crescer em linha reta: o dobro de vendas, o dobro de leituras.
     expect(reads.saleIdOfItems).toBeLessThanOrEqual(10 * VENDAS);

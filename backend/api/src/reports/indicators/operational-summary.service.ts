@@ -8,6 +8,7 @@ import { salesListScope } from '../../sales/sales-access.js';
 import { OPERATIONAL_METRICS } from '../catalog/metrics/operacional.metrics.js';
 import { ReportEngineError } from '../engine/report-envelope.js';
 import { reportOwnOnly } from '../engine/report-scope.js';
+import { restrictedNames } from '../restricted-names.js';
 
 import type { MetricBasis } from '../../../../shared/src/report-metric.types.js';
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
@@ -342,7 +343,7 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
   }
   const limitations = [...GENERAL_LIMITATIONS];
   if (partial) limitations.push('Parcial pelo seu acesso: parte dos registros ficou de fora ("só os seus", centro de custo, conta bancária ou unidade).');
-  if (restricted.length > 0) limitations.push(`Sem acesso para ver: ${restricted.join(', ')}.`);
+  if (restricted.length > 0) limitations.push(`Sem acesso para ver: ${restrictedNames(restricted)}.`);
 
   return {
     period: { from: period.from, to: period.to }, allTime, timeZone: ctx.timeZone, today: ctx.today, blocks, restricted, partial,

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { renderWithClient, restoreViewport, setViewport } from "@/features/catalog/test-utils";
 import { ApiError } from "@/lib/http/ApiError";
+import { fakeAccess } from "@/test/access";
 import { expectNoAxeViolations } from "@/test/axe";
 import { preencher } from "@/test/preencher";
 
@@ -33,13 +34,14 @@ vi.mock("@/features/catalog/api", async (original) => ({
   ...(await original<typeof import("@/features/catalog/api")>()),
   listCatalogItems: mocks.items,
 }));
+vi.mock("@/features/access/useAccess", () => ({ useAccess: () => fakeAccess() }));
 vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { id: "empresa-a" } } }) }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 
 const ARROZ = { id: "11111111-1111-4111-8111-111111111111", type: "produto", format: "simples", name: "Arroz 5 kg", sku: "ARZ", unit: "UN", salePriceCents: 2990, fiscal: {}, variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "" };
 
 function summary(over: Partial<PriceListSummary>): PriceListSummary {
-  return { id: "l1", name: "Atacado", kind: "percentual", adjustmentBp: -1000, appliesTo: "todos", active: true, itemCount: 0, createdAt: "", updatedAt: "", ...over };
+  return { id: "l1", name: "Atacado", kind: "percentual", adjustmentBp: -1000, appliesTo: "todos", active: true, itemCount: 0, createdAt: "", updatedAt: "", version: "v1", ...over };
 }
 
 beforeEach(() => {
@@ -123,8 +125,7 @@ describe("PriceListsPanel (F2-G4)", () => {
   });
 
   it("edita tabela fixa: carrega os itens, salva os dados e troca os itens em lote", async () => {
-    mocks.get.mockResolvedValue({ id: "l2", name: "Revenda", kind: "fixa", appliesTo: "produtos", active: false, items: [{ itemId: ARROZ.id, priceCents: 2500 }] });
-    mocks.update.mockResolvedValue({ id: "l2" });
+    mocks.get.mockResolvedValue({ id: "l2", name: "Revenda", kind: "fixa", appliesTo: "produtos", active: false, version: "v1", items: [{ itemId: ARROZ.id, priceCents: 2500 }] });
     mocks.replace.mockResolvedValue({ id: "l2" });
     const user = userEvent.setup();
     renderWithClient(<PriceListsPanel canEdit />);
@@ -135,8 +136,69 @@ describe("PriceListsPanel (F2-G4)", () => {
     expect(preco).toHaveValue("25,00");
     await preencher(user, preco, "26");
     await user.click(within(painel).getByRole("button", { name: "Salvar" }));
-    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("l2", [{ itemId: ARROZ.id, priceCents: 2600 }]));
-    expect(mocks.update).toHaveBeenCalledWith("l2", { name: "Revenda", kind: "fixa", appliesTo: "produtos", active: false, adjustmentBp: null, validFrom: null, validTo: null });
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("l2", [{ itemId: ARROZ.id, priceCents: 2600 }], "v1"));
+    // FIX-REV-E: os dados da tabela não mudaram, então não vão.
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  describe("tela velha (FIX-REV-E)", () => {
+    const FEIJAO = "22222222-2222-4222-8222-222222222222";
+    const OPENED = { id: "l2", name: "Revenda", kind: "fixa", appliesTo: "produtos", active: false, version: "v1", items: [{ itemId: ARROZ.id, priceCents: 2500 }, { itemId: FEIJAO, priceCents: 900 }] };
+    const CURRENT = { ...OPENED, version: "v2", items: [{ itemId: ARROZ.id, priceCents: 2750 }, { itemId: FEIJAO, priceCents: 990 }] };
+    const conflict = () => new ApiError({ code: "conflict", httpStatus: 409, message: "Esta tabela mudou depois que você abriu a tela. Nada foi gravado.", details: { serverCode: "PRICE_LIST_CHANGED" } });
+
+    async function openAndType(user: ReturnType<typeof userEvent.setup>) {
+      renderWithClient(<PriceListsPanel canEdit />);
+      await user.click(within(await screen.findByRole("table", { name: "Tabelas de preço" })).getByRole("button", { name: "Editar Revenda" }));
+      const painel = await screen.findByRole("dialog", { name: "Editar Revenda" });
+      await preencher(user, await within(painel).findByLabelText("Preço de Arroz 5 kg"), "26");
+      return painel;
+    }
+
+    it("409: mostra os dois preços, guarda o digitado e, ao confirmar, não apaga o preço que a outra pessoa pôs em outro item", async () => {
+      mocks.get.mockResolvedValueOnce(OPENED).mockResolvedValue(CURRENT);
+      mocks.replace.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({ ...CURRENT, version: "v3" });
+      const user = userEvent.setup();
+      const painel = await openAndType(user);
+      await user.click(within(painel).getByRole("button", { name: "Salvar" }));
+      const aviso = await within(painel).findByRole("alert");
+      expect(aviso).toHaveTextContent("Esta tabela mudou depois que você abriu a tela.");
+      const lista = within(aviso).getByRole("list", { name: "O que está diferente" });
+      expect(within(lista).getAllByRole("listitem")).toHaveLength(1);
+      expect(lista).toHaveTextContent(/Arroz 5 kg\. Agora: R\$\s27,50\. Você digitou: R\$\s26,00\./u);
+      expect(within(painel).getByLabelText("Preço de Arroz 5 kg")).toHaveValue("26");
+      await expectNoAxeViolations(painel);
+      await user.click(within(aviso).getByRole("button", { name: "Salvar com o que eu digitei" }));
+      await waitFor(() => expect(mocks.replace).toHaveBeenLastCalledWith("l2", [{ itemId: ARROZ.id, priceCents: 2600 }, { itemId: FEIJAO, priceCents: 990 }], "v2"));
+    });
+
+    it("Ficar com o atual recomeça da tabela de agora, sem gravar", async () => {
+      mocks.get.mockResolvedValueOnce(OPENED).mockResolvedValue(CURRENT);
+      mocks.replace.mockRejectedValueOnce(conflict());
+      const user = userEvent.setup();
+      const painel = await openAndType(user);
+      await user.click(within(painel).getByRole("button", { name: "Salvar" }));
+      await user.click(await within(painel).findByRole("button", { name: "Ficar com o atual" }));
+      await waitFor(() => expect(within(screen.getByRole("dialog")).getByLabelText("Preço de Arroz 5 kg")).toHaveValue("27,50"));
+      expect(mocks.replace).toHaveBeenCalledTimes(1);
+    });
+
+    it("mudou nome e preço: o segundo pedido usa a versão que o primeiro devolveu; se ele falha, salvar de novo parte dela", async () => {
+      mocks.get.mockResolvedValue(OPENED);
+      mocks.update.mockResolvedValueOnce({ ...OPENED, name: "Revenda B", version: "v2" }).mockResolvedValueOnce({ ...OPENED, name: "Revenda B", version: "v3" });
+      mocks.replace.mockRejectedValueOnce(new ApiError({ code: "network", message: "Sem conexão." })).mockResolvedValueOnce({ ...OPENED, version: "v4" });
+      const user = userEvent.setup();
+      const painel = await openAndType(user);
+      await preencher(user, within(painel).getByLabelText("Nome"), "Revenda B");
+      await user.click(within(painel).getByRole("button", { name: "Salvar" }));
+      expect(await within(painel).findByRole("alert")).toHaveTextContent("Sem conexão com o servidor.");
+      expect(mocks.update).toHaveBeenLastCalledWith("l2", { name: "Revenda B", version: "v1" });
+      expect(mocks.replace.mock.calls[0]![2]).toBe("v2");
+      await user.click(within(painel).getByRole("button", { name: "Salvar" }));
+      await waitFor(() => expect(mocks.replace).toHaveBeenCalledTimes(2));
+      expect(mocks.update).toHaveBeenLastCalledWith("l2", { name: "Revenda B", version: "v2" });
+      expect(mocks.replace.mock.calls[1]![2]).toBe("v3");
+    });
   });
 
   it("nome repetido (409) aparece no campo Nome", async () => {

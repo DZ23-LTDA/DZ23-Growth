@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 
 import { businessToday } from '../../../shared/src/business-date.js';
-import { MoneyError } from '../../../shared/src/money.js';
+import { MoneyError, formatBRL } from '../../../shared/src/money.js';
 import { RecurrenceError, adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../companies/business-time-zone.js';
+import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
 import { TenantIndexRatesReader } from '../integrations/index-rates/index-rates.repository.js';
 import { accumulatePercents, lastMonths } from '../integrations/index-rates/index-rate.port.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
@@ -16,7 +17,7 @@ import { DocumentSequenceError, DocumentSequenceService } from '../sequences/doc
 import { applyAccumulatedPercent } from './adjustment.js';
 import { isUuid } from './contracts-validation.js';
 import { DrizzleContractsRepository } from './contracts.repository.js';
-import { ContractError } from './contracts.types.js';
+import { ContractError, RECURRING_BILLING_ACTOR } from './contracts.types.js';
 import { InMemoryContractsRepository } from './in-memory-contracts.repository.js';
 
 import type { ContractAdjustment, ContractEnd } from '../../../shared/src/recurrence.js';
@@ -76,6 +77,7 @@ export type ContractApiErrorCode =
   | 'CONTRACT_FIELD_LOCKED'
   | 'CONTRACT_ENDED'
   | 'CONTRACT_CHANGED'
+  | 'CONTRACT_VERSION_REQUIRED'
   | 'CONTRACT_PATCH_EMPTY'
   | 'SEQUENCE_CANNOT_GO_BACK'
   | 'SEQUENCE_INVALID_VALUE'
@@ -118,12 +120,35 @@ const MESSAGES = {
   CONTRACT_END_REACHED: 'O fim deste contrato já passou: não há próxima cobrança para retomar. Encerre o contrato ou ajuste o fim enquanto estiver em rascunho.',
   CONTRACT_FIELD_LOCKED: 'Depois de ativado, pessoa, frequência, dia de vencimento, início e fim do contrato não mudam (o fim muda por "Encerrar"). Para outro calendário, encerre e crie um contrato novo.',
   CONTRACT_ENDED: 'Contrato encerrado não muda. Crie um contrato novo se precisar voltar a cobrar.',
-  CONTRACT_CHANGED: 'O contrato mudou enquanto você salvava (outra pessoa alterou a situação). Atualize a tela e tente de novo.',
+  CONTRACT_VERSION_REQUIRED: 'Para mudar itens, preço, desconto ou o percentual do reajuste, envie a versão que você leu (os campos listados em details.fields; ela vem em "version" ao abrir o contrato e os reajustes). '
+    + 'Sem ela, a mudança poderia apagar um reajuste já aplicado. Abra o contrato de novo e refaça a mudança.',
   CONTRACT_PATCH_EMPTY: 'Nada para alterar: envie ao menos um campo.',
 } as const;
 
 function apiError(statusCode: number, code: keyof typeof MESSAGES, details: Record<string, unknown> = {}): ContractApiError {
   return new ContractApiError(statusCode, code, MESSAGES[code], details);
+}
+
+/** FIX-REV-D: valor, desconto e percentual só mudam com a versão lida (400 com os campos que faltam). */
+export function requireVersions(versions: Record<string, string | undefined>): void {
+  const fields = Object.keys(versions).filter((key) => versions[key] === undefined);
+  if (fields.length > 0) throw apiError(400, 'CONTRACT_VERSION_REQUIRED', { fields });
+}
+
+const STATUS_LABELS: Record<ContractStatus, string> = { rascunho: 'em rascunho', ativo: 'ativo', suspenso: 'suspenso', encerrado: 'encerrado' };
+
+/**
+ * FIX-REV-D: 409 de quem salva sobre um contrato que já andou: quem mexeu, como ele está agora e o que fazer. `current` vai em
+ * `details` para a tela pôr o valor atual ao lado do que a pessoa digitou. Só chamar depois de `authorize`.
+ */
+export function contractChanged(current: RecurringContract, actorId: string): ContractApiError {
+  const amountCents = contractAmountCents(current);
+  const { changedBy, who } = whoChanged(current.updatedBy, actorId, { robot: { actor: RECURRING_BILLING_ACTOR, code: 'cobranca_automatica', name: 'a cobrança automática' } });
+  const next = current.nextBillingDate ? ` e a próxima cobrança é em ${current.nextBillingDate.split('-').reverse().join('/')}` : '';
+  return new ContractApiError(409, 'CONTRACT_CHANGED',
+    `Este contrato mudou depois que você abriu a tela (${who}). Agora ele está ${STATUS_LABELS[current.status]}, cada cobrança vale ${formatBRL(amountCents)}${next}. `
+      + NOTHING_SAVED,
+    { changedBy, current: { version: current.version, status: current.status, amountCents, nextBillingDate: current.nextBillingDate ?? null } });
 }
 
 export function contractNotFound(): ContractApiError {
@@ -298,8 +323,11 @@ export interface ContractCreateCommand {
 
 type Clearable = 'salespersonId' | 'financeCategoryId' | 'costCenterId' | 'bankAccountId' | 'notes' | 'terms';
 
-/** Alteração: campo ausente mantém; `null` limpa (opcionais); `adjustment: null` = sem reajuste. */
-export type ContractPatchCommand =
+/** FIX-REV-D: a versão do contrato que quem pede leu; se ele andou desde então, 409. */
+export interface ContractVersion { version?: string }
+
+/** Alteração: campo ausente mantém; `null` limpa (opcionais); `adjustment: null` = sem reajuste. `version` não é campo do contrato. */
+export type ContractPatchCommand = ContractVersion &
   Partial<Pick<ContractCreateCommand, 'partyId' | 'items' | 'discount'>>
   & { billing?: Partial<Omit<ContractBillingCommand, 'dayOfMonth'>> & { dayOfMonth?: number | null } }
   & { adjustment?: ContractAdjustment }
@@ -468,20 +496,24 @@ export class ContractsService<Tx = unknown> {
   }
 
   async update(context: ContractsContext, id: string, command: ContractPatchCommand): Promise<ContractWithAmount> {
-    const fields = Object.keys(command).filter((key) => (command as Record<string, unknown>)[key] !== undefined);
+    const fields = Object.keys(command).filter((key) => key !== 'version' && (command as Record<string, unknown>)[key] !== undefined);
     if (fields.length === 0) throw apiError(400, 'CONTRACT_PATCH_EMPTY');
     const { scope, actorId } = context;
     try {
       const seen = await this.requireContract(scope, id);
       context.authorize(seen.ownerId, 'edit');
+      if (command.items !== undefined || command.discount !== undefined) requireVersions({ version: command.version });
+      assertVersion(seen, command.version, actorId);
       assertEditable(seen, command);
       const patch = await this.preparePatch(scope, seen, command);
       return await this.store.transaction(scope, async (tx) => {
         const { before, after } = await this.store.repository.update(tx, scope, seen.id, patch, actorId);
-        // FIX-F6-RISCO: a cobrança nova foi montada sobre a cobrança lida fora da trava; se ela mudou, a outra mudança se perderia.
-        if (before.status !== seen.status || (command.billing !== undefined && before.updatedAt !== seen.updatedAt)) throw apiError(409, 'CONTRACT_CHANGED');
-        assertEditable(before, command);
+        // FIX-F6-RISCO e FIX-REV-C: a edição foi montada sobre o contrato lido fora da trava. Se ele andou desde então (reajuste ou
+        // cobrança do robô, outra pessoa), gravar apagaria a outra mudança, inclusive o preço já reajustado. Vale para todo campo.
+        // A versão pedida já foi conferida contra `seen`; aqui `seen` é conferido contra a linha travada.
         context.authorize(before.ownerId, 'edit');
+        assertVersion(before, seen.version, actorId);
+        assertEditable(before, command);
         const previous = this.withAmount(before);
         const result = this.withAmount(after);
         const valueChanged = command.items !== undefined || command.discount !== undefined;
@@ -506,11 +538,12 @@ export class ContractsService<Tx = unknown> {
     }
   }
 
-  async activate(context: ContractsContext, id: string): Promise<ContractWithAmount> {
+  async activate(context: ContractsContext, id: string, input: ContractVersion = {}): Promise<ContractWithAmount> {
     const { scope } = context;
     try {
       const seen = await this.requireContract(scope, id);
       context.authorize(seen.ownerId, 'edit');
+      assertVersion(seen, input.version, context.actorId);
       if (seen.status !== 'rascunho') throw invalidTransition();
       if (seen.items.length === 0) throw apiError(422, 'CONTRACT_ITEMS_REQUIRED');
       const dayOfMonth = seen.billing.dayOfMonth;
@@ -529,11 +562,12 @@ export class ContractsService<Tx = unknown> {
     }
   }
 
-  async suspend(context: ContractsContext, id: string): Promise<ContractWithAmount> {
+  async suspend(context: ContractsContext, id: string, input: ContractVersion = {}): Promise<ContractWithAmount> {
     const { scope } = context;
     try {
       const seen = await this.requireContract(scope, id);
       context.authorize(seen.ownerId, 'edit');
+      assertVersion(seen, input.version, context.actorId);
       if (seen.status !== 'ativo') throw invalidTransition();
       return await this.transition(context, seen, 'suspenso', 'contract.suspend', 'suspenso', {
         status: 'suspenso', suspendedAt: this.now().toISOString(),
@@ -544,11 +578,12 @@ export class ContractsService<Tx = unknown> {
   }
 
   /** Retoma sem cobrar o período suspenso: a próxima cobrança é a primeira a partir de hoje. */
-  async resume(context: ContractsContext, id: string): Promise<ContractWithAmount> {
+  async resume(context: ContractsContext, id: string, input: ContractVersion = {}): Promise<ContractWithAmount> {
     const { scope } = context;
     try {
       const seen = await this.requireContract(scope, id);
       context.authorize(seen.ownerId, 'edit');
+      assertVersion(seen, input.version, context.actorId);
       if (seen.status !== 'suspenso') throw invalidTransition();
       const today = await this.today(scope);
       const pending = seen.nextBillingDate ?? seen.billing.startDate;
@@ -567,11 +602,12 @@ export class ContractsService<Tx = unknown> {
    * Encerra na data. Data até hoje: encerrado já. Data futura: o fim vira "até a data" (se encurtar
    * o contrato) e as cobranças seguem até lá; sem cobrança restante, encerra já com essa data.
    */
-  async end(context: ContractsContext, id: string, input: { date: string }): Promise<ContractWithAmount> {
+  async end(context: ContractsContext, id: string, input: ContractVersion & { date: string }): Promise<ContractWithAmount> {
     const { scope } = context;
     try {
       const seen = await this.requireContract(scope, id);
       context.authorize(seen.ownerId, 'edit');
+      assertVersion(seen, input.version, context.actorId);
       if (seen.status !== 'ativo' && seen.status !== 'suspenso') throw invalidTransition();
       const date = input.date;
       competenceOf(date); // data inexistente → 422
@@ -663,13 +699,18 @@ export class ContractsService<Tx = unknown> {
     return entries;
   }
 
-  /** Grava a mudança de situação na transação, reconferindo a situação com a linha travada. */
+  /**
+   * Grava a mudança de situação na transação, reconferindo o contrato com a linha travada. FIX-REV-C 1B-2: a mudança é
+   * calculada sobre o contrato lido fora da trava; se ele andou desde então (o gerador cobrou, alguém editou), gravar
+   * voltaria a próxima data para uma competência já cobrada. Recusa com 409; nada fica gravado.
+   */
   private async transition(context: ContractsContext, seen: RecurringContract, to: ContractStatus, action: string, label: string, patch: ContractPatch): Promise<ContractWithAmount> {
     const { scope, actorId } = context;
     return this.store.transaction(scope, async (tx) => {
       const { before, after } = await this.store.repository.update(tx, scope, seen.id, patch, actorId);
-      if (before.status !== seen.status) throw before.status === to ? invalidTransition() : apiError(409, 'CONTRACT_CHANGED');
       context.authorize(before.ownerId, 'edit');
+      if (before.status !== seen.status && before.status === to) throw invalidTransition();
+      assertVersion(before, seen.version, actorId);
       const result = this.withAmount(after);
       await context.audit({
         action,
@@ -763,6 +804,11 @@ export class ContractsService<Tx = unknown> {
 /* ------------------------------------------------------------------------------------------------
  * Regras auxiliares
  * ---------------------------------------------------------------------------------------------- */
+
+/** 409 quando o contrato já não é o da versão lida (por igualdade; sem versão, nada a conferir). */
+export function assertVersion(current: RecurringContract, version: string | undefined, actorId: string): void {
+  if (version !== undefined && current.version !== version) throw contractChanged(current, actorId);
+}
 
 /** Encerrado não muda; ativo/suspenso não muda pessoa nem calendário (só por "Encerrar"). */
 function assertEditable(contract: RecurringContract, command: ContractPatchCommand): void {

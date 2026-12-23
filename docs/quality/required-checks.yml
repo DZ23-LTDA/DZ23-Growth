@@ -46,20 +46,25 @@ checks:
     ci_yml_lines: "81-131"
 
   - job_id: postgres-integration
-    check_name: "PostgreSQL tenant integration"
+    check_names: ["PostgreSQL tenant integration (1/3)", "PostgreSQL tenant integration (2/3)", "PostgreSQL tenant integration (3/3)"]
     required: true
     steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "SQL: niche-onboarding, access-profiles-rls",
-            "vitest: lista explícita de *.integration.test.ts (ci.yml:216), inclui as 30 integrações da F3"]
+            "vitest: lista explícita de *.integration.test.ts (ci.yml:216), dividida em três partes por --shard (R-CI-01)"]
     ci_yml_lines: "133-230"
     gap: >-
-      A lista é manual (junção do coordenador): integração nova fora da lista não roda. Não há ciclo
-      up -> down -> up (ver docs/database/plano-downs-f0.md, DW-02).
+      A lista é manual: integração nova fora dela reprova em backend/tests/postgres-integration-ci-contract.test.ts. Os dois testes de
+      volume dos relatórios (f6-desempenho-relatorios e f6-planos-de-execucao) são pulados aqui (falta REPORTS_VOLUME_TEST).
 
   - job_id: postgres-isolation-matrix
     check_name: "PostgreSQL tenant isolation matrix"
     required: true
     steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "vitest: tests/f6-isolamento-inquilino.integration.test.ts"]
     note: "R-F6-51: matriz de acesso e isolamento dos relatórios (8 a 13 min), fora do job das integrações para não estourar o tempo dele."
+
+  - job_id: postgres-report-plans
+    check_name: "PostgreSQL report plans with volume"
+    required: false
+    reason: "F6-H2: planos de execução com quatro empresas de volume sintético; só a pedido (gh workflow run ci.yml -f report_volume=true)."
 
   - job_id: first-use
     check_name: "First use end to end (real sign-up and login)"
@@ -117,7 +122,9 @@ proposed_branch_protection_main:
       - "frontend"
       - "Playwright responsive onboarding contracts"
       - "backend"
-      - "PostgreSQL tenant integration"
+      - "PostgreSQL tenant integration (1/3)"
+      - "PostgreSQL tenant integration (2/3)"
+      - "PostgreSQL tenant integration (3/3)"
       - "PostgreSQL tenant isolation matrix"
       - "First use end to end (real sign-up and login)"
       - "CodeQL (JavaScript/TypeScript)"

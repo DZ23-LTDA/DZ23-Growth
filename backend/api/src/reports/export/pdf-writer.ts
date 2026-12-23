@@ -18,7 +18,8 @@ import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 
 import { extraReportTotal } from '../../../../shared/src/report-totals.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
-import { bpToPercentString, centsToDecimalString, dateToBrString, normalizeCell, qtyMilliToDecimalString, ReportExportError } from './cells.js';
+import { restrictedNames } from '../restricted-names.js';
+import { bpToPercentString, centsToDecimalString, dateToBrString, localInstant, normalizeCell, qtyMilliToDecimalString, ReportExportError } from './cells.js';
 
 import type { PDFFont } from 'pdf-lib';
 import type { MetricUnit } from '../../../../shared/src/report-metric.types.js';
@@ -150,14 +151,6 @@ function totalsOf(doc: ExportDocument, totals: Readonly<Record<string, number | 
   });
 }
 
-/** "2026-12-21T15:00:00.000Z" → "21/12/2026 12:00" no fuso da empresa. */
-function localInstant(iso: string, timeZone: string): string {
-  const parts = new Map(new Intl.DateTimeFormat('pt-BR', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  }).formatToParts(new Date(iso)).map((part) => [part.type, part.value]));
-  return `${parts.get('day')!}/${parts.get('month')!}/${parts.get('year')!} ${parts.get('hour')!}:${parts.get('minute')!}`;
-}
-
 /** "Compras" → "Relatório de compras". DRE, sigla no começo ("CMV") e relatório personalizado ficam com o próprio título. */
 function pdfTitle(doc: ExportDocument): string {
   if (doc.reportKey === 'personalizado' || doc.reportKey === 'dre_gerencial' || !/^\p{Lu}\p{Ll}/u.test(doc.title)) return doc.title;
@@ -177,7 +170,7 @@ export function pdfInputOf(
       company ? `${period} · Empresa: ${company}` : period,
       `Gerado em ${localInstant(doc.generatedAt, doc.timeZone)}; dados até ${localInstant(doc.dataAsOf, doc.timeZone)} (fuso da empresa: ${doc.timeZone})`,
       ...(doc.partial ? ['Parcial pelo seu acesso: parte dos dados não aparece para o seu perfil.'] : []),
-      ...(doc.restricted.length > 0 ? [`Sem acesso pelo seu perfil: ${doc.restricted.map((key) => METRICS.get(key)?.label ?? key).join(', ')}.`] : []),
+      ...(doc.restricted.length > 0 ? [`Sem acesso pelo seu perfil: ${restrictedNames(doc.restricted)}.`] : []),
     ],
     columns: doc.columns,
     rows: doc.rows,

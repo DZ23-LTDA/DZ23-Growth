@@ -86,6 +86,10 @@ export interface CatalogItem {
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
+  /** FIX-REV-E: a versão lida (`updated_at` com os microssegundos do banco); volta em `version` ao mudar preço ou custo. */
+  version: string;
+  /** Quem gravou por último (para dizer quem mudou no 409). */
+  updatedBy?: string;
 }
 
 export interface CatalogVariantInput {

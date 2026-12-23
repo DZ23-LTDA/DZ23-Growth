@@ -2,21 +2,21 @@ import { randomUUID } from 'node:crypto';
 
 import { z } from 'zod';
 
-import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { AuditWriteError } from '../../audit-trail/audit-writer.js';
-import { assertReportsTouch, reportsActionAllowed, reportsActsOnAnyOwner, reportsTouchAllowed } from '../builder/definitions.service.js';
+import { assertReportsTouch, reportsActionAllowed, reportsActsOnAnyOwner, reportsTouchAllowed, unstorableTextPath } from '../builder/definitions.service.js';
 import { MAX_REPORT_PAGE_SIZE, ReportEngineError, pageWindow, parsePageRequest, resolveBaseFilters } from '../engine/index.js';
 import { EXPORT_MAX_FILTERS_BYTES, canonicalJson, sha256Hex } from '../export/export-files.js';
 import { ReportExportServiceError } from '../export/export.service.js';
 import { nextOccurrences } from './occurrences.js';
+import { resolveScheduleSource, scheduleReachReader } from './recipient-reach.js';
 
-import type { AccessDecision } from '../../access-control/access-policy.js';
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/audit-trail.service.js';
 import type { AnyLibraryReport, ReportScope } from '../engine/index.js';
-import type { DefinitionExportResolver, ExportAuditContext, ExportContext, ExportSourceRef } from '../export/export.service.js';
+import type { ExportAuditContext, ExportContext, ExportSourceRef, RequesterAccessResolver } from '../export/export.service.js';
 import type { ScheduleFrequency } from './occurrences.js';
+import type { ScheduleReach, ScheduleSourceDeps } from './recipient-reach.js';
 import type {
   CompanyScope, DeliveryStatus, ReportScheduleBackend, ScheduleEventKind, ScheduleMember, ScheduleSource, ScheduleStatus, StoredDelivery, StoredSchedule,
 } from './schedule.repository.js';
@@ -86,25 +86,9 @@ export type SuspensionReason = keyof typeof SUSPENSION_MESSAGES;
  * Fonte e autorização (também usadas pela rotina)
  * ---------------------------------------------------------------------------------------------- */
 
-export interface ScheduleSourceDeps {
-  reports: readonly AnyLibraryReport[];
-  /** Relatório personalizado (o resolvedor da D1). Sem ele, todo personalizado é inexistente. */
-  definitions?: DefinitionExportResolver;
-}
-
-/** O relatório da fonte como a pessoa de `scope` o enxerga, com a decisão de acesso dela; inexistente ou arquivado → `null`. */
-export async function resolveScheduleSource(deps: ScheduleSourceDeps, scope: ReportScope, ref: ExportSourceRef): Promise<{ report: AnyLibraryReport; source: ScheduleSource; access: AccessDecision } | null> {
-  if (ref.kind === 'biblioteca') {
-    const report = deps.reports.find((candidate) => candidate.key === ref.reportKey);
-    return report ? { report, source: { kind: 'biblioteca', reportKey: report.key }, access: report.access(scope.actorId, scope.access) } : null;
-  }
-  const found = await deps.definitions?.(scope, ref.definitionId, ref.definitionVersion);
-  if (!found) return null;
-  return {
-    report: found.report, source: { kind: 'personalizado', definitionId: ref.definitionId, definitionVersion: found.definitionVersion },
-    access: found.report.access(scope.actorId, scope.access),
-  };
-}
+/** A fonte vista por uma pessoa mora em `recipient-reach.ts`, junto da regra de quem recebe. */
+export { canViewReports, resolveScheduleSource } from './recipient-reach.js';
+export type { ScheduleSourceDeps } from './recipient-reach.js';
 
 /** O que a autorização cobre. A rotina recalcula antes de enviar: linha diferente da autorizada não envia. */
 export function scheduleAuthorizationHash(row: StoredSchedule): string {
@@ -161,6 +145,8 @@ const editBody = z.strictObject({
 const authorizeBody = z.strictObject({ previewHash: z.string().regex(/^[0-9a-f]{64}$/u) });
 
 function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
+  const bad = unstorableTextPath(raw);
+  if (bad !== null) throw new ReportScheduleServiceError('REPORT_SCHEDULE_REQUEST_INVALID', { issues: [{ path: bad.join('.').slice(0, 80), code: 'invalid_text' }] });
   const parsed = schema.safeParse(raw ?? {});
   if (parsed.success) return parsed.data;
   // Só caminho e código: o texto recebido não volta na resposta.
@@ -228,7 +214,10 @@ export interface AuthorizationSummary {
   formato: string;
   frequencia: { tipo: ScheduleFrequency; diaSemana: number | null; diaMes: number | null; hora: string; fuso: string };
   proximasOcorrencias: Array<{ key: string; at: string }>;
-  destinatarios: Array<{ userId: string; name: string | null; temEmail: boolean }>;
+  /** `semAcesso` (FIX-REV-B, B7): com o acesso de agora, esta pessoa não receberia. Ausente = o servidor não conferiu. */
+  destinatarios: Array<{ userId: string; name: string | null; temEmail: boolean; semAcesso?: boolean }>;
+  /** Quantos destinatários não receberiam por falta de acesso, com o que fazer; `null` = todos têm acesso. Fora do hash. */
+  semAcesso?: { quantidade: number; mensagem: string } | null;
   aviso: string;
 }
 
@@ -236,6 +225,21 @@ const deliveryView = (row: StoredDelivery): ReportDeliveryView => ({
   id: row.id, scheduleVersion: row.scheduleVersion, occurrenceKey: row.occurrenceKey, recipientUserId: row.recipientUserId, status: row.status, reason: row.reason,
   exportId: row.exportId, provider: row.provider, createdAt: row.createdAt,
 });
+
+/** O aviso da prévia: quantos não receberiam e o que fazer antes de autorizar. */
+function withoutAccess(row: StoredSchedule, reach: ScheduleReach): { quantidade: number; mensagem: string } | null {
+  const count = reach.blocked.length;
+  if (count === 0) return null;
+  const total = row.recipients.length;
+  const who = `${count} de ${total} ${total === 1 ? 'destinatário' : 'destinatários'} não ${count === 1 ? 'vai' : 'vão'} receber este envio`;
+  if (reach.ownerBlocked) {
+    return { quantidade: count, mensagem: `${who}: quem criou o envio não tem mais acesso a este relatório, e o envio seria suspenso. Ajuste o acesso dessa pessoa ou crie outro envio.` };
+  }
+  const fix = row.source.kind === 'personalizado'
+    ? 'Se o relatório é privado, compartilhe-o com a empresa antes de autorizar; se não é, ajuste o perfil dessas pessoas ou tire-as da lista.'
+    : 'Ajuste o perfil dessas pessoas ou tire-as da lista antes de autorizar.';
+  return { quantidade: count, mensagem: `${who}, porque o acesso de hoje não abre este relatório. ${fix}` };
+}
 
 const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const notFound = () => new ReportScheduleServiceError('REPORT_SCHEDULE_NOT_FOUND');
@@ -258,6 +262,8 @@ export interface ReportScheduleServiceDeps<Tx> extends ScheduleSourceDeps {
   backend: ReportScheduleBackend<Tx>;
   clock: () => Date;
   moduleEnabled?: (scope: CompanyScope, moduleId: string) => Promise<boolean>;
+  /** O acesso ATUAL de cada destinatário (o mesmo da rotina), para a prévia dizer quem não receberia. Sem ele, a prévia não confere. */
+  requesterAccess?: RequesterAccessResolver;
   ids?: () => string;
 }
 
@@ -348,13 +354,18 @@ export class ReportScheduleService<Tx> {
     this.assertAuthorizable(row);
     const { report } = await this.usableSource(scope, row.source);
     const members = await this.deps.backend.transaction(scope, (tx) => this.assertMembers(tx, scope, row.recipients));
+    const { requesterAccess } = this.deps;
+    const reach = requesterAccess
+      ? await scheduleReachReader({ ...this.deps, requesterAccess }, companyOf(scope), { timeZone: scope.timeZone, now: this.deps.clock() })(row, members) : null;
     return {
       previewHash: scheduleAuthorizationHash(row),
       resumo: {
         nome: row.name, versao: row.version, fonte: { ...row.source, titulo: report.title }, filtros: row.filters, formato: row.format,
         frequencia: { tipo: row.frequency, diaSemana: row.weekday, diaMes: row.monthDay, hora: row.localTime, fuso: row.timeZone },
         proximasOcorrencias: nextOccurrences(row, this.deps.clock(), row.timeZone, 3).map((item) => ({ key: item.key, at: item.at.toISOString() })),
-        destinatarios: row.recipients.map((userId) => ({ userId, name: members.get(userId)?.name ?? null, temEmail: Boolean(members.get(userId)?.email) })),
+        destinatarios: row.recipients.map((userId) => ({ userId, name: members.get(userId)?.name ?? null, temEmail: Boolean(members.get(userId)?.email),
+          ...(reach ? { semAcesso: reach.blocked.includes(userId) } : {}) })),
+        ...(reach ? { semAcesso: withoutAccess(row, reach) } : {}),
         aviso: 'Cada pessoa recebe por e-mail só o nome, o período e o link; o arquivo é gerado com o acesso dela e fica dentro do DZ23.',
       },
     };
@@ -558,7 +569,7 @@ export class ReportScheduleService<Tx> {
    */
   private filtersOf(scope: ReportScope, report: AnyLibraryReport, raw: Record<string, unknown>): Record<string, unknown> {
     const { page: _page, pageSize: _pageSize, comparison: _comparison, companyId: _companyId, ...query } = raw;
-    const { base, rest } = resolveBaseFilters(query, scope.today);
+    const { base, rest } = resolveBaseFilters(query, scope.today, MAX_REPORT_PAGE_SIZE, { longPeriod: report.longPeriod });
     const parsed = report.filters.safeParse({ ...rest, ...base, comparison: 'nenhuma', page: 1, pageSize: MAX_REPORT_PAGE_SIZE });
     if (!parsed.success) {
       throw new ReportEngineError('REPORT_QUERY_INVALID', { issues: parsed.error.issues.slice(0, 20).map((issue) => ({ path: issue.path.map(String).join('.'), code: issue.code })) });
@@ -618,6 +629,3 @@ export class ReportScheduleService<Tx> {
     };
   }
 }
-
-/** A pessoa pode receber/usar relatórios agora? (relatórios: ver) */
-export const canViewReports = (scope: ReportScope): boolean => decideAccess(scope.actorId, scope.access, { resource: 'reports', action: 'view' }).allowed;

@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useSignedOut } from "@/hooks/useSignedOut";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
@@ -103,7 +104,8 @@ export interface ScheduleFormProps {
 export function ScheduleForm({ schedule, onClose, onSaved }: ScheduleFormProps) {
   const companyId = useReportsCompanyId();
   const title = schedule ? "Editar envio agendado" : "Novo envio agendado";
-  const library = useQuery({ queryKey: reportsKeys.library(companyId), queryFn: listReportLibrary, retry: false });
+  const signedOut = useSignedOut();
+  const library = useQuery({ queryKey: reportsKeys.library(companyId), queryFn: listReportLibrary, enabled: !signedOut, retry: false });
   if (library.isPending || library.isError) {
     return (
       <SidePanel open onOpenChange={(next) => (next ? undefined : onClose())} title={title}>

@@ -293,9 +293,7 @@ describe('F6-D1: executar (com o acesso de quem abre)', () => {
       [{ produto: 'Parafuso', faturamento_liquido: '42000', quantidade_itens: '3000' }, { produto: 'Porca', faturamento_liquido: '20000', quantidade_itens: '1000' }],
       // 2) totais do conjunto (sem agrupar)
       [{ faturamento_liquido: '62000', quantidade_itens: '4000' }],
-      // 3) linhas agrupadas: quantas e a soma do dinheiro
-      [{ linhas: '2', faturamento_liquido: '62000' }],
-      // 4) totais do período anterior
+      // 3) totais do período anterior
       [{ faturamento_liquido: '40000', quantidade_itens: '1000' }],
     ];
     const tx = { execute: async () => ({ rows: answers.shift() ?? [] }) } as unknown as DatabaseTransaction;

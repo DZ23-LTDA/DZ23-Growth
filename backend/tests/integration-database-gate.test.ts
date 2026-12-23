@@ -9,7 +9,8 @@ import { integrationDatabaseMode } from './helpers/integration-database.js';
  * F0-C4b item 1: teste de integração com banco FALHA (não pula) quando CI=true e falta a URL.
  * Localmente, sem as variáveis, continua pulando. O job de unidade do CI exclui os
  * *.integration.test.ts (rodam só nos jobs com Postgres, que têm as URLs): a matriz de isolamento da F6-H3 no job próprio
- * postgres-isolation-matrix (R-F6-51: 8 a 13 minutos) e todas as outras no postgres-integration.
+ * postgres-isolation-matrix (R-F6-51: 8 a 13 minutos) e todas as outras no postgres-integration, dividido em partes (R-CI-01;
+ * postgres-integration-ci-contract.test.ts confere que as partes somam a lista inteira).
  */
 const testsDirectory = fileURLToPath(new URL('./', import.meta.url));
 const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/ci.yml', import.meta.url)), 'utf8');
@@ -20,6 +21,11 @@ const NON_DATABASE_INTEGRATION_SUITES: Record<string, string> = {};
 
 // Suítes com job próprio no ci.yml (R-F6-51).
 const OWN_JOB_SUITES: readonly string[] = ['f6-isolamento-inquilino.integration.test.ts'];
+
+// F6-H2: geram volume (3 a 10 minutos) e só rodam com REPORTS_VOLUME_TEST=1. No postgres-integration são pulados; os planos de execução
+// rodam no job postgres-report-plans, a pedido. Só esta forma de condição é aceita, e só nestes dois arquivos.
+const VOLUME_SUITES: readonly string[] = ['f6-desempenho-relatorios.integration.test.ts', 'f6-planos-de-execucao.integration.test.ts'];
+const VOLUME_GATE = /process\.env\.REPORTS_VOLUME_TEST === '1'\s*\? describeWithIntegrationDatabase\(\[[^\]]+\]\)\s*: describe\.skip;/u;
 
 const integrationSuites = readdirSync(testsDirectory).filter((file) => file.endsWith('.integration.test.ts')).sort();
 
@@ -84,9 +90,13 @@ describe('portão dos testes de integração com banco (F0-C4b item 1)', () => {
     const problems: string[] = [];
     for (const suite of integrationSuites) {
       if (NON_DATABASE_INTEGRATION_SUITES[suite]) continue;
-      const source = readFileSync(join(testsDirectory, suite), 'utf8');
+      let source = readFileSync(join(testsDirectory, suite), 'utf8');
       if (!/from '\.\/helpers\/integration-database\.js'/u.test(source)) problems.push(`${suite}: não importa o portão comum`);
       if (!/describeWithIntegrationDatabase\(/u.test(source)) problems.push(`${suite}: não usa describeWithIntegrationDatabase`);
+      if (VOLUME_SUITES.includes(suite)) {
+        if (!VOLUME_GATE.test(source)) problems.push(`${suite}: sem a condição REPORTS_VOLUME_TEST`);
+        source = source.replace(VOLUME_GATE, '');
+      }
       if (SKIP_PATTERN.test(source)) problems.push(`${suite}: pula por conta própria`);
     }
     expect(problems).toEqual([]);
@@ -118,7 +128,20 @@ describe('portão dos testes de integração com banco (F0-C4b item 1)', () => {
     expect(matrixJob).toContain('run: npm run db:migration:run');
     expect(matrixJob).toContain('TENANT_DATABASE_INTEGRATION_URL: postgresql://dz23_app@localhost:5432/dz23_test');
     expect(matrixJob).toContain('TENANT_MIGRATION_DATABASE_INTEGRATION_URL: postgresql://dz23_migrator@localhost:5432/dz23_test');
-    for (const job of [postgresJob, matrixJob]) expect(job).not.toMatch(/continue-on-error|\n\s+if:/u);
+    for (const job of [postgresJob, matrixJob]) expect(job).not.toContain('continue-on-error');
+    expect(matrixJob).not.toMatch(/\n\s+if:/u);
+    // Nas partes, só as duas provas em SQL têm condição: rodam uma vez, na parte 1.
+    const conditional = [...postgresJob.matchAll(/\n {6}- name: (.+)\n {8}if: (.+)/gu)].map((match) => `${match[1]}: ${match[2]}`);
+    expect(conditional).toEqual(['Prove niche onboarding contracts: matrix.parte == 1', 'Prove access profile isolation: matrix.parte == 1']);
+    expect(postgresJob.match(/\n\s+(?:- )?if:/gu)).toHaveLength(conditional.length);
+    // Os planos com volume rodam de verdade no job a pedido: com a variável, num banco migrado e com limite maior.
+    const plansJob = ciJob('postgres-report-plans');
+    expect(plansJob).toContain('run: npm test -- --run tests/f6-planos-de-execucao.integration.test.ts\n');
+    expect(plansJob).toContain("REPORTS_VOLUME_TEST: '1'");
+    expect(plansJob).toContain('run: npm run db:migration:run');
+    expect(plansJob).toContain('timeout-minutes: 45');
+    expect(plansJob).not.toContain('continue-on-error');
+    expect(postgresJob).not.toContain('REPORTS_VOLUME_TEST');
     expect(ciJob('public-smoke')).toMatch(/needs: \[[^\]]*postgres-integration, postgres-isolation-matrix\]/u);
     expect(postgresJob).toContain('QA_DATABASE_URL: postgresql://dz23_migrator@localhost:5432/dz23_test');
   });

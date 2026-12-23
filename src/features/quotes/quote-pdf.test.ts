@@ -151,6 +151,7 @@ describe("dados do PDF a partir do orçamento interno e da página pública", ()
     isDemo: false,
     createdAt: "2026-12-02T10:00:00.000Z",
     updatedAt: "2026-12-02T10:00:00.000Z",
+    version: "v1",
   };
 
   it("do orçamento interno leva só o que o cliente pode ver (sem custo nem observação interna ou fiscal)", async () => {

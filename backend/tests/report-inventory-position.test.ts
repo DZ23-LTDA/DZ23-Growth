@@ -26,7 +26,7 @@ import type { InventoryPositionQuery, InventoryPositionReader } from '../api/src
  *   venda de Vendas 5,000 → saída 5500 → 15,000 / 16500; venda do PDV 1,000 → 1100 → 14,000 / 15400;
  *   estorno da venda de Vendas → +5500 → 19,000 / 20900; consumo da OS 2,000 → 2200 → 17,000 / 18700.
  * Mais o produto Q no depósito LOJA1 (unidade U1): entra 5,000 por R$ 50,00 (5000).
- * Esperado (dono, posição em 21/12): P 17,000 un, 18700, custo médio exibido "11.0000"; Q 5,000, 5000, "10.0000".
+ * Esperado (dono, posição em 21/12): P 17,000 un, 18700, custo médio exibido "11,00"; Q 5,000, 5000, "10,00".
  */
 
 const scope = { tenantId: 'tenant-c5', companyId: 'empresa-a-c5' };
@@ -134,12 +134,12 @@ async function execute(query: Record<string, unknown> = {}, viewer: { access?: E
 }
 
 describe('F6-C5: posição de estoque valorizada por depósito × lote', () => {
-  it('posição em 21/12 (dono): P 17,000 un, 18700, custo médio exibido "11.0000"; Q 5,000, 5000, "10.0000"', async () => {
+  it('posição em 21/12 (dono): P 17,000 un, 18700, custo médio exibido "11,00"; Q 5,000, 5000, "10,00"', async () => {
     const result = await execute({ data: '2026-12-21' });
     expect(result.reportKey).toBe(INVENTORY_REPORT_KEY);
     expect(result.rows.map((row) => [row.deposito, row.produtoId, row.quantidadeMilli, row.valorCents, row.custoMedioExibido])).toEqual([
-      ['LOJA1 — Depósito LOJA1 SINTETICO', Q, 5_000, 5_000, '10.0000'],
-      ['PRINCIPAL — Depósito PRINCIPAL SINTETICO', P, 17_000, 18_700, '11.0000'],
+      ['LOJA1 — Depósito LOJA1 SINTETICO', Q, 5_000, 5_000, '10,00'],
+      ['PRINCIPAL — Depósito PRINCIPAL SINTETICO', P, 17_000, 18_700, '11,00'],
     ]);
     expect(result.totals).toEqual({ estoqueQuantidadeMilli: 22_000, estoqueValorCents: 23_700 });
     expect(result.restricted).toEqual([]);
@@ -149,7 +149,7 @@ describe('F6-C5: posição de estoque valorizada por depósito × lote', () => {
   it('conferência: valor do relatório = valor guardado por produto voltado à data = Σ razão (diferença 0)', async () => {
     const result = await execute({ data: '2026-12-21' });
     expect(result.reconciliation).toEqual([expect.objectContaining({ reportCents: 23_700, sourceCents: 23_700, differenceCents: 0,
-      label: expect.stringContaining('inventory_item_stock') })]);
+      label: expect.stringContaining('valor guardado por produto') })]);
     // Com filtro de depósito, a conferência é com a soma do razão no recorte.
     const filtered = await execute({ data: '2026-12-21', depositoIds: MAIN });
     expect(filtered.reconciliation).toEqual([expect.objectContaining({ reportCents: 18_700, sourceCents: 18_700, differenceCents: 0, label: expect.stringContaining('recorte') })]);
@@ -157,7 +157,7 @@ describe('F6-C5: posição de estoque valorizada por depósito × lote', () => {
 
   it('a posição é na data: em 05/12 (depois da venda de Vendas e antes do estorno) P 15,000 / 16500', async () => {
     const result = await execute({ data: '2026-12-05', depositoIds: MAIN });
-    expect(result.rows.map((row) => [row.quantidadeMilli, row.valorCents, row.custoMedioExibido])).toEqual([[15_000, 16_500, '11.0000']]);
+    expect(result.rows.map((row) => [row.quantidadeMilli, row.valorCents, row.custoMedioExibido])).toEqual([[15_000, 16_500, '11,00']]);
   });
 
   it('vendedor vê quantidade e não valor (valueCents null, custo restrito, sem conferência de valor)', async () => {
@@ -188,8 +188,11 @@ describe('F6-C5: posição de estoque valorizada por depósito × lote', () => {
   it('contagem cega ativa: quem não aprova inventário não vê quantidade nem valor do produto em contagem, e os totais somem', async () => {
     const blind = [{ locationId: MAIN, productIds: [P] }];
     const buyer = await execute({ data: '2026-12-21' }, { access: BUYER, units: [UNIT_1] }, { blind });
-    expect(buyer.rows.find((row) => row.produtoId === P)).toMatchObject({ quantidadeMilli: null, valorCents: null, custoMedioExibido: null });
-    expect(buyer.rows.find((row) => row.produtoId === Q)).toMatchObject({ quantidadeMilli: 5_000, valorCents: 5_000 });
+    expect(buyer.rows.find((row) => row.produtoId === P)).toMatchObject({ quantidadeMilli: null, valorCents: null, custoMedioExibido: null, contagemCega: true, custoRestrito: false });
+    expect(buyer.rows.find((row) => row.produtoId === Q)).toMatchObject({ quantidadeMilli: 5_000, valorCents: 5_000, contagemCega: false });
+    // J2-D1: quem não vê custo tem o valor vazio pelo acesso, não pela contagem.
+    const seller = await execute({ data: '2026-12-21' }, { access: SELLER, units: [UNIT_1] }, { blind });
+    expect(seller.rows.find((row) => row.produtoId === P)).toMatchObject({ quantidadeMilli: null, contagemCega: true, custoRestrito: true });
     expect(buyer.totals).toEqual({ estoqueQuantidadeMilli: null, estoqueValorCents: null });
     expect(buyer.reconciliation).toEqual([]);
     expect(buyer.partial).toBe(true);
@@ -206,7 +209,7 @@ describe('F6-C5: posição de estoque valorizada por depósito × lote', () => {
     expect(result.rows.map((row) => [row.produtoId, row.curvaAbc])).toEqual(result.rows.map((row) => [row.produtoId, expected.get(row.produtoId)]));
     const turnover = await service.turnover({ scope, canViewCost: true, visible: () => true }, { from: '2026-12-01', to: '2026-12-21', page: 1, pageSize: 200 });
     const turns = new Map(turnover.items.map((item) => [item.productId, 'turnsByQuantity' in item ? item.turnsByQuantity ?? null : null]));
-    expect(result.rows.map((row) => [row.produtoId, row.giroQuantidade])).toEqual(result.rows.map((row) => [row.produtoId, turns.get(row.produtoId)]));
+    expect(result.rows.map((row) => [row.produtoId, row.giroQuantidade])).toEqual(result.rows.map((row) => [row.produtoId, turns.get(row.produtoId)?.replace('.', ',')]));
     expect(result.rows.find((row) => row.produtoId === P)!.giroQuantidade).not.toBeNull();
     // Consumo de P no período: Vendas 5500 − estorno 5500 + PDV 1100 + OS 2200 = 3300 (> 0, classe A); Q sem consumo = C.
     expect(result.rows.find((row) => row.produtoId === P)!.curvaAbc).toBe('A');
@@ -226,11 +229,11 @@ describe('F6-C5: posição de estoque valorizada por depósito × lote', () => {
     await expect(execute({ incluirAnalises: 'sim' })).rejects.toMatchObject({ code: 'REPORT_QUERY_INVALID' });
   });
 
-  it('custo médio exibido: NBR 5891 com 4 casas; quantidade zero ou negativa, ou valor negativo, sem custo', () => {
-    expect(averageCostText(18_700, 17_000)).toBe('11.0000');
-    expect(averageCostText(1, 3_000)).toBe('0.0033');
-    expect(averageCostText(10_000, 3_000)).toBe('33.3333');
-    expect(averageCostText(5, 4_000_000)).toBe('0.0000');
+  it('custo médio exibido: NBR 5891 com até 4 casas, no formato brasileiro (J2-D4); quantidade zero ou negativa, ou valor negativo, sem custo', () => {
+    expect(averageCostText(18_700, 17_000)).toBe('11,00');
+    expect(averageCostText(1, 3_000)).toBe('0,0033');
+    expect(averageCostText(10_000, 3_000)).toBe('33,3333');
+    expect(averageCostText(5, 4_000_000)).toBe('0,00');
     expect(averageCostText(100, 0)).toBeNull();
     expect(averageCostText(100, -1_000)).toBeNull();
     expect(averageCostText(-1, 1_000)).toBeNull();

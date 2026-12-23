@@ -1,5 +1,5 @@
 import { successResponse } from '../../core/responses.js';
-import { requireAuthentication, requirePermission } from '../../security/index.js';
+import { RbacPolicyEvaluator, requireAuthentication, requirePermission } from '../../security/index.js';
 import {
   parseWorkspaceRecordResource,
   listAllWorkspaceRecordItems,
@@ -29,6 +29,7 @@ import {
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { DatabaseTransaction } from '../../database/index.js';
+import type { WorkspaceLayout } from '../../workspace-records/personal-layout.js';
 import type { SuccessResponse } from '../../core/responses.js';
 import type {
   WorkspaceRecordData,
@@ -36,27 +37,6 @@ import type {
   WorkspaceRecordResource,
   WorkspaceRecordWriteTransaction,
 } from '../../workspace-records/index.js';
-
-const workspaceLayoutResource: WorkspaceRecordResource = 'modules';
-const workspaceLayoutRecordType = 'workspace_layout';
-
-type WorkspaceLayout = {
-  favorites: WorkspaceRecordData[];
-  recents: WorkspaceRecordData[];
-  preferences: Record<string, unknown>;
-};
-
-const emptyWorkspaceLayout: WorkspaceLayout = {
-  favorites: [],
-  recents: [],
-  preferences: {
-    showFavorites: true,
-    showRecents: true,
-    recentsLimit: 8,
-    favoritesCollapsed: false,
-    recentsCollapsed: false,
-  },
-};
 
 export async function handleListWorkspaceRecords(
   request: FastifyRequest,
@@ -867,7 +847,8 @@ export async function handleGetWorkspaceLayout(
     scope: 'company',
   });
 
-  return successResponse(await getWorkspaceLayout(app, scope), request.id);
+  // J2-D3: o menu é da pessoa da sessão, nunca de quem o pedido disser.
+  return successResponse(await app.workspaceRecords.readLayout({ ...scope, userId: requireAuthentication(request).id }), request.id);
 }
 
 export async function handleSaveWorkspaceFavorites(
@@ -1002,10 +983,29 @@ export async function publishWorkspaceAutomationEvent(app: FastifyInstance, inpu
   }
 }
 
+/** Situação do negócio ou da etapa (CRM: aberta, ganha, perdida; funil antigo: new, qualified, proposal, won, lost). */
+const DEAL_SITUATION: Readonly<Record<string, 'aberta' | 'ganha' | 'perdida'>> = Object.freeze({
+  ganha: 'ganha', won: 'ganha', perdida: 'perdida', lost: 'perdida', aberta: 'aberta', open: 'aberta', new: 'aberta', qualified: 'aberta', proposal: 'aberta',
+});
+
+/**
+ * FIX-REV-C: negócio ganho pela SITUAÇÃO, como na Saúde do cliente. A do negócio (`status`) ganha ou perdida decide; aberta, vale a da
+ * etapa (`stageKind`, ou a coluna fixa do funil antigo). Sem nenhuma situação cadastrada, a automação continua valendo pelo nome
+ * da etapa, com a palavra inteira ("Ganho", "Fechado ganho", "Closed won") e sem negação nem perda ("Não ganho", "Ganho ou perdido").
+ */
 function isWonDeal(record: WorkspaceRecordData | undefined): boolean {
   if (!record) return false;
-  return [record.columnId, record.columnTitle, record.stage, record.status]
-    .some((value) => typeof value === 'string' && /(^|\b)(won|ganh|fechado ganho)/iu.test(value));
+  const situationOf = (value: unknown) => (typeof value === 'string' ? DEAL_SITUATION[value.trim().toLowerCase()] : undefined);
+  const own = situationOf(record.status);
+  if (own === 'ganha' || own === 'perdida') return own === 'ganha';
+  const stage = situationOf(record.stageKind) ?? situationOf(record.columnId) ?? situationOf(record.stage);
+  if (stage ?? own) return stage === 'ganha';
+  return [record.columnId, record.columnTitle, record.stage, record.status].some((value) => typeof value === 'string' && wonByName(value));
+}
+
+function wonByName(name: string): boolean {
+  const words = name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().split(/[^a-z0-9]+/u);
+  return words.some((word) => /^(?:won|ganh(?:o|a|os|as|ou|amos|aram))$/u.test(word)) && !words.some((word) => /^(?:nao|nunca|sem|quase|not|no|perd.*|lost)$/u.test(word));
 }
 
 function isLowStock(record: WorkspaceRecordData | undefined): boolean {
@@ -1025,6 +1025,10 @@ function isPostgresCode(error: unknown, code: string): boolean {
   return value.code === code || value.cause?.code === code;
 }
 
+/**
+ * J2-D10: guardar os próprios atalhos pede só o acesso de leitura à empresa: a escrita fica presa ao registro da pessoa da sessão. O
+ * cadastro inicial (`initialOnboarding`), que é da empresa, continua pedindo a escrita de dados da empresa.
+ */
 async function saveWorkspacePatch(
   request: FastifyRequest,
   app: FastifyInstance,
@@ -1032,85 +1036,13 @@ async function saveWorkspacePatch(
 ): Promise<SuccessResponse<WorkspaceLayout>> {
   const actor = requireAuthentication(request);
   const scope = resolveWorkspaceRecordScope(request.membershipContext);
+  const context = { tenantId: scope.tenantId, companyId: scope.companyId, scope: 'company' as const };
 
-  requirePermission(request, 'workspace:data:write', {
-    tenantId: scope.tenantId,
-    companyId: scope.companyId,
-    scope: 'company',
-  });
+  requirePermission(request, 'workspace:data:read', context);
+  const canWriteCompany = new RbacPolicyEvaluator().evaluate(actor, 'workspace:data:write', {
+    ...context,
+    ...(request.membershipContext ? { membershipContext: request.membershipContext } : {}),
+  }).allowed;
 
-  const currentRecord = await getWorkspaceLayoutRecord(app, scope);
-  const currentLayout = workspaceLayoutFromRecord(currentRecord);
-  const nextLayout = normalizeWorkspaceLayout({
-    ...currentLayout,
-    ...patch,
-    preferences: {
-      ...currentLayout.preferences,
-      ...(patch.preferences ?? {}),
-    },
-  });
-  const data = {
-    recordType: workspaceLayoutRecordType,
-    layout: nextLayout,
-  };
-
-  if (currentRecord?.id && typeof currentRecord.id === 'string') {
-    await app.workspaceRecords.update({
-      ...scope,
-      resource: workspaceLayoutResource,
-      id: currentRecord.id,
-      data,
-      actorId: actor.id,
-    });
-  } else {
-    await app.workspaceRecords.create({
-      ...scope,
-      resource: workspaceLayoutResource,
-      data,
-      actorId: actor.id,
-    });
-  }
-
-  return successResponse(nextLayout, request.id);
-}
-
-async function getWorkspaceLayout(
-  app: FastifyInstance,
-  scope: { tenantId: string; companyId: string },
-): Promise<WorkspaceLayout> {
-  return workspaceLayoutFromRecord(await getWorkspaceLayoutRecord(app, scope));
-}
-
-async function getWorkspaceLayoutRecord(
-  app: FastifyInstance,
-  scope: { tenantId: string; companyId: string },
-): Promise<WorkspaceRecordData | undefined> {
-  const records = await listAllWorkspaceRecordItems(app.workspaceRecords, {
-    ...scope,
-    resource: workspaceLayoutResource,
-  });
-
-  return records.find((item) => item.recordType === workspaceLayoutRecordType);
-}
-
-function workspaceLayoutFromRecord(record: WorkspaceRecordData | undefined): WorkspaceLayout {
-  const layout = record?.layout;
-  if (!layout || typeof layout !== 'object' || Array.isArray(layout)) {
-    return emptyWorkspaceLayout;
-  }
-
-  return normalizeWorkspaceLayout(layout as Partial<WorkspaceLayout>);
-}
-
-function normalizeWorkspaceLayout(value: Partial<WorkspaceLayout>): WorkspaceLayout {
-  return {
-    favorites: Array.isArray(value.favorites) ? value.favorites : [],
-    recents: Array.isArray(value.recents) ? value.recents : [],
-    preferences: {
-      ...emptyWorkspaceLayout.preferences,
-      ...(value.preferences && typeof value.preferences === 'object' && !Array.isArray(value.preferences)
-        ? value.preferences
-        : {}),
-    },
-  };
+  return successResponse(await app.workspaceRecords.saveLayout({ ...scope, userId: actor.id, patch, canWriteCompany }), request.id);
 }

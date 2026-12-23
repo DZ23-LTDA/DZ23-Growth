@@ -160,7 +160,7 @@ describe('F2-FIX16 I-1: alçada contra o preço de referência', () => {
 
   it('alterar o preço de um orçamento para abaixo da alçada também é 403 (PATCH), e nada muda', async () => {
     const quote = await f.service.create(context(), { kind: 'orcamento', idempotencyKey: 'fix16-patch', ...doc() });
-    const error = await errorOf(f.service.update(context(), quote.id, { items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 5000 }] }));
+    const error = await errorOf(f.service.update(context(), quote.id, { items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 5000 }], version: quote.version }));
     expect(error).toMatchObject({ statusCode: 403, code: 'SALES_DISCOUNT_APPROVAL_REQUIRED' });
     expect((await f.service.get(scope, quote.id))?.items[0]?.unitPriceCents).toBe(10000);
   });
@@ -169,7 +169,7 @@ describe('F2-FIX16 I-1: alçada contra o preço de referência', () => {
     const quote = await f.service.create(context({ canApprove: true, actorId: 'user-gerente' }), {
       kind: 'orcamento', idempotencyKey: 'fix16-patch-desc', ...doc({ items: [{ itemId: f.item.id, quantity: '1', unitPriceCents: 9000 }] }),
     });
-    const error = await errorOf(f.service.update(context({ actorId: 'user-gerente' }), quote.id, { discount: { type: 'percentual', value: 500 } }));
+    const error = await errorOf(f.service.update(context({ actorId: 'user-gerente' }), quote.id, { discount: { type: 'percentual', value: 500 }, version: quote.version }));
     expect(error).toMatchObject({ statusCode: 403, code: 'SALES_DISCOUNT_APPROVAL_REQUIRED' });
   });
 

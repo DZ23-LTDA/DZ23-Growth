@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { IssueFromOriginButton } from "@/features/fiscal/issue/IssueFromOriginButton";
 import { ApiError } from "@/lib/http/ApiError";
@@ -25,7 +26,7 @@ import { cn } from "@/lib/utils";
 import type { SalesDocument } from "../../../backend/shared/src/sales";
 import { salesErrorInfo, type CreditProblem, type SalesDocumentDetail as Detail, type SalesErrorInfo } from "./api";
 import { ConvertButton, type ConvertTarget } from "./ConvertButton";
-import { useCancelSalesDocument, useDuplicateSalesDocument, usePartyNames, useSalesDocument, useSalespeople } from "./hooks";
+import { useCancelSalesDocument, useDuplicateSalesDocument, usePartyNames, useReloadSalesDocument, useSalesDocument, useSalesLookupAccess, useSalespeople } from "./hooks";
 import { brl, PAYMENT_METHOD_LABELS, quantityToInput } from "./sales-form.schema";
 import { dateBr, documentActions, documentTitle, KIND_NAME, RECEIVABLE_LABELS, STATUS_LABELS, statusTone, TONE_CLASS } from "./sales-status";
 import { ShareQuoteDialog } from "./ShareQuoteDialog";
@@ -118,9 +119,11 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
   const baseId = useId();
   const { can } = useAccess();
   const names = usePartyNames([doc.partyId]);
+  const { partyNames } = useSalesLookupAccess();
   const salespeople = useSalespeople();
   const cancel = useCancelSalesDocument();
   const duplicate = useDuplicateSalesDocument();
+  const reload = useReloadSalesDocument();
   const duplicateKey = useRef(makeIdempotencyKey("duplicar"));
   const alertRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -133,7 +136,7 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
   const canCreate = can("sales", "create");
   const canEdit = can("sales", "edit");
   const canConvert = canCreate && canEdit;
-  const partyName = names.get(doc.partyId) ?? "Cliente";
+  const partyName = names.get(doc.partyId) ?? (partyNames ? "Cliente" : RESTRICTED);
   const salesperson = doc.salespersonId ? salespeople.data?.find((person) => person.id === doc.salespersonId)?.name : undefined;
   const kindName = KIND_NAME[doc.kind];
 
@@ -151,6 +154,8 @@ function DocumentBody({ doc, onOpenDocument, onEdit, autoSend, onAutoSendDone }:
   }, [problem]);
 
   const showProblem = (info: SalesErrorInfo, retry?: (override: boolean) => void) => {
+    // FIX-REV-E: o painel passa a mostrar o documento de agora; o próximo clique já vai com a versão nova. Se a releitura falhar, o aviso fica.
+    if (info.serverCode === "SALES_DOCUMENT_CHANGED") void reload(doc.id).catch(() => undefined);
     const paid = doc.receivables.find((row) => row.status === "paga" || row.paidCents > 0);
     setProblem({
       message: info.message,

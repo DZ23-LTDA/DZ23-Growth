@@ -228,6 +228,29 @@ function groupBy<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[
   return groups;
 }
 
+/** Por produto: linha − a parte do desconto da venda (rateio pela linha, maior resto), do mais vendido ao menos vendido. */
+function productGroups(valid: readonly PosReportSaleRow[], itemsBySale: ReadonlyMap<string, readonly PosReportItemRow[]>): PosSalesReportProductGroup[] {
+  const products = new Map<string, PosSalesReportProductGroup>();
+  for (const sale of valid) {
+    const lines = itemsBySale.get(sale.id) ?? [];
+    const totals = lines.map(lineTotalCents);
+    const shares = sale.discountCents > 0 && totals.some((value) => value > 0) ? allocateProportionally(sale.discountCents, totals) : totals.map(() => 0);
+    lines.forEach((row, index) => {
+      const group = products.get(row.productId) ?? { productId: row.productId, name: row.name, qtyMilli: 0, totalCents: 0 };
+      group.qtyMilli = add(group.qtyMilli, row.qtyMilli);
+      group.totalCents = add(group.totalCents, totals[index]! - shares[index]!);
+      products.set(row.productId, group);
+    });
+  }
+  return [...products.values()]
+    .sort((a, b) => b.qtyMilli - a.qtyMilli || b.totalCents - a.totalCents || a.name.localeCompare(b.name, 'pt-BR') || a.productId.localeCompare(b.productId));
+}
+
+/** TODOS os produtos de uma venda válida, sem o teto da lista da tela (`POS_SALES_REPORT_PRODUCT_LIMIT`): para quem soma por produto. */
+export function posSaleProducts(sale: PosReportSaleRow, items: readonly PosReportItemRow[]): PosSalesReportProductGroup[] {
+  return sale.status === 'concluida' ? productGroups([sale], new Map([[sale.id, items]])) : [];
+}
+
 export function buildPosSalesReportBody(rows: { sales: readonly PosReportSaleRow[]; items: readonly PosReportItemRow[]; payments: readonly PosReportPaymentRow[] }): Pick<PosSalesReport, 'totals' | 'byPayment' | 'bySeller' | 'byProduct'> {
   const valid = rows.sales.filter((sale) => sale.status === 'concluida');
   const validIds = new Set(valid.map((sale) => sale.id));
@@ -282,21 +305,8 @@ export function buildPosSalesReportBody(rows: { sales: readonly PosReportSaleRow
   }
   const bySeller = [...sellers.values()].sort((a, b) => b.totalCents - a.totalCents || a.sellerName.localeCompare(b.sellerName, 'pt-BR'));
 
-  // Por produto: linha − a parte do desconto da venda (rateio pela linha, maior resto).
-  const products = new Map<string, PosSalesReportProductGroup>();
-  for (const sale of valid) {
-    const lines = itemsBySale.get(sale.id) ?? [];
-    const totals = lines.map(lineTotalCents);
-    const shares = sale.discountCents > 0 && totals.some((value) => value > 0) ? allocateProportionally(sale.discountCents, totals) : totals.map(() => 0);
-    lines.forEach((row, index) => {
-      const group = products.get(row.productId) ?? { productId: row.productId, name: row.name, qtyMilli: 0, totalCents: 0 };
-      group.qtyMilli = add(group.qtyMilli, row.qtyMilli);
-      group.totalCents = add(group.totalCents, totals[index]! - shares[index]!);
-      products.set(row.productId, group);
-    });
-  }
-  const sortedProducts = [...products.values()]
-    .sort((a, b) => b.qtyMilli - a.qtyMilli || b.totalCents - a.totalCents || a.name.localeCompare(b.name, 'pt-BR') || a.productId.localeCompare(b.productId));
+  // Por produto: a lista da tela para nos mais vendidos; `count` diz quantos são.
+  const sortedProducts = productGroups(valid, itemsBySale);
 
   return {
     totals: { salesCount: valid.length, totalCents, discountCents, averageTicketCents, canceledCount, canceledTotalCents },

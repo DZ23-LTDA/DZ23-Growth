@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { useBusinessDay, useSeedDays, type BusinessDay } from "@/hooks/useBusinessDay";
@@ -55,6 +56,7 @@ function reserveLine(profile: FiscalProfileVersion | null): string {
 export function ProviderSection({ establishment }: { establishment: SectionEstablishment }) {
   const { can } = useAccess();
   const canApprove = can("fiscal_setup", "approve");
+  const canFiscal = can("fiscal");
   const models = useFiscalModels();
   // FUSO-TELAS: o dia é o do ESTABELECIMENTO. Sem o fuso dele a tela avisa e não consulta nem sugere dia nenhum.
   const day = useBusinessDay({ timeZone: establishment.timeZone });
@@ -69,13 +71,14 @@ export function ProviderSection({ establishment }: { establishment: SectionEstab
   return (
     <SettingsSection id="emissor" title="Emissor e ambiente" description={`Por onde as notas de ${establishment.name} são emitidas e se elas valem ou não.`}>
       <BusinessDayNotice day={day} />
-      {(day.state === "ready" && profile.isPending) || models.isPending ? <SectionLoading title="Carregando o emissor e o ambiente…" /> : null}
+      {(day.state === "ready" && profile.isPending) || (canFiscal && models.isPending) ? <SectionLoading title="Carregando o emissor e o ambiente…" /> : null}
       {profile.isError ? <SectionProblem error={profile.error} onRetry={() => void profile.refetch()} /> : null}
       {models.isError ? <SectionProblem error={models.error} onRetry={() => void models.refetch()} /> : null}
       {profile.data ? (
         <div className="space-y-3 text-sm">
           <p className="font-medium">{ENVIRONMENT_TEXT[environment].line}</p>
           {models.data ? <p>{providerLine(models.data.provider)}</p> : null}
+          {canFiscal ? null : <RestrictedNote what="você não vê as notas fiscais, então o emissor não aparece e o ambiente não pode ser trocado" />}
           <p>{reserveLine(profile.data.profile)}</p>
           <Button asChild size="sm" variant="outline"><Link to={INTEGRATIONS_PATH}>Abrir as conexões do emissor</Link></Button>
           {profile.data.profile === null ? <p className="rounded-md border border-warning/40 bg-warning/10 p-3">Informe o regime tributário antes de trocar o ambiente: o ambiente faz parte do perfil fiscal.</p> : null}

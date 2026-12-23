@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useAccess } from "@/features/access/useAccess";
 import { financeKeys } from "@/features/finance/keys";
 import { keepWithinCompany } from "@/features/keep-within-company";
 import { useTenant } from "@/hooks/useTenant";
@@ -62,14 +63,16 @@ export function useApprovalPolicies(enabled: boolean) {
   return useQuery({ queryKey: batchKeys.policies(companyId), queryFn: listApprovalPolicies, enabled, staleTime: 60_000, retry: false });
 }
 
+/** Contas a pagar em aberto. FIX-J2: só para quem vê contas a pagar. */
 export function usePayables(q: string, enabled = true) {
   const companyId = useBatchesCompanyId();
+  const { can } = useAccess();
   const term = q.trim();
   return useQuery({
     queryKey: batchKeys.payables(companyId, term),
     queryFn: () => listPayableInstallments(term),
     placeholderData: keepWithinCompany(companyId),
-    enabled,
+    enabled: enabled && can("finance_payables"),
     staleTime: 15_000,
   });
 }

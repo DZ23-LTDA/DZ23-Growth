@@ -51,6 +51,8 @@ export interface PriceList {
   validTo?: string;
   active: boolean;
   items: PriceListItem[];
+  /** FIX-REV-E: vai de volta ao salvar; se a tabela mudou desde esta leitura, o servidor recusa (409 PRICE_LIST_CHANGED). */
+  version: string;
 }
 
 export type PriceListSummary = Omit<PriceList, "items"> & { itemCount: number; createdAt: string; updatedAt: string };
@@ -74,6 +76,7 @@ export interface PriceListPatch {
   validFrom?: string | null;
   validTo?: string | null;
   active?: boolean;
+  version?: string;
 }
 
 export interface Salesperson {
@@ -179,12 +182,15 @@ export async function createPriceList(body: PriceListBody, idempotencyKey: strin
   return unwrap<{ priceList: PriceList }>(response).priceList;
 }
 
+/** O painel mostra a recusa no lugar certo (com o que vale agora): sem o segundo aviso, geral, no canto. */
+const OWN_NOTICE = { skipGlobalErrorHandler: true } as const;
+
 export async function updatePriceList(id: string, patch: PriceListPatch): Promise<PriceList> {
-  return unwrap<{ priceList: PriceList }>(await api.patch(path("/api/price-lists", id), patch)).priceList;
+  return unwrap<{ priceList: PriceList }>(await api.patch(path("/api/price-lists", id), patch, OWN_NOTICE)).priceList;
 }
 
-export async function replacePriceListItems(id: string, items: PriceListItem[]): Promise<PriceList> {
-  return unwrap<{ priceList: PriceList }>(await api.put(`${path("/api/price-lists", id)}/items`, { items })).priceList;
+export async function replacePriceListItems(id: string, items: PriceListItem[], version: string): Promise<PriceList> {
+  return unwrap<{ priceList: PriceList }>(await api.put(`${path("/api/price-lists", id)}/items`, { items, version }, OWN_NOTICE)).priceList;
 }
 
 export async function deletePriceList(id: string): Promise<void> {

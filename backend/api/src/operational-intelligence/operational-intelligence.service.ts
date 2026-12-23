@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lt, notInArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, notInArray, sql } from 'drizzle-orm';
 
 import { agentToolOperations } from '../agent-executions/agent-execution.schema.js';
 import { sofiaConversationLog } from '../ai/sofia/orchestrator/sofia-orchestrator.schema.js';
@@ -18,6 +18,7 @@ import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.reposit
 import { installmentVisible, titleVisibilities } from '../finance/ledger/title-visibility.js';
 import { LEGACY_FINANCE_CATALOG_RESOURCES, isLegacyFinanceResource, isLegacyFinanceTitleResource } from '../finance/legacy/legacy-finance-resources.js';
 import { F2_MOVED_WORKSPACE_RESOURCES, isMovedWorkspaceResource } from '../workspace-records/moved-resources.js';
+import { PERSONAL_LAYOUT_TYPE } from '../workspace-records/personal-layout.js';
 import { workspaceRecordResources } from '../workspace-records/workspace-records.types.js';
 
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -196,6 +197,9 @@ export class OperationalIntelligenceService {
       // histórico desses registros antigos não entra (nem o registro de origem é lido).
       // F3-C4: idem para as categorias e centros de custo antigos do financeiro (viraram cadastros do razão).
       notInArray(workspaceActivityEvents.resource, [...F2_MOVED_WORKSPACE_RESOURCES, ...LEGACY_FINANCE_CATALOG_RESOURCES]),
+      // J2-D3: atalho e recente de cada pessoa não é acontecimento da empresa (e ocuparia o lugar dos que são).
+      sql`NOT EXISTS (SELECT 1 FROM public.workspace_records AS menu WHERE menu.id = ${workspaceActivityEvents.recordId} AND menu.tenant_id = ${scope.tenantId}
+        AND menu.company_id = ${scope.companyId} AND menu.data->>'recordType' = ${PERSONAL_LAYOUT_TYPE})`,
       ...(filter.resource ? [eq(workspaceActivityEvents.resource, filter.resource)] : []),
       ...(filter.recordId ? [eq(workspaceActivityEvents.recordId, filter.recordId)] : []),
     ];

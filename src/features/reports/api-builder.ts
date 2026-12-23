@@ -68,6 +68,9 @@ export interface ListCapabilities { create: boolean; saveView: boolean }
 /** Lista com o que a pessoa pode criar. */
 export interface ItemList<T> { items: T[]; capabilities: ListCapabilities }
 
+/** O que a edição faz com os envios agendados do relatório compartilhado (ele volta a privado). A conta e o texto são do servidor. */
+export interface DefinitionSendImpact { schedules: number; recipients: number; suspended: number; message: string }
+
 export interface DefinitionView {
   id: string;
   name: string;
@@ -82,6 +85,8 @@ export interface DefinitionView {
   createdAt: string;
   updatedAt: string;
   capabilities: ItemCapabilities;
+  /** Só na leitura de um relatório (`getDefinition`): `null` = nenhum envio agendado a avisar. */
+  sendImpact?: DefinitionSendImpact | null;
 }
 
 export interface DefinitionSharePreview {
@@ -175,7 +180,8 @@ const isListCapabilities = (value: unknown): value is ListCapabilities => isReco
 
 function isDefinitionView(value: unknown): value is DefinitionView {
   return isRecord(value) && isText(value.id) && isText(value.name) && isText(value.dataset) && isDefinitionBody(value.definition)
-    && typeof value.version === "number" && isVisibility(value.visibility) && typeof value.isMine === "boolean" && isText(value.updatedAt) && isItemCapabilities(value.capabilities);
+    && typeof value.version === "number" && isVisibility(value.visibility) && typeof value.isMine === "boolean" && isText(value.updatedAt) && isItemCapabilities(value.capabilities)
+    && (value.sendImpact === undefined || value.sendImpact === null || (isRecord(value.sendImpact) && isText(value.sendImpact.message)));
 }
 
 function isViewTarget(value: unknown): value is ViewTarget {
@@ -442,6 +448,7 @@ export const builderKeys = {
   all: (companyId: string) => [...reportsKeys.all(companyId), "builder"] as const,
   datasets: (companyId: string) => [...reportsKeys.all(companyId), "builder", "datasets"] as const,
   definitions: (companyId: string) => [...reportsKeys.all(companyId), "builder", "definitions"] as const,
+  definitionSends: (companyId: string, id: string) => [...reportsKeys.all(companyId), "builder", "definition-sends", id] as const,
   definitionRun: (companyId: string, id: string, page: number) => [...reportsKeys.all(companyId), "builder", "definition-run", id, page] as const,
   views: (companyId: string) => [...reportsKeys.all(companyId), "builder", "views"] as const,
   viewRun: (companyId: string, id: string, page: number) => [...reportsKeys.all(companyId), "builder", "view-run", id, page] as const,
@@ -458,6 +465,15 @@ const definitionsQuery = (companyId: string) => ({ queryKey: builderKeys.definit
 export function useDefinitions(enabled = true) {
   const companyId = useReportsCompanyId();
   return useQuery({ ...definitionsQuery(companyId), enabled, select: (data) => data.items });
+}
+
+/** O aviso dos envios de um relatório compartilhado: lido ao abrir o editor e de novo ao salvar (nunca do cache). `null` = nada a ler. */
+export function useDefinitionSends(id: string | null) {
+  const companyId = useReportsCompanyId();
+  return useQuery({
+    queryKey: builderKeys.definitionSends(companyId, id ?? ""), queryFn: async () => (await getDefinition(id ?? "")).sendImpact ?? null, enabled: id !== null,
+    retry: false, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false,
+  });
 }
 
 export function useDefinitionRun(id: string | null, page: number) {

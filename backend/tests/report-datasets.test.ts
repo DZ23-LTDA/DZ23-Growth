@@ -125,7 +125,7 @@ describe('F6-B3 — conjuntos de dados declarados', () => {
       });
 
       it('a base tem inquilino e empresa como parâmetros (o compilador só acrescenta AND)', () => {
-        const rendered = new PgDialect().sqlToQuery(dataset.base(DONO));
+        const rendered = new PgDialect().sqlToQuery(dataset.base(DONO, { from: '2026-12-01', to: '2026-12-31' }));
         const text = rendered.sql.replace(/\s+/gu, ' ');
         expect(text).toMatch(/^FROM public\./u);
         expect(text).toMatch(/ WHERE \w+\.tenant_id = \$\d+ AND \w+\.company_id = \$\d+/u);

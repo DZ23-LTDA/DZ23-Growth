@@ -302,9 +302,9 @@ describe('F2-C4: alçada de desconto', () => {
 
   it('editar o desconto para cima sem aprovar → 403; voltar para dentro do limite limpa a aprovação', async () => {
     const created = await f.service.create(context({ canApprove: true, actorId: 'user-gerente' }), { kind: 'orcamento', idempotencyKey: 'orc-desc-3', ...discounted() });
-    const raised = await errorOf(f.service.update(context(), created.id, { discount: { type: 'percentual', value: 3000 } }));
+    const raised = await errorOf(f.service.update(context(), created.id, { discount: { type: 'percentual', value: 3000 }, version: created.version }));
     expect(raised.code).toBe('SALES_DISCOUNT_APPROVAL_REQUIRED');
-    const lowered = await f.service.update(context(), created.id, { discount: { type: 'percentual', value: 500 } });
+    const lowered = await f.service.update(context(), created.id, { discount: { type: 'percentual', value: 500 }, version: created.version });
     expect(lowered.approvedDiscountBy).toBeUndefined();
   });
 });
@@ -399,9 +399,50 @@ describe('F2-C4: cancelar, status, editar e duplicar', () => {
   it('editar orçamento recalcula; trocar o vendedor troca o dono', async () => {
     const created = await f.service.create(context({ actorId: 'user-gerente' }), { kind: 'orcamento', idempotencyKey: 'orc-edit-1', ...quote() });
     expect(created.ownerId).toBe('user-gerente');
-    const changed = await f.service.update(context({ actorId: 'user-gerente' }), created.id, { salespersonId: f.vendedor.id, items: [{ itemId: f.item.id, quantity: '3' }] });
+    const changed = await f.service.update(context({ actorId: 'user-gerente' }), created.id, { salespersonId: f.vendedor.id, items: [{ itemId: f.item.id, quantity: '3' }], version: created.version });
     expect(changed.ownerId).toBe('user-vendedor');
     expect(changed.totals.totalCents).toBe(30000);
+  });
+
+  describe('FIX-REV-E: tela velha e orçamento já aprovado', () => {
+    const price = (unitPriceCents: number) => ({ items: [{ itemId: f.item.id, quantity: '1', unitPriceCents }] });
+
+    it('valor sem versão → 400; versão velha → 409 com quem mudou e o que vale agora; observação passa sem versão', async () => {
+      const created = await f.service.create(context(), { kind: 'orcamento', idempotencyKey: 'orc-reve-1', ...quote() });
+      expect(await errorOf(f.service.update(context(), created.id, { freightCents: 100 }))).toMatchObject({ statusCode: 400, code: 'SALES_VERSION_REQUIRED', details: { fields: ['version'] } });
+      const changed = await f.service.update(context({ actorId: 'user-gerente' }), created.id, { freightCents: 500, version: created.version });
+      expect(changed.version).not.toBe(created.version);
+      expect(await errorOf(f.service.update(context(), created.id, { freightCents: 0, version: created.version }))).toMatchObject({
+        statusCode: 409, code: 'SALES_DOCUMENT_CHANGED', details: { changedBy: 'outra_pessoa', current: { totalCents: changed.totals.totalCents } },
+      });
+      expect((await f.service.update(context(), created.id, { notes: 'Ligar antes' })).freightCents).toBe(500);
+    });
+
+    it('aprovado: mudar o valor volta a aguardar a aprovação e fica na trilha; mudar só a observação mantém', async () => {
+      const created = await f.service.create(context(), { kind: 'orcamento', idempotencyKey: 'orc-reve-2', ...quote() });
+      await f.service.setQuoteStatus(context(), created.id, 'enviado');
+      const approved = await f.service.setQuoteStatus(context(), created.id, 'aprovado');
+      const noted = await f.service.update(context(), created.id, { notes: 'x', version: approved.version });
+      expect(noted.status).toBe('aprovado');
+      const changed = await f.service.update(context(), created.id, { ...price(12000), version: noted.version });
+      expect(changed).toMatchObject({ status: 'enviado', totals: { totalCents: 12000 } });
+      expect(events.some((event) => event.action === 'sales.quote.reopen')).toBe(true);
+    });
+
+    it('aprovado: mandar os mesmos valores não derruba a aprovação', async () => {
+      const created = await f.service.create(context(), { kind: 'orcamento', idempotencyKey: 'orc-reve-3', ...quote({ items: price(10000).items }) });
+      await f.service.setQuoteStatus(context(), created.id, 'enviado');
+      const approved = await f.service.setQuoteStatus(context(), created.id, 'aprovado');
+      expect((await f.service.update(context(), created.id, { ...price(10000), version: approved.version })).status).toBe('aprovado');
+    });
+
+    it('converter com a versão velha → 409 e nenhuma venda nasce; sem versão segue como antes', async () => {
+      const created = await f.service.create(context(), { kind: 'orcamento', idempotencyKey: 'orc-reve-4', ...quote() });
+      await f.service.update(context(), created.id, { freightCents: 700, version: created.version });
+      expect(await errorOf(f.service.convert(context(), created.id, { to: 'venda', idempotencyKey: 'conv-reve-4', version: created.version }))).toMatchObject({ statusCode: 409, code: 'SALES_DOCUMENT_CHANGED' });
+      expect(f.receivables.creates()).toBe(0);
+      expect((await f.service.convert(context(), created.id, { to: 'venda', idempotencyKey: 'conv-reve-5' })).kind).toBe('venda');
+    });
   });
 
   it('duplicar: orçamento e pedido viram novo rascunho do mesmo tipo; venda vira orçamento (nunca nova cobrança)', async () => {

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
+import { useSignedOut } from "@/hooks/useSignedOut";
 import { useTenant } from "@/hooks/useTenant";
 
 import {
@@ -19,15 +20,17 @@ export function useReportsCompanyId(): string {
 
 export function useReportLibrary() {
   const companyId = useReportsCompanyId();
-  return useQuery({ queryKey: reportsKeys.library(companyId), queryFn: listReportLibrary, retry: false });
+  const signedOut = useSignedOut();
+  return useQuery({ queryKey: reportsKeys.library(companyId), queryFn: listReportLibrary, enabled: !signedOut, retry: false });
 }
 
 export function useReportResult(key: string, query: ReportQuery, enabled: boolean) {
   const companyId = useReportsCompanyId();
+  const signedOut = useSignedOut();
   return useQuery({
     queryKey: reportsKeys.result(companyId, key, query),
     queryFn: () => runLibraryReport(key, query),
-    enabled,
+    enabled: enabled && !signedOut,
     retry: false,
     // Troca de filtro ou de página: os números anteriores ficam na tela (esmaecidos) até os novos chegarem.
     placeholderData: (previous) => previous,
@@ -37,15 +40,17 @@ export function useReportResult(key: string, query: ReportQuery, enabled: boolea
 /** Catálogo de métricas (rótulo e unidade dos totais). Quem não o lê (403) segue sem ele: a tela cai nos rótulos das colunas. */
 export function useMetricCatalog() {
   const companyId = useReportsCompanyId();
-  return useQuery({ queryKey: reportsKeys.metrics(companyId), queryFn: listMetricCatalog, retry: false, staleTime: 5 * 60_000 });
+  const signedOut = useSignedOut();
+  return useQuery({ queryKey: reportsKeys.metrics(companyId), queryFn: listMetricCatalog, enabled: !signedOut, retry: false, staleTime: 5 * 60_000 });
 }
 
 export function useMetricDefinition(key: string | null) {
   const companyId = useReportsCompanyId();
+  const signedOut = useSignedOut();
   return useQuery({
     queryKey: reportsKeys.metric(companyId, key ?? ""),
     queryFn: () => getMetricDefinition(key ?? ""),
-    enabled: key !== null,
+    enabled: key !== null && !signedOut,
     retry: false,
     staleTime: 5 * 60_000,
   });
@@ -53,9 +58,11 @@ export function useMetricDefinition(key: string | null) {
 
 export function useOperationalSummary(preset: SummaryPreset) {
   const companyId = useReportsCompanyId();
+  const signedOut = useSignedOut();
   return useQuery({
     queryKey: reportsKeys.summary(companyId, preset),
     queryFn: () => getOperationalSummary({ preset }),
+    enabled: !signedOut,
     retry: false,
     placeholderData: (previous) => previous,
   });

@@ -169,8 +169,26 @@ const editBody = z.strictObject({ expectedVersion: z.number().int().min(1), name
 const shareBody = z.strictObject({ previewHash: PREVIEW_HASH });
 const previewBody = z.strictObject({ definition: DEFINITION_OBJECT, page: z.union([z.number(), z.string()]).optional(), pageSize: z.union([z.number(), z.string()]).optional() });
 
+/** FIX-REV-C 1B-4: o caminho do primeiro texto que o Postgres não grava (caractere nulo ou metade de par UTF-16), ou null. */
+export function unstorableTextPath(raw: unknown): string[] | null {
+  const unstorable = /\0|\p{Surrogate}/u;
+  const pending: Array<{ value: unknown; path: string[] }> = [{ value: raw, path: [] }];
+  while (pending.length > 0) {
+    const { value, path } = pending.pop()!;
+    if (typeof value === 'string' && unstorable.test(value)) return path;
+    if (typeof value !== 'object' || value === null) continue;
+    for (const [key, item] of Object.entries(value)) {
+      if (unstorable.test(key)) return path;
+      pending.push({ value: item, path: [...path, key] });
+    }
+  }
+  return null;
+}
+
 /** Valida o corpo: inválido → 400 REPORT_REQUEST_INVALID só com caminho e código (nunca o valor). */
 export function parseRequest<T>(schema: z.ZodType<T>, raw: unknown): T {
+  const bad = unstorableTextPath(raw);
+  if (bad !== null) throw new ReportBuilderServiceError('REPORT_REQUEST_INVALID', { issues: [{ path: bad.join('.').slice(0, 80), code: 'invalid_text' }] });
   const parsed = schema.safeParse(raw ?? {});
   if (parsed.success) return parsed.data;
   const issues = parsed.error.issues.slice(0, 10).map((issue) => ({ path: issue.path.map(String).join('.').slice(0, 80), code: issue.code }));

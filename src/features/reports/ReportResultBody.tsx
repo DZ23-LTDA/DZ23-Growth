@@ -6,6 +6,7 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+import { BLIND_COUNT_TEXT, isBlindCountCell } from "../../../backend/shared/src/report-blind-count";
 import { reportTextLabel } from "../../../backend/shared/src/report-channel";
 import { extraReportTotal } from "../../../backend/shared/src/report-totals";
 
@@ -25,14 +26,9 @@ import { ReconciliationNotice } from "./ReconciliationNotice";
 const NUMERIC_KINDS: readonly ColumnKind[] = ["centavos", "milesimos", "inteiro", "pontos_base", "dias"];
 const UNIT_TO_KIND: Readonly<Record<MetricDefinition["unit"], ColumnKind>> = { centavos: "centavos", milesimos: "milesimos", contagem: "inteiro", pontos_base: "pontos_base", dias: "dias" };
 
-/** Contagem cega (T-O12-03): o servidor manda `quantidade: null` e `contagemCega: true`; a célula diz o motivo, nunca traço, vazio ou zero. */
-export const BLIND_COUNT_TEXT = "Oculto (contagem cega)";
-/** Célula como a pessoa lê: o canal sai pelo nome ("PDV (caixa)"), o resto pelo tipo da coluna. */
+export { BLIND_COUNT_TEXT };
+/** Célula como a pessoa lê: o valor de lista sai pelo nome ("PDV (caixa)"), o resto pelo tipo da coluna. */
 const cellText = (key: string, value: unknown, kind: ColumnKind): string => formatCell(typeof value === "string" && kind === "texto" ? reportTextLabel(key, value) : value, kind);
-
-function isBlindQuantity(row: ReportRow, columnKey: string): boolean {
-  return columnKey === "quantidade" && row.contagemCega === true && row.quantidade === null;
-}
 
 /** Diferença do comparativo já escrita, pelo tipo do total ("+R$ 220,00", "+3"); só o que tem leitura clara. */
 function deltaTextOf(kind: ColumnKind, delta: number): string | undefined {
@@ -80,12 +76,14 @@ export function ReportResultBody({ result, catalog, loading = false, onPage, not
     return metric ? UNIT_TO_KIND[metric.unit] : extraReportTotal(key).kind;
   };
   const metricKeyOf = (key: string): string | null => columnByKey.get(key)?.metricKey ?? (result.metrics.includes(key) ? key : null);
+  // Uma linha em contagem cega já esvazia os totais: o motivo é a contagem, não falta de base.
+  const hasBlindCount = result.rows.some((row) => row.contagemCega === true);
   const estimated = result.metrics.some((key) => catalog?.get(key)?.estimate === true);
 
   const columns: DataTableColumn<{ id: string; row: ReportRow }>[] = result.columns.map((column) => ({
     id: column.key,
     header: column.label,
-    cell: ({ row }) => (isBlindQuantity(row, column.key) ? BLIND_COUNT_TEXT : cellText(column.key, row[column.key], column.kind)),
+    cell: ({ row }) => (isBlindCountCell(row, column.key) ? BLIND_COUNT_TEXT : cellText(column.key, row[column.key], column.kind)),
     ...(NUMERIC_KINDS.includes(column.kind) ? { className: "text-right tabular-nums" } : {}),
   }));
   const paging = result.page;
@@ -110,7 +108,7 @@ export function ReportResultBody({ result, catalog, loading = false, onPage, not
             const comparison = value === null ? undefined : result.totalsComparison?.[key];
             const metricKey = metricKeyOf(key);
             const label = columnLabel(key);
-            const text = value === null ? (result.restricted.includes(key) ? "Restrito ao seu perfil" : "sem base") : formatCell(value, kind);
+            const text = value === null ? (result.restricted.includes(key) ? "Restrito ao seu perfil" : hasBlindCount ? BLIND_COUNT_TEXT : "sem base") : formatCell(value, kind);
             return (
               <TotalCard
                 key={key}

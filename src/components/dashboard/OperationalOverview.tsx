@@ -9,6 +9,7 @@ import {
   CircleDollarSign,
   FileText,
   ListChecks,
+  Lock,
   MessageCircle,
   Plug,
   Sparkles,
@@ -22,6 +23,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
 import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { useDocuments, useFinance, useTasks, useWhatsapp } from "@/services/hooks";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { addDays, startOfDayIso, timeBr } from "@/features/appointments/api";
 import { useAppointments } from "@/features/appointments/hooks";
@@ -78,18 +80,26 @@ function money(value: number): string {
 export function OperationalOverview() {
   const companyZone = useCompanyZone();
   const { user } = useAuth();
-  const tasksQuery = useTasks();
-  const conversationsQuery = useWhatsapp();
   // F5-L1 (G-28): os compromissos de hoje vêm da agenda nova (/api/appointments, dia da empresa), com o gate calendar.view.
-  const { can } = useAccess();
+  const { can, status: accessStatus } = useAccess();
   const canCalendar = can("calendar", "view");
+  // FIX-J2: cada área do Início só é pedida a quem a vê; para os outros a tela diz que é restrita, em vez de "nenhum" ou zero.
+  const canTasks = can("tasks");
+  const canInbox = can("inbox");
+  const canReceivables = can("finance_receivables");
+  const canDocuments = can("documents");
+  const canSofia = can("sofia");
+  const accessLoading = accessStatus === "loading";
+  const seesEverything = canTasks && canInbox && canReceivables && canDocuments && canSofia;
+  const tasksQuery = useTasks({ enabled: canTasks });
+  const conversationsQuery = useWhatsapp({ enabled: canInbox });
   const businessDay = useBusinessDay();
   const agendaToday = businessDay.today || "1970-01-01";
   const calendarQuery = useAppointments({ from: startOfDayIso(agendaToday, companyZone), to: startOfDayIso(addDays(agendaToday, 1), companyZone) }, canCalendar && businessDay.state === "ready");
-  const financeQuery = useFinance();
-  const documentsQuery = useDocuments();
+  const financeQuery = useFinance({ enabled: canReceivables });
+  const documentsQuery = useDocuments({ enabled: canDocuments });
   const integrationsQuery = useIntegrationConnections();
-  const approvalsQuery = useQuery({ queryKey: ["agent-tool-operations"], queryFn: () => agentExecutionService.operations(), staleTime: 15_000 });
+  const approvalsQuery = useQuery({ queryKey: ["agent-tool-operations"], queryFn: () => agentExecutionService.operations(), staleTime: 15_000, enabled: canSofia });
 
   const tasks = useMemo(() => records(tasksQuery.data), [tasksQuery.data]);
   const conversations = useMemo(() => records(conversationsQuery.data), [conversationsQuery.data]);
@@ -97,6 +107,7 @@ export function OperationalOverview() {
   const finance = useMemo(() => records(financeQuery.data), [financeQuery.data]);
   const documents = useMemo(() => records(documentsQuery.data), [documentsQuery.data]);
   const isLoading =
+    accessLoading ||
     tasksQuery.isLoading ||
     conversationsQuery.isLoading ||
     calendarQuery.isLoading ||
@@ -238,7 +249,7 @@ export function OperationalOverview() {
           ) : attention.length === 0 ? (
             <HonestEmpty
               title="Nenhuma pendência urgente"
-              description="Quando algo precisar de você, aparecerá aqui."
+              description={seesEverything ? "Quando algo precisar de você, aparecerá aqui." : "Nas áreas que o seu perfil vê, nada precisa de você agora."}
             />
           ) : (
             <div className="divide-y">
@@ -253,13 +264,15 @@ export function OperationalOverview() {
           title="Conversas de hoje"
           icon={MessageCircle}
           action={
-            <Button asChild size="sm" variant="outline">
+            canInbox ? <Button asChild size="sm" variant="outline">
               <Link to="/dashboard/mensagens">Ver conversas</Link>
-            </Button>
+            </Button> : undefined
           }
         >
-          {conversationsQuery.isLoading ? (
+          {accessLoading || conversationsQuery.isLoading ? (
             <OverviewSkeleton />
+          ) : !canInbox ? (
+            <HonestEmpty title={RESTRICTED} description="Você não vê as conversas. Peça acesso a quem administra a empresa." restricted />
           ) : conversations.length === 0 ? (
             <HonestEmpty
               title="Nenhuma conversa recebida"
@@ -298,13 +311,15 @@ export function OperationalOverview() {
           title="Agenda"
           icon={CalendarDays}
           action={
-            <Button asChild size="sm" variant="outline">
+            canCalendar ? <Button asChild size="sm" variant="outline">
               <Link to="/dashboard/agenda">Ver agenda</Link>
-            </Button>
+            </Button> : undefined
           }
         >
-          {calendarQuery.isLoading ? (
+          {accessLoading || calendarQuery.isLoading ? (
             <OverviewSkeleton compact />
+          ) : !canCalendar ? (
+            <HonestEmpty compact title={RESTRICTED} description="Você não vê a agenda. Peça acesso a quem administra a empresa." restricted />
           ) : summary.todayAppointments.length === 0 ? (
             <HonestEmpty
               compact
@@ -331,13 +346,15 @@ export function OperationalOverview() {
           title="Financeiro"
           icon={CircleDollarSign}
           action={
-            <Button asChild size="sm" variant="outline">
+            canReceivables ? <Button asChild size="sm" variant="outline">
               <Link to="/dashboard/financeiro">Ver financeiro</Link>
-            </Button>
+            </Button> : undefined
           }
         >
-          {financeQuery.isLoading ? (
+          {accessLoading || financeQuery.isLoading ? (
             <OverviewSkeleton compact />
+          ) : !canReceivables ? (
+            <HonestEmpty compact title={RESTRICTED} description="Você não vê as contas a receber. Peça acesso a quem administra a empresa." restricted />
           ) : finance.length === 0 ? (
             <HonestEmpty
               compact
@@ -461,12 +478,14 @@ function HonestEmpty({
   action,
   href,
   compact = false,
+  restricted = false,
 }: {
   title: string;
   description: string;
   action?: string;
   href?: string;
   compact?: boolean;
+  restricted?: boolean;
 }) {
   return (
     <div
@@ -476,7 +495,7 @@ function HonestEmpty({
       )}
     >
       <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-full border text-muted-foreground">
-        <Check className="h-5 w-5" />
+        {restricted ? <Lock className="h-5 w-5" /> : <Check className="h-5 w-5" />}
       </span>
       <p className="text-sm font-medium">{title}</p>
       <p className="mt-1 max-w-sm text-xs text-muted-foreground">{description}</p>

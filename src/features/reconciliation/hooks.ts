@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { TenantContext } from "@/contexts/tenant-context";
+import { useAccess } from "@/features/access/useAccess";
 import { keepWithinCompany } from "@/features/keep-within-company";
 import { createIdempotencyKeeper, type IdempotencyKeeper } from "@/lib/idempotency";
 
@@ -41,14 +42,26 @@ export function useReconciliationCompanyId(): string {
   return useContext(TenantContext)?.tenant?.company?.id ?? "";
 }
 
+/** Recurso que libera os títulos da direção (o servidor responde 403 sem ele). */
+export const titleResource = (direction: Direction) => (direction === "receber" ? "finance_receivables" : "finance_payables");
+
+/** FIX-J2: as leituras de outros cadastros só saem para quem vê aquele cadastro. */
 export function useBankAccountOptions() {
   const companyId = useReconciliationCompanyId();
-  return useQuery({ queryKey: reconciliationKeys.accounts(companyId), queryFn: listBankAccountOptions });
+  const { can } = useAccess();
+  return useQuery({ queryKey: reconciliationKeys.accounts(companyId), queryFn: listBankAccountOptions, enabled: can("bank_accounts") });
+}
+
+/** As categorias abrem para quem vê contas a receber, a pagar ou as configurações do financeiro. */
+export function useCanSeeCategories(): boolean {
+  const { can } = useAccess();
+  return can("finance_receivables") || can("finance_payables") || can("finance_setup");
 }
 
 export function useCategoryOptions(enabled = true) {
   const companyId = useReconciliationCompanyId();
-  return useQuery({ queryKey: reconciliationKeys.categories(companyId), queryFn: listCategoryOptions, enabled, staleTime: 60_000 });
+  const allowed = useCanSeeCategories();
+  return useQuery({ queryKey: reconciliationKeys.categories(companyId), queryFn: listCategoryOptions, enabled: enabled && allowed, staleTime: 60_000 });
 }
 
 
@@ -82,7 +95,8 @@ export function useRules(enabled = true) {
  */
 export function useOpenInstallments(direction: Direction | null) {
   const companyId = useReconciliationCompanyId();
-  const enabled = direction !== null;
+  const { can } = useAccess();
+  const enabled = direction !== null && can(titleResource(direction));
   const open = useQuery({
     queryKey: reconciliationKeys.openTitles(companyId, direction ?? "receber", "aberta", ""),
     queryFn: () => listOpenTitles({ direction: direction as Direction, status: "aberta" }),
@@ -104,6 +118,7 @@ export function useOpenInstallments(direction: Direction | null) {
 
 export function useOpenTitleSearch(direction: Direction, q: string, enabled: boolean) {
   const companyId = useReconciliationCompanyId();
+  const { can } = useAccess();
   return useQuery({
     queryKey: reconciliationKeys.openTitles(companyId, direction, "busca", q),
     queryFn: async () => {
@@ -113,7 +128,7 @@ export function useOpenTitleSearch(direction: Direction, q: string, enabled: boo
       ]);
       return [...open, ...partial].sort((left, right) => (left.dueDate < right.dueDate ? -1 : left.dueDate > right.dueDate ? 1 : 0));
     },
-    enabled,
+    enabled: enabled && can(titleResource(direction)),
   });
 }
 

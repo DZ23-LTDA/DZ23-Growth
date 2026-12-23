@@ -57,7 +57,7 @@ const inScenario = (period: Period) => period.from === '2026-12-01';
 type Calls = Record<'sales' | 'cmv' | 'contracts' | 'turnover' | 'receivables' | 'settlements' | 'units', number>;
 
 function scenario(overrides: Partial<{
-  faturamentoCents: number; vendas: number; ticketMedioCents: number | null; cmvCents: number; salesPartial: boolean; salesRestricted: string[];
+  faturamentoCents: number; devolucoesCents: number; vendas: number; ticketMedioCents: number | null; cmvCents: number; salesPartial: boolean; salesRestricted: string[];
   units: string[]; turnover: { turns: string | null; coverageDays: string | null } | null; recurringCents: number;
   dueCents: number; overdueOpenCents: number; receivable: Array<{ days: number; valueCents: number }>; payable: Array<{ days: number; valueCents: number }>;
   advanceCents: number;
@@ -65,7 +65,7 @@ function scenario(overrides: Partial<{
   const calls: Calls = { sales: 0, cmv: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, units: 0 };
   const queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> = [];
   const o = {
-    faturamentoCents: 62000, vendas: 2, ticketMedioCents: 31000 as number | null, cmvCents: 3300, salesPartial: false, salesRestricted: [] as string[], units: [] as string[],
+    faturamentoCents: 62000, devolucoesCents: 0, vendas: 2, ticketMedioCents: 31000 as number | null, cmvCents: 3300, salesPartial: false, salesRestricted: [] as string[], units: [] as string[],
     turnover: { turns: '0.28', coverageDays: '150.82' } as { turns: string | null; coverageDays: string | null } | null, recurringCents: 71333,
     dueCents: 100000, overdueOpenCents: 15000, receivable: [{ days: 10, valueCents: 30000 }, { days: 40, valueCents: 70000 }],
     payable: [{ days: 15, valueCents: 20000 }, { days: 45, valueCents: 20000 }], advanceCents: 0, ...overrides,
@@ -94,7 +94,7 @@ function scenario(overrides: Partial<{
       calls.sales += 1;
       const on = inScenario(period);
       return {
-        totals: { faturamentoCents: on ? o.faturamentoCents : 40000, vendas: on ? o.vendas : 1, ticketMedioCents: on ? o.ticketMedioCents : 40000 },
+        totals: { faturamentoCents: on ? o.faturamentoCents : 40000, faturamentoLiquidoCents: on ? o.faturamentoCents - o.devolucoesCents : 40000, vendas: on ? o.vendas : 1, ticketMedioCents: on ? o.ticketMedioCents : 40000 },
         partial: o.salesPartial, restricted: [...o.salesRestricted],
       };
     },
@@ -159,8 +159,15 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     expect(result.totals.margem_bruta_gerencial_bp).toBe(9468);
     expect(rowOf(result.rows, 'margem_bruta_gerencial_bp')).toMatchObject({ valorPontosBase: 9468, situacao: 'calculado', unidade: 'pontos_base' });
     expect(result.metricBases.margem_bruta_gerencial_bp).toBe('composta');
-    expect(result.metricBases.faturamento).toBe('emissao');
+    expect(result.metricBases.faturamento_liquido_devolucoes).toBe('emissao');
     expect(result.metricBases.cmv).toBe('movimento');
+  });
+
+  it('FIX-REV-A (M3): a margem usa o faturamento líquido de devoluções (62000 − 12000 = 50000; 46700 ÷ 50000 = 93,40 %); líquido ≤ 0 → sem base', async () => {
+    expect((await execute(scenario({ devolucoesCents: 12000 }).sources)).totals.margem_bruta_gerencial_bp).toBe(9340);
+    const none = await execute(scenario({ devolucoesCents: 62000 }).sources);
+    expect(none.totals.margem_bruta_gerencial_bp).toBeNull();
+    expect(rowOf(none.rows, 'margem_bruta_gerencial_bp').situacao).toBe('sem_base');
   });
 
   it('inadimplência → 1500 bp (15000 em aberto vencido ÷ 100000 com vencimento no período), posição no fim do período', async () => {
@@ -291,8 +298,8 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
   it('cada indicador traz as chaves das métricas usadas (todas no catálogo, a do próprio indicador primeiro)', async () => {
     const result = await execute(scenario().sources);
     expect(result.rows.map((row) => row.indicador)).toEqual([...KPI_KEYS]);
-    expect(rowOf(result.rows, 'ticket_medio').metricas).toEqual(['ticket_medio', 'faturamento', 'vendas_quantidade']);
-    expect(rowOf(result.rows, 'margem_bruta_gerencial_bp').metricas).toEqual(['margem_bruta_gerencial_bp', 'faturamento', 'cmv']);
+    expect(rowOf(result.rows, 'ticket_medio').metricas).toEqual(['ticket_medio', 'faturamento', 'devolucoes_vendas', 'faturamento_liquido_devolucoes', 'vendas_quantidade']);
+    expect(rowOf(result.rows, 'margem_bruta_gerencial_bp').metricas).toEqual(['margem_bruta_gerencial_bp', 'faturamento_liquido_devolucoes', 'cmv']);
     expect(rowOf(result.rows, 'inadimplencia_bp').metricas).toEqual(['inadimplencia_bp']);
     expect(rowOf(result.rows, 'pmr_dias').metricas).toEqual(['pmr_dias']);
     expect(rowOf(result.rows, 'contratos_receita_recorrente_mensal').metricas).toEqual(['contratos_receita_recorrente_mensal']);
@@ -305,12 +312,10 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     }
   });
 
-  it('conferência: faturamento e CMV da margem iguais aos relatórios da C5 e da C2; baixas da base do PMR/PMP × soma direta (com o adiantamento)', async () => {
+  it('conferência: só com fonte independente (FIX-REV-A, B6: faturamento e CMV deixaram de se comparar com eles mesmos); baixas da base do PMR/PMP × soma direta (com o adiantamento)', async () => {
     const result = await execute(scenario({ advanceCents: 5000 }).sources);
     const lines = result.reconciliation.map((line) => [line.label, line.reportCents, line.sourceCents, line.differenceCents]);
     expect(lines).toEqual([
-      ['Faturamento usado na margem × relatório de vendas por canal (C5)', 62000, 62000, 0],
-      ['CMV usado na margem × relatório de CMV (C2)', 3300, 3300, 0],
       ['Baixas a receber do período (base do PMR + adiantamentos) × soma direta das baixas', 105000, 105000, 0],
       ['Baixas a pagar do período (base do PMP + adiantamentos) × soma direta das baixas', 45000, 45000, 0],
     ]);

@@ -9,6 +9,7 @@ import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { RestrictedField } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 import { SearchPicker } from "@/features/sales/SearchPicker";
@@ -18,7 +19,7 @@ import { FINANCE_ORIGINS, LOCKED_ORIGINS } from "../../../backend/shared/src/fin
 import { financeErrorInfo, type FinanceDirection, type FinanceOrigin, type TitleListItem, type TitleListParams, type TitleStatusFilter } from "./api";
 import type { ChargeTarget } from "./ChargeDialog";
 import { brl, dateBr, ORIGIN_LABELS, originBadge, originHref, STATUS_LABELS, visibleStatus } from "./format";
-import { partyResultsHook, useBankAccounts, useCategories, useCostCenters, useTitles } from "./hooks";
+import { partyResource, partyResultsHook, useBankAccounts, useCategories, useCostCenters, useTitles } from "./hooks";
 import type { RenegotiateTarget } from "./RenegotiateDialog";
 import type { SettleTarget } from "./SettleDialog";
 
@@ -341,12 +342,12 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
                 {(costCenters.data ?? []).map((center) => <option key={center.id} value={center.id}>{center.name}</option>)}
               </NativeSelect>
             </Field>
-            <Field label="Conta">
+            {can("bank_accounts") ? <Field label="Conta">
               <NativeSelect value={filters.bankAccountId} onChange={(event) => patch({ bankAccountId: event.target.value })}>
                 <option value="">Todas</option>
                 {(accounts.data ?? []).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
               </NativeSelect>
-            </Field>
+            </Field> : <RestrictedField label="Conta" what="você não vê as contas bancárias" />}
             <Field label="Origem">
               <NativeSelect value={filters.origin} onChange={(event) => patch({ origin: event.target.value as FinanceOrigin | "" })}>
                 <option value="">Todas</option>
@@ -354,7 +355,7 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
               </NativeSelect>
             </Field>
             <div className="sm:col-span-2">
-              <SearchPicker
+              {can(partyResource(direction)) ? <SearchPicker
                 label={direction === "receber" ? "Cliente" : "Fornecedor"}
                 value={filters.partyName}
                 chosen={Boolean(filters.partyId)}
@@ -363,7 +364,7 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
                 onChange={(text) => patch({ partyName: text, partyId: "" })}
                 onPick={(option) => patch({ partyId: option.id, partyName: option.label })}
                 useResults={partyResultsHook(direction)}
-              />
+              /> : <RestrictedField label={direction === "receber" ? "Cliente" : "Fornecedor"} what={direction === "receber" ? "você não vê os clientes" : "você não vê os fornecedores"} />}
             </div>
           </div>
         ) : null}

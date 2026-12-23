@@ -6,6 +6,8 @@ import { SidePanel } from "@/components/ds/SidePanel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/http/ApiError";
 
+import { originAreasText } from "../../../backend/shared/src/report-origin-labels";
+
 import type { MetricBasis, MetricDefinition } from "./api";
 import { useMetricCatalog, useMetricDefinition } from "./hooks";
 
@@ -18,6 +20,9 @@ export const BASIS_TEXT: Readonly<Record<MetricBasis, string>> = {
   movimento: "Movimento: o dia em que o item entrou ou saiu do estoque.",
   composta: "Composta: cada parte usa a sua base (veja abaixo).",
 };
+
+/** A mesma base numa palavra, para listar. */
+const BASIS_NAME: Readonly<Record<MetricBasis, string>> = { emissao: "emissão", competencia: "competência", caixa: "caixa", posicao: "posição", movimento: "movimento", composta: "composta" };
 
 const REFRESH_TEXT = {
   tempo_real_na_consulta: "Calculado na hora em que você abre o relatório.",
@@ -56,8 +61,7 @@ function MetricInfoBody({ metric }: { metric: MetricDefinition }) {
         ) : null}
       </div>
       <Section title="De onde vem">
-        <p>Tabelas: {metric.origin.tables.join(", ")}.</p>
-        {metric.origin.columns.length > 0 ? <p>Colunas: {metric.origin.columns.join(", ")}.</p> : null}
+        <p>{originAreasText(metric.origin.tables)}.</p>
       </Section>
       <Section title="Como é calculada">
         <p>{metric.formula}</p>
@@ -65,7 +69,7 @@ function MetricInfoBody({ metric }: { metric: MetricDefinition }) {
       <Section title="Período">
         <p>{BASIS_TEXT[metric.basis]}</p>
         {metric.components && metric.components.length > 0 ? <MetricComponents components={metric.components} /> : null}
-        {bases ? <p>O relatório informa a base usada. Bases possíveis: {bases.join(", ")}.</p> : null}
+        {bases ? <p>O relatório informa a base usada. Bases possíveis: {bases.map((basis) => BASIS_NAME[basis]).join(", ")}.</p> : null}
       </Section>
       <Section title="Atualização">
         <p>{REFRESH_TEXT[metric.refresh]}</p>

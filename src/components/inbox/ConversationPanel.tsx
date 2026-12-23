@@ -25,6 +25,8 @@ import { useTeamStore } from "@/stores/teamStore";
 import { BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ApiError } from "@/lib/api";
+import { RestrictedNote } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { useKnowledgeBase } from "@/services/hooks";
 import type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
 
@@ -130,7 +132,9 @@ export function ConversationPanel({ thread }: Props) {
   const removeTag = useInboxStore((s) => s.removeTag);
   const macros = useInboxStore((s) => s.macros);
   const members = useTeamStore((s) => s.members);
-  const { data: kbArticlesData = [] } = useKnowledgeBase();
+  const { can } = useAccess();
+  const canKnowledge = can("sofia");
+  const { data: kbArticlesData = [] } = useKnowledgeBase({ enabled: canKnowledge });
   const kbArticles = kbArticlesData as KnowledgeArticle[];
   const publishedKb = kbArticles.filter((a) => a.status === "Publicado");
 
@@ -452,7 +456,9 @@ export function ConversationPanel({ thread }: Props) {
                 </PopoverTrigger>
                 <PopoverContent className="w-80 p-0" align="start">
                   <div className="max-h-64 overflow-auto p-1">
-                    {publishedKb.length === 0 ? (
+                    {!canKnowledge ? (
+                      <RestrictedNote what="você não vê a Base de Conhecimento" className="p-3" />
+                    ) : publishedKb.length === 0 ? (
                       <p className="p-3 text-xs text-muted-foreground">Nenhum artigo publicado.</p>
                     ) : publishedKb.map((a) => (
                       <button

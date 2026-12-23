@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RestrictedField, RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { FiscalCodeField } from "@/features/catalog/FiscalCodeField";
 import { NativeSelect } from "@/features/catalog/fields";
@@ -37,9 +38,10 @@ export function GasUnitsSection() {
   const { can } = useAccess();
   const canEdit = can("fiscal_setup", "edit");
   const units = useGasUnits();
-  const contracts = useContracts();
+  const canContracts = can("contracts");
+  const contracts = useContracts({}, { enabled: canContracts });
   const items = contracts.data ?? [];
-  const names = usePartyNames(items.map((contract) => contract.partyId));
+  const names = usePartyNames(can("customers") || can("suppliers") ? items.map((contract) => contract.partyId) : []);
   const [editing, setEditing] = useState<{ unit: GasUnit | null } | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [problem, setProblem] = useState<CadastroErrorInfo | null>(null);
@@ -78,22 +80,24 @@ export function GasUnitsSection() {
           )}
           {problem ? <TransportProblemAlert info={problem}>{problem.versionConflict ? <p className="text-foreground">Lemos o cadastro de novo. Abra a unidade outra vez, confira e repita a alteração.</p> : null}</TransportProblemAlert> : null}
           {saved ? <SuccessNote>{saved}</SuccessNote> : null}
+          {canContracts ? null : <RestrictedNote what="você não vê os contratos, então as unidades aparecem sem o contrato e não dá para cadastrar uma nova" />}
           {canEdit ? (
             // FIX-O9 (15): os contratos são a base do cadastro — carregando, o formulário espera; falhou, o aviso traz Tentar de novo.
-            editing && contracts.isPending ? <SectionLoading title="Carregando os contratos…" />
+            editing && canContracts && contracts.isPending ? <SectionLoading title="Carregando os contratos…" />
             : editing && contracts.isError ? <SectionProblem error={contracts.error} onRetry={() => void contracts.refetch()} />
             : editing ? (
               <UnitForm
                 key={`${editing.unit?.id ?? "nova"}:${editing.unit?.rowVersion ?? 0}`}
                 unit={editing.unit}
                 contracts={items}
+                canContracts={canContracts}
                 taken={new Set((units.data ?? []).map((item) => item.contractId))}
                 contractName={contractName}
                 onCancel={() => setEditing(null)}
                 onSaved={(message) => { setEditing(null); setSaved(message); setProblem(null); }}
                 onProblem={(info) => { setEditing(null); setSaved(null); setProblem(info); }}
               />
-            ) : <Button type="button" onClick={() => { setSaved(null); setProblem(null); setEditing({ unit: null }); }}><Plus aria-hidden="true" />Cadastrar unidade</Button>
+            ) : !canContracts ? null : <Button type="button" onClick={() => { setSaved(null); setProblem(null); setEditing({ unit: null }); }}><Plus aria-hidden="true" />Cadastrar unidade</Button>
           ) : <ReadOnlyNote>Só quem pode editar as configurações fiscais cadastra a unidade consumidora.</ReadOnlyNote>}
         </>
       ) : null}
@@ -104,6 +108,7 @@ export function GasUnitsSection() {
 interface FormProps {
   unit: GasUnit | null;
   contracts: ContractSummary[];
+  canContracts: boolean;
   taken: ReadonlySet<string>;
   contractName: (id: string) => string;
   onCancel: () => void;
@@ -111,8 +116,10 @@ interface FormProps {
   onProblem: (info: CadastroErrorInfo) => void;
 }
 
-function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onProblem }: FormProps) {
+function UnitForm({ unit, contracts, canContracts, taken, contractName, onCancel, onSaved, onProblem }: FormProps) {
   const save = useSaveGasUnit();
+  const { can } = useAccess();
+  const canProducts = can("products");
   const { products, options: productOptions } = useGasProductOptions(unit?.productId ?? null);
   const noProducts = products.isSuccess && productOptions.length === 0;
   const busyRef = useRef(false);
@@ -179,16 +186,18 @@ function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onP
     <form onSubmit={(event) => void submit(event)} noValidate aria-label="Unidade consumidora de gás" className="space-y-3 border-t border-border pt-4">
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
-          <Field label="Contrato da unidade">
+          {canContracts ? <Field label="Contrato da unidade">
             <NativeSelect value={contractId} disabled={unit !== null} onChange={(event) => setContractId(event.target.value)} aria-invalid={errors.contract ? true : undefined}>
               <option value="">Escolha o contrato</option>
               {available.map((contract) => <option key={contract.id} value={contract.id}>{contractName(contract.id)}</option>)}
             </NativeSelect>
-          </Field>
+          </Field> : <RestrictedField label="Contrato da unidade" what="você não vê os contratos; o contrato já gravado continua" />}
           {error("contract")}
         </div>
         <div className="space-y-1">
-          {noProducts ? (
+          {!canProducts ? (
+            <RestrictedField label="Produto do gás (mercadoria)" what={unit?.productId ? "você não vê os produtos; o produto já gravado continua" : "você não vê os produtos, e a unidade precisa de um"} />
+          ) : noProducts ? (
             // FIX-O15 (8b): sem produto cadastrado o seletor vazio não diz o que fazer.
             <div className="space-y-1 rounded-md border border-border p-3 text-sm">
               <p className="font-medium">Nenhum produto cadastrado para o gás</p>
@@ -207,7 +216,7 @@ function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onP
             </>
           )}
           {/* FIX-O9 (15): sem a lista de produtos o select fica vazio — o aviso traz Tentar de novo. */}
-          {products.isPending ? <p role="status" className="text-xs text-muted-foreground">Carregando os produtos…</p> : null}
+          {canProducts && products.isPending ? <p role="status" className="text-xs text-muted-foreground">Carregando os produtos…</p> : null}
           {products.isError ? <SectionProblem error={products.error} onRetry={() => void products.refetch()} /> : null}
         </div>
         <div className="space-y-1">
@@ -259,7 +268,7 @@ function UnitForm({ unit, contracts, taken, contractName, onCancel, onSaved, onP
       </div>
       {problem ? <TransportProblemAlert info={problem} /> : null}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={save.isPending || !products.isSuccess || noProducts} aria-busy={save.isPending}>
+        <Button type="submit" disabled={save.isPending || (canProducts ? !products.isSuccess || noProducts : productId === "")} aria-busy={save.isPending}>
           {save.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           Salvar unidade
         </Button>

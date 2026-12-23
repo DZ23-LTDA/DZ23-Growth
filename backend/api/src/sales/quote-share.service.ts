@@ -67,6 +67,7 @@ export type QuoteShareErrorCode =
   | 'QUOTE_LINK_NOT_FOUND'
   | 'QUOTE_ALREADY_DECIDED'
   | 'QUOTE_DECISION_CLOSED'
+  | 'QUOTE_CHANGED'
   | 'QUOTE_DECISION_INVALID'
   | 'QUOTE_SHARE_NOT_ALLOWED'
   | 'QUOTE_SHARE_EXPIRED'
@@ -81,6 +82,7 @@ const ERRORS: Record<QuoteShareErrorCode, { status: number; message: string }> =
   QUOTE_LINK_NOT_FOUND: { status: 404, message: 'Este link de orçamento não está disponível. Peça um link novo para quem enviou o orçamento.' },
   QUOTE_ALREADY_DECIDED: { status: 409, message: 'Este orçamento já recebeu uma resposta. Para mudar, fale com quem enviou o orçamento.' },
   QUOTE_DECISION_CLOSED: { status: 409, message: 'Este orçamento não está mais aguardando a sua resposta (a empresa já o atualizou). Para mudar alguma coisa, fale com quem enviou o orçamento.' },
+  QUOTE_CHANGED: { status: 409, message: 'A empresa mudou este orçamento enquanto você lia. A sua resposta não foi registrada: confira os valores atuais e responda de novo.' },
   QUOTE_DECISION_INVALID: { status: 400, message: 'Escolha aprovar ou recusar e informe seu nome (de 2 a 200 caracteres); o comentário aceita até 1.000 caracteres.' },
   QUOTE_SHARE_NOT_ALLOWED: { status: 409, message: 'Só orçamento em rascunho, enviado ou aprovado pode ter link e ser enviado. Atualize a tela e veja a situação do orçamento.' },
   QUOTE_SHARE_EXPIRED: { status: 422, message: 'A validade do orçamento já passou. Altere a validade e gere o link de novo.' },
@@ -234,6 +236,8 @@ export interface PublicQuoteView {
   customer: { name: string };
   quote: {
     number: number;
+    /** FIX-REV-E: a versão que o cliente está lendo; volta na resposta dele. */
+    version: string;
     status: SalesDocumentStatus;
     issueDate: string;
     validUntil?: string;
@@ -588,7 +592,7 @@ export class QuoteShareService<Tx = unknown> {
   }
 
   /** Decisão do cliente: muda a situação do orçamento e registra quem decidiu, numa transação só. */
-  async decide(token: string, input: { decision: QuoteDecision; name: string; comment?: string }, meta: { ip: string | undefined; audit: QuoteAuditWriter }): Promise<PublicDecisionResult> {
+  async decide(token: string, input: { decision: QuoteDecision; name: string; comment?: string; version?: string }, meta: { ip: string | undefined; audit: QuoteAuditWriter }): Promise<PublicDecisionResult> {
     const parsed = parseDecision(input);
     if (!TOKEN_PATTERN.test(token)) throw notFound();
     const hash = hashQuoteToken(token);
@@ -610,6 +614,8 @@ export class QuoteShareService<Tx = unknown> {
         // F2-FIX14: a decisão do cliente pelo link só vale para orçamento ENVIADO. Aprovado internamente
         // (ou em outra situação) não aceita aprovar nem recusar daqui — as transições internas não mudam.
         if (doc.status !== 'enviado') throw new QuoteShareError('QUOTE_DECISION_CLOSED');
+        // FIX-REV-E: o cliente responde ao valor que está na tela dele, não a outro que entrou no meio.
+        if (input.version !== undefined && input.version !== doc.version) throw new QuoteShareError('QUOTE_CHANGED');
         const actor = `cliente-link:${link.id}`;
         const reason = `Decisão do cliente pelo link: ${parsed.name}${parsed.comment ? ` — ${parsed.comment}` : ''}`.slice(0, 1000);
         const after: SalesDocument = (await this.store.repository.transition(tx, scope, doc.id, parsed.decision, actor, reason)).after;
@@ -709,6 +715,7 @@ function publicView(doc: SalesDocument, link: QuoteShareLink, seller: PublicQuot
     customer: { name: customerName ?? 'Cliente' },
     quote: pick<PublicQuoteView['quote']>({
       number: doc.number,
+      version: doc.version,
       status: doc.status,
       issueDate: doc.issueDate,
       validUntil: doc.validUntil,

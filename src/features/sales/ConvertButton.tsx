@@ -17,7 +17,7 @@ const LABEL: Record<ConvertTarget, string> = {
 };
 
 export interface ConvertButtonProps {
-  document: Pick<SalesDocument, "id" | "kind" | "number">;
+  document: Pick<SalesDocument, "id" | "kind" | "number" | "version">;
   to: ConvertTarget;
   /** O documento criado (ou o já existente, quando a conversão se repete). */
   onDone: (created: SalesDocument) => void;
@@ -48,7 +48,7 @@ export function ConvertButton({ document, to, onDone, onProblem, variant = "defa
     busyRef.current = true;
     setBusy(true);
     try {
-      const input = { id: document.id, idempotencyKey: keyRef.current, ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+      const input = { id: document.id, idempotencyKey: keyRef.current, version: document.version, ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
       const created = to === "faturar" ? await invoice.mutateAsync(input) : await convert.mutateAsync({ ...input, to });
       onDone(created);
     } catch (error) {

@@ -25,6 +25,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTenant } from "@/hooks/useTenant";
 import { ApiError } from "@/lib/http/ApiError";
+import { restrictedText } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { AccessProfilesApiClient, type AccessProfileDto } from "@/services/access-profiles.service";
 import { listBankAccounts } from "@/features/banking/api";
@@ -65,18 +66,23 @@ export function AccessProfilesPage() {
   const [editorError, setEditorError] = useState<ExplainedError | null>(null);
   const [notice, setNotice] = useState("");
 
+  // FIX-J2: contas e centros de custo só são pedidos a quem os vê; no editor, o motivo aparece no lugar da lista.
+  const { can } = useAccess();
+  const canCostCenters = can("finance_receivables") || can("finance_payables") || can("finance_setup");
+  const canBankAccounts = can("bank_accounts");
+
   const profilesKey = ["access-profiles", companyId] as const;
   const profilesQuery = useQuery({ queryKey: profilesKey, queryFn: () => AccessProfilesApiClient.list() });
   const costCentersQuery = useQuery({
     queryKey: ["access-profiles", companyId, "cost-centers"],
     queryFn: () => listCostCenters(),
-    enabled: draft !== null,
+    enabled: draft !== null && canCostCenters,
   });
   // F3-J2: as contas bancárias da F3 entram no escopo do perfil (antes só apareciam as que o perfil já tinha).
   const bankAccountsQuery = useQuery({
     queryKey: ["access-profiles", companyId, "bank-accounts"],
     queryFn: () => listBankAccounts(),
-    enabled: draft !== null,
+    enabled: draft !== null && canBankAccounts,
   });
 
   const openDraft = (next: ProfileDraft | null) => {
@@ -210,8 +216,10 @@ export function AccessProfilesPage() {
               deleting={deleteMutation.isPending}
               costCenters={costCentersQuery.data ?? []}
               costCentersFailed={costCentersQuery.isError}
+              costCentersHidden={!canCostCenters}
               bankAccounts={(bankAccountsQuery.data ?? []).map((account) => ({ id: account.id, name: account.name }))}
               bankAccountsFailed={bankAccountsQuery.isError}
+              bankAccountsHidden={!canBankAccounts}
               onChange={setDraft}
               onSave={() => {
                 setNotice("");
@@ -264,8 +272,10 @@ interface ProfileEditorProps {
   deleting: boolean;
   costCenters: ReadonlyArray<{ id: string; name: string }>;
   costCentersFailed: boolean;
+  costCentersHidden: boolean;
   bankAccounts: ReadonlyArray<{ id: string; name: string }>;
   bankAccountsFailed: boolean;
+  bankAccountsHidden: boolean;
   onChange: (draft: ProfileDraft) => void;
   onSave: () => void;
   onDuplicate: () => void;
@@ -274,7 +284,7 @@ interface ProfileEditorProps {
 }
 
 function ProfileEditor(props: ProfileEditorProps) {
-  const { draft, error, saving, deleting, costCenters, costCentersFailed, bankAccounts, bankAccountsFailed, onChange } = props;
+  const { draft, error, saving, deleting, costCenters, costCentersFailed, costCentersHidden, bankAccounts, bankAccountsFailed, bankAccountsHidden, onChange } = props;
   const nameId = useId();
   const readOnly = draft.isSystem;
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -331,9 +341,9 @@ function ProfileEditor(props: ProfileEditorProps) {
           ...bankAccounts,
           ...(draft.scopes.bankAccountIds === "all" ? [] : draft.scopes.bankAccountIds)
             .filter((id) => !bankAccounts.some((account) => account.id === id))
-            .map((id) => ({ id, name: id })),
+            .map((id, index) => ({ id, name: bankAccountsHidden ? `Conta ${index + 1} já escolhida (nome restrito ao seu perfil)` : id })),
         ]}
-        emptyHint={bankAccountsFailed
+        emptyHint={bankAccountsHidden ? restrictedText("você não vê as contas bancárias, então não dá para escolher contas") : bankAccountsFailed
           ? "Não foi possível carregar as contas bancárias. Feche e abra o perfil para tentar de novo."
           : "Ainda não há contas bancárias cadastradas. Cadastre em Contas bancárias."}
         readOnly={readOnly}
@@ -345,8 +355,10 @@ function ProfileEditor(props: ProfileEditorProps) {
         someLabel="Só os centros de custo escolhidos"
         itemLabel="Centro de custo"
         value={draft.scopes.costCenterIds}
-        options={costCenters}
-        emptyHint={costCentersFailed
+        options={costCentersHidden && draft.scopes.costCenterIds !== "all"
+          ? draft.scopes.costCenterIds.map((id, index) => ({ id, name: `Centro de custo ${index + 1} já escolhido (nome restrito ao seu perfil)` }))
+          : costCenters}
+        emptyHint={costCentersHidden ? restrictedText("você não vê os centros de custo, então não dá para escolher centros") : costCentersFailed
           ? "Não foi possível carregar os centros de custo. Feche e abra o perfil para tentar de novo."
           : "Ainda não há centros de custo cadastrados. Cadastre em Financeiro."}
         readOnly={readOnly}

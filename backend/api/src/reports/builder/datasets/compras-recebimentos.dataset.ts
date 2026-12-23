@@ -65,7 +65,7 @@ export const COMPRAS_RECEBIMENTOS_DATASET: Dataset = Object.freeze<Dataset>({
   limitations: Object.freeze<string[]>([
     'Só recebimentos confirmados, pela data de negócio da confirmação no fuso da empresa; rascunho, em conferência e cancelado não entram.',
     'Devolução de compra não abate aqui: o recebido líquido (recebido − devolvido) é do relatório de compras da biblioteca (C1).',
-    'Valor = custo da linha com o rateio de frete, seguro, outros e desconto do recebimento.',
+    'Valor = custo da linha com o rateio de frete, seguro, outros e desconto do recebimento; na entrada por XML, já sem os créditos de impostos recuperáveis pelo regime da empresa.',
     'Quem não é dono vê só recebimentos sem unidade e os das suas unidades; no perfil "só os seus", só os que criou.',
   ]),
   partial: (scope) => visibleUnitIds(scope) !== 'all' || isOwnOnly(scope.access, 'purchases'),

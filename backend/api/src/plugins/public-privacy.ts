@@ -12,6 +12,7 @@ import { requireAuthentication } from '../security/index.js';
 
 import type { ConfigService } from '../config/config.service.js';
 import type { DatabaseTransaction } from '../database/index.js';
+import type { WorkspaceLayout } from '../workspace-records/personal-layout.js';
 import type { FastifyInstance } from 'fastify';
 
 const requestSchema = z.object({ reason: z.string().trim().max(500).optional(), confirm: z.literal(true) }).strict();
@@ -48,6 +49,14 @@ export async function registerPublicPrivacyRoutes(app: FastifyInstance, config: 
       // Exportação LGPD: os pedidos do próprio usuário em todos os inquilinos (política por usuário).
       withPrivacyScope(app, actor.id, undefined, (tx) => tx.select().from(privacyErasureRequests).where(eq(privacyErasureRequests.userId, actor.id)).orderBy(desc(privacyErasureRequests.requestedAt))),
     ]);
+    const companies = companyResult.rows.map(mapCompanyMembership);
+    // FIX-J2: favoritos, recentes e preferências do menu são da pessoa, em cada empresa em que ela tem vínculo; uma leitura por vez.
+    const menuShortcuts: Array<{ tenantId: string; companyId: string } & WorkspaceLayout> = [];
+    for (const { tenantId: ownerTenantId, companyId } of companies) {
+      const scope = { tenantId: String(ownerTenantId), companyId: String(companyId) };
+      const layout = await app.workspaceRecords.exportLayout({ ...scope, userId: actor.id });
+      if (layout) menuShortcuts.push({ ...scope, ...layout });
+    }
     const exportedAt = new Date().toISOString();
     await withPrivacyScope(app, actor.id, tenantId, (tx) => tx.insert(privacyAuditEvents).values({ id: randomUUID(), userId: actor.id, tenantId, action: 'personal_data_exported', status: 'success', metadata: { format: 'json', exportedAt } }));
     return successResponse({
@@ -64,8 +73,9 @@ export async function registerPublicPrivacyRoutes(app: FastifyInstance, config: 
       },
       memberships: {
         tenants: tenantResult.rows.map(mapTenantMembership),
-        companies: companyResult.rows.map(mapCompanyMembership),
+        companies,
       },
+      menuShortcuts,
       security: { sessions, passkeys },
       privacy: { erasureRequests, retentionPolicy: publicRetentionPolicy() },
     }, request.id);

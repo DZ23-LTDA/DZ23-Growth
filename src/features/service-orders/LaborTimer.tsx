@@ -6,6 +6,7 @@ import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RestrictedField } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { SearchPicker } from "@/features/sales/SearchPicker";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
@@ -137,7 +138,7 @@ export function LaborTimer({ order }: { order: Pick<ServiceOrder, "id" | "status
 
       {canEdit && running ? (
         <div className="space-y-3 border-t border-border pt-3">
-          <SearchPicker
+          {can("products") ? <SearchPicker
             label="Serviço de mão de obra"
             value={serviceText}
             chosen={serviceId !== null}
@@ -146,7 +147,7 @@ export function LaborTimer({ order }: { order: Pick<ServiceOrder, "id" | "status
             onPick={(option) => { setServiceId(option.id); setServiceText(option.label); }}
             listLabel="Serviços encontrados"
             placeholder="Digite o nome do serviço"
-          />
+          /> : <RestrictedField label="Serviço de mão de obra" what="você não vê os produtos e serviços, e o apontamento precisa de um serviço do catálogo" />}
           <TechnicianSelect
             value={technicianValue}
             onChange={setTechnician}

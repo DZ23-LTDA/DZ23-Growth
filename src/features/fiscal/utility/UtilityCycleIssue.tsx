@@ -33,9 +33,10 @@ export function UtilityCycleIssue({ model }: { model: UtilityModel }) {
   const canView = can("fiscal", "view");
   const canCreate = can("fiscal", "create");
   const name = UTILITY_MODEL_NAME[model];
-  const contracts = useContracts({ status: "ativo" }, { enabled: canView });
+  const canContracts = can("contracts");
+  const contracts = useContracts({ status: "ativo" }, { enabled: canView && canContracts });
   const items = contracts.data ?? [];
-  const names = usePartyNames(items.map((contract) => contract.partyId));
+  const names = usePartyNames(can("customers") || can("suppliers") ? items.map((contract) => contract.partyId) : []);
   const [chosenContract, setChosenContract] = useState<string | null>(null);
   const contractId = chosenContract !== null && items.some((contract) => contract.id === chosenContract) ? chosenContract : (items[0]?.id ?? null);
   const detail = useContract(contractId);
@@ -47,11 +48,14 @@ export function UtilityCycleIssue({ model }: { model: UtilityModel }) {
   const contract = items.find((item) => item.id === contractId) ?? null;
   // FIX-O15 (2b): a venda do ciclo traz o nome de cada item; a lacuna do servidor cita o item pelo id, e a tela troca pelo nome.
   const dialogSaleId = dialog ? (detail.data?.billings.find((billing) => billing.id === dialog.cycleId)?.salesDocumentId ?? null) : null;
-  const dialogSale = useSalesDocument(dialogSaleId);
+  const dialogSale = useSalesDocument(can("sales") ? dialogSaleId : null);
   const itemLabels = Object.fromEntries((dialogSale.data?.items ?? []).map((item) => [item.id, item.description]));
 
   if (!canView) {
     return <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil de acesso não inclui as notas fiscais. Peça acesso a quem administra a empresa." />;
+  }
+  if (!canContracts) {
+    return <ScreenState kind="forbidden" headingLevel="h2" description={`O seu perfil de acesso não inclui os contratos, e a ${name} sai do ciclo de um contrato. Peça acesso a quem administra a empresa.`} />;
   }
   if (contracts.isPending) return <ScreenState kind="loading" title="Carregando os contratos…" />;
   if (contracts.isError) {

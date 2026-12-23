@@ -1,7 +1,7 @@
 import type { SQL } from 'drizzle-orm';
 
 import type { PeriodBasis } from '../../../../shared/src/report-metric.types.js';
-import type { BusinessDate } from '../../../../shared/src/report-period.js';
+import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
 import type { AccessDecision } from '../../access-control/access-policy.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { TitleVisibility } from '../../finance/ledger/ledger.types.js';
@@ -134,7 +134,7 @@ export interface Dataset {
   /** Acesso ao conjunto (o da fonte, ADR-0009 §2.6), decidido ANTES de ler a definição. */
   access(actorId: string, access: EffectiveAccess): AccessDecision;
   /** `FROM … JOIN … WHERE <inquilino> AND <empresa> AND <escopo de quem vê>` — o compilador só acrescenta `AND (…)`. */
-  base(scope: DatasetScope): SQL;
+  base(scope: DatasetScope, period: Period): SQL;
   /** Coluna do período (data de negócio; `periodGrain = 'mes'` → texto `AAAA-MM`). */
   periodColumn(scope: DatasetScope): SQL;
   periodGrain: 'dia' | 'mes';

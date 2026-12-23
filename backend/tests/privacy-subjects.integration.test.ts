@@ -416,6 +416,10 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
 
   it('anonimiza: apaga contatos e endereços, troca o nome, some da busca, guarda documento e nome por venda/título com retention_until, limpa crédito, importação e funil — e só da pessoa pedida', async () => {
     const { request } = await open(scopeA, { partyId: MARIA });
+    // FIX-REV-D: a versão do contrato anda com a anonimização; tela aberta antes não devolve a observação apagada.
+    const contractVersions = async () => Object.fromEntries((await admin.query<{ id: string; version: string }>(
+      'SELECT id::text AS id, updated_at::text AS version FROM public.sales_contracts WHERE tenant_id = $1', [tenantId])).rows.map((row) => [row.id, row.version]));
+    const versionsBefore = await contractVersions();
     const result = await service.anonymize(context(), MARIA, { requestId: request.id, confirm: true });
     expect(result.party).toMatchObject({ id: MARIA, name: `Titular anonimizado ${request.protocol}`, retentionUntil: '2030-12-31' });
     expect(result.cleared).toMatchObject({ addresses: 1, contacts: 1, creditChecks: 1, importRows: 2, opportunities: 3 });
@@ -461,6 +465,9 @@ describeWithDatabase('F2-H3: LGPD do titular no PostgreSQL', () => {
     }
     // O contrato da Outra fica como estava.
     expect(contracts[CONTRACT_OUTRA]!.terms).toMatchObject({ clienteNome: 'Maria Titular Souza' });
+    const versionsAfter = await contractVersions();
+    for (const id of [CONTRACT_BILLED, CONTRACT_DRAFT, CONTRACT_REMOVED]) expect(versionsAfter[id]).not.toBe(versionsBefore[id]);
+    expect(versionsAfter[CONTRACT_OUTRA]).toBe(versionsBefore[CONTRACT_OUTRA]);
 
     // F2-FIX11: motivo de perda livre sai; o motivo padrão da tela fica; o da Outra fica.
     const lost = Object.fromEntries((await admin.query<{ id: string; lost_reason: string }>('SELECT id::text AS id, lost_reason FROM public.crm_opportunities WHERE id = ANY ($1::uuid[])',

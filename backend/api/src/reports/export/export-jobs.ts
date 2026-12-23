@@ -12,6 +12,7 @@ import { REPORTS_LIBRARY } from '../library/index.js';
 import { postgresDefinitionsRepository } from '../views/index.js';
 import { postgresExportCompanyName, postgresReportExportBackend } from './export.repository.js';
 import { ReportExportService } from './export.service.js';
+import { postgresRequesterAccess } from './requester-access.js';
 
 import type { FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 import type { ReportsJob } from '../../scheduler/reports-worker.runtime.js';
@@ -44,16 +45,8 @@ export interface ReportExportJobRuntime {
   audit: ExportAuditContext;
 }
 
-/** Acesso ATUAL de quem pediu: o vínculo ativo lido no banco (papel e unidades) e o perfil pelo `AccessService`. */
-export function postgresRequesterAccess<Tx>(backend: ReportExportBackend<Tx>, access: Pick<AccessService, 'effectiveFor'>): RequesterAccessResolver {
-  return async (scope, userId) => {
-    // Leitura curta e própria; o perfil é lido depois (nunca dentro de outra transação aberta).
-    const membership = await backend.transaction(scope, (tx) => backend.repository.requesterMembership(tx, scope, userId));
-    if (!membership) return null;
-    const effective = await access.effectiveFor(scope.tenantId, scope.companyId, userId, { activeTenantRole: membership.tenantRole, companyRole: membership.companyRole });
-    return { access: effective, businessUnitIds: membership.businessUnitIds };
-  };
-}
+/** Mora em arquivo próprio para as rotas também usarem (sem importar as rotinas). */
+export { postgresRequesterAccess };
 
 export function createPendingExportsJob(build: (ctx: FinanceJobContext) => ReportExportJobRuntime | null): ReportsJob {
   return {

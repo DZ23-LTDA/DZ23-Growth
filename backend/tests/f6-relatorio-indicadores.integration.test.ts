@@ -300,7 +300,7 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
     const result = await run(A);
     expect(result.totals.ticket_medio).toBe(sales.totals.ticketMedioCents);
     expect(result.reconciliation.map((line) => [line.reportCents, line.sourceCents, line.differenceCents])).toEqual([
-      [62000, 62000, 0], [3300, 3300, 0], [108000, 108000, 0], [40000, 40000, 0],
+      [0, 0, 0], [108000, 108000, 0], [40000, 40000, 0],
     ]);
     expect(result.limitations.join(' ')).toMatch(/1 baixa\(s\) a receber paga\(s\) antes da emissão/u);
   });

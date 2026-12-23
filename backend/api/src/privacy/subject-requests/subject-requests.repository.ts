@@ -650,7 +650,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     await tx.execute(sql`SELECT pg_catalog.set_config('dz23.privacy_sales_redaction', '', true)`);
     // F2-FIX11: contratos. Com guarda (cobrança gerada): o texto fica com o nome e o documento trocados
     // pelo genérico. Sem guarda (ou que o plano não conhecia): termos só com o que não identifica e
-    // observações apagadas. Toda gravação recalcula a busca (search_text usa as observações).
+    // observações apagadas. O carimbo anda junto (FIX-REV-D): tela aberta antes não devolve o texto apagado. Toda gravação recalcula a busca (search_text usa as observações).
     const retainedContracts = new Set(apply.contracts.retainedIds);
     const contractRows = await tx.execute(sql`SELECT id::text AS id, terms, notes FROM public.sales_contracts WHERE ${by(scope)} AND party_id = ${id} ORDER BY number`);
     for (const row of contractRows.rows as Array<{ id: string; terms: unknown; notes: string | null }>) {
@@ -659,7 +659,8 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       const notes = retained && row.notes !== null ? redactPartyTraces(row.notes, traces, apply.anonymizedName) as string : null;
       await tx.execute(sql`
         UPDATE public.sales_contracts
-           SET terms = ${terms === null || terms === undefined ? null : JSON.stringify(terms)}::jsonb, notes = ${notes}, updated_by = ${apply.actorId}
+           SET terms = ${terms === null || terms === undefined ? null : JSON.stringify(terms)}::jsonb, notes = ${notes}, updated_by = ${apply.actorId},
+               updated_at = GREATEST(pg_catalog.now(), updated_at + interval '1 microsecond')
          WHERE ${by(scope)} AND id = ${row.id}::uuid
       `);
     }

@@ -5,6 +5,7 @@ import { METRIC_CATALOG, ReportCatalogError } from '../reports/catalog/index.js'
 import {
   ReportEngineError, assertLibrary, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf, runReport,
 } from '../reports/engine/index.js';
+import { reportDeniedMessage } from '../reports/library/denied-message.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -199,7 +200,7 @@ export async function registerReportsLibraryRoutes(app: FastifyInstance, depende
         // Sem a ação na fonte: o mesmo 404 do inexistente. Com a ação, mas restrita ("só os seus" ou escopo de centro/conta
         // numa fonte que soma a empresa inteira, ex.: DRE): 403 com o código da fonte (REQ-F6-029; ADR-0009 §2.6).
         if (decision.code === 'ACCESS_ACTION_DENIED') throw notFound();
-        throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, VIEW_REPORTS));
+        throw new AccessDeniedError(decision.code, reportDeniedMessage(report.key, decision.code));
       }
       if (!(await moduleEnabled(session.scope, report.module))) throw notFound();
       decided.set(request, { report, access });

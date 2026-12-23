@@ -15,6 +15,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RestrictedField } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { listCatalogItems, type CatalogItem } from "@/features/catalog/api";
 import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError } from "@/features/catalog/fields";
@@ -81,14 +83,16 @@ export interface CatalogItemSearchProps {
 export function CatalogItemSearch({ actionLabel, onPick, exclude, error }: CatalogItemSearchProps) {
   const baseId = useId();
   const companyId = usePricingCompanyId();
+  const { can } = useAccess();
   const [term, setTerm] = useState("");
   const query = useDebounced(term.trim(), 250);
   const search = useQuery({
     queryKey: ["catalog", companyId, "items", { q: query, active: true, pageSize: 20, origem: "precos" }],
     queryFn: () => listCatalogItems({ q: query, active: true, pageSize: 20 }),
-    enabled: query.length >= 2,
+    enabled: can("products") && query.length >= 2,
     staleTime: 30_000,
   });
+  if (!can("products")) return <RestrictedField label="Buscar item" what="você não vê os produtos e serviços, então não dá para escolher um aqui" />;
   const results = (search.data?.items ?? []).filter((item) => !exclude?.has(item.id));
   const statusId = `${baseId}-situacao`;
   let status = "Digite 2 letras ou mais do nome, SKU ou código de barras.";

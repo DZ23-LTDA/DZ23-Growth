@@ -76,6 +76,7 @@ async function mockCatalog(page: Page, state: CatalogState) {
         isDemo: false,
         createdAt: "2026-12-02T12:00:00.000Z",
         updatedAt: "2026-12-02T12:00:00.000Z",
+        version: "item-v1",
       } as Item;
       state.items.push(item);
       const fiscal = fields.fiscal as { ncm?: string } | undefined;
@@ -192,7 +193,7 @@ test.describe("F2-G2 catálogo (API simulada)", () => {
     state.items.push({
       id: "item-1", type: "produto", format: "simples", name: "Café torrado e moído tradicional 500 g embalagem a vácuo", sku: "CAFE-TRAD-500G",
       unit: "UN", salePriceCents: 2190, fiscal: { ncm: "09012100" }, variants: [], kit: null, active: true, ownerId: "dono-a",
-      isDemo: false, createdAt: "", updatedAt: "",
+      isDemo: false, createdAt: "", updatedAt: "", version: "item-v1",
     });
     await mockCatalog(page, state);
     await openRoute(page, "/dashboard/produtos");

@@ -172,7 +172,7 @@ export function createOperationalLists(options: OperationalListsOptions = {}): r
       restricted: TITLE_METRICS.filter((key) => !shown.has(key)),
       partial: [views.receber, views.pagar].some((view) => view !== null && isRestrictedVisibility(view)),
       reconciliation: [match('Valor das contas da lista × baixas do período + contas criadas no período', sums.amountCents,
-        assertSafeCents(sums.paidSourceCents + sums.otherSourceCents), 'fin_settlements (baixas não estornadas) + fin_documents.created_at')],
+        assertSafeCents(sums.paidSourceCents + sums.otherSourceCents), 'Baixas não estornadas do período + contas criadas no período')],
       limitations: [
         'A conta paga entra pelo dia do pagamento; a que ainda não foi paga, pelo dia em que foi criada.',
         '"Cliente" é a pessoa da conta: nas contas a pagar, é o fornecedor. Os totais em aberto e vencido são de hoje e só das contas a receber.',
@@ -192,7 +192,7 @@ export function createOperationalLists(options: OperationalListsOptions = {}): r
         id: item.id, titulo: item.title, contato: item.contactName, valorCents: item.valueCents, etapa: item.stage, situacao: OPPORTUNITY_STATUS[item.status], funil: item.pipeline,
       })),
       reconciliation: [match('Valor das oportunidades abertas da lista × valor do funil aberto do resumo', page.openValueCents, summary.blocks.crm?.openValueCents ?? 0,
-        'Resumo operacional (crm_opportunities com situação aberta), no mesmo retrato')],
+        'Resumo operacional (oportunidades com situação aberta), no mesmo retrato')],
       limitations: [SNAPSHOT, 'Ganhas, perdidas e conversão dos totais são só as decididas no período; conversão = ganhas ÷ (ganhas + perdidas).', NO_DEMO],
     };
   });
@@ -254,7 +254,7 @@ export function createOperationalLists(options: OperationalListsOptions = {}): r
       rows: page.items.map((item) => ({ id: item.id, data: item.businessDate, itens: item.itemsCount, totalCents: item.totalCents, vendedor: item.seller, venda: item.id })),
       totals: { totalCents: page.totalCents, itens: page.itemsCount, operacional_caixa_vendas_quantidade: page.total },
       reconciliation: filtered ? [] : [match('Total das vendas da lista × vendas do caixa do resumo', page.totalCents, summary.blocks.caixa?.salesCents ?? 0,
-        'Resumo operacional (pos_sales não canceladas), no mesmo retrato')],
+        'Resumo operacional (vendas do caixa não canceladas), no mesmo retrato')],
       limitations: [
         'Só as vendas concluídas do caixa, da mais recente para a mais antiga; as canceladas ficam no relatório do caixa.',
         '"Itens" é a quantidade de linhas da venda, não a de unidades: 3 pães e 1 café são 2 itens.',

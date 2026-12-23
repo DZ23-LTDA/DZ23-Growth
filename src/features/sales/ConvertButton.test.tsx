@@ -43,7 +43,7 @@ describe("ConvertButton (F2-G5)", () => {
     renderSalesPage(<ConvertButton document={makeDoc()} to="pedido" onDone={onDone} onProblem={vi.fn()} />);
     await user.click(screen.getByRole("button", { name: "Gerar pedido" }));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    expect(callsTo(server, "POST", /\/convert$/u)[0]?.body).toMatchObject({ to: "pedido" });
+    expect(callsTo(server, "POST", /\/convert$/u)[0]?.body).toMatchObject({ to: "pedido", version: "v1" });
   });
 
   it("'Faturar pedido' chama /invoice", async () => {

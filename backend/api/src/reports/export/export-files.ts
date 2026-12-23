@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 
 import { retentionTermOf } from '../../privacy/retention/retention-policy.js';
-import { centsToDecimalString, dateToBrString } from './cells.js';
+import { centsToDecimalString, dateToBrString, localInstant } from './cells.js';
 import { writeCsv } from './csv-writer.js';
 import { pdfInputOf, writePdf } from './pdf-writer.js';
 import { writeXlsx } from './xlsx-writer.js';
+import { restrictedNames } from '../restricted-names.js';
 
 import type { Period, ReconciliationLine } from '../types.js';
 import type { ExportColumn } from './cells.js';
@@ -117,9 +118,9 @@ function periodText(doc: ExportDocument): string {
 function aboutLines(doc: ExportDocument): string[] {
   return [
     `Período: ${periodText(doc)} (fuso da empresa: ${doc.timeZone}).`,
-    `Gerado em ${doc.generatedAt} (UTC); dados até ${doc.dataAsOf} (UTC).`,
+    `Gerado em ${localInstant(doc.generatedAt, doc.timeZone)}; dados até ${localInstant(doc.dataAsOf, doc.timeZone)} (fuso da empresa: ${doc.timeZone}).`,
     ...(doc.partial ? ['Parcial pelo seu acesso: parte dos dados não aparece para o seu perfil.'] : []),
-    ...(doc.restricted.length > 0 ? [`Sem acesso pelo seu perfil: ${doc.restricted.join(', ')}.`] : []),
+    ...(doc.restricted.length > 0 ? [`Sem acesso pelo seu perfil: ${restrictedNames(doc.restricted)}.`] : []),
     ...doc.reconciliation.map((line) => `Conferência — ${line.label}: relatório ${money(line.reportCents)}; fonte ${money(line.sourceCents)}; `
       + `diferença ${money(line.differenceCents)} (${line.source})${line.differenceCents === 0 ? '' : ' — DIVERGÊNCIA: avise o suporte'}.`),
     ...doc.limitations.map((text) => `Limitação: ${text}`),

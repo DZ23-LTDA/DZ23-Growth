@@ -190,7 +190,7 @@ describe('F6-C1: relatório de compras', () => {
     const result = await execute(scenarioReader());
     expect(result.reconciliation).toEqual([{
       label: 'Entradas de mercadoria líquidas de devoluções × razão de estoque', reportCents: 40000, sourceCents: 40000, differenceCents: 0,
-      source: 'Razão de estoque (inventory_stock_movements), tipos purchase_receipt e purchase_return, no período',
+      source: 'Razão de estoque, compras e devoluções de compra, no período',
     }]);
   });
 

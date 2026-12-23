@@ -29,7 +29,7 @@ import {
 } from "./api";
 import { useDrivers, usePartyOptions, useSaveManifest, useVehicles } from "./hooks";
 import { UFS, centsToInput, ibgeOf, invalidKeys, parseKeys } from "./labels";
-import { TransportProblemAlert } from "./shared";
+import { PersonField, TransportProblemAlert } from "./shared";
 
 export interface ManifestFormProps {
   open: boolean;
@@ -379,12 +379,7 @@ export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType 
           {provider ? (
             <fieldset className="grid gap-3 sm:grid-cols-2">
               <legend className="mb-1 font-semibold">Contratante e seguro</legend>
-              <Field label="Contratante">
-                <NativeSelect value={values.contractorId} onChange={(event) => patch({ contractorId: event.target.value })}>
-                  <option value="">Escolha a pessoa</option>
-                  {(parties.data ?? []).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                </NativeSelect>
-              </Field>
+              <PersonField label="Contratante" value={values.contractorId} onChange={(contractorId) => patch({ contractorId })} people={parties.data} />
               <Field label="Responsável pelo seguro">
                 <NativeSelect value={values.insuranceResponsible} onChange={(event) => patch({ insuranceResponsible: event.target.value as ManifestInsuranceResponsible })}>
                   <option value="emitente">Emitente do MDF-e</option>

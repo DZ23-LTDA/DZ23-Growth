@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireAccess, requireAnyAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { versionSchema } from '../database/row-version.js';
 import {
   MAX_GENERATE_DAYS_BEFORE,
   MAX_RECURRENCE_ALLOCATIONS,
@@ -110,6 +111,7 @@ const updateBody = z.object({
   end: end.optional(),
   generateDaysBefore: DAYS_BEFORE.optional(),
   template: template.optional(),
+  version: versionSchema('da recorrência').optional(),
 }).strict();
 const statusBody = z.object({ reason: z.string().trim().min(1).max(500).optional() }).strict();
 
@@ -154,12 +156,12 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 }
 
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
-const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'RECURRENCE_PATCH_EMPTY'], 'Pedido inválido (campo fora do formato, campo desconhecido ou nada para alterar)');
+const E400 = errorEnvelope(400, ['VALIDATION_ERROR', 'RECURRENCE_PATCH_EMPTY', 'RECURRENCE_VERSION_REQUIRED'], 'Pedido inválido (campo fora do formato, campo desconhecido, nada para alterar ou valor mudado sem a versão lida)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'FINANCE_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil de acesso não permite a ação, ou o rateio/conta está fora do escopo');
 const E404 = errorEnvelope(404, ['RECURRENCE_NOT_FOUND'], 'Recorrência não encontrada nesta empresa (ou fora do que o perfil vê)');
-const E409 = errorEnvelope(409, ['RECURRENCE_ENDED', 'RECURRENCE_STATUS_INVALID'], 'Conflito com a situação da recorrência');
+const E409 = errorEnvelope(409, ['RECURRENCE_ENDED', 'RECURRENCE_STATUS_INVALID', 'RECURRENCE_CHANGED'], 'Conflito com a situação da recorrência, ou ela mudou desde a versão lida');
 const E422 = errorEnvelope(422, ['RECURRENCE_INVALID', 'RECURRENCE_NO_OCCURRENCE', 'RECURRENCE_REF_INVALID', 'FINANCE_CONSUMER_FINE_LIMIT', 'IDEMPOTENCY_KEY_REUSED'],
   'Regra inválida, referência de outra empresa, multa acima de 2 % para pessoa física ou chave reutilizada');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha de auditoria não respondeu; nada foi gravado');
@@ -174,7 +176,7 @@ const schemas = {
   list: { tags, security, summary: 'Lista as recorrências', description: 'Query: direction (receber | pagar), status (ativa | pausada | encerrada). Só as que o perfil vê ("só os seus", centro de custo de todo o rateio, conta esperada); partial: true quando a visão é restrita. Exige ver contas a receber OU a pagar (com direction, aquela).', response: { 200: ok('Recorrências'), 400: E400, 401: E401, 403: E403 } },
   create: { tags, security, summary: 'Cria recorrência (idempotente)', description: `Corpo { idempotencyKey, direction, partyId?, description, frequency, dayOfMonth?, startDate (até 1 ano para trás), end, generateDaysBefore?, template }. ${RULE_NOTE} Mesma chave e mesmo corpo → 200 com a mesma; corpo diferente → 422 IDEMPOTENCY_KEY_REUSED. Exige criar na direção do corpo.`, response: { ...write, 201: ok('Recorrência criada') } },
   get: { tags, security, params, summary: 'Recorrência (com as ocorrências geradas)', description: 'Exige ver a direção da recorrência; fora do que o perfil vê → 404.', response: { 200: ok('Recorrência'), 400: E400, 401: E401, 403: E403, 404: E404 } },
-  update: { tags, security, params, summary: 'Altera recorrência', description: `Corpo { description?, partyId?, dayOfMonth?, end?, generateDaysBefore?, template? }; vale para as próximas ocorrências (os títulos já gerados não mudam). ${RULE_NOTE} N vezes abaixo do que já passou → 422; com o fim alcançado, encerra. Encerrada → 409 RECURRENCE_ENDED.`, response: write },
+  update: { tags, security, params, summary: 'Altera recorrência', description: `Corpo { description?, partyId?, dayOfMonth?, end?, generateDaysBefore?, template?, version? }; template exige version (campo version da recorrência lida; sem ela 400 RECURRENCE_VERSION_REQUIRED) e, se a recorrência mudou desde então, 409 RECURRENCE_CHANGED (details.changedBy e details.current); vale para as próximas ocorrências (os títulos já gerados não mudam). ${RULE_NOTE} N vezes abaixo do que já passou → 422; com o fim alcançado, encerra. Encerrada → 409 RECURRENCE_ENDED.`, response: write },
   pause: { tags, security, params, summary: 'Pausa recorrência', description: 'Corpo { reason? }. Só a ativa (senão 409). Pausada não gera títulos.', response: write },
   resume: { tags, security, params, summary: 'Retoma recorrência', description: 'Corpo { reason? }. Só a pausada (senão 409). As ocorrências que venceram enquanto parada são puladas (skippedCount).', response: write },
   end: { tags, security, params, summary: 'Encerra recorrência', description: 'Corpo { reason? }. Final: encerrada não muda mais (409). Os títulos já gerados continuam.', response: write },
@@ -279,6 +281,7 @@ export async function registerFinanceRecurrencesRoutes(app: FastifyInstance, dep
       ...(body.end !== undefined ? { end: toEnd(body.end) } : {}),
       ...(body.generateDaysBefore !== undefined ? { generateDaysBefore: body.generateDaysBefore } : {}),
       ...(body.template !== undefined ? { template: toTemplate(body.template) } : {}),
+      ...(body.version !== undefined ? { version: body.version } : {}),
     });
     return successResponse({ recurrence }, request.id);
   });

@@ -5,6 +5,7 @@ import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { restrictedText } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { useAuthStore } from "@/stores/authStore";
 
@@ -90,6 +91,8 @@ export function CountSheet({ countId }: { countId: string }) {
     const term = scan.trim();
     setProblem(null);
     if (!term) return;
+    // FIX-J2: a busca do leitor é no catálogo; sem ver produtos, nada é pedido e o motivo aparece.
+    if (!can("products")) return setProblem(restrictedText("você não vê os produtos, então a leitura do código não funciona aqui"));
     setScan("");
     let product: ProductOption | null;
     try {

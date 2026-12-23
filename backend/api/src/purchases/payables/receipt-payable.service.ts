@@ -129,6 +129,16 @@ export class ReceiptPayableService<Tx = unknown> {
     throw new PurchasePayableError('PURCHASE_PAYABLE_NOTE_TOTAL_UNAVAILABLE', undefined, { receivedDocumentId: note.id });
   }
 
+  /**
+   * FIX-REV-B M2: a nota JÁ tem conta (tela fiscal). O valor cobrado só é fonte segura para a devolução quando a nota lida e a conta dizem o
+   * mesmo valor; senão null (a devolução volta pelo custo e a prévia dela avisa o que sobra). Nunca recusa: a nota ainda não lida também é null.
+   */
+  async chargedByAccount(tx: Tx, scope: PurchaseScope, note: PayableNote): Promise<{ cents: number } | null> {
+    if (!note.payableDocumentId || !note.amountDue || note.amountDue.source === 'vnf') return null;
+    const document = (await this.deps.backend.ledger.ledger.findDocument(tx, scope, note.payableDocumentId))?.document;
+    return document?.status === 'ativo' && document.totalCents === note.amountDue.cents ? { cents: note.amountDue.cents } : null;
+  }
+
   /** Na transação do confirm (porta da C2/C3). Uma conta por recebimento; uma por nota. */
   async ensurePayable(tx: Tx, ctx: PurchaseActorContext, receipt: ConfirmedReceipt): Promise<EnsuredPayable> {
     if (receipt.status !== 'confirmado') throw new PurchasePayableError('PURCHASE_PAYABLE_RECEIPT_NOT_CONFIRMED', undefined, { status: receipt.status });

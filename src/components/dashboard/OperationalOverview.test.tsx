@@ -65,7 +65,7 @@ vi.mock("@/hooks/useTenant", () => ({ useTenant: () => ({ tenant: { company: { i
 vi.mock("@/features/access/useAccess", async () => {
   const { fakeAccess } = await import("@/test/access");
   return {
-    useAccess: () => fakeAccess({ allow: agenda.allowCalendar ? ["calendar"] : [] }),
+    useAccess: () => fakeAccess({ deny: agenda.allowCalendar ? [] : ["calendar"] }),
   };
 });
 
@@ -191,13 +191,14 @@ describe("OperationalOverview", () => {
     expect(agenda.calls).toEqual([{ from: startOfDayIso(today, "America/Sao_Paulo"), to: startOfDayIso(addDays(today, 1), "America/Sao_Paulo") }]);
   });
 
-  it("G-28 (F5-L1): sem calendar.view a agenda não é pedida e o texto continua o mesmo", async () => {
+  it("G-28 (F5-L1): sem calendar.view a agenda não é pedida e o painel diz que é restrito (FIX-J2: antes dizia que a agenda estava livre)", async () => {
     agenda.allowCalendar = false;
     agenda.items = [appointmentToday("novo-1", "Não pode aparecer", 9)];
 
     renderOverview();
 
-    expect(screen.getByText("Nenhum compromisso para hoje")).toBeInTheDocument();
+    expect(screen.getByText(/Você não vê a agenda/u)).toBeInTheDocument();
+    expect(screen.queryByText("Nenhum compromisso para hoje")).not.toBeInTheDocument();
     expect(screen.queryByText("Não pode aparecer")).not.toBeInTheDocument();
     expect(agenda.calls).toEqual([]);
   });

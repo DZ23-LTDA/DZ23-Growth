@@ -5,6 +5,8 @@ import { toast } from "sonner";
 
 import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
+import { RestrictedField } from "@/features/access/Restricted";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { createOpportunity } from "@/features/crm/api";
 import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
@@ -113,6 +115,7 @@ export function AppointmentDialog(props: AppointmentDialogProps) {
 
 function AppointmentDialogBody({ onOpenChange, appointment = null, seed, professionals, professionalsLoading, professionalsError, ownOnly, me, nameOf }: AppointmentDialogProps) {
   const companyZone = useCompanyZone();
+  const canPickCustomer = useAccess().can("customers");
   const rescheduling = appointment !== null;
   const create = useCreateAppointment();
   const reschedule = useRescheduleAppointment();
@@ -266,7 +269,7 @@ function AppointmentDialogBody({ onOpenChange, appointment = null, seed, profess
 
           {!rescheduling ? (
             <>
-              <SearchPicker
+              {canPickCustomer ? <SearchPicker
                 label="Cliente (opcional)"
                 value={customerText}
                 chosen={customerId !== null}
@@ -275,7 +278,7 @@ function AppointmentDialogBody({ onOpenChange, appointment = null, seed, profess
                 onPick={(option) => { setCustomerId(option.id); setCustomerText(option.label); }}
                 listLabel="Clientes encontrados"
                 placeholder="Digite o nome do cliente"
-              />
+              /> : <RestrictedField label="Cliente (opcional)" what="você não vê os clientes; o agendamento pode ser salvo sem cliente" />}
               <Field label="Observações">
                 <Textarea value={form.notes} maxLength={5000} onChange={(event) => draft.setValues({ ...form, notes: event.target.value })} />
               </Field>
@@ -338,6 +341,8 @@ function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onRe
   const linkOpportunity = useLinkAppointmentOpportunity();
   const { can } = useAccess();
   const canCreateTask = can("tasks", "create");
+  // FIX-J2: o cadastro do cliente (nome e telefone) só é lido por quem vê clientes ou fornecedores.
+  const canSeeCustomer = can("customers") || can("suppliers");
   const [keeper] = useState(() => createIdempotencyKeeper("agenda-estado"));
   const [dealKeeper] = useState(() => createIdempotencyKeeper("agenda-oportunidade"));
   const [problem, setProblem] = useState<string | null>(null);
@@ -353,7 +358,7 @@ function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onRe
   const sendMessage = useWhatsappStore((state) => state.sendMessage);
   const preferredProvider = useWhatsAppChannelPreferenceStore((state) => state.provider);
   const customerNames = useCustomerNames(useMemo(() => (current.customerPartyId ? [current.customerPartyId] : []), [current.customerPartyId]));
-  const customerName = current.customerPartyId ? customerNames.get(current.customerPartyId) ?? "Cliente" : null;
+  const customerName = current.customerPartyId ? customerNames.get(current.customerPartyId) ?? (canSeeCustomer ? "Cliente" : RESTRICTED) : null;
   const when = `${longDayLabel(dayOf(current.startsAt, companyZone))}, das ${timeBr(current.startsAt, companyZone)} às ${timeBr(current.endsAt, companyZone)}`;
 
   const brasilia = brasiliaRange(current.startsAt, current.endsAt, companyZone);
@@ -477,7 +482,7 @@ function DetailBody({ appointment, onOpenChange, professionalName, canEdit, onRe
         {problem ? <p role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-2 text-sm">{problem}</p> : null}
         <div className="flex flex-wrap gap-2">
           {canEdit && blocking ? <Button type="button" size="sm" onClick={() => onReschedule(current)}>Remarcar</Button> : null}
-          {canEdit && inboxActive && current.customerPartyId && blocking ? (
+          {canEdit && inboxActive && canSeeCustomer && can("inbox") && current.customerPartyId && blocking ? (
             <Button type="button" size="sm" variant="outline" onClick={() => void confirmByWhatsApp()}>Confirmar pelo WhatsApp</Button>
           ) : null}
           {canEdit ? NEXT_STATUSES[current.status].map((next) => (

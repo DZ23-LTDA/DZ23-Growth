@@ -7,6 +7,8 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RestrictedField } from "@/features/access/Restricted";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { SearchPicker } from "@/features/sales/SearchPicker";
 import { useRecordFromUrl } from "@/features/search/useRecordFromUrl";
@@ -59,6 +61,7 @@ export function ServiceOrdersList() {
   };
   const query = useServiceOrders(params, canView);
   const orders = query.data?.orders ?? NO_ORDERS;
+  const canSeeNames = can("customers") || can("suppliers");
   const names = useCustomerNames(useMemo(() => orders.map((order) => order.customerPartyId), [orders]));
   const filtered = status !== null || technicianApplied !== "" || customerId !== null || from !== "" || to !== "";
 
@@ -76,7 +79,7 @@ export function ServiceOrdersList() {
     return <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil de acesso não inclui as ordens de serviço. Peça acesso a quem administra a empresa." />;
   }
 
-  const customerName = (order: ServiceOrder): string => names.get(order.customerPartyId) ?? "Cliente";
+  const customerName = (order: ServiceOrder): string => names.get(order.customerPartyId) ?? (canSeeNames ? "Cliente" : `Cliente: ${RESTRICTED.toLowerCase()}`);
 
   const body = () => {
     if (query.isPending) return <ScreenState kind="loading" title="Carregando as ordens de serviço…" />;
@@ -189,7 +192,7 @@ export function ServiceOrdersList() {
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <TechnicianSelect value={technician} onChange={(value) => { setTechnician(value); setPage(1); }} emptyLabel="Todos os técnicos" />
-          <SearchPicker
+          {can("customers") ? <SearchPicker
             label="Cliente"
             value={customerText}
             chosen={customerId !== null}
@@ -198,7 +201,7 @@ export function ServiceOrdersList() {
             onPick={(option) => { setCustomerId(option.id); setCustomerText(option.label); setPage(1); }}
             listLabel="Clientes encontrados"
             placeholder="Digite o nome do cliente"
-          />
+          /> : <RestrictedField label="Cliente" what="você não vê os clientes, então não dá para filtrar por eles" />}
           <Field label="Criadas a partir de">
             <Input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(1); }} />
           </Field>

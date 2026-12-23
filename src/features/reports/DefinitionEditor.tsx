@@ -14,9 +14,11 @@ import { useDraftForm } from "@/features/drafts/useDraftForm";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
 
+import { reportValueLabel } from "../../../backend/shared/src/report-value-labels";
+
 import type { ComparisonMode } from "./api";
 import {
-  BUILDER_LIMITS, COMPARISON_LABELS, builderErrorMessage, createDefinition, getDefinition, previewDefinition, serverCodeOf, updateDefinition, useRefreshBuilder,
+  BUILDER_LIMITS, COMPARISON_LABELS, builderErrorMessage, createDefinition, getDefinition, previewDefinition, serverCodeOf, updateDefinition, useDefinitionSends, useRefreshBuilder,
   type DatasetFilterInfo, type DatasetSummary, type DefinitionFilter, type DefinitionPeriod, type DefinitionView, type ReportDefinitionBody,
 } from "./api-builder";
 import { CadastroFilterField, cadastroSourceOf } from "./CadastroFilter";
@@ -26,9 +28,11 @@ import { ReportResultBody } from "./ReportResultBody";
 import { ConflictNotice, SharedEditWarning } from "./SaveViewPanel";
 
 const SELECT_CLASS = "flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const SENDS_UNKNOWN = "Não foi possível conferir se este relatório tem envios agendados. Se tiver, parte dos destinatários pode deixar de receber.";
 const COMPARISONS: readonly ComparisonMode[] = ["nenhuma", "periodo_anterior", "ano_anterior"];
-const VALUE_LABELS: Readonly<Record<string, string>> = { vendas: "Vendas", pdv: "Caixa (PDV)" };
-const valueLabel = (value: string) => VALUE_LABELS[value] ?? (value.charAt(0).toUpperCase() + value.slice(1)).replaceAll("_", " ");
+const CHANNEL_LABELS: Readonly<Record<string, string>> = { vendas: "Vendas", pdv: "Caixa (PDV)" };
+/** Nome do valor de uma lista (a tabela é do servidor, a mesma da coluna e do arquivo). Valor sem nome aparece sem o traço baixo. */
+const valueLabel = (key: string, value: string) => (key === "canal" ? CHANNEL_LABELS[value] : reportValueLabel(key, value)) ?? (value.charAt(0).toUpperCase() + value.slice(1)).replaceAll("_", " ");
 
 /* ------------------------------------------------------------------------------------------------
  * O formulário
@@ -182,6 +186,8 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
   const editableFilters = dataset?.filters.filter(isEditableFilter) ?? [];
   const hasCadastroFilters = (dataset?.filters.length ?? 0) > editableFilters.length;
   const shared = editing && base.visibility === "empresa";
+  const sends = useDefinitionSends(shared ? base.id : null);
+  const sendsWarning = sends.isError ? SENDS_UNKNOWN : sends.data?.message ?? null;
   const periodOk = isPeriodValid(values.period);
   const canPreview = dataset !== undefined && values.measures.length > 0 && periodOk;
   const currentBody = () => (dataset ? definitionFromValues(values, dataset, base) : null);
@@ -252,10 +258,14 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
     }
   };
 
-  const submit = () => {
+  const submit = async () => {
     if (!validate()) return;
-    if (shared) setConfirming(true);
-    else void persist();
+    if (!shared) return persist();
+    // Os envios podem ter mudado desde que o editor abriu: a confirmação mostra a conta de agora.
+    setBusy(true);
+    await sends.refetch();
+    setBusy(false);
+    setConfirming(true);
   };
 
   /** A versão que o servidor tem agora (para "manter o que digitei" e "descartar"). */
@@ -296,7 +306,7 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
       </div>
 
       <DraftRestoredNotice form={form} />
-      {shared ? <SharedEditWarning>Este relatório é compartilhado com a empresa. Ao salvar, ele volta a ser privado e precisa ser compartilhado de novo.</SharedEditWarning> : null}
+      {shared ? <SharedEditWarning>Este relatório é compartilhado com a empresa. Ao salvar, ele volta a ser privado e precisa ser compartilhado de novo.{sendsWarning ? <span className="mt-1 block font-medium">{sendsWarning}</span> : null}</SharedEditWarning> : null}
       {conflict ? <ConflictNotice what="relatório" busy={busy} onKeep={() => void keepMine()} onDiscard={() => void discardMine()} /> : null}
       {failure ? <p role="alert" className="rounded-md border border-danger/50 bg-danger/10 p-3 text-sm text-foreground">{failure}</p> : null}
 
@@ -370,7 +380,7 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
         <Button type="button" variant="outline" className="h-11" disabled={!canPreview || previewer.isPending} aria-busy={previewer.isPending} onClick={() => runPreview(1)}>
           {previewer.isPending ? <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" /> : null}Pré-visualizar
         </Button>
-        <Button type="button" className="h-11" disabled={busy} aria-busy={busy} onClick={submit}>
+        <Button type="button" className="h-11" disabled={busy} aria-busy={busy} onClick={() => void submit()}>
           {busy ? <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" /> : null}{editing ? "Salvar alterações" : "Salvar relatório"}
         </Button>
         <Button type="button" variant="ghost" className="h-11" onClick={() => form.requestClose(onCancel)}>Cancelar</Button>
@@ -389,7 +399,7 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Salvar e voltar a privado?</AlertDialogTitle>
-            <AlertDialogDescription>Este relatório deixa de aparecer para a empresa até alguém com permissão compartilhar de novo. As visões salvas dele deixam de abrir para os outros até lá.</AlertDialogDescription>
+            <AlertDialogDescription>Este relatório deixa de aparecer para a empresa até alguém com permissão compartilhar de novo. As visões salvas dele deixam de abrir para os outros até lá.{sendsWarning ? <span className="mt-2 block font-medium text-foreground">{sendsWarning}</span> : null}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Voltar e revisar</AlertDialogCancel>
@@ -446,7 +456,7 @@ function FilterControl({ info, draft, onChange }: { info: DatasetFilterInfo; dra
   }
   if (info.kind === "em_lista") {
     return (
-      <CheckList legend={info.label} options={(info.allowedValues ?? []).map((value) => ({ value, label: valueLabel(value) }))} selected={draft.values}
+      <CheckList legend={info.label} options={(info.allowedValues ?? []).map((value) => ({ value, label: valueLabel(info.key, value) }))} selected={draft.values}
         onToggle={(value) => onChange({ values: toggle(draft.values, value) })} />
     );
   }

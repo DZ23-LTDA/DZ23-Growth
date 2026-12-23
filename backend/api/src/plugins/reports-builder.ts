@@ -1,12 +1,16 @@
 import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { definitionExportResolver } from '../reports/builder/definition-export.js';
 import { REPORT_DATASETS } from '../reports/builder/datasets/index.js';
 import { ReportDefinitionsService, assertReportsShare, definitionCapabilities, reportListCapabilities } from '../reports/builder/definitions.service.js';
 import { CONSTRUTOR_METRICS } from '../reports/catalog/metrics/construtor.metrics.js';
 import { METRIC_CATALOG } from '../reports/catalog/index.js';
 import { buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor } from '../reports/engine/index.js';
+import { postgresReportExportBackend } from '../reports/export/export.repository.js';
+import { postgresRequesterAccess } from '../reports/export/requester-access.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
+import { definitionSendImpact, postgresReportScheduleBackend } from '../reports/schedules/index.js';
 import { ReportViewsService, postgresDefinitionsRepository, postgresViewsRepository, viewCapabilities } from '../reports/views/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
@@ -20,6 +24,8 @@ import type { Dataset } from '../reports/builder/dataset.types.js';
 import type { DefinitionsRepository } from '../reports/builder/definitions.repository.js';
 import type { DefinitionView, ReportActor } from '../reports/builder/definitions.service.js';
 import type { AnyLibraryReport, ReportReadExecutor, ReportScope, ReportScopeDependencies } from '../reports/engine/index.js';
+import type { RequesterAccessResolver } from '../reports/export/export.service.js';
+import type { ReportScheduleBackend } from '../reports/schedules/index.js';
 import type { ViewOutput, ViewsRepository } from '../reports/views/index.js';
 
 /**
@@ -63,6 +69,8 @@ export type ReportsBuilderPluginDependencies = {
   now?: () => Date;
   timeZoneOf?: ReportScopeDependencies['timeZoneOf'];
   moduleEnabled?: (scope: { tenantId: string; companyId: string }, moduleId: string) => Promise<boolean>;
+  /** Envios agendados e o acesso atual de cada pessoa, para o aviso antes de editar (FIX-REV-B, B7). Padrão: Postgres; com definições em memória, sem aviso. */
+  sends?: { backend: ReportScheduleBackend<unknown>; requesterAccess: RequesterAccessResolver };
   statementTimeoutMs?: number;
   /** Catálogo de métricas. Padrão: `METRIC_CATALOG` + as do construtor (R-F6-08). */
   metricCatalog?: readonly MetricDefinition[];
@@ -213,6 +221,13 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     ...(dependencies.newId ? { newId: dependencies.newId } : {}),
   });
 
+  const sends = dependencies.sends ?? (definitionsRepository.persistent
+    ? { backend: postgresReportScheduleBackend(app.database), requesterAccess: postgresRequesterAccess(postgresReportExportBackend(app.database), app.access) } : null);
+  const definitionSource = definitionExportResolver({ repository: definitionsRepository, workspaceModuleOf: (dataset) => DATASET_WORKSPACE_MODULE[dataset.module], datasets });
+  /** Editar devolve o relatório compartilhado a privado (R-F6-19): o que acontece com os envios dele, só para quem pode editar. */
+  const sendImpactOf = async (scope: ReportScope, definition: DefinitionView, canEdit: boolean) => (sends && canEdit && definition.visibility === 'empresa'
+    ? definitionSendImpact({ ...sends, reports: [], definitions: definitionSource }, { tenantId: scope.tenantId, companyId: scope.companyId }, definition, { timeZone: scope.timeZone, now: now() }) : null);
+
   const scopeOf = (request: FastifyRequest): Promise<ReportScope> => buildReportScope(request, { now, timeZoneOf });
   /** A trilha na MESMA transação do repositório (Postgres) ou direta (memória); sem trilha, nada é gravado. */
   const actorOf = (request: FastifyRequest, scope: ReportScope, persistent: boolean): ReportActor => ({
@@ -270,11 +285,12 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
   });
 
   app.get('/api/reports/definitions/:id', {
-    schema: schema('Um relatório personalizado', 'Privado de outra pessoa, arquivado ou de outra empresa → o mesmo 404.', read, true),
+    schema: schema('Um relatório personalizado', 'Privado de outra pessoa, arquivado ou de outra empresa → o mesmo 404. Compartilhado e aberto por quem pode editar traz sendImpact { schedules, recipients, suspended, message }: os envios agendados dele e quantos destinatários deixam de receber se a edição for salva (volta a privado); sem envio → null.', read, true),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(definitionOf(request, scope)({ definition: await definitions.get(scope, idOf(request)) }), request.id);
+    const { definition } = definitionOf(request, scope)({ definition: await definitions.get(scope, idOf(request)) });
+    return successResponse({ definition: { ...definition, sendImpact: await sendImpactOf(scope, definition, definition.capabilities.edit) } }, request.id);
   });
 
   app.patch('/api/reports/definitions/:id', {

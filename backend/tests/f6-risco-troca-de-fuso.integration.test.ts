@@ -173,7 +173,7 @@ describeWithDatabase.each([
     for (const [from, to] of [[FROM, TO], ...[-1, 0, 1].flatMap((offset) => [[FROM, shift(DAY, offset)], [shift(DAY, offset + 1), TO]]),
       ...days(shift(DAY, -2), shift(DAY, 3)).map((day) => [day, day])] as Array<[string, string]>) {
       const { reconciliation } = await run(salesReport, from, to);
-      expect(reconciliation).toHaveLength(3);
+      expect(reconciliation).toHaveLength(4);
       expect(reconciliation.filter((line) => line.differenceCents !== 0).map((line) => [from, to, line.label, line.differenceCents])).toEqual([]);
     }
   });
@@ -189,7 +189,7 @@ describeWithDatabase.each([
       await admin.query('ALTER TABLE public.pos_sales ENABLE TRIGGER USER');
       await admin.query('COMMIT');
       const { reconciliation } = await run(salesReport, DAY, DAY);
-      expect(reconciliation.map((line) => line.differenceCents)).toEqual([-400, 0, 0]);
+      expect(reconciliation.map((line) => line.differenceCents)).toEqual([-400, 0, 0, 0]);
     } finally {
       await admin.query('ROLLBACK');
       await admin.query('BEGIN');

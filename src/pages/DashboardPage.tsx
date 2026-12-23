@@ -242,10 +242,10 @@ export function DashboardPage() {
         <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
           <div className="min-w-0">
             <p className="text-sm font-medium text-primary">Central de Comando Operacional</p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+            <h1 className="mt-1 break-words text-2xl font-semibold tracking-tight sm:text-3xl">
               {firstName ? `${greeting}, ${firstName}` : greeting}
             </h1>
-            <p className="mt-2 text-sm text-muted-foreground">
+            <p className="mt-2 break-words text-sm text-muted-foreground">
               {tenant.company.name} · veja o que mudou e escolha a próxima ação.
             </p>
           </div>
@@ -351,7 +351,7 @@ export function DashboardPage() {
         </section>
       ) : null}
 
-      {dashboardDataAvailable ? <section aria-label="Prioridades e resumo da Sofia" className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]">
+      {dashboardDataAvailable ? <section aria-label="Prioridades e resumo da Sofia" className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]">
         <AttentionPanel
           items={(summaryQuery.data?.attention.items ?? []).filter((item) =>
             (item.source === "tasks" && canUseTasks)
@@ -384,7 +384,7 @@ export function DashboardPage() {
       ) : null}
 
       {dashboardDataAvailable && summaryQuery.data ? (
-        <section aria-label="Financeiro, atendimento e operação" className="grid gap-4 xl:grid-cols-2">
+        <section aria-label="Financeiro, atendimento e operação" className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {canUseFinance ? <FinanceOverview data={summaryQuery.data.financeOverview} /> : null}
           <ServiceOverview data={summaryQuery.data.serviceOverview} />
           <OperationOverview data={summaryQuery.data.operationOverview} />
@@ -393,10 +393,10 @@ export function DashboardPage() {
 
       {dashboardDataAvailable ? <IntegrationsHealth /> : null}
 
-      {(hasWidget("quickActions") && (canUseContacts || canUseTasks || canUseCrm)) || (hasWidget("activityFeed") && dashboardDataAvailable) ? <section className="grid gap-4 lg:grid-cols-2">
+      {(hasWidget("quickActions") && (canUseContacts || canUseTasks || canUseCrm)) || (hasWidget("activityFeed") && dashboardDataAvailable) ? <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {hasWidget("quickActions") ? <Card className="rounded-xl">
           <CardHeader><CardTitle className="text-base">Ações rápidas</CardTitle></CardHeader>
-          <CardContent className="grid gap-2 sm:grid-cols-3">
+          <CardContent className="grid gap-2 sm:grid-cols-[repeat(auto-fit,minmax(11.5rem,1fr))]">
             {can("customers", "create") ? <Button variant="outline" asChild><Link to={NEW_CONTACT_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Novo contato</Link></Button> : null}
             {can("tasks", "create") ? <Button variant="outline" onClick={() => setTaskOpen(true)}><Plus className="h-4 w-4" /> Nova tarefa</Button> : null}
             {can("sales", "create") ? <Button variant="outline" asChild><Link to={NEW_OPPORTUNITY_HREF}><Plus className="h-4 w-4" aria-hidden="true" /> Nova oportunidade</Link></Button> : null}
@@ -458,12 +458,12 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-full border border-current/30 px-2 py-0.5 text-xs font-semibold">{severity.label}</span>
-            <p className="break-words text-sm font-semibold">{item.title}</p>
+            <p className="min-w-0 break-words text-sm font-semibold">{item.title}</p>
           </div>
-          <p className="mt-2 text-sm">{item.description}</p>
+          <p className="mt-2 break-words text-sm">{item.description}</p>
           <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs opacity-80">
-            <div><dt className="sr-only">Impacto</dt><dd>{item.impact}</dd></div>
-            {item.responsible ? <div><dt className="sr-only">Responsável</dt><dd>Responsável: {item.responsible}</dd></div> : null}
+            <div className="min-w-0 break-words"><dt className="sr-only">Impacto</dt><dd>{item.impact}</dd></div>
+            {item.responsible ? <div className="min-w-0 break-words"><dt className="sr-only">Responsável</dt><dd>Responsável: {item.responsible}</dd></div> : null}
             {item.dueDate && isDateOnly(item.dueDate)
               // FIX-O17B (T-O16-03): prazo de data pura é um DIA da empresa; mostra DD/MM/AAAA sem hora e sem passar pelo fuso do navegador.
               ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueDate}>{formatDateOnly(item.dueDate)}</time></dd></div>
@@ -490,7 +490,7 @@ function RecentActivity({ summary, loading }: { summary: Awaited<ReturnType<type
           <ul className="divide-y divide-border">
             {summary.recentActivity.items.map((item) => (
               <li key={`${item.resource}-${item.id}`} className="py-3 first:pt-0 last:pb-0">
-                <p className="text-sm font-medium">{item.title}</p>
+                <p className="break-words text-sm font-medium">{item.title}</p>
                 <p className="mt-1 text-xs text-muted-foreground">{resourceLabel(item.resource)} · {formatDateTime(item.occurredAt, companyZone)}</p>
               </li>
             ))}
@@ -528,16 +528,16 @@ function CommercialJourney({ stages }: { stages: DashboardJourneyStageDto[] }) {
             <Link key={stage.key} to={stage.href} className="min-w-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Card className="h-full rounded-xl transition hover:border-primary/50">
                 <CardContent className="p-4">
-                  <p className="text-sm text-muted-foreground">
+                  <p className="break-words text-sm text-muted-foreground">
                     {JOURNEY_LABELS[stage.key]}
                     {/* Tolerante a um servidor mais antigo: sem o campo, o card
                         mostra só o nome, nunca um separador solto. */}
                     {BASIS_LABEL[stage.basis] ? (
-                      <span className="whitespace-nowrap"> · {BASIS_LABEL[stage.basis]}</span>
+                      <span> · {BASIS_LABEL[stage.basis]}</span>
                     ) : null}
                   </p>
-                  <p className="mt-2 text-2xl font-semibold">{stage.count == null ? "Indisponível" : stage.count.toLocaleString("pt-BR")}</p>
-                  {stage.value != null ? <p className="mt-1 text-sm font-medium">{formatMoney(stage.value)}</p> : null}
+                  <p className={stage.count == null ? "mt-2 text-base font-semibold" : "mt-2 break-words text-2xl font-semibold"}>{stage.count == null ? "Indisponível" : stage.count.toLocaleString("pt-BR")}</p>
+                  {stage.value != null ? <p className="mt-1 break-words text-sm font-medium">{formatMoney(stage.value)}</p> : null}
                   <p className="mt-3 text-xs text-muted-foreground">
                     {/*
                       Was "Conversão não comprovável" — accurate and unreadable.
@@ -608,7 +608,7 @@ function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
                     <li key={item.id} className="flex min-w-0 flex-col gap-1 py-3 first:pt-0 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0">
                         <p className="break-words text-sm font-medium">{item.customer}</p>
-                        <p className="text-xs text-muted-foreground">{item.channel} · {serviceReasonLabel(item.reason)}{item.assignee ? ` · ${item.assignee}` : ""}</p>
+                        <p className="break-words text-xs text-muted-foreground">{item.channel} · {serviceReasonLabel(item.reason)}{item.assignee ? ` · ${item.assignee}` : ""}</p>
                       </div>
                       {item.slaDueAt ? <time className="text-xs text-muted-foreground" dateTime={item.slaDueAt}>{formatDateTime(item.slaDueAt, companyZone)}</time> : null}
                     </li>

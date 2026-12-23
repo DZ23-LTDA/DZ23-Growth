@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WorkspaceProvider } from "@/providers/WorkspaceProvider";
 import { useWorkspace } from "@/providers/useWorkspace";
+import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
+import { useAuthStore } from "@/stores/authStore";
+import type { Tenant } from "@/types/tenant";
 
 const authState = vi.hoisted(() => ({
   loading: false,
@@ -216,6 +219,46 @@ describe("WorkspaceProvider", () => {
         visits: 1,
       }),
     ]);
+  });
+
+  describe("J2-D3: atalhos por pessoa e empresa", () => {
+    const visit = (path: string, label: string) => ({ id: path, kind: "page", label, path, lastVisitedAt: "2026-12-22T10:00:00.000Z", visits: 1 });
+    const inCompany = (id: string) => ({ tenant: { company: { id } } as Tenant, tenants: [], switchTenant: async () => undefined }) satisfies TenantContextValue;
+    function Shortcuts() {
+      const { recents, favorites } = useWorkspace();
+      return <p data-testid="atalhos">{[...recents, ...favorites].map((item) => item.label).join(", ")}</p>;
+    }
+    const tree = (company: string) => <TenantContext.Provider value={inCompany(company)}><WorkspaceProvider><Shortcuts /></WorkspaceProvider></TenantContext.Provider>;
+    const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    beforeEach(() => {
+      authState.isAuthenticated = true;
+      useAuthStore.setState({ ready: true, selectedCompanyId: "empresa-1", accessCompanyId: "empresa-1", tenant: null, access: {
+        profileId: "p", profileName: "Vendedora", isOwner: false, scopes: { bankAccountIds: "all", costCenterIds: "all" }, grants: [{ resource: "sales", actions: ["view"], ownOnly: true }],
+      } });
+    });
+    afterEach(() => { useAuthStore.getState().clear(); });
+
+    it("atalho para tela que a pessoa não pode abrir não aparece; o resto continua, inclusive a subpágina", async () => {
+      workspaceServiceMock.load.mockResolvedValue({
+        recents: [visit("/dashboard/relatorios", "Relatórios"), visit("/dashboard/vendas", "Vendas"), visit("/dashboard", "Início")],
+        favorites: [{ ...visit("/dashboard/estoque/lotes", "Lotes"), order: 0, favoritedAt: "2026-12-22T10:00:00.000Z" }, "vendas"], preferences: {},
+      });
+      const { getByTestId } = render(tree("empresa-1"));
+      await flush();
+      expect(getByTestId("atalhos")).toHaveTextContent(/^Vendas, Início$/u);
+    });
+
+    it("trocar de empresa lê os atalhos da nova e não leva os da anterior", async () => {
+      workspaceServiceMock.load.mockResolvedValueOnce({ favorites: [], recents: [visit("/dashboard/vendas", "Vendas")], preferences: {} });
+      const { getByTestId, rerender } = render(tree("empresa-1"));
+      await flush();
+      expect(getByTestId("atalhos")).toHaveTextContent("Vendas");
+      rerender(tree("empresa-2"));
+      await flush();
+      expect(workspaceServiceMock.load).toHaveBeenCalledTimes(2);
+      expect(getByTestId("atalhos")).toBeEmptyDOMElement();
+    });
   });
 
   it("pins favorites to the top and persists the new order", async () => {

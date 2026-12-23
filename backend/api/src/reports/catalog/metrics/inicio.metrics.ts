@@ -113,8 +113,9 @@ export const CUSTOMER_HEALTH_METRICS: readonly MetricDefinition[] = Object.freez
     unit: 'contagem',
     basis: 'posicao',
     origin: {
-      tables: ['parties', 'crm_opportunities', 'crm_stages', 'fin_installments', 'fin_documents', 'workspace_records'],
-      columns: ['parties.created_at', 'crm_opportunities.party_id', 'crm_stages.kind', 'fin_installments.status', 'fin_installments.due_date', 'fin_documents.party_id', 'workspace_records.data', 'workspace_records.updated_at'],
+      tables: ['parties', 'crm_opportunities', 'crm_stages', 'fin_installments', 'fin_documents', 'inbox_conversations', 'inbox_contacts', 'party_contacts', 'workspace_records'],
+      columns: ['parties.created_at', 'parties.phone', 'parties.mobile', 'party_contacts.phone', 'crm_opportunities.party_id', 'crm_opportunities.status', 'crm_stages.kind', 'inbox_conversations.status', 'inbox_conversations.updated_at',
+        'inbox_conversations.first_response_due_at', 'inbox_conversations.resolution_due_at', 'inbox_contacts.external_id', 'inbox_contacts.phone', 'fin_installments.status', 'fin_installments.due_date', 'fin_documents.party_id', 'workspace_records.data', 'workspace_records.updated_at'],
     },
     formula: 'Σ (fator × peso da empresa) ÷ Σ pesos, arredondado pela NBR 5891. Fatores de 0 a 100: engajamento (40 + 25 conversa em 30 dias + 20 negócio no funil + 15 negócio ganho), '
       + 'financeiro (80 − 25 por parcela vencida + 5 por paga, até 20), atendimento (85 − 30 por conversa aberta fora do prazo − 5 por conversa aberta além da segunda) e '
@@ -124,7 +125,7 @@ export const CUSTOMER_HEALTH_METRICS: readonly MetricDefinition[] = Object.freez
       'Estimativa. Atendimento medido pelo prazo de resposta das conversas; o DZ23 não tem NPS.',
       'Fator sem dado vale 50 (neutro).',
       'É uma pontuação, não uma quantidade nem um percentual, e não prevê cancelamento nem inadimplência.',
-      'Só contam conversas e tarefas ligadas ao cadastro do cliente.',
+      'Só contam conversas e tarefas ligadas ao cadastro do cliente. A conversa da caixa de entrada é do cliente quando o telefone é idêntico e está em um cadastro só; na dúvida, ela não conta nem tira ponto.',
       'O fator financeiro só entra para quem vê todas as contas a receber; para os demais vale 50 (neutro).',
       NO_DEMO, NO_UNIT, COMPANY,
     ],

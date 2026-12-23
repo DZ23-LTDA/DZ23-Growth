@@ -44,6 +44,13 @@ export function useCatalogItem(id: string | null | undefined) {
   });
 }
 
+/** FIX-REV-E: relê o item do servidor (nunca do cache) depois de um 409, para mostrar o que vale agora e usar a versão nova. */
+export function useReloadCatalogItem() {
+  const queryClient = useQueryClient();
+  const companyId = useCatalogCompanyId();
+  return async (id: string) => (await queryClient.fetchQuery({ queryKey: catalogKeys.item(companyId, id), queryFn: () => getCatalogItem(id), staleTime: 0 })).item;
+}
+
 export function useCatalogCategories() {
   const companyId = useCatalogCompanyId();
   return useQuery({

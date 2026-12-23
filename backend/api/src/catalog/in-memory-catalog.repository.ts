@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { versionAt } from '../database/row-version.js';
 import { CatalogError } from './catalog.errors.js';
 import {
   assertListQuery,
@@ -139,6 +140,8 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
       ownerId: actorId,
       createdAt: now,
       updatedAt: now,
+      version: versionAt(now),
+      updatedBy: actorId,
     };
     this.state.items.set(item.id, { scopeKey: scopeKey(checked), item, deleted: false });
     return clone(item);
@@ -146,7 +149,6 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
 
   async update(tx: InMemoryCatalogTransaction, scope: CatalogScope, id: string, patch: CatalogItemPatch, actorId: string): Promise<{ before: CatalogItem; after: CatalogItem }> {
     this.assertOpen(tx);
-    void actorId;
     const checked = assertScope(scope);
     const stored = this.findItem(checked, id);
     if (!stored) throw new CatalogError('CATALOG_ITEM_NOT_FOUND');
@@ -159,13 +161,16 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
     for (const variant of before.variants) {
       if (!kept.has(variant.id) && await this.variantInUse(checked, variant.id)) throw new CatalogError('VARIANT_IN_USE');
     }
+    const now = this.now();
     const after: CatalogItem = {
       ...toItemFields(prepared),
       id,
       variants: prepared.variants.map((variant) => ({ ...variant, id: variant.id ?? randomUUID() })),
       ownerId: before.ownerId,
       createdAt: before.createdAt,
-      updatedAt: this.now(),
+      updatedAt: now,
+      version: versionAt(now),
+      updatedBy: actorId,
     };
     stored.item = after;
     return { before, after: clone(after) };
@@ -213,13 +218,13 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
   /** F2-B4: troca o preço só de quem ainda está com o preço de antes; devolve quantos trocou. */
   async applySalePrices(tx: InMemoryCatalogTransaction, scope: CatalogScope, changes: readonly CatalogPriceChange[], actorId: string): Promise<number> {
     this.assertOpen(tx);
-    void actorId;
     const checked = assertScope(scope);
     let updated = 0;
     for (const change of changes) {
       const stored = this.findItem(checked, change.id);
       if (!stored || stored.item.salePriceCents !== change.beforeCents) continue;
-      stored.item = { ...stored.item, salePriceCents: change.afterCents, updatedAt: this.now() };
+      const now = this.now();
+      stored.item = { ...stored.item, salePriceCents: change.afterCents, updatedAt: now, version: versionAt(now), updatedBy: actorId };
       updated += 1;
     }
     return updated;
@@ -228,7 +233,6 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
   /** F2-FIX2: o mesmo do Postgres — componente que seguia o item acompanha; kit "soma" recalculado. */
   async recalculateSumKits(tx: InMemoryCatalogTransaction, scope: CatalogScope, changes: readonly CatalogPriceChange[], actorId: string): Promise<number> {
     this.assertOpen(tx);
-    void actorId;
     const key = scopeKey(assertScope(scope));
     const byItem = new Map(changes.filter((change) => change.afterCents !== change.beforeCents).map((change) => [change.id, change] as const));
     let recalculated = 0;
@@ -249,7 +253,8 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
       if (!touched) continue;
       const next = { ...stored.item, kit: { ...kit, components } };
       const price = kitPriceCents(next);
-      stored.item = { ...next, salePriceCents: price, updatedAt: this.now() };
+      const now = this.now();
+      stored.item = { ...next, salePriceCents: price, updatedAt: now, version: versionAt(now), updatedBy: actorId };
       if (price !== next.salePriceCents) recalculated += 1;
     }
     return recalculated;
@@ -400,7 +405,7 @@ export class InMemoryCatalogRepository implements CatalogRepository<InMemoryCata
   }
 }
 
-function toItemFields(prepared: PreparedCatalogItem): Omit<CatalogItem, 'id' | 'variants' | 'ownerId' | 'createdAt' | 'updatedAt'> {
+function toItemFields(prepared: PreparedCatalogItem): Omit<CatalogItem, 'id' | 'variants' | 'ownerId' | 'createdAt' | 'updatedAt' | 'version' | 'updatedBy'> {
   const { variants: _variants, legacySource: _legacySource, ...fields } = prepared;
   return fields;
 }

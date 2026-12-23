@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 
+import { ChangedMeanwhile } from "@/components/ds/ChangedMeanwhile";
 import { Field } from "@/components/ds/Field";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAccess } from "@/features/access/useAccess";
 import { timezoneOptionLabel } from "@/pages/settings/business-timezones";
 
-import { DUNNING_CHANNELS, DUNNING_TEMPLATE_KEYS, errorMessage, type DunningChannel, type DunningPolicy, type DunningTemplateKey } from "./api";
+import { DUNNING_CHANNELS, DUNNING_TEMPLATE_KEYS, errorMessage, isChangedMeanwhile, type DunningChannel, type DunningPolicy, type DunningTemplateKey, type SavedDunningPolicy } from "./api";
 import {
   CHANNEL_LABELS,
   MAX_STEPS,
@@ -21,16 +22,18 @@ import {
   WINDOW_MIN,
   checkDunning,
   draftFromPolicy,
+  dunningDifferences,
   newStepKey,
   offsetPhrase,
   parseOffset,
   previewMessage,
+  rebaseDraft,
   removedOffsets,
   type PolicyDraft,
   type StepDraft,
 } from "./dunning-model";
 import { InlineError, NativeSelect, ReadOnlyNote } from "./fields";
-import { useCompanyName, useCompanyTimezone, useDunningPolicy, useSaveDunningPolicy } from "./hooks";
+import { useCompanyName, useCompanyTimezone, useDunningPolicy, useFinanceSettingsCompanyId, useReloadDunningPolicy, useSaveDunningPolicy } from "./hooks";
 
 /** Explicação do horário fixo, no fuso da empresa (que se muda em Configurações › Dados da empresa). */
 function TimingExplanation({ start, end, allowSunday, timezone }: { start: string; end: string; allowSunday: boolean; timezone: string | null }) {
@@ -160,6 +163,11 @@ function PreviewSection({ draft, companyName }: { draft: PolicyDraft; companyNam
 
 /** Configurações › Régua de cobrança: passos com dia relativo ao vencimento, canais, janela de envio, WhatsApp e prévia dos textos. */
 export function DunningPolicyEditor() {
+  // Trocou de empresa: o que se digitou para uma nunca vai para a outra.
+  return <DunningPolicyForm key={useFinanceSettingsCompanyId()} />;
+}
+
+function DunningPolicyForm() {
   const { can } = useAccess();
   const canEdit = can("finance_setup", "edit");
   const query = useDunningPolicy();
@@ -169,15 +177,36 @@ export function DunningPolicyEditor() {
   const [draft, setDraft] = useState<PolicyDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const saved = query.data;
+  /** FIX-REV-E: a régua que a pessoa viu por último; a versão dela vai ao salvar. */
+  const [base, setBase] = useState<SavedDunningPolicy | null>(null);
+  const [touched, setTouched] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const reload = useReloadDunningPolicy();
 
-  useEffect(() => { if (saved) setDraft(draftFromPolicy(saved)); }, [saved]);
+  const adopt = (policy: SavedDunningPolicy) => {
+    setBase(policy);
+    setDraft(draftFromPolicy(policy));
+    setTouched(false);
+    setChanged(false);
+    setError(null);
+  };
+  // A tela só acompanha uma releitura enquanto ninguém mexeu: depois disso, o que se digitou não some.
+  useEffect(() => {
+    if (!saved || touched) return;
+    setBase(saved);
+    setDraft(draftFromPolicy(saved));
+  }, [saved, touched]);
 
   const check = useMemo(() => (draft ? checkDunning(draft) : null), [draft]);
-  const removed = useMemo(() => (saved && check?.policy ? removedOffsets(saved.steps, check.policy.steps) : []), [saved, check]);
+  const removed = useMemo(() => (base && check?.policy ? removedOffsets(base.steps, check.policy.steps) : []), [base, check]);
 
-  const patch = (change: Partial<PolicyDraft>) => setDraft((d) => (d ? { ...d, ...change } : d));
-  const patchStep = (key: string, change: Partial<StepDraft>) => setDraft((d) => (d ? { ...d, steps: d.steps.map((s) => (s.key === key ? { ...s, ...change } : s)) } : d));
-  const addStep = () => setDraft((d) => {
+  const edit = (update: (draft: PolicyDraft | null) => PolicyDraft | null) => {
+    setTouched(true);
+    setDraft(update);
+  };
+  const patch = (change: Partial<PolicyDraft>) => edit((d) => (d ? { ...d, ...change } : d));
+  const patchStep = (key: string, change: Partial<StepDraft>) => edit((d) => (d ? { ...d, steps: d.steps.map((s) => (s.key === key ? { ...s, ...change } : s)) } : d));
+  const addStep = () => edit((d) => {
     if (!d || d.steps.length >= MAX_STEPS) return d;
     const used = new Set(d.steps.map((s) => parseOffset(s.offsetText)));
     let next = (Math.max(...d.steps.map((s) => parseOffset(s.offsetText) ?? 0), 0)) + 5;
@@ -187,11 +216,24 @@ export function DunningPolicyEditor() {
 
   const submit = async (policy: DunningPolicy) => {
     setError(null);
+    setChanged(false);
     try {
-      await save.mutateAsync(policy);
+      adopt(await save.mutateAsync({ ...policy, ...(base?.version ? { version: base.version } : {}) }));
       toast.success("Régua salva.");
     } catch (e) {
-      setError(errorMessage(e));
+      const message = errorMessage(e);
+      if (isChangedMeanwhile(e) && base) {
+        try {
+          const fresh = await reload();
+          setDraft((d) => (d ? rebaseDraft(d, base, fresh) : d));
+          setBase(fresh);
+          setChanged(true);
+        } catch {
+          setError(`${message} Não foi possível carregar os valores atuais agora; o que você digitou continua aqui.`);
+          return;
+        }
+      }
+      setError(message);
     }
   };
 
@@ -236,7 +278,7 @@ export function DunningPolicyEditor() {
                     canRemove={draft.steps.length > 1}
                     error={check.steps.get(step.key)}
                     onChange={(change) => patchStep(step.key, change)}
-                    onRemove={() => setDraft((d) => (d ? { ...d, steps: d.steps.filter((s) => s.key !== step.key) } : d))}
+                    onRemove={() => edit((d) => (d ? { ...d, steps: d.steps.filter((s) => s.key !== step.key) } : d))}
                   />
                 ))}
               </ol>
@@ -277,7 +319,12 @@ export function DunningPolicyEditor() {
               </ul>
             ) : null}
             {check.warnings.map((m) => <p key={m} role="status" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">{m}</p>)}
-            <InlineError>{error}</InlineError>
+            {error && changed && base ? (
+              <div role="alert" className="space-y-2 rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">
+                <p>{error}</p>
+                <ChangedMeanwhile rows={dunningDifferences(base, draft)} busy={save.isPending} onKeepCurrent={() => adopt(base)} />
+              </div>
+            ) : <InlineError>{error}</InlineError>}
             {canEdit ? <Button type="submit" disabled={!check.policy || save.isPending}>{save.isPending ? "Salvando…" : "Salvar régua"}</Button> : null}
           </form>
         ) : null}

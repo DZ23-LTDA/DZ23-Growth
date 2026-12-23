@@ -103,11 +103,13 @@ async function listDirection(direction: FinanceDirection): Promise<InvoiceList> 
 }
 
 /**
+ * FIX-J2: quem chama diz as direções que a pessoa vê, e só elas são pedidas; o 403 continua tolerado para o perfil que muda no meio.
  * Receber e pagar. O perfil pode ver só uma das direções (o servidor responde 403 na outra): uma direção
  * negada não derruba a outra; só falha quando as duas falham.
  */
-export async function listInvoices(): Promise<InvoiceList> {
-  const settled = await Promise.allSettled([listDirection("receber"), listDirection("pagar")]);
+export async function listInvoices(directions: readonly FinanceDirection[] = ["receber", "pagar"]): Promise<InvoiceList> {
+  if (directions.length === 0) return { items: [], truncated: false };
+  const settled = await Promise.allSettled(directions.map(listDirection));
   // Lote 17 (DeepSeek MÉDIO): só o 403 (direção fora do perfil) é tolerado; qualquer outro erro derruba a
   // leitura, para a tela nunca mostrar um total parcial como se fosse completo.
   for (const result of settled) {

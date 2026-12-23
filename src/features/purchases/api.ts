@@ -509,7 +509,9 @@ export interface ReturnPreview {
   costVisible: boolean;
   estimatedValueCents?: number;
   estimatedCostDifferenceCents?: number;
-  finance: { payableDocumentId: string | null; financeWired: boolean; estimatedAbatementCents?: number; estimatedSupplierCreditCents?: number };
+  finance: { payableDocumentId: string | null; financeWired: boolean; estimatedAbatementCents?: number; estimatedSupplierCreditCents?: number;
+    /** FIX-REV-B M2: a conta não fecha com a devolução; o texto (valor e o que fazer) vem pronto do servidor. */
+    notices?: Array<{ kind: string; cents?: number; message: string }> };
   fiscalNote: FiscalNotePending;
   /** FIX-O14A (R3-M-01): alguma linha veio sem número por contagem cega (os totais estimados saem junto). */
   blindCountActive?: true;

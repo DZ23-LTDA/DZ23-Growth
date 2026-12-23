@@ -1,6 +1,7 @@
 import { AlertCircle, CheckCircle2, CircleDashed } from "lucide-react";
 
 import { useFiscalModels } from "../hooks";
+import { useAccess } from "@/features/access/useAccess";
 import { useBusinessDay } from "@/hooks/useBusinessDay";
 
 import { useCertificateView, useFiscalProfile, useOperationRulesList } from "./hooks";
@@ -54,6 +55,8 @@ export function SetupSteps({ establishments, establishment }: { establishments: 
   const certificate = useCertificateView(id);
   const rules = useOperationRulesList(companyDay.today);
   const models = useFiscalModels();
+  const { can } = useAccess();
+  const canFiscal = can("fiscal");
 
   const active = establishments.filter((item) => item.active);
   const incomplete = active.filter((item) => item.missingFiscalData.length > 0);
@@ -91,9 +94,9 @@ export function SetupSteps({ establishments, establishment }: { establishments: 
   }
 
   const environment = profile.data?.profile?.emissionEnvironment ?? null;
-  const providerUnsure = unsure(models);
+  const providerUnsure = canFiscal ? unsure(models) : "unknown";
   steps.push(providerUnsure
-    ? { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: providerUnsure, text: UNSURE_TEXT[providerUnsure] ?? "" }
+    ? { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: providerUnsure, text: canFiscal ? UNSURE_TEXT[providerUnsure] ?? "" : "Restrito ao seu perfil: o emissor só aparece para quem vê as notas fiscais." }
     : models.data?.provider.mode === "desligado"
       ? { id: "emissor", title: "Emissor e ambiente", anchor: "emissor", state: "missing", text: "Falta: conecte o emissor de notas." }
       : models.data?.provider.mode === "simulador" || models.data?.provider.simulated

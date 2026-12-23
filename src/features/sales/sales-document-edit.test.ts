@@ -13,7 +13,7 @@ function doc(overrides: Partial<SalesDocument> = {}): SalesDocument {
     discount: { type: "percentual", value: 525 }, freightCents: 1500, otherCostsCents: 0,
     totals: { itemsCents: 2900, discountCents: 152, freightCents: 1500, otherCostsCents: 0, totalCents: 4248 },
     installments: [{ number: 1, dueDate: "2026-12-02", amountCents: 4248, method: "pix" }],
-    origin: "manual", ownerId: "u", isDemo: false, createdAt: "", updatedAt: "",
+    origin: "manual", ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", version: "v1",
     ...overrides,
   };
 }

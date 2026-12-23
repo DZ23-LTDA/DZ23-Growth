@@ -17,6 +17,7 @@ import { parseQuantity } from "../../../backend/shared/src/quantity";
 import { purchaseErrorInfo, type OrderBody, type OrderLineBody, type PaymentInstallmentTerm, type PurchaseErrorInfo, type PurchaseOrder } from "./api";
 import { centsToInput, formatFactor, parseFactor4, parseMoneyToCents, parsePercentPpm, ppmToPercentInput, qtyToInput } from "./format";
 import { useCreateOrder, useUpdateOrder } from "./hooks";
+import { RestrictedField } from "@/features/access/Restricted";
 import { useLocationNames, useProductNames, useSupplierNames } from "./lookups";
 import { ActionError } from "./parts";
 
@@ -183,7 +184,7 @@ function valuesFromReplenishment(
 function OrderFormBody({ open, onOpenChange, order, onSaved, initialLines, initialLocationId }: OrderFormProps) {
   const editing = order ?? null;
   const fromReplenishment = !editing && (initialLines?.length ?? 0) > 0 ? initialLines! : null;
-  const { products, isLoading: loadingProducts } = useProductNames();
+  const { products, isLoading: loadingProducts, canSee: seesProducts } = useProductNames();
   // A unidade de estoque chega com a lista de produtos: a inicial é refeita quando ela carrega (antes de a pessoa mexer).
   const initial = useMemo(
     () => (editing
@@ -201,7 +202,7 @@ function OrderFormBody({ open, onOpenChange, order, onSaved, initialLines, initi
       : "compras:pedido:novo";
   const form = useDraftForm<OrderFormValues>({ formKey, initial, active: open });
   const { values, setValues } = form;
-  const { suppliers, isLoading: loadingSuppliers } = useSupplierNames();
+  const { suppliers, isLoading: loadingSuppliers, canSee: seesSuppliers } = useSupplierNames();
   const { locations, canSee: seesLocations, isLoading: loadingLocations } = useLocationNames();
   const create = useCreateOrder();
   const update = useUpdateOrder();
@@ -253,14 +254,14 @@ function OrderFormBody({ open, onOpenChange, order, onSaved, initialLines, initi
     <>
       <SidePanel open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())} title={editing ? `Editar o pedido ${editing.number}` : "Novo pedido"} footer={footer}>
         <form noValidate className="space-y-5" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-          <Field label="Fornecedor">
+          {seesSuppliers ? <Field label="Fornecedor">
             <NativeSelect value={values.supplierPartyId} aria-invalid={problems?.supplierPartyId ? true : undefined} disabled={loadingSuppliers} onChange={(event) => set("supplierPartyId", event.target.value)}>
               <option value="">{loadingSuppliers ? "Carregando…" : "Escolha o fornecedor"}</option>
               {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
             </NativeSelect>
-          </Field>
+          </Field> : <RestrictedField label="Fornecedor" what={editing ? "você não vê os fornecedores; o do pedido fica como está" : "você não vê os fornecedores, e o pedido precisa de um"} />}
           {problems?.supplierPartyId ? <p role="alert" className="text-xs font-medium text-danger">{problems.supplierPartyId}</p> : null}
-          {suppliers.length === 0 && !loadingSuppliers ? <p className="text-xs text-muted-foreground">Nenhum fornecedor para escolher. Cadastre o fornecedor em Pessoas e tente de novo.</p> : null}
+          {seesSuppliers && suppliers.length === 0 && !loadingSuppliers ? <p className="text-xs text-muted-foreground">Nenhum fornecedor para escolher. Cadastre o fornecedor em Pessoas e tente de novo.</p> : null}
 
           <Field label="Depósito que vai receber">
             <NativeSelect value={values.locationId} aria-invalid={problems?.locationId ? true : undefined} disabled={loadingLocations || !seesLocations} onChange={(event) => set("locationId", event.target.value)}>
@@ -286,7 +287,7 @@ function OrderFormBody({ open, onOpenChange, order, onSaved, initialLines, initi
             {loadingProducts ? <p className="text-xs text-muted-foreground">Carregando os produtos…</p> : null}
             {values.lines.map((line, index) => (
               <div key={index} className="space-y-3 rounded-md border border-border p-3">
-                <Field label="Produto">
+                {seesProducts ? <Field label="Produto">
                   <NativeSelect
                     value={line.productId}
                     onChange={(event) => {
@@ -297,7 +298,7 @@ function OrderFormBody({ open, onOpenChange, order, onSaved, initialLines, initi
                     <option value="">Escolha o produto</option>
                     {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
                   </NativeSelect>
-                </Field>
+                </Field> : <RestrictedField label="Produto" what={line.productId ? "você não vê os produtos; o deste item fica como está" : "você não vê os produtos, e o item precisa de um"} />}
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Quantidade"><Input inputMode="decimal" value={line.qty} onChange={(event) => setLine(index, { qty: event.target.value })} /></Field>
                   <Field label="Unidade de compra"><Input value={line.unit} maxLength={6} onChange={(event) => setLine(index, { unit: event.target.value })} /></Field>

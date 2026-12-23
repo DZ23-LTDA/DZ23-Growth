@@ -23,11 +23,11 @@ const DRE_TABLES = ['fin_ledger_entries', 'fin_categories', 'fin_allocations', '
 const CASH_TABLES = ['fin_ledger_entries', 'fin_documents', 'fin_installments', 'fin_allocations', 'fin_bank_accounts'];
 const PLANNED_TABLES = ['fin_installments', 'fin_documents', 'fin_allocations'];
 
-const GERENCIAL = 'DRE gerencial, não contábil: a demonstração contábil (com plano de contas e partidas dobradas) é da F8.';
+const GERENCIAL = 'DRE gerencial, não contábil: não substitui a demonstração contábil, feita com plano de contas e partidas dobradas.';
 const NO_UNIT = 'Sem unidade de negócio: o financeiro soma a empresa inteira ou os centros de custo e as contas que o seu perfil vê (aí o relatório vem marcado como parcial).';
 const DRE_MONTHS = 'A DRE é por mês inteiro: o período começa no dia 1 e termina no último dia do mês (até 24 meses), como na tela do Financeiro.';
-const DRE_SOURCE = 'Mesmo número da DRE do Financeiro (GET /api/finance/dre): a biblioteca chama o mesmo serviço, com o mesmo perfil.';
-const CASH_SOURCE = 'Mesmo número do fluxo de caixa do Financeiro (GET /api/finance/cash-flow): a biblioteca chama o mesmo serviço, com o mesmo perfil.';
+const DRE_SOURCE = 'Mesmo número da DRE do Financeiro: a mesma conta, com o mesmo perfil de acesso.';
+const CASH_SOURCE = 'Mesmo número do fluxo de caixa do Financeiro: a mesma conta, com o mesmo perfil de acesso.';
 const CASH_SCOPE = 'O que o perfil não vê (conta fora do escopo, centro de custo restrito, "só os seus" ou uma direção sem acesso) fica de fora e o relatório vem marcado como parcial.';
 
 export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([

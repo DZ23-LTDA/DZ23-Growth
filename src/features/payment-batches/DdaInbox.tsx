@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { RestrictedField, RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 import { useCategories } from "@/features/finance/hooks";
@@ -37,7 +38,9 @@ function ddaNote(boleto: DdaBoleto): string | null {
 
 function LaunchDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpenChange: (open: boolean) => void }) {
   const companyZone = useCompanyZone();
-  const categories = useCategories();
+  const { can } = useAccess();
+  const canSeeCategories = can("finance_receivables") || can("finance_payables") || can("finance_setup");
+  const categories = useCategories({ enabled: canSeeCategories });
   const launch = useLaunchDda();
   const busyRef = useRef(false);
   const [categoryId, setCategoryId] = useState("");
@@ -75,19 +78,19 @@ function LaunchDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOp
               {`${boleto.beneficiaryName} · ${brl(boleto.amountCents)} · vence em ${dayBr(boleto.dueDate, companyZone)}. O fornecedor é achado pelo documento do boleto (ou criado). Nada é pago agora: o pagamento sai por um lote, com aprovação.`}
             </DialogDescription>
           </DialogHeader>
-          <Field label="Categoria">
+          {canSeeCategories ? <Field label="Categoria">
             <NativeSelect value={categoryId} disabled={busy} aria-invalid={problem === "Escolha a categoria da despesa." ? true : undefined} onChange={(event) => { setCategoryId(event.target.value); setProblem(null); }}>
               <option value="">Escolha a categoria…</option>
               {options.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
             </NativeSelect>
-          </Field>
+          </Field> : <RestrictedField label="Categoria" what="você não vê as categorias do financeiro, e o lançamento precisa de uma" />}
           <Field label="Descrição (opcional)">
             <Input value={description} maxLength={250} disabled={busy} onChange={(event) => setDescription(event.target.value)} />
           </Field>
           <InlineError>{problem}</InlineError>
           <DialogFooter className="gap-2 sm:gap-0">
             <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Voltar</Button>
-            <Button type="submit" disabled={busy} aria-busy={busy}>{busy ? "Lançando…" : "Lançar conta a pagar"}</Button>
+            <Button type="submit" disabled={busy || !canSeeCategories} aria-busy={busy}>{busy ? "Lançando…" : "Lançar conta a pagar"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -98,6 +101,8 @@ function LaunchDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOp
 function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpenChange: (open: boolean) => void }) {
   const companyZone = useCompanyZone();
   const [search, setSearch] = useState("");
+  const { can } = useAccess();
+  const canSeePayables = can("finance_payables");
   const payables = usePayables(search, boleto !== null);
   const link = useLinkDda();
   const busyRef = useRef(false);
@@ -136,9 +141,9 @@ function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpen
               {`Ligar o boleto de ${boleto.beneficiaryName} (${brl(boleto.amountCents)}) a uma conta a pagar que você já lançou. Só aparecem contas em aberto com o mesmo valor.`}
             </DialogDescription>
           </DialogHeader>
-          <Field label="Buscar conta a pagar">
+          {canSeePayables ? <Field label="Buscar conta a pagar">
             <Input type="search" placeholder="Fornecedor ou descrição" value={search} onChange={(event) => setSearch(event.target.value)} />
-          </Field>
+          </Field> : <RestrictedNote what="você não vê as contas a pagar, então não dá para ligar o boleto a uma delas" />}
           {payables.isLoading ? <p className="text-sm text-muted-foreground">Buscando…</p> : null}
           {payables.data && matches.length === 0 ? <p className="text-sm text-muted-foreground">{`Nenhuma conta a pagar em aberto com o valor de ${brl(boleto.amountCents)}. Lance o boleto como conta nova.`}</p> : null}
           {matches.length > 0 ? (
@@ -157,7 +162,7 @@ function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpen
           <InlineError>{problem}</InlineError>
           <DialogFooter className="gap-2 sm:gap-0">
             <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Voltar</Button>
-            <Button type="submit" disabled={busy} aria-busy={busy}>{busy ? "Ligando…" : "Ligar"}</Button>
+            <Button type="submit" disabled={busy || !canSeePayables} aria-busy={busy}>{busy ? "Ligando…" : "Ligar"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

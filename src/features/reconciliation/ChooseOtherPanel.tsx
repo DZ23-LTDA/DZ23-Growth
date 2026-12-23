@@ -5,13 +5,15 @@ import { Field } from "@/components/ds/Field";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RestrictedNote } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { useQuery } from "@tanstack/react-query";
 
 import { errorMessage, getAmountDue, type OpenTitle, type ReconciliationLine, type Suggestion } from "./api";
 import { CONFIDENCE_LABEL, confidenceLevel, formatCents, formatDateBr } from "./format";
 import { InlineError } from "./fields";
 import { reconciliationKeys } from "./keys";
-import { useApplySuggestionMutation, useIdempotencyKeeper, useOpenTitleSearch, useReconciliationCompanyId } from "./hooks";
+import { titleResource, useApplySuggestionMutation, useIdempotencyKeeper, useOpenTitleSearch, useReconciliationCompanyId } from "./hooks";
 import { describeSuggestion, planManualPick, type SuggestionLookups } from "./explain";
 
 export interface ChooseOtherPanelProps {
@@ -82,6 +84,8 @@ export function ChooseOtherPanel({ line, open, onOpenChange, lookups, canConfirm
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const debounced = useDebounced(query.trim(), 300);
+  const { can } = useAccess();
+  const canSearch = can(titleResource(direction));
   const search = useOpenTitleSearch(direction, debounced, open);
   const apply = useApplySuggestionMutation();
   const keeper = useIdempotencyKeeper("concil");
@@ -134,10 +138,12 @@ export function ChooseOtherPanel({ line, open, onOpenChange, lookups, canConfirm
 
         <section aria-label="Procurar nas parcelas em aberto" className="space-y-2">
           <h3 className="text-sm font-semibold text-foreground">Procurar em aberto</h3>
-          <Field label="Pessoa, descrição ou número">
-            <Input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ex.: Maria, aluguel, 1234" />
-          </Field>
-          {search.isPending ? <p className="text-sm text-muted-foreground" role="status">Procurando…</p> : null}
+          {canSearch ? (
+            <Field label="Pessoa, descrição ou número">
+              <Input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ex.: Maria, aluguel, 1234" />
+            </Field>
+          ) : <RestrictedNote what={`você não vê as contas a ${direction}, então não dá para procurar uma parcela`} />}
+          {canSearch && search.isPending ? <p className="text-sm text-muted-foreground" role="status">Procurando…</p> : null}
           {search.isError ? <InlineError>{errorMessage(search.error, "Não foi possível procurar agora. Tente de novo.")}</InlineError> : null}
           {search.isSuccess && search.data.length === 0 ? (
             <p className="text-sm text-muted-foreground">Nenhuma parcela em aberto {debounced ? "com esse texto" : "desta direção"}. Se não existe lançamento, feche e use “Criar lançamento”.</p>

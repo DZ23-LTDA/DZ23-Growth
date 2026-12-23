@@ -9,6 +9,7 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { useScreenState } from "@/components/ds/useScreenState";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 import { useBankAccounts } from "@/features/finance/hooks";
@@ -55,7 +56,7 @@ export function BatchesView() {
   const list = usePaymentBatches(status);
   const accounts = useBankAccounts();
   const accountNames = useMemo(() => new Map((accounts.data ?? []).map((account) => [account.id, account.name])), [accounts.data]);
-  const accountName = (id: string) => accountNames.get(id) ?? "Conta de saída";
+  const accountName = (id: string) => accountNames.get(id) ?? (can("bank_accounts") ? "Conta de saída" : `Conta de saída: ${RESTRICTED.toLowerCase()}`);
 
   // Links: o parâmetro abre o que pediu e sai do endereço (o lote do celular, "Pôr em lote" das contas a pagar).
   const novo = params.get(NEW_PARAM);

@@ -45,7 +45,7 @@ describe("API do catálogo (F2-B4)", () => {
   it("editar usa PATCH no item", async () => {
     http.patch.mockResolvedValue({ data: { item: { id: "i1" }, warnings: [] } });
     await updateCatalogItem("i1", { name: "B" });
-    expect(http.patch).toHaveBeenCalledWith("/api/catalog/items/i1", { name: "B" });
+    expect(http.patch).toHaveBeenCalledWith("/api/catalog/items/i1", { name: "B" }, { skipGlobalErrorHandler: true });
   });
 
   it("prévia e aplicação do reajuste seguem o contrato", async () => {

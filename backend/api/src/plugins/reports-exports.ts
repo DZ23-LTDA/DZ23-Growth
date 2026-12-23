@@ -7,6 +7,7 @@ import { successResponse } from '../core/responses.js';
 import { ReportEngineError, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf } from '../reports/engine/index.js';
 import { postgresExportCompanyName, postgresReportExportBackend } from '../reports/export/export.repository.js';
 import { ReportExportService, ReportExportServiceError } from '../reports/export/export.service.js';
+import { reportDeniedMessage } from '../reports/library/denied-message.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
 import { buildContentDisposition } from '../storage/validation/file-content-validation.js';
 
@@ -228,7 +229,7 @@ export async function registerReportsExportsRoutes(app: FastifyInstance, depende
       const decision = report.access(actorId, access);
       if (!decision.allowed) {
         if (decision.code === 'ACCESS_ACTION_DENIED') throw notFound();
-        throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, VIEW_REPORTS));
+        throw new AccessDeniedError(decision.code, reportDeniedMessage(report.key, decision.code));
       }
       if (!(await moduleEnabled(reportSessionOf(request).scope, report.module))) throw notFound();
     },

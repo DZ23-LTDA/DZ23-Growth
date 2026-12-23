@@ -11,7 +11,7 @@ import type { MetricDefinition } from '../../../../../shared/src/report-metric.t
 
 const SCOPE = 'Depósitos da unidade de quem vê: o dono vê todos; os demais, os depósitos sem unidade e os das suas unidades (lista vazia = só os sem unidade).';
 const COMPANY = 'Relatório da empresa ativa; outras empresas do grupo ficam de fora.';
-const BLIND = 'Com algum produto do período em contagem cega, sai vazio para quem não aprova inventário: a soma deixaria deduzir a quantidade oculta (FIX-O11A).';
+const BLIND = 'Com algum produto do período em contagem cega, sai vazio para quem não aprova inventário: a soma deixaria deduzir a quantidade oculta.';
 const LEGACY = 'Movimentos antigos sem depósito (de antes do razão atual) aparecem na lista e não entram na soma: o saldo deles já está na abertura do estoque.';
 const MIXED_UNITS = 'Soma unidades de produtos diferentes: serve para conferir, não como medida física.';
 

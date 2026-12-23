@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { decideAccess } from '../../../access-control/access-policy.js';
 import { canViewInventoryCost } from '../../../inventory/ledger/cost-visibility.js';
 import { companyWideDatasetAccess, unitScopeCondition, unitsWithinScope, uuidInFilter, textInFilter, valuesOf, visibleUnitIds } from '../compile.js';
+import { productOrVariantFilter, variantNameJoin } from './variant-name.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetScope } from '../dataset.types.js';
@@ -46,6 +47,7 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
     const unit = unitScopeCondition(sql`m.business_unit_id`, scope);
     const blind = blindCountCondition(scope);
     return sql`${BASE_JOINS}
+      ${variantNameJoin(scope, sql`m.product_id`)}
       CROSS JOIN LATERAL (SELECT (m.created_at AT TIME ZONE ${scope.timeZone})::date AS business_date) AS bd
       WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId}${unit ? sql` AND ${unit}` : sql``}${blind ? sql` AND ${blind}` : sql``}`;
   },
@@ -53,7 +55,7 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
   periodGrain: 'dia',
   periodBasis: 'movimento',
   dimensions: Object.freeze<DatasetDimension[]>([
-    { key: 'produto', label: 'Produto', kind: 'texto', sql: sql`COALESCE(p.name, 'Produto sem cadastro')`, groupKey: sql`m.product_id` },
+    { key: 'produto', label: 'Produto', kind: 'texto', sql: sql`COALESCE(p.name, pv.nome, 'Produto sem cadastro')`, groupKey: sql`m.product_id` },
     { key: 'deposito', label: 'Depósito', kind: 'texto', sql: sql`COALESCE(l.name, 'Sem depósito (movimento antigo)')`, groupKey: sql`m.location_id` },
     { key: 'tipo', label: 'Tipo de movimento', kind: 'texto', sql: sql`m.movement_type` },
     { key: 'dia', label: 'Dia do movimento', kind: 'data', sql: sql`to_char(bd.business_date, 'YYYY-MM-DD')` },
@@ -72,7 +74,7 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
     },
   ]),
   filters: Object.freeze<DatasetFilter[]>([
-    { key: 'produto', label: 'Produtos', kind: 'em_lista', valueType: 'uuid', sql: uuidInFilter(sql`m.product_id`) },
+    { key: 'produto', label: 'Produtos', kind: 'em_lista', valueType: 'uuid', sql: productOrVariantFilter(sql`m.product_id`) },
     { key: 'deposito', label: 'Depósitos', kind: 'em_lista', valueType: 'uuid', sql: uuidInFilter(sql`m.location_id`) },
     { key: 'tipo', label: 'Tipos de movimento', kind: 'em_lista', valueType: 'lista_fechada', allowedValues: MOVEMENT_TYPES, sql: textInFilter(sql`m.movement_type`) },
     {
@@ -82,8 +84,9 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
   ]),
   limitations: Object.freeze<string[]>([
     'Movimentos do razão pela data de negócio do registro no fuso da empresa; movimentos antigos (sem depósito) têm valor zero.',
-    'Valor = custo do movimento pelo custo médio do razão (ADR-0007); só aparece para quem vê custo.',
+    'Valor = custo do movimento pelo custo médio do razão; só aparece para quem vê custo.',
     'Quantidade com sinal: entrada soma, saída subtrai; a soma do período é a variação, não o saldo numa data.',
+    'Cada variação sai numa linha com o nome do produto e da variação; o filtro por produto traz também as variações dele.',
     'Quem não é dono vê só movimentos sem unidade e os das suas unidades.',
     'Durante uma contagem cega, os produtos em contagem ficam fora para quem não aprova inventário.',
   ]),

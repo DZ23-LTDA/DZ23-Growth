@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EffectiveAccess } from "../../../backend/shared/src/access-control";
+import { FINANCE_ORIGINS } from "../../../backend/shared/src/finance";
+import { REPORT_VALUE_LABELS } from "../../../backend/shared/src/report-value-labels";
+import { SALES_ORIGINS } from "../../../backend/shared/src/sales";
 import { expectNoAxeViolations } from "@/test/axe";
 import { apiError, apiMock, setViewport } from "@/test/parties";
 
@@ -59,6 +62,22 @@ beforeEach(() => {
   profile = ACCESS_DONO;
   setViewport(1280);
   window.localStorage.clear();
+});
+
+describe("DefinitionEditor — nomes das listas (J2-D7)", () => {
+  it("toda origem de venda e de título aparece em português, com acento", () => {
+    serve();
+    for (const [dataset, origins] of [[DATASET_VENDAS_ITENS, SALES_ORIGINS], [DATASET_TITULOS, FINANCE_ORIGINS]] as const) {
+      const withOrigins = { ...dataset, filters: [{ key: "origem", label: "Origens", kind: "em_lista", valueType: "lista_fechada", allowedValues: [...origins] }] } as typeof DATASET_TITULOS;
+      const body = { ...BODY, dataset: dataset.key, dimensions: [], measures: [], filters: [], sort: [] };
+      const { unmount } = renderEditor(definitionView({ definition: body }), [withOrigins]);
+      const group = screen.getByRole("group", { name: "Origens" });
+      expect(within(group).getAllByRole("checkbox")).toHaveLength(origins.length);
+      for (const origin of origins) expect(within(group).getByRole("checkbox", { name: REPORT_VALUE_LABELS.origem![origin]! })).toBeInTheDocument();
+      expect(group.textContent).not.toMatch(/Importacao|Ordem servico|Comissao/u);
+      unmount();
+    }
+  });
 });
 
 describe("DefinitionEditor — editar sem perder o que a tela não edita", () => {

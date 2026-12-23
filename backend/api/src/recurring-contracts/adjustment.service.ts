@@ -2,16 +2,17 @@ import { hkdfSync } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
-import { MoneyError, applyPercentDecimal } from '../../../shared/src/money.js';
+import { MoneyError, applyPercentDecimal, formatBRL } from '../../../shared/src/money.js';
 import { lastMonths } from '../integrations/index-rates/index-rate.port.js';
 import { SalesError } from '../sales/sales.errors.js';
 import { addDays } from '../sales/sales-totals.js';
 import { isUuid } from './contracts-validation.js';
-import { contractAmountCents, contractNotFound } from './contracts.service.js';
+import { ContractApiError, assertVersion, contractAmountCents, contractNotFound, requireVersions } from './contracts.service.js';
+import { RECURRING_BILLING_ACTOR } from './contracts.types.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
 import type { ContractsScope } from './contracts.repository.js';
-import type { ContractsContext, ContractsStore } from './contracts.service.js';
+import type { ContractVersion, ContractsContext, ContractsStore } from './contracts.service.js';
 import type {
   ContractAdjustmentPatch,
   ContractAdjustmentRecord,
@@ -36,8 +37,7 @@ import type {
  * 2 meses antes da competência (o mês anterior costuma sair só no dia 10 do mês seguinte).
  */
 
-/** Quem age nas gravações do gerador (trilha: `actorKind: system`). */
-export const RECURRING_BILLING_ACTOR = 'system:contratos';
+export { RECURRING_BILLING_ACTOR };
 /** Dias de aviso antes da geração da cobrança. */
 export const ADJUSTMENT_NOTICE_DAYS = 15;
 /** O acumulado termina este número de meses antes da competência do reajuste. */
@@ -123,7 +123,7 @@ export function adjustmentPendingFor(
  * Aviso na caixa de tarefas
  * ---------------------------------------------------------------------------------------------- */
 
-export type ContractNoticeKind = 'reajuste_proposto' | 'reajuste_adiado' | 'cobranca_falhou';
+export type ContractNoticeKind = 'reajuste_proposto' | 'reajuste_adiado' | 'cobranca_falhou' | 'proxima_cobranca_acertada';
 
 export interface ContractNotice {
   kind: ContractNoticeKind;
@@ -170,7 +170,7 @@ export class WorkspaceTaskNotices implements ContractNoticePort<DatabaseTransact
       title: notice.title,
       description: notice.message,
       status: 'open',
-      priority: notice.kind === 'cobranca_falhou' ? 'alta' : 'media',
+      priority: notice.kind === 'cobranca_falhou' || notice.kind === 'proxima_cobranca_acertada' ? 'alta' : 'media',
       source: 'contratos',
       ownerId: notice.ownerId,
       contractId: notice.contractId,
@@ -247,6 +247,16 @@ export class ContractAdjustmentApiError extends Error {
   }
 }
 
+/** FIX-REV-D: as versões lidas do contrato e do reajuste (mudar o percentual não muda a versão do contrato). */
+export interface AdjustmentVersions extends ContractVersion { adjustmentVersion?: string }
+
+function adjustmentChanged(record: ContractAdjustmentRecord): ContractApiError {
+  const now = record.accumulatedPercent === undefined ? '' : ` Agora está em ${percentLabel(record.accumulatedPercent)}${record.afterCents === undefined ? '' : ` (a cobrança passa a ${formatBRL(record.afterCents)})`}.`;
+  return new ContractApiError(409, 'CONTRACT_CHANGED',
+    `Este reajuste mudou depois que você abriu a tela.${now} Nada foi gravado. Confira o percentual atual e salve de novo se ainda quiser a mudança.`,
+    { adjustment: { version: record.version, status: record.status, accumulatedPercent: record.accumulatedPercent ?? null, afterCents: record.afterCents ?? null } });
+}
+
 export type ContractAdjustmentServiceOptions<Tx> = {
   store: ContractsStore<Tx>;
   locks: AdjustmentLocks<Tx>;
@@ -275,15 +285,17 @@ export class ContractAdjustmentService<Tx = unknown> {
     return this.store.repository.listAdjustments(context.scope, contract.id);
   }
 
-  reject(context: ContractsContext, contractId: string, adjustmentId: string): Promise<ContractAdjustmentRecord> {
-    return this.decide(context, contractId, adjustmentId, 'contract.adjustment.reject', () => ({
+  reject(context: ContractsContext, contractId: string, adjustmentId: string, versions: AdjustmentVersions = {}): Promise<ContractAdjustmentRecord> {
+    return this.decide(context, contractId, adjustmentId, versions, 'contract.adjustment.reject', () => ({
       patch: { status: 'recusado', decidedBy: context.actorId, decidedAt: this.now().toISOString() },
       summary: (contract, record) => `Contrato nº ${contract.number}: reajuste de ${monthLabel(record.competence)} recusado (cobra o valor atual)`,
     }));
   }
 
-  edit(context: ContractsContext, contractId: string, adjustmentId: string, input: { percentBp: number }): Promise<ContractAdjustmentRecord> {
-    return this.decide(context, contractId, adjustmentId, 'contract.adjustment.edit', (contract) => {
+  /** O percentual é o preço das próximas cobranças: exige as duas versões. */
+  edit(context: ContractsContext, contractId: string, adjustmentId: string, input: AdjustmentVersions & { percentBp: number }): Promise<ContractAdjustmentRecord> {
+    return this.decide(context, contractId, adjustmentId, input, 'contract.adjustment.edit', (contract) => {
+      requireVersions({ version: input.version, adjustmentVersion: input.adjustmentVersion });
       const percent = bpToPercentText(input.percentBp);
       let afterCents: number;
       try {
@@ -303,16 +315,22 @@ export class ContractAdjustmentService<Tx = unknown> {
     context: ContractsContext,
     contractId: string,
     adjustmentId: string,
+    versions: AdjustmentVersions,
     action: string,
     plan: (contract: RecurringContract) => { patch: ContractAdjustmentPatch; summary: (contract: RecurringContract, record: ContractAdjustmentRecord) => string },
   ): Promise<ContractAdjustmentRecord> {
     const { scope, actorId } = context;
-    const contract = await this.contract(context, contractId, 'edit');
-    const seen = await this.pending(scope, contract.id, adjustmentId);
-    const { patch, summary } = plan(contract);
+    const { id } = await this.contract(context, contractId, 'edit');
+    const seen = await this.pending(scope, id, adjustmentId);
     return this.store.transaction(scope, async (tx) => {
-      await this.locks.lock(tx, scope, contract.id, { id: seen.id });
-      const current = await this.pending(scope, contract.id, adjustmentId, tx);
+      // Mesma ordem do gerador: o reajuste, depois o contrato. Com os dois travados, o valor é calculado sobre o que vale agora.
+      await this.locks.lock(tx, scope, id, { id: seen.id });
+      const current = await this.pending(scope, id, adjustmentId, tx);
+      const contract = await this.store.repository.lock(tx, scope, id);
+      context.authorize(contract.ownerId, 'edit');
+      const { patch, summary } = plan(contract);
+      assertVersion(contract, versions.version, actorId);
+      if (versions.adjustmentVersion !== undefined && versions.adjustmentVersion !== current.version) throw adjustmentChanged(current);
       const updated = await this.store.repository.updateAdjustment(tx, scope, current.id, patch, actorId);
       await context.audit({
         action,

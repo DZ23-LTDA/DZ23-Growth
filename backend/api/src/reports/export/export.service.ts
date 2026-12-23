@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
+import { reportDeniedMessage } from '../library/denied-message.js';
 import { AuditWriteError } from '../../audit-trail/audit-writer.js';
 import { buildContentDisposition } from '../../storage/validation/file-content-validation.js';
 import { MAX_REPORT_PAGE_SIZE, ReportEngineError, assertReportResult, reportOwnOnly, reportRunContextOf, reportScopeOf, resolveBaseFilters } from '../engine/index.js';
@@ -581,7 +582,7 @@ export class ReportExportService<Tx> {
     const decision = report.access(scope.actorId, scope.access);
     if (!decision.allowed) {
       if (mode === 'exportar' && decision.code === 'ACCESS_ACTION_DENIED') throw notFoundReport();
-      throw denied(decision.code);
+      throw new AccessDeniedError(decision.code, reportDeniedMessage(report.key, decision.code));
     }
     if (this.deps.moduleEnabled && !(await this.deps.moduleEnabled({ tenantId: scope.tenantId, companyId: scope.companyId }, report.module))) {
       if (mode === 'exportar') throw notFoundReport();
@@ -649,6 +650,8 @@ export class ReportExportService<Tx> {
         rows.push(...next.rows);
         if (rows.length > maxRows) throw new ReportExportServiceError(tooLarge, { limit: maxRows });
       }
+      // FIX-REV-C 1B-1: o arquivo leva TODAS as linhas que o relatório diz ter, ou não sai (nunca "pronto" pela metade).
+      if (rows.length !== total) throw new ReportEngineError('REPORT_ENGINE_CONTRACT', { reason: 'linhas_incompletas', rows: rows.length, total });
       return { result: head, rows, companyName };
     });
   }

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
 import { expectNoAxeViolations } from "@/test/axe";
+import type { FakeAccessOptions } from "@/test/access";
 import { setViewport } from "@/test/parties";
 
 import type { PosSalesReport } from "./reports-api";
@@ -11,6 +12,11 @@ import { PosSalesReportPanel } from "./PosSalesReportPanel";
 import { SHIFT, TERMINAL, TERMINAL_2, apiError, fakeApi, makeTerminal, networkError, renderPos } from "./test-utils";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(accessState.options) };
+});
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 
 /*
@@ -52,6 +58,7 @@ let answer: () => unknown;
 const reportCalls = () => mockedApi.get.mock.calls.filter(([path]) => path === "/api/pos/v2/reports/sales");
 
 beforeEach(() => {
+  accessState.options = {};
   for (const fn of Object.values(mockedApi)) fn.mockReset();
   answer = () => ({ success: true, data: report() });
   salesList = () => listResult([{ data: "2026-12-18", itens: 3, totalCents: 6055, vendedor: "Ana SINTETICO" }, { data: "2026-12-10", itens: 1, totalCents: 1310, vendedor: null }]);
@@ -304,6 +311,14 @@ describe("PosSalesReportPanel — vendas uma a uma (FIX-L1, R-F6-33: a coluna It
     await user.selectOptions(screen.getByRole("combobox", { name: "Vendedor" }), "u-beto");
     await user.click(screen.getByRole("checkbox", { name: "Só o turno aberto agora" }));
     await waitFor(() => expect(listCalls().at(-1)![1]).toMatchObject({ query: { terminalId: TERMINAL_2, vendedorId: "u-beto", turnoId: SHIFT } }));
+  });
+
+  it("FIX-J2: quem não vê os relatórios não pede a lista e lê o motivo; o resto do relatório continua", async () => {
+    accessState.options = { deny: ["reports"] };
+    renderPos(<PosSalesReportPanel initialPeriod={PERIOD} />);
+    expect(await screen.findByRole("group", { name: "Vendas válidas" })).toBeInTheDocument();
+    expect(screen.getByText(/Restrito ao seu perfil: você não vê os relatórios/u)).toBeInTheDocument();
+    expect(listCalls()).toEqual([]);
   });
 
   it("falha só na lista: o resto do relatório continua na tela e a lista oferece tentar de novo", async () => {

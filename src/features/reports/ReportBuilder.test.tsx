@@ -209,6 +209,32 @@ describe("ReportBuilder — editar um relatório compartilhado volta a privado (
     expect(callsTo("PATCH", `/api/reports/definitions/${SHARED.id}`)[0]?.body).toMatchObject({ expectedVersion: 3, name: "Vendas da empresa (novo) SINTETICO" });
   });
 
+  it("relatório com envio agendado: diz antes de editar e de novo na confirmação, com a conta atual do servidor, quantos deixam de receber (FIX-REV-B, B7)", async () => {
+    const aviso = (count: number) => `Este relatório tem 2 envios agendados. Ao salvar, ${count} destinatários deixam de receber até o relatório ser compartilhado de novo com a empresa.`;
+    let lost = 3;
+    serve({ "GET /api/reports/definitions/:id": () => ({ definition: { ...SHARED, sendImpact: { schedules: 2, recipients: lost, suspended: 0, message: aviso(lost) } } }) });
+    open("admin", ACCESS_ADMIN);
+    const user = userEvent.setup();
+    await openEditor(user);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(aviso(3)));
+    lost = 4;
+    await user.click(screen.getByRole("button", { name: "Salvar alterações" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Salvar e voltar a privado?" });
+    expect(confirm).toHaveTextContent(aviso(4));
+    expect(callsTo("PATCH", `/api/reports/definitions/${SHARED.id}`)).toHaveLength(0);
+  });
+
+  it("não deu para conferir os envios: diz isso e deixa a pessoa decidir", async () => {
+    serve({ "GET /api/reports/definitions/:id": () => { throw apiError(503, "SERVICE_UNAVAILABLE", "x"); } });
+    open("admin", ACCESS_ADMIN);
+    const user = userEvent.setup();
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "Salvar alterações" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Salvar e voltar a privado?" });
+    expect(confirm).toHaveTextContent("Não foi possível conferir se este relatório tem envios agendados. Se tiver, parte dos destinatários pode deixar de receber.");
+    expect(within(confirm).getByRole("button", { name: "Salvar e deixar privado" })).toBeEnabled();
+  });
+
   it("'Voltar' na confirmação não grava nada e mantém o que foi digitado", async () => {
     serve();
     open("admin", ACCESS_ADMIN);

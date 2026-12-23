@@ -84,7 +84,10 @@ export interface AuthorizationPreview {
     formato: string;
     frequencia: { tipo: ScheduleFrequency; diaSemana: number | null; diaMes: number | null; hora: string; fuso: string };
     proximasOcorrencias: Array<{ key: string; at: string }>;
-    destinatarios: Array<{ userId: string; name: string | null; temEmail: boolean }>;
+    /** `semAcesso`: com o acesso de agora, esta pessoa não receberia (o servidor confere; ausente = não conferiu). */
+    destinatarios: Array<{ userId: string; name: string | null; temEmail: boolean; semAcesso?: boolean }>;
+    /** Quantos não receberiam por falta de acesso e o que fazer; `null` = todos têm acesso. */
+    semAcesso?: { quantidade: number; mensagem: string } | null;
     aviso: string;
   };
 }
@@ -159,7 +162,9 @@ function isPreview(value: unknown): value is AuthorizationPreview {
   return isText(resumo.nome) && isRecord(resumo.fonte) && isText(resumo.fonte.titulo) && isRecord(resumo.filtros) && isText(resumo.formato)
     && isRecord(resumo.frequencia) && isText(resumo.frequencia.tipo) && isText(resumo.frequencia.hora) && isText(resumo.frequencia.fuso)
     && Array.isArray(resumo.proximasOcorrencias) && resumo.proximasOcorrencias.every((item) => isRecord(item) && isText(item.key) && isText(item.at))
-    && Array.isArray(resumo.destinatarios) && resumo.destinatarios.every((item) => isRecord(item) && isText(item.userId) && isTextOrNull(item.name) && typeof item.temEmail === "boolean")
+    && Array.isArray(resumo.destinatarios) && resumo.destinatarios.every((item) => isRecord(item) && isText(item.userId) && isTextOrNull(item.name) && typeof item.temEmail === "boolean"
+      && (item.semAcesso === undefined || typeof item.semAcesso === "boolean"))
+    && (resumo.semAcesso === undefined || resumo.semAcesso === null || (isRecord(resumo.semAcesso) && typeof resumo.semAcesso.quantidade === "number" && isText(resumo.semAcesso.mensagem)))
     && isText(resumo.aviso);
 }
 

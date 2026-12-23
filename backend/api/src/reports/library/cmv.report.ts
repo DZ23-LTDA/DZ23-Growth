@@ -92,17 +92,17 @@ const COLUMNS: readonly ReportColumn[] = Object.freeze([
 const METRIC_KEYS: readonly string[] = CMV_METRICS.map((metric) => metric.key);
 
 const RECONCILIATION_LABEL = 'CMV × evento contábil do estoque';
-const RECONCILIATION_SOURCE = 'accounting_events do domínio inventory (inventory.cogs.posted, inventory.service_order.consumed e inventory.movement.reversed '
-  + 'dessas saídas): −Σ amountCents das linhas, pela data do evento (occurred_on), com os mesmos filtros';
+const RECONCILIATION_SOURCE = 'Lançamentos contábeis do estoque (custo das vendas, consumo em ordem de serviço e estornos '
+  + 'dessas saídas), pela data do lançamento, com os mesmos filtros';
 
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'CMV pela data do movimento no razão de estoque, no fuso da empresa (base movimento).',
-  'Usa o custo gravado em cada movimento (custo médio ponderado móvel da empresa, ADR-0007) e não recalcula nada.',
-  'Entradas por XML confirmadas desde a FIX-PEND-78 (22/12/2026) já abatem do custo os créditos recuperáveis conforme o regime (CPC 16); entradas anteriores '
+  'Usa o custo gravado em cada movimento (custo médio ponderado móvel da empresa) e não recalcula nada.',
+  'Entradas por XML confirmadas desde 22/12/2026 já abatem do custo os créditos recuperáveis conforme o regime (CPC 16); entradas anteriores '
     + 'ficaram com o custo da regra anterior (sem abater), e o custo médio — e por ele o CMV — mistura as duas regras enquanto houver estoque dessas entradas.',
-  'Não inclui perdas, ajustes de inventário, contagens, transferências entre depósitos nem consumo de produção; a classificação contábil do CMV é da F8.',
+  'Não inclui perdas, ajustes de inventário, contagens, transferências entre depósitos nem consumo de produção; esta conta é gerencial, não a classificação contábil do CMV.',
   'O estorno ou a devolução abate o CMV na data em que acontece, pelo valor da saída original, mesmo quando a saída é de outro período.',
-  'Movimentos antigos sem depósito (legado de antes da F5) não têm valor e não entram; movimentos gravados antes do evento contábil do estoque (F5-H1) aparecem como diferença na conferência.',
+  'Movimentos antigos, de antes do controle por depósito, não têm valor e não entram; movimentos gravados antes do lançamento contábil do estoque aparecem como diferença na conferência.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
 ]);
 const UNIT_LIMITATION = 'Parcial pelo seu acesso: só os depósitos sem unidade de negócio e os das unidades que você vê.';
@@ -115,7 +115,7 @@ export function cmvAccess(actorId: string, access: EffectiveAccess): AccessDecis
   return canViewInventoryCost(access) ? { allowed: true } : { allowed: false, code: 'ACCESS_SCOPE_DENIED' };
 }
 
-function nextDate(date: BusinessDate): BusinessDate {
+export function nextDate(date: BusinessDate): BusinessDate {
   const [year, month, day] = date.split('-').map(Number) as [number, number, number];
   return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
 }

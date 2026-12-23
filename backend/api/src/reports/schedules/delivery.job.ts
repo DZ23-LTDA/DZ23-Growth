@@ -12,16 +12,16 @@ import { FinanceJobDegradedError } from '../../scheduler/finance-job-degraded.js
 import { workerAuditRequest } from '../../scheduler/operations-worker.runtime.js';
 import { definitionExportResolver } from '../builder/definition-export.js';
 import { reportsActionAllowed } from '../builder/definitions.service.js';
-import { reportScopeOf } from '../engine/index.js';
 import { defaultReportExportJobRuntime } from '../export/export-jobs.js';
 import { REPORTS_LIBRARY } from '../library/index.js';
 import { postgresDefinitionsRepository } from '../views/index.js';
 import { dueOccurrences, nextOccurrences } from './occurrences.js';
+import { memberLostAccess, memberReportScope, usableScheduleReport } from './recipient-reach.js';
 import { REPORTS_DELIVERY_ACTOR, composeReportEmail, createReportEmailResolver, reportDeliveryIdempotencyKey } from './report-email.js';
 import { readReportsEmailEnv } from './schedule-env.js';
 import { workerModuleEnabled } from './module-enabled.js';
 import { postgresReportScheduleBackend } from './schedule.repository.js';
-import { canViewReports, recordScheduleAudit, resolveScheduleSource, scheduleAuditFields, scheduleAuthorizationHash } from './schedule.service.js';
+import { recordScheduleAudit, scheduleAuditFields, scheduleAuthorizationHash } from './schedule.service.js';
 
 import type { AuditSink } from '../../audit-trail/audit-trail.service.js';
 import type { MessageChannel } from '../../dunning/channels/channel.port.js';
@@ -365,26 +365,20 @@ export class ScheduledDeliveryRunner<Tx> {
   /* -------------------------------------- acesso -------------------------------------- */
 
   /** O acesso ATUAL da pessoa, lido no banco; fora da empresa → `null`. */
-  private async scopeOf(round: Round, userId: string, today: Date): Promise<ReportScope | null> {
-    const found = await this.deps.requesterAccess(round.company, userId);
-    return found ? reportScopeOf({
-      ...round.company, actorId: userId, access: found.access, memberBusinessUnitIds: found.businessUnitIds, timeZone: round.scope.timeZone, now: today,
-    }) : null;
+  private scopeOf(round: Round, userId: string, today: Date): Promise<ReportScope | null> {
+    return memberReportScope(this.deps.requesterAccess, round.company, userId, { timeZone: round.scope.timeZone, now: today });
   }
 
   /** O relatório da fonte, se a pessoa pode usá-lo agora; senão `null`. */
-  private async usableReport(scope: ReportScope, schedule: StoredSchedule): Promise<AnyLibraryReport | null> {
-    if (!canViewReports(scope)) return null;
-    const found = await resolveScheduleSource(this.deps, scope, schedule.source);
-    return found?.access.allowed ? found.report : null;
+  private usableReport(scope: ReportScope, schedule: StoredSchedule): Promise<AnyLibraryReport | null> {
+    return usableScheduleReport(this.deps, scope, schedule.source);
   }
 
   /** O e-mail de AGORA da pessoa, ou por que não mandar. */
   private async contactOf(round: Round, userId: string): Promise<{ to: string } | { skip: 'sem_acesso' | 'sem_contato' }> {
     const person = (await this.deps.backend.transaction(round.company, (tx) => this.deps.backend.repository.members(tx, round.company, [userId]))).get(userId);
-    // Sem conta encontrada não há contato; conta encontrada e desativada perde o acesso.
-    if (!person || (!person.userActive && person.email !== null)) return { skip: 'sem_acesso' };
-    const to = normalizeEmail(person.email);
+    if (memberLostAccess(person)) return { skip: 'sem_acesso' };
+    const to = normalizeEmail(person?.email ?? null);
     return to ? { to } : { skip: 'sem_contato' };
   }
 

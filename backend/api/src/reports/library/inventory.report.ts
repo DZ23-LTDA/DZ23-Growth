@@ -78,14 +78,18 @@ export interface InventoryPositionRow {
   quantidadeMilli: number | null;
   /** `null` = sem acesso a custo ou contagem cega. */
   valorCents: number | null;
-  /** Reais com 4 casas (texto, só exibição); `null` sem custo, contagem cega ou quantidade ≤ 0. */
+  /** Reais no formato brasileiro, de 2 a 4 casas (texto, só exibição); `null` sem custo, contagem cega ou quantidade ≤ 0. */
   custoMedioExibido: string | null;
   /** Com `incluirAnalises`: classe ABC do produto no período (F5-B7). */
   curvaAbc: AbcClass | null;
-  /** Com `incluirAnalises`: giro por quantidade no período (F5-B7, texto com 2 casas); `null` sem base ou na contagem cega. */
+  /** Com `incluirAnalises`: giro por quantidade no período (F5-B7, texto com 2 casas e vírgula); `null` sem base ou na contagem cega. */
   giroQuantidade: string | null;
   /** Com `incluirAnalises`: situação de reposição do produto (F5-B7); `null` na contagem cega. */
   situacaoReposicao: string | null;
+  /** Produto em contagem cega para quem não aprova inventário: a tela e o arquivo dizem o motivo no lugar do número. */
+  contagemCega: boolean;
+  /** Quem lê não vê custo: o valor vazio é pelo acesso, não pela contagem. */
+  custoRestrito: boolean;
 }
 
 const BASE_COLUMNS: readonly ReportColumn[] = Object.freeze([
@@ -105,15 +109,15 @@ const ANALYSIS_COLUMNS: readonly ReportColumn[] = Object.freeze([
 const METRIC_KEYS: readonly string[] = INVENTORY_METRICS.map((metric) => metric.key);
 
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
-  'Posição = Σ do razão de estoque até o fim da data, no fuso da empresa (saldo = Σ razão, ADR-0007).',
+  'Posição = soma dos movimentos do razão de estoque até o fim da data, no fuso da empresa.',
   'O custo é da empresa (custo médio ponderado móvel): o valor por depósito é a parte do razão que passou por ele.',
-  'Movimentos antigos sem depósito (legado de antes da F5) não entram.',
+  'Movimentos antigos, de antes do controle por depósito, não entram.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
 ]);
 const NO_COST_LIMITATION = 'Sem acesso a custo: valor e custo médio não aparecem, e a conferência de valor fica de fora.';
 const UNIT_LIMITATION = 'Parcial pelo seu acesso: só os depósitos sem unidade de negócio e os das unidades que você vê.';
 const BLIND_LIMITATION = 'Contagem cega em andamento: a quantidade e o valor dos produtos em contagem não aparecem para quem não aprova inventário, e os totais ficam vazios.';
-const ANALYSIS_LIMITATION = 'Análises (ABC, giro e reposição) pelas regras dos indicadores do estoque (F5-B7), no período do relatório; com mais de um depósito ou produto filtrado, a análise cobre todos os depósitos que você vê.';
+const ANALYSIS_LIMITATION = 'Análises (ABC, giro e reposição) pelas regras dos indicadores do estoque, no período do relatório; com mais de um depósito ou produto filtrado, a análise cobre todos os depósitos que você vê.';
 
 export interface InventoryReportOptions {
   reader?: InventoryPositionReader;
@@ -131,14 +135,21 @@ function isCalendarDate(value: string): boolean {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-/** Custo médio unitário em reais com 4 casas (texto), NBR 5891; quantidade ≤ 0 ou valor negativo → `null`. */
+/** Número já arredondado, em texto com ponto decimal → formato brasileiro ("1234.5000" → "1.234,50"): sobra zero só até `minCasas`. */
+export function decimalTextBR(text: string, minCasas = 2): string {
+  const [whole = '', fraction = ''] = text.split('.');
+  const kept = fraction.slice(0, minCasas) + fraction.slice(minCasas).replace(/0+$/u, '');
+  return `${whole.replace(/\B(?=(\d{3})+(?!\d))/gu, '.')}${kept === '' ? '' : `,${kept}`}`;
+}
+
+/** Custo médio unitário em reais, de 2 a 4 casas (texto pt-BR), NBR 5891; quantidade ≤ 0 ou valor negativo → `null`. */
 export function averageCostText(valueCents: number, qtyMilli: number): string | null {
   if (!Number.isSafeInteger(valueCents) || !Number.isSafeInteger(qtyMilli) || qtyMilli <= 0 || valueCents < 0) return null;
   // centavos × 100 (→ 1/10000 de real) × 1000 (milésimos) ÷ quantidade em milésimos.
   const tenThousandths = divideRoundHalfEven(BigInt(valueCents) * 100_000n, BigInt(qtyMilli));
   const integer = tenThousandths / 10_000n;
   const fraction = tenThousandths % 10_000n;
-  return `${integer.toString()}.${fraction.toString().padStart(4, '0')}`;
+  return decimalTextBR(`${integer.toString()}.${fraction.toString().padStart(4, '0')}`);
 }
 
 const sumOf = (values: readonly number[]): number => values.reduce((sum, value) => assertSafeCents(sum + value), 0);
@@ -209,7 +220,7 @@ export function createInventoryReport(options: InventoryReportOptions = {}): Lib
         const abc = await service.abc(analyticsContext, analyticsQuery);
         for (const item of abc.items) abcByProduct.set(item.productId.toLowerCase(), item.cls);
         const turnover = await service.turnover(analyticsContext, analyticsQuery);
-        for (const item of turnover.items) turnoverByProduct.set(item.productId.toLowerCase(), 'turnsByQuantity' in item && typeof item.turnsByQuantity === 'string' ? item.turnsByQuantity : null);
+        for (const item of turnover.items) turnoverByProduct.set(item.productId.toLowerCase(), 'turnsByQuantity' in item && typeof item.turnsByQuantity === 'string' ? decimalTextBR(item.turnsByQuantity) : null);
         const replenishment = await service.replenishment(analyticsContext, analyticsQuery);
         for (const item of replenishment.items) replenishmentByProduct.set(item.productId.toLowerCase(), 'status' in item && typeof item.status === 'string' ? item.status : null);
       }
@@ -238,6 +249,8 @@ export function createInventoryReport(options: InventoryReportOptions = {}): Lib
           curvaAbc: filters.incluirAnalises ? abcByProduct.get(fact.productId) ?? null : null,
           giroQuantidade: filters.incluirAnalises && !hidden ? turnoverByProduct.get(fact.productId) ?? null : null,
           situacaoReposicao: filters.incluirAnalises && !hidden ? replenishmentByProduct.get(fact.productId) ?? null : null,
+          contagemCega: hidden,
+          custoRestrito: !canViewCost,
         };
       });
       allRows.sort((left, right) => left.deposito.localeCompare(right.deposito, 'pt-BR')
@@ -258,13 +271,13 @@ export function createInventoryReport(options: InventoryReportOptions = {}): Lib
         const wholeCompany = visible.length === all.length && filters.depositoIds.length === 0 && productIds.length === 0;
         const source = wholeCompany ? await reader.companyValueAt(ctx.tx, scope, query.endExclusive) : await reader.ledgerValue(ctx.tx, query);
         reconciliation.push({
-          label: wholeCompany ? 'Valor do estoque × valor guardado por produto (inventory_item_stock) voltado à data' : 'Valor do estoque × Σ razão de estoque no recorte',
+          label: wholeCompany ? 'Valor do estoque × valor guardado por produto voltado à data' : 'Valor do estoque × soma do razão de estoque no recorte',
           reportCents: totalValue,
           sourceCents: source,
           differenceCents: assertSafeCents(totalValue - source),
           source: wholeCompany
-            ? 'inventory_item_stock.stock_value_cents (hoje) − valor dos movimentos do razão depois do fim da data'
-            : 'Σ inventory_stock_movements.value_cents até o fim da data, nos depósitos e produtos do recorte',
+            ? 'Valor guardado por produto (hoje) − valor dos movimentos do razão depois do fim da data'
+            : 'Soma do valor dos movimentos do razão até o fim da data, nos depósitos e produtos do recorte',
         });
       }
 

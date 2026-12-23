@@ -6,6 +6,8 @@ import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { RestrictedField } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
@@ -63,6 +65,7 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
   const [paidIds, setPaidIds] = useState<ReadonlySet<string>>(new Set());
   const remaining = targets.filter((target) => !paidIds.has(target.installmentId));
 
+  const { can } = useAccess();
   const accounts = useBankAccounts();
   const settle = useSettle();
   const dueOne = useAmountDue(single?.installmentId ?? null, paidOn, Boolean(single));
@@ -214,12 +217,12 @@ function SettleDialogBody({ open, onOpenChange, targets, onDone }: SettleDialogP
             </NativeSelect>
           </Field>
           <div className="space-y-1 sm:col-span-2">
-            <Field label="Conta do pagamento">
+            {can("bank_accounts") ? <Field label="Conta do pagamento">
               <NativeSelect value={accountId} disabled={busy} aria-invalid={accountError ? true : undefined} aria-describedby={describedBy(accountError && "settle-conta-erro")} onChange={(event) => setAccount(event.target.value)}>
                 <option value="">Escolha…</option>
                 {(accounts.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
               </NativeSelect>
-            </Field>
+            </Field> : <RestrictedField label="Conta do pagamento" what={accountId ? "você não vê as contas bancárias; vale a conta prevista no lançamento" : "você não vê as contas bancárias, e o pagamento precisa de uma"} />}
             <FieldError id="settle-conta-erro" message={accountError} />
           </div>
         </div>

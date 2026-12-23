@@ -15,6 +15,7 @@ import {
   reassignTenantMemberPresetsAfterRoleChange,
 } from '../../access-control/access.repository.js';
 import { businessUnitMemberships } from '../../business-units/index.js';
+import { eraseLayoutOfPerson } from '../../workspace-records/workspace-records.repository.js';
 import { LastAdminRequiredError, tenantChangeMayDropAdmin } from '../policies/member-management-policy.js';
 
 import type { DatabaseService } from '../../database/index.js';
@@ -32,6 +33,9 @@ import type {
   MembershipResolutionPersistenceSnapshot,
   TenantMembershipPersistenceRow,
 } from './membership.persistence.js';
+
+/** FIX-J2 (LGPD): desativada ou removida, a pessoa saiu, e os atalhos dela naquela empresa são apagados. Suspensa é pausa: ficam guardados. */
+const leavesCompany = (status: string | undefined): boolean => status === 'disabled' || status === 'revoked';
 
 type WhereExecutor<TRow> = {
   execute(): Promise<TRow[]>;
@@ -278,6 +282,7 @@ export class DrizzleMembershipPersistenceClient implements MembershipPersistence
         ))
         .returning();
       if (patch.role && updated[0]) await reassignMemberPresetAfterRoleChange(client, { tenantId, companyId, userId, previousPresetKey });
+      if (updated[0] && leavesCompany(patch.status)) await eraseLayoutOfPerson(client, { tenantId, companyId, userId });
       return updated;
     });
 
@@ -333,6 +338,7 @@ export class DrizzleMembershipPersistenceClient implements MembershipPersistence
         .returning();
       // F1-FIX5 item 2.1: rebaixar troca o perfil pronto do papel anterior pelo do novo.
       if (patch.role && updated[0]) await reassignMemberPresetAfterRoleChange(client, { tenantId, companyId, userId, previousPresetKey });
+      if (updated[0] && leavesCompany(patch.status)) await eraseLayoutOfPerson(client, { tenantId, companyId, userId });
       return updated;
     });
 

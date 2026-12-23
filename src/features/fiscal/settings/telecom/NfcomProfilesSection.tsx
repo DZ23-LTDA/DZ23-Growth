@@ -3,6 +3,7 @@ import { useRef, useState, type FormEvent } from "react";
 
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
+import { RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { FiscalCodeField } from "@/features/catalog/FiscalCodeField";
 import { NativeSelect } from "@/features/catalog/fields";
@@ -30,7 +31,8 @@ export function NfcomProfilesSection() {
   const { can } = useAccess();
   const canEdit = can("fiscal_setup", "edit");
   const profiles = useNfcomProfiles();
-  const services = useServiceItems();
+  const canProducts = can("products");
+  const services = useServiceItems(canProducts);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [problem, setProblem] = useState<CadastroErrorInfo | null>(null);
@@ -42,8 +44,9 @@ export function NfcomProfilesSection() {
       <p role="note" aria-label="Tabela de classificação da NFCom" className="rounded-md border border-border bg-muted/40 p-3 text-sm">
         Hoje só os códigos da tabela oficial publicada são aceitos: ela vem do Informe Técnico da NFCom, e o servidor recusa na prévia o código que não estiver nela.
       </p>
-      {profiles.isPending || services.isPending ? <SectionLoading title="Carregando os perfis…" /> : null}
+      {profiles.isPending || (canProducts && services.isPending) ? <SectionLoading title="Carregando os perfis…" /> : null}
       {profiles.isError ? <SectionProblem error={profiles.error} onRetry={() => void profiles.refetch()} /> : null}
+      {canProducts ? null : <RestrictedNote what="você não vê os produtos e serviços do catálogo, então não dá para escolher o serviço de cada perfil" />}
       {services.isError ? <SectionProblem error={services.error} onRetry={() => void services.refetch()} /> : null}
       {profiles.isSuccess && services.isSuccess ? (
         <>

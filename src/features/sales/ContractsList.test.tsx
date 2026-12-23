@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
 import { expectNoAxeViolations } from "@/test/axe";
 import type { FakeAccessOptions } from "@/test/access";
-import { apiMock, routeApi, setViewport } from "@/test/parties";
+import { apiError, apiMock, routeApi, setViewport } from "@/test/parties";
 import { preencher } from "@/test/preencher";
 
 import { makeIssued } from "@/features/fiscal/issue/issue-test-support";
@@ -25,7 +25,7 @@ vi.mock("@/features/access/useAccess", async () => {
 const mockedApi = apiMock(api);
 let server: FakeSalesServer;
 
-const PROPOSTO = { id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice" as const, index: "ipca" as const, accumulatedPercent: "4.832100", beforeCents: 25000, afterCents: 26208, status: "proposto" as const };
+const PROPOSTO = { id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice" as const, index: "ipca" as const, accumulatedPercent: "4.832100", beforeCents: 25000, afterCents: 26208, status: "proposto" as const, version: "2026-12-26T15:00:00.000001Z" };
 
 function renderList(openId: string | null = null) {
   const onOpen = vi.fn();
@@ -77,7 +77,121 @@ describe("ContractsList (F2-G5)", () => {
     await preencher(user, within(panel).getByLabelText("Novo percentual (%)"), "3,5");
     await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
     await waitFor(() => expect(callsTo(server, "POST", /\/adjustments\/aj-1\/edit$/u)).toHaveLength(1));
-    expect(callsTo(server, "POST", /\/edit$/u)[0]?.body).toEqual({ percentBp: 350 });
+    expect(callsTo(server, "POST", /\/edit$/u)[0]?.body).toEqual({ percentBp: 350, version: makeContract().version, adjustmentVersion: PROPOSTO.version });
+  });
+
+  describe("tela velha (FIX-REV-D): o 409 não perde o que a pessoa digitou", () => {
+    const EDIT = "POST /api/sales/contracts/contrato-1/adjustments/aj-1/edit";
+    const REJECT = "POST /api/sales/contracts/contrato-1/adjustments/aj-1/reject";
+    const NOVO = { version: "2026-12-27T15:00:00.000002Z", adjustmentVersion: "2026-12-27T15:00:00.000003Z" };
+
+    async function digitar(user: ReturnType<typeof userEvent.setup>) {
+      renderList("contrato-1");
+      const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+      await user.click(await within(panel).findByRole("button", { name: "Editar percentual" }));
+      await preencher(user, within(panel).getByLabelText("Novo percentual (%)"), "3,5");
+      return panel;
+    }
+    /** O servidor muda enquanto a tela está aberta e só aceita a versão nova. */
+    function mudarNoServidor(code: string, record: Partial<typeof PROPOSTO> | { status: "aplicado" | "recusado" }, amountCents: number) {
+      server.contracts = [makeContract({ version: NOVO.version, amountCents })];
+      server.adjustments["contrato-1"] = [{ ...PROPOSTO, version: NOVO.adjustmentVersion, ...record }];
+      const guard = (body: unknown) => {
+        const sent = body as { version?: string; adjustmentVersion?: string };
+        if (code === "CONTRACT_CHANGED" && sent.version === NOVO.version && sent.adjustmentVersion === NOVO.adjustmentVersion) return { data: { ...PROPOSTO, accumulatedPercent: "3.500000" } };
+        throw apiError(409, code, "Este contrato mudou depois que você abriu a tela.");
+      };
+      server.overrides.set(EDIT, guard);
+      server.overrides.set(REJECT, guard);
+    }
+
+    it("mostra o valor atual ao lado do digitado; salvar de novo é decisão da pessoa e vai com a versão nova", async () => {
+      const user = userEvent.setup();
+      const panel = await digitar(user);
+      mudarNoServidor("CONTRACT_CHANGED", { accumulatedPercent: "9.000000", beforeCents: 30000, afterCents: 32700 }, 30000);
+      await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
+
+      const alerta = await within(panel).findByRole("alert");
+      expect(alerta).toHaveTextContent(/mudou depois que você abriu a tela/u);
+      expect(alerta).toHaveTextContent(/Agora: .*R\$\s300,00 → R\$\s327,00.*9/u);
+      expect(alerta).toHaveTextContent(/Você digitou: 3,5\s?%/u);
+      expect(within(panel).getByLabelText("Novo percentual (%)")).toHaveValue("3,5");
+      expect(callsTo(server, "POST", /\/edit$/u)).toHaveLength(1);
+      expect(toast.success).not.toHaveBeenCalled();
+      await expectNoAxeViolations(panel);
+
+      await user.click(within(panel).getByRole("button", { name: "Salvar com o meu percentual" }));
+      await waitFor(() => expect(callsTo(server, "POST", /\/edit$/u)).toHaveLength(2));
+      expect(callsTo(server, "POST", /\/edit$/u)[1]?.body).toEqual({ percentBp: 350, ...NOVO });
+      await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    });
+
+    it("'Ficar com o atual' fecha a edição sem gravar", async () => {
+      const user = userEvent.setup();
+      const panel = await digitar(user);
+      mudarNoServidor("CONTRACT_CHANGED", { accumulatedPercent: "9.000000", afterCents: 27250 }, 25000);
+      await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
+      await user.click(await within(panel).findByRole("button", { name: "Ficar com o atual" }));
+      expect(within(panel).queryByLabelText("Novo percentual (%)")).not.toBeInTheDocument();
+      expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
+      expect(callsTo(server, "POST", /\/edit$/u)).toHaveLength(1);
+    });
+
+    it("se a tela se atualiza sozinha durante a edição, vai a versão de quando a pessoa começou (o servidor recusa)", async () => {
+      const user = userEvent.setup();
+      server.contracts = [makeContract()];
+      const onOpen = vi.fn();
+      const view = renderSalesPage(<ContractsList openId="contrato-1" onOpen={onOpen} onClose={vi.fn()} />);
+      const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+      await user.click(await within(panel).findByRole("button", { name: "Editar percentual" }));
+      await preencher(user, within(panel).getByLabelText("Novo percentual (%)"), "3,5");
+      mudarNoServidor("CONTRACT_CHANGED", { accumulatedPercent: "9.000000", afterCents: 27250 }, 25000);
+      await view.client.invalidateQueries();
+      expect(await within(panel).findByText(/R\$\s272,50/u)).toBeInTheDocument();
+      await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
+      await waitFor(() => expect(callsTo(server, "POST", /\/edit$/u)).toHaveLength(1));
+      expect(callsTo(server, "POST", /\/edit$/u)[0]?.body).toEqual({ percentBp: 350, version: makeContract().version, adjustmentVersion: PROPOSTO.version });
+      expect(await within(panel).findByRole("button", { name: "Salvar com o meu percentual" })).toBeInTheDocument();
+    });
+
+    it("o robô já aplicou: o cartão não some, diz o valor atual e que o digitado não foi gravado", async () => {
+      const user = userEvent.setup();
+      const panel = await digitar(user);
+      mudarNoServidor("CONTRACT_ADJUSTMENT_NOT_PENDING", { status: "aplicado" }, 26208);
+      await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
+      const alerta = await within(panel).findByRole("alert");
+      expect(alerta).toHaveTextContent(/já foi aplicado/u);
+      expect(alerta).toHaveTextContent(/R\$\s262,08/u);
+      expect(alerta).toHaveTextContent(/Você digitou 3,5\s?%.*não foi gravado/u);
+      expect(within(panel).queryByRole("button", { name: /Salvar/u })).not.toBeInTheDocument();
+      await user.click(within(panel).getByRole("button", { name: "Entendi" }));
+      expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("recusar manda as versões da tela; se já foi aplicado, avisa em vez de sumir", async () => {
+      const user = userEvent.setup();
+      renderList("contrato-1");
+      const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+      const botao = await within(panel).findByRole("button", { name: "Recusar reajuste" });
+      mudarNoServidor("CONTRACT_ADJUSTMENT_NOT_PENDING", { status: "aplicado" }, 26208);
+      await user.click(botao);
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(/já foi aplicado/u);
+      expect(callsTo(server, "POST", /\/reject$/u)[0]?.body).toEqual({ version: makeContract().version, adjustmentVersion: PROPOSTO.version });
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it("sem conseguir reler, mantém o digitado e a versão antiga (nunca grava às cegas)", async () => {
+      const user = userEvent.setup();
+      const panel = await digitar(user);
+      mudarNoServidor("CONTRACT_CHANGED", {}, 25000);
+      server.overrides.set("GET /api/sales/contracts/contrato-1", () => { throw apiError(503, "UNAVAILABLE", "fora do ar"); });
+      await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
+      expect(await within(panel).findByRole("alert")).toHaveTextContent(/não foi possível carregar o valor atual/iu);
+      expect(within(panel).getByLabelText("Novo percentual (%)")).toHaveValue("3,5");
+      await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
+      await waitFor(() => expect(callsTo(server, "POST", /\/edit$/u)).toHaveLength(2));
+      expect(callsTo(server, "POST", /\/edit$/u)[1]?.body).toMatchObject({ version: makeContract().version });
+    });
   });
 
   it("percentual inválido no reajuste não chama a API", async () => {

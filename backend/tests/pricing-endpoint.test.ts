@@ -131,10 +131,17 @@ describe('F2-C3: tabelas de preço', () => {
     const a = await item('A');
     const b = await item('B');
     const created = data(await send('dono-1', 'POST', '/api/price-lists', { idempotencyKey: key(), name: 'Promo', kind: 'percentual', adjustmentBp: -1000 })).priceList;
-    const replaced = await send('dono-1', 'PUT', `/api/price-lists/${created.id}/items`, { items: [{ itemId: a.id, priceCents: 100 }, { itemId: b.id, priceCents: 200 }] });
+    const replaced = await send('dono-1', 'PUT', `/api/price-lists/${created.id}/items`, { items: [{ itemId: a.id, priceCents: 100 }, { itemId: b.id, priceCents: 200 }], version: created.version });
     expect(replaced.statusCode, replaced.body).toBe(200);
     expect(data(replaced).priceList.items).toHaveLength(2);
-    const tooMany = await send('dono-1', 'PUT', `/api/price-lists/${created.id}/items`, { items: Array.from({ length: 5001 }, () => ({ itemId: a.id, priceCents: 1 })) });
+    const tooMany = await send('dono-1', 'PUT', `/api/price-lists/${created.id}/items`, { items: Array.from({ length: 5001 }, () => ({ itemId: a.id, priceCents: 1 })), version: data(replaced).priceList.version });
+    // FIX-REV-E: sem versão → 400; com a versão velha → 409 que diz quem mudou e o que vale agora; nada é gravado.
+    const noVersion = await send('dono-1', 'PUT', `/api/price-lists/${created.id}/items`, { items: [] });
+    expect([noVersion.statusCode, errorCode(noVersion.body)]).toEqual([400, 'PRICE_LIST_VERSION_REQUIRED']);
+    const stale = await send('dono-1', 'PUT', `/api/price-lists/${created.id}/items`, { items: [], version: created.version });
+    expect([stale.statusCode, errorCode(stale.body)]).toEqual([409, 'PRICE_LIST_CHANGED']);
+    expect(JSON.parse(stale.body).error.details).toMatchObject({ current: { version: data(replaced).priceList.version, itemCount: 2 } });
+    expect(data(await send('dono-1', 'GET', `/api/price-lists/${created.id}`)).priceList.items).toHaveLength(2);
     expect(tooMany.statusCode).toBe(422);
     expect(errorCode(tooMany.body)).toBe('PRICE_LIST_TOO_MANY_ITEMS');
     const patched = await send('dono-1', 'PATCH', `/api/price-lists/${created.id}`, { name: 'Promo dezembro', validTo: '2026-12-31' });
@@ -256,6 +263,21 @@ describe('F2-C3: configurações de venda e numeração', () => {
     expect((await send('vendedor-1', 'GET', '/api/sales/settings')).statusCode).toBe(403);
     expect((await send('vendedor-1', 'PUT', '/api/sales/settings', { maxDiscountBp: 10000 })).statusCode).toBe(403);
     expect(errorCode((await send('dono-1', 'PUT', '/api/sales/settings', { maxDiscountBp: 20000 })).body)).toBe('VALIDATION_ERROR'); // F2-FIX6: faixa já no zod (400)
+  });
+});
+
+describe('R-F6-73: regras de venda para quem vê vendas', () => {
+  it('vendedor lê SÓ desconto máximo, validade padrão e rodapé; as configurações completas seguem fechadas; sem vendas → 403', async () => {
+    const { send } = await buildFixture();
+    const before = await send('vendedor-1', 'GET', '/api/sales/rules');
+    expect(before.statusCode, before.body).toBe(200);
+    expect(data(before)).toEqual({ rules: { maxDiscountBp: 10000, defaultValidityDays: 30 } });
+    await send('dono-1', 'PUT', '/api/sales/settings', { maxDiscountBp: 1500, defaultValidityDays: 12, defaultInstallments: 3, quoteFooter: 'Rodapé SINTETICO', nextNumbers: { venda: 1001 } });
+    // Igualdade exata: numeração, parcelas padrão ou qualquer campo novo aqui reprova.
+    expect(data(await send('vendedor-1', 'GET', '/api/sales/rules'))).toEqual({ rules: { maxDiscountBp: 1500, defaultValidityDays: 12, quoteFooter: 'Rodapé SINTETICO' } });
+    expect((await send('vendedor-1', 'GET', '/api/sales/settings')).statusCode).toBe(403);
+    const denied = await send('contador-1', 'GET', '/api/sales/rules');
+    expect([denied.statusCode, errorCode(denied.body)]).toEqual([403, 'ACCESS_ACTION_DENIED']);
   });
 });
 

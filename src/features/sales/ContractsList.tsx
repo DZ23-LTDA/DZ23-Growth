@@ -10,13 +10,14 @@ import { useScreenState } from "@/components/ds/useScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { IssueFromOriginButton } from "@/features/fiscal/issue/IssueFromOriginButton";
 import { ApiError } from "@/lib/http/ApiError";
 import { cn } from "@/lib/utils";
 
-import { salesErrorInfo, type ContractAdjustmentRecord, type ContractBillingRow, type ContractStatus, type ContractSummary } from "./api";
-import { useContract, useContractAdjustments, useContractPreview, useContracts, useEditAdjustment, usePartyNames, useRejectAdjustment } from "./hooks";
+import { salesErrorInfo, type AdjustmentVersions, type ContractAdjustmentRecord, type ContractBillingRow, type ContractDetail, type ContractStatus, type ContractSummary } from "./api";
+import { useContract, useContractAdjustments, useContractPreview, useContracts, useEditAdjustment, usePartyNames, useRejectAdjustment, useReloadContract, useSalesLookupAccess } from "./hooks";
 import { salesFormHref } from "./openSalesForm";
 import { ADJUSTMENT_INDEX_LABELS, brl, FREQUENCY_LABELS, percentToBp } from "./sales-form.schema";
 import { competenceLabel, CONTRACT_STATUS_LABELS, dateBr, percentText } from "./sales-status";
@@ -58,12 +59,13 @@ export function ContractsList({ openId, onOpen, onClose }: ContractsListProps) {
   const query = useContracts(params);
   const items = query.data ?? [];
   const names = usePartyNames(items.map((contract) => contract.partyId));
+  const { partyNames } = useSalesLookupAccess();
   const kind = useScreenState(query, { isEmpty: (data) => (data as ContractSummary[]).length === 0 });
   const filtered = Boolean(status || search.trim());
 
   const columns: DataTableColumn<ContractSummary>[] = [
     { id: "numero", header: "Nº", cell: (contract) => <span className="tabular-nums font-medium">{contract.number}</span> },
-    { id: "cliente", header: "Cliente", cell: (contract) => names.get(contract.partyId) ?? "Cliente" },
+    { id: "cliente", header: "Cliente", cell: (contract) => names.get(contract.partyId) ?? (partyNames ? "Cliente" : RESTRICTED) },
     { id: "situacao", header: "Situação", cell: (contract) => <ContractBadge status={contract.status} /> },
     { id: "frequencia", header: "Cobrança", cell: (contract) => FREQUENCY_LABELS[contract.billing.frequency] ?? contract.billing.frequency },
     { id: "proxima", header: "Próxima cobrança", cell: (contract) => <span className="tabular-nums">{contract.status === "ativo" ? dateBr(contract.nextBillingDate) : "—"}</span> },
@@ -116,12 +118,14 @@ export function ContractsList({ openId, onOpen, onClose }: ContractsListProps) {
 function ContractPanel({ contractId, onClose }: { contractId: string | null; onClose: () => void }) {
   const query = useContract(contractId);
   const contract = query.data;
+  // Com o contrato já aberto, uma releitura que falha não fecha o painel (a pessoa perderia o que digitou); só o 404 fecha.
+  const gone = query.isError && ApiError.from(query.error).httpStatus === 404;
   const title = contract && contract.id === contractId ? `Contrato nº ${contract.number}` : "Contrato";
   return (
     <SidePanel open={contractId !== null} onOpenChange={(open) => { if (!open) onClose(); }} title={title}>
       {query.isPending ? (
         <p role="status" className="text-sm text-muted-foreground">Carregando o contrato…</p>
-      ) : query.isError || !contract ? (
+      ) : !contract || gone ? (
         <p className="text-sm">{ApiError.from(query.error).httpStatus === 404 ? "Contrato não encontrado." : "Não foi possível abrir o contrato agora."}</p>
       ) : (
         <ContractBody key={contract.id} contractId={contract.id} />
@@ -135,16 +139,19 @@ function ContractBody({ contractId }: { contractId: string }) {
   const { can } = useAccess();
   const contract = useContract(contractId).data!;
   const names = usePartyNames([contract.partyId]);
+  const { partyNames } = useSalesLookupAccess();
   const previewable = contract.status !== "encerrado" && contract.billing.dayOfMonth !== undefined;
   const preview = useContractPreview(contractId, previewable);
   const adjustments = useContractAdjustments(contractId);
-  const pending = (adjustments.data ?? []).filter((record) => record.status === "proposto" || record.status === "adiado");
+  // O reajuste em que a pessoa está mexendo continua na tela mesmo se for aplicado ou recusado no meio: senão o que ela digitou sumiria.
+  const [heldId, setHeldId] = useState<string | null>(null);
+  const pending = (adjustments.data ?? []).filter((record) => record.status === "proposto" || record.status === "adiado" || record.id === heldId);
 
   return (
     <div className="space-y-5 text-sm">
       <div className="space-y-1">
         <ContractBadge status={contract.status} />
-        <p className="text-base font-medium">{names.get(contract.partyId) ?? "Cliente"}</p>
+        <p className="text-base font-medium">{names.get(contract.partyId) ?? (partyNames ? "Cliente" : RESTRICTED)}</p>
         <p className="text-muted-foreground">
           {FREQUENCY_LABELS[contract.billing.frequency] ?? contract.billing.frequency}
           {contract.billing.dayOfMonth ? `, todo dia ${contract.billing.dayOfMonth}` : ""} · {contract.billingsGenerated} cobrança(s) gerada(s)
@@ -160,7 +167,10 @@ function ContractBody({ contractId }: { contractId: string }) {
       {pending.length > 0 ? (
         <section aria-labelledby={`${baseId}-reajuste`} className="space-y-3">
           <h3 id={`${baseId}-reajuste`} className="font-semibold">Reajuste</h3>
-          {pending.map((record) => <AdjustmentCard key={record.id} contractId={contractId} record={record} canEdit={can("contracts", "edit")} />)}
+          {pending.map((record) => (
+            <AdjustmentCard key={record.id} contract={contract} record={record} canEdit={can("contracts", "edit")}
+              onHold={(held) => setHeldId((current) => (held ? record.id : current === record.id ? null : current))} />
+          ))}
         </section>
       ) : null}
 
@@ -250,27 +260,76 @@ function ContractBillings({ contractId, billings }: { contractId: string; billin
   );
 }
 
-function AdjustmentCard({ contractId, record, canEdit }: { contractId: string; record: ContractAdjustmentRecord; canEdit: boolean }) {
+/** 409 de quem mexeu num reajuste ou contrato que já mudou. */
+const STALE_CODES = new Set(["CONTRACT_CHANGED", "CONTRACT_ADJUSTMENT_NOT_PENDING"]);
+const changeText = (record: ContractAdjustmentRecord) =>
+  `${brl(record.beforeCents)} → ${record.afterCents !== undefined ? brl(record.afterCents) : "—"} (${percentText(record.accumulatedPercent)})`;
+
+function AdjustmentCard({ contract, record, canEdit, onHold }: {
+  contract: ContractDetail;
+  record: ContractAdjustmentRecord;
+  canEdit: boolean;
+  /** Mantém o cartão na tela enquanto a pessoa mexe nele. */
+  onHold: (held: boolean) => void;
+}) {
   const baseId = useId();
   const reject = useRejectAdjustment();
   const edit = useEditAdjustment();
-  const [editing, setEditing] = useState(false);
+  const reload = useReloadContract();
   const [percent, setPercent] = useState("");
+  // As versões de quando a pessoa abriu a edição: se a tela se atualizar sozinha no meio, o servidor ainda percebe a mudança.
+  const [editing, setEditing] = useState<AdjustmentVersions | null>(null);
+  /** O reajuste relido depois de um 409: o valor atual que aparece ao lado do digitado. */
+  const [current, setCurrent] = useState<ContractAdjustmentRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const contractId = contract.id;
   const source = record.mode === "indice" && record.index ? ADJUSTMENT_INDEX_LABELS[record.index] : "percentual fixo";
+
+  const close = () => {
+    setEditing(null);
+    setCurrent(null);
+    setPercent("");
+    setError(null);
+    setProblem(null);
+    onHold(false);
+  };
+
+  /** Mostra o problema; se o que estava na tela era velho, relê o que vale agora sem mexer no que foi digitado. */
+  const explain = async (failure: unknown, wasEditing: boolean) => {
+    const info = salesErrorInfo(failure);
+    if (!info.serverCode || !STALE_CODES.has(info.serverCode)) {
+      setProblem(info.message);
+      return;
+    }
+    try {
+      const [freshContract, records] = await Promise.all([reload.contract(contractId), reload.adjustments(contractId)]);
+      const fresh = records.find((entry) => entry.id === record.id);
+      if (!fresh) throw new Error("reajuste ausente");
+      if (wasEditing) {
+        setEditing({ version: freshContract.version, adjustmentVersion: fresh.version });
+        setCurrent(fresh);
+      }
+      setProblem(info.message);
+    } catch {
+      setProblem(`${info.message} Não foi possível carregar o valor atual agora; tente de novo.`);
+    }
+  };
 
   const doReject = async () => {
     setProblem(null);
+    onHold(true);
     try {
-      await reject.mutateAsync({ contractId, adjustmentId: record.id });
+      await reject.mutateAsync({ contractId, adjustmentId: record.id, versions: { version: contract.version, adjustmentVersion: record.version } });
+      onHold(false);
       toast.success("Reajuste recusado: a próxima cobrança fica com o valor atual.");
     } catch (failure) {
-      setProblem(salesErrorInfo(failure).message);
+      await explain(failure, false);
     }
   };
 
   const doEdit = async () => {
+    if (!editing) return;
     const bp = percent.trim() ? percentToBp(percent) : null;
     if (bp === null) {
       setError("Informe um percentual de 0 a 100, como 4,5.");
@@ -279,12 +338,11 @@ function AdjustmentCard({ contractId, record, canEdit }: { contractId: string; r
     setError(null);
     setProblem(null);
     try {
-      await edit.mutateAsync({ contractId, adjustmentId: record.id, percentBp: bp });
-      setEditing(false);
-      setPercent("");
+      await edit.mutateAsync({ contractId, adjustmentId: record.id, percentBp: bp, versions: editing });
+      close();
       toast.success("Percentual do reajuste atualizado.");
     } catch (failure) {
-      setProblem(salesErrorInfo(failure).message);
+      await explain(failure, true);
     }
   };
 
@@ -297,6 +355,19 @@ function AdjustmentCard({ contractId, record, canEdit }: { contractId: string; r
     );
   }
 
+  if (record.status !== "proposto") {
+    // Decidido enquanto a pessoa mexia (a cobrança automática ou outra pessoa). O sucesso da própria recusa não passa por aqui.
+    if (reject.isPending || reject.isSuccess) return null;
+    return (
+      <div role="alert" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3">
+        <p className="font-medium">O reajuste de {competenceLabel(record.competence)} já foi {record.status}</p>
+        <p className="tabular-nums">Agora cada cobrança vale {brl(contract.amountCents)}.</p>
+        {percent.trim() ? <p>Você digitou {percent.trim()} %: não foi gravado.</p> : null}
+        <Button type="button" size="sm" variant="outline" onClick={close}>Entendi</Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-2 rounded-md border border-border p-3">
       <p className="font-medium">Reajuste proposto para {competenceLabel(record.competence)}</p>
@@ -304,7 +375,17 @@ function AdjustmentCard({ contractId, record, canEdit }: { contractId: string; r
         {brl(record.beforeCents)} → {record.afterCents !== undefined ? brl(record.afterCents) : "—"} ({source} {percentText(record.accumulatedPercent)})
       </p>
       <p className="text-muted-foreground">Se ninguém recusar, o novo valor vale a partir dessa cobrança.</p>
-      {problem ? <p role="alert" className="text-danger">{problem}</p> : null}
+      {problem ? (
+        <div role="alert" className="space-y-1">
+          <p className="text-danger">{problem}</p>
+          {current ? (
+            <>
+              <p className="tabular-nums">Agora: {changeText(current)}</p>
+              <p className="tabular-nums">Você digitou: {percent.trim()} %</p>
+            </>
+          ) : null}
+        </div>
+      ) : null}
       {canEdit ? (
         editing ? (
           <div className="flex flex-wrap items-end gap-2">
@@ -314,14 +395,15 @@ function AdjustmentCard({ contractId, record, canEdit }: { contractId: string; r
                 aria-invalid={error ? true : undefined} aria-describedby={error ? `${baseId}-erro` : undefined}
                 onChange={(event) => { setPercent(event.target.value); setError(null); }} />
             </div>
-            <Button type="button" size="sm" disabled={edit.isPending} onClick={() => void doEdit()}>Salvar percentual</Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => { setEditing(false); setError(null); }}>Voltar</Button>
+            <Button type="button" size="sm" disabled={edit.isPending} onClick={() => void doEdit()}>{current ? "Salvar com o meu percentual" : "Salvar percentual"}</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={close}>{current ? "Ficar com o atual" : "Voltar"}</Button>
             {error ? <p id={`${baseId}-erro`} className="basis-full text-xs text-danger">{error}</p> : null}
           </div>
         ) : (
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" variant="outline" disabled={reject.isPending} onClick={() => void doReject()}>Recusar reajuste</Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(true)}>Editar percentual</Button>
+            <Button type="button" size="sm" variant="ghost"
+              onClick={() => { setProblem(null); setEditing({ version: contract.version, adjustmentVersion: record.version }); onHold(true); }}>Editar percentual</Button>
           </div>
         )
       ) : null}

@@ -64,7 +64,10 @@ export function PosAdvancedTab({
   const operators = useOperators();
   const a = usePosAdvancedActions();
   const { data: sales = [] } = usePosSales();
-  const { data: products = [] } = useCatalogProducts();
+  const { can } = useAccess();
+  // J2-D8: sem acesso ao catálogo (perfil Financeiro, por exemplo) nada é pedido: o servidor recusaria.
+  const canViewProducts = can("products", "view");
+  const { data: products = [] } = useCatalogProducts({ enabled: canViewProducts });
 
   return (
     <>
@@ -161,7 +164,7 @@ export function PosAdvancedTab({
                   <TableRow key={r.id}>
                     <TableCell>{r.vendor}</TableCell>
                     <TableCell>{r.scope}</TableCell>
-                    <TableCell>{r.productId ? products.find((product) => product.id === r.productId)?.name ?? "Item removido" : "Todos"}</TableCell>
+                    <TableCell>{!r.productId ? "Todos" : canViewProducts ? products.find((product) => product.id === r.productId)?.name ?? "Item removido" : "Restrito ao seu perfil"}</TableCell>
                     <TableCell>{r.percent}%</TableCell>
                     <TableCell className="text-right">
                       <Button size="sm" variant="ghost" onClick={() => a.removeCommissionRule(r.id)}>Remover</Button>
@@ -299,7 +302,9 @@ export function PosAdvancedTab({
 
 function RuleForm() {
   const a = usePosAdvancedActions();
-  const { data: products = [] } = useCatalogProducts();
+  const { can } = useAccess();
+  const canViewProducts = can("products", "view");
+  const { data: products = [] } = useCatalogProducts({ enabled: canViewProducts });
   const [form, setForm] = useState<{ vendor: string; percent: number; scope: "geral" | "produto" | "servico"; productId?: string }>({ vendor: "", percent: 5, scope: "geral" });
   const eligible = products.filter((product) => form.scope === "servico" ? product.catalogType === "service" : product.catalogType !== "service");
   return (

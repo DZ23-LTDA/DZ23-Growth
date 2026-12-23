@@ -77,7 +77,7 @@ describe('F6-C6: semântica do catálogo inteiro (GOAL §9)', () => {
   it('margem bruta é composta de faturamento (emissão) e CMV (movimento) — nunca sobre recebido', () => {
     const margin = byKey('margem_bruta_gerencial_bp');
     expect(margin.basis).toBe('composta');
-    expect(margin.components).toEqual([{ metricKey: 'faturamento', basis: 'emissao' }, { metricKey: 'cmv', basis: 'movimento' }]);
+    expect(margin.components).toEqual([{ metricKey: 'faturamento_liquido_devolucoes', basis: 'emissao' }, { metricKey: 'cmv', basis: 'movimento' }]);
     expect(margin.unit).toBe('pontos_base');
     expect(margin.formula).not.toMatch(/receb/iu);
     expect(margin.limitations.join(' ')).toMatch(/não contábil/u);

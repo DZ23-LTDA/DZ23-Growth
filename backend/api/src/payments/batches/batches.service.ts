@@ -2,6 +2,7 @@ import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { DEFAULT_BUSINESS_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { businessToday } from '../../../../shared/src/finance.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
+import { NOTHING_SAVED, whoChanged } from '../../database/row-version.js';
 import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 import { AutoAccountingEventSink } from '../../accounting-events/index.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
@@ -133,6 +134,7 @@ const ERRORS = {
   PAYMENT_PARTNER_CANCEL_UNCONFIRMED: { status: 502, message: 'O parceiro não confirmou o cancelamento. Nada mudou no DZ23: confira no painel do parceiro e tente de novo.' },
   PAYMENT_BATCH_ITEM_CHANGED: { status: 409, message: 'O item mudou enquanto o cancelamento era pedido (pago, falhou ou já cancelado). Recarregue o lote e confira.' },
   IDEMPOTENCY_KEY_REUSED: { status: 422, message: 'Esta chave de idempotência já foi usada com outro lote. Gere uma chave nova.' },
+  APPROVAL_POLICY_CHANGED: { status: 409, message: `As alçadas mudaram depois que você abriu a tela. ${NOTHING_SAVED}` },
   PAYMENT_BATCH_CONFLICT: { status: 409, message: 'O lote mudou ao mesmo tempo por outra pessoa. Recarregue e tente de novo.' },
 } as const;
 
@@ -297,19 +299,20 @@ export class PaymentBatchesService<Tx = unknown> {
 
   async create(context: BatchesContext, input: { bankAccountId: string; scheduledFor: string; description?: string; items: ItemInput[]; idempotencyKey: string }): Promise<{ detail: BatchDetail; replayed: boolean }> {
     const key = requireKey(input.idempotencyKey);
-    const scheduledFor = this.requireScheduledFor(input.scheduledFor, await this.today(context.scope));
+    const today = await this.today(context.scope);
+    const scheduledFor = this.requireDate(input.scheduledFor);
     const items = requireItems(input.items);
     const description = input.description === undefined || input.description === null ? null : requireText(input.description, 'Descrição', 250);
     return this.backend.transaction(context.scope, async (tx) => {
-      const account = await this.usableAccount(tx, context, input.bankAccountId);
-      // A chave primeiro: na repetição, os itens do próprio lote não contam como "em outro lote".
+      // A chave primeiro: repetir o pedido devolve o lote já criado, mesmo no dia seguinte ou com a parcela já paga (FIX-REV-C 1B-7).
       const existing = await this.repo.findBatchByKey(tx, context.scope, context.actorId, key);
-      const prepared = await this.prepareItems(tx, context, items, scheduledFor, existing?.id);
+      if (existing) return this.replay(tx, context, existing, await this.requestHash(tx, context, existing, { bankAccountId: input.bankAccountId, scheduledFor, items }));
+      this.requireScheduledFor(scheduledFor, today);
+      const account = await this.usableAccount(tx, context, input.bankAccountId);
+      const prepared = await this.prepareItems(tx, context, items, scheduledFor);
       const draft = prepared.map((item, index) => ({ ...item, line: index + 1 }));
       const totalCents = draft.reduce((sum, item) => sum + item.amountCents, 0);
       const itemsHash = batchItemsHash({ bankAccountId: account, scheduledFor, items: draft });
-      if (existing) return this.replay(tx, context, existing, itemsHash);
-
       const batchId = deterministicUuid(ID_INFO.batch, [context.scope.tenantId, context.scope.companyId, context.actorId, key]);
       const policies = await this.repo.listPolicies(tx, context.scope);
       let batch: BatchRow;
@@ -673,21 +676,31 @@ export class PaymentBatchesService<Tx = unknown> {
 
   /* ------------------------------------------- alçadas ---------------------------------------- */
 
-  async getPolicies(context: BatchesContext): Promise<{ policies: Array<ApprovalPolicy & { id?: string }>; isDefault: boolean }> {
+  /** `version` (FIX-REV-E) volta em `putPolicies`. Lida ANTES das faixas: se elas mudarem entre as duas leituras, a gravação recusa. */
+  async getPolicies(context: BatchesContext): Promise<{ policies: Array<ApprovalPolicy & { id?: string }>; isDefault: boolean; version: string }> {
     return this.backend.transaction(context.scope, async (tx) => {
+      const { version } = await this.repo.policiesVersion(tx, context.scope);
       const stored = await this.repo.listPolicies(tx, context.scope);
-      return stored.length > 0 ? { policies: stored, isDefault: false } : { policies: defaultPolicies(), isDefault: true };
+      return stored.length > 0 ? { policies: stored, isDefault: false, version } : { policies: defaultPolicies(), isDefault: true, version };
     });
   }
 
-  async putPolicies(context: BatchesContext, input: unknown): Promise<{ policies: StoredApprovalPolicy[]; isDefault: false }> {
+  /** FIX-REV-E: troca o conjunto inteiro; `version` (a lida) é conferida com o conjunto TRAVADO. A tela manda sempre; na API é opcional. */
+  async putPolicies(context: BatchesContext, input: unknown, version?: string): Promise<{ policies: StoredApprovalPolicy[]; isDefault: false; version: string }> {
     const policies = validateApprovalPolicies(input);
     return this.backend.transaction(context.scope, async (tx) => {
+      await this.repo.lockPolicies(tx, context.scope);
+      const current = await this.repo.policiesVersion(tx, context.scope);
       const before = await this.repo.listPolicies(tx, context.scope);
+      if (version !== undefined && current.version !== version) {
+        const { changedBy, who } = whoChanged(current.changedBy ?? undefined, context.actorId, { feminine: true });
+        throw fail('APPROVAL_POLICY_CHANGED', { changedBy, current: { version: current.version, policies: before.map(({ id: _id, ...rest }) => rest) } },
+          `As alçadas mudaram depois que você abriu a tela (${who.replace('nela', 'nelas')}). Agora são ${before.length} ${before.length === 1 ? 'faixa' : 'faixas'}. ${NOTHING_SAVED}`);
+      }
       const stored = await this.repo.replacePolicies(tx, context.scope, policies, context.actorId);
       await this.audit(context, tx, { action: 'payment.approval_policy.update', resource: 'fin_approval_policies', summary: 'Alçadas de aprovação do pagamento em lote alteradas',
         before: { policies: before.map(({ id: _id, ...rest }) => rest) }, after: { policies } });
-      return { policies: stored, isDefault: false };
+      return { policies: stored, isDefault: false, version: (await this.repo.policiesVersion(tx, context.scope)).version };
     });
   }
 
@@ -781,10 +794,28 @@ export class PaymentBatchesService<Tx = unknown> {
 
   /* =========================================== internos ======================================= */
 
-  private requireScheduledFor(value: unknown, today: string): string {
+  private requireDate(value: unknown): string {
     if (typeof value !== 'string' || !isValidIsoDate(value)) throw fail('PAYMENT_BATCH_INPUT_INVALID', undefined, 'Data do pagamento: use AAAA-MM-DD.');
-    if (value < today) throw fail('PAYMENT_BATCH_INPUT_INVALID', undefined, 'Data do pagamento: hoje ou depois.');
     return value;
+  }
+
+  private requireScheduledFor(value: unknown, today: string): string {
+    const date = this.requireDate(value);
+    if (date < today) throw fail('PAYMENT_BATCH_INPUT_INVALID', undefined, 'Data do pagamento: hoje ou depois.');
+    return date;
+  }
+
+  /** A impressão do pedido repetido, com os valores gravados no lote (o saldo da parcela pode ter mudado depois). Item que o lote não tem não confere. */
+  private async requestHash(tx: Tx, context: BatchesContext, existing: BatchRow, input: { bankAccountId: string; scheduledFor: string; items: ItemInput[] }): Promise<string> {
+    await this.visibleBatch(tx, context, existing.id);
+    const stored = new Map<string, BatchItemRow>();
+    for (const row of await this.repo.listItems(tx, context.scope, existing.id)) if (row.active || !stored.has(lower(row.installmentId))) stored.set(lower(row.installmentId), row);
+    const items = input.items.map((item, index) => {
+      const amountCents = stored.get(lower(item.installmentId))?.amountCents ?? 0;
+      const check = checkPaymentTarget({ method: item.method, target: item.target, amountCents, payOn: input.scheduledFor });
+      return { line: index + 1, installmentId: lower(item.installmentId), amountCents, method: item.method, target: check.ok ? check.normalized : item.target };
+    });
+    return batchItemsHash({ bankAccountId: String(input.bankAccountId), scheduledFor: input.scheduledFor, items });
   }
 
   private async replay(tx: Tx, context: BatchesContext, existing: BatchRow, itemsHash: string): Promise<{ detail: BatchDetail; replayed: boolean }> {

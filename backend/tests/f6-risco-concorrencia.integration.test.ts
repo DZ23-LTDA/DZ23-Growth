@@ -278,7 +278,7 @@ describeWithDatabase('FIX-F6-RISCO: conta feita antes da trava (PostgreSQL, duas
     const other = sales();
     const quote = await other.create(ctxSales(), saleInput('orcamento'));
     const late = sales(async () => {
-      await other.update(ctxSales(), quote.id, changedItems());
+      await other.update(ctxSales(), quote.id, { ...changedItems(), version: quote.version });
       const sale = await other.convert(ctxSales(), quote.id, { to: 'venda', idempotencyKey: `risco-${randomUUID()}` });
       await other.cancel(ctxSales(), sale.id, { reason: 'Desistiu SINTETICO' });
     });
@@ -291,7 +291,7 @@ describeWithDatabase('FIX-F6-RISCO: conta feita antes da trava (PostgreSQL, duas
     const other = sales();
     const order = await other.create(ctxSales(), saleInput('pedido'));
     const late = sales(async () => {
-      await other.update(ctxSales(), order.id, changedItems());
+      await other.update(ctxSales(), order.id, { ...changedItems(), version: order.version });
       const sale = await other.invoiceOrder(ctxSales(), order.id, { idempotencyKey: `risco-${randomUUID()}` });
       await other.cancel(ctxSales(), sale.id, { reason: 'Desistiu SINTETICO' });
     });

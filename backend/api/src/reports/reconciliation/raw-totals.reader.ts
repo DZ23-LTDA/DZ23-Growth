@@ -159,6 +159,27 @@ async function cogsByEvents(tx: DatabaseTransaction, query: RawTotalsQuery): Pro
   return big(row.cogs);
 }
 
+/**
+ * CMV da margem pelos eventos contábeis, com a venda do caixa no dia gravado nela (FIX-REV-A, B2). O evento dela pode ser gravado dias
+ * depois (venda sem internet) e o do estorno, a qualquer tempo: por isso lê os eventos do começo do período em diante.
+ */
+async function cogsBySaleDay(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+  const row = await one(tx, sql`
+    SELECT COALESCE(-SUM((line.item ->> 'amountCents')::bigint), 0)::text AS cogs
+      FROM public.accounting_events AS e
+      LEFT JOIN public.accounting_events AS original
+        ON original.tenant_id = e.tenant_id AND original.company_id = e.company_id AND original.id = e.reversal_of
+     CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS line(item)
+      LEFT JOIN public.inventory_stock_movements AS m ON m.id = (line.item ->> 'movementId')::uuid AND ${mine('m', query)}
+      LEFT JOIN public.pos_sales AS p ON p.id = m.sale_id AND ${mine('p', query)}
+     WHERE ${mine('e', query)} AND e.source_domain = 'inventory' AND e.occurred_on >= ${query.from}::date - 1
+       AND CASE WHEN p.id IS NOT NULL THEN ${onDays('p.business_date', query)}
+                WHEN e.timezone = ${query.timeZone} THEN ${onDays('e.occurred_on', query)} ELSE ${during('e.recorded_at', query)} END
+       AND (e.event_type IN ${list(COGS_EVENTS)}
+         OR (e.event_type = 'inventory.movement.reversed' AND original.event_type IN ${list(COGS_EVENTS)}))`);
+  return big(row.cogs);
+}
+
 async function cogs(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const ledger = await one(tx, sql`
     SELECT COALESCE(SUM(m.previous_value_cents - m.resulting_value_cents) FILTER (WHERE m.movement_type IN ${list(COGS_OUTFLOWS)}), 0)::text AS outflows,
@@ -184,9 +205,31 @@ async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promi
   return { salesCents: big(row.sales_cents), salesCount: big(row.sales_count), posCents: big(row.pos_cents), posCount: big(row.pos_count) };
 }
 
+/**
+ * Devoluções de venda pelas NOTAS (FIX-REV-A, R-F6-61): o relatório soma as linhas do razão financeiro; aqui vale o valor do documento,
+ * no dia do fato. Só nota de devolução com venda registrada e não cancelada. A nota emitida pelo espelho do caixa segue a venda espelhada.
+ */
+async function returnedByNotes(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
+  const row = await one(tx, sql`
+    SELECT COALESCE(SUM(n.document_cents), 0)::text AS cents
+      FROM public.fiscal_documents AS n
+      JOIN public.fiscal_documents AS o ON o.id = n.referenced_document_id AND o.tenant_key = n.tenant_key AND o.company_key = n.company_key
+     WHERE n.tenant_key = ${query.tenantId} AND n.company_key = ${query.companyId} AND n.origin_kind = 'devolucao' AND n.environment <> 'homologacao'
+       AND n.canonical_status IN ('autorizada', 'cancelamento_pendente', 'cancelada') AND ${onDays('n.fact_date', query)}
+       AND (EXISTS (SELECT 1 FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL
+                      AND (s.id::text = lower(o.origin_id)
+                        OR s.id IN (SELECT l.sales_document_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id)))
+         OR EXISTS (SELECT 1 FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL
+                      AND (p.id::text = lower(o.origin_id)
+                        OR p.id IN (SELECT l.pos_sale_id FROM public.fiscal_document_origins AS l WHERE l.fiscal_document_id = o.id))))`);
+  return big(row.cents);
+}
+
 async function sales(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const facts = await salesFacts(tx, query);
+  const returned = await returnedByNotes(tx, query);
   return {
+    devolucoesCents: safe(returned), faturamentoLiquidoCents: safe(facts.salesCents + facts.posCents - returned),
     faturamentoCents: safe(facts.salesCents + facts.posCents), vendas: safe(facts.salesCount + facts.posCount),
     faturamentoVendasCents: safe(facts.salesCents), vendasVendas: safe(facts.salesCount),
     faturamentoPdvCents: safe(facts.posCents), vendasPdv: safe(facts.posCount),
@@ -320,7 +363,7 @@ async function averageDays(tx: DatabaseTransaction, query: RawTotalsQuery, direc
 /** Indicadores: a fórmula fechada refeita com os números brutos daqui (nunca com os relatórios que o indicador usa). */
 async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const facts = await salesFacts(tx, query);
-  const revenue = facts.salesCents + facts.posCents;
+  const revenue = facts.salesCents + facts.posCents - await returnedByNotes(tx, query);
   const position = query.to < query.today ? query.to : query.today;
   // Pago até o dia = baixas − estornos até o dia, por parcela.
   const due = await one(tx, sql`
@@ -338,7 +381,7 @@ async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<Raw
       FROM open_items`);
   return {
     ticket_medio: ratio(revenue, facts.salesCount + facts.posCount),
-    margem_bruta_gerencial_bp: ratioBp(safe(revenue - await cogsByEvents(tx, query)), safe(revenue)),
+    margem_bruta_gerencial_bp: revenue > 0n ? ratioBp(safe(revenue - await cogsBySaleDay(tx, query)), safe(revenue)) : null,
     inadimplencia_bp: ratioBp(safe(big(due.overdue)), safe(big(due.total))),
     pmr_dias: await averageDays(tx, query, 'receber'),
     pmp_dias: await averageDays(tx, query, 'pagar'),
@@ -349,11 +392,12 @@ async function kpis(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<Raw
  * O que é conferido
  * ---------------------------------------------------------------------------------------------- */
 
-const LEDGER = 'razão de estoque (inventory_stock_movements), pela corrente de saldo';
-const FINANCE = 'razão financeiro (fin_ledger_entries)';
-const SALES = 'sales_documents confirmadas, sem as de origem pdv';
-const POS = 'pos_sales não canceladas, pelo dia da empresa';
-const SETTLED = 'fin_settlements (baixas não estornadas) × emissão do título';
+const LEDGER = 'razão de estoque, pela corrente de saldo';
+const FINANCE = 'razão financeiro';
+const SALES = 'vendas confirmadas de Vendas, sem as espelhadas do caixa';
+const POS = 'vendas do caixa não canceladas, pelo dia da empresa';
+const RETURNS = 'notas de devolução de venda';
+const SETTLED = 'baixas não estornadas × emissão do título';
 
 export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]>([
   {
@@ -364,8 +408,8 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
         cents('entradasLiquidasCents', 'Entradas de mercadoria líquidas de devoluções', LEDGER),
         cents('entradasCents', 'Entradas de mercadoria', LEDGER),
         cents('devolvidoCents', 'Devoluções de compra', LEDGER),
-        cents('valorPedidoCents', 'Valor dos pedidos de compra', 'cabeçalho dos pedidos (purchase_orders.goods_cents)'),
-        count('pedidosEmitidos', 'Pedidos de compra emitidos', 'purchase_orders'),
+        cents('valorPedidoCents', 'Valor dos pedidos de compra', 'cabeçalho dos pedidos de compra'),
+        count('pedidosEmitidos', 'Pedidos de compra emitidos', 'pedidos de compra'),
       ],
     }],
     notReconciled: { emAbertoCents: 'Posição estimada linha a linha (valor × quantidade ainda não entregue, arredondada por linha): nenhum outro registro guarda esse número.' },
@@ -375,7 +419,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: cogs,
       totals: [
-        cents('cmvCents', 'CMV', 'eventos contábeis do estoque (accounting_events)'),
+        cents('cmvCents', 'CMV', 'eventos contábeis do estoque'),
         cents('saidasCents', 'Saídas a custo', LEDGER),
         cents('estornosCents', 'Estornos e devoluções', LEDGER),
       ],
@@ -387,9 +431,9 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: contracts,
       totals: [
-        cents('faturadoCents', 'Faturado dos contratos', 'rateio dos títulos a receber de origem contrato (fin_allocations)'),
-        count('contratosAtivos', 'Contratos ativos', 'sales_contracts'),
-        count('contratosCancelados', 'Contratos encerrados no período', 'sales_contracts'),
+        cents('faturadoCents', 'Faturado dos contratos', 'rateio dos títulos a receber de origem contrato'),
+        count('contratosAtivos', 'Contratos ativos', 'cadastro dos contratos'),
+        count('contratosCancelados', 'Contratos encerrados no período', 'cadastro dos contratos'),
       ],
     }],
     notReconciled: {
@@ -428,6 +472,8 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
       name: 'padrao', query: {}, read: sales,
       totals: [
         cents('faturamentoCents', 'Faturamento', `${SALES} + ${POS}`),
+        cents('devolucoesCents', 'Devoluções de vendas', RETURNS),
+        cents('faturamentoLiquidoCents', 'Faturamento líquido de devoluções', `${SALES} + ${POS} − ${RETURNS}`),
         cents('faturamentoVendasCents', 'Faturamento do canal Vendas', SALES),
         cents('faturamentoPdvCents', 'Faturamento do canal PDV', POS),
         count('vendas', 'Quantidade de vendas', `${SALES} + ${POS}`),
@@ -435,10 +481,10 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
         count('vendasPdv', 'Quantidade do canal PDV', POS),
       ],
     }],
-    notReconciled: { ticketMedioCents: 'É o faturamento dividido pela quantidade, e os dois são conferidos aqui; o ticket médio é refeito no relatório de indicadores.' },
+    notReconciled: { ticketMedioCents: 'É o faturamento líquido dividido pela quantidade, e os dois são conferidos aqui; o ticket médio é refeito no relatório de indicadores.' },
     ignoredLines: [{
-      label: /relatório de vendas \(F2, com as vendas do PDV espelhadas/u,
-      reason: 'Compara o caixa com o espelho em Vendas, que é gravado depois e pode faltar: venda do caixa sem espelho não é erro do relatório. O faturamento é conferido direto em pos_sales.',
+      label: /relatório de vendas \(com as vendas do PDV espelhadas/u,
+      reason: 'Compara o caixa com o espelho em Vendas, que é gravado depois e pode faltar: venda do caixa sem espelho não é erro do relatório. O faturamento é conferido direto nas vendas do caixa.',
     }],
   },
   {
@@ -446,8 +492,8 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: inventory,
       totals: [
-        cents('estoqueValorCents', 'Valor do estoque', 'valor guardado por produto (inventory_item_stock) voltado à data'),
-        { total: 'estoqueQuantidadeMilli', unit: 'milesimos', label: 'Quantidade em estoque', source: 'saldo por depósito (inventory_location_balances) voltado à data' },
+        cents('estoqueValorCents', 'Valor do estoque', 'valor guardado por produto voltado à data'),
+        { total: 'estoqueQuantidadeMilli', unit: 'milesimos', label: 'Quantidade em estoque', source: 'saldo por depósito voltado à data' },
       ],
     }],
     notReconciled: {},
@@ -474,16 +520,16 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: kpis,
       totals: [
-        cents('ticket_medio', 'Ticket médio', `${SALES} + ${POS}`),
-        { total: 'margem_bruta_gerencial_bp', unit: 'pontos_base', label: 'Margem bruta gerencial', source: 'vendas e eventos contábeis do estoque' },
+        cents('ticket_medio', 'Ticket médio', `${SALES} + ${POS} − ${RETURNS}`),
+        { total: 'margem_bruta_gerencial_bp', unit: 'pontos_base', label: 'Margem bruta gerencial', source: 'vendas, notas de devolução e eventos contábeis do estoque' },
         { total: 'inadimplencia_bp', unit: 'pontos_base', label: 'Inadimplência', source: 'parcelas a receber, baixas e estornos' },
         { total: 'pmr_dias', unit: 'dias', label: 'Prazo médio de recebimento', source: SETTLED },
         { total: 'pmp_dias', unit: 'dias', label: 'Prazo médio de pagamento', source: SETTLED },
       ],
     }],
     notReconciled: {
-      giro_estoque: 'Sai do serviço de indicadores do estoque da F5, que já se recusa a responder quando o razão não fecha; saldo e valor são conferidos no relatório de estoque.',
-      cobertura_dias: 'Mesma origem do giro (serviço de indicadores do estoque da F5), que se recusa a responder quando o razão não fecha.',
+      giro_estoque: 'Sai do serviço de indicadores do estoque, que já se recusa a responder quando o razão não fecha; saldo e valor são conferidos no relatório de estoque.',
+      cobertura_dias: 'Mesma origem do giro (serviço de indicadores do estoque), que se recusa a responder quando o razão não fecha.',
       contratos_receita_recorrente_mensal: 'Valor calculado do contrato vigente, sem lançamento em nenhuma tabela: não há fonte para comparar (igual ao relatório de contratos).',
     },
   },

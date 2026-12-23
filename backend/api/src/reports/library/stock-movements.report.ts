@@ -187,8 +187,8 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
           sourceCents: source,
           differenceCents: assertSafeCents(summary.valueCents - source),
           source: wholeCompany
-            ? 'inventory_item_stock.stock_value_cents voltado ao fim do período − Σ inventory_stock_movements.value_cents antes do começo'
-            : 'Σ inventory_stock_movements.value_cents até o fim do período − Σ antes do começo, nos depósitos e produtos do recorte',
+            ? 'Valor guardado por produto voltado ao fim do período − soma do valor dos movimentos antes do começo'
+            : 'Soma do valor dos movimentos até o fim do período − soma antes do começo, nos depósitos e produtos do recorte',
         });
       }
 

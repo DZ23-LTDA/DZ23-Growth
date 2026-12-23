@@ -15,7 +15,7 @@ import { useFiscalEstablishments } from "../hooks";
 import type { TransportErrorInfo } from "../transport/api";
 import { usePartyOptions } from "../transport/hooks";
 import { centsToInput, digitsOnly } from "../transport/labels";
-import { FIELD_ERROR_CLASS, TransportProblemAlert } from "../transport/shared";
+import { FIELD_ERROR_CLASS, PersonField, TransportProblemAlert } from "../transport/shared";
 
 import {
   DCE_EMITTER_ROLES, DCE_MODE_LABEL, DCE_ROLE_LABEL, DCE_TRANSPORT_MODES, dceErrorInfo, parseMoneyToCents, parseQuantity,
@@ -148,22 +148,12 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
             </Field>
             {role !== "proprio" ? (
               <div className="space-y-1">
-                <Field label="Remetente">
-                  <NativeSelect value={senderId} onChange={(event) => setSenderId(event.target.value)} aria-invalid={invalid("sender")}>
-                    <option value="">Escolha a pessoa</option>
-                    {(parties.data ?? []).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                  </NativeSelect>
-                </Field>
+                <PersonField label="Remetente" value={senderId} onChange={setSenderId} people={parties.data} invalid={Boolean(errors.sender)} />
                 {error("sender")}
               </div>
             ) : null}
             <div className="space-y-1">
-              <Field label="Destinatário">
-                <NativeSelect value={recipientId} onChange={(event) => setRecipientId(event.target.value)} aria-invalid={invalid("recipient")}>
-                  <option value="">Escolha a pessoa</option>
-                  {(parties.data ?? []).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                </NativeSelect>
-              </Field>
+              <PersonField label="Destinatário" value={recipientId} onChange={setRecipientId} people={parties.data} invalid={Boolean(errors.recipient)} />
               {error("recipient")}
             </div>
             <div className="space-y-1">

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { AccessDeniedError, accessDeniedMessage } from '../access-control/require-access.js';
 import { AuditWriteError, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { versionSchema } from '../database/row-version.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { salesAccessFirst } from '../routes/sales/sales.handlers.js';
 import { DrizzleQuoteShareLinks, postgresQuoteSeller } from '../sales/quote-share.repository.js';
@@ -147,6 +148,7 @@ export async function registerSalesQuoteShareRoutes(app: FastifyInstance, depend
       decision: parsed.data.decision,
       name: parsed.data.name,
       ...(parsed.data.comment !== undefined ? { comment: parsed.data.comment } : {}),
+      ...(parsed.data.version !== undefined ? { version: parsed.data.version } : {}),
     }, { ip: request.ip, audit: writer });
     return successResponse(result, request.id);
   });
@@ -206,6 +208,7 @@ const decisionBodySchema = z.object({
   decision: z.enum(['aprovado', 'recusado']),
   name: z.string().max(400),
   comment: z.string().max(2000).optional(),
+  version: versionSchema('do orçamento').optional(),
 }).strict();
 
 function idOf(request: FastifyRequest): string {
@@ -259,7 +262,7 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
 const E404 = errorEnvelope(404, ['SALES_DOCUMENT_NOT_FOUND'], 'Orçamento não encontrado (ou de outra empresa, ou de outro vendedor para "só os seus")');
 const E404_PUBLIC = errorEnvelope(404, ['QUOTE_LINK_NOT_FOUND'], 'Link inválido, revogado, vencido ou de orçamento que não está mais disponível (mesma resposta para todos)');
 const E409 = errorEnvelope(409, ['QUOTE_SHARE_NOT_ALLOWED', 'QUOTE_LINK_REQUIRED', 'SALES_INVALID_TRANSITION'], 'Orçamento fora da situação que aceita link, ou sem link ativo para o e-mail');
-const E409_PUBLIC = errorEnvelope(409, ['QUOTE_ALREADY_DECIDED', 'QUOTE_DECISION_CLOSED'], 'O orçamento já recebeu outra resposta ou não aguarda mais a resposta do cliente');
+const E409_PUBLIC = errorEnvelope(409, ['QUOTE_ALREADY_DECIDED', 'QUOTE_DECISION_CLOSED', 'QUOTE_CHANGED'], 'O orçamento já recebeu outra resposta, não aguarda mais a resposta do cliente ou mudou depois que a página abriu');
 const E422 = errorEnvelope(422, ['QUOTE_SHARE_EXPIRED'], 'A validade do orçamento já passou');
 const E429 = errorEnvelope(429, ['QUOTE_EMAIL_RATE_LIMITED', 'QUOTE_LINK_RATE_LIMITED', 'RATE_LIMIT_EXCEEDED'], 'Limite atingido (com Retry-After)');
 const E502 = errorEnvelope(502, ['QUOTE_EMAIL_FAILED'], 'O provedor de e-mail recusou; nada foi registrado');
@@ -306,8 +309,8 @@ const publicViewRouteSchema = {
 const decisionRouteSchema = {
   tags: ['public'],
   summary: 'Aprovação ou recusa do orçamento pelo cliente (sem sessão)',
-  description: 'Corpo: { decision: aprovado | recusado, name, comment? }. Decisão final; a mesma repetida devolve o mesmo resultado; outra, 409.',
+  description: 'Corpo: { decision: aprovado | recusado, name, comment?, version? (quote.version da página: se o orçamento mudou, 409 QUOTE_CHANGED) }. Decisão final; a mesma repetida devolve o mesmo resultado; outra, 409.',
   params: token,
-  body: { type: 'object', properties: { decision: { type: 'string', description: 'aprovado ou recusado' }, name: { type: 'string' }, comment: { type: 'string' } } },
+  body: { type: 'object', properties: { decision: { type: 'string', description: 'aprovado ou recusado' }, name: { type: 'string' }, comment: { type: 'string' }, version: { type: 'string' } } },
   response: { 200: ok('{ number, decision, decidedBy, decidedAt, status }'), 400: E400, 404: E404_PUBLIC, 409: E409_PUBLIC, 429: E429, 503: E503 },
 } as const;

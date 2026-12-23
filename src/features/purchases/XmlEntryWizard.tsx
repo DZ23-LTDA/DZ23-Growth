@@ -66,7 +66,7 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
   const [result, setResult] = useState<XmlEntryConfirmResult | null>(null);
   const status = useXmlEntryStatus(note.id);
   const { locations, canSee: seesLocations } = useLocationNames();
-  const { products, nameOf: productName } = useProductNames();
+  const { products, nameOf: productName, canSee: seesProducts } = useProductNames();
   const approved = useOrders({ status: "aprovado" });
   const partial = useOrders({ status: "parcialmente_recebido" });
   const orders = [...(approved.data?.items ?? []), ...(partial.data?.items ?? [])];
@@ -168,7 +168,7 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
             <div className="space-y-4">
               <ul aria-label="Itens da nota" className="space-y-3">
                 {data.lines.map((line) => (
-                  <ItemMatchRow key={line.lineId} line={line} products={products} choice={choices[line.xmlItem]} costVisible={data.costVisible} onChange={(patch) => changeChoice(line, patch)} />
+                  <ItemMatchRow key={line.lineId} line={line} products={products} canPickProduct={seesProducts} choice={choices[line.xmlItem]} costVisible={data.costVisible} onChange={(patch) => changeChoice(line, patch)} />
                 ))}
               </ul>
               {data.unmatchedItems.length > 0 ? <p role="alert" className="text-sm font-medium text-danger">{`Falta escolher o produto de ${data.unmatchedItems.length === 1 ? "1 item" : `${data.unmatchedItems.length} itens`} da nota.`}</p> : null}

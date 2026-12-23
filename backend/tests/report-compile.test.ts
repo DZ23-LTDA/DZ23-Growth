@@ -123,7 +123,7 @@ describe('F6-B3 — compilador: tudo parametrizado', () => {
 
   it('perfil vendedor "só os seus" → condição do dono com o actorId como parâmetro; o dono não tem a condição', () => {
     const vendedora = compile('vendas_itens', { measures: ['faturamento_liquido'] }, VENDEDORA_SO_OS_SEUS);
-    expect(vendedora.text).toMatch(/s\.owner_id = \$\d+/u);
+    expect(vendedora.text).toMatch(/d\.owner_id = \$\d+/u);
     expect(vendedora.text).not.toContain(ANA);
     expect(vendedora.params).toContain(ANA);
     expect(vendedora.compiled.partial).toBe(true);
@@ -222,7 +222,7 @@ describe('F6-B3 — compilador: tudo parametrizado', () => {
     const { text, params } = compile('vendas_itens', { measures: ['faturamento_liquido'], filters: [{ key: 'descricao', op: 'texto_contem', text: ataque }] }, DONO);
     expect(text).not.toContain('DROP');
     expect(text).not.toContain('1=1');
-    expect(text).toMatch(/i\.description ILIKE \$\d+ ESCAPE/u);
+    expect(text).toMatch(/s\.description ILIKE \$\d+ ESCAPE/u);
     // o padrão vai escapado (% e _ literais) como parâmetro
     expect(params).toContain("%\\%' OR 1=1; DROP TABLE x; --%");
   });
@@ -231,13 +231,13 @@ describe('F6-B3 — compilador: tudo parametrizado', () => {
     const { text } = compile('vendas_itens', { measures: ['faturamento_liquido'],
       filters: [{ key: 'origem', op: 'em_lista', values: ['pdv', 'manual'] }, { key: 'cliente', op: 'em_lista', values: [CLIENTE_1] }] }, VENDEDORA_SO_OS_SEUS);
     const where = text.slice(text.indexOf(' WHERE '));
-    expect(where).toMatch(/s\.owner_id = \$\d+.* AND \(s\.origin IN \(\$\d+, \$\d+\)\) AND \(s\.party_id IN \(\$\d+::uuid\)\)/u);
+    expect(where).toMatch(/d\.owner_id = \$\d+.* AND \(s\.origin IN \(\$\d+, \$\d+\)\) AND \(s\.party_id IN \(\$\d+::uuid\)\)/u);
   });
 
   it('ordenação só por coluna do resultado, com desempate total pelas dimensões e chaves de grupo', () => {
     const { text } = compile('vendas_itens', { dimensions: ['produto'], measures: ['faturamento_liquido'],
       sort: [{ key: 'faturamento_liquido', direction: 'desc' }] }, DONO);
-    expect(text).toMatch(/ORDER BY "faturamento_liquido" DESC, .+ ASC, i\.item_id ASC LIMIT/u);
+    expect(text).toMatch(/ORDER BY "faturamento_liquido" DESC, .+ ASC, s\.item_id ASC LIMIT/u);
     expect(erroDe(() => compile('vendas_itens', { dimensions: ['produto'], measures: ['faturamento_liquido'],
       sort: [{ key: 'quantidade_itens', direction: 'asc' }] }, DONO)).code).toBe('REPORT_DEFINITION_INVALID');
   });

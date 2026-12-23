@@ -177,7 +177,8 @@ export class ReceiptNoteLinkService<Tx = unknown> {
           assertEnterable(note);
           await this.assertSameSupplier(tx, scope, receipt.supplierPartyId, note);
           // FIX-F6-RISCO b: a conta ainda não existe; na nota de 2027 em diante ela nasce pelo que a nota cobra (com CBS e IBS), não pelo custo.
-          const due = note.payableDocumentId === null ? await this.deps.backend.payables.amountDue(tx, scope, note) : null;
+          // FIX-REV-B M2: a nota já tem conta (tela fiscal): a parte cobrada também é gravada quando a conta e a nota dizem o mesmo valor; a devolução volta por ela.
+          const due = note.payableDocumentId === null ? await this.deps.backend.payables.amountDue(tx, scope, note) : await this.deps.backend.payables.chargedByAccount(tx, scope, note);
           await receipts.confirmWithin(tx, ctx, receipt.id, { previewHash: confirm.previewHash, idempotencyKey: key, acceptedDivergenceIds: confirm.acceptedDivergenceIds },
             { linkNote: { id: note.id, payableDocumentId: note.payableDocumentId, ...(due ? { due: { cents: due.cents, issuedOn: note.issuedOn } } : {}) } });
           receipt = await receipts.backend.receipts.find(tx, scope, id, { lock: true });

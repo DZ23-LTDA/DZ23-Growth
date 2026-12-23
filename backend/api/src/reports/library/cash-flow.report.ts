@@ -167,7 +167,7 @@ export function createCashFlowReport<Tx>(source: CashFlowReadSource<Tx>): Librar
           reportCents: net,
           sourceCents: report.ledgerCheck.ledgerCashCents,
           differenceCents: assertSafeCents(net - report.ledgerCheck.ledgerCashCents),
-          source: 'Razão financeiro (fin_ledger_entries), linhas de caixa visíveis nas contas do relatório, no período',
+          source: 'Razão financeiro, linhas de caixa visíveis nas contas do relatório, no período',
         }],
         metrics: [...METRIC_KEYS],
         partial: report.partial,

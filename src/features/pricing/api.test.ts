@@ -44,8 +44,8 @@ describe("API de preços, vendedores, comissões e configurações (F2-G4 sobre 
 
   it("troca os itens da tabela em lote pelo PUT", async () => {
     http.put.mockResolvedValue({ data: { priceList: { id: "l1", items: [] } } });
-    await replacePriceListItems("l1", [{ itemId: "i1", priceCents: 1990 }]);
-    expect(http.put).toHaveBeenCalledWith("/api/price-lists/l1/items", { items: [{ itemId: "i1", priceCents: 1990 }] });
+    await replacePriceListItems("l1", [{ itemId: "i1", priceCents: 1990 }], "v1");
+    expect(http.put).toHaveBeenCalledWith("/api/price-lists/l1/items", { items: [{ itemId: "i1", priceCents: 1990 }], version: "v1" }, { skipGlobalErrorHandler: true });
   });
 
   it("altera vendedor por PATCH (null desvincula o membro)", async () => {

@@ -1,5 +1,6 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { applyValuedOutflow, proportionalValue } from '../../../../shared/src/inventory-math.js';
+import { formatBRL } from '../../../../shared/src/money.js';
 import { MAX_QTY_MILLI } from '../../../../shared/src/quantity.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
@@ -21,7 +22,7 @@ import type { ReceiptLine, ReceiptRecord } from '../receipts/receipt.types.js';
 import type { PurchaseReturnBackend } from './return.backend.js';
 import type { ReturnedLineTotals } from './return.repository.js';
 import type {
-  PurchaseReturn, PurchaseReturnConfirmInput, PurchaseReturnConfirmResult, PurchaseReturnFinanceOutcome, PurchaseReturnFinancePort, PurchaseReturnFiscalNote,
+  PurchaseReturn, PurchaseReturnAccountFacts, PurchaseReturnConfirmInput, PurchaseReturnConfirmResult, PurchaseReturnFinanceNotice, PurchaseReturnFinanceOutcome, PurchaseReturnFinancePort, PurchaseReturnFiscalNote,
   PurchaseReturnLine, PurchaseReturnLineInput, PurchaseReturnPreview, PurchaseReturnPreviewInput, PurchaseReturnPreviewLine, PurchaseReturnRecord,
 } from './return.types.js';
 
@@ -176,7 +177,35 @@ function payableTotalOf(values: readonly (number | null)[]): number | null {
   return values.every((value) => value === null) ? null : values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
 }
 
-type Prepared = { receipt: ReceiptRecord; items: PreparedItem[]; previewHash: string };
+type Prepared = { receipt: ReceiptRecord; items: PreparedItem[]; returned: ReadonlyMap<string, ReturnedLineTotals>; previewHash: string };
+
+/**
+ * FIX-REV-B M2 (R-F6-46): compara a conta com o que a devolução de TUDO devolve nela (a parte cobrada de cada linha ou, sem ela, o custo).
+ * Só avisa: nada é baixado por chute. A conta não depende da posição do estoque; em contagem cega o aviso sai sem número.
+ */
+function accountNotices(facts: PurchaseReturnAccountFacts, receipt: ReceiptRecord, returned: ReadonlyMap<string, ReturnedLineTotals>, withValues: boolean): PurchaseReturnFinanceNotice[] {
+  const charged = receipt.lines.some((line) => line.reform);
+  const full = receipt.lines.reduce((sum, line) => sum + (line.reform ? line.reform.payableCents : line.costCents), 0);
+  const already = receipt.lines.reduce((sum, line) => sum + ((line.reform ? returned.get(line.id)?.payableCents : returned.get(line.id)?.valueCents) ?? 0), 0);
+  const leftover = Math.max(0, facts.openCents - (full - already));
+  const short = Math.max(0, facts.totalCents - full - leftover);
+  const notices: PurchaseReturnFinanceNotice[] = [];
+  const add = (kind: PurchaseReturnFinanceNotice['kind'], cents: number, message: string) => {
+    if (cents > 0) notices.push(withValues ? { kind, cents, message } : { kind, message: 'A conta a pagar desta compra não fecha com a devolução. Peça a quem cuida do Financeiro para conferir antes de confirmar.' });
+  };
+  const gap = `A conta desta compra é de ${formatBRL(facts.totalCents)} e a devolução de tudo volta ${formatBRL(full)} nela. A diferença pode ser CBS e IBS cobrados por fora, frete ou um acerto feito no Financeiro.`;
+  add('conta_renegociada', facts.renegotiatedOpenCents, `A conta desta compra foi renegociada no Financeiro, e a conta nova tem ${formatBRL(facts.renegotiatedOpenCents)} em aberto. A devolução não baixa a conta nova: `
+    + 'o valor vira crédito com o fornecedor. Depois de confirmar, acerte a conta nova no Financeiro descontando o que o fornecedor não vai mais cobrar.');
+  add('sobra_em_aberto', leftover, `${gap} Quando tudo for devolvido, ${formatBRL(leftover)} continuam em aberto. Confirme com o fornecedor; se ele não for cobrar esse valor, `
+    + 'abra a conta no Financeiro, use "Marcar como pago" e informe o mesmo valor em "Desconto".');
+  add('credito_menor', short, `${gap} Como parte da conta já foi paga, o crédito com o fornecedor sai ${formatBRL(short)} menor do que o valor cobrado. Confirme com o fornecedor; se ele for devolver `
+    + 'também essa parte, lance a diferença a receber no Financeiro.');
+  if (notices.length === 0 && !charged && facts.noteDueCents !== null && facts.totalCents > 0) {
+    add('nota_cobra_mais', facts.noteDueCents - facts.totalCents, `A nota ligada cobra ${formatBRL(facts.noteDueCents)}, e a conta desta compra é de ${formatBRL(facts.totalCents)}. `
+      + `A devolução mexe só nesta conta. Se os ${formatBRL(facts.noteDueCents - facts.totalCents)} de diferença foram lançados à parte no Financeiro, cancele esse lançamento quando devolver a mercadoria.`);
+  }
+  return notices;
+}
 
 /** Hash da prévia: recebimento (id e versão), linhas pedidas, quantidades e o já devolvido de cada linha (nada de valor derivado). */
 export function purchaseReturnPreviewHash(receipt: Pick<ReceiptRecord, 'id' | 'version'>, items: ReadonlyArray<Pick<PreparedItem, 'input' | 'returned'>>): string {
@@ -246,7 +275,7 @@ export class PurchaseReturnService<Tx = unknown> {
       }
       return { input, receiptLine, returned: already };
     });
-    return { receipt, items, previewHash: purchaseReturnPreviewHash(receipt, items) };
+    return { receipt, items, returned, previewHash: purchaseReturnPreviewHash(receipt, items) };
   }
 
   /* ------------------------------------------- prévia ----------------------------------------- */
@@ -257,7 +286,7 @@ export class PurchaseReturnService<Tx = unknown> {
     const receiptId = uuidOf(input.receiptId, 'Recebimento');
     const lines = shapeLines(input.lines);
     return this.run(ctx.scope, async (tx) => {
-      const { receipt, items, previewHash } = await this.prepare(tx, ctx, receiptId, lines);
+      const { receipt, items, returned, previewHash } = await this.prepare(tx, ctx, receiptId, lines);
       const scope = scopeOf(ctx.scope);
       const available = await this.backend.receipts.ledger.available(tx, scope,
         items.map((item) => ({ productId: item.receiptLine.productId, locationId: receipt.locationId, lotId: item.receiptLine.lotId })));
@@ -314,6 +343,11 @@ export class PurchaseReturnService<Tx = unknown> {
         const abatement = Math.min(returning, open);
         finance.estimatedAbatementCents = abatement;
         finance.estimatedSupplierCreditCents = returning - abatement;
+      }
+      if (this.finance?.accountFacts && receipt.payableDocumentId) {
+        const facts = await this.finance.accountFacts(tx, scope, { payableDocumentId: receipt.payableDocumentId, receivedFiscalDocumentId: receipt.receivedFiscalDocumentId });
+        const notices = accountNotices(facts, receipt, returned, costVisible && !companyHidden);
+        if (notices.length > 0) finance.notices = notices;
       }
       return {
         receiptId: receipt.id, supplierPartyId: receipt.supplierPartyId, locationId: receipt.locationId, businessUnitId: receipt.businessUnitId, lines: previewLines, previewHash,
