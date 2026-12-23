@@ -288,7 +288,7 @@ export class OrderIntakeService<Tx = unknown> {
           if (error instanceof TurnLostError) continue;
           failed += 1;
           outages += error instanceof MarketplaceError ? 1 : 0;
-          const paused = error instanceof MarketplaceError ? await this.storeFailed(scope, store, error, outages >= OUTAGE_AFTER) : null;
+          const paused = error instanceof MarketplaceError ? await this.storeFailed(scope, store, error, { order: true, repeated: outages >= OUTAGE_AFTER }) : null;
           if (!paused || outages >= OUTAGE_AFTER) await this.orderFailed(scope, claim, error);
           if (paused) {
             // A conexão parou: os que sobraram voltam à fila sem gastar tentativa.
@@ -320,13 +320,17 @@ export class OrderIntakeService<Tx = unknown> {
     };
   }
 
-  /** Falha da conexão inteira → até quando ESTA loja espera; `null` = o problema é só daquele pedido. */
-  private async storeFailed(scope: MarketplaceScope, store: StoreRecord, error: MarketplaceError, outage = false): Promise<Date | null> {
+  /**
+   * Falha da conexão inteira → até quando ESTA loja espera; `null` = o problema é só daquele pedido. A loja pode negar (403) um pedido só:
+   * na leitura de um pedido isso só para a conexão quando se repete; senão, um pedido negado seguraria a fila da loja toda.
+   */
+  private async storeFailed(scope: MarketplaceScope, store: StoreRecord, error: MarketplaceError, read: { order: boolean; repeated: boolean } = { order: false, repeated: false }): Promise<Date | null> {
+    const onlyThisOrder = read.order && !read.repeated && error.code === 'MARKETPLACE_PERMISSION_DENIED';
     const now = this.now();
     let pausedUntil: Date | null = null;
     if (error.kind === 'rate_limited') pausedUntil = new Date(now.getTime() + Math.max(error.retryAfterMs ?? OUTAGE_PAUSE_MS, 1_000));
-    else if (STORE_CODES.has(error.code)) pausedUntil = new Date(now.getTime() + CREDENTIAL_PAUSE_MS);
-    else if (error.code === TOKEN_PENDING_CODE || outage) pausedUntil = new Date(now.getTime() + OUTAGE_PAUSE_MS);
+    else if (STORE_CODES.has(error.code) && !onlyThisOrder) pausedUntil = new Date(now.getTime() + CREDENTIAL_PAUSE_MS);
+    else if (error.code === TOKEN_PENDING_CODE || read.repeated) pausedUntil = new Date(now.getTime() + OUTAGE_PAUSE_MS);
     await this.deps.transaction(scope, (tx) => this.deps.repository.updateStore(tx, scope, store.id, { lastErrorCode: error.code, ...(pausedUntil ? { pausedUntil } : {}) }));
     return pausedUntil;
   }

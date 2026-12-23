@@ -76,6 +76,10 @@ describe('F7-B4: a venda fecha ao centavo com o pedido', () => {
     expect(codeOf({ discountCents: 9_981, totalCents: 1_499 })).toBe('VALOR_NAO_FECHA');
   });
 
+  it('item com preço negativo vai para atenção, mesmo quando outro item compensa e o total fecha', () => {
+    expect(codeOf({ items: [item(), item({ qtyMilli: 1_000, unitPriceCents: -1_000, totalCents: -1_000 })], totalCents: 9_980 })).toBe('VALOR_NAO_FECHA');
+  });
+
   it('o total da loja é o total que Vendas calcula, em combinações de quantidade e preço', () => {
     for (let seed = 1; seed <= 200; seed += 1) {
       const items = Array.from({ length: (seed % 4) + 1 }, (_, index) => {

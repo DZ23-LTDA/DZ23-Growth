@@ -117,7 +117,6 @@ export async function sendSignedWebhook(input: SignedWebhookMessage): Promise<De
   }
 }
 
-const nativeFetch = globalThis.fetch;
 
 /** O envio manual das rotas do portal (teste e disparo), pela mesma porta. */
 export async function deliverDeveloperWebhook(input: {
@@ -131,8 +130,7 @@ export async function deliverDeveloperWebhook(input: {
   resolveHost?: typeof lookup;
   now?: () => Date;
 }): Promise<DeveloperWebhookDeliveryResult> {
-  const { resolveHost } = input;
-  const fetcher = input.fetcher ?? (globalThis.fetch === nativeFetch ? undefined : globalThis.fetch);
+  const { resolveHost, fetcher } = input;
   const payloadId = (input.payload as { id?: unknown } | null)?.id;
   const deliveryId = input.deliveryId ?? randomUUID();
   return sendSignedWebhook({

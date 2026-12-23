@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,7 +10,7 @@ import { InMemoryOrdersRepository } from '../api/src/marketplaces/orders/in-memo
 import { SimulatorMarketplaceProvider } from '../api/src/marketplaces/providers/simulador/adapter.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { registerMarketplaceOrderRoutes } from '../api/src/plugins/marketplace-orders.js';
-import { registerMarketplaceWebhookRoutes } from '../api/src/plugins/marketplace-webhooks.js';
+import { MARKETPLACE_WEBHOOK_IP_MAX_PER_MINUTE, registerMarketplaceWebhookRoutes } from '../api/src/plugins/marketplace-webhooks.js';
 import { startMarketplacesSimulator } from '../scripts/simuladores/marketplaces-simulador.js';
 import { validEnv } from './helpers/env.js';
 
@@ -37,8 +38,10 @@ async function setup(marketplace: MarketplaceId = 'nuvemshop') {
   open.push(app);
   app.decorate('config', ConfigService.fromEnv(validEnv()));
   await registerErrorHandlerPlugin(app);
+  await app.register(rateLimit, { max: 100_000, timeWindow: '1 minute' });
+  const looked = vi.fn((id: string) => repository.storeScope(id));
   await registerMarketplaceWebhookRoutes(app, {
-    storeScope: (id) => repository.storeScope(id), store: (target, id) => repository.storeById(undefined, target, id), provider: () => provider,
+    storeScope: looked, store: (target, id) => repository.storeById(undefined, target, id), provider: () => provider,
     notificationSecret: async () => remote.credentials.notificationSecret, receive: received,
   });
   const post = (delivery: { rawBody: Buffer; headers: Record<string, string> }, id = store.id) =>
@@ -47,7 +50,7 @@ async function setup(marketplace: MarketplaceId = 'nuvemshop') {
     remote.notify(remote.addOrder().id, options);
     return remote.deliveries()[0]!;
   };
-  return { app, remote, repository, store, received, post, delivery };
+  return { app, remote, repository, store, received, looked, post, delivery };
 }
 
 describe('F7-B4: aviso da loja', () => {
@@ -88,6 +91,19 @@ describe('F7-B4: aviso da loja', () => {
     answers.push(await h.post(h.delivery()));
     expect(answers.map((answer) => [answer.statusCode, answer.json().error.code])).toEqual(Array(3).fill([404, 'ROUTE_NOT_FOUND']));
     expect(h.received).not.toHaveBeenCalled();
+  });
+
+  it('trocar o código da loja a cada pedido não escapa do limite: o endereço de rede também tem teto (FIX-F7-W2)', async () => {
+    const h = await setup();
+    const flood = (remoteAddress: string) => h.app.inject({ method: 'POST', url: `/api/webhooks/marketplaces/${randomUUID()}`, remoteAddress, headers: { 'content-type': 'application/json' }, payload: '{}' });
+    for (let sent = 0; sent < MARKETPLACE_WEBHOOK_IP_MAX_PER_MINUTE; sent += 1) await flood('203.0.113.7');
+    expect(h.looked).toHaveBeenCalledTimes(MARKETPLACE_WEBHOOK_IP_MAX_PER_MINUTE);
+    const blocked = await flood('203.0.113.7');
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+    // Barrado antes do banco, e só quem abusou.
+    expect(h.looked).toHaveBeenCalledTimes(MARKETPLACE_WEBHOOK_IP_MAX_PER_MINUTE);
+    expect((await flood('203.0.113.8')).statusCode).toBe(404);
   });
 
   it('loja pausada continua recebendo o sinal, para não perder pedido', async () => {

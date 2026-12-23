@@ -106,7 +106,7 @@ type Row = {
 };
 
 export class PostgresConversationListRepository implements ConversationListRepository {
-  constructor(private readonly database: Pick<DatabaseService, 'withTenantScope'>) {}
+  constructor(private readonly database: Pick<DatabaseService, 'withTenantScope'>, private readonly now: () => Date = () => new Date()) {}
 
   async page(scope: InboxScope, { filter, ownerId, cursor, limit }: ConversationListQuery): Promise<ConversationListPage> {
     const from = cursor ? decodeListCursor(cursor, filter) : null;
@@ -138,7 +138,7 @@ export class PostgresConversationListRepository implements ConversationListRepos
        LIMIT ${limit + 1}`)).rows as Row[]);
     const shown = rows.slice(0, limit);
     const last = shown.at(-1);
-    const now = new Date();
+    const now = this.now();
     return { items: shown.map((row) => listItem(row, now)), nextCursor: rows.length > limit && last ? encodeListCursor({ asOf: last.as_of, at: last.at, id: last.id }, filter) : null };
   }
 

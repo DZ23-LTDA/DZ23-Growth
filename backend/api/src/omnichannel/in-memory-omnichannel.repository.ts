@@ -200,8 +200,10 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const known = canonical.providerMessageId ? nextDeliveryStatus(canonical.deliveryStatus, input.status) : input.status;
     canonical.providerMessageId = input.providerMessageId;
     const status = this.applyStoredDeliveries(input, known);
-    this.show(message, status); canonical.deliveryStatus = status;
-    if (status === 'failed' && known !== 'failed') this.auditDeliveryFailure(input, canonical.conversationId);
+    const failure = this.channelEvents.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.channel === input.channel
+      && value.providerEventId === `falha:${input.providerMessageId}`)?.reasonCode;
+    this.show(message, status, failure); canonical.deliveryStatus = status;
+    if (status === 'failed' && known !== 'failed') this.auditDeliveryFailure({ ...input, ...(failure ? { reasonCode: failure } : {}) }, canonical.conversationId);
     this.storeDelivery(input);
     return true;
   }
@@ -326,7 +328,12 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const scoped = (value: { tenantId: string; companyId: string }) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId;
     const message = this.messages.find((value) => scoped(value) && value.channel === input.channel
       && value.providerMessageId === input.providerMessageId) ?? this.claimByCorrelation(input);
-    if (!message) return false;
+    if (!message) {
+      const providerEventId = `falha:${input.providerMessageId}`;
+      if (input.status === 'failed' && input.reasonCode && !this.channelEvents.some((value) => scoped(value) && value.channel === input.channel && value.providerEventId === providerEventId))
+        this.channelEvents.push({ ...input.scope, channel: input.channel, providerEventId, eventType: 'message_failed', reasonCode: input.reasonCode });
+      return false;
+    }
     const status = this.applyStoredDeliveries(input, nextDeliveryStatus(message.deliveryStatus, input.status));
     if (status !== message.deliveryStatus && status === 'failed') this.auditDeliveryFailure(input, message.conversationId);
     message.deliveryStatus = status;
@@ -393,13 +400,25 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
 
   /** F7-B1: mesmo contrato do claim do banco: a frente da conversa e fora da espera do provedor. */
   private canGo(record: ChannelOutboxRecord, now: Date): boolean {
+    return this.heldBy(record, now) === undefined;
+  }
+
+  async waitingReasons(input: Parameters<OmnichannelRepository['waitingReasons']>[0]) {
+    return new Map(this.outbox.flatMap((record): Array<[string, string]> => (record.tenantId === input.scope.tenantId && record.companyId === input.scope.companyId
+      && record.effect === 'outbound_send' && (record.status === 'pending' || record.status === 'processing') && input.messageIds.includes(record.messageId)
+      ? [[record.messageId, this.heldBy(record, input.now) ?? (record.status === 'pending' && record.attempts > 0 && record.nextAttemptAt > input.now ? 'MESSAGE_RETRY_SCHEDULED' : 'MESSAGE_WAITING_TURN')]]
+      : [])));
+  }
+
+  private heldBy(record: ChannelOutboxRecord, now: Date): 'WHATSAPP_RATE_LIMITED' | 'MESSAGE_WAITING_PREVIOUS' | undefined {
     const messageOf = (value: ChannelOutboxRecord) => this.messages.find((item) => item.tenantId === value.tenantId && item.companyId === value.companyId && item.id === value.messageId);
     const message = messageOf(record);
-    if (!message) return true;
+    if (!message) return undefined;
     const paused = this.throttles.get(`${record.tenantId}:${record.companyId}:${message.channel}`);
-    if (paused && paused.until > now) return false;
-    return !this.outbox.slice(0, this.outbox.indexOf(record)).some((ahead) => ahead.effect === 'outbound_send' && ahead.tenantId === record.tenantId && ahead.companyId === record.companyId
+    if (paused && paused.until > now) return 'WHATSAPP_RATE_LIMITED';
+    const ahead = this.outbox.slice(0, this.outbox.indexOf(record)).some((ahead) => ahead.effect === 'outbound_send' && ahead.tenantId === record.tenantId && ahead.companyId === record.companyId
       && (ahead.status === 'pending' || ahead.status === 'processing') && messageOf(ahead)?.conversationId === message.conversationId);
+    return ahead ? 'MESSAGE_WAITING_PREVIOUS' : undefined;
   }
 
   /** F7-B1: mesmo contrato de defer_omnichannel_dispatch (migração 20270101000400). */

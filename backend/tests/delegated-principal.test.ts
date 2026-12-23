@@ -147,6 +147,16 @@ describe('F7-B3: quem é o token, a cada chamada', () => {
     expect(repository.state.events.at(-1)).toMatchObject({ action: 'familia_revogada', reasonCode: 'pessoa_sem_acesso' });
   });
 
+  it('FIX-F7-W2: conta ou empresa suspensa para na chamada seguinte, e reativar pede nova autorização', async () => {
+    const { repository, service, token } = setup();
+    const value = await token();
+    repository.companyInUse = () => false;
+    await expect(service.resolve(value, API)).rejects.toMatchObject({ statusCode: 401, code: 'OAUTH_TOKEN_INVALID' });
+    repository.companyInUse = () => true;
+    await expect(service.resolve(value, API)).rejects.toMatchObject({ statusCode: 401 });
+    await expect(service.resolve(await token(), API)).resolves.toMatchObject({ clientId: 'https://app.sintetico.exemplo/c.json' });
+  });
+
   it('leitura passageira sem vínculo não derruba a autorização de quem continua na empresa', async () => {
     const { state, repository, service, token } = setup();
     const value = await token();

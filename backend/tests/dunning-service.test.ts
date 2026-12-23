@@ -204,10 +204,14 @@ describe('F3-E7: planejar e enviar', () => {
     expect(late.channels.whatsapp.sent).toHaveLength(0);
     expect(late.repository.messages(DUNNING_SCOPE).find((row) => row.channel === 'whatsapp')).toMatchObject({ status: 'pulada', skipReason: 'cliente_optou_por_nao_receber' });
 
-    const down = buildDunningService({ whatsappTemplate: 'cobranca_atraso', whatsappPolicy: async () => { throw new Error('banco fora'); } });
+    const warnings: Array<Record<string, unknown>> = [];
+    const down = buildDunningService({ whatsappTemplate: 'cobranca_atraso', whatsappPolicy: async () => { throw new Error('banco fora'); }, logger: { warn: (payload) => warnings.push(payload) } });
     seedOpen(down, PARCELA_1, '2026-11-27');
     await cycle(down, MON_08);
     expect([down.channels.email.sent.length, down.channels.sms.sent.length, down.channels.whatsapp.sent.length]).toEqual([1, 1, 0]);
+    // FIX-F7-W2: a falha não pode sumir: fica registrada na mensagem e no aviso.
+    expect(down.repository.messages(DUNNING_SCOPE).find((row) => row.channel === 'whatsapp')).toMatchObject({ status: 'agendada', skipReason: null });
+    expect(warnings).toEqual([{ event: 'dunning_dispatch_failed', channel: 'whatsapp', messages: 1, errorCode: 'UNKNOWN_ERROR', errorType: 'Error' }]);
   });
 
   it('WhatsApp sem modelo aprovado → pulada (nunca texto livre); canal sem provedor → pulada sem erro; sem contato → pulada', async () => {

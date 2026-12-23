@@ -31,7 +31,7 @@ export interface OAuthGrantSummary {
 export interface OAuthFamily {
   readonly grant: OAuthGrantRecord;
   readonly client: OAuthClientRecord;
-  /** A pessoa da autorização ainda tem vínculo ativo com a conta e com a empresa? Lido na transação, na hora. */
+  /** A pessoa da autorização ainda tem vínculo ativo, com a conta e a empresa em uso? Lido na transação, na hora. */
   personActive(): Promise<boolean>;
   code(codeHash: string): Promise<OAuthCodeRecord | undefined>;
   token(tokenHash: string): Promise<OAuthTokenRecord | undefined>;
@@ -62,6 +62,8 @@ export interface OAuthRepository {
   findCode(codeHash: string): Promise<OAuthCodeRecord | undefined>;
   findToken(tokenHash: string): Promise<OAuthTokenRecord | undefined>;
   listGrants(scope: OAuthScope, userId?: string): Promise<OAuthGrantSummary[]>;
+  /** A conta e a empresa estão em uso (nenhuma suspensa ou desligada)? Conferido a cada chamada do aplicativo. */
+  scopeActive(scope: OAuthScope): Promise<boolean>;
   /** `undefined` = a autorização não existe nesta empresa. Erro em `work` desfaz tudo. */
   withFamily<T>(scope: OAuthScope, grantId: string, work: (family: OAuthFamily) => Promise<T>): Promise<T | undefined>;
 }
@@ -75,6 +77,10 @@ const TOKEN = sql.raw('id::text AS id, tenant_id, company_id, family_id::text AS
 
 const inScope = (scope: OAuthScope) => sql`tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}`;
 const iso = (value: Date) => value.toISOString();
+
+/** Em teste ou com pagamento atrasado a conta continua em uso: quem corta por plano é a licença, com aviso próprio. */
+const scopeInUse = (scope: OAuthScope) => sql`NOT EXISTS (SELECT 1 FROM public.companies WHERE tenant_id = ${scope.tenantId} AND id::text = ${scope.companyId} AND status <> 'active')
+  AND NOT EXISTS (SELECT 1 FROM public.tenants WHERE id::text = ${scope.tenantId} AND status NOT IN ('active', 'trial', 'past_due'))`;
 
 export class PostgresOAuthRepository implements OAuthRepository {
   constructor(private readonly database: Pick<DatabaseService, 'withTenantScope' | 'withRlsContext'>) {}
@@ -155,6 +161,10 @@ export class PostgresOAuthRepository implements OAuthRepository {
     });
   }
 
+  scopeActive(scope: OAuthScope): Promise<boolean> {
+    return this.database.withTenantScope(scope, async (tx) => (await first(tx, sql`SELECT 1 AS active WHERE ${scopeInUse(scope)}`)) !== undefined);
+  }
+
   withFamily<T>(scope: OAuthScope, grantId: string, work: (family: OAuthFamily) => Promise<T>): Promise<T | undefined> {
     return this.database.withTenantScope(scope, async (tx) => {
       const grantRow = await first(tx, sql`SELECT ${GRANT} FROM public.oauth_grants WHERE ${inScope(scope)} AND id = ${grantId}::uuid FOR UPDATE`);
@@ -174,11 +184,12 @@ class PostgresFamily implements OAuthFamily {
     return sql`${inScope(this.grant)} AND family_id = ${this.grant.id}::uuid`;
   }
 
-  /** A mesma regra do acesso: conta e empresa ativas. */
+  /** A mesma regra do acesso: os dois vínculos ativos, com a conta e a empresa em uso. */
   async personActive(): Promise<boolean> {
     return (await first(this.tx, sql`SELECT 1 AS active FROM public.company_memberships AS company
       JOIN public.tenant_memberships AS account ON account.tenant_id = company.tenant_id AND account.user_id = company.user_id AND account.status = 'active'
-      WHERE company.tenant_id = ${this.grant.tenantId} AND company.company_id = ${this.grant.companyId} AND company.user_id = ${this.grant.userId} AND company.status = 'active' LIMIT 1`)) !== undefined;
+      WHERE company.tenant_id = ${this.grant.tenantId} AND company.company_id = ${this.grant.companyId} AND company.user_id = ${this.grant.userId} AND company.status = 'active'
+        AND ${scopeInUse(this.grant)} LIMIT 1`)) !== undefined;
   }
 
   async code(codeHash: string): Promise<OAuthCodeRecord | undefined> {

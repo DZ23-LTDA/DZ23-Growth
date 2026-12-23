@@ -214,6 +214,19 @@ describe('F7-B1: envio pela Meta da empresa', () => {
     expect(f.posts).toHaveLength(1);
   });
 
+  it('FIX-F7-W2 (R-F7-55): na lista de conversas, a mensagem que espera a da frente diz por quê e o que fazer', async () => {
+    const f = await fixture();
+    await f.inbound((await f.queue()).id);
+    await f.connect();
+    f.answers(() => Response.json({ error: { message: 'TEXTO CRU DO PROVEDOR', code: 131056 } }, { status: 400 }));
+    await f.call('POST', '/api/whatsapp/test-message', { provider: 'meta_whatsapp', to: PHONE, text: 'primeira' });
+    const [{ id }] = (await f.call('GET', '/api/inbox/conversations')).json().data;
+    await f.app.inbox.addMessage({ ...scope, actorId: 'dono', conversationId: id, body: 'segunda', direction: 'outbound', idempotencyKey: 'segunda-SINTETICA-0001' });
+    const listed = (await f.call('GET', '/api/inbox/conversations')).json().data[0].messages as Array<{ body: string; deliveryLabel?: string; reason?: { code: string } }>;
+    expect(listed.find((item) => item.body === 'segunda')).toMatchObject({ deliveryLabel: 'Na fila', reason: { code: 'MESSAGE_WAITING_PREVIOUS', message: expect.stringContaining('anterior'), nextStep: expect.stringContaining('sozinho') } });
+    expect(listed.find((item) => item.body === 'primeira')).toMatchObject({ reason: { code: 'WHATSAPP_RATE_LIMITED' } });
+  });
+
   it('modelo: o corpo é o do exemplo oficial; variável com nome leva parameter_name', async () => {
     const seen: unknown[] = [];
     const client = new MetaWhatsAppClient({ accessToken: 'x'.repeat(20), phoneNumberId: '1', fetch: async (_url, init) => { seen.push(JSON.parse(String(init!.body))); return Response.json({ messages: [{ id: 'wamid.1' }] }); } });

@@ -170,6 +170,22 @@ describe("ConversationPanel", () => {
     expect(screen.getByText(/Entrega não confirmada/)).toBeInTheDocument();
   });
 
+  it("diz em linguagem simples por que a mensagem espera ou falhou, e o que fazer (R-F7-55)", () => {
+    render(<ConversationPanel thread={{
+      ...thread,
+      messages: [
+        { id: "m-fila", author: "agent", body: "Oi SINTETICO", at: thread.createdAt, deliveryStatus: "queued", deliveryLabel: "Na fila para envio", reason: { code: "MESSAGE_WAITING_TURN", message: "A mensagem espera a vez dela na fila.", nextStep: "Aguarde: ela sai sozinha." } },
+        { id: "m-falha", author: "agent", body: "Tchau SINTETICO", at: thread.createdAt, deliveryStatus: "failed", deliveryLabel: "Não foi enviada", reason: { code: "META_131026", message: "O número não recebe WhatsApp.", nextStep: "Confira o telefone." } },
+        { id: "m-ok", author: "agent", body: "Certo SINTETICO", at: thread.createdAt, deliveryStatus: "delivered" },
+      ],
+    }} />);
+    expect(screen.getByTestId("delivery-reason-m-fila")).toHaveTextContent("A mensagem espera a vez dela na fila. Aguarde: ela sai sozinha.");
+    expect(screen.getByTestId("delivery-reason-m-falha")).toHaveTextContent("O número não recebe WhatsApp. Confira o telefone.");
+    expect(screen.queryByTestId("delivery-reason-m-ok")).toBeNull();
+    expect(screen.getByText(/Na fila para envio/u)).toBeInTheDocument();
+    expect(screen.queryByText(/MESSAGE_WAITING_TURN|META_131026/u)).toBeNull();
+  });
+
   it("warns on an uncertain send and only resends through an explicit click (F0-D8c)", async () => {
     const resendMessage = vi.fn().mockResolvedValue("queued");
     useInboxStore.setState({ resendMessage });

@@ -259,9 +259,10 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
       // F7-A2: o aviso do provedor pode ter chegado antes deste registro; nada rebaixa o que já se sabe.
       const known = correlated.provider_message_id ? nextDeliveryStatus(correlated.delivery_status, input.status) : input.status;
       const status = await applyStoredDeliveries(tx, input.scope, input.channel, input.providerMessageId, known);
-      await tx.update(inboxMessages).set({ providerMessageId: input.providerMessageId, deliveryStatus: status, reasonCode: status === 'failed' ? reasonFromWebhook(undefined) : null }).where(and(
+      const failure = status === 'failed' ? await earlyFailure(tx, input.scope, input.channel, input.providerMessageId) : undefined;
+      await tx.update(inboxMessages).set({ providerMessageId: input.providerMessageId, deliveryStatus: status, reasonCode: status === 'failed' ? reasonFromWebhook(failure) : null }).where(and(
         eq(inboxMessages.tenantId, input.scope.tenantId), eq(inboxMessages.companyId, input.scope.companyId), eq(inboxMessages.id, correlated.id)));
-      if (status === 'failed' && known !== 'failed') await auditDeliveryFailure(tx, input, correlated.conversation_id);
+      if (status === 'failed' && known !== 'failed') await auditDeliveryFailure(tx, { ...input, ...(failure ? { reasonCode: failure } : {}) }, correlated.conversation_id);
       const deliveryRows = await tx.insert(inboxChannelDeliveryEvents).values({ ...input.scope, id: randomUUID(), channel: input.channel,
         providerMessageId: input.providerMessageId, status: input.status, occurredAt: input.occurredAt, createdAt: input.occurredAt }).onConflictDoNothing().returning({ id: inboxChannelDeliveryEvents.id });
       if (deliveryRows[0]) await tx.insert(inboxAuditEvents).values({
@@ -345,6 +346,25 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
     });
   }
 
+  async waitingReasons(input: Parameters<OmnichannelRepository['waitingReasons']>[0]) {
+    if (input.messageIds.length === 0) return new Map<string, string>();
+    const { tenantId, companyId } = input.scope;
+    return this.database.withTenantScope(input.scope, async (tx) => {
+      const found = await tx.execute(sql`SELECT outbox.message_id::text AS id, CASE
+          WHEN EXISTS (SELECT 1 FROM inbox_channel_throttles AS throttle WHERE throttle.tenant_id = outbox.tenant_id AND throttle.company_id = outbox.company_id
+            AND throttle.channel = outbox.channel AND throttle.paused_until > ${input.now}) THEN 'WHATSAPP_RATE_LIMITED'
+          WHEN EXISTS (SELECT 1 FROM inbox_channel_outbox AS ahead WHERE ahead.tenant_id = outbox.tenant_id AND ahead.company_id = outbox.company_id
+            AND ahead.conversation_id = outbox.conversation_id AND ahead.effect = 'outbound_send' AND ahead.status IN ('pending', 'processing')
+            AND ahead.queue_seq < outbox.queue_seq) THEN 'MESSAGE_WAITING_PREVIOUS'
+          WHEN outbox.status = 'pending' AND outbox.attempts > 0 AND outbox.next_attempt_at > ${input.now} THEN 'MESSAGE_RETRY_SCHEDULED'
+          ELSE 'MESSAGE_WAITING_TURN' END AS reason
+        FROM inbox_channel_outbox AS outbox
+        WHERE outbox.tenant_id = ${tenantId} AND outbox.company_id = ${companyId} AND outbox.effect = 'outbound_send' AND outbox.status IN ('pending', 'processing')
+          AND outbox.message_id IN (${sql.join(input.messageIds.map((id) => sql`${id}::uuid`), sql`, `)})`);
+      return new Map((found.rows as Array<{ id: string; reason: string }>).map((row) => [row.id, row.reason]));
+    });
+  }
+
   async updateDelivery(input: Parameters<OmnichannelRepository['updateDelivery']>[0]) {
     return this.database.withTenantScope(input.scope, async (tx) => {
       await lockProviderMessage(tx, input.scope, input.channel, input.providerMessageId);
@@ -367,6 +387,7 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
       if (found.rows.length === 0 && input.correlationId && UUID.test(input.correlationId)) {
         found = await claimByCorrelation(tx, input, input.correlationId);
       }
+      if (found.rows.length === 0 && input.status === 'failed' && input.reasonCode) await keepEarlyFailure(tx, input, input.reasonCode);
       for (const message of found.rows as Array<{ id: string; conversation_id: string; delivery_status: ChannelDeliveryStatus }>) {
         const status = await applyStoredDeliveries(tx, input.scope, input.channel, input.providerMessageId, nextDeliveryStatus(message.delivery_status, input.status));
         if (status === message.delivery_status) continue;
@@ -594,6 +615,23 @@ async function applyStoredDeliveries(tx: ScopedTx, scope: Scope, channel: string
   return events.reduce((status, event) => nextDeliveryStatus(status, event.status as ChannelDeliveryStatus), start);
 }
 
+/**
+ * FIX-F7-W2: o aviso de falha pode chegar antes de o envio ser gravado. O código da Meta fica guardado (um por mensagem, sem texto dela)
+ * até a mensagem ganhar o id do provedor; sem isso a pessoa veria só "não foi entregue".
+ */
+const earlyFailureKey = (providerMessageId: string) => `falha:${providerMessageId}`;
+async function keepEarlyFailure(tx: ScopedTx, input: { scope: Scope; channel: string; providerMessageId: string; occurredAt: Date }, reasonCode: string) {
+  await tx.execute(sql`INSERT INTO inbox_channel_events (tenant_id, company_id, channel, provider_event_id, event_type, payload_hash, status, reason_code, occurred_at)
+    VALUES (${input.scope.tenantId}, ${input.scope.companyId}, ${input.channel}, ${earlyFailureKey(input.providerMessageId)}, 'message_failed',
+      ${createHash('sha256').update(input.providerMessageId).digest('hex')}, 'accepted', ${reasonCode}, ${input.occurredAt})
+    ON CONFLICT DO NOTHING`);
+}
+async function earlyFailure(tx: ScopedTx, scope: Scope, channel: string, providerMessageId: string): Promise<string | undefined> {
+  const found = await tx.execute(sql`SELECT reason_code FROM inbox_channel_events
+    WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND channel = ${channel} AND provider_event_id = ${earlyFailureKey(providerMessageId)}`);
+  return (found.rows[0] as { reason_code: string } | undefined)?.reason_code;
+}
+
 async function auditDeliveryFailure(tx: ScopedTx, input: { scope: Scope; channel: string; providerMessageId: string; reasonCode?: string }, conversationId: string) {
   await tx.insert(inboxAuditEvents).values({
     ...input.scope, id: randomUUID(), conversationId, actorId: `${input.channel}-webhook`, action: 'channel.message.failed',
@@ -778,13 +816,14 @@ async function correlateSentMessage(tx: ScopedTx, scope: { tenantId: string; com
     await lockProviderMessage(tx, scope, conversation.channel, input.providerMessageId);
     deliveryStatus = await applyStoredDeliveries(tx, scope, conversation.channel, input.providerMessageId, deliveryStatus);
   }
-  const messages = await tx.update(inboxMessages).set({ providerMessageId: input.providerMessageId, deliveryStatus, reasonCode: deliveryStatus === 'failed' ? reasonFromWebhook(undefined) : null }).where(and(
+  const failure = conversation && deliveryStatus === 'failed' ? await earlyFailure(tx, scope, conversation.channel, input.providerMessageId) : undefined;
+  const messages = await tx.update(inboxMessages).set({ providerMessageId: input.providerMessageId, deliveryStatus, reasonCode: deliveryStatus === 'failed' ? reasonFromWebhook(failure) : null }).where(and(
     eq(inboxMessages.tenantId, scope.tenantId), eq(inboxMessages.companyId, scope.companyId),
     eq(inboxMessages.id, input.messageId), eq(inboxMessages.direction, 'outbound'), sql`${inboxMessages.providerMessageId} IS NULL`,
   )).returning({ id: inboxMessages.id, conversationId: inboxMessages.conversationId });
   const message = messages[0];
   if (!message) return;
-  if (conversation && deliveryStatus === 'failed') await auditDeliveryFailure(tx, { scope, channel: conversation.channel, providerMessageId: input.providerMessageId }, message.conversationId);
+  if (conversation && deliveryStatus === 'failed') await auditDeliveryFailure(tx, { scope, channel: conversation.channel, providerMessageId: input.providerMessageId, ...(failure ? { reasonCode: failure } : {}) }, message.conversationId);
   await tx.insert(inboxAuditEvents).values({
     ...scope, id: randomUUID(), conversationId: message.conversationId, actorId: 'omnichannel-outbox', action: 'channel.message.dispatched',
     metadata: { ...(conversation ? { channel: conversation.channel } : {}), status: 'accepted', outboxId: input.outboxId,

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import { Bot, Briefcase, ExternalLink, Plus, Trash2, User } from "lucide-react";
+import { Bot, Briefcase, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -11,7 +11,9 @@ import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { TaskFormDialog } from "@/components/forms/TaskFormDialog";
+import { ConversationContactSection } from "@/components/inbox/ConversationContactSection";
 import { SofiaSuggestionsPanel } from "@/components/inbox/SofiaSuggestionsPanel";
+import { useConversationContact } from "@/components/inbox/useConversationContact";
 import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
 import { ApiError } from "@/lib/api";
 import { useAccess } from "@/features/access/useAccess";
@@ -26,13 +28,12 @@ interface Props { thread: InboxThread }
 
 export function CustomerContextPanel({ thread }: Props) {
   // F2-I4: cliente e oportunidade vêm de pessoas (`/api/parties`) e do funil (`/api/crm`), só
-  // para quem pode vê-los. O vínculo da conversa guarda o mesmo id (cópia com o mesmo id na E3).
+  // para quem pode vê-los. O cadastro ligado vem do servidor (R-F7-55).
   const { can } = useAccess();
   const canCustomers = can("customers", "view");
   const canSales = can("sales", "view");
   const { data: clients = [] } = usePartyClients("customer", { enabled: canCustomers });
   const { data: allDeals = [] } = useOpportunityOptions({ enabled: canSales });
-  const linkContact = useInboxStore((s) => s.linkContact);
   const linkDeal = useInboxStore((s) => s.linkDeal);
   const macros = useInboxStore((s) => s.macros);
   const addMacro = useInboxStore((s) => s.addMacro);
@@ -56,7 +57,8 @@ export function CustomerContextPanel({ thread }: Props) {
     }
   };
 
-  const linkedClient = clients.find((c) => c.id === thread.clientId);
+  const contact = useConversationContact(thread.id);
+  const linkedThread = useMemo(() => ({ ...thread, clientId: contact.partyId }), [thread, contact.partyId]);
   const linkedDeal = allDeals.find((d) => d.id === thread.dealId);
 
   return (
@@ -68,34 +70,7 @@ export function CustomerContextPanel({ thread }: Props) {
       <ScrollArea type="always" className="min-h-0 flex-1" aria-label="Contexto do cliente com rolagem">
         <div className="space-y-5 p-4 text-sm">
           {/* Contact link */}
-          <section>
-            <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <User className="h-3.5 w-3.5" /> Contato vinculado
-            </p>
-            <Select
-              disabled={linkSaving}
-              value={thread.clientId ?? "none"}
-              onValueChange={(v) => void persistLink(() => linkContact(thread.id, v === "none" ? undefined : v))}
-            >
-              <SelectTrigger className="h-8 text-xs" aria-label="Contato vinculado"><SelectValue placeholder="Vincular contato" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">— Não vinculado —</SelectItem>
-                {clients.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {linkedClient && (
-              <div className="mt-2 rounded-md border border-border p-2 text-xs">
-                <p className="font-medium">{linkedClient.name}</p>
-                <p className="text-muted-foreground">{linkedClient.email ?? "—"}</p>
-                <p className="text-muted-foreground">{linkedClient.phone ?? "—"}</p>
-                <Link to={recordHref("/dashboard/contatos", linkedClient.id)} className="mt-1 inline-flex items-center gap-1 text-primary hover:underline">
-                  Abrir ficha do cliente <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </Link>
-              </div>
-            )}
-          </section>
+          <ConversationContactSection conversationId={thread.id} clients={clients} state={contact} />
 
           {/* Deal link */}
           <section>
@@ -130,7 +105,7 @@ export function CustomerContextPanel({ thread }: Props) {
 
           {/* Sofia suggestions */}
           <section>
-            <SofiaSuggestionsPanel thread={thread} />
+            <SofiaSuggestionsPanel thread={linkedThread} />
           </section>
 
           {/* Quick actions */}
@@ -207,7 +182,7 @@ export function CustomerContextPanel({ thread }: Props) {
         </div>
       </ScrollArea>
 
-      <TaskFormDialog open={taskOpen} onOpenChange={setTaskOpen} defaultClientId={thread.clientId} defaultDealId={thread.dealId} />
+      <TaskFormDialog open={taskOpen} onOpenChange={setTaskOpen} defaultClientId={contact.partyId} defaultDealId={thread.dealId} />
     </aside>
   );
 }

@@ -36,7 +36,7 @@ describe('F7-B5: migração 20270101000600 (webhooks de saída)', () => {
     expect([...listed.matchAll(/'([^']+)'/gu)].map((match) => match[1])).toEqual([...WEBHOOK_EVENT_TYPES]);
   });
   it('não cria coluna de segredo, endereço nem conteúdo', () => {
-    expect(up()).not.toMatch(/^\s{4}\w*(secret|url|payload|body|summary|phone|email|cents)\w*\s+(text|jsonb)/gimu);
+    expect(up()).not.toMatch(/^\s+\w*(secret|url|payload|body|summary|phone|email|cents)\w*\s+(text|jsonb)/gimu);
   });
   it('o down recusa fora de transação e com dado, antes de apagar', () => {
     expect(down()).toContain('DZ23_F7_WEBHOOKS_DOWN_NOT_IN_TRANSACTION');

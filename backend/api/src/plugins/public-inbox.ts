@@ -6,6 +6,7 @@ import { deliveryLabel, outboundReason } from '../omnichannel/provider-reasons.j
 import { dueOutboxScopes, OutboxTicker } from '../omnichannel/outbox-ticker.js';
 import { DrizzleDunningRepository } from '../dunning/dunning.repository.js';
 import { dunningOutboundPolicy } from '../dunning/whatsapp-queue.js';
+import type { InboxMessage } from '../inbox/index.js';
 import type { InboxQualitySample, OmnichannelOutboxLeaseStore } from '../omnichannel/index.js';
 import { errorResponse } from '../core/responses.js';
 import { requireInternalNetwork } from '../security/index.js';
@@ -593,7 +594,13 @@ export async function registerPublicInboxRoutes(
   });
   app.get('/api/inbox/conversations', async (request) => {
     const scope = await readable(request);
-    return successResponse((await visibleConversations(request, scope)).conversations.map(viewConversation), request.id);
+    const { conversations } = await visibleConversations(request, scope);
+    // R-F7-55: o que está na fila sem motivo gravado diz o que espera.
+    const waiting = (message: InboxMessage) => message.direction === 'outbound' && message.deliveryStatus === 'queued' && !message.reasonCode;
+    const reasons = await omnichannelRepository.waitingReasons({ scope, now: new Date(), messageIds: conversations.flatMap((item) => item.messages.filter(waiting).map(({ id }: InboxMessage) => id)) });
+    return successResponse(conversations.map((item) => viewConversation({
+      ...item, messages: item.messages.map((message: InboxMessage) => (reasons.has(message.id) ? { ...message, reasonCode: reasons.get(message.id)! } : message)),
+    })), request.id);
   });
   app.post('/api/inbox/conversations/:id/intelligence', mutation, async (request) => {
     const actor = requireAuthentication(request);

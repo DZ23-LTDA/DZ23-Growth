@@ -6,6 +6,7 @@ import { ROUTE_ACCESS_FRAGMENTS } from '../api/src/access-control/route-inventor
 import { auditAreasFor } from '../api/src/audit-trail/audit-visibility.js';
 import { PROVIDER_HEALTH_FACTORIES } from '../api/src/integrations/health/index.js';
 import { OPERATIONS_JOBS, operationsWorkerHealthEntry } from '../api/src/scheduler/operations-jobs.js';
+import { reportsWorkerHealthEntry } from '../api/src/scheduler/reports-jobs.js';
 import { buildTestApp } from './helpers/app.js';
 import { F5_DOWN_GUARD, F5_DOWN_MARKER } from './helpers/f5-down-transacao.js';
 
@@ -74,10 +75,11 @@ describe('junção F5 onda 3: worker de operações', () => {
     expect(OPERATIONS_JOBS.find((job) => job.name === 'reservas-expiradas')!.everyMs).toBe(5 * 60_000);
   });
 
-  it('o script worker:operacoes aponta para o main construído; o cartão rotinas-operacoes vem logo antes do de relatórios (JUNCAO-F6-W4, o último)', () => {
+  it('o script worker:operacoes aponta para o main construído; o cartão rotinas-operacoes vem logo antes do de relatórios (JUNCAO-F6-W4)', () => {
     const scripts = (JSON.parse(read(new URL('../package.json', import.meta.url))) as { scripts: Record<string, string> }).scripts;
     expect(scripts['worker:operacoes']).toBe('node dist/api/src/scheduler/operations.main.js');
-    expect(PROVIDER_HEALTH_FACTORIES.at(-2)).toBe(operationsWorkerHealthEntry);
+    const at = PROVIDER_HEALTH_FACTORIES.indexOf(operationsWorkerHealthEntry);
+    expect(PROVIDER_HEALTH_FACTORIES.slice(at, at + 2)).toEqual([operationsWorkerHealthEntry, reportsWorkerHealthEntry]);
     expect(PROVIDER_HEALTH_FACTORIES.filter((factory) => factory === operationsWorkerHealthEntry)).toHaveLength(1);
   });
 });

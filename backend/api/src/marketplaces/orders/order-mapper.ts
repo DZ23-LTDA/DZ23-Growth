@@ -175,9 +175,9 @@ export function acceptPayers(order: Parameters<typeof checkOrderMoney>[0], known
 /** A loja não disse a tarifa: a venda não muda, mas o pedido mostra, para a conferência do repasse. */
 export const feeNoticeOf = (order: OrderValues): OrderNotice[] => (order.amounts.feeCents === null ? ['TARIFA_NAO_INFORMADA'] : []);
 
-/** Quantidade × preço pela mesma conta de Vendas; `null` = quantidade ou valor fora da faixa. */
+/** Quantidade × preço pela mesma conta de Vendas; `null` = quantidade ou valor fora da faixa (preço negativo é desconto disfarçado de item: Vendas recusa). */
 function lineCents(item: MarketplaceOrderItem): number | null {
-  if (!Number.isSafeInteger(item.qtyMilli) || item.qtyMilli <= 0) return null;
+  if (!Number.isSafeInteger(item.qtyMilli) || item.qtyMilli <= 0 || item.unitPriceCents < 0) return null;
   try {
     return multiplyQuantity(item.unitPriceCents, quantityToDecimalString(item.qtyMilli));
   } catch (error) {

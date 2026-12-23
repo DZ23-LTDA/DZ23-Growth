@@ -199,6 +199,20 @@ describeWithDatabase('F7-B3: identidade delegada no app montado', () => {
     expect((await form('/oauth/token', { grant_type: 'refresh_token', client_id: CIMD, refresh_token: refresh })).json().error).toBe('invalid_grant');
   });
 
+  it.each(['companies', 'tenants'] as const)('FIX-F7-W2: suspensa em %s: o token para na chamada seguinte, e reativar pede nova autorização', async (table) => {
+    const { access_token: token, refresh_token: refresh } = await tokens(ana, {}, B);
+    const setStatus = (value: string) => rows(B, `UPDATE public.${table} SET status = $1 WHERE id = $2`, value, table === 'tenants' ? B.tenantId : B.companyId);
+    expect((await call(token)).status).toBe(200);
+    await setStatus('suspended');
+    try {
+      expect(await call(token)).toMatchObject({ status: 401, code: 'OAUTH_TOKEN_INVALID' });
+    } finally {
+      await setStatus('active');
+    }
+    expect((await call(token)).status).toBe(401);
+    expect((await form('/oauth/token', { grant_type: 'refresh_token', client_id: CIMD, refresh_token: refresh })).json().error).toBe('invalid_grant');
+  });
+
   it('token da empresa A não alcança a B, embora a pessoa seja dona das duas', async () => {
     const { access_token: token } = await tokens(ana);
     const other = await tokens(ana, {}, B);

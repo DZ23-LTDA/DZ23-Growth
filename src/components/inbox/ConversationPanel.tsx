@@ -371,9 +371,15 @@ export function ConversationPanel({ thread }: Props) {
                         "mt-1 text-[10px]",
                         m.author === "agent" ? "text-primary-foreground/70" : "text-muted-foreground",
                       )}>
-                        {fmtTime(m.at)}{m.author === "agent" ? ` · ${deliveryLabel(m.deliveryStatus)}` : ""}
+                        {fmtTime(m.at)}{m.author === "agent" ? ` · ${m.deliveryLabel ?? deliveryLabel(m.deliveryStatus)}` : ""}
                         {m.author === "agent" && m.resendOfMessageId ? " · Reenvio" : ""}
                       </p>
+                      {/* R-F7-55: por que espera ou falhou, e o que fazer. O envio incerto tem o aviso próprio, logo abaixo. */}
+                      {m.author === "agent" && m.reason && (m.deliveryStatus === "queued" || m.deliveryStatus === "failed") && (
+                        <p data-testid={`delivery-reason-${m.id}`} className="mt-2 break-words rounded-md bg-background/90 px-2 py-1.5 text-xs text-foreground">
+                          {m.reason.message} {m.reason.nextStep}
+                        </p>
+                      )}
                       {m.author === "agent" && m.deliveryStatus === "uncertain" && resendOf.has(m.id) && (() => {
                         const resend = resendOf.get(m.id)!;
                         const troubled = resend.deliveryStatus === "failed" || resend.deliveryStatus === "uncertain";
@@ -385,7 +391,7 @@ export function ConversationPanel({ thread }: Props) {
                           >
                             <AlertTriangle className={cn("h-3.5 w-3.5 shrink-0", troubled ? "text-destructive" : "text-amber-600")} aria-hidden="true" />
                             <span>
-                              Envio incerto — reenviada como nova mensagem. <strong>Reenvio: {deliveryLabel(resend.deliveryStatus)}</strong>
+                              Envio incerto — reenviada como nova mensagem. <strong>Reenvio: {resend.deliveryLabel ?? deliveryLabel(resend.deliveryStatus)}</strong>
                               {resend.deliveryStatus === "failed" && <> · O reenvio também falhou — fale com o cliente por outro canal</>}
                               {resend.deliveryStatus === "uncertain" && <> · O reenvio também ficou incerto — confira com o cliente</>}
                             </span>

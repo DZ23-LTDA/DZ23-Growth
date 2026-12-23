@@ -10,7 +10,7 @@ import type { ChannelDeliveryStatus } from '../api/src/omnichannel/index.js';
 const scope = { tenantId: 'tenant-SINTETICO', companyId: 'company-SINTETICO' };
 const now = new Date('2027-01-04T12:00:00Z');
 
-async function outbound(start?: 'uncertain') {
+async function outbound(start?: 'uncertain', recorded = true) {
   const inbox = new InMemoryInboxRepository();
   inbox.queues.push({ ...scope, id: 'fila', name: 'SINTETICO', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
   const repository = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
@@ -20,7 +20,7 @@ async function outbound(start?: 'uncertain') {
   const message = await service.addMessage({ ...actor, conversationId: conversation.id, body: 'SINTETICO', direction: 'outbound', idempotencyKey: 'sintetico-ordem-000001' });
   const outbox = repository.outbox[0]!;
   const correlate = (providerMessageId = 'wamid.ordem') => repository.recordOutboundDispatch({ scope, id: outbox.id, messageId: message.id, channel: 'meta_whatsapp', providerMessageId, status: 'accepted', occurredAt: now });
-  await correlate();
+  if (recorded) await correlate();
   if (start) {
     repository.messages[0]!.deliveryStatus = start;
     inbox.messages[0]!.deliveryStatus = start;
@@ -56,6 +56,14 @@ describe('F7-A2 D-3: ordem dos avisos de entrega', () => {
     const context = await outbound();
     for (let i = 0; i < 3; i += 1) await context.receive('delivered');
     expect(context.repository.deliveryEvents.filter((event) => event.status === 'delivered')).toHaveLength(1);
+  });
+
+  it('FIX-F7-W2: a falha que chega antes de o envio ser gravado mostra o motivo da Meta, não o geral', async () => {
+    const context = await outbound(undefined, false);
+    await context.repository.updateDelivery({ scope, channel: 'meta_whatsapp', providerMessageId: 'wamid.ordem', status: 'failed', occurredAt: now, reasonCode: 'META_131042' });
+    await context.correlate();
+    expect(context.inbox.messages[0]).toMatchObject({ deliveryStatus: 'failed', reasonCode: 'WHATSAPP_PAYMENT_METHOD_REQUIRED' });
+    expect(context.inbox.audit.at(-1)).toMatchObject({ action: 'channel.message.failed', metadata: { reasonCode: 'META_131042' } });
   });
 
   it('gravar o envio de novo, com o mesmo id, não rebaixa o que já chegou', async () => {

@@ -16,6 +16,9 @@ type CanonicalMessage = {
   mediaAssetId?: string;
   /** F0-D8d: reenvio manual da mensagem original com este id. */
   resendOfMessageId?: string;
+  /** R-F7-55: situação e motivo em linguagem simples, escritos pelo servidor. */
+  deliveryLabel?: string;
+  reason?: { code: string; message: string; nextStep: string };
 };
 type CanonicalConversation = {
   id: string;
@@ -72,6 +75,15 @@ export type InboxQuality = {
   volume: number; resolved: number; firstResponseAverageMinutes?: number; resolutionAverageMinutes?: number;
   slaBreaches: number; reopened: number; transferred: number; csatAverage?: number; nps?: number;
 };
+/** R-F7-55: o contato da conversa e o cadastro ligado a ele, com o acesso de quem pede (painel do cliente, F7-B2). */
+export type InboxContactStatus = "automatico" | "confirmado" | "sugerido" | "ambiguo" | "recusado" | "sem_vinculo";
+export type InboxContact = { restricted: true } | {
+  restricted: false; id: string; displayName: string; status: InboxContactStatus;
+  party: { partyId: string; name: string | null; state: "ativo" | "arquivado" | "anonimizado" | "excluido" } | null;
+  suggestions: Array<{ partyId: string; name: string; documentMasked: string | null; match: "exato" | "nono_digito" }>;
+};
+export type InboxContactPanel = { contact: InboxContact | null; canEditContact: boolean };
+const contactPath = (conversationId: string, action: string) => `/api/inbox/v2/conversations/${encodeURIComponent(conversationId)}/${action}${companyQuery()}`;
 const companyQuery = () => {
   const companyId = useAuthStore.getState().selectedCompanyId;
   if (!companyId) throw new Error("INBOX_COMPANY_REQUIRED");
@@ -104,6 +116,11 @@ const priorityToUi = (value: CanonicalConversation["priority"]): InboxThread["pr
   value === "urgent" || value === "high" ? "Alta" : value === "normal" ? "Média" : "Baixa";
 const priorityFromUi = (value: InboxThread["priority"]): CanonicalConversation["priority"] =>
   value === "Alta" ? "high" : value === "Média" ? "normal" : "low";
+/** R-F7-55: só a mensagem que sai tem situação de entrega para explicar. */
+const deliveryText = (value: CanonicalMessage): Pick<InboxMessage, "deliveryLabel" | "reason"> => ({
+  ...(value.direction === "outbound" && value.deliveryLabel ? { deliveryLabel: value.deliveryLabel } : {}),
+  ...(value.direction === "outbound" && value.reason ? { reason: value.reason } : {}),
+});
 const message = (value: CanonicalMessage): InboxMessage => ({
   id: value.id,
   author:
@@ -119,6 +136,7 @@ const message = (value: CanonicalMessage): InboxMessage => ({
   ...(value.resendOfMessageId ? { resendOfMessageId: value.resendOfMessageId } : {}),
   // F0-D8e: o anexo guardado acompanha a mensagem (não some ao recarregar a conversa).
   ...(value.mediaAssetId ? { mediaAssetId: value.mediaAssetId } : {}),
+  ...deliveryText(value),
 });
 const thread = (value: CanonicalConversation): InboxThread => ({
   id: value.id,
@@ -149,6 +167,17 @@ const thread = (value: CanonicalConversation): InboxThread => ({
 });
 
 export const InboxApiClient = {
+  async contactPanel(conversationId: string): Promise<InboxContactPanel> {
+    const { contact, canEditContact } = (await api.get<Envelope<InboxContactPanel>>(contactPath(conversationId, "panel"), options)).data;
+    return { contact, canEditContact };
+  },
+  /** `confirm` aceita uma das sugestões; `link` liga qualquer cadastro que a pessoa pode ver. */
+  async setContact(conversationId: string, action: "confirm" | "link", partyId: string): Promise<InboxContact> {
+    return (await api.post<Envelope<{ contact: InboxContact }>>(contactPath(conversationId, `contact/${action}`), { partyId }, options)).data.contact;
+  },
+  async refuseContact(conversationId: string): Promise<InboxContact> {
+    return (await api.post<Envelope<{ contact: InboxContact }>>(contactPath(conversationId, "contact/refuse"), {}, options)).data.contact;
+  },
   async listThreads() {
     return (
       await api.get<Envelope<CanonicalConversation[]>>(

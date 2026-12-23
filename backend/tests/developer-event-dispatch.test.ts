@@ -6,8 +6,13 @@ import { InMemoryWebhookDeliveryRepository, registeredWebhook } from '../api/src
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
+import type * as Undici from 'undici';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
 import type { JwtClaimsPayload } from '../api/src/security/index.js';
+
+// A saída de verdade é a do undici, com o endereço conferido fixado na conexão: é ela que o teste troca, nunca o fetch global.
+const outgoing = vi.hoisted(() => ({ fetch: vi.fn() }));
+vi.mock('undici', async (original) => ({ ...await original<typeof Undici>(), fetch: outgoing.fetch }));
 
 const secret = 'placeholder-jwt-secret-at-least-32-chars';
 const issuer = 'dz23-auth-test';
@@ -23,8 +28,10 @@ describe('developer event dispatcher', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('dispatches only matching webhooks from the authenticated company and never exposes the secret', async () => {
-    const fetcher = vi.fn(async () => new Response('{"accepted":true}', { status: 202 }));
-    vi.stubGlobal('fetch', fetcher);
+    const fetcher = outgoing.fetch.mockImplementation(async () => new Response('{"accepted":true}', { status: 202 }));
+    // FIX-F7-W2: quem troca o fetch global (instrumentação, por exemplo) não tira do envio o endereço fixado.
+    const globalFetch = vi.fn(async () => new Response('{}', { status: 500 }));
+    vi.stubGlobal('fetch', globalFetch);
     const context = await buildTestApp({}, { billing: cobrancaComPlano('business') });
     const records: Array<Record<string, unknown>> = [];
     context.app.workspaceRecords.create = vi.fn(async (input) => {
@@ -63,6 +70,8 @@ describe('developer event dispatcher', () => {
     expect(dispatched.statusCode, dispatched.body).toBe(200);
     expect(dispatched.json()).toMatchObject({ success: true, data: { matched: 1, deliveries: [expect.objectContaining({ ok: true, status: 202, attempts: 1 })] } });
     expect(fetcher).toHaveBeenCalledOnce();
+    expect(globalFetch).not.toHaveBeenCalled();
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual', dispatcher: expect.anything() });
     expect(logs.json()).toMatchObject({ success: true, data: [expect.objectContaining({ type: 'webhook', status: 202, environment: 'sandbox' })] });
     expect(cleared.json()).toMatchObject({ success: true, data: { deleted: 1 } });
     expect(afterClear.json()).toMatchObject({ success: true, data: [] });

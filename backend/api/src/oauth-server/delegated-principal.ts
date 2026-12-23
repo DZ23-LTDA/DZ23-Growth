@@ -70,7 +70,7 @@ export interface DelegatedPrincipal {
 
 export interface DelegatedPrincipalDependencies {
   oauth: Pick<OAuthService, 'introspect'>;
-  repository: Pick<OAuthRepository, 'withFamily'>;
+  repository: Pick<OAuthRepository, 'withFamily' | 'scopeActive'>;
   users: Pick<UsersService, 'validateUserActive'>;
   membership: Pick<MembershipService, 'resolveMembership'>;
   access: Pick<AccessService, 'effectiveFor'>;
@@ -131,11 +131,12 @@ export class DelegatedPrincipalService {
     const tenantContext = createTenantContext({
       identity: { tenantId, actorId: userId, companyId }, scope: 'actor', source: 'authenticated_actor', policy: { allowedCompanyIds: [companyId] },
     });
-    const [user, membership] = await Promise.all([
+    const [user, membership, scopeInUse] = await Promise.all([
       this.deps.users.validateUserActive({ userId, tokenUserId: userId }),
       this.deps.membership.resolveMembership(tenantContext, { actorId: userId, tenantId, companyId }),
+      this.deps.repository.scopeActive(token),
     ]);
-    if (!membership.success) {
+    if (!membership.success || !scopeInUse) {
       await this.dropAbsent(token);
       return null;
     }
@@ -157,7 +158,7 @@ export class DelegatedPrincipalService {
     };
   }
 
-  /** Confere de novo com a autorização travada: só derruba se a pessoa saiu mesmo. */
+  /** Confere de novo com a autorização travada: só derruba se a pessoa saiu mesmo, ou se a conta ou a empresa foi suspensa. */
   private async dropAbsent(token: ActiveToken): Promise<void> {
     await this.deps.repository.withFamily(token, token.grantId, async (family) => {
       if (family.grant.revokedAt || await family.personActive()) return;

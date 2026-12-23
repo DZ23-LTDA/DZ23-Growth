@@ -144,12 +144,12 @@ export class InMemoryOrdersRepository implements OrdersRepository<unknown> {
     return true;
   }
 
-  async mappings(_tx: unknown, _scope: MarketplaceScope, storeId: string, keys?: readonly string[]): Promise<MappingRecord[]> {
-    return [...this.mappingRows.values()].filter((row) => row.storeId === storeId && (!keys || keys.includes(row.matchKey)));
+  async mappings(_tx: unknown, scope: MarketplaceScope, storeId: string, keys?: readonly string[]): Promise<MappingRecord[]> {
+    return [...this.mappingRows].filter(([key, row]) => key === `${keyOf(scope)}|${storeId}|${row.matchKey}` && (!keys || keys.includes(row.matchKey))).map(([, row]) => row);
   }
 
-  async saveMapping(_tx: unknown, _scope: MarketplaceScope, storeId: string, input: { matchKey: string; itemId: string; variantId: string | null }, actorId: string, now: Date): Promise<MappingRecord> {
-    const key = `${storeId}|${input.matchKey}`;
+  async saveMapping(_tx: unknown, scope: MarketplaceScope, storeId: string, input: { matchKey: string; itemId: string; variantId: string | null }, actorId: string, now: Date): Promise<MappingRecord> {
+    const key = `${keyOf(scope)}|${storeId}|${input.matchKey}`;
     const row = { id: this.mappingRows.get(key)?.id ?? randomUUID(), storeId, ...input, updatedAt: now, updatedBy: actorId };
     this.mappingRows.set(key, row);
     return row;

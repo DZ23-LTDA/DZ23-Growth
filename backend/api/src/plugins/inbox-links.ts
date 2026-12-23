@@ -132,7 +132,7 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
         store, links, keySecret, ...now, titles: dependencies.titles ?? titlesOf(app), sales: sales.store.repository, invoices: fiscal.parts.backend,
         crm: new CrmService<unknown>({ ...crm, quotes: salesQuoteGateway(new SalesService(sales), sales.store.repository) }), charges: new ChargesService<unknown>(chargeOptions),
       }),
-      conversations: dependencies.conversations ?? new PostgresConversationListRepository(app.database),
+      conversations: dependencies.conversations ?? new PostgresConversationListRepository(app.database, dependencies.now),
     };
   }
 

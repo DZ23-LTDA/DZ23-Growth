@@ -9,6 +9,8 @@ import { PROVIDER_HEALTH_FACTORIES } from '../api/src/integrations/health/index.
 import { ShiftError, ShiftService, inMemoryShiftBackend, translateShiftError } from '../api/src/pos/shifts/index.js';
 import { TefService, TefSimulatorAdapter, inMemoryTefBackend, tefHealthEntry } from '../api/src/pos/tef/index.js';
 import { TerminalError, TerminalService, inMemoryTerminalBackend, translateTerminalError } from '../api/src/pos/terminals/index.js';
+import { operationsWorkerHealthEntry } from '../api/src/scheduler/operations-jobs.js';
+import { reportsWorkerHealthEntry } from '../api/src/scheduler/reports-jobs.js';
 import { startTefSimulator } from '../scripts/simuladores/tef-simulador.js';
 import { buildTestApp } from './helpers/app.js';
 import { validEnv } from './helpers/env.js';
@@ -96,7 +98,9 @@ describe('junção F5 onda 2: maquininha (TEF) no ambiente, na saúde e nos exem
   });
 
   it('o cartão da maquininha vem logo antes do cartão das rotinas de operações (junção O3; JUNCAO-F6-W4: depois dele só o das rotinas de relatórios)', () => {
-    expect(PROVIDER_HEALTH_FACTORIES.at(-3)).toBe(tefHealthEntry);
+    // FIX-F7-W2: por posição relativa; cartão novo no fim não quebra, cartão entre os três quebra.
+    const at = PROVIDER_HEALTH_FACTORIES.indexOf(tefHealthEntry);
+    expect(PROVIDER_HEALTH_FACTORIES.slice(at, at + 3)).toEqual([tefHealthEntry, operationsWorkerHealthEntry, reportsWorkerHealthEntry]);
     expect(PROVIDER_HEALTH_FACTORIES.filter((factory) => factory === tefHealthEntry)).toHaveLength(1);
   });
 

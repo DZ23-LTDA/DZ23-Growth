@@ -187,6 +187,11 @@ export interface OmnichannelRepository extends OutboundMessageEnqueuer {
   checkOutboundPolicy(input: { scope: InboxScope; messageId: string }): Promise<SendDecision>;
   /** F7-B1: o motivo público de não ter saído. Só enquanto a mensagem não tem o id do provedor. */
   recordOutboundReason(input: { scope: InboxScope; messageId: string; reasonCode: string }): Promise<void>;
+  /**
+   * O que cada mensagem na fila espera (R-F7-55), pelas regras de quem tira da fila: limite do canal, a anterior da conversa, nova
+   * tentativa marcada ou só a vez. Mensagem fora da fila, ou de outra empresa, não aparece no resultado.
+   */
+  waitingReasons(input: { scope: InboxScope; messageIds: readonly string[]; now: Date }): Promise<Map<string, string>>;
   recordOutboundDispatch(input: {
     scope: InboxScope;
     id: string;

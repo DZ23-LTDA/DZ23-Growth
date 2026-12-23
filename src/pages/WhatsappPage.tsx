@@ -1069,8 +1069,9 @@ function TestMessageModal({
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<Awaited<ReturnType<typeof sendTestMessage>>["notice"] | null>(null);
+  const close = () => { setNotice(null); onClose(); };
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) { setNotice(null); onClose(); } }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!o) close(); }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Enviar mensagem de teste</DialogTitle>
@@ -1086,7 +1087,7 @@ function TestMessageModal({
           <p role={notice?.tone === "error" ? "alert" : "status"} className="text-sm text-foreground">{notice?.text}</p>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancelar</Button>
+          <Button variant="outline" onClick={close}>Cancelar</Button>
           <Button disabled={sending} onClick={async () => {
             if (!to.trim() || !body.trim()) return toast.error("Preencha destino e mensagem");
             setSending(true);

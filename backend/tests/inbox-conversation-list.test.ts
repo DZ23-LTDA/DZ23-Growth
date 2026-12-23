@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { decodeListCursor, encodeListCursor, firstResponseDueAt, isLate } from '../api/src/inbox/links/conversation-list.repository.js';
+import { PostgresConversationListRepository, decodeListCursor, encodeListCursor, firstResponseDueAt, isLate } from '../api/src/inbox/links/conversation-list.repository.js';
 
 import type { ConversationListFilter } from '../api/src/inbox/links/conversation-list.repository.js';
 
@@ -57,5 +57,18 @@ describe('F7-B2 (R-F7-22): tempo de primeira resposta da fila', () => {
   it('atraso: vazio sem prazo; conta até a resposta, ou até agora', () => {
     const [before, limit, after] = ['2026-12-14T13:59:00.000Z', '2026-12-14T14:00:00.000Z', '2026-12-14T14:01:00.000Z'].map((value) => new Date(value)) as [Date, Date, Date];
     expect([isLate(null, null, after), isLate(limit, null, before), isLate(limit, null, after), isLate(limit, before, after), isLate(limit, after, after)]).toEqual([null, false, true, false, true]);
+  });
+});
+
+describe('FIX-F7-W2: relógio da lista', () => {
+  it('o atraso é medido no relógio recebido, não no do processo', async () => {
+    const row = {
+      id: 'c-1', customer_name: 'Cliente SINTETICO', channel: 'web_chat', status: 'open', priority: 'normal', queue_id: 'q-1', assignee_actor_id: null, version: 1, unread_count: 0,
+      created_at: '2020-01-01T10:00:00.000Z', first_response_due_at: '2020-01-01T12:00:00.000Z', first_responded_at: null, resolution_due_at: null, resolved_at: null, as_of: '', at: '2020-01-01 10:00:00+00',
+    };
+    const database = { withTenantScope: async (_scope: unknown, work: (tx: unknown) => Promise<unknown>) => work({ execute: async () => ({ rows: [row] }) }) } as never;
+    const late = async (now: string) => (await new PostgresConversationListRepository(database, () => new Date(now)).page({ tenantId: 't', companyId: 'c' }, { filter: {}, limit: 10 })).items[0]!.firstResponseLate;
+    expect(await late('2020-01-01T11:59:59.000Z')).toBe(false);
+    expect(await late('2020-01-01T12:00:01.000Z')).toBe(true);
   });
 });

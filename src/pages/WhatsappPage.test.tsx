@@ -125,6 +125,27 @@ describe("WhatsappPage backend-backed controls", () => {
     expect(screen.queryByText(/CODIGO_INTERNO/)).not.toBeInTheDocument();
   });
 
+  it("fechar o teste pelo Cancelar não deixa o resultado velho para a próxima vez (FIX-F7-W2)", async () => {
+    vi.mocked(sendTestMessage).mockResolvedValue({ ok: false, provider: "meta_whatsapp", status: "failed", at: "", notice: { tone: "error", text: "Resultado antigo SINTETICO" } } as Awaited<ReturnType<typeof sendTestMessage>>);
+    const user = userEvent.setup();
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+    await screen.findByText(/linha pareada/i);
+    const open = async () => {
+      await user.click(document.querySelector<HTMLElement>('[aria-haspopup="menu"]')!);
+      await user.click(await screen.findByRole("menuitem", { name: "Enviar teste" }));
+      return screen.findByRole("dialog", { name: "Enviar mensagem de teste" });
+    };
+    const first = await open();
+    await user.type(within(first).getByPlaceholderText("Telefone destino"), "+5511999999999");
+    await user.type(within(first).getByPlaceholderText("Mensagem"), "Teste");
+    await user.click(within(first).getByRole("button", { name: "Enviar" }));
+    await within(first).findByText("Resultado antigo SINTETICO");
+    await user.click(within(first).getByRole("button", { name: "Cancelar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const second = await open();
+    expect(within(second).queryByText("Resultado antigo SINTETICO")).toBeNull();
+  });
+
   it("shows the real Evolution destination number returned by the provider", async () => {
     render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
 

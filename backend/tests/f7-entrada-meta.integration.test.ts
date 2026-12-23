@@ -182,6 +182,22 @@ describeWithDatabase('F7-A2: entrada e retornos da Meta no banco real', () => {
     }
   });
 
+  it('FIX-F7-W2: a falha que chega antes de o envio ser gravado guarda o motivo da Meta, só na empresa dela', async () => {
+    const [sent, other] = [await outbound(a), await outbound(b)];
+    const id = next('wamid.falha-antes');
+    await Promise.all([1, 2].map(() => post(a, { statuses: [status(id, 'failed', { errors: [{ code: 131042, title: 'texto cru' }] })] })));
+    await correlate(a, sent, id);
+    await correlate(b, other, id);
+    const shown = (scope: Scope, message: string) => rows(scope, 'SELECT delivery_status, reason_code FROM inbox_messages WHERE id = $1', message);
+    expect(await shown(a, sent.message.id)).toEqual([{ delivery_status: 'failed', reason_code: 'WHATSAPP_PAYMENT_METHOD_REQUIRED' }]);
+    expect(await shown(b, other.message.id)).toEqual([{ delivery_status: 'accepted', reason_code: null }]);
+    const audits = await rows(a, "SELECT metadata FROM inbox_audit_events WHERE conversation_id = $1 AND action = 'channel.message.failed'", sent.conversation.id);
+    expect(audits).toEqual([{ metadata: expect.objectContaining({ reasonCode: 'META_131042' }) }]);
+    // A entrega que chega depois da falha guardada continua valendo mais.
+    await post(a, { statuses: [status(id, 'delivered')] });
+    expect(await shown(a, sent.message.id)).toEqual([{ delivery_status: 'delivered', reason_code: null }]);
+  });
+
   it('envio incerto é resolvido pela chave devolvida no aviso; a linha conclui e nada é reenviado', async () => {
     const sent = await outbound(a);
     const id = next('wamid.incerto');

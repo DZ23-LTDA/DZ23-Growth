@@ -201,9 +201,10 @@ describe('junção F5 onda 5: contrato OpenAPI guardado', () => {
   });
 
   // O artefato OpenAPI não publica a lista de origens (o filtro `origin` é descrito em texto); o contrato que vale é o esquema
-  // do filtro (zod sobre FINANCE_ORIGINS): `compra` é a última origem e o filtro a aceita; origem desconhecida continua recusada.
-  it('C4: a origem `compra` é a última das origens e o filtro `origin` de GET /api/finance/titles a aceita', () => {
-    expect(FINANCE_ORIGINS.at(-1)).toBe('compra');
+  // do filtro (zod sobre FINANCE_ORIGINS): `compra` vem logo depois das origens do fiscal e o filtro a aceita; origem desconhecida continua recusada.
+  it('C4: a origem `compra` vem logo depois das do fiscal e o filtro `origin` de GET /api/finance/titles a aceita', () => {
+    const at = FINANCE_ORIGINS.indexOf('compra');
+    expect(FINANCE_ORIGINS.slice(at - 1, at + 1)).toEqual(['nota_recebida', 'compra']);
     expect(PURCHASE_FINANCE_ORIGINS).toEqual(['compra']);
     expect(listQuery.safeParse({ origin: 'compra' }).success).toBe(true);
     expect(listQuery.safeParse({ origin: 'compras' }).success).toBe(false);

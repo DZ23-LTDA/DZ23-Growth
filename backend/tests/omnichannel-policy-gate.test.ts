@@ -41,7 +41,7 @@ async function fixture(startsAt = '2027-01-05T11:59:00Z') {
   const contactOf = (conversationId: string) => repository.conversations.find((item) => item.id === conversationId)!.contactId;
   const shown = (id: string) => inbox.messages.find((item) => item.id === id)!;
   const row = (messageId: string) => repository.outbox.find((item) => item.messageId === messageId)!;
-  return { inbox, repository, service, send, providers, worker, conversation, receive, write, contactOf, shown, row, at: (value: string) => { clock = new Date(value); }, later: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
+  return { inbox, repository, service, send, providers, worker, conversation, receive, write, contactOf, shown, row, now: () => clock, at: (value: string) => { clock = new Date(value); }, later: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
 const TEMPLATE = { name: 'aviso_pagamento', language: 'pt_BR', category: 'utilidade' as const, bodyText: 'Oi {{1}}, vence em {{2}}.', variables: ['1', '2'], supported: true, status: 'APPROVED' };
 
@@ -182,6 +182,26 @@ describe('F7-B1: ordem por conversa e limite do provedor', () => {
     await f.worker.runOnce(scope);
     expect(f.send.mock.calls.map(([input]) => input.body).sort()).toEqual(['dois', 'um', 'um']);
     expect(f.shown(one.id).reasonCode).toBeUndefined();
+  });
+
+  it('FIX-F7-W2 (R-F7-55): cada mensagem na fila diz o que espera: a da frente, o limite do canal, nova tentativa ou a vez', async () => {
+    const f = await fixture();
+    const [first, second] = [await f.conversation(), await f.conversation('5511987650000')];
+    await f.receive('2027-01-05T11:00:00Z');
+    await f.receive('2027-01-05T11:00:00Z', '5511987650000');
+    const [one, two, other] = [await f.write(first.id, { body: 'um' }), await f.write(first.id, { body: 'dois' }), await f.write(second.id, { body: 'outra' })];
+    const ids = [one.id, two.id, other.id];
+    const reasons = async (target = scope) => { const found = await f.repository.waitingReasons({ scope: target, messageIds: ids, now: f.now() }); return ids.map((id) => found.get(id)); };
+    expect(await reasons()).toEqual(['MESSAGE_WAITING_TURN', 'MESSAGE_WAITING_PREVIOUS', 'MESSAGE_WAITING_TURN']);
+    expect(await reasons({ ...scope, companyId: 'empresa-b' })).toEqual([undefined, undefined, undefined]);
+    f.send.mockRejectedValueOnce(Object.assign(new Error('fora'), { code: 'CHANNEL_SEND_NOT_ATTEMPTED', dispatchOutcome: 'not_attempted' }));
+    await f.worker.runOnce(scope);
+    expect(await reasons()).toEqual(['MESSAGE_RETRY_SCHEDULED', 'MESSAGE_WAITING_PREVIOUS', undefined]);
+    f.later(5_000);
+    f.send.mockRejectedValueOnce(limit('130429'));
+    await f.worker.runOnce(scope);
+    expect(await reasons()).toEqual(['WHATSAPP_RATE_LIMITED', 'WHATSAPP_RATE_LIMITED', undefined]);
+    for (const code of ['MESSAGE_WAITING_TURN', 'MESSAGE_WAITING_PREVIOUS', 'MESSAGE_RETRY_SCHEDULED']) expect(outboundReason(code)).toMatchObject({ code });
   });
 
   it('131056: só aquela conversa espera', async () => {

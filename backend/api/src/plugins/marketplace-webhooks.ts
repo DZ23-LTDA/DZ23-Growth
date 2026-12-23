@@ -21,6 +21,8 @@ import type { MarketplaceNotificationSignal, MarketplaceProvider } from '../mark
 import type { MarketplaceScope, StoreRecord } from '../marketplaces/orders/orders.repository.js';
 
 export const MARKETPLACE_WEBHOOK_MAX_BYTES = 256 * 1024;
+/** Teto por endereço de rede. Folgado: a loja avisa por todas as empresas a partir de poucos endereços; o pedido barrado volta na busca periódica. */
+export const MARKETPLACE_WEBHOOK_IP_MAX_PER_MINUTE = 3_000;
 
 export interface MarketplaceWebhookDependencies {
   /** `null` também para a loja nunca ligada. */
@@ -53,6 +55,9 @@ export async function registerMarketplaceWebhookRoutes(app: FastifyInstance, dep
   const deps = dependencies ?? defaults(app);
   const refuse = (request: FastifyRequest, reply: FastifyReply, status: number, code: string, message: string) => reply.code(status).send(errorResponse({ code, message, requestId: request.id }));
 
+  // O limite da rota é por loja; sem este, trocar o código da loja a cada pedido abria um limite novo e uma leitura no banco.
+  const ipCap = app.createRateLimit({ max: MARKETPLACE_WEBHOOK_IP_MAX_PER_MINUTE, timeWindow: '1 minute', keyGenerator: (request: FastifyRequest) => `marketplace-webhook-ip:${request.ip}` });
+
   // Corpo cru só neste contexto: a assinatura é sobre os bytes recebidos.
   await app.register(async (scoped) => {
     scoped.removeAllContentTypeParsers();
@@ -60,6 +65,12 @@ export async function registerMarketplaceWebhookRoutes(app: FastifyInstance, dep
 
     scoped.post('/api/webhooks/marketplaces/:storeId', {
       schema, bodyLimit: MARKETPLACE_WEBHOOK_MAX_BYTES,
+      onRequest: async (request, reply) => {
+        const limit = await ipCap(request);
+        if (limit.isAllowed || !limit.isExceeded) return;
+        reply.header('retry-after', limit.ttlInSeconds);
+        throw Object.assign(new Error('Muitos avisos deste endereço. Espere um pouco e tente de novo.'), { statusCode: 429 });
+      },
       config: { rateLimit: { max: 600, timeWindow: '1 minute', keyGenerator: (request: FastifyRequest) => `marketplace-webhook:${(request.params as { storeId?: string }).storeId ?? ''}` } },
     }, async (request, reply) => {
       const notFound = () => refuse(request, reply, 404, 'ROUTE_NOT_FOUND', 'Rota não encontrada.');

@@ -178,6 +178,40 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
     await expect(exchange(pending)).rejects.toMatchObject({ error: 'invalid_grant' });
   });
 
+  it.each(['companies', 'tenants'] as const)('FIX-F7-W2: suspensa em %s: não renova, não troca, e reativar não ressuscita; teste e atraso de pagamento continuam', async (table) => {
+    const own = { tenantId: randomUUID(), companyId: randomUUID() };
+    await admin.query("INSERT INTO public.tenants (id, slug, name, status) VALUES ($1, $2, 'Conta SINTETICA', 'active')", [own.tenantId, `f7w2-${own.tenantId}`]);
+    await admin.query("INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa SINTETICA', 'active')", [own.companyId, own.tenantId, `f7w2-${own.companyId}`]);
+    await member(own, 'pessoa-1');
+    const setStatus = (status: string) => admin.query(`UPDATE public.${table} SET status = $1 WHERE id = $2`, [status, table === 'tenants' ? own.tenantId : own.companyId]);
+    const code = async () => {
+      const { requestHash } = await service.startAuthorization(params, own);
+      const { redirectTo } = await service.approve({ ...own, params, userId: 'pessoa-1', requestHash, requestId: 'req' });
+      return new URL(redirectTo).searchParams.get('code')!;
+    };
+    try {
+      let tokens = await exchange(await code());
+      const pending = await code();
+      for (const status of table === 'tenants' ? ['trial', 'past_due', 'active'] : ['active']) {
+        await setStatus(status);
+        tokens = await refresh(tokens.refresh_token!);
+      }
+      await setStatus('suspended');
+      await expect(refresh(tokens.refresh_token!)).rejects.toMatchObject({ error: 'invalid_grant' });
+      await expect(exchange(pending)).rejects.toMatchObject({ error: 'invalid_grant' });
+      await setStatus('active');
+      await expect(refresh(tokens.refresh_token!)).rejects.toMatchObject({ error: 'invalid_grant' });
+      await expect(exchange(pending)).rejects.toMatchObject({ error: 'invalid_grant' });
+    } finally {
+      await admin.query('BEGIN');
+      await admin.query('ALTER TABLE public.oauth_audit_events DISABLE TRIGGER USER');
+      for (const name of [...TABLES, 'company_memberships', 'tenant_memberships', 'companies']) await admin.query(`DELETE FROM public.${name} WHERE tenant_id = $1`, [own.tenantId]);
+      await admin.query('ALTER TABLE public.oauth_audit_events ENABLE TRIGGER USER');
+      await admin.query('DELETE FROM public.tenants WHERE id = $1', [own.tenantId]);
+      await admin.query('COMMIT');
+    }
+  });
+
   it('FIX-F7-W1: o servidor que renova está 2 s atrasado do que trocou o código: a renovação funciona', async () => {
     const tokens = await exchange(await authorize());
     const late = new OAuthService({

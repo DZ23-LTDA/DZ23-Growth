@@ -544,6 +544,51 @@ describe('F7-B4: comprador', () => {
   });
 });
 
+describe('FIX-F7-W2: o repositório em memória separa as empresas como o banco', () => {
+  it('a ligação de anúncio de uma empresa não aparece para outra, nem com o código da loja', async () => {
+    const orders = new InMemoryOrdersRepository();
+    const mine = { tenantId: 't-SINTETICO', companyId: 'empresa-1' };
+    const input = { matchKey: 'sku:A', itemId: randomUUID(), variantId: null };
+    await orders.saveMapping(undefined, mine, 'loja-1', input, 'ana', new Date(0));
+    expect(await orders.mappings(undefined, mine, 'loja-1')).toHaveLength(1);
+    expect(await orders.mappings(undefined, { ...mine, companyId: 'empresa-2' }, 'loja-1')).toEqual([]);
+  });
+});
+
+describe('FIX-F7-W2: a loja nega um pedido (403) e o resto da loja segue', () => {
+  const denied = () => new MarketplaceError('rejected', 'MARKETPLACE_PERMISSION_DENIED');
+
+  it('um pedido negado espera e aparece sozinho; os outros viram venda na mesma rodada, e a conexão não para', async () => {
+    let refused = '';
+    const h = await ready({ change: (order) => { if (order.externalId === refused) throw denied(); return order; } });
+    refused = h.place().id;
+    const others = [h.place().id, h.place().id];
+    for (const id of [refused, ...others]) { h.remote.pay(id); h.remote.notify(id); }
+    await h.deliver();
+    expect(await h.run()).toEqual({ processed: 2, failed: 1 });
+    expect(await h.saleList()).toHaveLength(2);
+    expect((await h.orders.storeById(undefined, scope, h.storeId))!.pausedUntil).toBeNull();
+    for (let round = 0; round < 8; round += 1) await h.run(6 * 3_600_000);
+    expect(await h.find(refused)).toMatchObject({ state: 'precisa_atencao', attentionCode: 'LOJA_SEM_RESPOSTA', attentionDetail: { motivo: 'MARKETPLACE_PERMISSION_DENIED' } });
+    // Um pedido novo continua entrando.
+    const fresh = h.place().id;
+    h.remote.pay(fresh);
+    await h.notifyAndRun(fresh);
+    expect(await h.find(fresh)).toMatchObject({ state: 'importado' });
+  });
+
+  it('três negados seguidos: é a permissão da conexão, e a loja espera 15 minutos', async () => {
+    let reads = 0;
+    const h = await ready({ change: () => { reads += 1; throw denied(); } });
+    for (const { id } of Array.from({ length: 5 }, () => h.place())) { h.remote.pay(id); h.remote.notify(id); }
+    await h.deliver();
+    await h.run();
+    expect(reads).toBe(3);
+    const store = (await h.orders.storeById(undefined, scope, h.storeId))!;
+    expect(store).toMatchObject({ lastErrorCode: 'MARKETPLACE_PERMISSION_DENIED', pausedUntil: new Date(h.now().getTime() + 15 * 60_000) });
+  });
+});
+
 describe('F7-B4: queda, limite e token', () => {
   it('limite: espera o que a loja pediu, retoma sem perder nem repetir, e não trava', async () => {
     const h = await ready();

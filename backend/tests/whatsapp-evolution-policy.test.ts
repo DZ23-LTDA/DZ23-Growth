@@ -11,8 +11,9 @@ import { cobrancaComPlano } from './helpers/entitlements.js';
 const scope = { tenantId: 'tenant_1', companyId: 'company-1' };
 const selection = (policy: 'desligado' | 'existentes' | 'permitido', existing: boolean | (() => Promise<boolean>)) =>
   new WhatsAppChannelSelection({ evolutionPolicy: policy, isExistingEvolution: typeof existing === 'function' ? existing : async () => existing, isMetaConnected: async () => false });
-const token = () => new SignJWT({ tenantId: 'tenant_1', role: 'platform_owner', allowedRoles: ['platform_owner'], allowedCompanyIds: [{ companyId: 'company-1', tenantId: 'tenant_1' }], isPlatformActor: true })
-  .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject('platform_owner-1').setIssuedAt().setExpirationTime('1h')
+// A pessoa dona da própria empresa, nunca a equipe da plataforma: é ela quem liga o canal (R-F7-01).
+const token = () => new SignJWT({ tenantId: 'tenant_1', role: 'tenant_owner', allowedRoles: ['tenant_owner'], allowedCompanyIds: [{ companyId: 'company-1', tenantId: 'tenant_1' }] })
+  .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject('tenant_owner-1').setIssuedAt().setExpirationTime('1h')
   .sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });

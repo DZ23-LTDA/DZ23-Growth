@@ -12,7 +12,8 @@
 npm run release:validate
 ```
 
-3. Deploy API and frontend in Coolify.
+3. Deploy API and frontend in Coolify. Suba também os processos em segundo plano: veja
+   [Processo de integrações](#processo-de-integrações-lojas-e-webhooks-f7).
 4. Confirm SSL is still owned by the intended proxy and not by a competing
    native Nginx/Certbot service. Use `backend/docs/ssl-oci-letsencrypt-runbook.md`.
 5. Validate:
@@ -151,6 +152,36 @@ npm run go-live:validate
 Set `GO_LIVE_SMOKE_CHECKOUT=true` only when this run is allowed to create a real
 Stripe Checkout Session. The command prints only whether sensitive envs are set,
 never their values.
+
+### Processo de integrações: lojas e webhooks (F7)
+
+Sem este processo os pedidos das lojas não viram venda e os webhooks não são entregues. A API não faz esse trabalho.
+
+1. Crie um processo com a mesma imagem e a mesma versão da API, sem porta pública. Comando, a partir da raiz do repositório
+   (dentro do contêiner do backend, `npm run worker:integracoes`):
+
+```bash
+npm --prefix backend run worker:integracoes
+```
+
+2. Use as mesmas variáveis da API. Confira em especial:
+
+| Variável | Para quê |
+| --- | --- |
+| `DATABASE_SCHEDULER_URL` | Papel do agendador, que lista as empresas. Sem ela o processo não atende ninguém |
+| `JWT_SECRET` | Tem de ser **igual** ao da API: abre as credenciais das lojas e o segredo de cada webhook |
+| `AUDIT_IP_SALT` | Igual ao da API, para a trilha de auditoria |
+| `WEBHOOK_RETENTION_DAYS` | Dias que o histórico de entregas fica guardado: de 7 a 365, padrão 30 |
+
+3. Dê pelo menos 45 segundos entre o pedido de parada (`SIGTERM`) e o encerramento forçado. O processo termina os envios que
+   já começaram, em até 40 segundos.
+4. Aplique as migrações antes de subir a versão nova. Pode haver mais de um processo ao mesmo tempo: eles dividem o trabalho.
+5. Para conferir, rode uma rodada só (sai com código 0 quando nada falha) e veja o cartão "Rotinas automáticas de lojas e
+   webhooks" na saúde das integrações:
+
+```bash
+npm --prefix backend run worker:integracoes -- --once
+```
 
 ## Rollback
 

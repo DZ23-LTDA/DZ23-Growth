@@ -27,6 +27,24 @@ describe("InboxApiClient canonical contract", () => {
     const [loaded] = await InboxApiClient.listThreads();
     expect(loaded!.messages[0]).toMatchObject({ id: "m2", messageType: "image", mediaAssetId: "asset-9" });
   });
+  it("carries the plain-language delivery label and reason of an outbound message only (R-F7-55)", async () => {
+    const reason = { code: "MESSAGE_WAITING_TURN", message: "Espera a vez.", nextStep: "Aguarde." };
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...canonical, messages: [{ ...canonical.messages[0], deliveryLabel: "x", reason }, { id: "m2", direction: "outbound", kind: "text", body: "Olá", deliveryStatus: "queued", deliveryLabel: "Na fila", reason, createdAt: canonical.createdAt }] }] });
+    const [loaded] = await InboxApiClient.listThreads();
+    expect(loaded!.messages[0]).not.toHaveProperty("reason");
+    expect(loaded!.messages[1]).toMatchObject({ deliveryLabel: "Na fila", reason });
+  });
+  it("reads and saves the contact link of a conversation on the server (R-F7-55)", async () => {
+    const contact = { restricted: true };
+    vi.mocked(api.get).mockResolvedValueOnce({ data: { contact, canEditContact: false, sales: { restricted: true } } });
+    await expect(InboxApiClient.contactPanel("c/1")).resolves.toEqual({ contact, canEditContact: false });
+    expect(api.get).toHaveBeenCalledWith("/api/inbox/v2/conversations/c%2F1/panel?companyId=company-1", { retry: false, skipGlobalErrorHandler: true });
+    vi.mocked(api.post).mockResolvedValue({ data: { contact } });
+    await expect(InboxApiClient.setContact("c-1", "confirm", "p-1")).resolves.toEqual(contact);
+    expect(api.post).toHaveBeenLastCalledWith("/api/inbox/v2/conversations/c-1/contact/confirm?companyId=company-1", { partyId: "p-1" }, { retry: false, skipGlobalErrorHandler: true });
+    await InboxApiClient.refuseContact("c-1");
+    expect(api.post).toHaveBeenLastCalledWith("/api/inbox/v2/conversations/c-1/contact/refuse?companyId=company-1", {}, { retry: false, skipGlobalErrorHandler: true });
+  });
   it("a conversation without a deadline is never late; one with a deadline keeps it (F7-A2, J-4)", async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...canonical, firstResponseDueAt: undefined }, { ...canonical, firstResponseDueAt: undefined, resolutionDueAt: "2026-07-02T10:00:00.000Z" }, canonical] });
     const [semPrazo, resolucao, resposta] = await InboxApiClient.listThreads();

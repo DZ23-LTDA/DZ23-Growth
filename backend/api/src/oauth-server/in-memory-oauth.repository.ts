@@ -19,6 +19,8 @@ export class InMemoryOAuthRepository implements OAuthRepository {
   state: State = { clients: [], grants: [], codes: [], tokens: [], events: [] };
   /** Sem banco não há vínculo para ler: o teste diz quem saiu. */
   personActive: (scope: OAuthScope, userId: string) => boolean = () => true;
+  /** Conta e empresa em uso: idem. */
+  companyInUse: (scope: OAuthScope) => boolean = () => true;
   private queue: Promise<unknown> = Promise.resolve();
 
   async findClient(scope: OAuthScope, clientId: string): Promise<OAuthClientRecord | undefined> {
@@ -65,6 +67,10 @@ export class InMemoryOAuthRepository implements OAuthRepository {
       .map((grant) => ({ grant: structuredClone(grant), clientName: this.state.clients.find((client) => client.id === grant.clientRef)!.name }));
   }
 
+  async scopeActive(scope: OAuthScope): Promise<boolean> {
+    return this.companyInUse(scope);
+  }
+
   withFamily<T>(scope: OAuthScope, grantId: string, work: (family: OAuthFamily) => Promise<T>): Promise<T | undefined> {
     const run = async () => {
       const before = structuredClone(this.state);
@@ -92,7 +98,7 @@ export class InMemoryOAuthRepository implements OAuthRepository {
     return {
       grant: structuredClone(grant),
       client: structuredClone(client),
-      personActive: async () => this.personActive(grant, grant.userId),
+      personActive: async () => this.companyInUse(grant) && this.personActive(grant, grant.userId),
       code: async (codeHash) => copy(codes.find((code) => code.grantId === grant.id && code.codeHash === codeHash)),
       token: async (tokenHash) => copy(family.find((token) => token.tokenHash === tokenHash)),
       markCodeUsed: async (codeId, at) => { mark(codes.find((code) => code.id === codeId), at); },

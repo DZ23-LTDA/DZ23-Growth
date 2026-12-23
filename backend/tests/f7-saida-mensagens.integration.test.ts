@@ -251,6 +251,16 @@ describeWithDatabase('F7-B1: saída única de mensagens no Postgres real', () =>
     const neighbour = await write(A, (await conversation(A)).id, 'vizinha');
     for (const round of [worker, new OmnichannelOutboxWorker(repository, createOmnichannelOutboxProcessor(repository, registry(send)), { workerId: 'f7b1-limite-api' })]) await round.runOnce(round === worker ? ALL_TENANTS_OUTBOX_SCOPE : A);
     expect(await state(A, neighbour.id)).toMatchObject({ delivery_status: 'queued', status: 'pending' });
+    // FIX-F7-W2 (R-F7-55): o motivo que a tela mostra, lido das mesmas regras; a outra empresa não lê nada.
+    const waiting = async (scope: Scope, ...messageIds: string[]) => { const found = await repository.waitingReasons({ scope, messageIds, now: new Date() }); return messageIds.map((id) => found.get(id)); };
+    expect(await waiting(A, neighbour.id, held.id)).toEqual(['WHATSAPP_RATE_LIMITED', 'WHATSAPP_RATE_LIMITED']);
+    expect(await waiting(B, neighbour.id, held.id, free.id)).toEqual([undefined, undefined, undefined]);
+    const lone = await conversation(B);
+    const [ahead, behind] = [await write(B, lone.id, 'na frente'), await write(B, lone.id, 'atrás')];
+    expect(await waiting(B, ahead.id, behind.id)).toEqual(['MESSAGE_WAITING_TURN', 'MESSAGE_WAITING_PREVIOUS']);
+    await rows(B, "UPDATE public.inbox_channel_outbox SET attempts = 1, next_attempt_at = now() + interval '1 minute' WHERE message_id = $1", ahead.id);
+    expect(await waiting(B, ahead.id, behind.id)).toEqual(['MESSAGE_RETRY_SCHEDULED', 'MESSAGE_WAITING_PREVIOUS']);
+    await rows(B, 'UPDATE public.inbox_channel_outbox SET attempts = 0, next_attempt_at = now() WHERE message_id = $1', ahead.id);
     await rows(A, "UPDATE public.inbox_channel_throttles SET paused_until = now() WHERE company_id = $1 AND channel = 'meta_whatsapp'", A.companyId);
     await vi.waitFor(async () => { await worker.runOnce(ALL_TENANTS_OUTBOX_SCOPE); expect(await state(A, neighbour.id)).toMatchObject({ delivery_status: 'accepted' }); expect(await state(A, held.id)).toMatchObject({ delivery_status: 'accepted', reason_code: null }); }, { timeout: 15_000, interval: 300 });
     expect(send.mock.calls.filter(([input]) => input.body === 'espera')).toHaveLength(2);

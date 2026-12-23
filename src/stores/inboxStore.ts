@@ -20,6 +20,9 @@ export interface InboxMessage {
   body: string;
   at: string;
   deliveryStatus?: "accepted" | "queued" | "sent" | "delivered" | "read" | "failed" | "uncertain";
+  /** R-F7-55: situação e motivo em linguagem simples, escritos pelo servidor. */
+  deliveryLabel?: string;
+  reason?: { code: string; message: string; nextStep: string };
   messageType?: "text" | "audio" | "image" | "document" | "unknown";
   /** F0-D8d: esta mensagem é o reenvio manual da mensagem original com este id. */
   resendOfMessageId?: string;
@@ -234,6 +237,8 @@ export const useInboxStore = create<State>()(
               id: saved?.id ?? uid(), author: "agent", body: text,
               at: saved?.createdAt ?? new Date().toISOString(),
               ...(saved?.deliveryStatus ? { deliveryStatus: saved.deliveryStatus } : {}),
+              ...(saved?.deliveryLabel ? { deliveryLabel: saved.deliveryLabel } : {}),
+              ...(saved?.reason ? { reason: saved.reason } : {}),
             }],
           }));
           return saved?.deliveryStatus ?? "sent";
@@ -269,6 +274,8 @@ export const useInboxStore = create<State>()(
                 id: saved?.id ?? uid(), author: "agent", body: saved?.body ?? original.body,
                 at: saved?.createdAt ?? new Date().toISOString(),
                 ...(saved?.deliveryStatus ? { deliveryStatus: saved.deliveryStatus } : {}),
+                ...(saved?.deliveryLabel ? { deliveryLabel: saved.deliveryLabel } : {}),
+                ...(saved?.reason ? { reason: saved.reason } : {}),
                 ...(messageType ? { messageType } : {}),
                 ...(original.media ? { media: original.media } : {}),
                 ...((saved?.mediaAssetId ?? original.mediaAssetId) ? { mediaAssetId: saved?.mediaAssetId ?? original.mediaAssetId } : {}),

@@ -52,6 +52,10 @@ const TEXTS: Readonly<Record<string, readonly [string, string]>> = {
   EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED: ['O WhatsApp da empresa está desconectado.', 'Reconecte o WhatsApp em Configurações e envie de novo.'],
   BILLING_LICENSE_REQUIRED: ['O plano da empresa não está ativo, e os envios ficam parados.', 'Regularize o plano em Configurações, Assinatura.'],
   OMNICHANNEL_DISPATCH_UNCERTAIN: ['Não dá para saber se esta mensagem chegou: a resposta do WhatsApp se perdeu.', 'Não mande de novo ainda: confira com a pessoa ou no celular da empresa se ela chegou.'],
+  // FIX-F7-W2 (R-F7-55): por que a mensagem ainda está na fila.
+  MESSAGE_WAITING_TURN: ['Esta mensagem está na vez de sair.', 'O DZ23 envia sozinho em instantes; não precisa reenviar.'],
+  MESSAGE_WAITING_PREVIOUS: ['Esta mensagem espera a anterior desta conversa sair, para chegar na ordem certa.', 'O DZ23 envia sozinho; não precisa reenviar.'],
+  MESSAGE_RETRY_SCHEDULED: ['A última tentativa de envio não deu certo, e nada saiu.', 'O DZ23 tenta de novo sozinho. Se demorar, confira a conexão do WhatsApp.'],
   // F7-B7: cobrança na fila. Nada saiu; a régua refaz a conta e decide de novo.
   DUNNING_INSTALLMENT_CLOSED: ['A cobrança não saiu porque a parcela foi paga, negociada ou cancelada.', 'Não precisa fazer nada.'],
   DUNNING_PAUSED: ['A cobrança não saiu porque a cobrança automática desta parcela está pausada.', 'Para voltar a cobrar, retome a cobrança na parcela.'],
