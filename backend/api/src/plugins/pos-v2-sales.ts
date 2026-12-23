@@ -141,6 +141,8 @@ const E422 = errorEnvelope(422, [...codesWith(422), 'INVENTORY_LOT_NOT_FOUND', '
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha de auditoria não respondeu; nada foi gravado');
 const read = { 200: ok('Dados'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422 };
 const write = { 200: ok('Gravado (ou o mesmo de antes, com a mesma chave)'), 201: ok('Venda gravada'), 400: E400, 401: E401, 403: E403, 404: E404, 409: E409, 422: E422, 503: E503 };
+/** A impressão grava só a trilha: não cria venda. */
+const printed = { ...write, 201: ok('Impressão registrada') };
 const security = [{ bearerAuth: [] }];
 const tags = ['PDV'];
 const params = { type: 'object', properties: { id: { type: 'string', format: 'uuid' } } } as const;
@@ -297,7 +299,7 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
   }, async (request) => successResponse({ receipt: await receipts.get(contextOf(request, 'view'), idParams.parse(request.params ?? {}).id, viewerOf(request)) }, request.id));
 
   app.post('/api/pos/v2/sales/:id/receipt/prints', {
-    schema: doc('Registra a impressão do comprovante', 'Corpo { printId, paper: 80mm | 58mm | a4, printedAt? }. Exige caixa: ver. Grava a trilha na mesma transação e devolve a via: 1 = primeira; 2 em diante = segunda via. O mesmo printId devolve a mesma via.', write),
+    schema: doc('Registra a impressão do comprovante', 'Corpo { printId, paper: 80mm | 58mm | a4, printedAt? }. Exige caixa: ver. Grava a trilha na mesma transação e devolve a via: 1 = primeira; 2 em diante = segunda via. O mesmo printId devolve a mesma via.', printed),
     preValidation: accessFirst('view'),
   }, async (request, reply) => {
     const { id } = idParams.parse(request.params ?? {});

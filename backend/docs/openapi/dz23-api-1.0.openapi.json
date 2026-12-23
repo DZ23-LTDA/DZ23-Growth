@@ -217182,11 +217182,11 @@
             }
           },
           "201": {
-            "description": "Venda gravada",
+            "description": "Impressão registrada",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Venda gravada",
+                  "description": "Impressão registrada",
                   "type": "object",
                   "additionalProperties": true
                 }

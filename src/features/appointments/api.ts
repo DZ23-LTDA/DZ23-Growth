@@ -5,7 +5,7 @@
  * P-E6-a: um perfil só de agenda não depende mais da permissão das ordens de serviço).
  *
  * Só HTTP e formato: quem decide horário livre, conflito e expediente é o servidor (e, no fim, o banco). A tela nunca inventa
- * um horário: ela só oferece os `slots` que o servidor devolveu. 
+ * um horário: ela só oferece os `slots` que o servidor devolveu.
  * FUSO-3: o compromisso é um INSTANTE; a tela o escreve no fuso da EMPRESA (quem chama passa o fuso), nunca no do computador.
  */
 import { api } from "@/lib/api";

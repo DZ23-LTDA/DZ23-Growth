@@ -75,8 +75,8 @@ npm test                    # inclui as suítes de integração (exigem PostgreS
 
 O workflow `.github/workflows/ci.yml` roda a cada push em `main`/`release/**` e a cada pull request:
 aplicativo web (tipos, lint, build, bundle, testes e cobertura), jornadas Playwright responsivas, API (tipos, lint,
-build, testes, segredos, exemplos de ambiente e migrações), integração com PostgreSQL, smoke público, CodeQL, SBOM e
-varredura da imagem de contêiner.
+build, testes, segredos, exemplos de ambiente e migrações), integração com PostgreSQL, primeiro uso de ponta a ponta
+(cadastro e login de verdade), smoke público, CodeQL, SBOM e varredura da imagem de contêiner.
 
 ## Publicação
 

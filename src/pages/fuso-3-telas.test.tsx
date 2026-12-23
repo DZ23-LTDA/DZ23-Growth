@@ -60,7 +60,7 @@ const TENANT = {
 
 function show(ui: ReactElement, zone: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  client.setQueryData(financeSettingsKeys.timezone(COMPANY), zone);
+  client.setQueryData(financeSettingsKeys.timezone(COMPANY), { businessTimezone: zone });
   return render(
     <QueryClientProvider client={client}>
       <TenantContext.Provider value={{ tenant: TENANT, tenants: [TENANT], switchTenant: async () => undefined }}>

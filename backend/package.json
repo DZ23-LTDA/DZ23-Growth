@@ -25,6 +25,7 @@
     "db:migration:status": "node dist/api/src/database/migration/status.js",
     "db:migration:validate": "node dist/api/src/database/migration/validate.js",
     "db:migration:run": "node dist/api/src/database/migration/runner.js",
+    "db:estatisticas:importacao": "node dist/scripts/estatisticas-importacao.js",
     "db:seed": "node dist/api/src/database/seed/runner.js",
     "worker:omnichannel": "node dist/api/src/scheduler/omnichannel-outbox.main.js",
     "worker:contratos": "node dist/api/src/scheduler/recurring-contracts.main.js",

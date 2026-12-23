@@ -61,6 +61,13 @@ checks:
     steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "vitest: tests/f6-isolamento-inquilino.integration.test.ts"]
     note: "R-F6-51: matriz de acesso e isolamento dos relatórios (8 a 13 min), fora do job das integrações para não estourar o tempo dele."
 
+  - job_id: first-use
+    check_name: "First use end to end (real sign-up and login)"
+    required: true
+    steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "npm run e2e:first-use:planos",
+            "npm run e2e:first-use (3 jornadas em 1280 e celular)", "artefato só em caso de falha"]
+    note: "FECHO-W7: único teste que passa pelo cadastro e pelo login de verdade. Provedores externos são falsos e locais."
+
   - job_id: codeql
     check_name: "CodeQL (JavaScript/TypeScript)"
     required: true
@@ -112,6 +119,7 @@ proposed_branch_protection_main:
       - "backend"
       - "PostgreSQL tenant integration"
       - "PostgreSQL tenant isolation matrix"
+      - "First use end to end (real sign-up and login)"
       - "CodeQL (JavaScript/TypeScript)"
       - "SBOM (CycloneDX)"
       # container-scan só depois de o nome da matriz ficar estável (ver gap acima)

@@ -84,7 +84,8 @@ export function useCompanyTimezone(enabled: boolean) {
   const companyId = useFinanceSettingsCompanyId();
   return useQuery({
     queryKey: financeSettingsKeys.timezone(companyId),
-    queryFn: async () => (await CompanySettingsApiClient.get(companyId)).businessTimezone ?? null,
+    queryFn: () => CompanySettingsApiClient.get(companyId),
+    select: (settings) => settings.businessTimezone ?? null,
     enabled: enabled && companyId !== "",
     staleTime: 5 * 60_000,
     retry: false,

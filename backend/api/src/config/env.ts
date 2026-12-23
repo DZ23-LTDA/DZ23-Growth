@@ -169,6 +169,8 @@ export const envSchema = z.object({
   BUILD_SHA: z.string().min(1).default('local'),
   CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
+  // FECHO-W7: teto só da sessão que entrou (medido: 15 recargas da tela que mais pede, outras abas e o caixa no mesmo minuto).
+  RATE_LIMIT_SESSION_MAX: z.coerce.number().int().positive().default(1200),
   RATE_LIMIT_WINDOW: z.string().min(1).default('1 minute'),
   METRICS_ENABLED: booleanString.default(() => true),
   TRACING_ENABLED: booleanString.default(() => false),

@@ -20,7 +20,7 @@ function newTestClient(timeZone: string | null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   // FUSO-TELAS: o "hoje" da tela é o da empresa; a empresa A do teste está em Brasília (o fuso já lido, sem chamada de rede).
   // `timeZone: null` não semeia nada: a tela lê o fuso pela consulta (carregando ou com erro, conforme o teste).
-  if (timeZone !== null) client.setQueryData(financeSettingsKeys.timezone("empresa-a"), timeZone);
+  if (timeZone !== null) client.setQueryData(financeSettingsKeys.timezone("empresa-a"), { businessTimezone: timeZone });
   return client;
 }
 

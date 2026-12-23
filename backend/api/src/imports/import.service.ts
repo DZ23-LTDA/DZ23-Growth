@@ -142,8 +142,11 @@ function isSheetDuplicate(row: ImportRow): boolean {
 export class ImportService<Tx = unknown> {
   private readonly now: () => number;
 
-  constructor(private readonly backend: ImportBackend<Tx>, options: { now?: () => number } = {}) {
+  private readonly onAnnounceFailure: (error: unknown) => void;
+
+  constructor(private readonly backend: ImportBackend<Tx>, options: { now?: () => number; onAnnounceFailure?: (error: unknown) => void } = {}) {
     this.now = options.now ?? (() => Date.now());
+    this.onAnnounceFailure = options.onAnnounceFailure ?? (() => undefined);
   }
 
   private writer(target: ImportTarget): ImportTargetWriter<Tx> {
@@ -273,7 +276,18 @@ export class ImportService<Tx = unknown> {
         break;
       }
     }
-    return this.finishCommit(ctx, batch, options.duplicateMode, failure);
+    const result = await this.finishCommit(ctx, batch, options.duplicateMode, failure);
+    if (result.created + result.updated > 0) await this.announceCommit(ctx.scope, batch.target);
+    return result;
+  }
+
+  /** FECHO-W7: a importação já está gravada e fechada; o aviso da estatística falhar só vai para o registro da API. */
+  private async announceCommit(scope: ImportScope, target: ImportTarget): Promise<void> {
+    try {
+      await this.backend.announceCommit?.(scope, target);
+    } catch (error) {
+      this.onAnnounceFailure(error);
+    }
   }
 
   async undo(ctx: ImportContext<Tx>, id: string, options: Pick<ImportRecordDecisions, 'canRemove'>): Promise<ImportUndoResult> {

@@ -8,6 +8,15 @@ DZ23 uses separate PostgreSQL credentials for schema ownership and API traffic:
 
 The container applies migrations first and removes `DATABASE_MIGRATION_URL` from the environment before Fastify starts. Production readiness requires three distinct database roles so ordinary requests cannot enumerate cross-tenant scheduler scopes.
 
+## Estatística depois de importação grande
+
+O login da API não é dono das tabelas e, por isso, não pode rodar `ANALYZE` (o Postgres só avisa e pula a tabela). Ele continua assim: ao fim de uma importação por planilha a API apenas avisa pelo canal `dz23_import_statistics`, com o nome do destino e nenhum dado de empresa. Quem atualiza a estatística é a rotina abaixo, com o login de migração, em processo separado da API:
+
+- `npm run db:estatisticas:importacao`: uma vez, nas tabelas de importação com 500 ou mais linhas mexidas (para agendar ou rodar à mão);
+- `npm run db:estatisticas:importacao -- --ouvir`: fica de pé e atualiza a cada importação gravada.
+
+Sem a rotina nada quebra: a manutenção automática do Postgres atualiza sozinha em cerca de 1 minuto quando mais de 10% da tabela mudou. A rotina não sobe com a API; ligá-la em produção é uma decisão de implantação, porque mantém o login de migração em uso por um segundo processo.
+
 ## Provisioning by the database administrator
 
 Use passwords from the secret manager. Never place them in Git, shell history, build arguments, browser configuration, or application logs.

@@ -9,21 +9,23 @@ import { formatFinanceDueDate, toLocalDateTimeInput } from "./date-fields";
  * hora local de verdade, e nada de `NaN` dentro de um campo de formulário.
  */
 describe("toLocalDateTimeInput", () => {
-  it("usa a hora local, não a UTC", () => {
-    const instante = new Date(2026, 7, 24, 14, 30);
-    expect(toLocalDateTimeInput(instante.toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe("2026-08-24T14:30");
+  // Fuso fixo: o da máquina muda de um computador para outro (no CI é "UTC", que não é fuso de empresa).
+  it("usa a hora do fuso pedido, não a UTC", () => {
+    expect(toLocalDateTimeInput("2026-08-24T17:30:00.000Z", "America/Sao_Paulo")).toBe("2026-08-24T14:30");
+    expect(toLocalDateTimeInput("2026-08-24T17:30:00.000Z", "America/Manaus")).toBe("2026-08-24T13:30");
+    // Perto da meia-noite, o dia também é o do fuso.
+    expect(toLocalDateTimeInput("2026-08-25T01:30:00.000Z", "America/Sao_Paulo")).toBe("2026-08-24T22:30");
   });
 
   it("preenche com zero à esquerda", () => {
-    const instante = new Date(2026, 0, 5, 9, 7);
-    expect(toLocalDateTimeInput(instante.toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe("2026-01-05T09:07");
+    expect(toLocalDateTimeInput("2026-01-05T12:07:00.000Z", "America/Sao_Paulo")).toBe("2026-01-05T09:07");
   });
 
   it("devolve vazio para data inválida, em vez de NaN no campo", () => {
     // A implementação do calendário não tinha esta guarda e escrevia
     // "NaN-NaN-NaNTNaN:NaN" dentro do input.
-    expect(toLocalDateTimeInput("nao é data", Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe("");
-    expect(toLocalDateTimeInput("", Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe("");
+    expect(toLocalDateTimeInput("nao é data", "America/Sao_Paulo")).toBe("");
+    expect(toLocalDateTimeInput("", "America/Sao_Paulo")).toBe("");
   });
 });
 

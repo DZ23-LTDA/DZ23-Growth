@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Card,
@@ -63,6 +62,7 @@ import {
 import { formatBRL } from "@/lib/credit-calculations";
 import { downloadFinancialDocumentPdf } from "@/services/financial-document-pdf.service";
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { Field as LabeledField } from "@/components/ds/Field";
 import { useBusinessDay, type BusinessDay } from "@/hooks/useBusinessDay";
 
 const TYPES: FinancialDocumentType[] = [
@@ -186,7 +186,7 @@ export function FinancialDocumentsPage() {
         {canCreate && (
         <div className="flex gap-2">
           <Select onValueChange={(v) => handleNew(v as FinancialDocumentType)}>
-            <SelectTrigger className="w-[220px]">
+            <SelectTrigger className="w-[220px]" aria-label="Novo documento">
               <Plus className="mr-2 h-4 w-4" />
               <SelectValue placeholder="Novo documento" />
             </SelectTrigger>
@@ -208,13 +208,14 @@ export function FinancialDocumentsPage() {
           <CardDescription>{items.length} documento(s) na base.</CardDescription>
           <div className="flex flex-wrap gap-2 pt-2">
             <Input
+              aria-label="Buscar documento"
               placeholder="Buscar por número, credor ou devedor"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="max-w-sm"
             />
             <Select value={typeFilter} onValueChange={setTypeFilter}>
-              <SelectTrigger className="w-[200px]">
+              <SelectTrigger className="w-[200px]" aria-label="Filtrar por tipo">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -263,7 +264,7 @@ export function FinancialDocumentsPage() {
                       <Button
                         size="icon"
                         variant="ghost"
-                        aria-label="Documento" onClick={() => {
+                        aria-label="Editar" onClick={() => {
                           setEditing(d);
                           setOpen(true);
                         }}
@@ -528,12 +529,12 @@ function DocFormDialog({
   );
 }
 
+/** FECHO-W7: o `Field` do DS liga o rótulo à caixa (leitor de tela e clique no rótulo); aqui só o visual desta tela. */
 function Field({ label, children, full }: { label: string; children: React.ReactNode; full?: boolean }) {
   return (
-    <div className={full ? "col-span-2 space-y-1" : "space-y-1"}>
-      <Label className="text-xs text-muted-foreground">{label}</Label>
+    <LabeledField label={label} className={full ? "col-span-2 space-y-1" : "space-y-1"} labelClassName="text-xs text-muted-foreground">
       {children}
-    </div>
+    </LabeledField>
   );
 }
 

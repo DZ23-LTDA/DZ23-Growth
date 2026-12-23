@@ -95,11 +95,9 @@ describe("datas da agenda no horário de Brasília (F5-E6)", () => {
     expect(conflictText("Lucas", null, "America/Sao_Paulo")).toBe("Lucas já tem atendimento neste horário.");
   });
 
-  it("(asserção mantida do teste antigo) o campo datetime-local genérico continua mostrando o instante na hora do aparelho", () => {
-    const instant = new Date("2026-08-13T21:00:00.000Z");
-    const pad = (value: number) => String(value).padStart(2, "0");
-    expect(toLocalDateTimeInput(instant.toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe(
-      `${instant.getFullYear()}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())}T${pad(instant.getHours())}:${pad(instant.getMinutes())}`,
-    );
+  it("(asserção do teste antigo) o campo datetime-local genérico mostra o instante na hora do fuso pedido", () => {
+    // Fuso fixo: o da máquina muda de um computador para outro (no CI é "UTC", que não é fuso de empresa).
+    expect(toLocalDateTimeInput("2026-08-13T21:00:00.000Z", "America/Sao_Paulo")).toBe("2026-08-13T18:00");
+    expect(toLocalDateTimeInput("2026-08-13T21:00:00.000Z", "America/Rio_Branco")).toBe("2026-08-13T16:00");
   });
 });

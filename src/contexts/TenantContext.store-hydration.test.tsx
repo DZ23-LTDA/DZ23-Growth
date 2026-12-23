@@ -1,6 +1,8 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useTenant } from "@/hooks/useTenant";
 import { getActiveTenantId, setActiveTenantId } from "@/lib/tenantStorage";
 import { useAuthStore } from "@/stores/authStore";
 import type { Tenant } from "@/types/tenant";
@@ -56,5 +58,27 @@ describe("TenantProvider — stores por empresa seguem a empresa que o /me confi
     });
 
     expect(getActiveTenantId()).toBe("empresa-a");
+  });
+
+  // FECHO-W7: a tela era desenhada uma vez com a sessão já aberta e a empresa ainda vazia; cada leitura da moldura saía com a
+  // chave vazia e de novo com a empresa certa (7 pedidos a mais em toda recarga).
+  it("com a sessão aberta, a tela nunca vê a empresa vazia e cada leitura sai uma vez só", async () => {
+    const read = vi.fn(async (companyId: string) => `lista de ${companyId}`);
+    function Shell() {
+      const signedIn = useAuthStore((state) => Boolean(state.tenant));
+      const companyId = useTenant().tenant.company.id;
+      useQuery({ queryKey: ["moldura", companyId], queryFn: () => read(companyId), enabled: signedIn });
+      return null;
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TenantProvider navigateAfterSwitch={() => undefined}><Shell /></TenantProvider>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      useAuthStore.getState().setSession({ tenant: tenantA, companies: [tenantA.company], memberships: [tenantA.membership] });
+    });
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(read.mock.calls).toEqual([["empresa-a"]]);
   });
 });

@@ -250,7 +250,7 @@ const tenantValue: TenantContextValue = { tenant: TENANT, tenants: [TENANT], swi
 export function renderAgenda(ui: ReactElement, url = "/dashboard/agenda", options: { timeZone?: string | null } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const timeZone = options.timeZone === undefined ? "America/Sao_Paulo" : options.timeZone;
-  if (timeZone !== null) client.setQueryData(financeSettingsKeys.timezone("empresa-a"), timeZone);
+  if (timeZone !== null) client.setQueryData(financeSettingsKeys.timezone("empresa-a"), { businessTimezone: timeZone });
   const view = render(
     createElement(QueryClientProvider, { client },
       createElement(TenantContext.Provider, { value: tenantValue },
