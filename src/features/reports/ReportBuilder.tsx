@@ -106,7 +106,7 @@ function DefinitionList({ definitions, datasets, access, onOpen, onEdit, onShare
         <span className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${item.name}`} onClick={() => onOpen(item)}>Abrir</Button>
           {item.capabilities.edit ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${item.name}`} onClick={() => onEdit(item)}>Editar</Button> : null}
-          {item.capabilities.share && item.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar ${item.name} com a empresa`} onClick={() => onShare(item)}>Compartilhar com a empresa</Button> : null}
+          {item.capabilities.share && item.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar com a empresa: ${item.name}`} onClick={() => onShare(item)}>Compartilhar com a empresa</Button> : null}
           {item.capabilities.archive ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${item.name}`} onClick={() => onArchive(item)}>Arquivar</Button> : null}
         </span>
       ),

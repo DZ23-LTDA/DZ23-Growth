@@ -253,15 +253,21 @@ export class ReconciliationService<Tx = unknown> {
     return this.guard(async () => {
       const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
       if (reason.length < 5 || reason.length > 500) throw new ReconciliationError('RECONCILIATION_UNDO_REASON_REQUIRED');
-      const record = isReconciliationUuid(input.reconciliationId) ? await this.deps.store.findReconciliation(tx, scope, input.reconciliationId) : null;
-      if (!record) throw new ReconciliationError('RECONCILIATION_NOT_FOUND');
+      const seen = isReconciliationUuid(input.reconciliationId) ? await this.deps.store.findReconciliation(tx, scope, input.reconciliationId) : null;
+      if (!seen) throw new ReconciliationError('RECONCILIATION_NOT_FOUND');
+      const lines = await this.deps.store.lockTransactions(tx, scope, (await this.deps.store.listGroup(tx, scope, seen.groupId)).map((row) => row.bankTransactionId));
+      // FIX-F6-RISCO: a decisão usa a conciliação relida com as linhas travadas; outra pessoa pode ter desfeito enquanto esta esperava.
+      const record = (await this.deps.store.findReconciliation(tx, scope, seen.id))!;
       const group = await this.deps.store.listGroup(tx, scope, record.groupId);
-      const lines = await this.deps.store.lockTransactions(tx, scope, group.map((row) => row.bankTransactionId));
       const accounts = actorAccounts(actor);
       if (accounts !== 'all' && lines.some((line) => !accounts.has(lower(line.bankAccountId)))) throw new ReconciliationError('RECONCILIATION_NOT_FOUND');
       const active = group.filter((row) => row.undone === null);
       if (record.undone !== null || active.length === 0) throw new ReconciliationError('RECONCILIATION_ALREADY_UNDONE');
       const ledgerActor = this.ledgerActor(actor);
+      // FIX-F6-RISCO: todas as parcelas e títulos dos estornos de uma vez, na ordem do financeiro (o laço abaixo segue a ordem dos itens).
+      const settlementIds = active.filter((row) => row.kind === 'baixa_nova' || row.kind === 'titulo_novo')
+        .flatMap((row) => row.items.flatMap((item) => (item.settlementId ? [item.settlementId] : [])));
+      if (settlementIds.length > 0) await this.lockInstallmentsAndTitles(tx, scope, await this.deps.store.settlementLookup(tx, scope, { ids: settlementIds }));
       await this.deps.savepoint(tx, async (inner) => {
         // F3-FIX16 (M2): o "desfeito" é gravado ANTES dos estornos — a baixa conciliada só é estornada com a conciliação
         // desfeita (o razão e o banco recusam o estorno de baixa ligada a conciliação ativa).
@@ -323,6 +329,7 @@ export class ReconciliationService<Tx = unknown> {
     if (ids.length === 0) return { reconciled: 0 };
     const rules = (await this.deps.store.listRules(tx, scope, { active: true })).filter((rule) => rule.action === 'conciliar_automatico');
     if (rules.length === 0) return { reconciled: 0 };
+    await this.lockAutomatic(tx, scope, ids, rules);
     let reconciled = 0;
     for (const id of ids) {
       try {
@@ -336,6 +343,28 @@ export class ReconciliationService<Tx = unknown> {
   }
 
   /* =========================================== internos ======================================= */
+
+  /** Ordem do financeiro (ADR-0007): parcelas por id e depois os títulos, numa chamada só. */
+  private async lockInstallmentsAndTitles(tx: Tx, scope: FinanceScope, rows: ReadonlyArray<{ installmentId: string; documentId: string }>): Promise<void> {
+    await this.deps.ledgerRepository.lockInstallments(tx, scope, rows.map((row) => row.installmentId));
+    await this.deps.ledgerRepository.lockDocuments(tx, scope, rows.map((row) => row.documentId));
+  }
+
+  /**
+   * FIX-F6-RISCO: a conciliação automática baixa várias parcelas na mesma transação, na ordem das linhas. Trava antes, em ordem, todas
+   * as que ela pode baixar; cada linha relê os candidatos depois. Sem isto, cruzava com quem mexesse nas mesmas parcelas.
+   */
+  private async lockAutomatic(tx: Tx, scope: FinanceScope, ids: string[], rules: readonly ReconciliationRule[]): Promise<void> {
+    const wanted: Array<{ installmentId: string; documentId: string }> = [];
+    for (const line of await this.deps.store.lockTransactions(tx, scope, ids)) {
+      const matching = rules.filter((rule) => ruleMatches(rule, line));
+      const partyId = matching.length === 1 ? matching[0]!.partyId : null;
+      if (line.status !== 'pendente' || line.twinId !== null || !partyId) continue;
+      const { installments } = await this.candidates(tx, scope, 'all', line);
+      wanted.push(...installments.filter((row) => row.partyId === partyId && row.direction === directionOfAmount(line.amountCents) && row.openCents === Math.abs(line.amountCents)));
+    }
+    if (wanted.length > 0) await this.lockInstallmentsAndTitles(tx, scope, wanted);
+  }
 
   private async autoOne(tx: Tx, actor: ReconciliationActor, scope: FinanceScope, id: string, autoRules: readonly ReconciliationRule[]): Promise<boolean> {
     const [line] = await this.deps.store.lockTransactions(tx, scope, [id]);
@@ -440,6 +469,7 @@ export class ReconciliationService<Tx = unknown> {
     const chosen = new Set(installments.map((item) => item.installmentId));
     const rows = await this.deps.ledgerRepository.lockInstallments(tx, scope, [...chosen]);
     if (rows.length !== chosen.size) throw new ReconciliationError('RECONCILIATION_INPUT_INVALID', 'Parcela não encontrada nesta empresa. Atualize a tela.');
+    await this.deps.ledgerRepository.lockDocuments(tx, scope, rows.map((row) => row.documentId));
     const methods = new Map<string, FinancePaymentMethod>();
     for (const row of rows) {
       const aggregate = await this.deps.ledgerRepository.findDocument(tx, scope, row.documentId);
@@ -519,7 +549,7 @@ export class ReconciliationService<Tx = unknown> {
     const firstId = requireId(input.transactionId, 'Lançamento');
     const otherId = requireId(input.counterpartTransactionId, 'Lançamento da outra conta');
     if (firstId === otherId) throw new ReconciliationError('RECONCILIATION_TRANSFER_INVALID');
-    const locked = await this.deps.store.lockTransactions(tx, scope, [firstId, otherId]);
+    const locked = await this.lockWithTwins(tx, scope, [firstId, otherId]);
     const accounts = actorAccounts(actor);
     const visible = (line: BankTransactionView | undefined) => line !== undefined && (accounts === 'all' || accounts.has(lower(line.bankAccountId)));
     const first = locked.find((line) => line.id === firstId);
@@ -604,9 +634,15 @@ export class ReconciliationService<Tx = unknown> {
     return candidates;
   }
 
+  /** FIX-F6-RISCO: a linha e a irmã dela travadas juntas (ordem do id). Uma depois da outra, as duas irmãs ao mesmo tempo se cruzavam. */
+  private async lockWithTwins(tx: Tx, scope: FinanceScope, ids: string[]): Promise<BankTransactionView[]> {
+    const twins = (await this.deps.store.lockTransactions(tx, scope, ids, { lock: false })).flatMap((line) => (line.twinId ? [line.twinId] : []));
+    return this.deps.store.lockTransactions(tx, scope, [...new Set([...ids, ...twins])]);
+  }
+
   private async requireLine(tx: Tx, actor: ReconciliationActor, scope: FinanceScope, transactionId: unknown): Promise<BankTransactionView> {
     const id = isReconciliationUuid(transactionId) ? lower(transactionId) : null;
-    const [line] = id ? await this.deps.store.lockTransactions(tx, scope, [id]) : [];
+    const line = id ? (await this.lockWithTwins(tx, scope, [id])).find((row) => row.id === id) : undefined;
     const accounts = actorAccounts(actor);
     if (!line || (accounts !== 'all' && !accounts.has(lower(line.bankAccountId)))) throw new ReconciliationError('RECONCILIATION_TRANSACTION_NOT_FOUND');
     return line;

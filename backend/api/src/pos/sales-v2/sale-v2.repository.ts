@@ -64,6 +64,10 @@ export interface StoredSaleV2 {
   payments: PosSaleV2Payment[];
   status: PosSaleV2Status;
   createdAt: string;
+  /** Dia da venda gravado no banco (AAAA-MM-DD). Ausente só em memória. */
+  businessDate?: string;
+  /** R-F6-57: a hora em que a venda sem internet foi feita; `null` = venda com internet. Ausente só em memória. */
+  soldOfflineAt?: string | null;
   createdBy: string | null;
   cancelReason: string | null;
   canceledAt: string | null;
@@ -206,7 +210,7 @@ export function positionalId(position: number): string {
 
 const SALE_SELECT = sql`SELECT s.id::text AS id, s.terminal_id::text AS terminal_id, s.register_id::text AS register_id, s.business_unit_id::text AS business_unit_id,
     r.created_by AS owner_id, s.client_id, s.vendor, s.observations, s.subtotal_cents::text AS subtotal_cents, s.discount_cents::text AS discount_cents,
-    s.total_cents::text AS total_cents, s.change_cents::text AS change_cents, s.status, s.created_at, s.created_by, s.cancel_reason, s.canceled_at, s.canceled_by,
+    s.total_cents::text AS total_cents, s.change_cents::text AS change_cents, s.status, s.created_at, s.business_date::text AS business_date, s.sold_at, s.created_by, s.cancel_reason, s.canceled_at, s.canceled_by,
     pg_catalog.to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_exact
   FROM public.pos_sales AS s
   LEFT JOIN public.pos_cash_registers AS r ON r.id = s.register_id AND r.tenant_id = s.tenant_id AND r.company_id = s.company_id`;
@@ -434,7 +438,7 @@ export class PostgresSaleV2Repository implements SaleV2Repository<DatabaseTransa
       ownerId: textOrNull(row.owner_id), clientId: textOrNull(row.client_id), vendor: textOrNull(row.vendor), observations: textOrNull(row.observations),
       items: itemsBy.get(String(row.id)) ?? [], subtotalCents: centsOf(row.subtotal_cents), discountCents: centsOf(row.discount_cents),
       totalCents: centsOf(row.total_cents), changeCents: centsOf(row.change_cents), payments: paymentsBy.get(String(row.id)) ?? [],
-      status: row.status === 'cancelada' ? 'cancelada' : 'concluida', createdAt: iso(row.created_at), createdBy: textOrNull(row.created_by),
+      status: row.status === 'cancelada' ? 'cancelada' : 'concluida', createdAt: iso(row.created_at), businessDate: String(row.business_date), soldOfflineAt: isoOrNull(row.sold_at), createdBy: textOrNull(row.created_by),
       cancelReason: textOrNull(row.cancel_reason), canceledAt: isoOrNull(row.canceled_at), canceledBy: textOrNull(row.canceled_by),
       ...(typeof row.created_at_exact === 'string' ? { cursorAt: row.created_at_exact } : {}),
     }));

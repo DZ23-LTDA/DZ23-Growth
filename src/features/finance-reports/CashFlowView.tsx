@@ -208,10 +208,10 @@ export function CashFlowView() {
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:flex sm:flex-wrap sm:items-end">
         <Field label="De" className="min-w-0">
-          <Input type={granularity === "mes" ? "month" : "date"} value={range?.from ?? ""} onChange={(event) => setRange({ from: event.target.value })} />
+          <Input type={granularity === "mes" ? "month" : "date"} value={range?.from ?? ""} disabled={range === null} onChange={(event) => setRange({ from: event.target.value })} />
         </Field>
         <Field label="Até" className="min-w-0">
-          <Input type={granularity === "mes" ? "month" : "date"} value={range?.to ?? ""} onChange={(event) => setRange({ to: event.target.value })} />
+          <Input type={granularity === "mes" ? "month" : "date"} value={range?.to ?? ""} disabled={range === null} onChange={(event) => setRange({ to: event.target.value })} />
         </Field>
         <div className="col-span-2 space-y-1.5 sm:col-auto">
           <p className="text-sm font-medium leading-none text-foreground">Ver por</p>

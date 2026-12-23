@@ -146,7 +146,7 @@ describe("CadastroFilterField — o que já estava salvo", () => {
     renderBuilder(<Harness info={CLIENTE()} initial={[MARIA, JOAO]} onChange={onChange} />);
     const chosen = await screen.findByRole("list", { name: "Clientes no filtro" });
     expect(await within(chosen).findByText("Maria Modas SINTETICO")).toBeInTheDocument();
-    expect(await within(chosen).findByText("Cadastro que o seu acesso não mostra")).toBeInTheDocument();
+    expect(await within(chosen).findByText("Cadastro inativo ou que o seu acesso não mostra")).toBeInTheDocument();
     expect(screen.getByText(/continuam valendo/u)).toBeInTheDocument();
     expect(onChange).not.toHaveBeenCalled();
   });

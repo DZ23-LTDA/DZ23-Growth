@@ -17,12 +17,16 @@ import {
   ensureDeviceId,
   logoutCleanup,
   readOfflineEnabled,
+  readRegisteredTerminal,
   readShiftContext,
   saveOfflineEnabled,
+  saveRegisteredTerminal,
   saveShiftContext,
   type ShiftContext,
 } from "@/features/pos/offline/device";
-import { getPosDb } from "@/features/pos/offline/idb";
+import { readDeviceReceipt, recordDevicePrint, saveReceiptHeader, sendDevicePrints, type DeviceReceipt } from "@/features/pos/offline/device-receipt";
+import type { ReceiptHeader, ReceiptPaper } from "@/features/pos/api";
+import { getPosDb, type PosDb } from "@/features/pos/offline/idb";
 import { createOfflineQueue, OfflineBlockedError, type QueuedSale, type QueuedSaleInput } from "@/features/pos/offline/offline-queue";
 import { runSync, type SyncOutcome, type SyncSubmitResult } from "@/features/pos/offline/sync-runner";
 import type {
@@ -98,6 +102,34 @@ async function submitQueued(sale: QueuedSale): Promise<SyncSubmitResult> {
   }
 }
 
+/**
+ * FUSO-3: o servidor só aceita o sinal de aparelho registrado (404 nos outros, a cada minuto). Quando o aparelho não pode ser registrado
+ * (FIX-F6-FINAL: venda offline desligada), pergunta a lista do terminal e só manda o sinal quando estiver nela. Sem resposta (rede, sem acesso à lista), manda como sempre mandou: a
+ * guarda do fechamento prefere um aviso a mais a uma venda pendente calada.
+ */
+async function knownByServer(db: PosDb, scope: { tenantId: string; companyId: string }, terminalId: string, deviceId: string): Promise<boolean> {
+  if (await readRegisteredTerminal(db, scope) === terminalId) return true;
+  let known: boolean;
+  try {
+    const { devices } = unwrap<{ devices: Array<{ deviceId: string }> }>(await api.get("/api/pos/v2/devices", { query: { terminalId }, skipGlobalErrorHandler: true, retry: false }));
+    known = devices.some((device) => device.deviceId.toLowerCase() === deviceId.toLowerCase());
+  } catch {
+    return true;
+  }
+  if (known) await saveRegisteredTerminal(db, scope, terminalId);
+  return known;
+}
+
+/** A empresa ligou a venda sem internet? `null` = não deu para saber (rede, perfil). */
+async function companySellsOffline(): Promise<boolean | null> {
+  try {
+    const { settings } = unwrap<{ settings: { offlineSalesEnabled: boolean } }>(await api.get("/api/pos/v2/settings", { skipGlobalErrorHandler: true, retry: false }));
+    return settings.offlineSalesEnabled === true;
+  } catch {
+    return null;
+  }
+}
+
 const offline = {
   async deviceId(): Promise<string> {
     return ensureDeviceId(await getPosDb());
@@ -158,6 +190,19 @@ const offline = {
     // FIX-O10B (B-03): a venda recusada só aqui (o servidor não guardou) também segura o fechamento do turno.
     // FIX-O13C (R2-B-01): só do turno em que foi feita (o guardado agora); a de turno anterior não prende os turnos seguintes.
     const local = await queue.unsyncedRejected(shift.shiftId);
+    // FIX-F6-FINAL (R-F6-45, ponto 2): aparelho novo é registrado AQUI, com internet, e não só depois de ela cair e voltar. Só na empresa que
+    // ligou a venda offline (PEND-81: nasce desligada); nas outras nada é registrado e a venda sem internet segue recusada.
+    if (await readRegisteredTerminal(db, scope) !== shift.terminalId) {
+      const sellsOffline = await companySellsOffline();
+      if (sellsOffline) await offline.registerDevice();
+      else {
+        if (sellsOffline === false) {
+          await saveOfflineEnabled(db, scope, false);
+          if (pending + local.count === 0) return null;
+        }
+        if (!(await knownByServer(db, scope, shift.terminalId, deviceId))) return null;
+      }
+    }
     const oldestSoldAt = [oldestUnsent, local.oldestSoldAt].filter((value): value is string => value !== null).sort()[0] ?? null;
     const response = unwrap<{ offlineSalesEnabled: boolean }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(deviceId)}/heartbeat`, {
       terminalId: shift.terminalId, pendingCount: pending + local.count, oldestSoldAt,
@@ -169,10 +214,26 @@ const offline = {
   /** Registra o aparelho no terminal do turno guardado (idempotente; só com a venda offline ligada). */
   async registerDevice(): Promise<void> {
     const db = await getPosDb();
-    const shift = await readShiftContext(db, sessionScope());
+    const scope = sessionScope();
+    const shift = await readShiftContext(db, scope);
     if (!shift) return;
     await api.post("/api/pos/v2/devices", { deviceId: await ensureDeviceId(db), terminalId: shift.terminalId }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false });
+    await saveRegisteredTerminal(db, scope, shift.terminalId);
     connection.markUp();
+  },
+  /** Guarda o cabeçalho do comprovante deste terminal enquanto há internet. */
+  async rememberReceiptHeader(terminalId: string): Promise<void> {
+    const scope = sessionScope();
+    const { header } = unwrap<{ header: ReceiptHeader }>(await api.get(`/api/pos/v2/terminals/${encodeURIComponent(terminalId)}/receipt-header`, { skipGlobalErrorHandler: true, retry: false }));
+    await saveReceiptHeader(await getPosDb(), scope, terminalId, header);
+  },
+  /** Comprovante de uma venda que está neste aparelho; `null` = não está mais. */
+  async deviceReceipt(clientSaleId: string): Promise<DeviceReceipt | null> {
+    return readDeviceReceipt(await getPosDb(), sessionScope(), clientSaleId);
+  },
+  /** Conta a via que saiu deste aparelho; vai para a trilha quando a venda for aceita. */
+  async registerDevicePrint(clientSaleId: string, printId: string, paper: ReceiptPaper): Promise<number> {
+    return recordDevicePrint(await getPosDb(), sessionScope(), clientSaleId, printId, paper);
   },
   /** "Sair": apaga catálogo e estado (menos o deviceId) e mantém a fila com venda não aceita. */
   async logout(): Promise<{ unsent: number; warning: string | null }> {
@@ -212,6 +273,8 @@ export const posService = {
     }
     const outcome = await runSync(queue, { submit: submitQueued }, { attempt: failedRounds });
     failedRounds = outcome.stopped === "rede" ? failedRounds + 1 : 0;
+    await sendDevicePrints(await getPosDb(), await queue.list(), (saleId, print) => api.post(`/api/pos/v2/sales/${encodeURIComponent(saleId)}/receipt/prints`,
+      { printId: print.printId, paper: print.paper, printedAt: print.at }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false, skipGlobalErrorHandler: true }));
     if (outcome.stopped === null) await offline.heartbeat().catch(() => null);
     return { ...outcome, synced: outcome.accepted + outcome.pending + outcome.rejected, at: new Date().toISOString() };
   },

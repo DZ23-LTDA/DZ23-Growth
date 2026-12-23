@@ -40,6 +40,8 @@ export interface InboxRepository {
   createMessage(value: InboxMessage, audit: InboxAuditEvent): Promise<InboxMessage>;
   listQueues(scope: InboxScope): Promise<InboxQueue[]>;
   createQueue(value: InboxQueue, audit: InboxAuditEvent): Promise<InboxQueue>;
+  /** FUSO-3: fuso da empresa, o valor inicial do horário de atendimento de uma fila nova. Sem ela (memória), o padrão do produto. */
+  businessTimeZone?(scope: InboxScope): Promise<string>;
   findQueue(scope: InboxScope, id: string): Promise<InboxQueue | undefined>;
   updateQueue(
     scope: InboxScope,

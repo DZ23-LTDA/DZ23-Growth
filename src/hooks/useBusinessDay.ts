@@ -104,10 +104,10 @@ export interface BusinessDayField {
 
 /**
  * Campo de data único que segue o "hoje" da empresa enquanto a pessoa não mexe. Substitui `useState(() => hojeLocal())`.
- * Quem apaga o campo fica com o campo vazio (nada de devolver o dia sozinho).
+ * Quem apaga o campo fica com o campo vazio (nada de devolver o dia sozinho). `options`: como em `useBusinessDay`.
  */
-export function useBusinessDayField(): BusinessDayField {
-  const day = useBusinessDay();
+export function useBusinessDayField(options?: { timeZone?: string | null }): BusinessDayField {
+  const day = useBusinessDay(options);
   const [chosen, setChosen] = useState<string | null>(null);
   const set = useCallback((value: string) => setChosen(value), [setChosen]);
   const reset = useCallback(() => setChosen(null), [setChosen]);

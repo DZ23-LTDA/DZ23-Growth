@@ -159,6 +159,8 @@ interface QuoteViewProps {
 
 function QuoteView({ token, view, onGone, onReload, onDecided }: QuoteViewProps) {
   const { seller, customer, quote } = view;
+  // FUSO-3: quem abre o link lê os dias como a empresa que vende os lê.
+  const sellerZone = view.timeZone ?? null;
   const contacts = [seller.email, seller.phone].filter(Boolean).join(" · ");
   const place = placeLabel(seller.city, seller.state);
   const totals: Array<[string, string]> = [["Itens", formatMoney(quote.totals.itemsCents)]];
@@ -201,11 +203,11 @@ function QuoteView({ token, view, onGone, onReload, onDecided }: QuoteViewProps)
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-muted-foreground">Emissão</dt>
-            <dd className="mt-1">{formatDate(quote.issueDate)}</dd>
+            <dd className="mt-1">{formatDate(quote.issueDate, sellerZone)}</dd>
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-muted-foreground">Válido até</dt>
-            <dd className="mt-1 font-medium">{formatDate(quote.validUntil ?? quote.expiresAt)}</dd>
+            <dd className="mt-1 font-medium">{formatDate(quote.validUntil ?? quote.expiresAt, sellerZone)}</dd>
           </div>
         </dl>
 
@@ -262,7 +264,7 @@ function QuoteView({ token, view, onGone, onReload, onDecided }: QuoteViewProps)
                 <li key={installment.number} className="flex items-baseline justify-between gap-4 py-2">
                   <span className="min-w-0">
                     <span className="font-medium">{installmentLabel(installment.number, quote.installments.length)}</span>
-                    <span className="text-muted-foreground"> · vence em {formatDate(installment.dueDate)} · </span>
+                    <span className="text-muted-foreground"> · vence em {formatDate(installment.dueDate, sellerZone)} · </span>
                     <span className="text-muted-foreground">{paymentMethodLabel(installment.method)}</span>
                   </span>
                   <span className="shrink-0 font-medium tabular-nums">{formatMoney(installment.amountCents)}</span>
@@ -356,7 +358,7 @@ function DecisionPanel({ token, view, onGone, onReload, onDecided }: QuoteViewPr
 
       {view.decision && done === null ? (
         <p className="mt-4 text-sm">
-          <span className="font-medium">{DECISION_COPY[view.decision.decision].past} por {view.decision.name} em {formatDate(view.decision.decidedAt)}.</span>{" "}
+          <span className="font-medium">{DECISION_COPY[view.decision.decision].past} por {view.decision.name} em {formatDate(view.decision.decidedAt, view.timeZone ?? null)}.</span>{" "}
           <span className="text-muted-foreground">Para mudar a resposta, fale com {view.seller.name}.</span>
         </p>
       ) : null}

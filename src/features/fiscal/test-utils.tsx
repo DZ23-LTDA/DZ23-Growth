@@ -177,7 +177,7 @@ export function newFake(partial: Partial<FakeFiscal> = {}): FakeFiscal {
   return {
     documents: partial.documents ?? [makeDoc()],
     models: partial.models ?? makeModels(),
-    establishments: partial.establishments ?? [{ id: ESTAB_MATRIZ, name: "Matriz", isHeadOffice: true, active: true, missingFiscalData: [] }],
+    establishments: partial.establishments ?? [{ id: ESTAB_MATRIZ, name: "Matriz", isHeadOffice: true, active: true, missingFiscalData: [], timeZone: "America/Sao_Paulo" }],
     certificates: partial.certificates ?? new Map(),
     regimeVersions: partial.regimeVersions ?? new Map(),
     files: partial.files ?? new Map(),

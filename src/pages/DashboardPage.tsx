@@ -1,4 +1,6 @@
 import { lazy, Suspense, useMemo, useState } from "react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant, hourIn, type InstantZone } from "@/lib/instante";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -231,7 +233,7 @@ export function DashboardPage() {
     }
   };
 
-  const greeting = greetingForHour(new Date().getHours());
+  const greeting = greetingForHour(hourIn(timezone));
   const firstName = user?.name.trim().split(/\s+/u)[0];
 
   return (
@@ -311,7 +313,7 @@ export function DashboardPage() {
             </div>
             {summaryQuery.data ? (
               <p className="hidden text-xs text-muted-foreground sm:block">
-                Consultado {formatDateTime(summaryQuery.data.generatedAt)}
+                Consultado {formatDateTime(summaryQuery.data.generatedAt, timezone)}
               </p>
             ) : null}
           </div>
@@ -444,6 +446,7 @@ function AttentionPanel({ items, total, loading, partial }: { items: DashboardAt
 }
 
 function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
+  const companyZone = useCompanyZone();
   const severity = {
     critical: { label: "Crítica", className: "border-destructive/40 bg-destructive/5 text-destructive" },
     high: { label: "Alta", className: "border-amber-400/50 bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100" },
@@ -464,7 +467,7 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
             {item.dueDate && isDateOnly(item.dueDate)
               // FIX-O17B (T-O16-03): prazo de data pura é um DIA da empresa; mostra DD/MM/AAAA sem hora e sem passar pelo fuso do navegador.
               ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueDate}>{formatDateOnly(item.dueDate)}</time></dd></div>
-              : item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt)}</time></dd></div> : null}
+              : item.dueAt ? <div><dt className="sr-only">Prazo</dt><dd>Prazo: <time dateTime={item.dueAt}>{formatDateTime(item.dueAt, companyZone)}</time></dd></div> : null}
           </dl>
         </div>
         <Button asChild variant="outline" size="sm" className="min-h-11 shrink-0 bg-background text-foreground">
@@ -476,6 +479,7 @@ function AttentionRow({ item }: { item: DashboardAttentionItemDto }) {
 }
 
 function RecentActivity({ summary, loading }: { summary: Awaited<ReturnType<typeof getDashboardSummary>> | undefined; loading: boolean }) {
+  const companyZone = useCompanyZone();
   return (
     <Card className="rounded-xl">
       <CardHeader><CardTitle className="text-base">Atividades recentes</CardTitle></CardHeader>
@@ -487,7 +491,7 @@ function RecentActivity({ summary, loading }: { summary: Awaited<ReturnType<type
             {summary.recentActivity.items.map((item) => (
               <li key={`${item.resource}-${item.id}`} className="py-3 first:pt-0 last:pb-0">
                 <p className="text-sm font-medium">{item.title}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{resourceLabel(item.resource)} · {formatDateTime(item.occurredAt)}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{resourceLabel(item.resource)} · {formatDateTime(item.occurredAt, companyZone)}</p>
               </li>
             ))}
           </ul>
@@ -579,6 +583,7 @@ function FinanceOverview({ data }: { data: DashboardFinanceOverviewDto }) {
 }
 
 function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
+  const companyZone = useCompanyZone();
   return (
     <Card className="rounded-xl" aria-labelledby="service-overview-title">
       <CardHeader>
@@ -605,7 +610,7 @@ function ServiceOverview({ data }: { data: DashboardServiceOverviewDto }) {
                         <p className="break-words text-sm font-medium">{item.customer}</p>
                         <p className="text-xs text-muted-foreground">{item.channel} · {serviceReasonLabel(item.reason)}{item.assignee ? ` · ${item.assignee}` : ""}</p>
                       </div>
-                      {item.slaDueAt ? <time className="text-xs text-muted-foreground" dateTime={item.slaDueAt}>{formatDateTime(item.slaDueAt)}</time> : null}
+                      {item.slaDueAt ? <time className="text-xs text-muted-foreground" dateTime={item.slaDueAt}>{formatDateTime(item.slaDueAt, companyZone)}</time> : null}
                     </li>
                   ))}
                 </ul>
@@ -713,12 +718,7 @@ function formatDateOnly(value: string): string {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : "data indisponível";
 }
 
-function formatDateTime(value: string): string {
-  const date = new Date(value);
-  return Number.isFinite(date.getTime())
-    ? date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })
-    : "data indisponível";
-}
+const formatDateTime = (value: string, zone: InstantZone): string => formatInstant(value, zone, "curto", "data indisponível");
 
 function resourceLabel(resource: DashboardResource): string {
   return ({ customers: "Clientes", opportunities: "Funil", sales: "Vendas", finance: "Financeiro", tasks: "Tarefas", automations: "Automações", whatsapp: "Atendimento", modules: "Módulos" })[resource];

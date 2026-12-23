@@ -176,8 +176,10 @@ export class ReceiptNoteLinkService<Tx = unknown> {
           if (receipt.source !== 'manual' || receipt.receivedFiscalDocumentId !== null) throw new PurchasePayableError('PURCHASE_PAYABLE_RECEIPT_ALREADY_LINKED');
           assertEnterable(note);
           await this.assertSameSupplier(tx, scope, receipt.supplierPartyId, note);
+          // FIX-F6-RISCO b: a conta ainda não existe; na nota de 2027 em diante ela nasce pelo que a nota cobra (com CBS e IBS), não pelo custo.
+          const due = note.payableDocumentId === null ? await this.deps.backend.payables.amountDue(tx, scope, note) : null;
           await receipts.confirmWithin(tx, ctx, receipt.id, { previewHash: confirm.previewHash, idempotencyKey: key, acceptedDivergenceIds: confirm.acceptedDivergenceIds },
-            { linkNote: { id: note.id, payableDocumentId: note.payableDocumentId } });
+            { linkNote: { id: note.id, payableDocumentId: note.payableDocumentId, ...(due ? { due: { cents: due.cents, issuedOn: note.issuedOn } } : {}) } });
           receipt = await receipts.backend.receipts.find(tx, scope, id, { lock: true });
           if (!receipt) throw new PurchasePayableError('PURCHASE_PAYABLE_CONCURRENT_UPDATE');
           confirmed = true;

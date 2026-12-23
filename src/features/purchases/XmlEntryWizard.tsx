@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { useEstablishmentZone } from "@/features/fiscal/establishment-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -52,6 +54,7 @@ export function XmlEntryWizard({ note, onOpenChange }: XmlEntryWizardProps) {
 }
 
 function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void }) {
+  const noteZone = useEstablishmentZone(note);
   const [step, setStep] = useState(0);
   const [locationId, setLocationId] = useState("");
   const [orderId, setOrderId] = useState("");
@@ -114,7 +117,7 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
       <dl className="rounded-md border border-border p-3 text-sm">
         <dt className="sr-only">Nota</dt>
         <dd className="font-medium">{note.issuerName ?? note.issuerCnpj}</dd>
-        <dd className="text-muted-foreground">{`${noteAmountText(note, "Valor não informado")} · emitida em ${formatDateBR(note.issuedAt)}`}</dd>
+        <dd className="text-muted-foreground">{`${noteAmountText(note, "Valor não informado")} · emitida em ${formatDateBR(note.issuedAt, noteZone)}`}</dd>
       </dl>
 
       {result ? <ResultView result={result} productName={productName} /> : null}
@@ -276,6 +279,7 @@ const RECEIPT_IN_REVIEW_STATUS: Record<"rascunho" | "em_conferencia", string> = 
  * possível (pode ser outra compra); a recusa, se houver, é a do confirm do recebimento.
  */
 function ManualReceiptsInReviewWarning({ preview }: { preview: XmlEntryPreview }) {
+  const companyZone = useCompanyZone();
   const visible = preview.manualReceiptsInReview ?? [];
   const hidden = preview.hiddenManualReceiptsInReview ?? 0;
   if (visible.length === 0 && hidden === 0) return null;
@@ -290,7 +294,7 @@ function ManualReceiptsInReviewWarning({ preview }: { preview: XmlEntryPreview }
       {visible.length > 0 ? (
         <ul aria-label="Recebimentos manuais abertos do fornecedor" className="list-disc space-y-1 pl-5">
           {visible.map((item) => (
-            <li key={item.id}>{`Recebimento ${RECEIPT_IN_REVIEW_STATUS[item.status]}, aberto em ${formatDateBR(item.openedAt)}${item.purchaseOrderId ? " · com pedido" : " · sem pedido"}`}</li>
+            <li key={item.id}>{`Recebimento ${RECEIPT_IN_REVIEW_STATUS[item.status]}, aberto em ${formatDateBR(item.openedAt, companyZone)}${item.purchaseOrderId ? " · com pedido" : " · sem pedido"}`}</li>
           ))}
         </ul>
       ) : null}

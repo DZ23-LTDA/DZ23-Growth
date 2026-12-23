@@ -13,6 +13,7 @@ import type { QueuedSale } from "./offline-queue";
  */
 const DEVICE_KEY = "deviceId";
 const shiftKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:turno`;
+const registeredKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:registro`;
 const settingsKey = (scope: { tenantId: string; companyId: string }) => `${scopeKeyOf(scope)}:config`;
 
 export interface ShiftContext {
@@ -56,6 +57,15 @@ export async function saveOfflineEnabled(db: PosDb, scope: { tenantId: string; c
 export async function readOfflineEnabled(db: PosDb, scope: { tenantId: string; companyId: string }): Promise<boolean | null> {
   const stored = await db.get<{ key: string; value: { offlineSalesEnabled: boolean } }>("estado", settingsKey(scope));
   return stored ? stored.value.offlineSalesEnabled : null;
+}
+
+/** Terminal em que o servidor já conhece este aparelho (`null` = ainda não se sabe). Some no "sair", com o resto do estado. */
+export async function saveRegisteredTerminal(db: PosDb, scope: { tenantId: string; companyId: string }, terminalId: string): Promise<void> {
+  await db.put("estado", { key: registeredKey(scope), value: terminalId });
+}
+
+export async function readRegisteredTerminal(db: PosDb, scope: { tenantId: string; companyId: string }): Promise<string | null> {
+  return (await db.get<{ key: string; value: string }>("estado", registeredKey(scope)))?.value ?? null;
 }
 
 export function unsentWarning(count: number): string | null {

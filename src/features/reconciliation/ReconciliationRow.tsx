@@ -2,6 +2,7 @@ import { ArrowDown, ArrowRight, Landmark } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
@@ -169,6 +170,7 @@ export interface DoneRowProps {
 
 /** Conciliada ou ignorada: quem fez, quando, se foi automático, e "Desfazer" com motivo. */
 export function DoneRow({ line, wide, permissions }: DoneRowProps) {
+  const companyZone = useCompanyZone();
   const [undoing, setUndoing] = useState(false);
   const active = line.trail.find((entry): entry is TrailEntry => entry.undone === null);
   const history = line.trail.filter((entry) => entry.undone !== null);
@@ -180,7 +182,7 @@ export function DoneRow({ line, wide, permissions }: DoneRowProps) {
           <p className="font-medium text-foreground">{KIND_LABEL[active.kind]}</p>
           {active.kind === "ignorada" && active.note ? <p className="break-words text-sm text-muted-foreground">Motivo: {active.note}</p> : null}
           <p className="text-sm text-muted-foreground">
-            {active.auto ? "Conciliada automaticamente, por regra" : `Feita por ${whoLabel(active.by, active.byName)}`} em {formatDateTimeBr(active.at)}.
+            {active.auto ? "Conciliada automaticamente, por regra" : `Feita por ${whoLabel(active.by, active.byName)}`} em {formatDateTimeBr(active.at, companyZone)}.
           </p>
           {active.auto ? <p className="text-xs text-muted-foreground">Foi o DZ23 que ligou esta linha, sem ninguém clicar. Se estiver errada, desfaça e o motivo fica registrado.</p> : null}
           {permissions.approve ? (
@@ -195,7 +197,7 @@ export function DoneRow({ line, wide, permissions }: DoneRowProps) {
           <summary className="cursor-pointer">Já foi desfeita {history.length} {history.length === 1 ? "vez" : "vezes"}</summary>
           <ul className="mt-1 list-disc space-y-1 pl-5">
             {history.map((entry) => (
-              <li key={entry.id}>{KIND_LABEL[entry.kind]}, desfeita por {whoLabel(entry.undone!.by, entry.undone!.byName)} em {formatDateTimeBr(entry.undone!.at)}: {entry.undone!.reason}</li>
+              <li key={entry.id}>{KIND_LABEL[entry.kind]}, desfeita por {whoLabel(entry.undone!.by, entry.undone!.byName)} em {formatDateTimeBr(entry.undone!.at, companyZone)}: {entry.undone!.reason}</li>
             ))}
           </ul>
         </details>

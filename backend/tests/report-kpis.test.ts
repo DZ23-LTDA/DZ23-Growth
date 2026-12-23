@@ -238,6 +238,15 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     expect(result.restricted).toEqual(expect.arrayContaining(['finance_receivables', 'finance_payables']));
   });
 
+  it('FIX-F6-RISCO: estoque "só os seus" (mesmo com custo) não lê o CMV nem o giro da empresa inteira: sem_acesso', async () => {
+    const { sources, calls } = scenario();
+    const soMeus = access([view('reports'), view('sales'), view('pos'), { resource: 'inventory', actions: ['view', 'edit'], ownOnly: true }]);
+    const result = await execute(sources, {}, { access: soMeus });
+    expect(result.totals).toMatchObject({ margem_bruta_gerencial_bp: null, giro_estoque: null, cobertura_dias: null, ticket_medio: 31000 });
+    for (const chave of ['margem_bruta_gerencial_bp', 'giro_estoque', 'cobertura_dias'] as const) expect(rowOf(result.rows, chave)).toMatchObject({ situacao: 'sem_acesso', fontesSemAcesso: ['inventory'] });
+    expect([calls.cmv, calls.turnover]).toEqual([0, 0]);
+  });
+
   it('vendas parciais ("só os seus" ou sem o caixa): ticket e margem saem null com o motivo, partial', async () => {
     const result = await execute(scenario({ salesPartial: true, salesRestricted: ['canal_pdv'] }).sources, {}, { access: GERENTE });
     expect(result.totals.ticket_medio).toBeNull();

@@ -35,6 +35,14 @@ export interface QueuedSaleInput {
   observations?: string;
 }
 
+/** FIX-F6-FINAL: via do comprovante que saiu neste aparelho, sem internet; vai para a trilha quando a venda é aceita. */
+export interface DevicePrint {
+  printId: string;
+  paper: "80mm" | "58mm" | "a4";
+  at: string;
+  sent: boolean;
+}
+
 export interface QueuedSale extends QueuedSaleInput {
   id: string;
   scopeKey: string;
@@ -46,6 +54,7 @@ export interface QueuedSale extends QueuedSaleInput {
   offlineSaleId: string | null;
   saleId: string | null;
   updatedAt: string;
+  receiptPrints?: DevicePrint[];
 }
 
 export const QUEUE_LIMITS = {

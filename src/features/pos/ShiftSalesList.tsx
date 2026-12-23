@@ -1,5 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { ReceiptDialog } from "@/components/pos/ReceiptDialog";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useScreenState } from "@/components/ds/useScreenState";
@@ -25,6 +27,7 @@ import { ReasonDialog } from "./ReasonDialog";
 const CLOSING_REASON = "Caixa em fechamento: cancele o fechamento antes de estornar uma venda, para o estorno entrar na contagem.";
 
 export function ShiftSalesList({ shiftId, closing = false }: { shiftId: string; closing?: boolean }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canCancel = can("pos", "delete");
   const query = useShiftSales(shiftId);
@@ -32,9 +35,10 @@ export function ShiftSalesList({ shiftId, closing = false }: { shiftId: string; 
   const kind = useScreenState(query, { isEmpty: () => sales.length === 0 });
   const [target, setTarget] = useState<PosSale | null>(null);
   const [fiscalFor, setFiscalFor] = useState<string | null>(null);
+  const [receiptOf, setReceiptOf] = useState<PosSale | null>(null);
 
   const columns: DataTableColumn<PosSale>[] = [
-    { id: "when", header: "Hora", cell: (sale) => formatDateTimeBR(sale.createdAt) },
+    { id: "when", header: "Hora", cell: (sale) => <SaleTime sale={sale} /> },
     { id: "items", header: "Itens", cell: (sale) => plural(sale.items.length, "item", "itens") },
     { id: "payments", header: "Pagamento", cell: (sale) => sale.payments.map((payment) => METHOD_LABEL[payment.method]).join(" + ") },
     { id: "total", header: "Total", cell: (sale) => formatCents(sale.totalCents), className: "text-right" },
@@ -44,13 +48,16 @@ export function ShiftSalesList({ shiftId, closing = false }: { shiftId: string; 
       header: "Ações",
       cell: (sale) => (
         <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="outline" aria-label={`Comprovante da venda de ${formatCents(sale.totalCents)} das ${formatDateTimeBR(sale.createdAt, companyZone)}`} onClick={() => setReceiptOf(sale)}>
+            Comprovante
+          </Button>
           {sale.status === "concluida" && sale.fiscal.canIssue ? (
             fiscalFor === sale.id
               ? <IssueFromOriginButton origin={{ kind: "pdv", posSaleId: sale.id }} type="nfce" label="Emitir NFC-e" allowedTypes={["nfce", "nfe"]} />
               : <Button type="button" size="sm" variant="outline" onClick={() => setFiscalFor(sale.id)}>Nota fiscal</Button>
           ) : null}
           {canCancel && sale.status === "concluida" ? (
-            <Button type="button" size="sm" variant="outline" disabled={closing} title={closing ? CLOSING_REASON : undefined} aria-label={`Cancelar a venda de ${formatCents(sale.totalCents)} das ${formatDateTimeBR(sale.createdAt)}`} onClick={() => setTarget(sale)}>
+            <Button type="button" size="sm" variant="outline" disabled={closing} title={closing ? CLOSING_REASON : undefined} aria-label={`Cancelar a venda de ${formatCents(sale.totalCents)} das ${formatDateTimeBR(sale.createdAt, companyZone)}`} onClick={() => setTarget(sale)}>
               Cancelar venda
             </Button>
           ) : null}
@@ -80,12 +87,31 @@ export function ShiftSalesList({ shiftId, closing = false }: { shiftId: string; 
           {query.isFetchingNextPage ? "Carregando mais vendas…" : "Carregar mais vendas"}
         </Button>
       ) : null}
+      {receiptOf ? (
+        <ReceiptDialog source={{ kind: "venda", saleId: receiptOf.id }} onClose={() => setReceiptOf(null)}
+          fiscalAction={receiptOf.fiscal.canIssue ? <IssueFromOriginButton origin={{ kind: "pdv", posSaleId: receiptOf.id }} type="nfce" label="Emitir NFC-e" allowedTypes={["nfce", "nfe"]} /> : undefined} />
+      ) : null}
       {target ? <CancelSaleDialog sale={target} onClose={() => setTarget(null)} /> : null}
     </section>
   );
 }
 
+/** R-F6-57: a venda feita sem internet conta no dia em que sobe; quando a hora em que foi feita é outra, a lista mostra as duas. */
+function SaleTime({ sale }: { sale: PosSale }) {
+  const companyZone = useCompanyZone();
+  const received = formatDateTimeBR(sale.createdAt, companyZone);
+  const sold = sale.soldOfflineAt ? formatDateTimeBR(sale.soldOfflineAt, companyZone) : received;
+  if (sold === received) return <>{received}</>;
+  return (
+    <>
+      <span className="block">{`Recebida em ${received}`}</span>
+      <span className="block text-xs text-muted-foreground">{`Feita sem internet em ${sold}`}</span>
+    </>
+  );
+}
+
 function CancelSaleDialog({ sale, onClose }: { sale: PosSale; onClose: () => void }) {
+  const companyZone = useCompanyZone();
   const [nonce, setNonce] = useState(0);
   const preview = useSaleCancelPreview(sale.id, nonce);
   const mutation = useCancelSale(sale.id);
@@ -118,7 +144,7 @@ function CancelSaleDialog({ sale, onClose }: { sale: PosSale; onClose: () => voi
       }}
     >
       <div className="space-y-1 rounded-md bg-muted p-3">
-        <p>{`Venda de ${formatCents(sale.totalCents)} das ${formatDateTimeBR(sale.createdAt)}.`}</p>
+        <p>{`Venda de ${formatCents(sale.totalCents)} das ${formatDateTimeBR(sale.createdAt, companyZone)}.`}</p>
         {data ? (
           <>
             {data.refundCashCents > 0 ? <p>{`Devolver ${formatCents(data.refundCashCents)} em dinheiro: sai da gaveta do turno aberto deste caixa.`}</p> : null}

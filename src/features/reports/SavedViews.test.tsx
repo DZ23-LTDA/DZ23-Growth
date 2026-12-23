@@ -153,9 +153,9 @@ describe("SavedViews — quem vê os botões", () => {
   it("dono compartilha a privada dele; o diálogo de prévia abre", async () => {
     serve({ "POST /api/reports/views/:id/share/preview": () => ({ preview: { viewId: MINE.id, version: 1, name: MINE.name, target: MINE.target, filters: MINE.filters, comparison: "nenhuma", audience: "empresa", notice: "n" }, previewHash: "c".repeat(64) }) });
     open();
-    await userEvent.setup().click(await screen.findByRole("button", { name: `Compartilhar ${MINE.name} com a empresa` }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: `Compartilhar com a empresa: ${MINE.name}` }));
     expect(await screen.findByRole("dialog", { name: "Compartilhar com a empresa" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: `Compartilhar ${SHARED.name} com a empresa` })).toBeNull();
+    expect(screen.queryByRole("button", { name: `Compartilhar com a empresa: ${SHARED.name}` })).toBeNull();
   });
 
   it("financeiro NÃO vê 'Compartilhar com a empresa' (R-F6-01), mas edita e arquiva a própria visão", async () => {

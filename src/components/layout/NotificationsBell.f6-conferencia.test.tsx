@@ -21,6 +21,8 @@ const divergent = (report: string, title: string, day = "2026-12-22", from = "20
   changes: { report: [null, report], title: [null, title], from: [null, from], to: [null, "2026-12-21"], differenceCents: [null, 100] },
 });
 const okEvent = (day = "2026-12-22") => ({ id: `ok-${day}`, action: "reports.reconciliation.ok", resource: "report_reconciliation", recordId: day, summary: "SINTETICO", changes: { checked: [null, 20] } });
+const incomplete = (reports: string[], titles: string[], day = "2026-12-22") => ({ id: `inc-${day}`, action: "reports.reconciliation.incomplete", resource: "report_reconciliation", recordId: day, summary: "SINTETICO",
+  changes: { reports: [null, reports], titles: [null, titles], codes: [null, ["REPORT_TIMEOUT"]] } });
 const serve = (items: unknown[]) => routeApi(mocked, { get: (path) => (path === "/api/audit" ? ok({ items, nextCursor: null }) : ok({})) });
 
 beforeEach(() => {
@@ -46,6 +48,17 @@ describe("sino: conferência dos relatórios (F6-H1)", () => {
     renderOperations(<NotificationsBell phase="F6" />);
     await user.click(await screen.findByRole("button", { name: "Notificações" }));
     expect(await screen.findByText("Nenhum aviso agora.")).toBeInTheDocument();
+  });
+
+  it("FIX-F6-W6: relatório que ficou sem conferência avisa o dono; a diferença de ontem dele continua, a do que foi conferido hoje não", async () => {
+    serve([incomplete(["vendas"], ["Vendas SINTETICO"]), divergent("vendas", "Vendas SINTETICO", "2026-12-21"), divergent("cmv", "CMV SINTETICO", "2026-12-21")]);
+    const user = userEvent.setup();
+    renderOperations(<NotificationsBell phase="F6" />);
+    await user.click(await screen.findByRole("button", { name: "Notificações, 2 avisos" }));
+    const menu = within(await screen.findByRole("menu"));
+    expect(menu.getByRole("menuitem", { name: /Relatório com diferença: Vendas SINTETICO/u })).toBeInTheDocument();
+    expect(menu.getByRole("menuitem", { name: /Relatório sem conferência: Vendas SINTETICO/u }))
+      .toHaveTextContent("O DZ23 não conseguiu conferir este relatório em 22/12/2026 e tenta de novo amanhã. Se o aviso continuar, avise o suporte do DZ23.");
   });
 
   it("quem não é dono, ou antes da F6: nada é pedido", async () => {

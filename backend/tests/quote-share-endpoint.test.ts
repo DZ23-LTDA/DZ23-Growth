@@ -228,6 +228,8 @@ describe('F2-C9: fluxo pela API', () => {
     const view = await call(f.app, null, 'GET', `/api/public/quotes/${shared.token}`);
     expect(view.status, JSON.stringify(view.body)).toBe(200);
     expect(view.body.data.quote).toMatchObject({ number: doc.number, status: 'enviado', notes: 'Entrega em 5 dias.' });
+    // FUSO-3: o fuso da empresa vai junto, para a página pública escrever o dia da resposta como a empresa lê.
+    expect(view.body.data.timeZone).toBe('America/Sao_Paulo');
     const json = JSON.stringify(view.body);
     for (const forbidden of ['costCents', 'internalNotes', 'Margem apertada', 'ownerId', 'user-vendedor', doc.id, f.item.id, f.cliente.id]) {
       expect(json, forbidden).not.toContain(forbidden);

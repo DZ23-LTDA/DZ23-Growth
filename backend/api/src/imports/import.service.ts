@@ -319,6 +319,7 @@ export class ImportService<Tx = unknown> {
         const outcome = await this.backend.transaction(ctx.scope, async (tx) => {
           const inUse: Array<{ rowNumber: number; recordId: string }> = [];
           let count = 0;
+          await writer.lockForRemoval?.(tx, ctx.scope, candidates.map((candidate) => candidate.recordId));
           for (const candidate of candidates) {
             if (await writer.isReferenced(ctx.scope, candidate.recordId, tx, candidate.record)) {
               inUse.push({ rowNumber: candidate.rowNumber, recordId: candidate.recordId });

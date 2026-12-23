@@ -2,6 +2,7 @@
  * F4-I2 — rótulos e formatação do detalhe da nota. Aqui só se escreve o que o servidor mandou: nenhuma conta fiscal. A
  * única "conta" é a diferença entre dois instantes (quanto falta para o prazo do cancelamento), que é só relógio.
  */
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import type { IssueDocumentType, IssueOrigin } from "../issue/api";
 import { SALES_PATH } from "../paths";
 import { modelLabel } from "../tabs";
@@ -65,19 +66,8 @@ export function eventTitle(kind: FiscalEventKind, sequence: number): string {
   return kind === "cce" ? `Carta de correção nº ${sequence}` : EVENT_LABEL[kind];
 }
 
-const DATE_TIME = new Intl.DateTimeFormat("pt-BR", {
-  timeZone: "America/Sao_Paulo",
-  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-});
-
-/** "10/12/2026 14:30" (horário de Brasília); texto vazio se o instante não for válido. */
-export function dateTimeBr(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const parts = Object.fromEntries(DATE_TIME.formatToParts(date).map((part) => [part.type, part.value]));
-  return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`;
-}
+/** "10/12/2026 14:30" no fuso dado: o do ESTABELECIMENTO na nota (`useEstablishmentZone`), o da empresa no resto. Vazio se inválido. */
+export const dateTimeBr = (iso: string | null | undefined, zone: InstantZone): string => formatInstant(iso, zone, "data-hora", "");
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;

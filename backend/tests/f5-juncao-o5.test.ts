@@ -169,7 +169,7 @@ describe('junção F5 onda 5: migrações e integrações', () => {
     expect(helper).toContain("'000250': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],");
     // Junção O9: o corte do legado (001200, CUT) é o mais novo e sai primeiro na lista da 000300.
     // FIX-O10A (M-01): a 001400 (gatilho do depósito padrão do terminal) é a mais nova da lista da 000300: sai antes do corte.
-    expect(helper).toContain("'000300': [LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
+    expect(helper).toContain("'000300': [POS_BUSINESS_DATE, LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],");
     expect(helper).toContain("'000350': [OS_BILLING, OS_EXECUTION, AGENDA],");
     expect(helper).toContain("'000500': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],");
     expect(test('f5-razao-de-estoque-v2.integration.test.ts')).toContain("'20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql',");

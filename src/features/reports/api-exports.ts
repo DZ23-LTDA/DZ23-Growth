@@ -28,16 +28,17 @@ export interface ReportExportItem {
   createdAt: string;
   finishedAt: string | null;
   expiresAt: string | null;
+  /** O servidor entrega este arquivo a esta pessoa agora (a mesma conferência do download). */
+  capabilities: { download: boolean };
 }
 
 export interface ReportExportList {
   items: ReportExportItem[];
-  /** Fuso da empresa, que o servidor manda junto da lista; sem ele (servidor antigo) a tela usa o padrão do produto e diz qual. */
+  /** `seeAll`: a lista traz os pedidos de todas as pessoas, não só os próprios. */
+  capabilities: { seeAll: boolean };
+  /** Fuso da empresa, que o servidor manda junto da lista; sem ele (servidor antigo) a tela usa o fuso da empresa que ela já leu e diz qual. */
   timeZone: string | null;
 }
-
-/** Fuso padrão do produto (ADR-0002: empresa sem fuso gravado usa o de São Paulo). */
-export const FALLBACK_TIME_ZONE = "America/Sao_Paulo";
 
 /** Chaves do TanStack Query: a empresa sempre na 2ª posição (trocar de empresa nunca mostra o cache da anterior). */
 export const exportsKeys = {
@@ -64,7 +65,8 @@ export function isExportItem(value: unknown): value is ReportExportItem {
     && isText(value.status) && (EXPORT_STATUSES as readonly string[]).includes(value.status)
     && (value.sourceKind === "biblioteca" || value.sourceKind === "personalizado")
     && isTextOrNull(value.reportKey) && isNumberOrNull(value.rowCount) && isNumberOrNull(value.byteSize)
-    && isTextOrNull(value.errorCode) && isTextOrNull(value.finishedAt) && isTextOrNull(value.expiresAt);
+    && isTextOrNull(value.errorCode) && isTextOrNull(value.finishedAt) && isTextOrNull(value.expiresAt)
+    && isRecord(value.capabilities) && typeof value.capabilities.download === "boolean";
 }
 
 /** Quantas exportações a lista pede ao servidor (as mais novas primeiro). */
@@ -73,8 +75,9 @@ export const EXPORT_LIST_LIMIT = 50;
 export async function listReportExports(): Promise<ReportExportList> {
   const data = unwrap(await api.get("/api/reports/exports", { query: { limit: String(EXPORT_LIST_LIMIT) }, ...QUIET }));
   const items = isRecord(data) ? data.items : null;
-  if (!Array.isArray(items) || !items.every(isExportItem)) throw parseError("lista de exportações");
-  return { items, timeZone: isRecord(data) && isText(data.timeZone) ? data.timeZone : null };
+  const capabilities = isRecord(data) ? data.capabilities : null;
+  if (!Array.isArray(items) || !items.every(isExportItem) || !isRecord(capabilities) || typeof capabilities.seeAll !== "boolean") throw parseError("lista de exportações");
+  return { items, timeZone: isRecord(data) && isText(data.timeZone) ? data.timeZone : null, capabilities: { seeAll: capabilities.seeAll } };
 }
 
 /** Uma exportação pelo id (o link do e-mail do envio agendado). De outra pessoa ou de outra empresa → 404. */

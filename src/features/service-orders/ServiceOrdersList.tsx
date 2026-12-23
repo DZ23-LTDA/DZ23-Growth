@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
@@ -27,6 +28,7 @@ const noop = (): void => undefined;
  * tela larga e cartões em 390 px. Estado, total e contadores vêm do servidor; a tela só mostra.
  */
 export function ServiceOrdersList() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const wide = useWideLayout();
   const navigate = useNavigate();
@@ -143,7 +145,7 @@ export function ServiceOrdersList() {
                 <td className="max-w-[16rem] break-words px-3 py-2 align-top">{customerName(order)}</td>
                 <td className="max-w-[16rem] break-words px-3 py-2 align-top">{order.equipment?.description ?? "—"}</td>
                 <td className="px-3 py-2 align-top"><StatusBadge status={order.status} /></td>
-                <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums">{dateTimeBr(order.createdAt)}</td>
+                <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums">{dateTimeBr(order.createdAt, companyZone)}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-right align-top tabular-nums">{brl(order.totalCents)}</td>
               </tr>
             ))}

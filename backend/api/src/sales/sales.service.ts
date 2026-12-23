@@ -1,4 +1,4 @@
-import { hkdfSync, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import { and, eq, isNull } from 'drizzle-orm';
 
@@ -18,6 +18,7 @@ import { PricingError } from '../pricing/pricing.types.js';
 import { resolveUnitPrice } from '../pricing/resolve-price.js';
 import { DrizzleDocumentSequenceRepository } from '../sequences/document-sequence.repository.js';
 import { DocumentSequenceError, DocumentSequenceService } from '../sequences/document-sequence.service.js';
+import { idempotentSalesId } from './idempotent-sales-id.js';
 import { InMemorySalesRepository } from './in-memory-sales.repository.js';
 import { SalesError } from './sales.errors.js';
 import { isUuid } from './sales-prepare.js';
@@ -51,6 +52,8 @@ import type {
   SalesRepository,
   SalesScope,
 } from './sales.types.js';
+
+export { idempotentSalesId };
 
 /**
  * F2-C4: serviço de vendas — orçamento → venda em 1 clique, pedidos, alçada de desconto e limite de
@@ -385,24 +388,6 @@ export async function salesTimeZoneOf<Tx>(store: Pick<SalesStore<Tx>, 'businessT
   return store.businessTimeZone ? store.businessTimeZone(scope, tx) : DEFAULT_BUSINESS_TIME_ZONE;
 }
 
-/** Hoje em America/Sao_Paulo (AAAA-MM-DD): só para contratos recorrentes (ver o README da FUSO-EMPRESA) e testes. */
-export function todayInBrazil(now: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
-  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
-  return `${get('year')}-${get('month')}-${get('day')}`;
-}
-
-/**
- * Id do documento criado com `idempotencyKey`: derivado de inquilino + empresa + quem age + o que se
- * faz + chave. A chave primária do banco garante "um documento por chave" mesmo sob concorrência.
- */
-export function idempotentSalesId(scope: SalesScope, actorId: string, purpose: string, idempotencyKey: string): string {
-  // HKDF (não hash de senha): o id só precisa ser estável e não reversível; CodeQL js/insufficient-password-hash.
-  const material = `${scope.tenantId}\u0000${scope.companyId}\u0000${actorId}\u0000${purpose}\u0000${idempotencyKey}`;
-  const hex = Buffer.from(hkdfSync('sha256', material, 'dz23-sales-idempotency', 'f2-c4:sales', 16)).toString('hex');
-  const variant = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
 
 /* ------------------------------------------------------------------------------------------------
  * Serviço
@@ -665,6 +650,8 @@ export class SalesService<Tx = unknown> {
           if (readPosQuoteMarker(source.internalNotes)?.convertedSaleId) throw quoteConvertedAtPos();
           const active = await this.activeConversion(scope, source.id, input.to, tx);
           if (active) return this.visibleReplay(context, active);
+          // FIX-F6-RISCO: `prepared` saiu do que foi lido fora da trava.
+          if (source.updatedAt !== seen.updatedAt) throw documentChanged();
           await context.audit({
             action: 'sales.quote.reconvert',
             resource: 'sales_documents',
@@ -728,6 +715,7 @@ export class SalesService<Tx = unknown> {
         if (source.status === 'faturado') {
           const active = await this.store.repository.findActiveBySource(scope, source.id, 'venda', tx);
           if (active) return this.visibleReplay(context, active);
+          if (source.updatedAt !== seen.updatedAt) throw documentChanged();
           await context.audit({
             action: 'sales.order.reinvoice',
             resource: 'sales_documents',

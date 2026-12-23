@@ -31,8 +31,8 @@ const shotsDir = process.env.E2E_RESPONSIVE_SHOTS;
 const WIDTH = 390;
 const MIN_TARGET = 44;
 const BRANCHES: readonly OwnerBranch[] = ["comercio", "servicos"];
-// F5-J1: operador de caixa, técnico e estoquista entram (o menu e as telas da F5 mudam com o perfil).
-const PERSONAS: readonly Persona[] = ["dono", "vendedor", "operador_caixa", "tecnico", "estoquista"];
+// F6-J1: o financeiro entra (abre Relatórios). F5-J1: operador de caixa, técnico e estoquista entram (o menu e as telas da F5 mudam com o perfil).
+const PERSONAS: readonly Persona[] = ["dono", "vendedor", "operador_caixa", "tecnico", "estoquista", "financeiro"];
 
 interface Overflow {
   selector: string;

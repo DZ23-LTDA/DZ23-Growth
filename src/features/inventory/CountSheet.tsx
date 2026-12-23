@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,6 +36,7 @@ function lineKey(line: CountLine): string {
  * `recountOf` da contagem vigente. O leitor de código (ou a digitação) leva direto ao campo do produto.
  */
 export function CountSheet({ countId }: { countId: string }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("inventory", "edit");
   const userId = useAuthStore((state) => state.user?.id ?? null);
@@ -194,7 +196,7 @@ export function CountSheet({ countId }: { countId: string }) {
               {line.counted && line.countedQtyMilli !== null ? (
                 <>
                   <p>{`Contado: ${formatQty(line.countedQtyMilli, unit)}${line.recounts > 0 ? ` (recontado ${line.recounts}×)` : ""}`}</p>
-                  <p className="text-muted-foreground">{`Contado por ${line.countedBy && line.countedBy === userId ? "você" : "outra pessoa"} em ${formatDateTimeBR(line.countedAt)}`}</p>
+                  <p className="text-muted-foreground">{`Contado por ${line.countedBy && line.countedBy === userId ? "você" : "outra pessoa"} em ${formatDateTimeBR(line.countedAt, companyZone)}`}</p>
                 </>
               ) : null}
               {editable && (!line.counted || recount) ? qtyField(lineKey(line), line.productId) : null}

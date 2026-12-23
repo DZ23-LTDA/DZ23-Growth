@@ -1,6 +1,7 @@
 import { Play, Square } from "lucide-react";
 import { useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -23,6 +24,7 @@ const STATUS_TEXT: Record<LaborEntry["status"], string> = { em_andamento: "Cron�
  * apontamentos abertos do mesmo técnico na mesma OS: o servidor responde 409 e a mensagem aparece aqui.
  */
 export function LaborTimer({ order }: { order: Pick<ServiceOrder, "id" | "status" | "technicianMemberId" | "technicianName"> }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("service_orders", "edit");
   // G-18: o apontamento JÁ LANÇADO só é cancelado por quem aprova ordens de serviço (a rota exige `approve`).
@@ -80,8 +82,8 @@ export function LaborTimer({ order }: { order: Pick<ServiceOrder, "id" | "status
 
   const launch = () => {
     if (!guard() || serviceId === null) return;
-    const from = localToIso(startedAt);
-    const to = localToIso(endedAt);
+    const from = localToIso(startedAt, companyZone);
+    const to = localToIso(endedAt, companyZone);
     if (!from || !to) {
       setProblem("Informe o início e o fim do período.");
       return;
@@ -113,7 +115,7 @@ export function LaborTimer({ order }: { order: Pick<ServiceOrder, "id" | "status
                 <p className="font-medium">{STATUS_TEXT[entry.status]}</p>
                 {entry.status === "lancado" && entry.totalCents !== null ? <p className="font-semibold tabular-nums">{brl(entry.totalCents)}</p> : null}
               </div>
-              <p className="text-xs text-muted-foreground">{`${nameOf(entry.technicianMemberId)} · ${dateTimeBr(entry.startedAt)}${entry.endedAt ? ` a ${dateTimeBr(entry.endedAt)}` : ""}`}</p>
+              <p className="text-xs text-muted-foreground">{`${nameOf(entry.technicianMemberId)} · ${dateTimeBr(entry.startedAt, companyZone)}${entry.endedAt ? ` a ${dateTimeBr(entry.endedAt, companyZone)}` : ""}`}</p>
               {entry.minutes !== null ? <p>{`${entry.minutes} min`}</p> : null}
               <p className="text-xs text-muted-foreground">{`${brl(entry.hourlyRateCents)} por hora`}</p>
               {entry.cancelReason ? <p className="text-xs text-muted-foreground">{`Motivo: ${entry.cancelReason}`}</p> : null}

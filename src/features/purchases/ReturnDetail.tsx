@@ -1,3 +1,4 @@
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
@@ -41,6 +42,7 @@ export function ReturnDetail({ returnId, onOpenChange }: ReturnDetailProps) {
 }
 
 function ReturnBody({ item }: { item: PurchaseReturn }) {
+  const companyZone = useCompanyZone();
   const { nameOf: supplierName } = useSupplierNames();
   const { nameOf: productName, unitOf } = useProductNames();
   const columns: DataTableColumn<PurchaseReturn["lines"][number]>[] = [
@@ -56,7 +58,7 @@ function ReturnBody({ item }: { item: PurchaseReturn }) {
         <span className="text-sm text-muted-foreground">{supplierName(item.supplierPartyId)}</span>
       </div>
       <dl className="divide-y divide-border rounded-md border border-border px-3">
-        <DetailRow label="Data">{formatDateBR(item.confirmedAt ?? item.createdAt)}</DetailRow>
+        <DetailRow label="Data">{formatDateBR(item.confirmedAt ?? item.createdAt, companyZone)}</DetailRow>
         <DetailRow label="Motivo">{item.reason ?? "—"}</DetailRow>
         <DetailRow label="Valor que saiu do estoque" strong>{item.blindCount && item.valueCents === undefined ? BLIND_COUNT_HIDDEN : formatCentsOrDash(item.valueCents)}</DetailRow>
         {typeof item.costDifferenceCents === "number" && item.costDifferenceCents !== 0 ? <DetailRow label="Diferença de custo (fora do estoque)">{formatCentsOrDash(item.costDifferenceCents)}</DetailRow> : null}

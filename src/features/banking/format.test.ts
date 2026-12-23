@@ -39,19 +39,19 @@ describe("dinheiro em centavos (F3-I2)", () => {
 
 describe("datas e tempo", () => {
   it("data pura vira dd/mm/aaaa sem mexer no fuso", () => {
-    expect(formatDateBR("2026-12-03")).toBe("03/12/2026");
-    expect(formatDateBR(null)).toBe("—");
+    expect(formatDateBR("2026-12-03", "America/Sao_Paulo")).toBe("03/12/2026");
+    expect(formatDateBR(null, "America/Sao_Paulo")).toBe("—");
   });
 
   it("'Atualizado há 2 horas' em palavras", () => {
     const now = new Date("2026-12-09T15:00:00.000Z");
-    expect(timeAgo("2026-12-09T14:59:40.000Z", now)).toBe("agora há pouco");
-    expect(timeAgo("2026-12-09T14:55:00.000Z", now)).toBe("há 5 minutos");
-    expect(timeAgo("2026-12-09T14:00:00.000Z", now)).toBe("há 1 hora");
-    expect(timeAgo("2026-12-09T13:00:00.000Z", now)).toBe("há 2 horas");
-    expect(timeAgo("2026-12-06T15:00:00.000Z", now)).toBe("há 3 dias");
-    expect(timeAgo("2026-09-01T15:00:00.000Z", now)).toBe("em 01/09/2026");
-    expect(timeAgo(null, now)).toBe("nunca");
+    expect(timeAgo("2026-12-09T14:59:40.000Z", "America/Sao_Paulo", now)).toBe("agora há pouco");
+    expect(timeAgo("2026-12-09T14:55:00.000Z", "America/Sao_Paulo", now)).toBe("há 5 minutos");
+    expect(timeAgo("2026-12-09T14:00:00.000Z", "America/Sao_Paulo", now)).toBe("há 1 hora");
+    expect(timeAgo("2026-12-09T13:00:00.000Z", "America/Sao_Paulo", now)).toBe("há 2 horas");
+    expect(timeAgo("2026-12-06T15:00:00.000Z", "America/Sao_Paulo", now)).toBe("há 3 dias");
+    expect(timeAgo("2026-09-01T15:00:00.000Z", "America/Sao_Paulo", now)).toBe("em 01/09/2026");
+    expect(timeAgo(null, "America/Sao_Paulo", now)).toBe("nunca");
   });
 });
 

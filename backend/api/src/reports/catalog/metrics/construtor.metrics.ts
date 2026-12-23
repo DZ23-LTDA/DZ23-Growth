@@ -23,7 +23,7 @@ export const CONSTRUTOR_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     basis: 'emissao',
     origin: {
       tables: ['sales_document_items', 'sales_documents', 'pos_sale_items', 'pos_sales'],
-      columns: ['sales_document_items.quantity', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sale_items.quantity', 'pos_sales.created_at', 'pos_sales.status'],
+      columns: ['sales_document_items.quantity', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sale_items.quantity', 'pos_sales.business_date', 'pos_sales.status'],
     },
     formula: 'Σ quantidade dos itens das vendas confirmadas de Vendas (sem as vendas do PDV espelhadas) + Σ quantidade dos itens das vendas concluídas do caixa, no período, em milésimos.',
     refresh: 'tempo_real_na_consulta',

@@ -65,12 +65,14 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
       'emissao_notas',
       // F5-H3: estoque, compras, caixa e OS, valem a partir da F5.
       'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os',
+      // F6-J1: salvar a primeira visão de relatório, vale a partir da F6 e só para quem vê Relatórios.
+      'primeira_visao_relatorio',
     ]);
     expect([...COMMON_MISSIONS]).toEqual(['empresa', 'equipe', 'primeiro_cliente', 'whatsapp']);
-    expect([...MISSION_SETS.comercio]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
-    expect([...MISSION_SETS.servicos]).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', 'primeira_os', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
-    expect([...MISSION_SETS.industria]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
-    expect([...MISSION_SETS.misto]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas']);
+    expect([...MISSION_SETS.comercio]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas', 'primeira_visao_relatorio']);
+    expect([...MISSION_SETS.servicos]).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', 'primeira_os', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas', 'primeira_visao_relatorio']);
+    expect([...MISSION_SETS.industria]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas', 'primeira_visao_relatorio']);
+    expect([...MISSION_SETS.misto]).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', 'primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os', 'conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca', 'emissao_notas', 'primeira_visao_relatorio']);
     // Na F1 (hoje) os conjuntos efetivos são os do plano da F1.
     expect(missionSetFor('comercio', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa']);
     expect(missionSetFor('servicos', 'F1')).toEqual([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso']);
@@ -92,7 +94,7 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
     const F2_MISSIONS: readonly string[] = ['primeiro_orcamento', 'primeira_venda'];
     const F3_MISSIONS: readonly string[] = ['conta_bancaria', 'extrato_importado', 'primeiras_conciliadas', 'primeira_cobranca'];
     const F5_MISSIONS: readonly string[] = ['primeiro_deposito', 'primeira_entrada_compra', 'primeiro_turno_caixa', 'primeira_os'];
-    for (const id of MISSION_IDS) expect(MISSION_AVAILABLE_FROM[id]).toBe(id === 'emissao_notas' ? 'F4' : F5_MISSIONS.includes(id) ? 'F5' : F2_MISSIONS.includes(id) ? 'F2' : F3_MISSIONS.includes(id) ? 'F3' : 'F1');
+    for (const id of MISSION_IDS) expect(MISSION_AVAILABLE_FROM[id]).toBe(id === 'primeira_visao_relatorio' ? 'F6' : id === 'emissao_notas' ? 'F4' : F5_MISSIONS.includes(id) ? 'F5' : F2_MISSIONS.includes(id) ? 'F2' : F3_MISSIONS.includes(id) ? 'F3' : 'F1');
   });
 
   it('isMissionId só aceita os ids conhecidos', () => {
@@ -102,9 +104,10 @@ describe('conjunto de missões por ramo (F1-F2)', () => {
 });
 
 describe('cálculo das missões (F1-F2)', () => {
-  it('empresa comércio sem nada: 16 missões a fazer (F5-J1: com a emissão de notas e as 3 da F5 do comércio)', () => {
+  it('empresa comércio sem nada: 16 missões a fazer (F5-J1: com a emissão de notas e as 3 da F5 do comércio); a da F6 só com a permissão', () => {
     const response = computeMissions(context());
-    expect(response.missions.map((mission) => mission.id)).toEqual(missionSetFor('comercio'));
+    // F6-J1: sem dizer o que a pessoa pode ver, a missão que depende de permissão fica de fora (falha fechada).
+    expect(response.missions.map((mission) => mission.id)).toEqual(missionSetFor('comercio').filter((id) => id !== 'primeira_visao_relatorio'));
     expect(response.missions.every((mission) => mission.status === 'a_fazer')).toBe(true);
     expect(response).toMatchObject({ done: 0, total: 16 });
   });
@@ -167,6 +170,23 @@ describe('cálculo das missões (F1-F2)', () => {
     expect(response).toMatchObject({ done: 0, total: 4 });
   });
 
+  it('F6-J1: a visão de relatório só entra com a permissão dita, conclui com a visão salva e sai com o módulo desligado', () => {
+    const granted = new Set<MissionId>(['primeira_visao_relatorio']);
+    for (const branch of ['comercio', 'servicos', 'industria', 'misto'] as const) {
+      const without = computeMissions(context({ branch }));
+      const withAccess = computeMissions(context({ branch }), { granted });
+      expect(statusOf(without, 'primeira_visao_relatorio'), branch).toBeUndefined();
+      expect(statusOf(withAccess, 'primeira_visao_relatorio'), branch).toBe('a_fazer');
+      expect(withAccess.total, branch).toBe(without.total + 1);
+      expect(statusOf(computeMissions(context({ branch }), { granted, phase: 'F5' }), 'primeira_visao_relatorio'), branch).toBeUndefined();
+      expect(statusOf(computeMissions(context({ branch, disabledModules: ['reports'] }), { granted }), 'primeira_visao_relatorio'), branch).toBeUndefined();
+    }
+    const saved = computeMissions(context({ facts: facts({ hasReportView: true }) }), { granted });
+    expect(statusOf(saved, 'primeira_visao_relatorio')).toBe('feita');
+    expect(saved).toMatchObject({ done: 1, total: 17 });
+    expect(emptyMissionFacts().hasReportView).toBe(false);
+  });
+
   it('tudo dispensado: total 0 (o painel some)', () => {
     const response = computeMissions(context({ dismissed: missionSetFor('comercio') }));
     expect(response).toMatchObject({ done: 0, total: 0 });
@@ -226,7 +246,7 @@ describe('serviço de missões (F1-F2)', () => {
 
   it('missão de fase futura: 404 também (nada anunciado sem funcionar)', async () => {
     const repository = new MemoryMissionsRepository({ branch: 'comercio', facts: facts() });
-    const service = new OnboardingMissionsService({ repository, availableFrom: { ...MISSION_AVAILABLE_FROM, whatsapp: 'F6' } });
+    const service = new OnboardingMissionsService({ repository, availableFrom: { ...MISSION_AVAILABLE_FROM, whatsapp: 'F7' } });
     expect((await service.list(SCOPE)).missions.map((mission) => mission.id)).not.toContain('whatsapp');
     await expect(service.dismiss({ ...SCOPE, actorId: 'u-dono' }, 'whatsapp')).rejects.toBeInstanceOf(MissionNotFoundError);
   });
@@ -308,8 +328,9 @@ describe('rotas /api/onboarding/missions (F1-F2)', () => {
     const app = await buildApp(service);
     const response = await call(app, 'GET', '/api/onboarding/missions', 'leitura');
     expect(response.status).toBe(200);
-    expect(response.body?.data).toMatchObject({ done: 1, total: 16 });
-    expect(response.body?.data?.missions).toHaveLength(16);
+    // F6-J1: 16 do comércio + a da visão de relatório (o perfil Somente leitura vê Relatórios).
+    expect(response.body?.data).toMatchObject({ done: 1, total: 17 });
+    expect(response.body?.data?.missions).toHaveLength(17);
     expect(repository.calls).toEqual([`load:${TENANT}/${COMPANY_A}`]);
     expect((await call(app, 'HEAD', '/api/onboarding/missions', 'leitura')).status).toBe(200);
     await app.close();
@@ -329,10 +350,10 @@ describe('rotas /api/onboarding/missions (F1-F2)', () => {
     const app = await buildApp(service, audit);
     const dismissed = await call(app, 'POST', '/api/onboarding/missions/whatsapp/dismiss', 'dono');
     expect(dismissed.status).toBe(200);
-    expect(dismissed.body?.data).toMatchObject({ total: 15 });
+    expect(dismissed.body?.data).toMatchObject({ total: 16 });
     expect(repository.calls).toContain('dismiss:whatsapp:u-dono');
     const restored = await call(app, 'POST', '/api/onboarding/missions/whatsapp/restore', 'dono');
-    expect(restored.body?.data).toMatchObject({ total: 16 });
+    expect(restored.body?.data).toMatchObject({ total: 17 });
     expect(audit.events).toEqual([
       expect.objectContaining({ action: 'mission.dismiss', resource: 'onboarding', recordId: 'whatsapp' }),
       expect.objectContaining({ action: 'mission.restore', resource: 'onboarding', recordId: 'whatsapp' }),
@@ -363,6 +384,33 @@ describe('rotas /api/onboarding/missions (F1-F2)', () => {
     expect(audit.events).toEqual([]);
     // Ler continua aberto a quem tem acesso à empresa.
     expect((await call(app, 'GET', '/api/onboarding/missions', 'operador')).status).toBe(200);
+    await app.close();
+  });
+
+  // F6-J1: "Salve sua primeira visão de relatório" só para quem tem reports.view.
+  it('missão que depende de permissão: aparece e conta para quem vê Relatórios; para quem não vê, nem na lista nem no total', async () => {
+    const { service } = fixture();
+    const app = await buildApp(service);
+    const view = async (actor: string) => (await call(app, 'GET', '/api/onboarding/missions', actor)).body!.data!;
+    for (const actor of ['dono', 'leitura']) {
+      const data = await view(actor);
+      expect(statusOf(data, 'primeira_visao_relatorio'), actor).toBe('a_fazer');
+      expect(data.total, actor).toBe(17);
+    }
+    const operador = await view('operador');
+    expect(statusOf(operador, 'primeira_visao_relatorio')).toBeUndefined();
+    expect(operador).toMatchObject({ done: 1, total: 16 });
+    await app.close();
+  });
+
+  it('decisão de acesso que falha esconde a missão (falha fechada) e não derruba os primeiros passos', async () => {
+    const { service } = fixture();
+    const app = await buildApp(service);
+    app.access.forRequest = async () => { throw new Error('perfil fora do ar SINTETICO'); };
+    const response = await call(app, 'GET', '/api/onboarding/missions', 'dono');
+    expect(response.status).toBe(200);
+    expect(statusOf(response.body!.data!, 'primeira_visao_relatorio')).toBeUndefined();
+    expect(response.body?.data).toMatchObject({ total: 16 });
     await app.close();
   });
 

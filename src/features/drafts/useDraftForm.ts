@@ -3,6 +3,8 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Dis
 import { TenantContext } from "@/contexts/tenant-context";
 import { useAuthStore } from "@/stores/authStore";
 
+import { businessDateOf } from "../../../backend/shared/src/business-date";
+
 import {
   DRAFTS_CLEARED_EVENT,
   loadDraft,
@@ -27,6 +29,11 @@ export interface UseDraftFormOptions<T> {
   savedFields?: readonly (keyof T & string)[];
   /** Falso enquanto o diálogo está fechado: nada é gravado e, ao ficar verdadeiro, o formulário recarrega. */
   active?: boolean;
+  /**
+   * FIX-F6-FINAL (P-F6-05): o dia da empresa (`useBusinessDay`), nos formulários que sugerem o dia de hoje. O rascunho guarda de que dia são
+   * as datas sugeridas; ao reabrir em outro dia, `useDraftDay` pergunta qual vale.
+   */
+  day?: { today: string; timeZone: string | null };
 }
 
 export interface DraftConfirmation {
@@ -42,6 +49,10 @@ export interface DraftForm<T> {
   isDirty: boolean;
   /** O formulário abriu com um rascunho recuperado. */
   hasRestoredDraft: boolean;
+  /** Dia das datas sugeridas no rascunho recuperado, enquanto a pessoa não decidiu qual data vale; `null` = nada a decidir. */
+  draftDay: string | null;
+  /** A pessoa decidiu: o rascunho passa a ser de hoje e a pergunta não volta. */
+  settleDraftDay: () => void;
   /** Volta ao inicial e apaga o rascunho. */
   discardDraft: () => void;
   /** Chame depois de salvar com sucesso: apaga o rascunho e marca o formulário como limpo. */
@@ -100,6 +111,8 @@ interface InternalState<T> {
   values: T;
   baselineSignature: string;
   restored: boolean;
+  /** De quando são as datas do rascunho recuperado; `null` = formulário novo ou já decidido. */
+  origin: { day: string | null; savedAt: number } | null;
 }
 
 interface PendingClose {
@@ -111,7 +124,7 @@ interface PendingClose {
  * Padrão único de rascunho e descarte dos formulários (F1-H1).
  * Rascunho salvo 1 s depois da última mudança, na chave da empresa/usuário (ver `draft-storage`).
  */
-export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields, active = true }: UseDraftFormOptions<T>): DraftForm<T> {
+export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields, active = true, day }: UseDraftFormOptions<T>): DraftForm<T> {
   const scope = useDraftScope();
   const initialSignature = draftSignature(initial);
   const [clearTick, setClearTick] = useState(0);
@@ -133,11 +146,11 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
       if (draft && isPlainObject(base)) {
         const values = { ...base, ...draft.values } as T;
         if (draftSignature(values) !== initialSignature) {
-          return { sourceKey, values, baselineSignature: initialSignature, restored: true };
+          return { sourceKey, values, baselineSignature: initialSignature, restored: true, origin: { day: draft.day ?? null, savedAt: draft.savedAt } };
         }
       }
     }
-    return { sourceKey, values: base, baselineSignature: initialSignature, restored: false };
+    return { sourceKey, values: base, baselineSignature: initialSignature, restored: false, origin: null };
   };
 
   const [state, setState] = useState<InternalState<T>>(build);
@@ -153,8 +166,15 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
   const isDirty = draftSignature(values) !== current.baselineSignature;
   const canPersist = active && scope !== null;
 
+  // Rascunho gravado antes de existir `day`: vale o dia da empresa em que ele foi salvo.
+  const { origin } = current;
+  const timeZone = day?.timeZone ?? null;
+  const draftDay = day && origin ? origin.day ?? (timeZone ? businessDateOf(new Date(origin.savedAt), timeZone) : null) : null;
+  // Sem decisão, o rascunho continua sendo do dia de antes: fechar e abrir de novo pergunta outra vez.
+  const markedDay = (draftDay ?? day?.today) || undefined;
+
   // Rascunho pendente (ainda não gravado), para gravar ao desmontar ou fechar a aba.
-  const pendingRef = useRef<{ scope: DraftScope; formKey: string; values: T; sensitive: readonly string[]; saved: readonly string[] | undefined } | null>(null);
+  const pendingRef = useRef<{ scope: DraftScope; formKey: string; values: T; sensitive: readonly string[]; saved: readonly string[] | undefined; day: string | undefined } | null>(null);
 
   useEffect(() => {
     if (!canPersist || !scope) {
@@ -166,18 +186,18 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
       removeDraft(scope, formKey);
       return;
     }
-    const payload = { scope, formKey, values, sensitive, saved };
+    const payload = { scope, formKey, values, sensitive, saved, day: markedDay };
     pendingRef.current = payload;
     const timer = window.setTimeout(() => {
-      saveDraft(payload.scope, payload.formKey, payload.values, payload.sensitive, payload.saved);
+      saveDraft(payload.scope, payload.formKey, payload.values, payload.sensitive, payload.saved, payload.day);
       if (pendingRef.current === payload) pendingRef.current = null;
     }, DRAFT_AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [canPersist, scope, formKey, values, isDirty, sensitive, saved]);
+  }, [canPersist, scope, formKey, values, isDirty, sensitive, saved, markedDay]);
 
   useEffect(() => () => {
     const pending = pendingRef.current;
-    if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved);
+    if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved, pending.day);
   }, []);
 
   // `clearDrafts()` (troca de empresa, logout) zera os formulários abertos do escopo apagado.
@@ -197,7 +217,7 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     if (!active || !isDirty) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       const pending = pendingRef.current;
-      if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved);
+      if (pending) saveDraft(pending.scope, pending.formKey, pending.values, pending.sensitive, pending.saved, pending.day);
       event.preventDefault();
       event.returnValue = "";
     };
@@ -215,14 +235,16 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
   const discardDraft = useCallback(() => {
     pendingRef.current = null;
     if (scope) removeDraft(scope, formKey);
-    setState((prev) => ({ ...prev, values: initialRef.current, baselineSignature: draftSignature(initialRef.current), restored: false }));
+    setState((prev) => ({ ...prev, values: initialRef.current, baselineSignature: draftSignature(initialRef.current), restored: false, origin: null }));
   }, [scope, formKey]);
 
   const clearOnSave = useCallback(() => {
     pendingRef.current = null;
     if (scope) removeDraft(scope, formKey);
-    setState((prev) => ({ ...prev, baselineSignature: draftSignature(prev.values), restored: false }));
+    setState((prev) => ({ ...prev, baselineSignature: draftSignature(prev.values), restored: false, origin: null }));
   }, [scope, formKey]);
+
+  const settleDraftDay = useCallback(() => setState((prev) => ({ ...prev, origin: null })), []);
 
   const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
 
@@ -253,6 +275,8 @@ export function useDraftForm<T>({ formKey, initial, sensitiveFields, savedFields
     setValues,
     isDirty,
     hasRestoredDraft: current.restored,
+    draftDay,
+    settleDraftDay,
     discardDraft,
     clearOnSave,
     requestClose,

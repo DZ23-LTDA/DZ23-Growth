@@ -2,6 +2,8 @@ import { useMemo } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ArrowLeft, ExternalLink, Info } from "lucide-react";
 import { toast } from "sonner";
+import { formatInstant, type InstantZone } from "@/lib/instante";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -41,12 +43,12 @@ import {
 } from "@/services/integration-connections.service";
 import { resolveIntegrationAvailability } from "@/services/integration-availability";
 
-function formatDate(iso?: string) {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleString("pt-BR");
+function formatDate(iso: string | undefined, zone: InstantZone) {
+  return formatInstant(iso, zone, "completo");
 }
 
 export function IntegrationDetailPage() {
+  const companyZone = useCompanyZone();
   const { provider: providerId = "" } = useParams();
   const navigate = useNavigate();
   const provider = useMemo(() => getProvider(providerId), [providerId]);
@@ -325,17 +327,17 @@ export function IntegrationDetailPage() {
               {isCatalog || isManaged || selfService || lookupUnavailable ? null : oauthSelfService ? (
                 <dl className="space-y-2 text-muted-foreground">
                   <div className="flex justify-between gap-3"><dt>Conta</dt><dd className="text-foreground">{oauthConnection?.accountLabel ?? "Conta autorizada"}</dd></div>
-                  <div className="flex justify-between gap-3"><dt>Conectado em</dt><dd className="text-foreground">{formatDate(oauthConnection?.connectedAt)}</dd></div>
-                  <div className="flex justify-between gap-3"><dt>Última atualização</dt><dd className="text-foreground">{formatDate(oauthConnection?.updatedAt)}</dd></div>
-                  <div className="flex justify-between gap-3"><dt>Token válido até</dt><dd className="text-foreground">{formatDate(oauthConnection?.expiresAt)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt>Conectado em</dt><dd className="text-foreground">{formatDate(oauthConnection?.connectedAt, companyZone)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt>Última atualização</dt><dd className="text-foreground">{formatDate(oauthConnection?.updatedAt, companyZone)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt>Token válido até</dt><dd className="text-foreground">{formatDate(oauthConnection?.expiresAt, companyZone)}</dd></div>
                   <div className="flex justify-between gap-3"><dt>Modo</dt><dd className="text-foreground">oauth</dd></div>
                 </dl>
               ) : (
                 <dl className="space-y-2 text-muted-foreground">
                   <div className="flex justify-between gap-3"><dt>Conta</dt><dd className="text-foreground">{conn?.accountLabel ?? "—"}</dd></div>
-                  <div className="flex justify-between gap-3"><dt>Conectado em</dt><dd className="text-foreground">{formatDate(conn?.connectedAt)}</dd></div>
-                  <div className="flex justify-between gap-3"><dt>Última sincronização</dt><dd className="text-foreground">{formatDate(conn?.lastSyncAt)}</dd></div>
-                  <div className="flex justify-between gap-3"><dt>Expira em</dt><dd className="text-foreground">{formatDate(conn?.expiresAt)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt>Conectado em</dt><dd className="text-foreground">{formatDate(conn?.connectedAt, companyZone)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt>Última sincronização</dt><dd className="text-foreground">{formatDate(conn?.lastSyncAt, companyZone)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt>Expira em</dt><dd className="text-foreground">{formatDate(conn?.expiresAt, companyZone)}</dd></div>
                   <div className="flex justify-between gap-3"><dt>Modo</dt><dd className="text-foreground">{conn?.mode ?? provider.primaryAuth}</dd></div>
                 </dl>
               )}

@@ -1,6 +1,7 @@
 import { Camera, ImageIcon, Trash2 } from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
@@ -28,6 +29,7 @@ function readBase64(file: File): Promise<string> {
  * o aviso de como resolver; o servidor confere de novo (tipo pelo conteúdo, limite e guarda). Só até a execução.
  */
 export function PhotosPanel({ order }: { order: ServiceOrderDetail }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const editable = can("service_orders", "edit") && EDITABLE_STATUSES.includes(order.status);
   const add = useAddPhoto(order.id);
@@ -92,7 +94,7 @@ export function PhotosPanel({ order }: { order: ServiceOrderDetail }) {
               <span className="flex items-center gap-2">
                 <ImageIcon className="size-4 text-muted-foreground" aria-hidden="true" />
                 <span>{`Foto ${index + 1}`}</span>
-                <span className="text-xs text-muted-foreground">{`${sizeText(photo.sizeBytes)} · ${dateTimeBr(photo.createdAt)}`}</span>
+                <span className="text-xs text-muted-foreground">{`${sizeText(photo.sizeBytes)} · ${dateTimeBr(photo.createdAt, companyZone)}`}</span>
               </span>
               <span className="flex gap-2">
                 <Button type="button" size="sm" variant="outline" className="min-h-9" aria-label={`Abrir foto ${index + 1}`} onClick={() => void open(photo.id)}>Abrir</Button>

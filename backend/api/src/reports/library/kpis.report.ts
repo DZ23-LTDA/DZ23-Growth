@@ -279,8 +279,8 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
         outcomes.set('ticket_medio', denied(salesMissing));
       }
 
-      // Estoque: ver estoque E custo (R-F5-08/R-F5-20).
-      const inventoryMissing = can('inventory') ? (canViewInventoryCost(ctx.access) ? [] : [INVENTORY_COST]) : ['inventory'];
+      // Estoque: ver estoque da empresa inteira (sem "só os seus") E custo (R-F5-08/R-F5-20, R-F6-50).
+      const inventoryMissing = can('inventory') && !reportOwnOnly(ctx.access, 'inventory') ? (canViewInventoryCost(ctx.access) ? [] : [INVENTORY_COST]) : ['inventory'];
 
       // Margem bruta gerencial = ratioBp(faturamento − CMV, faturamento) (C5 + C2).
       const marginMissing = [...salesMissing, ...inventoryMissing];

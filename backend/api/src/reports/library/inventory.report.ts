@@ -9,7 +9,7 @@ import { ANALYTICS_MAX_PRODUCTS, InventoryAnalyticsService } from '../../invento
 import { canViewInventoryCost } from '../../inventory/ledger/index.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { INVENTORY_METRICS } from '../catalog/metrics/estoque.metrics.js';
-import { buildReportResult, metricLookupOf, reportFiltersSchema } from '../engine/index.js';
+import { buildReportResult, metricLookupOf, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
 import { postgresInventoryPositionReader } from './inventory-position.reader.js';
 
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
@@ -152,7 +152,9 @@ export function createInventoryReport(options: InventoryReportOptions = {}): Lib
     title: INVENTORY_REPORT_TITLE,
     module: INVENTORY_REPORT_MODULE,
     access(actorId, access) {
-      return decideAccess(actorId, access, { resource: 'inventory', action: 'view' });
+      const decision = decideAccess(actorId, access, { resource: 'inventory', action: 'view' });
+      // O estoque não tem dono por registro: "só os seus" não abre a posição da empresa inteira (regra da F5, R-F6-25 e R-F6-50).
+      return decision.allowed && reportOwnOnly(access, 'inventory') ? { allowed: false, code: 'ACCESS_OWN_ONLY' } : decision;
     },
     filters: inventoryFiltersSchema,
     async run(ctx: ReportRunContext, filters: InventoryPositionFilters): Promise<ReportResult<InventoryPositionRow>> {

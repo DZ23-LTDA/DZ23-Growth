@@ -1,5 +1,6 @@
 import { Eye } from "lucide-react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -29,6 +30,7 @@ function alcadaOf(batch: PaymentBatch): string | null {
  * lote, onde se aprova. Situação em texto, nunca só em cor.
  */
 export function BatchesList({ items, accountName, onOpen }: BatchesListProps) {
+  const companyZone = useCompanyZone();
   const wide = useWideLayout();
 
   if (!wide) {
@@ -47,7 +49,7 @@ export function BatchesList({ items, accountName, onOpen }: BatchesListProps) {
               </span>
               {batch.description ? <span className="block break-words text-muted-foreground">{batch.description}</span> : null}
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
-                <span>{`paga em ${dayBr(batch.scheduledFor)}`}</span>
+                <span>{`paga em ${dayBr(batch.scheduledFor, companyZone)}`}</span>
                 <span aria-hidden="true">·</span>
                 <span>{batch.itemsCount === 1 ? "1 item" : `${batch.itemsCount} itens`}</span>
                 <span aria-hidden="true">·</span>
@@ -85,7 +87,7 @@ export function BatchesList({ items, accountName, onOpen }: BatchesListProps) {
               <span className="block font-medium">{`Lote nº ${batch.number}`}</span>
               {batch.description ? <span className="block truncate text-xs text-muted-foreground">{batch.description}</span> : null}
             </TableCell>
-            <TableCell>{dayBr(batch.scheduledFor)}</TableCell>
+            <TableCell>{dayBr(batch.scheduledFor, companyZone)}</TableCell>
             <TableCell className="max-w-48 truncate">{accountName(batch.bankAccountId)}</TableCell>
             <TableCell className="text-right">{batch.itemsCount}</TableCell>
             <TableCell className="text-right font-medium">{brl(batch.totalCents)}</TableCell>

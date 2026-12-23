@@ -1,5 +1,6 @@
+import { useCompanyZone } from "@/contexts/company-zone";
 import type { EnteredNoteBefore } from "./api";
-import { formatCents, formatDateBR } from "./format";
+import { formatCents, formatIssuedDay } from "./format";
 
 /**
  * FIX-O14A (R3-M-01, R3-M-02): enquanto há contagem cega e o perfil não aprova inventário, o SERVIDOR omite os números que dariam
@@ -27,6 +28,7 @@ function shortKey(accessKey: string): string {
  * dar a mesma mercadoria e a mesma conta duas vezes. As notas e os totais vêm do servidor.
  */
 export function EnteredNotesBeforeWarning({ notes, hidden = 0 }: { notes: readonly EnteredNoteBefore[] | undefined; hidden?: number | undefined }) {
+  const companyZone = useCompanyZone();
   if (!notes || notes.length === 0) return null;
   return (
     <section aria-label="Nota deste fornecedor já entrou por XML" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
@@ -39,7 +41,7 @@ export function EnteredNotesBeforeWarning({ notes, hidden = 0 }: { notes: readon
         {notes.map((note) => (
           <li key={note.id} className="rounded-md border border-border bg-background p-2">
             {`Nota ${shortKey(note.accessKey)}`}
-            {note.issuedAt ? ` · emitida em ${formatDateBR(note.issuedAt)}` : ""}
+            {note.issuedAt ? ` · emitida em ${formatIssuedDay(note.issuedAt, companyZone)}` : ""}
             {note.totalCents !== undefined ? ` · ${formatCents(note.totalCents)}` : ""}
             {note.receiptId === undefined ? " · entrada em recebimento fora do seu acesso" : ""}
           </li>

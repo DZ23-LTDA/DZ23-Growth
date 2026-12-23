@@ -55,6 +55,12 @@ checks:
       A lista é manual (junção do coordenador): integração nova fora da lista não roda. Não há ciclo
       up -> down -> up (ver docs/database/plano-downs-f0.md, DW-02).
 
+  - job_id: postgres-isolation-matrix
+    check_name: "PostgreSQL tenant isolation matrix"
+    required: true
+    steps: ["postgres:17-alpine", "papéis separados", db:migration:run, "vitest: tests/f6-isolamento-inquilino.integration.test.ts"]
+    note: "R-F6-51: matriz de acesso e isolamento dos relatórios (8 a 13 min), fora do job das integrações para não estourar o tempo dele."
+
   - job_id: codeql
     check_name: "CodeQL (JavaScript/TypeScript)"
     required: true
@@ -105,6 +111,7 @@ proposed_branch_protection_main:
       - "Playwright responsive onboarding contracts"
       - "backend"
       - "PostgreSQL tenant integration"
+      - "PostgreSQL tenant isolation matrix"
       - "CodeQL (JavaScript/TypeScript)"
       - "SBOM (CycloneDX)"
       # container-scan só depois de o nome da matriz ficar estável (ver gap acima)

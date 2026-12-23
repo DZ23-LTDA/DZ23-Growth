@@ -3,6 +3,7 @@ import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { allocateProportionally } from '../../../../shared/src/money.js';
 import { buildAccountingEvent, competenceOf } from '../../accounting-events/index.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
+import { lockTitles } from '../../finance/ledger/lock-titles.js';
 import { defaultCategoryId } from '../../finance/setup/index.js';
 import { FINANCE_SYSTEM_CATEGORIES } from '../../finance/setup/system-categories.js';
 import { postgresPayablesBackend } from '../payables/payables.backend.js';
@@ -104,6 +105,8 @@ export class FinancePurchaseReturnAdapter<Tx = unknown> implements PurchaseRetur
     const returnRef = input.returnId.toLowerCase();
 
     // 1. Abatimento nas parcelas em aberto da conta do recebimento.
+    // FIX-F6-RISCO: com a conta travada; um pagamento no meio vira crédito do fornecedor em vez de desfazer a devolução.
+    if (input.payableDocumentId) await lockTitles(this.deps.ledger.ledger, tx, scope, [input.payableDocumentId]);
     const { opens } = input.payableDocumentId ? await this.opens(tx, scope, input.payableDocumentId) : { opens: [] };
     const totalOpen = opens.reduce((sum, row) => sum + row.openCents, 0);
     const abated = Math.min(input.amountCents, totalOpen);

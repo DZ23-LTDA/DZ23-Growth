@@ -251,7 +251,7 @@ export function createOperationalLists(options: OperationalListsOptions = {}): r
     return {
       summary, block: 'caixa', total: page.total,
       columns: [column('data', 'Data', 'data'), column('itens', 'Itens', 'inteiro'), { ...column('totalCents', 'Total', 'centavos'), metricKey: 'operacional_caixa_vendas' }, column('vendedor', 'Vendedor'), column('venda', 'Venda')],
-      rows: page.items.map((item) => ({ id: item.id, data: businessDateIn(item.createdAt, ctx.timeZone), itens: item.itemsCount, totalCents: item.totalCents, vendedor: item.seller, venda: item.id })),
+      rows: page.items.map((item) => ({ id: item.id, data: item.businessDate, itens: item.itemsCount, totalCents: item.totalCents, vendedor: item.seller, venda: item.id })),
       totals: { totalCents: page.totalCents, itens: page.itemsCount, operacional_caixa_vendas_quantidade: page.total },
       reconciliation: filtered ? [] : [match('Total das vendas da lista × vendas do caixa do resumo', page.totalCents, summary.blocks.caixa?.salesCents ?? 0,
         'Resumo operacional (pos_sales não canceladas), no mesmo retrato')],

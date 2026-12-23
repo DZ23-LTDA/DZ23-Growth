@@ -5,6 +5,7 @@
  * inteiros (`*QtyMilli`); aqui só se escreve o número para a pessoa e se lê o que ela digitou. Nenhum total, custo, imposto
  * ou saldo é calculado no navegador.
  */
+import { formatDayOrInstant, type InstantZone } from "@/lib/instante";
 import { formatBRL } from "@/lib/money";
 
 import { formatQuantityBR } from "../../../backend/shared/src/quantity";
@@ -26,19 +27,16 @@ export function noteAmountText(note: { totalCents: number | null; amountDue?: { 
 }
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/u;
+const LOCAL_DAY = /^(\d{4})-(\d{2})-(\d{2})T[\d:.]+[+-]\d{2}:\d{2}$/u;
 const DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/u;
-const SAO_PAULO_DATE = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "America/Sao_Paulo" });
 
 /**
- * `AAAA-MM-DD` → `DD/MM/AAAA` (data pura não muda de dia). Data e hora ISO (`createdAt`) → o dia em Brasília: um registro de
+ * `AAAA-MM-DD` → `DD/MM/AAAA` (data pura não muda de dia). Data e hora ISO (`createdAt`) → o dia no fuso da empresa: um registro de
  * 30/12 às 22:30 (`2026-12-31T01:30Z`) aparece em 30/12, não em 31/12 (G-10).
  */
-export function formatDateBR(value: string | null | undefined): string {
+export function formatDateBR(value: string | null | undefined, zone: InstantZone): string {
   if (!value) return "—";
-  const only = DATE_ONLY.exec(value);
-  if (only) return `${only[3]}/${only[2]}/${only[1]}`;
-  const instant = new Date(value);
-  if (!Number.isNaN(instant.getTime())) return SAO_PAULO_DATE.format(instant);
+  if (DATE_ONLY.test(value) || !Number.isNaN(Date.parse(value))) return formatDayOrInstant(value, zone);
   const prefix = DATE_PREFIX.exec(value);
   return prefix ? `${prefix[3]}/${prefix[2]}/${prefix[1]}` : value;
 }
@@ -113,4 +111,13 @@ export function qtyToInput(qtyMilli: number): string {
 export function formatAverageCost(text: string | null | undefined): string {
   if (!text) return "—";
   return `R$ ${text.replace(".", ",")}`;
+}
+
+/**
+ * FIX-F6-FINAL (R-F6-45, ponto 4): dia da emissão da nota nos avisos das Compras. O servidor manda a emissão com a hora do ESTABELECIMENTO
+ * dela escrita (`2026-12-09T23:30:00.000-05:00`): vale o dia que está no texto. Sem isso, o dia no fuso da empresa.
+ */
+export function formatIssuedDay(issuedAt: string, companyZone: InstantZone): string {
+  const local = LOCAL_DAY.exec(issuedAt);
+  return local ? `${local[3]}/${local[2]}/${local[1]}` : formatDateBR(issuedAt, companyZone);
 }

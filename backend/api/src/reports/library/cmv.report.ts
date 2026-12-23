@@ -6,7 +6,7 @@ import { decideAccess } from '../../access-control/access-policy.js';
 import { canViewInventoryCost } from '../../inventory/ledger/index.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { CMV_METRICS } from '../catalog/metrics/cmv.metrics.js';
-import { buildReportResult, metricLookupOf, reportFiltersSchema } from '../engine/index.js';
+import { buildReportResult, metricLookupOf, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
 import { CMV_ORIGINS, postgresCmvReader } from './cmv.reader.js';
 
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
@@ -107,10 +107,11 @@ const BASE_LIMITATIONS: readonly string[] = Object.freeze([
 ]);
 const UNIT_LIMITATION = 'Parcial pelo seu acesso: só os depósitos sem unidade de negócio e os das unidades que você vê.';
 
-/** O acesso do CMV: estoque: ver E ver custo. Sem custo → ACCESS_SCOPE_DENIED (a rota responde 403). */
+/** O acesso do CMV: estoque: ver, sem "só os seus" (o estoque não tem dono por registro → ACCESS_OWN_ONLY), E ver custo. Sem custo → ACCESS_SCOPE_DENIED (a rota responde 403). */
 export function cmvAccess(actorId: string, access: EffectiveAccess): AccessDecision {
   const view = decideAccess(actorId, access, { resource: 'inventory', action: 'view' });
   if (!view.allowed) return view;
+  if (reportOwnOnly(access, 'inventory')) return { allowed: false, code: 'ACCESS_OWN_ONLY' };
   return canViewInventoryCost(access) ? { allowed: true } : { allowed: false, code: 'ACCESS_SCOPE_DENIED' };
 }
 

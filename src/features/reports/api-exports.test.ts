@@ -22,16 +22,17 @@ beforeEach(() => {
 
 describe("api-exports — rotas da D2 como o servidor responde", () => {
   it("lista: GET /api/reports/exports?limit=50 e devolve os itens e o fuso quando o servidor manda", async () => {
-    routeApi(mocked, { get: () => ok({ items: [makeExport()], timeZone: "America/Manaus" }) });
+    routeApi(mocked, { get: () => ok({ items: [makeExport()], timeZone: "America/Manaus", capabilities: { seeAll: true } }) });
     const list = await listReportExports();
     expect(mocked.get).toHaveBeenCalledWith("/api/reports/exports", expect.objectContaining({ query: { limit: "50" } }));
     expect(list.items).toHaveLength(1);
+    expect([list.capabilities, list.items[0]?.capabilities]).toEqual([{ seeAll: true }, { download: true }]);
     expect(list.items[0]?.rowCount).toBe(5001);
     expect(list.timeZone).toBe("America/Manaus");
   });
 
   it("lista sem fuso na resposta: o fuso fica nulo (a tela usa o padrão do produto e diz qual)", async () => {
-    routeApi(mocked, { get: () => ok({ items: [] }) });
+    routeApi(mocked, { get: () => ok({ items: [], capabilities: { seeAll: false } }) });
     expect((await listReportExports()).timeZone).toBeNull();
   });
 
@@ -40,6 +41,11 @@ describe("api-exports — rotas da D2 como o servidor responde", () => {
     await expect(listReportExports()).rejects.toMatchObject({ code: "parse" });
     routeApi(mocked, { get: () => ok({ nada: true }) });
     await expect(listReportExports()).rejects.toBeInstanceOf(ApiError);
+    // FIX-F6-RISCO c: sem o que o servidor permite, a tela não chuta.
+    for (const data of [{ items: [makeExport()] }, { items: [{ ...makeExport(), capabilities: undefined }], capabilities: { seeAll: true } }]) {
+      routeApi(mocked, { get: () => ok(data) });
+      await expect(listReportExports()).rejects.toMatchObject({ code: "parse" });
+    }
   });
 
   it("pedido em segundo plano: POST com fonte, formato, período e filtros da tela, sem página nem comparação", async () => {

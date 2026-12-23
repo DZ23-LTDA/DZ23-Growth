@@ -161,6 +161,17 @@ describe("Fluxo de caixa — filtros", () => {
 });
 
 describe("Fluxo de caixa — estados", () => {
+  it("JUNCAO-W7: enquanto o dia da empresa não chega, o período fica travado (antes aceitava digitar e jogava fora); depois libera", async () => {
+    calls = serve(api);
+    renderWithClient(<CashFlowView />);
+    expect(screen.getByLabelText("De")).toBeDisabled();
+    expect(screen.getByLabelText("Até")).toBeDisabled();
+    await table();
+    expect(screen.getByLabelText("De")).toBeEnabled();
+    expect(screen.getByLabelText("Até")).toBeEnabled();
+    expect(screen.getByLabelText("De")).toHaveValue("2026-10");
+  });
+
   it("carregando mostra o esqueleto", () => {
     calls = serve(api, { replies: { "GET /api/finance/cash-flow": () => new Promise(() => undefined) } });
     renderWithClient(<CashFlowView />);

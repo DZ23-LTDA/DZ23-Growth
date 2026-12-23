@@ -127,9 +127,9 @@ describe("perfil do ramo (DEC-63 revista em 08/12/2026: o ramo separa menu princ
     );
   });
 
-  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto de F5 (F2 + financeiro + emissão de notas + as da F5 do ramo; sem ramo só as comuns)", (key) => {
+  it.each(ALL_KEYS)("ramo %s: missionSet é o conjunto da F6 (F2 + financeiro + emissão de notas + as da F5 do ramo + a visão de relatório; sem ramo só as comuns)", (key) => {
     const { missionSet } = BRANCH_PROFILES[key];
-    const expected = key === "nao_definido" ? F2_MISSION_SETS[key] : [...F2_MISSION_SETS[key], "emissao_notas", ...F5_MISSIONS_POR_RAMO[key]];
+    const expected = key === "nao_definido" ? F2_MISSION_SETS[key] : [...F2_MISSION_SETS[key], "emissao_notas", ...F5_MISSIONS_POR_RAMO[key], "primeira_visao_relatorio"];
     expect(new Set(missionSet)).toEqual(new Set(expected));
     expect(missionSet).toHaveLength(expected.length);
     for (const id of missionSet) expect(MISSION_IDS).toContain(id);

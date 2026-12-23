@@ -55,8 +55,10 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
   const [role, setRole] = useState<DceEmitterRole>(declaration?.emitterRole ?? "proprio");
   const [senderId, setSenderId] = useState(declaration?.senderPartyId ?? "");
   const [recipientId, setRecipientId] = useState(declaration?.recipientPartyId ?? "");
-  // FUSO-TELAS: a data do fato nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa escolher a dela; declaração já gravada mantém a data.
-  const day = useBusinessDay();
+  // FUSO-3: a data do fato nasce no dia do ESTABELECIMENTO que emite e acompanha a troca dele e a virada do dia até a pessoa escolher a dela;
+  // declaração já gravada mantém a data.
+  const chosenEstablishment = establishmentId || active[0]?.id || "";
+  const day = useBusinessDay({ timeZone: active.find((item) => item.id === chosenEstablishment)?.timeZone });
   const [chosenFactDate, setFactDate] = useState<string | null>(declaration?.factDate ?? null);
   const factDate = chosenFactDate ?? day.today;
   const [items, setItems] = useState<ItemDraft[]>(declaration
@@ -70,7 +72,6 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
   const [problem, setProblem] = useState<TransportErrorInfo | null>(null);
   if (!open) return null;
 
-  const chosenEstablishment = establishmentId || active[0]?.id || "";
   const setItem = (index: number, patch: Partial<ItemDraft>) => setItems((current) => current.map((item, position) => (position === index ? { ...item, ...patch } : item)));
 
   const submit = async (event: FormEvent) => {

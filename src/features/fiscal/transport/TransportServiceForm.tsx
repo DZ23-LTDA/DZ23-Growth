@@ -102,10 +102,7 @@ function initialValues(service: TransportService | null | undefined, kind: Trans
  * aparecem na prévia da emissão. A chave de idempotência é a mesma para o mesmo conteúdo (rede que caiu, clique duplo).
  */
 export function TransportServiceForm({ open, onOpenChange, service, defaultKind }: TransportServiceFormProps) {
-  // FUSO-TELAS: a data do fato nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa mudá-la (nunca em edição).
-  const day = useBusinessDay();
-  const [values, setValues] = useState<Values>(() => initialValues(service, service?.kind ?? defaultKind, day.today));
-  useSeedDays(day, setValues, ["factDate"], { enabled: !service });
+  const [values, setValues] = useState<Values>(() => initialValues(service, service?.kind ?? defaultKind, ""));
   const [errors, setErrors] = useState<Errors>({});
   const [problem, setProblem] = useState<TransportErrorInfo | null>(null);
   const [keeper] = useState(() => createIdempotencyKeeper("prestacao-transporte"));
@@ -119,6 +116,10 @@ export function TransportServiceForm({ open, onOpenChange, service, defaultKind 
 
   const active = (establishments.data ?? []).filter((item) => item.active);
   const establishmentId = values.establishmentId || (active.length === 1 ? active[0]!.id : "");
+  // FUSO-3: a data do fato nasce no dia do ESTABELECIMENTO escolhido e acompanha a troca dele e a virada do dia até a pessoa mudá-la
+  // (nunca em edição). Com mais de um estabelecimento e nenhum escolhido, ainda não há dia a sugerir.
+  const day = useBusinessDay({ timeZone: active.find((item) => item.id === establishmentId)?.timeZone });
+  useSeedDays(day, setValues, ["factDate"], { enabled: !service });
   const partyOptions = parties.data ?? [];
   const isOs = values.kind === "pessoas_valores";
   const isSimplified = values.kind === "carga_simplificado";

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { assertSafeCents } from '../../../../shared/src/money.js';
-import { assertPeriodLimit, businessDateIn } from '../../../../shared/src/report-period.js';
+import { assertPeriodLimit } from '../../../../shared/src/report-period.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { PosSalesReportService, buildPosSalesReportBody } from '../../pos/reports/index.js';
 import { SalesReportService, divideCentsNbr5891 } from '../../sales-reports/index.js';
@@ -36,7 +36,8 @@ import type { SalesChannelReader, SalesOriginMode } from './sales-channel.reader
  * usa as unidades de quem vê (dono: todas as da empresa; demais: SEMPRE a lista, vazia = só sem unidade).
  *
  * Conferência (nunca escondida):
- *   1. Faturamento consolidado × relatório de vendas da F2 (que conta o espelho do PDV) — só com a visão completa;
+ *   1. Faturamento consolidado × relatório de vendas da F2 (que conta o espelho do PDV) — só com a visão completa; o espelho de
+ *      venda antiga datado noutro fuso é comparado no dia do caixa (`posMirrorShiftCents`), para não acusar diferença que não existe;
  *   2. Canal PDV (Σ venda a venda) × relatório do caixa (F5-R1);
  *   3. Canal Vendas × relatório da F2 menos as vendas do PDV espelhadas (prova de que nenhum espelho entrou no canal Vendas).
  * Só lê: nenhuma escrita, nenhum serviço de escrita, nenhuma segunda conexão.
@@ -104,7 +105,7 @@ export interface SalesReportOptions {
   metricLookup?: MetricLookup;
 }
 
-/** O que o caixa leu, para agrupar venda a venda com as mesmas regras do serviço da F5-R1; o dia é o do fuso DESTE relatório. */
+/** O que o caixa leu, para agrupar venda a venda com as mesmas regras do serviço da F5-R1; o dia é o gravado na venda. */
 function capturing(reader: PosSalesReportReader, timeZone: string): PosSalesReportReader & { last: Extract<PosSalesReportReadResult, { kind: 'ok' }> | null } {
   const wrapper = {
     last: null as Extract<PosSalesReportReadResult, { kind: 'ok' }> | null,
@@ -250,7 +251,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
       } else if (grouping === 'dia' || grouping === 'mes') {
         for (const group of sales?.groups ?? []) bucket(group.key, group.label, 'vendas', group.count, group.netCents);
         for (const fact of posFacts) {
-          const day = businessDateIn(new Date(fact.sale.createdAt), ctx.timeZone);
+          const day = fact.sale.businessDate;
           const key = grouping === 'dia' ? day : day.slice(0, 7);
           bucket(key, grouping === 'dia' ? dayLabel(key) : monthLabel(key), 'pdv', 1, fact.totalCents);
         }
@@ -292,12 +293,13 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
       const reconciliation: ReconciliationLine[] = [];
       const fullView = !salesOwn && !posOwnOnly && posUnitsComplete;
       if (sales && pos && salesAll && fullView && totalCents !== null) {
+        const sourceCents = add(salesAll.totals.netCents, await reader.posMirrorShiftCents(ctx.tx, scope, { from: period.from, to: period.to }));
         reconciliation.push({
           label: 'Faturamento consolidado × relatório de vendas (F2, com as vendas do PDV espelhadas em Vendas)',
           reportCents: totalCents,
-          sourceCents: salesAll.totals.netCents,
-          differenceCents: assertSafeCents(totalCents - salesAll.totals.netCents),
-          source: 'Relatório de vendas da F2 (SalesReportService): vendas confirmadas de Vendas, de todas as origens, no período',
+          sourceCents,
+          differenceCents: assertSafeCents(totalCents - sourceCents),
+          source: 'Relatório de vendas da F2 (SalesReportService): vendas confirmadas de Vendas, de todas as origens, no período; o espelho da venda do caixa conta no dia gravado na venda do caixa',
         });
       }
       if (pos) {

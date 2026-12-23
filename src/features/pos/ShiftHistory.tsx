@@ -1,3 +1,4 @@
+import { useCompanyZone } from "@/contexts/company-zone";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useScreenState } from "@/components/ds/useScreenState";
 
@@ -24,6 +25,7 @@ const EVENT_LABEL: Record<ShiftEvent["eventType"], string> = {
  * que deixaram de valer por uma reabertura. Só leitura do que o servidor gravou.
  */
 export function ShiftHistory({ shiftId }: { shiftId: string }) {
+  const companyZone = useCompanyZone();
   const query = useShiftHistory(shiftId);
   const kind = useScreenState(query, { isEmpty: () => false });
   if (kind === "forbidden" || kind === "error" || kind === "offline") {
@@ -63,7 +65,7 @@ export function ShiftHistory({ shiftId }: { shiftId: string }) {
               <li key={event.id} className="rounded-md border p-2">
                 <p>
                   <span className="font-medium">{EVENT_LABEL[event.eventType] ?? event.eventType}</span>
-                  {` · ${formatDateTimeBR(event.createdAt)}`}
+                  {` · ${formatDateTimeBR(event.createdAt, companyZone)}`}
                   {event.closingSeq ? ` · fechamento ${event.closingSeq}` : ""}
                   {event.amountCents !== null ? ` · ${formatCents(event.amountCents)}` : ""}
                 </p>

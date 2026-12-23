@@ -116,8 +116,9 @@ export function FinancialDocumentsPage() {
   const day = useBusinessDay();
   // FUSO-TELAS: documento novo aberto antes do fuso chegar: a emissão (ainda vazia) recebe o dia da empresa quando ele chega.
   useEffect(() => {
-    if (editing && !editing.id && editing.issueDate === "" && day.today) setEditing({ ...editing, issueDate: day.today });
-  }, [day.today, editing]);
+    // Só quando o dia chega (não a cada mudança do formulário): quem apaga a data para digitar outra fica com o campo vazio.
+    setEditing((current) => (current && !current.id && current.issueDate === "" && day.today ? { ...current, issueDate: day.today } : current));
+  }, [day.today]);
 
   const handleNew = (type: FinancialDocumentType) => {
     setEditing(emptyDoc(type, day.todayNow()));

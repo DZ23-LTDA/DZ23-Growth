@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Link } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
@@ -41,6 +42,7 @@ function technicianText(order: Pick<OrderDetail, "technicianMemberId" | "technic
  * "Faturar" é de quem aprova ordens de serviço (o técnico não vê). OS cancelada não fatura: "Abra outra OS".
  */
 export function ServiceOrderDetail({ id }: { id: string }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const wide = useWideLayout();
   const canView = can("service_orders", "view");
@@ -157,7 +159,7 @@ export function ServiceOrderDetail({ id }: { id: string }) {
           <dt className="text-muted-foreground">Técnico</dt>
           <dd className="break-words">{technicianText(current)}</dd>
           <dt className="text-muted-foreground">Aberta em</dt>
-          <dd>{dateTimeBr(current.createdAt)}</dd>
+          <dd>{dateTimeBr(current.createdAt, companyZone)}</dd>
         </dl>
         {current.status === "cancelada" ? (
           <p className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">{`Esta OS foi cancelada${current.cancelReason ? `. Motivo: ${current.cancelReason}` : ""}. Ela não pode ser faturada: Abra outra OS para continuar o atendimento.`}</p>
@@ -217,7 +219,7 @@ export function ServiceOrderDetail({ id }: { id: string }) {
       <section aria-labelledby="os-aceite" className="space-y-2 rounded-lg border border-border p-4">
         <h2 id="os-aceite" className="text-base font-semibold">Aceite do cliente</h2>
         {current.acceptance ? (
-          <p className="text-sm">{`${current.acceptance.anonymized ? "Titular anonimizado (LGPD)" : current.acceptance.signerName} · ${current.acceptance.kind === "assinatura" ? "assinatura no traço" : "nome digitado como aceite"} · ${dateTimeBr(current.acceptance.signedAt)}`}</p>
+          <p className="text-sm">{`${current.acceptance.anonymized ? "Titular anonimizado (LGPD)" : current.acceptance.signerName} · ${current.acceptance.kind === "assinatura" ? "assinatura no traço" : "nome digitado como aceite"} · ${dateTimeBr(current.acceptance.signedAt, companyZone)}`}</p>
         ) : (
           <p className="text-sm text-muted-foreground">{current.acceptanceRequired ? "Ainda sem aceite. A empresa exige o aceite do cliente para concluir a OS." : "A empresa não exige o aceite do cliente nesta OS."}</p>
         )}

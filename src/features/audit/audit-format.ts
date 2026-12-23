@@ -1,8 +1,9 @@
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import { RESOURCE_LABELS } from "@/pages/settings/access-profiles-model";
 
 /**
  * F1-D4 — como a trilha de auditoria aparece para um dono leigo: nomes de áreas, ações e campos em
- * português, valores em reais, datas no horário de Brasília e o nome de quem fez (nunca o id).
+ * português, valores em reais, datas no fuso da empresa e o nome de quem fez (nunca o id).
  */
 
 export const REMOVED_USER_LABEL = "Usuário removido";
@@ -50,6 +51,7 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   "audit.export": "Exportou a auditoria",
   "reports.reconciliation.ok": "Conferiu os relatórios",
   "reports.reconciliation.divergent": "Achou um relatório que não bate com a fonte",
+  "reports.reconciliation.incomplete": "Não conseguiu conferir todos os relatórios",
 };
 
 const FIELD_LABELS: Readonly<Record<string, string>> = {
@@ -91,26 +93,10 @@ const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/u;
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 
-/** Brasil sem horário de verão desde 2019: o mesmo -03:00 que o servidor usa nos filtros. */
-const BRASILIA_OFFSET_MS = 3 * 60 * 60 * 1000;
+/** "01/12/2026 12:04" no fuso da empresa (o mesmo dia que o servidor usa nos filtros); texto que não é data sai como veio. */
+export const formatAuditDateTime = (iso: string, zone: InstantZone): string => formatInstant(iso, zone, "data-hora", iso);
 
-function brasilia(date: Date) {
-  const shifted = new Date(date.getTime() - BRASILIA_OFFSET_MS);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return {
-    date: `${pad(shifted.getUTCDate())}/${pad(shifted.getUTCMonth() + 1)}/${shifted.getUTCFullYear()}`,
-    time: `${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`,
-  };
-}
-
-export function formatAuditDateTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const parts = brasilia(date);
-  return `${parts.date} ${parts.time}`;
-}
-
-export function formatRelativeTime(iso: string, now: Date = new Date()): string {
+export function formatRelativeTime(iso: string, zone: InstantZone, now: Date = new Date()): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   const seconds = Math.max(0, Math.floor((now.getTime() - date.getTime()) / 1000));
@@ -121,7 +107,7 @@ export function formatRelativeTime(iso: string, now: Date = new Date()): string 
   if (hours < 24) return `há ${hours} h`;
   const days = Math.floor(hours / 24);
   if (days < 30) return days === 1 ? "há 1 dia" : `há ${days} dias`;
-  return brasilia(date).date;
+  return formatInstant(iso, zone, "data");
 }
 
 export function fieldLabel(key: string): string {
@@ -134,7 +120,7 @@ function asNumber(value: unknown): number | null {
   return null;
 }
 
-export function formatAuditValue(key: string, value: unknown): string {
+export function formatAuditValue(key: string, value: unknown, zone: InstantZone): string {
   if (value === null || value === undefined || value === "") return "vazio";
   if (typeof value === "boolean") return value ? "sim" : "não";
   const cents = CENTS_PATTERN.test(key);
@@ -145,7 +131,7 @@ export function formatAuditValue(key: string, value: unknown): string {
   if (typeof value === "string") {
     const dateOnly = DATE_ONLY.exec(value);
     if (dateOnly) return `${dateOnly[3]}/${dateOnly[2]}/${dateOnly[1]}`;
-    if (DATE_TIME.test(value)) return formatAuditDateTime(value);
+    if (DATE_TIME.test(value)) return formatAuditDateTime(value, zone);
     return value;
   }
   if (typeof value === "number") return value.toLocaleString("pt-BR");
@@ -156,13 +142,13 @@ export function formatAuditValue(key: string, value: unknown): string {
   }
 }
 
-export function describeChange(key: string, [before, after]: [unknown, unknown]): string {
-  return `${fieldLabel(key)} de ${formatAuditValue(key, before)} para ${formatAuditValue(key, after)}`;
+export function describeChange(key: string, [before, after]: [unknown, unknown], zone: InstantZone): string {
+  return `${fieldLabel(key)} de ${formatAuditValue(key, before, zone)} para ${formatAuditValue(key, after, zone)}`;
 }
 
-export function describeChanges(changes: AuditChanges | null | undefined): string[] {
+export function describeChanges(changes: AuditChanges | null | undefined, zone: InstantZone): string[] {
   if (!changes) return [];
-  return Object.entries(changes).map(([key, pair]) => describeChange(key, pair));
+  return Object.entries(changes).map(([key, pair]) => describeChange(key, pair, zone));
 }
 
 export function resourceLabel(resource: string): string {
@@ -188,6 +174,7 @@ export function resolveActorName(actor: AuditActorRef, names: ReadonlyMap<string
 export function historySentence(
   event: { action: string; summary: string; changes: AuditChanges | null },
   who: string,
+  zone: InstantZone,
 ): string {
   switch (event.action) {
     case "record.create":
@@ -195,7 +182,7 @@ export function historySentence(
     case "record.delete":
       return `${who} excluiu o registro`;
     case "record.update": {
-      const changes = describeChanges(event.changes);
+      const changes = describeChanges(event.changes, zone);
       return changes.length > 0 ? `${who} alterou ${changes.join("; ")}` : `${who} alterou o registro`;
     }
     default:

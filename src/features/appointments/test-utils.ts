@@ -12,6 +12,8 @@ import { MemoryRouter } from "react-router";
 import type { Mock } from "vitest";
 
 import { TenantContext, type TenantContextValue } from "@/contexts/tenant-context";
+import { financeSettingsKeys } from "@/features/finance-settings/keys";
+import { CompanyZoneProvider } from "@/providers/CompanyZoneProvider";
 import { apiError, ok } from "@/test/parties";
 import type { User } from "@/types/auth";
 import type { Tenant } from "@/types/tenant";
@@ -244,13 +246,16 @@ const TENANT = {
 } as unknown as Tenant;
 const tenantValue: TenantContextValue = { tenant: TENANT, tenants: [TENANT], switchTenant: async () => undefined };
 
-/** Monta com React Query (sem nova tentativa), empresa A e roteador de memória. */
-export function renderAgenda(ui: ReactElement, url = "/dashboard/agenda") {
+/** Monta com React Query (sem nova tentativa), empresa A (fuso já lido; padrão São Paulo) e roteador de memória. */
+export function renderAgenda(ui: ReactElement, url = "/dashboard/agenda", options: { timeZone?: string | null } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const timeZone = options.timeZone === undefined ? "America/Sao_Paulo" : options.timeZone;
+  if (timeZone !== null) client.setQueryData(financeSettingsKeys.timezone("empresa-a"), timeZone);
   const view = render(
     createElement(QueryClientProvider, { client },
       createElement(TenantContext.Provider, { value: tenantValue },
-        createElement(MemoryRouter, { initialEntries: [url] }, ui))),
+        createElement(CompanyZoneProvider, null,
+          createElement(MemoryRouter, { initialEntries: [url] }, ui)))),
   );
   return { client, ...view };
 }

@@ -115,7 +115,7 @@ describe("Ficha técnica: a versão vale a partir do dia da empresa", () => {
     });
   }
 
-  it("Manaus 23h30: a versão sai com validFrom do dia 09 (e não com o de Brasília, já dia 10)", async () => {
+  it("Manaus 23h30 sugere o dia 09 (e não o de Brasília, já dia 10); se o dia vira com a tela aberta, a versão sai com o dia 10", async () => {
     empresaEm("America/Manaus");
     preparar();
     vi.useFakeTimers({ now: new Date("2026-12-10T03:30:00Z"), toFake: ["Date"] });

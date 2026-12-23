@@ -1,10 +1,11 @@
+import { hojeLocal } from "@/lib/date-br";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AccessAction, AccessResource } from "../../backend/shared/src/access-control";
-import { addDays, startOfDayIso, todayInAgenda } from "@/features/appointments/api";
+import { addDays, startOfDayIso } from "@/features/appointments/api";
 import { ApiError } from "@/lib/http/ApiError";
 
 /**
@@ -141,7 +142,7 @@ describe("Sofia por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
 
   it("G-28 (F5-L1): o agendamento pendente vem de GET /api/appointments do dia (Brasília); o que só existe no JSON antigo não aparece", async () => {
     allowed = VENDEDOR;
-    const today = todayInAgenda();
+    const today = hojeLocal();
     const startsAt = new Date(Date.now() + 2 * 3_600_000).toISOString();
     agendaItems = [
       { id: "novo-1", professionalMemberId: "membro-1", customerPartyId: null, serviceOrderId: null, businessUnitId: null, startsAt,
@@ -155,7 +156,7 @@ describe("Sofia por perfil (F1-FIX9/F1-FIX12, QueryClient real)", () => {
     expect(await screen.findByText("Visita da agenda nova")).toBeInTheDocument();
     expect(screen.queryByText("Compromisso só do JSON antigo")).not.toBeInTheDocument();
     expect(requested.legacyCalendar ?? 0).toBe(0);
-    expect(agendaCalls).toContainEqual({ from: startOfDayIso(today), to: startOfDayIso(addDays(today, 1)) });
+    expect(agendaCalls).toContainEqual({ from: startOfDayIso(today, "America/Sao_Paulo"), to: startOfDayIso(addDays(today, 1), "America/Sao_Paulo") });
     agendaItems = [];
   });
 

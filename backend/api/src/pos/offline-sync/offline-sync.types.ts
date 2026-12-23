@@ -113,7 +113,8 @@ export interface OfflineSaleListQuery { ownerId: string | null; state?: OfflineS
 export interface OfflineSyncRepository<Tx> {
   settings(tx: Tx, scope: SaleV2Scope): Promise<{ offlineSalesEnabled: boolean }>;
   device(tx: Tx, scope: SaleV2Scope, deviceId: string, lock: 'none' | 'update'): Promise<PosDeviceRow | null>;
-  insertDevice(tx: Tx, scope: SaleV2Scope, input: { deviceId: string; terminalId: string; actorId: string }): Promise<PosDeviceRow>;
+  /** `null` = outra sessão registrou o mesmo aparelho no meio (FIX-F6-RISCO): quem chama relê travado e decide de novo. */
+  insertDevice(tx: Tx, scope: SaleV2Scope, input: { deviceId: string; terminalId: string; actorId: string }): Promise<PosDeviceRow | null>;
   updateDevice(tx: Tx, scope: SaleV2Scope, deviceId: string, patch: Partial<Pick<PosDeviceRow, 'terminalId' | 'active' | 'deactivatedAt' | 'deactivatedBy'>> & { actorId: string }): Promise<PosDeviceRow | null>;
   heartbeat(tx: Tx, scope: SaleV2Scope, deviceId: string, input: { at: string; pendingCount: number; oldestSoldAt: string | null; actorId: string }): Promise<PosDeviceRow | null>;
   devicesOfTerminal(tx: Tx, scope: SaleV2Scope, terminalId: string): Promise<PosDeviceRow[]>;

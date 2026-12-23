@@ -257,7 +257,7 @@ describeWithDatabase('FIX-O11A: conta da nota pela F4 ANTES do recebimento manua
     const draft = await inReview(vendor.id);
     const before = await stockMovements();
     const refused = await confirm(draft).then(() => null, (error: { code?: string; details?: { openNotes?: Array<{ id: string; payableDocumentId: string }> } }) => error);
-    expect(refused).toMatchObject({ code: 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE', details: { receiptId: draft.id, openNotes: [{ id: doc, payableDocumentId: notePayableId }] } });
+    expect(refused).toMatchObject({ code: 'PURCHASE_RECEIPT_OPEN_NOTE_PAYABLE', details: { receiptId: draft.id, openNotes: [{ id: doc, payableDocumentId: notePayableId, issuedAt: '2026-12-08T09:00:00.000-03:00' }] } });
     expect(await stockMovements()).toBe(before);
     expect(await payablesOf(draft.id)).toEqual([]);
     expect(await receiptRow(draft.id)).toEqual({ status: 'em_conferencia', p: null, d: null });

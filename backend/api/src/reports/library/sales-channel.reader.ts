@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli } from '../../../../shared/src/quantity.js';
 import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
+import { posMirrorSaleId } from '../../pos/pos-mirror-id.js';
 import { POS_PAYMENT_METHODS } from '../../pos/sales-v2/sale-v2.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -39,6 +40,12 @@ export interface SalesChannelReader {
   posReader(tx: DatabaseTransaction): PosSalesReportReader;
   /** Unidades de negócio da empresa (o dono vê o caixa de todas). */
   companyUnitIds(tx: DatabaseTransaction, scope: SalesScope): Promise<string[]>;
+  /**
+   * FIX-F6-RISCO d: a venda do caixa anterior à 20261222000898 tem o dia do fuso vigente na migração, e o espelho dela em Vendas pode ter o
+   * de um fuso anterior. Quanto somar à F2 (que conta o espelho) para comparar as MESMAS vendas do período: espelhos de vendas do período
+   * datados fora dele, menos os de vendas de fora datados dentro. Venda gravada depois dela dá zero. Espelho sem venda no caixa não entra: segue diferença.
+   */
+  posMirrorShiftCents(tx: DatabaseTransaction, scope: SalesScope, period: { from: string; to: string }): Promise<number>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -252,8 +259,8 @@ function postgresPosReader(tx: DatabaseTransaction): PosSalesReportReader {
       const conditions: SQL[] = [
         sql`s.tenant_id = ${tenantId}`, sql`s.company_id = ${companyId}`, sql`s.deleted_at IS NULL`,
         unitFilter(sql`s.business_unit_id`, scope),
-        sql`s.created_at >= (${query.from}::date)::timestamp AT TIME ZONE ${query.timeZone}`,
-        sql`s.created_at < (${query.to}::date + 1)::timestamp AT TIME ZONE ${query.timeZone}`,
+        // FIX-F6-RISCO: o dia gravado na venda, não o instante no fuso de agora (dia fechado não muda com a troca de fuso).
+        sql`s.business_date BETWEEN ${query.from}::date AND ${query.to}::date`,
       ];
       if (query.ownerId !== null) conditions.push(sql`r.created_by = ${query.ownerId}`);
       if (query.shiftId !== null) conditions.push(sql`s.register_id = ${query.shiftId.toLowerCase()}::uuid`);
@@ -268,7 +275,7 @@ function postgresPosReader(tx: DatabaseTransaction): PosSalesReportReader {
       if (count === 0) return { kind: 'ok', sales: [], items: [], payments: [] };
 
       const sales = rowsOf(await tx.execute(sql`
-        SELECT s.id::text AS id, s.created_at, s.status, r.created_by AS owner_id, r.operator, s.vendor, s.client_id,
+        SELECT s.id::text AS id, s.created_at, s.business_date::text AS business_date, s.status, r.created_by AS owner_id, r.operator, s.vendor, s.client_id,
                s.terminal_id::text AS terminal_id, t.name AS terminal_name, s.register_id::text AS shift_id,
                s.total_cents::text AS total_cents, s.discount_cents::text AS discount_cents, s.change_cents::text AS change_cents
           ${from}
@@ -291,7 +298,7 @@ function postgresPosReader(tx: DatabaseTransaction): PosSalesReportReader {
       return {
         kind: 'ok',
         sales: sales.map((row): PosReportSaleRow => ({
-          id: String(row.id), createdAt: iso(row.created_at), status: row.status === 'cancelada' ? 'cancelada' : 'concluida',
+          id: String(row.id), createdAt: iso(row.created_at), businessDate: String(row.business_date), status: row.status === 'cancelada' ? 'cancelada' : 'concluida',
           ownerId: textOrNull(row.owner_id), operator: textOrNull(row.operator), vendor: textOrNull(row.vendor), clientId: textOrNull(row.client_id),
           terminalId: textOrNull(row.terminal_id), terminalName: textOrNull(row.terminal_name), shiftId: String(row.shift_id),
           totalCents: safeInt(row.total_cents, 'pos_total'), discountCents: safeInt(row.discount_cents, 'pos_discount'),
@@ -317,5 +324,23 @@ export const postgresSalesChannelReader: SalesChannelReader = Object.freeze<Sale
     const rows = rowsOf(await tx.execute(sql`SELECT u.id::text AS id FROM public.business_units AS u
       WHERE u.tenant_id = ${scope.tenantId} AND u.company_id::text = ${scope.companyId} ORDER BY u.id`));
     return rows.map((row) => String(row.id).toLowerCase());
+  },
+  async posMirrorShiftCents(tx: DatabaseTransaction, scope: SalesScope, { from, to }): Promise<number> {
+    // Só as vendas perto das bordas podem ter o espelho do outro lado: dois fusos nunca se afastam mais de um dia (folga de dois).
+    const near = rowsOf(await tx.execute(sql`
+      SELECT d.id, (d.day BETWEEN ${from}::date AND ${to}::date) AS inside
+        FROM (SELECT s.id::text AS id, s.business_date AS day FROM public.pos_sales AS s
+               WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.deleted_at IS NULL AND s.status = 'concluida'
+                 AND s.business_date BETWEEN ${from}::date - 2 AND ${to}::date + 2) AS d
+       WHERE d.day < ${from}::date + 2 OR d.day > ${to}::date - 2`));
+    const mirrors = (inside: boolean) => near.filter((row) => (row.inside === true) === inside).map((row) => posMirrorSaleId(scope, String(row.id)));
+    const [row] = rowsOf(await tx.execute(sql`
+      SELECT COALESCE(SUM(CASE WHEN m.inside THEN (s.total * 100)::bigint ELSE -(s.total * 100)::bigint END), 0)::text AS cents
+        FROM (SELECT pg_catalog.unnest(${sql.param(mirrors(true))}::uuid[]) AS id, TRUE AS inside
+              UNION ALL SELECT pg_catalog.unnest(${sql.param(mirrors(false))}::uuid[]), FALSE) AS m
+        JOIN public.sales_documents AS s ON s.id = m.id AND s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId}
+         AND s.kind = 'venda' AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin = ${POS_MIRROR_ORIGIN}
+       WHERE (s.issue_date BETWEEN ${from}::date AND ${to}::date) <> m.inside`));
+    return safeInt(row?.cents ?? '0', 'mirror_shift');
   },
 });

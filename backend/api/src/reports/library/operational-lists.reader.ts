@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { overdueCutoff } from '../../finance/ledger/ledger.types.js';
 import { capabilityStatusFromRecord, isCapabilityInstalled } from '../../workspace-records/workspace-capability-lifecycle.js';
 import { stableOrderBy } from '../engine/index.js';
-import { conversationOverdue, firstFilled, inPeriod, ownerCondition, rowsOf, safeInt, unitCondition } from '../indicators/operational-summary.reader.js';
+import { conversationOverdue, firstFilled, ownerCondition, rowsOf, safeInt, unitCondition } from '../indicators/operational-summary.reader.js';
 import { periodTitlesFromWhere, titleViewsCondition } from '../indicators/period-titles.sql.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -49,7 +49,7 @@ export interface OpportunityFact { id: string; title: string; contactName: strin
 export interface TaskFact { id: string; title: unknown; owner: unknown; priority: unknown; status: unknown; dueAt: unknown }
 export interface CatalogFact { id: string; sku: string; name: string; type: string; unit: string; salePriceCents: number; active: boolean }
 export interface ConversationFact { id: string; customerName: string; channel: string; priority: string; status: string; assignee: string | null; overdue: boolean }
-export interface PosSaleFact { id: string; createdAt: Date; itemsCount: number; totalCents: number; seller: string | null }
+export interface PosSaleFact { id: string; businessDate: string; itemsCount: number; totalCents: number; seller: string | null }
 
 export type PosSalesQuery = OwnedQuery & {
   timeZone: string;
@@ -191,16 +191,16 @@ export const postgresOperationalListsReader: OperationalListsReader = Object.fre
       LEFT JOIN LATERAL (SELECT pg_catalog.count(*) AS itens FROM public.pos_sale_items AS i
         WHERE i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.sale_id = s.id) AS linhas ON TRUE
       WHERE s.tenant_id = ${query.tenantId} AND s.company_id = ${query.companyId} AND s.deleted_at IS NULL AND s.status <> 'cancelada'
-        AND ${unitCondition(sql`s.business_unit_id`, query.businessUnitIds)} AND ${inPeriod(sql`s.created_at`, query)}
+        AND ${unitCondition(sql`s.business_unit_id`, query.businessUnitIds)} AND s.business_date BETWEEN ${query.period.from}::date AND ${query.period.to}::date
         AND ${ownerCondition(sql`r.created_by`, query.ownerId)} AND ${ownerCondition(sql`r.created_by`, query.sellerId)}
         AND ${sameId(sql`s.register_id`, query.shiftId)} AND ${sameId(sql`s.terminal_id`, query.terminalId)}`;
     const [sums = {}] = await select(tx, sql`SELECT pg_catalog.count(*)::text AS total, COALESCE(pg_catalog.sum(s.total_cents), 0)::text AS total_cents,
       COALESCE(pg_catalog.sum(linhas.itens), 0)::text AS itens ${fromWhere}`);
     const items = (await select(tx, sql`
-      SELECT s.id::text AS id, pg_catalog.floor(extract(epoch FROM s.created_at) * 1000)::bigint::text AS created_ms, linhas.itens::text AS itens,
+      SELECT s.id::text AS id, s.business_date::text AS business_date, linhas.itens::text AS itens,
              s.total_cents::text AS total_cents, COALESCE(NULLIF(pg_catalog.btrim(s.vendor), ''), r.operator) AS seller ${fromWhere}
        ORDER BY ${stableOrderBy([sql`s.created_at DESC`], sql`s.id`)} ${paging(window)}`)).map((row): PosSaleFact => ({
-      id: text(row.id), createdAt: new Date(safeInt(row.created_ms)), itemsCount: safeInt(row.itens), totalCents: safeInt(row.total_cents), seller: textOrNull(row.seller),
+      id: text(row.id), businessDate: text(row.business_date), itemsCount: safeInt(row.itens), totalCents: safeInt(row.total_cents), seller: textOrNull(row.seller),
     }));
     return { total: safeInt(sums.total), totalCents: safeInt(sums.total_cents), itemsCount: safeInt(sums.itens), items };
   },

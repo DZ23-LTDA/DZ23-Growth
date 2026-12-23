@@ -8,7 +8,8 @@ import { integrationDatabaseMode } from './helpers/integration-database.js';
 /*
  * F0-C4b item 1: teste de integração com banco FALHA (não pula) quando CI=true e falta a URL.
  * Localmente, sem as variáveis, continua pulando. O job de unidade do CI exclui os
- * *.integration.test.ts (rodam só no job postgres-integration, que tem as URLs).
+ * *.integration.test.ts (rodam só nos jobs com Postgres, que têm as URLs): a matriz de isolamento da F6-H3 no job próprio
+ * postgres-isolation-matrix (R-F6-51: 8 a 13 minutos) e todas as outras no postgres-integration.
  */
 const testsDirectory = fileURLToPath(new URL('./', import.meta.url));
 const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/ci.yml', import.meta.url)), 'utf8');
@@ -16,6 +17,9 @@ const workflow = readFileSync(fileURLToPath(new URL('../../.github/workflows/ci.
 // Suíte com nome de integração que não usa banco nenhum (só mocks). Exceção com justificativa.
 // F0-B7: oauth-registration-disabled (só mocks) virou .test.ts comum; a lista ficou vazia.
 const NON_DATABASE_INTEGRATION_SUITES: Record<string, string> = {};
+
+// Suítes com job próprio no ci.yml (R-F6-51).
+const OWN_JOB_SUITES: readonly string[] = ['f6-isolamento-inquilino.integration.test.ts'];
 
 const integrationSuites = readdirSync(testsDirectory).filter((file) => file.endsWith('.integration.test.ts')).sort();
 
@@ -93,14 +97,29 @@ describe('portão dos testes de integração com banco (F0-C4b item 1)', () => {
     }
   });
 
-  it('o job de unidade do CI exclui as suítes de integração e o job do Postgres roda todas', () => {
+  it('o job de unidade do CI exclui as suítes de integração e os jobs do Postgres rodam todas, cada uma uma vez', () => {
     const backendJob = ciJob('backend');
     expect(backendJob.length).toBeGreaterThan(0);
     expect(backendJob).toContain('npm run test:coverage -- --exclude "tests/**/*.integration.test.ts"');
     const postgresJob = ciJob('postgres-integration');
     expect(postgresJob.length).toBeGreaterThan(0);
     expect(postgresJob).not.toContain('\n  public-smoke:');
-    for (const suite of integrationSuites) expect(postgresJob, suite).toContain(`tests/${suite}`);
+    // Cada suíte roda em UM job só, uma vez: as de job próprio no delas, todas as outras no postgres-integration.
+    const runs = (job: string, suite: string) => job.split(/\s+/u).filter((word) => word === `tests/${suite}`).length;
+    const matrixJob = ciJob('postgres-isolation-matrix');
+    expect(matrixJob.length).toBeGreaterThan(0);
+    for (const suite of OWN_JOB_SUITES) expect(integrationSuites, suite).toContain(suite);
+    for (const suite of integrationSuites) {
+      const own = OWN_JOB_SUITES.includes(suite);
+      expect({ suite, postgres: runs(postgresJob, suite), matriz: runs(matrixJob, suite) }).toEqual({ suite, postgres: own ? 0 : 1, matriz: own ? 1 : 0 });
+    }
+    // O job próprio tem de rodar de verdade: banco migrado, as duas URLs que a suíte exige e nenhuma tolerância a falha.
+    expect(matrixJob).toContain('image: postgres:17-alpine');
+    expect(matrixJob).toContain('run: npm run db:migration:run');
+    expect(matrixJob).toContain('TENANT_DATABASE_INTEGRATION_URL: postgresql://dz23_app@localhost:5432/dz23_test');
+    expect(matrixJob).toContain('TENANT_MIGRATION_DATABASE_INTEGRATION_URL: postgresql://dz23_migrator@localhost:5432/dz23_test');
+    for (const job of [postgresJob, matrixJob]) expect(job).not.toMatch(/continue-on-error|\n\s+if:/u);
+    expect(ciJob('public-smoke')).toMatch(/needs: \[[^\]]*postgres-integration, postgres-isolation-matrix\]/u);
     expect(postgresJob).toContain('QA_DATABASE_URL: postgresql://dz23_migrator@localhost:5432/dz23_test');
   });
 });

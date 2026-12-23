@@ -4,6 +4,8 @@ import {
   Send, Sparkles, MoreVertical, UserPlus, CheckCircle2, MailOpen,
   X, Plus, StickyNote, Zap, FileText, Image as ImageIcon, Volume2, AlertTriangle, RotateCcw,
 } from "lucide-react";
+import { formatInstant, type InstantZone } from "@/lib/instante";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
@@ -28,8 +30,8 @@ import type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
 
 interface Props { thread: InboxThread }
 
-function fmtTime(iso: string) {
-  return new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+function fmtTime(iso: string, zone: InstantZone) {
+  return formatInstant(iso, zone, "hora");
 }
 
 function deliveryLabel(status: InboxThread["messages"][number]["deliveryStatus"]): string {
@@ -113,6 +115,7 @@ function MessageMedia({ message }: { message: InboxThread["messages"][number] })
 }
 
 export function ConversationPanel({ thread }: Props) {
+  const companyZone = useCompanyZone();
   const latestMessageRef = useRef<HTMLDivElement>(null);
   const send = useInboxStore((s) => s.sendMessage);
   const resendMessage = useInboxStore((s) => s.resendMessage);
@@ -354,7 +357,7 @@ export function ConversationPanel({ thread }: Props) {
                 >
                   {m.author === "system" ? (
                     <span className="rounded-full bg-muted px-3 py-1 text-[11px] text-muted-foreground">
-                      {m.body} · {fmtTime(m.at)}
+                      {m.body} · {fmtTime(m.at, companyZone)}
                     </span>
                   ) : (
                     <div
@@ -371,7 +374,7 @@ export function ConversationPanel({ thread }: Props) {
                         "mt-1 text-[10px]",
                         m.author === "agent" ? "text-primary-foreground/70" : "text-muted-foreground",
                       )}>
-                        {fmtTime(m.at)}{m.author === "agent" ? ` · ${deliveryLabel(m.deliveryStatus)}` : ""}
+                        {fmtTime(m.at, companyZone)}{m.author === "agent" ? ` · ${deliveryLabel(m.deliveryStatus)}` : ""}
                         {m.author === "agent" && m.resendOfMessageId ? " · Reenvio" : ""}
                       </p>
                       {m.author === "agent" && m.deliveryStatus === "uncertain" && resendOf.has(m.id) && (() => {
@@ -540,7 +543,7 @@ export function ConversationPanel({ thread }: Props) {
               <ol className="space-y-2">
                 {thread.notes.map((n) => (
                   <li key={n.id} className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm">
-                    <p className="text-xs text-amber-700">{n.author} · {fmtTime(n.at)}</p>
+                    <p className="text-xs text-amber-700">{n.author} · {fmtTime(n.at, companyZone)}</p>
                     <p className="mt-1 text-amber-900">{n.body}</p>
                   </li>
                 ))}

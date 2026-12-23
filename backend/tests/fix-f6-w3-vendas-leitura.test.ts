@@ -36,7 +36,7 @@ const saleId = (index: number) => `a0000000-0000-4000-8000-${String(index).padSt
 function posFixture(count: number) {
   const reads = { saleIdOfItems: 0, parties: 0 };
   const sales: PosReportSaleRow[] = Array.from({ length: count }, (_unused, index) => ({
-    id: saleId(index + 1), createdAt: '2026-12-06T15:00:00.000Z', status: 'concluida', ownerId: 'u-bruno', operator: 'Bruno SINTETICO',
+    id: saleId(index + 1), createdAt: '2026-12-06T15:00:00.000Z', businessDate: '2026-12-06', status: 'concluida', ownerId: 'u-bruno', operator: 'Bruno SINTETICO',
     vendor: null, clientId: CLIENTE, terminalId: null, terminalName: 'Caixa SINTETICO', shiftId: 'a0000000-0000-4000-8000-0000000000aa',
     totalCents: 1000, discountCents: 0, changeCents: 0,
   }));
@@ -54,7 +54,7 @@ function posFixture(count: number) {
     parties: { async get() { reads.parties += 1; return { name: 'Cliente SINTETICO' }; } },
     salespeople: { async getSalesperson() { return null; } },
   });
-  const reader: SalesChannelReader = { salesReaders: () => salesReaders(), posReader: () => posReader, companyUnitIds: async () => [] };
+  const reader: SalesChannelReader = { salesReaders: () => salesReaders(), posReader: () => posReader, companyUnitIds: async () => [], posMirrorShiftCents: async () => 0 };
   return { reader, reads };
 }
 

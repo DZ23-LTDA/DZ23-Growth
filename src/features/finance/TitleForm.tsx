@@ -13,7 +13,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useAccess } from "@/features/access/useAccess";
 import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
+import { DraftDayChoice } from "@/features/drafts/DraftDayChoice";
 import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftDay, type DraftDayField } from "@/features/drafts/useDraftDay";
 import { draftSignature, useDraftForm } from "@/features/drafts/useDraftForm";
 import { useParty } from "@/features/parties/hooks";
 import { SearchPicker } from "@/features/sales/SearchPicker";
@@ -54,6 +56,13 @@ import {
   type InstallmentLine,
   type TitleFormValues,
 } from "./title-form.schema";
+
+/** As datas que o título sugere (o dia de hoje), com o nome da tela (P-F6-05). Parcelas editadas uma a uma são escolha da pessoa. */
+const DRAFT_DAY_FIELDS: ReadonlyArray<DraftDayField<TitleFormValues>> = [
+  { label: "Competência", read: (values) => values.competenceDate },
+  { label: "primeiro vencimento", read: (values) => (values.customInstallments ? "" : values.firstDueDate) },
+  { label: "data do pagamento", read: (values) => (values.paidNow ? values.paidOn : "") },
+];
 
 export interface TitleFormProps {
   direction: FinanceDirection;
@@ -99,7 +108,9 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
     formKey: editing ? `financeiro:editar:${editingId}:${editing.document.updatedAt}` : `financeiro:novo:${direction}`,
     initial,
     sensitiveFields: ["notes"],
+    ...(editing ? {} : { day }),
   });
+  const draftDay = useDraftDay(form, day, DRAFT_DAY_FIELDS, reseedDays);
   const { values, setValues } = form;
   // FUSO-TELAS: as datas que nascem com "hoje" esperam o fuso da empresa e seguem a virada do dia (edição não troca data gravada).
   // Formulário ainda limpo: o dia semeado vira o ponto de partida (fechar sem mexer não pergunta "Descartar edições?").
@@ -233,7 +244,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
   };
 
   const submit = async (andNew: boolean) => {
-    if (busyRef.current) return;
+    if (busyRef.current || draftDay.requireChoice()) return;
     setProblem(null);
     // FUSO-TELAS: o dia que vale é o do relógio da empresa neste instante (tela aberta desde ontem).
     const submitted = editing ? values : reseedDays(values, day.today, day.todayNow());
@@ -306,6 +317,7 @@ function TitleFormBody({ direction, open, onOpenChange, editing, onSaved, onRest
       <SidePanel open={open} onOpenChange={(next) => (next ? onOpenChange(true) : cancel())} title={title} footer={footer} {...(editing ? {} : { initialFocusId: `${formId}-pessoa` })}>
         <form ref={formRef} id={formId} noValidate aria-label={title} className="space-y-5" onSubmit={(event) => { event.preventDefault(); void submit(false); }}>
           <DraftRestoredNotice form={form} />
+          <DraftDayChoice question={draftDay.question} />
           {problem ? (
             <div ref={alertRef} role="alert" tabIndex={-1} className="rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger outline-none focus-visible:ring-2 focus-visible:ring-ring">
               {problem}

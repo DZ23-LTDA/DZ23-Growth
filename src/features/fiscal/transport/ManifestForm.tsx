@@ -110,10 +110,7 @@ type Errors = Partial<Record<string, string>>;
  * A chave de idempotência é a mesma para o mesmo conteúdo (rede que caiu, clique duplo).
  */
 export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType = "carga_propria" }: ManifestFormProps) {
-  // FUSO-TELAS: a data do fato nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa mudá-la (nunca em edição).
-  const day = useBusinessDay();
-  const [values, setValues] = useState<Values>(() => initialValues(manifest, defaultEmitterType, day.today));
-  useSeedDays(day, setValues, ["factDate"], { enabled: !manifest });
+  const [values, setValues] = useState<Values>(() => initialValues(manifest, defaultEmitterType, ""));
   const [errors, setErrors] = useState<Errors>({});
   const [problem, setProblem] = useState<TransportErrorInfo | null>(null);
   const [keeper] = useState(() => createIdempotencyKeeper("manifesto"));
@@ -129,6 +126,10 @@ export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType 
 
   const active = (establishments.data ?? []).filter((item) => item.active);
   const establishmentId = values.establishmentId || (active.length === 1 ? active[0]!.id : "");
+  // FUSO-3: a data do fato nasce no dia do ESTABELECIMENTO escolhido e acompanha a troca dele e a virada do dia até a pessoa mudá-la
+  // (nunca em edição). Com mais de um estabelecimento e nenhum escolhido, ainda não há dia a sugerir.
+  const day = useBusinessDay({ timeZone: active.find((item) => item.id === establishmentId)?.timeZone });
+  useSeedDays(day, setValues, ["factDate"], { enabled: !manifest });
   const provider = values.emitterType === "prestador_servico";
   const docModel = provider ? "cte" : "nfe";
   const docLabel = provider ? "CT-e" : "NF-e";

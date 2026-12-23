@@ -80,7 +80,7 @@ const SALES: SalesDocument[] = [
 ];
 
 const POS_SALES: PosReportSaleRow[] = [{
-  id: 'a0000000-0000-4000-8000-0000000000f1', createdAt: '2026-12-06T15:00:00.000Z', status: 'concluida', ownerId: 'u-bruno', operator: 'Bruno SINTETICO',
+  id: 'a0000000-0000-4000-8000-0000000000f1', createdAt: '2026-12-06T15:00:00.000Z', businessDate: '2026-12-06', status: 'concluida', ownerId: 'u-bruno', operator: 'Bruno SINTETICO',
   vendor: null, clientId: null, terminalId: null, terminalName: 'Caixa SINTETICO', shiftId: 'a0000000-0000-4000-8000-0000000000aa', totalCents: 12000, discountCents: 0, changeCents: 0,
 }];
 const POS_ITEMS: PosReportItemRow[] = [{ saleId: POS_SALES[0]!.id, productId: P1, name: 'Parafuso SINTETICO', qtyMilli: 1000, unitPriceCents: 12000, discountCents: 0 }];
@@ -128,6 +128,7 @@ function memoryReaders(options: { sales?: SalesDocument[]; posSales?: PosReportS
     },
     posReader: () => posReader,
     companyUnitIds: async () => options.units ?? [],
+    posMirrorShiftCents: async () => 0,
   };
   return { reader, calls, salesReaders, posReader };
 }

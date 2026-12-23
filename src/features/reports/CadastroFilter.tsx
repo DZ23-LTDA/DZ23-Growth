@@ -160,7 +160,7 @@ function RegisteredField({ info, source, selected, labels, onChange }: {
           <ul aria-label={`${info.label} no filtro`} className="flex flex-wrap gap-2">
             {selected.map((id) => {
               const name = nameOf(id);
-              const shown = name === "carregando" ? "Carregando…" : name ?? "Cadastro que o seu acesso não mostra";
+              const shown = name === "carregando" ? "Carregando…" : name ?? "Cadastro inativo ou que o seu acesso não mostra";
               return (
                 <li key={id} className="flex min-h-11 max-w-full items-center gap-1 rounded-md border bg-muted/40 pl-3 text-sm">
                   <span className="min-w-0 break-words">{shown}</span>

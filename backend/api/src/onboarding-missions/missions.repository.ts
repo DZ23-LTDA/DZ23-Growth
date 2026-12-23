@@ -33,6 +33,7 @@ type FactsRow = {
   has_purchase_entry?: boolean;
   has_shift?: boolean;
   has_service_order?: boolean;
+  has_report_view?: boolean;
 };
 
 /**
@@ -57,6 +58,8 @@ type FactsRow = {
  * (movimento `opening_balance`); entrada de compra = recebimento confirmado (`purchase_receipts`); turno = qualquer turno não
  * apagado (`pos_cash_registers`, RLS também pelas unidades do usuário); OS = qualquer ordem (`service_orders`). Nenhuma dessas
  * tabelas tem demonstração; cada fato é um EXISTS sobre índice da empresa.
+ * F6-J1: visão de relatório = qualquer visão salva da empresa que não foi apagada (`report_saved_views.archived_at`); aqui sai só o
+ * sim ou não, nunca o nome nem de quem é a visão.
  */
 export class PostgresMissionsRepository implements MissionsRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -148,7 +151,9 @@ export class PostgresMissionsRepository implements MissionsRepository {
           EXISTS (SELECT 1 FROM public.pos_cash_registers cr
             WHERE cr.tenant_id = ${tenantId} AND cr.company_id = ${companyId} AND cr.deleted_at IS NULL) AS has_shift,
           EXISTS (SELECT 1 FROM public.service_orders so
-            WHERE so.tenant_id = ${tenantId} AND so.company_id = ${companyId}) AS has_service_order
+            WHERE so.tenant_id = ${tenantId} AND so.company_id = ${companyId}) AS has_service_order,
+          EXISTS (SELECT 1 FROM public.report_saved_views rv
+            WHERE rv.tenant_id = ${tenantId} AND rv.company_id = ${companyId} AND rv.archived_at IS NULL) AS has_report_view
         FROM (SELECT 1) AS one
         LEFT JOIN settings s ON true
       `),
@@ -183,6 +188,7 @@ export class PostgresMissionsRepository implements MissionsRepository {
         hasPurchaseEntry: row.has_purchase_entry === true,
         hasShift: row.has_shift === true,
         hasServiceOrder: row.has_service_order === true,
+        hasReportView: row.has_report_view === true,
       },
     };
   }

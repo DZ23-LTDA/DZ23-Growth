@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -203,6 +203,15 @@ describe("Página pública do orçamento (F2-G9)", () => {
     await renderLoaded(view({ quote: { ...view().quote, status: "aprovado" }, decision: { decision: "aprovado", name: "Ana Souza", decidedAt: "2026-12-02T15:00:00.000Z" } }));
     expect(screen.getByText(/Aprovado por Ana Souza em 02\/12\/2026/u)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Aprovar orçamento" })).not.toBeInTheDocument();
+  });
+
+  it("FUSO-3: o dia da resposta é o da empresa que vende (03:30 UTC de 03/12 ainda é 02/12 em Manaus e já é 03/12 em São Paulo)", async () => {
+    const decided = { quote: { ...view().quote, status: "aprovado" as const }, decision: { decision: "aprovado" as const, name: "Ana Souza", decidedAt: "2026-12-03T03:30:00.000Z" } };
+    await renderLoaded(view({ ...decided, timeZone: "America/Manaus" }));
+    expect(screen.getByText("Aprovado por Ana Souza em 02/12/2026.")).toBeInTheDocument();
+    cleanup();
+    await renderLoaded(view({ ...decided, timeZone: "America/Sao_Paulo" }));
+    expect(screen.getByText("Aprovado por Ana Souza em 03/12/2026.")).toBeInTheDocument();
   });
 
   it("erro de rede oferece tentar de novo", async () => {

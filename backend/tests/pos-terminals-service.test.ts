@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { posTerminalsRouteAccess } from '../api/src/access-control/route-inventory/f5-pdv-terminais.js';
+import { posSaleV2RouteAccess } from '../api/src/access-control/route-inventory/f5-pdv-venda.js';
 import { TerminalError, TerminalService, inMemoryTerminalBackend } from '../api/src/pos/terminals/index.js';
 import {
   ACCESS_TEST_COMPANY,
@@ -209,7 +210,10 @@ describe('F5-D1: rotas dos terminais', () => {
     const registered = [...new Set(app.routePolicyInventory
       .filter((route) => route.method !== 'HEAD' && (route.path.startsWith('/api/pos/v2/terminals') || route.path === '/api/pos/v2/settings'))
       .map((route) => `${route.method} ${route.path}`))].sort();
-    expect(registered).toEqual(declared);
+    // FIX-F6-FINAL: o cabeçalho do comprovante de um terminal é do plugin da venda, com a decisão no fragmento dela.
+    const fromSale = 'GET /api/pos/v2/terminals/:id/receipt-header';
+    expect(Object.keys(posSaleV2RouteAccess.routes)).toContain(fromSale);
+    expect(registered).toEqual([...declared, fromSale].sort());
     // Correção O8 (P-D7-c): + Configurações › Caixa (GET/PUT /api/pos/v2/settings) no mesmo plugin.
     expect(declared).toEqual(['GET /api/pos/v2/settings', 'GET /api/pos/v2/terminals', 'PATCH /api/pos/v2/terminals/:id', 'POST /api/pos/v2/terminals', 'PUT /api/pos/v2/settings']);
   });

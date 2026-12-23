@@ -5,6 +5,7 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import { TenantProvider } from "@/contexts/TenantContext";
 import { ThemeApplier } from "@/components/system/ThemeApplier";
 import { HttpAuthBridge } from "@/components/system/HttpAuthBridge";
+import { CompanyZoneProvider } from "@/providers/CompanyZoneProvider";
 import { WorkspaceProvider } from "@/providers/WorkspaceProvider";
 import { SubscriptionProvider } from "@/features/billing/SubscriptionProvider";
 import { queryClient } from "@/lib/query-client";
@@ -32,7 +33,7 @@ export function AppProviders({ children, navigateAfterCompanySwitch }: AppProvid
             <WorkspaceProvider>
               <ThemeApplier />
               <HttpAuthBridge />
-              {children}
+              <CompanyZoneProvider>{children}</CompanyZoneProvider>
               <Toaster richColors />
             </WorkspaceProvider>
           </SubscriptionProvider>

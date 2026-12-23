@@ -324,6 +324,20 @@ describe("XmlEntryWizard — FIX-O10B (M-03): recebimento manual sem nota do mes
     await expectNoAxeViolations(document.body);
   });
 
+  it("FIX-F6-W6: nota de 2027 cobrada por outro valor: a tela diz quanto antes de ligar; valor igual ou torto não acrescenta nada", async () => {
+    const texts: string[] = [];
+    for (const noteAmountDueCents of [108_610, OPEN.totalCostCents, "108610"]) {
+      server.failNext("POST", /xml-entries\/preview$/u, apiError(409, "PURCHASE_XML_OPEN_MANUAL_RECEIPT", "SINTETICO", { openReceipts: [OPEN], hiddenCount: 0, noteAmountDueCents }));
+      const view = renderWizard();
+      const panel = await goToItems();
+      texts.push((await within(panel).findByRole("region", { name: "Recebimento manual em aberto" })).textContent ?? "");
+      view.unmount();
+    }
+    expect(texts[0]).toMatch(/O fornecedor cobra R\$\s?1\.086,10 nesta nota, com CBS e IBS\. Ligar não muda a conta a pagar do recebimento/u);
+    expect(texts[1]).not.toContain("O fornecedor cobra");
+    expect(texts[2]).not.toContain("O fornecedor cobra");
+  });
+
   it("\"é outra compra\" pede o motivo, grava e refaz a prévia", async () => {
     server.failNext("POST", /xml-entries\/preview$/u, refusal());
     renderWizard();

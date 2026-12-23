@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useAccess } from "@/features/access/useAccess";
@@ -19,6 +20,7 @@ const PAGE_SIZE = 50;
 
 /** F5-F2 — bloqueios: tiram a quantidade do disponível, com o motivo; quem aprova libera (uma vez só), com outro motivo. */
 export function BlocksPanel() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canBlock = can("inventory", "edit");
   const canRelease = can("inventory", "approve");
@@ -47,12 +49,12 @@ export function BlocksPanel() {
     { id: "deposito", header: "Depósito", cell: (row) => (row.lotId ? `${locationLabel(row.locationId)} · lote ${lotCode(row.lotId)}` : locationLabel(row.locationId)) },
     { id: "quantidade", header: "Quantidade", className: "text-right tabular-nums", cell: (row) => formatQty(row.qtyMilli, unitOf(row.productId)) },
     { id: "motivo", header: "Motivo", cell: (row) => row.reason },
-    { id: "desde", header: "Desde", cell: (row) => formatDateTimeBR(row.createdAt) },
+    { id: "desde", header: "Desde", cell: (row) => formatDateTimeBR(row.createdAt, companyZone) },
     {
       id: "situacao", header: "Situação",
       cell: (row) => (row.release ? (
         <span className="space-y-0.5">
-          <span className="block">{`Liberado em ${formatDateTimeBR(row.release.releasedAt)}`}</span>
+          <span className="block">{`Liberado em ${formatDateTimeBR(row.release.releasedAt, companyZone)}`}</span>
           <span className="block text-xs text-muted-foreground">{row.release.reason}</span>
         </span>
       ) : <Badge variant="destructive">Bloqueado</Badge>),

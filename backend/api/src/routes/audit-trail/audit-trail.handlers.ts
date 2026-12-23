@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 
+import { businessDateOf } from '../../../../shared/src/business-date.js';
 import {
   AUDIT_CSV_BOM,
   AUDIT_CSV_HEADER,
@@ -17,6 +18,7 @@ import {
   redactAnonymizedAuditEvent,
   restrictedAuditSummary,
 } from '../../audit-trail/index.js';
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../../companies/business-time-zone.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAuthentication } from '../../security/index.js';
 
@@ -137,7 +139,7 @@ async function blindScopeForEvents(request: FastifyRequest, scope: AuditTrailSco
 
 export async function handleListAuditTrail(request: FastifyRequest, dependencies: AuditTrailRouteDependencies) {
   const scope = await authorizeAuditView(request, dependencies);
-  const query = parseAuditListQuery(request.query);
+  const query = parseAuditListQuery(request.query, await auditTimeZone(scope, dependencies));
   // F1-FIX5: conteúdo só das áreas que o perfil vê inteiras.
   const canSeeContent = await dependencies.access.contentVisibility(request);
   // Junção O3 (R-F5-08): custo do estoque na trilha só para quem pode ver custo.
@@ -204,12 +206,14 @@ export async function handleExportAuditTrail(
   dependencies: AuditTrailRouteDependencies,
 ) {
   const scope = await authorizeAuditView(request, dependencies);
-  const { filters } = parseAuditExportQuery(request.query, dependencies.now());
-  const lastDay = new Date(filters.to.getTime() - 1);
+  const timeZone = await auditTimeZone(scope, dependencies);
+  const { filters } = parseAuditExportQuery(request.query, dependencies.now(), timeZone);
+  const firstDay = businessDateOf(filters.from, timeZone);
+  const lastDay = businessDateOf(new Date(filters.to.getTime() - 1), timeZone);
 
   reply
     .header('content-type', 'text/csv; charset=utf-8')
-    .header('content-disposition', `attachment; filename="auditoria-${brasiliaIsoDate(filters.from)}-a-${brasiliaIsoDate(lastDay)}.csv"`)
+    .header('content-disposition', `attachment; filename="auditoria-${firstDay}-a-${lastDay}.csv"`)
     .header('cache-control', 'no-store')
     .header('x-content-type-options', 'nosniff');
 
@@ -219,7 +223,7 @@ export async function handleExportAuditTrail(
   await dependencies.auditTrail.record(request, {
     action: 'audit.export',
     resource: 'audit',
-    summary: `Exportou a auditoria de ${brasiliaDisplayDate(filters.from)} a ${brasiliaDisplayDate(lastDay)}`,
+    summary: `Exportou a auditoria de ${displayDate(firstDay)} a ${displayDate(lastDay)}`,
     after: { filtros: describeFilters(filters) },
   });
 
@@ -328,22 +332,10 @@ function describeFilters(filters: AuditTrailFilters & { from: Date; to: Date }):
   };
 }
 
-/** Data no horário de Brasília (-03:00, sem horário de verão). */
-function brasiliaParts(date: Date): [string, string, string] {
-  const shifted = new Date(date.getTime() - 3 * 60 * 60 * 1000);
-  return [
-    String(shifted.getUTCFullYear()),
-    String(shifted.getUTCMonth() + 1).padStart(2, '0'),
-    String(shifted.getUTCDate()).padStart(2, '0'),
-  ];
-}
+/** `AAAA-MM-DD` → `DD/MM/AAAA`. */
+const displayDate = (day: string): string => day.split('-').reverse().join('/');
 
-function brasiliaIsoDate(date: Date): string {
-  const [year, month, day] = brasiliaParts(date);
-  return `${year}-${month}-${day}`;
-}
-
-function brasiliaDisplayDate(date: Date): string {
-  const [year, month, day] = brasiliaParts(date);
-  return `${day}/${month}/${year}`;
+/** FUSO-3: o dia da trilha é o da empresa. */
+async function auditTimeZone(scope: AuditTrailScope, dependencies: Pick<AuditTrailRouteDependencies, 'queryRepository'>): Promise<string> {
+  return dependencies.queryRepository.businessTimeZone ? dependencies.queryRepository.businessTimeZone(scope) : DEFAULT_BUSINESS_TIME_ZONE;
 }

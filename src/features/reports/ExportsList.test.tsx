@@ -7,7 +7,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import { expectNoAxeViolations } from "@/test/axe";
 import { apiError, setViewport } from "@/test/parties";
 
-import { ACCESS, MEMBERS, makeExport, renderReports } from "./test-utils-envios";
+import { ACCESS, MEMBERS, exportsFor, makeExport, renderReports } from "./test-utils-envios";
 
 const listReportExports = vi.hoisted(() => vi.fn());
 const reportExportDownloadLink = vi.hoisted(() => vi.fn());
@@ -33,7 +33,7 @@ const ID_A = "aaaaaaaa-1111-4111-8111-111111111111";
 const ID_B = "bbbbbbbb-2222-4222-8222-222222222222";
 
 function serve(items = [makeExport()], timeZone: string | null = "America/Sao_Paulo") {
-  listReportExports.mockResolvedValue({ items, timeZone });
+  listReportExports.mockImplementation(async () => exportsFor(accessState.access, items, timeZone));
 }
 
 beforeEach(() => {
@@ -235,6 +235,16 @@ describe("ExportsList — pedidos de exportação (REQ-F6-016, REQ-F6-017)", () 
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByRole("button", { name: "Baixar Vendas por canal em CSV" }).className).toMatch(/\bh-11\b/u);
     await expectNoAxeViolations(container);
+  });
+
+  it("FIX-F6-RISCO c: arquivo que o acesso de agora não cobre mais: sem 'Baixar', com o motivo e o que fazer; 'Pedido por' segue o servidor", async () => {
+    listReportExports.mockResolvedValue({ timeZone: "America/Sao_Paulo", capabilities: { seeAll: false }, items: [makeExport({ id: ID_A, capabilities: { download: false } })] });
+    renderReports(<ExportsList />);
+    const table = await screen.findByRole("table", { name: "Exportações" });
+    expect(within(table).getByText("Pronto")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Baixar/u })).toBeNull();
+    expect(within(table).getByText(/O seu acesso de agora não abre este arquivo.*Exporte o relatório de novo/u)).toBeInTheDocument();
+    expect(within(table).queryByRole("columnheader", { name: "Pedido por" })).toBeNull();
   });
 
   it("acessível em 1280 px", async () => {

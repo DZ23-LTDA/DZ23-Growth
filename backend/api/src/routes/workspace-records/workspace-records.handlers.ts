@@ -65,11 +65,11 @@ export async function handleListWorkspaceRecords(
 ): Promise<SuccessResponse<WorkspaceRecordListResult>> {
   // F2-I3: recurso movido → 410 RESOURCE_MOVED antes de ler consulta, corpo ou banco.
   gateMovedResource(request, resourceOverride);
-  const query = workspaceRecordListQuerySchema.parse(request.query);
   const resource = resourceOverride ?? parseWorkspaceRecordResource(
     workspaceRecordParamsSchema.parse(request.params).resource,
   );
-  const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
+  // FIX-F6-RISCO: empresa, papel, módulo e perfil são conferidos ANTES do formato da consulta; daqui só se lê o `companyId`.
+  const scope = resolveWorkspaceRecordScope(request.membershipContext, requestedCompanyId(request.query));
 
   requirePermission(request, 'workspace:data:read', {
     tenantId: scope.tenantId,
@@ -83,8 +83,9 @@ export async function handleListWorkspaceRecords(
   // F1-FIX11: em `modules`, quem não vê configurações lê só o estado de cada módulo; quem pode
   // editá-las sem "ver" recebe tudo (senão regravaria o módulo sem as configurações atuais).
   let fullList = listAccess.mode === 'all';
+  if (listAccess.mode === 'denied' && resource !== 'modules') throw listAccess.error;
+  const query = workspaceRecordListQuerySchema.parse(request.query);
   if (listAccess.mode === 'denied') {
-    if (resource !== 'modules') throw listAccess.error;
     if (!await canWriteSettings(request)) return successResponse(await listModuleStatesForMember(app, scope, query.page, query.pageSize), request.id);
     fullList = true;
   }
@@ -104,6 +105,13 @@ export async function handleListWorkspaceRecords(
     result = { items: visible.slice(offset, offset + query.pageSize), total: visible.length, page: query.page, pageSize: query.pageSize };
   }
   return successResponse(resource === 'products' ? await projectProductStocks(app, scope, request, result) : result, request.id);
+}
+
+/** O `companyId` cru da consulta (se veio), para conferir a empresa antes de validar o resto. */
+function requestedCompanyId(query: unknown): string | undefined {
+  const value = asObject(query).companyId;
+  if (value === undefined) return undefined;
+  return Array.isArray(value) ? String(value[0] ?? '') : String(value);
 }
 
 /**

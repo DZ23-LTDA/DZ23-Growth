@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { AuditWriteError } from '../../audit-trail/audit-writer.js';
-import { assertReportsTouch, reportsActionAllowed, reportsActsOnAnyOwner } from '../builder/definitions.service.js';
+import { assertReportsTouch, reportsActionAllowed, reportsActsOnAnyOwner, reportsTouchAllowed } from '../builder/definitions.service.js';
 import { MAX_REPORT_PAGE_SIZE, ReportEngineError, pageWindow, parsePageRequest, resolveBaseFilters } from '../engine/index.js';
 import { EXPORT_MAX_FILTERS_BYTES, canonicalJson, sha256Hex } from '../export/export-files.js';
 import { ReportExportServiceError } from '../export/export.service.js';
@@ -173,8 +173,18 @@ function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
  * Saída
  * ---------------------------------------------------------------------------------------------- */
 
+/**
+ * FIX-F6-RISCO c: o que a pessoa pode fazer com o envio, dito PELO SERVIDOR com as mesmas regras das rotas (como as definições do
+ * construtor): a tela só mostra o botão que vier `true`. As rotas conferem tudo de novo.
+ */
+export interface ScheduleCapabilities { edit: boolean; authorize: boolean; pause: boolean; resume: boolean; close: boolean }
+
+/** `canWrite` é o papel que grava na empresa (RBAC), que toda rota de escrita exige antes do perfil; sem ele, nenhuma ação é oferecida. */
+export type ScheduleContext = ExportContext & { canWrite?: boolean };
+
 export interface ReportScheduleView {
   id: string;
+  capabilities: ScheduleCapabilities;
   name: string;
   ownerId: string;
   isMine: boolean;
@@ -262,7 +272,7 @@ export class ReportScheduleService<Tx> {
 
   /* -------------------------------- criar e editar -------------------------------- */
 
-  async create(ctx: ExportContext, body: unknown): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
+  async create(ctx: ScheduleContext, body: unknown): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
     const { scope } = ctx;
     if (!reportsActionAllowed(scope, 'create')) throw denied(scope, 'create');
     const request = parse(createBody, body);
@@ -278,12 +288,12 @@ export class ReportScheduleService<Tx> {
       row.requestFingerprint = sha256Hex(canonicalJson({ name: row.name, source: request.source, filters: row.filters, format: row.format, ...this.timingOf(request), recipients: row.recipients }));
     }
     const repository = this.deps.backend.repository;
-    return this.deps.backend.transaction(scope, async (tx) => {
+    const saved = await this.deps.backend.transaction(scope, async (tx) => {
       const replay = async () => {
         const existing = row.idempotencyKey === null ? null : await repository.findByKey(tx, scope, scope.actorId, row.idempotencyKey);
         if (!existing) return null;
         if (existing.requestFingerprint !== row.requestFingerprint) throw new ReportScheduleServiceError('REPORT_IDEMPOTENCY_CONFLICT');
-        return { schedule: this.view(scope, existing), replayed: true };
+        return { row: existing, replayed: true };
       };
       const before = await replay();
       if (before) return before;
@@ -294,11 +304,12 @@ export class ReportScheduleService<Tx> {
         throw new ReportScheduleServiceError('REPORT_IDEMPOTENCY_CONFLICT');
       }
       await this.record(tx, ctx, { row, kind: 'criado', action: 'created', summary: `Envio agendado "${row.name}" criado; aguarda autorização.` });
-      return { schedule: this.view(scope, row), replayed: false };
+      return { row, replayed: false };
     });
+    return this.out(ctx, saved);
   }
 
-  async edit(ctx: ExportContext, id: string, body: unknown): Promise<{ schedule: ReportScheduleView }> {
+  async edit(ctx: ScheduleContext, id: string, body: unknown): Promise<{ schedule: ReportScheduleView }> {
     const { scope } = ctx;
     const request = parse(editBody, body);
     // A fonte é conferida com o acesso de quem edita, antes de abrir a transação da escrita.
@@ -349,7 +360,7 @@ export class ReportScheduleService<Tx> {
     };
   }
 
-  async authorize(ctx: ExportContext, id: string, body: unknown): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
+  async authorize(ctx: ScheduleContext, id: string, body: unknown): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
     const { scope } = ctx;
     assertReportsAuthorize(scope);
     const { previewHash } = parse(authorizeBody, body);
@@ -373,7 +384,7 @@ export class ReportScheduleService<Tx> {
 
   /* ------------------------------- pausar, retomar, encerrar ------------------------------- */
 
-  async pause(ctx: ExportContext, id: string): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
+  async pause(ctx: ScheduleContext, id: string): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
     return this.mutate(ctx, id, async (_tx, current) => {
       this.assertOperate(ctx.scope, current);
       if (current.status === 'pausado') return null;
@@ -382,7 +393,7 @@ export class ReportScheduleService<Tx> {
     });
   }
 
-  async resume(ctx: ExportContext, id: string): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
+  async resume(ctx: ScheduleContext, id: string): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
     const { scope } = ctx;
     return this.mutate(ctx, id, async (_tx, current) => {
       this.assertOperate(scope, current);
@@ -397,7 +408,7 @@ export class ReportScheduleService<Tx> {
     });
   }
 
-  async close(ctx: ExportContext, id: string): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
+  async close(ctx: ScheduleContext, id: string): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
     return this.mutate(ctx, id, async (_tx, current) => {
       assertReportsTouch(ctx.scope, current.ownerId, 'delete');
       if (current.status === 'encerrado') return null;
@@ -407,17 +418,21 @@ export class ReportScheduleService<Tx> {
 
   /* ---------------------------------- leitura ---------------------------------- */
 
-  async list(ctx: ExportContext): Promise<{ items: ReportScheduleView[] }> {
+  /** `capabilities.create`: a pessoa pode criar envio. A fonte de cada envio é conferida uma vez por fonte (`sourceCheck`). */
+  async list(ctx: ScheduleContext): Promise<{ items: ReportScheduleView[]; capabilities: { create: boolean } }> {
     const { scope } = ctx;
     this.assertView(scope);
     const rows = await this.deps.backend.transaction(scope, (tx) => this.deps.backend.repository.list(tx, scope, {
       limit: 200, ...(reportsActsOnAnyOwner(scope, 'approve') ? {} : { visibleTo: scope.actorId }),
     }));
-    return { items: rows.map((row) => this.view(scope, row)) };
+    const usable = this.sourceCheck(scope);
+    const items: ReportScheduleView[] = [];
+    for (const row of rows) items.push(await this.view(ctx, row, usable));
+    return { items, capabilities: { create: ctx.canWrite === true && reportsActionAllowed(scope, 'create') } };
   }
 
-  async get(ctx: ExportContext, id: string): Promise<{ schedule: ReportScheduleView }> {
-    return { schedule: this.view(ctx.scope, await this.visible(ctx.scope, id)) };
+  async get(ctx: ScheduleContext, id: string): Promise<{ schedule: ReportScheduleView }> {
+    return { schedule: await this.view(ctx, await this.visible(ctx.scope, id)) };
   }
 
   async deliveries(ctx: ExportContext, id: string, query: { page?: unknown; pageSize?: unknown }): Promise<{ items: ReportDeliveryView[]; page: number; pageSize: number; total: number }> {
@@ -433,20 +448,26 @@ export class ReportScheduleService<Tx> {
   /* ---------------------------------- internos ---------------------------------- */
 
   /** Trava a linha, confere que a pessoa a vê, aplica a mudança e grava linha, evento e trilha juntos. `null` = nada a mudar. */
-  private async mutate(ctx: ExportContext, id: string, change: (tx: Tx, current: StoredSchedule) => Promise<Change | null>): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
+  private async mutate(ctx: ScheduleContext, id: string, change: (tx: Tx, current: StoredSchedule) => Promise<Change | null>): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
     const { scope } = ctx;
     this.assertView(scope);
     if (!UUID_TEXT.test(id)) throw notFound();
-    return this.deps.backend.transaction(scope, async (tx) => {
+    const saved = await this.deps.backend.transaction(scope, async (tx) => {
       const current = await this.deps.backend.repository.lock(tx, scope, id);
       if (!current || !this.sees(scope, current)) throw notFound();
       const applied = await change(tx, current);
-      if (!applied) return { schedule: this.view(scope, current), replayed: true };
+      if (!applied) return { row: current, replayed: true };
       const row = { ...applied.row, updatedAt: this.deps.clock().toISOString(), updatedBy: scope.actorId };
       await this.deps.backend.repository.save(tx, row, current.version);
       await this.record(tx, ctx, { ...applied, row }, current);
-      return { schedule: this.view(scope, row), replayed: false };
+      return { row, replayed: false };
     });
+    return this.out(ctx, saved);
+  }
+
+  /** A resposta sai depois da transação: conferir a fonte pode ler o relatório personalizado, e não se abre segunda conexão dentro da primeira. */
+  private async out(ctx: ScheduleContext, saved: { row: StoredSchedule; replayed: boolean }): Promise<{ schedule: ReportScheduleView; replayed: boolean }> {
+    return { schedule: await this.view(ctx, saved.row), replayed: saved.replayed };
   }
 
   private async record(tx: Tx, ctx: ExportContext, change: Change, before?: StoredSchedule): Promise<void> {
@@ -554,7 +575,38 @@ export class ReportScheduleService<Tx> {
     return nextOccurrences(row, now, row.timeZone, 1)[0]!.at.toISOString();
   }
 
-  private view(scope: ReportScope, row: StoredSchedule): ReportScheduleView {
+  /** A pessoa usaria esta fonte agora (acesso ao relatório e módulo ligado)? Falha do banco sobe: não é um "não". */
+  private sourceCheck(scope: ReportScope): (source: ScheduleSource) => Promise<boolean> {
+    const known = new Map<string, Promise<boolean>>();
+    return (source) => {
+      const key = canonicalJson(source);
+      const found = known.get(key) ?? this.usableSource(scope, source).then(() => true, (error: unknown) => {
+        if (error instanceof AccessDeniedError || (error instanceof ReportEngineError && error.code === 'REPORT_NOT_FOUND')) return false;
+        throw error;
+      });
+      known.set(key, found);
+      return found;
+    };
+  }
+
+  private async capabilitiesOf(ctx: ScheduleContext, row: StoredSchedule, usable: (source: ScheduleSource) => Promise<boolean>): Promise<ScheduleCapabilities> {
+    const { scope } = ctx;
+    if (ctx.canWrite !== true) return { edit: false, authorize: false, pause: false, resume: false, close: false };
+    const authorizes = reportsActsOnAnyOwner(scope, 'approve');
+    const operates = authorizes || (row.ownerId === scope.actorId && reportsActionAllowed(scope, 'edit'));
+    const edit = row.status !== 'encerrado' && reportsTouchAllowed(scope, row.ownerId, 'edit');
+    const authorize = authorizes && (row.status === 'aguardando_autorizacao' || row.status === 'suspenso');
+    const source = (edit || authorize) && await usable(row.source);
+    return {
+      edit: edit && source, authorize: authorize && source, pause: operates && row.status === 'ativo',
+      // Pausado por outra pessoa: só quem autoriza retoma (a mesma regra de `resume`).
+      resume: operates && row.status === 'pausado' && (authorizes || row.updatedBy === scope.actorId) && row.authorizationHash === scheduleAuthorizationHash(row),
+      close: row.status !== 'encerrado' && reportsTouchAllowed(scope, row.ownerId, 'delete'),
+    };
+  }
+
+  private async view(ctx: ScheduleContext, row: StoredSchedule, usable = this.sourceCheck(ctx.scope)): Promise<ReportScheduleView> {
+    const { scope } = ctx;
     const reason = row.suspendedReason;
     return {
       id: row.id, name: row.name, ownerId: row.ownerId, isMine: row.ownerId === scope.actorId, source: row.source, filters: row.filters, format: row.format, frequency: row.frequency,
@@ -562,7 +614,7 @@ export class ReportScheduleService<Tx> {
       authorizedAt: row.authorizedAt, suspendedReason: reason,
       suspendedMessage: reason !== null && Object.hasOwn(SUSPENSION_MESSAGES, reason) ? SUSPENSION_MESSAGES[reason as SuspensionReason] : null,
       nextOccurrenceAt: row.nextOccurrenceAt, recipients: this.manages(scope, row) ? row.recipients : row.recipients.filter((userId) => userId === scope.actorId),
-      createdAt: row.createdAt, updatedAt: row.updatedAt,
+      createdAt: row.createdAt, updatedAt: row.updatedAt, capabilities: await this.capabilitiesOf(ctx, row, usable),
     };
   }
 }

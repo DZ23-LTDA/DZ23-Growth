@@ -7,6 +7,7 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { DEFAULT_BUSINESS_TIME_ZONE as DEFAULT_TIME_ZONE } from '../../../../shared/src/business-date.js';
 import { otherEnvironments, totalsEnvironment } from '../issuance/environment-totals.js';
 import { civilDate } from './manifestation-rules.js';
 import { addCivilDays, archiveReceivedOf, toReceivedView } from './received.repository.js';
@@ -36,7 +37,6 @@ type CursorRow = ReceivedCursor & ReceivedScope;
 const same = (row: ReceivedScope, scope: ReceivedScope) => row.tenantId === scope.tenantId && row.companyId === scope.companyId;
 const isToManifest = (row: ReceivedRow) => row.model === 'nfe' && row.providerStatus === 'autorizada'
   && (row.manifestationStatus === 'sem_manifestacao' || row.manifestationStatus === 'ciencia');
-const DEFAULT_TIME_ZONE = 'America/Sao_Paulo';
 
 export class InMemoryFiscalReceivedRepository implements FiscalReceivedRepository<unknown>, FiscalReceivedArchivePort<unknown> {
   readonly rows: ReceivedRow[] = [];

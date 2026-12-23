@@ -447,6 +447,11 @@ export class FinanceLedgerService<Tx = unknown> {
     return this.guard(async () => {
       const ids = requireIds(input.documentIds, 'Títulos', MAX_OWNER_TRANSFER);
       const ownerId = requireText(input.ownerId, 'Novo responsável', 200);
+      // FIX-F6-RISCO: parcelas antes dos títulos (a ordem de todo o financeiro); a parcela baixada no meio não troca de dono.
+      const installmentIds: string[] = [];
+      for (const id of ids) installmentIds.push(...(await this.loadDocument(tx, scope, id)).installments.map((row) => row.id));
+      await this.deps.ledger.lockInstallments(tx, scope, installmentIds);
+      await this.deps.ledger.lockDocuments(tx, scope, ids);
       const aggregates: DocumentAggregate[] = [];
       for (const id of ids) {
         const aggregate = await this.loadDocument(tx, scope, id);
@@ -589,7 +594,8 @@ export class FinanceLedgerService<Tx = unknown> {
 
   private async updateDocumentIn(tx: Tx, actor: FinanceActor, scope: FinanceScope, id: string, patch: DocumentPatchInput): Promise<DocumentView> {
     if (!patch || typeof patch !== 'object' || Object.values(patch).every((value) => value === undefined)) throw new FinanceServiceError('FINANCE_PATCH_EMPTY');
-    const before = await this.loadDocument(tx, scope, id);
+    // FIX-F6-RISCO: "sem baixa nem parcela cancelada" só vale com o título travado (a baixa no meio usaria o rateio antigo).
+    const before = await this.loadLockedDocument(tx, scope, id);
     const doc = before.document;
     assertCostCenters(actor, before.allocations);
     const allocations = patch.allocations?.map((allocation, index) => ({ line: index + 1, categoryId: allocation.categoryId, costCenterId: allocation.costCenterId ?? null,
@@ -663,7 +669,8 @@ export class FinanceLedgerService<Tx = unknown> {
     // Trava a parcela ANTES de procurar a chave: o clique duplo espera aqui e encontra a baixa do primeiro.
     const installment = await this.lockInstallment(tx, scope, input.installmentId);
     // F3-FIX2: o escopo do perfil (centro do rateio e conta) vem ANTES do replay.
-    const aggregate = await this.loadDocument(tx, scope, installment.documentId);
+    // FIX-F6-RISCO: o rateio e o que já entrou no título inteiro são lidos com o título travado.
+    const aggregate = await this.loadLockedDocument(tx, scope, installment.documentId);
     assertCostCenters(actor, aggregate.allocations);
     assertAccounts(actor, [input.bankAccountId]);
     const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'settlement', key);
@@ -735,7 +742,7 @@ export class FinanceLedgerService<Tx = unknown> {
     if (isNoCashSource(original.source)) throw new FinanceServiceError('FINANCE_SETTLEMENT_FROM_FISCAL');
     const installment = await this.lockInstallment(tx, scope, original.installmentId);
     // Onda 4 (pendência da F3-FIX2): o escopo do perfil (centro do rateio e conta da baixa) vem ANTES do replay.
-    const aggregate = await this.loadDocument(tx, scope, installment.documentId);
+    const aggregate = await this.loadLockedDocument(tx, scope, installment.documentId);
     assertCostCenters(actor, aggregate.allocations);
     assertAccounts(actor, [original.bankAccountId]);
     const existing = await this.deps.ledger.findByIdempotencyKey(tx, scope, 'settlement', key);
@@ -793,6 +800,8 @@ export class FinanceLedgerService<Tx = unknown> {
     const byDocument = new Map<string, InstallmentRow[]>();
     for (const row of rows) byDocument.set(row.documentId, [...(byDocument.get(row.documentId) ?? []), row]);
 
+    // FIX-F6-RISCO: outra parcela do mesmo título pode estar sendo cancelada agora: o acumulado e a situação são do título.
+    await this.deps.ledger.lockDocuments(tx, scope, [...byDocument.keys()]);
     // Confere tudo antes de gravar qualquer coisa.
     const plans: Array<{ aggregate: DocumentAggregate; targets: InstallmentRow[] }> = [];
     for (const [documentId, installments] of byDocument) {
@@ -857,6 +866,7 @@ export class FinanceLedgerService<Tx = unknown> {
       return this.replayRenegotiation(tx, scope, documentId, rows, reason, input.installments, input.adjustmentCents);
     }
 
+    await this.deps.ledger.lockDocuments(tx, scope, rows.map((row) => row.documentId));
     const aggregates = new Map<string, DocumentAggregate>();
     for (const row of rows) {
       if (!aggregates.has(row.documentId)) {
@@ -1043,7 +1053,7 @@ export class FinanceLedgerService<Tx = unknown> {
     if (typeof input.amountCents !== 'number' || !Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) throw invalid('Valor: centavos inteiros maiores que zero.');
     const id = lower(input.id);
     const installment = await this.lockInstallment(tx, scope, input.installmentId);
-    const aggregate = await this.loadDocument(tx, scope, installment.documentId);
+    const aggregate = await this.loadLockedDocument(tx, scope, installment.documentId);
     assertCostCenters(actor, aggregate.allocations);
     const same = (row: SettlementRow) => row.kind === 'baixa' && row.installmentId === installment.id && row.source === source
       && row.principalCents === input.amountCents && row.paidOn === paidOn && row.sourceRef === sourceRef;
@@ -1145,6 +1155,12 @@ export class FinanceLedgerService<Tx = unknown> {
     const aggregate = await this.deps.ledger.findDocument(tx, scope, id);
     if (!aggregate) throw new FinanceLedgerError('FINANCE_DOCUMENT_NOT_FOUND');
     return aggregate;
+  }
+
+  /** Trava o título e só então o lê (a parcela, quando há, já está travada por quem chama). */
+  private async loadLockedDocument(tx: Tx, scope: FinanceScope, id: string): Promise<DocumentAggregate> {
+    await this.deps.ledger.lockDocuments(tx, scope, [id]);
+    return this.loadDocument(tx, scope, id);
   }
 
   private async party(tx: Tx, scope: FinanceScope, id: string): Promise<FinanceParty> {

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
@@ -52,6 +53,7 @@ export function OrderDetail({ orderId, onOpenChange, onEdit, onReceive }: OrderD
 }
 
 function OrderBody({ order, onEdit, onReceive, onClose }: { order: PurchaseOrder; onEdit: (order: PurchaseOrder) => void; onReceive: (order: PurchaseOrder) => void; onClose: () => void }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const { nameOf: supplierName } = useSupplierNames();
   const { nameOf: productName, unitOf } = useProductNames();
@@ -117,7 +119,7 @@ function OrderBody({ order, onEdit, onReceive, onClose }: { order: PurchaseOrder
 
       <dl className="divide-y divide-border rounded-md border border-border px-3">
         <DetailRow label="Depósito">{seesLocations ? locationName(order.locationId) : "Depósito do pedido"}</DetailRow>
-        <DetailRow label="Previsão de entrega">{formatDateBR(order.expectedOn)}</DetailRow>
+        <DetailRow label="Previsão de entrega">{formatDateBR(order.expectedOn, companyZone)}</DetailRow>
         <DetailRow label="Condição de pagamento">{termsText(order)}</DetailRow>
         {order.cancelReason ? <DetailRow label="Motivo do cancelamento">{order.cancelReason}</DetailRow> : null}
       </dl>

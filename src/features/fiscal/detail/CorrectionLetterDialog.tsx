@@ -1,6 +1,7 @@
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useEstablishmentZone } from "../establishment-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -96,6 +97,7 @@ interface BodyProps {
 }
 
 function CorrectionBody({ document, recipientName, establishmentName, onClose }: BodyProps) {
+  const noteZone = useEstablishmentZone(document);
   const [text, setText] = useState("");
   const [rows, setRows] = useState<ChangeRow[]>([]);
   const [agreed, setAgreed] = useState(false);
@@ -167,7 +169,7 @@ function CorrectionBody({ document, recipientName, establishmentName, onClose }:
           {registered ? (
             <>
               <p className="font-medium">Carta de correção nº {result.letter.sequence} registrada.</p>
-              {result.letter.protocol ? <p>Protocolo {result.letter.protocol}{result.letter.registeredAt ? ` · ${dateTimeBr(result.letter.registeredAt)}` : ""}</p> : null}
+              {result.letter.protocol ? <p>Protocolo {result.letter.protocol}{result.letter.registeredAt ? ` · ${dateTimeBr(result.letter.registeredAt, noteZone)}` : ""}</p> : null}
             </>
           ) : pending ? (
             <>

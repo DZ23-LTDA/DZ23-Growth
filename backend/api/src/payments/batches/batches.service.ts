@@ -704,10 +704,11 @@ export class PaymentBatchesService<Tx = unknown> {
   /** `payment.executed` → baixa (uma vez); `payment.failed` → item falhou. Na transação da E5 (escopo da empresa). */
   async apply(tx: Tx, scope: FinanceScope, event: PaymentWebhookEvent): Promise<void> {
     if (event.type !== 'payment.executed' && event.type !== 'payment.failed') return;
-    const item = await this.repo.findItemByProviderPayment(tx, scope, event.providerPaymentId);
-    if (!item) return;
-    const batch = await this.repo.findBatch(tx, scope, item.batchId, { lock: true });
-    if (!batch) return;
+    // FIX-F6-RISCO: lote → item, como todo o resto. A 1ª leitura só diz qual é o lote; a decisão usa o item relido com o lote travado.
+    const found = await this.repo.findItemByProviderPayment(tx, scope, event.providerPaymentId);
+    const batch = found ? await this.repo.findBatch(tx, scope, found.batchId, { lock: true }) : null;
+    const item = batch ? await this.repo.findItemByProviderPayment(tx, scope, event.providerPaymentId, { lock: true }) : null;
+    if (!batch || !item) return;
     const writer: AuditWriterFn = (entry, transaction) => this.options.systemAudit({ ...entry, actorId: BATCH_SYSTEM_ACTOR, scope }, transaction);
     const audit = (entry: Omit<AuditEvent, 'scope'>) => writer(entry, this.backend.auditTransaction(tx));
     if (event.type === 'payment.executed') {

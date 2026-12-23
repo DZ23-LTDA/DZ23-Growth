@@ -292,6 +292,27 @@ describeWithDatabase('FIX-L1: listas operacionais e "todo o período" no Postgre
     expect((await summary(A, profile([['sales', false]]), 'todo_o_periodo')).period.from).toBe(back(300));
   });
 
+  it('FIX-F6-W6: "todo o período" começa no primeiro registro que a PESSOA vê: a data do que é de outro, de outro centro ou de outra unidade não aparece', async () => {
+    const since = async (access: EffectiveAccess, units: string[] = []) => (await summary(A, access, 'todo_o_periodo', {}, units)).period.from;
+    const at = (days: number) => `${back(days)}T12:00:00Z`;
+    // De outra pessoa e mais antigos que tudo o que a Ana vê.
+    await insert(A, 'parties', { kind: 'pj', roles: ['customer'], name: 'Cliente de outro SINTETICO', owner_id: 'u-outro', created_at: at(900), created_by: 'teste:fixf6w6', updated_by: 'teste:fixf6w6' });
+    await adminCompanyScope(admin, A);
+    await admin.query(`INSERT INTO public.crm_opportunities (id, tenant_id, company_id, pipeline_id, stage_id, title, value, owner_id, status, won_at)
+      SELECT gen_random_uuid(), o.tenant_id, o.company_id, o.pipeline_id, o.stage_id, 'Ganha de outro SINTETICO', 1, 'u-outro', 'ganha', $2::timestamptz
+        FROM public.crm_opportunities AS o WHERE o.company_id = $1 AND o.status = 'ganha' LIMIT 1`, [A.companyId, at(800)]);
+    await admin.query("UPDATE public.pos_sales SET created_at = $2::timestamptz WHERE company_id = $1 AND status = 'cancelada'", [A.companyId, at(700)]);
+    expect(await since(OWNER)).toBe(back(900));
+    expect(await since(MEMBER)).toBe(back(900));
+    // "Só os seus": o cliente e a oportunidade da Ana são de hoje e de 300 dias; a venda cancelada não entra no número, então não puxa a data.
+    expect(await since(profile([['customers', true]]))).toBe(TODAY);
+    expect(await since(profile([['sales', true]]))).toBe(back(300));
+    expect(await since(profile([['pos', false]]))).toBe(TODAY);
+    // Financeiro: só o que o perfil vê. As baixas de 400 e 10 dias são da Ana; num centro de custo que não tem nada, não há data nenhuma.
+    expect(await since(profile([['finance_receivables', true]]))).toBe(back(400));
+    expect(await since(profile([['finance_receivables', false]], false, { bankAccountIds: 'all', costCenterIds: [randomUUID()] }))).toBe(TODAY);
+  });
+
   it(`volume: ${VOLUME} clientes, ${VOLUME} tarefas e ${VOLUME} oportunidades em 10 anos respondem dentro do limite, com resposta de tamanho fixo`, async () => {
     const startedAt = performance.now();
     const all = await summary(C, OWNER, 'todo_o_periodo', { timeBudgetMs: 15_000 });

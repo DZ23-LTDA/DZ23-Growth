@@ -181,6 +181,93 @@ describe("TitleForm: a competência e o vencimento nascem com o dia da empresa",
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  /*
+   * FIX-F6-FINAL (P-F6-05): rascunho de outro dia. A tela sugeriu 09/12; reabre em 10/12 e a pessoa decide. Manaus: 03:30Z = 09/12 23h30,
+   * 13:00Z = 10/12 9h.
+   */
+  describe("rascunho de ontem", () => {
+    async function rascunhoDeOntem(change?: () => void) {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T03:30:00Z") });
+      const user = userEvent.setup();
+      const first = renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
+      await waitFor(() => expect(screen.getByLabelText("Competência")).toHaveValue("2026-12-09"));
+      await fillPagar(user);
+      change?.();
+      first.unmount();
+      vi.setSystemTime(new Date("2026-12-10T13:00:00Z"));
+      const view = renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
+      await waitFor(() => expect(screen.getByLabelText("Descrição")).toHaveValue("Aluguel SINTETICO"));
+      return { user, view };
+    }
+    const pergunta = () => screen.findByRole("group", { name: "Data do rascunho" });
+
+    it("pergunta entre a data do rascunho e hoje, diz os campos, e não salva enquanto a pessoa não escolhe", async () => {
+      const { user } = await rascunhoDeOntem();
+      const group = await pergunta();
+      expect(group).toHaveTextContent("Este rascunho é de 09/12/2026 e hoje é 10/12/2026.");
+      expect(group).toHaveTextContent("Competência e primeiro vencimento");
+      expect(screen.getByLabelText("Competência")).toHaveValue("2026-12-09");
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+      expect(postsTo("/api/finance/documents")).toHaveLength(0);
+      expect(within(group).getByRole("alert")).toHaveTextContent("Escolha a data antes de salvar.");
+      expect(within(group).getByRole("button", { name: "Manter 09/12/2026" })).toHaveFocus();
+    });
+
+    it("\"Usar hoje\" troca só as datas do rascunho; \"Manter\" deixa como estava; a pergunta some e não volta", async () => {
+      const { user, view } = await rascunhoDeOntem();
+      await user.click(within(await pergunta()).getByRole("button", { name: "Usar hoje, 10/12/2026" }));
+      expect(screen.getByLabelText("Competência")).toHaveValue("2026-12-10");
+      expect(screen.queryByRole("group", { name: "Data do rascunho" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Salvar" }));
+      await waitFor(() => expect(postsTo("/api/finance/documents")).toHaveLength(1));
+      expect(postsTo("/api/finance/documents")[0]!.body).toMatchObject({ competenceDate: "2026-12-10", installments: [{ dueDate: "2026-12-10" }] });
+      view.unmount();
+
+      window.localStorage.clear();
+      const again = await rascunhoDeOntem();
+      await again.user.click(within(await pergunta()).getByRole("button", { name: "Manter 09/12/2026" }));
+      expect(screen.getByLabelText("Competência")).toHaveValue("2026-12-09");
+      again.view.unmount();
+      renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
+      await waitFor(() => expect(screen.getByLabelText("Competência")).toHaveValue("2026-12-09"));
+      expect(screen.queryByRole("group", { name: "Data do rascunho" })).toBeNull();
+    });
+
+    it("sem escolher e fechando de novo, a pergunta volta no outro dia", async () => {
+      const { view } = await rascunhoDeOntem();
+      await pergunta();
+      fireEvent.change(screen.getByLabelText("Descrição"), { target: { value: "Aluguel SINTETICO 2" } });
+      view.unmount();
+      vi.setSystemTime(new Date("2026-12-11T13:00:00Z"));
+      renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
+      expect(await pergunta()).toHaveTextContent("Este rascunho é de 09/12/2026 e hoje é 11/12/2026.");
+    });
+
+    it("data que a pessoa escolheu não é da pergunta; rascunho gravado antes desta versão usa o dia em que foi salvo", async () => {
+      const { view } = await rascunhoDeOntem(() => fireEvent.change(screen.getByLabelText("Competência"), { target: { value: "2026-11-30" } }));
+      expect(await pergunta()).toHaveTextContent("primeiro vencimento");
+      expect(await pergunta()).not.toHaveTextContent("Competência");
+      view.unmount();
+      const key = Object.keys(window.localStorage).find((name) => name.includes("financeiro:novo:pagar"))!;
+      const { day: _day, ...old } = JSON.parse(window.localStorage.getItem(key)!) as Record<string, unknown>;
+      window.localStorage.setItem(key, JSON.stringify({ ...old, savedAt: Date.parse("2026-12-10T03:30:00Z") }));
+      renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
+      expect(await pergunta()).toHaveTextContent("Este rascunho é de 09/12/2026");
+    });
+
+    it("rascunho do mesmo dia não pergunta nada", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T13:00:00Z") });
+      const user = userEvent.setup();
+      const first = renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
+      await waitFor(() => expect(screen.getByLabelText("Competência")).toHaveValue("2026-12-10"));
+      await fillPagar(user);
+      first.unmount();
+      renderNaEmpresa(() => <TitleForm direction="pagar" open onOpenChange={vi.fn()} />);
+      expect(await screen.findByText("Recuperamos o que você estava preenchendo")).toBeInTheDocument();
+      expect(screen.queryByRole("group", { name: "Data do rascunho" })).toBeNull();
+    });
+  });
+
   it("fuso com erro: campos vazios, aviso na tela e nada é gravado", async () => {
     mockedSettings.mockRejectedValue(new Error("falhou"));
     const user = userEvent.setup();
@@ -343,6 +430,23 @@ describe("RenegotiateDialog: o 1º vencimento nasce com o dia da empresa", () =>
     await waitFor(() => expect(screen.getByLabelText("Vencimento")).toHaveValue("2026-12-09"));
     vi.setSystemTime(new Date("2026-12-10T04:30:00Z"));
     expect((await renegociar(user)).installments[0]!.dueDate).toBe("2026-12-10");
+  });
+
+  it("FIX-F6-W6: parcelas editadas que não fecham o total não passam só porque o dia virou com a tela aberta", async () => {
+    const user = userEvent.setup();
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T03:30:00Z") });
+    server.overrides.set("POST /api/finance/renegotiations", () => ok({ document: server.detail, charges: [] }));
+    renderNaEmpresa(() => <RenegotiateDialog open onOpenChange={vi.fn()} items={ACORDO} />);
+    await waitFor(() => expect(screen.getByLabelText("Vencimento")).toHaveValue("2026-12-09"));
+    await preencher(user, screen.getByLabelText("Juros ou desconto (R$)"), "0");
+    await preencher(user, screen.getByLabelText("Motivo"), "Acordo SINTETICO");
+    await user.click(screen.getByRole("radio", { name: "Parcelado" }));
+    await user.click(screen.getByRole("button", { name: "Editar parcelas" }));
+    await preencher(user, screen.getByLabelText("Valor da parcela 1"), "1,00");
+    vi.setSystemTime(new Date("2026-12-10T04:30:00Z"));
+    await user.click(screen.getByRole("button", { name: "Renegociar" }));
+    await waitFor(() => expect(screen.getAllByText(/para fechar o total/u).length).toBeGreaterThan(1));
+    expect(postsTo("/api/finance/renegotiations")).toHaveLength(0);
   });
 
   it("fuso com erro: vencimento vazio, aviso na tela e nada é enviado", async () => {

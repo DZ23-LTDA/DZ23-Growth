@@ -12,7 +12,9 @@ import { useAccess } from "@/features/access/useAccess";
 import { describedBy } from "@/features/catalog/catalog-form";
 import { createCatalogItem } from "@/features/catalog/api";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
+import { DraftDayChoice } from "@/features/drafts/DraftDayChoice";
 import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
+import { useDraftDay, type DraftDayField } from "@/features/drafts/useDraftDay";
 import { draftSignature, useDraftForm } from "@/features/drafts/useDraftForm";
 import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper, makeIdempotencyKey } from "@/lib/idempotency";
@@ -96,6 +98,13 @@ interface Intent {
   send: boolean;
 }
 
+/** As datas que a tela sugere (o dia de hoje), com o nome que aparece nela (P-F6-05). */
+const DRAFT_DAY_FIELDS: ReadonlyArray<DraftDayField<SalesFormValues>> = [
+  { label: "Data", read: (values) => (values.kind === "recorrente" ? "" : values.issueDate) },
+  { label: "primeiro vencimento", read: (values) => (values.kind === "venda" && !values.customInstallments ? values.firstDueDate : "") },
+  { label: "Início do contrato", read: (values) => (values.kind === "recorrente" ? values.recurrence.startDate : "") },
+];
+
 const PERCENT = (bp: number) => `${(bp / 100).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} %`;
 
 /**
@@ -127,7 +136,9 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const form = useDraftForm<SalesFormValues>({
     formKey: editingDoc ? `vendas:editar:${editingDoc.id}:${editingDoc.updatedAt}` : `vendas:novo:${initialKind}`,
     initial,
+    ...(editingDoc ? {} : { day }),
   });
+  const draftDay = useDraftDay(form, day, DRAFT_DAY_FIELDS, reseedSalesDays);
   const updateDocument = useUpdateSalesDocument();
   const { values, setValues } = form;
   const valuesRef = useRef(values);
@@ -355,7 +366,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   };
 
   const submit = async (intent: Intent, overrideCreditLimit = false) => {
-    if (busyRef.current) return;
+    if (busyRef.current || draftDay.requireChoice()) return;
     setProblem(null);
     lastIntent.current = intent;
     // FUSO-TELAS: tela aberta desde ontem. O que vale é o dia do relógio da empresa neste instante: as datas que ainda estão no dia
@@ -468,6 +479,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
         }}
       >
         <DraftRestoredNotice form={form} />
+        <DraftDayChoice question={draftDay.question} />
 
         <fieldset className="space-y-2" hidden={Boolean(editingDoc)}>
           <legend className="text-sm font-medium">Tipo do documento</legend>

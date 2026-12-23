@@ -10,8 +10,8 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-reco
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
 import type { AnyLibraryReport, ReportScopeDependencies } from '../reports/engine/index.js';
-import type { DefinitionExportResolver, ExportContext } from '../reports/export/export.service.js';
-import type { ReportScheduleBackend } from '../reports/schedules/index.js';
+import type { DefinitionExportResolver } from '../reports/export/export.service.js';
+import type { ReportScheduleBackend, ScheduleContext } from '../reports/schedules/index.js';
 
 /**
  * F6-E1 (REQ-F6-018, REQ-F6-019, REQ-F6-022, REQ-F6-030; ADR-0009 §2.9): envios agendados de relatórios.
@@ -101,6 +101,17 @@ function sessionOf(request: FastifyRequest, permission: Permission): void {
   requirePermission(request, permission, { ...scope, scope: 'company' });
 }
 
+/** O papel da pessoa grava nesta empresa? A MESMA pergunta das rotas de escrita, sem recusar o pedido (só para `capabilities`). */
+function canWrite(request: FastifyRequest): boolean {
+  try {
+    sessionOf(request, 'workspace:data:write');
+    return true;
+  } catch (error) {
+    if ((error as { statusCode?: unknown })?.statusCode === 403) return false;
+    throw error;
+  }
+}
+
 const reportsFirst = (action: AccessAction, permission: Permission) => async (request: FastifyRequest): Promise<void> => {
   sessionOf(request, permission);
   await requireAccess(request, { resource: 'reports', action });
@@ -146,7 +157,7 @@ export async function registerReportsSchedulesRoutes(app: FastifyInstance, depen
     ...(dependencies.definitions ? { definitions: dependencies.definitions } : {}),
   });
   const sink = auditSinkOf(app);
-  const contextOf = async (request: FastifyRequest): Promise<ExportContext> => ({ scope: await buildReportScope(request, { now, timeZoneOf }), audit: { sink, request } });
+  const contextOf = async (request: FastifyRequest): Promise<ScheduleContext> => ({ scope: await buildReportScope(request, { now, timeZoneOf }), audit: { sink, request }, canWrite: canWrite(request) });
 
   app.post('/api/reports/schedules', {
     schema: schema('Cria um envio agendado', `${BODY} Nasce aguardando autorização; nada é enviado antes dela. Mesma chave e corpo → 200 replayed.`, { ...write, 201: ok('{ schedule, replayed: false }') }, false),
@@ -157,7 +168,7 @@ export async function registerReportsSchedulesRoutes(app: FastifyInstance, depen
   });
 
   app.get('/api/reports/schedules', {
-    schema: schema('Envios agendados', 'Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo).', read, false),
+    schema: schema('Envios agendados', 'Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo). Cada item traz capabilities { edit, authorize, pause, resume, close } e a lista capabilities { create }: o que as rotas aceitam desta pessoa agora.', read, false),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => successResponse(await service.list(await contextOf(request)), request.id));
 

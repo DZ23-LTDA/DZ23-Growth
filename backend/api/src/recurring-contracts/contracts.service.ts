@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto';
 
+import { businessToday } from '../../../shared/src/business-date.js';
 import { MoneyError } from '../../../shared/src/money.js';
 import { RecurrenceError, adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { TenantIndexRatesReader } from '../integrations/index-rates/index-rates.repository.js';
 import { accumulatePercents, lastMonths } from '../integrations/index-rates/index-rate.port.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
 import { SalesError } from '../sales/sales.errors.js';
-import { todayInBrazil } from '../sales/sales.service.js';
 import { computeTotals } from '../sales/sales-totals.js';
 import { DrizzleDocumentSequenceRepository } from '../sequences/document-sequence.repository.js';
 import { DocumentSequenceError, DocumentSequenceService } from '../sequences/document-sequence.service.js';
@@ -157,6 +158,13 @@ export interface ContractsStore<Tx = unknown> {
   nextNumber(tx: Tx, scope: ContractsScope): Promise<number>;
   /** A transação do Postgres para a trilha gravar junto; na memória, nenhuma. */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
+  /** FUSO-3: fuso da empresa. Sem ela (memória), o padrão do produto. */
+  businessTimeZone?(scope: ContractsScope): Promise<string>;
+}
+
+/** FUSO-3: o fuso que decide o "hoje" dos contratos da empresa. */
+export async function contractsTimeZoneOf(store: Pick<ContractsStore<never>, 'businessTimeZone'>, scope: ContractsScope): Promise<string> {
+  return store.businessTimeZone ? store.businessTimeZone(scope) : DEFAULT_BUSINESS_TIME_ZONE;
 }
 
 export function postgresContractsStore(database: DatabaseService, repository: ContractsRepository<DatabaseTransaction> = new DrizzleContractsRepository(database)): ContractsStore<DatabaseTransaction> {
@@ -166,6 +174,7 @@ export function postgresContractsStore(database: DatabaseService, repository: Co
     transaction: (scope, work) => database.withTenantScope(scope, work),
     nextNumber: (tx, scope) => sequences.next(tx, scope, 'contrato'),
     auditTransaction: (tx) => tx,
+    businessTimeZone: (scope) => database.withTenantScope(scope, (tx) => readCompanyTimeZone(tx, scope)),
   };
 }
 
@@ -324,7 +333,7 @@ export type ContractsServiceOptions<Tx> = {
   store: ContractsStore<Tx>;
   lookups: ContractLookups;
   indexProjection: ContractIndexProjection;
-  /** Hoje (AAAA-MM-DD) no fuso de Brasília. */
+  /** Dia fixo (AAAA-MM-DD), para teste. Sem ele: o dia de agora no fuso da EMPRESA (`store.businessTimeZone`). */
   today?: () => string;
   /** Instante dos carimbos activatedAt/suspendedAt. */
   now?: () => Date;
@@ -369,15 +378,20 @@ export class ContractsService<Tx = unknown> {
   private readonly store: ContractsStore<Tx>;
   private readonly lookups: ContractLookups;
   private readonly indexProjection: ContractIndexProjection;
-  private readonly today: () => string;
+  private readonly fixedToday: (() => string) | undefined;
   private readonly now: () => Date;
 
   constructor(options: ContractsServiceOptions<Tx>) {
     this.store = options.store;
     this.lookups = options.lookups;
     this.indexProjection = options.indexProjection;
-    this.today = options.today ?? (() => todayInBrazil());
+    this.fixedToday = options.today;
     this.now = options.now ?? (() => new Date());
+  }
+
+  /** FUSO-3: hoje no relógio da empresa do contrato. */
+  private async today(scope: ContractsScope): Promise<string> {
+    return this.fixedToday ? this.fixedToday() : businessToday(this.now(), await contractsTimeZoneOf(this.store, scope));
   }
 
   get(scope: ContractsScope, id: string): Promise<RecurringContract | null> {
@@ -464,7 +478,8 @@ export class ContractsService<Tx = unknown> {
       const patch = await this.preparePatch(scope, seen, command);
       return await this.store.transaction(scope, async (tx) => {
         const { before, after } = await this.store.repository.update(tx, scope, seen.id, patch, actorId);
-        if (before.status !== seen.status) throw apiError(409, 'CONTRACT_CHANGED');
+        // FIX-F6-RISCO: a cobrança nova foi montada sobre a cobrança lida fora da trava; se ela mudou, a outra mudança se perderia.
+        if (before.status !== seen.status || (command.billing !== undefined && before.updatedAt !== seen.updatedAt)) throw apiError(409, 'CONTRACT_CHANGED');
         assertEditable(before, command);
         context.authorize(before.ownerId, 'edit');
         const previous = this.withAmount(before);
@@ -535,7 +550,7 @@ export class ContractsService<Tx = unknown> {
       const seen = await this.requireContract(scope, id);
       context.authorize(seen.ownerId, 'edit');
       if (seen.status !== 'suspenso') throw invalidTransition();
-      const today = this.today();
+      const today = await this.today(scope);
       const pending = seen.nextBillingDate ?? seen.billing.startDate;
       const from = pending > today ? pending : today;
       const [next] = billingDates({ ...seen.billing, dayOfMonth: seen.billing.dayOfMonth!, alreadyGenerated: seen.billingsGenerated }, from, 1);
@@ -566,7 +581,7 @@ export class ContractsService<Tx = unknown> {
       if (lastBilled) throw apiError(422, 'CONTRACT_END_BEFORE_BILLED', { lastDueDate: lastBilled });
 
       const endNow: ContractPatch = { status: 'encerrado', endedOn: date, nextBillingDate: null };
-      if (date <= this.today()) return await this.transition(context, seen, 'encerrado', 'contract.end', 'encerrado', endNow);
+      if (date <= await this.today(scope)) return await this.transition(context, seen, 'encerrado', 'contract.end', 'encerrado', endNow);
 
       const end = shortenedEnd(seen, date);
       const dayOfMonth = seen.billing.dayOfMonth!;
@@ -594,7 +609,7 @@ export class ContractsService<Tx = unknown> {
     const dayOfMonth = contract.billing.dayOfMonth;
     if (dayOfMonth === undefined) throw apiError(422, 'CONTRACT_DAY_REQUIRED');
     if (contract.status === 'encerrado') return [];
-    const today = this.today();
+    const today = await this.today(scope);
     let from: string;
     let alreadyGenerated: number;
     if (contract.status === 'rascunho') {

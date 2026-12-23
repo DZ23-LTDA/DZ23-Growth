@@ -389,6 +389,12 @@ export class PurchaseReturnService<Tx = unknown> {
       }));
       const posted = await this.backend.receipts.ledger.post(tx, scope, ctx.actorId, requests);
       if (posted.length !== items.length || posted.some((movement) => movement.replayed)) throw new PurchaseReturnError('PURCHASE_RETURN_CONCURRENT_UPDATE');
+      // FIX-F6-W6: a parte da conta (nota de 2027) sai do "já devolvido" lido ANTES da trava do razão. Outra devolução da mesma linha
+      // confirmada nesse meio-tempo faria as partes não somarem o cobrado: relê com o produto já travado e pede a prévia de novo.
+      if (items.some((item) => item.receiptLine.reform)) {
+        const now = await this.backend.returns.returnedByReceipt(tx, ctx.scope, receipt.id);
+        if (items.some((item) => (now.get(item.receiptLine.id)?.qtyMilli ?? 0) !== item.returned.qtyMilli)) throw new PurchaseReturnError('PURCHASE_RETURN_PREVIEW_STALE');
+      }
       // FIX-O15B: contagem aberta no meio deste pedido (depois da conferência acima) → recusa e desfaz tudo; o mesmo recorte,
       // lido DEPOIS de gravar, corta o valor da resposta.
       const blind = await this.blindOf(tx, ctx);

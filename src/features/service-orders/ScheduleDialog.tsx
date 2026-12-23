@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -42,6 +43,7 @@ export function ScheduleDialog({ open, onOpenChange, order }: ScheduleDialogProp
 }
 
 function ScheduleBody({ order, onClose }: { order: ScheduleDialogProps["order"]; onClose: () => void }) {
+  const companyZone = useCompanyZone();
   const schedule = useScheduleServiceOrder(order.id);
   const [keeper] = useState(() => createIdempotencyKeeper("agendar-os"));
   const [technician, setTechnician] = useState(order.technicianMemberId ?? "");
@@ -51,7 +53,7 @@ function ScheduleBody({ order, onClose }: { order: ScheduleDialogProps["order"];
   const [scheduledAt, setScheduledAt] = useState<string | null>(null);
 
   const minutes = /^\d{1,4}$/u.test(duration.trim()) ? Number(duration.trim()) : null;
-  const instant = localToIso(startsAt);
+  const instant = localToIso(startsAt, companyZone);
   const valid = technician !== "" && instant !== null && minutes !== null && minutes >= 5 && minutes <= 1440;
 
   const submit = async (allowOutsideHours: boolean) => {
@@ -72,7 +74,7 @@ function ScheduleBody({ order, onClose }: { order: ScheduleDialogProps["order"];
   if (scheduledAt) {
     return (
       <>
-        <p role="status" className="rounded-md border border-border bg-muted/40 p-3 text-sm">{`OS agendada para ${dateTimeBr(scheduledAt)}.`}</p>
+        <p role="status" className="rounded-md border border-border bg-muted/40 p-3 text-sm">{`OS agendada para ${dateTimeBr(scheduledAt, companyZone)}.`}</p>
         <DialogFooter>
           <Button asChild variant="outline"><Link to={AGENDA_PATH}>Abrir a agenda</Link></Button>
           <Button type="button" onClick={onClose}>Fechar</Button>

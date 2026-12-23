@@ -78,12 +78,12 @@ function search(actorId: string, types: Array<(typeof SEARCH_TYPES)[number]>, op
 const ids = (results: Array<{ id: string }>) => results.map((result) => result.id).sort();
 
 describe('F5-H3: tipo "ordem de serviço" na busca — fase', () => {
-  it('existe, vale a partir da F5 e a fase atual do produto é F5 (a virada foi a J1)', () => {
+  it('existe, vale a partir da F5 e continua valendo na fase atual do produto (F6, virada da F6-J1)', () => {
     expect(SEARCH_TYPES).toContain('service_order');
     expect(SEARCH_TYPE_AVAILABLE_FROM.service_order).toBe('F5');
     expect(availableSearchTypes('F4')).not.toContain('service_order');
     expect(availableSearchTypes('F5')).toContain('service_order');
-    expect(SEARCH_CURRENT_PHASE).toBe('F5');
+    expect(SEARCH_CURRENT_PHASE).toBe('F6');
     expect(parseSearchTypes('service_order,purchase')).toEqual(['service_order', 'purchase']);
   });
 

@@ -8,6 +8,7 @@ import {
   catalogItem,
   SHIFT,
   TERMINAL,
+  apiError,
   fakeApi,
   fakePosService,
   installPosFake,
@@ -93,6 +94,24 @@ describe("PosPage — caixa com turno, venda rápida, fechamento e pendências (
     await waitFor(() => expect(mocks.service!.posService.offline.saveCatalog).toHaveBeenCalled());
     const catalog = mocks.service!.posService.offline.saveCatalog.mock.calls.at(-1)![0] as Array<{ id: string; priceCents: number }>;
     expect(catalog).toContainEqual(expect.objectContaining({ id: PRODUTO_PAO, priceCents: 110 }));
+  });
+
+  it("FIX-F6-FINAL (ponto 2): ao abrir o caixa com internet, guarda o turno, SÓ ENTÃO dá o sinal que registra o aparelho, e guarda o cabeçalho do comprovante", async () => {
+    const { offline } = mocks.service!.posService;
+    let saved: () => void = () => undefined;
+    offline.rememberShift.mockImplementation(() => new Promise<undefined>((resolve) => { saved = () => resolve(undefined); }));
+    renderPos(<PosPage />);
+    await waitFor(() => expect(offline.rememberShift).toHaveBeenCalled());
+    expect(offline.heartbeat).not.toHaveBeenCalled();
+    saved();
+    await waitFor(() => expect(offline.heartbeat).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(offline.rememberReceiptHeader).toHaveBeenCalledWith(TERMINAL));
+  });
+
+  it("FIX-F6-FINAL (ponto 2): o servidor recusou o registro — o caixa diz por quê, na hora em que ainda há internet", async () => {
+    mocks.service!.posService.offline.heartbeat.mockRejectedValue(apiError(409, "POS_DEVICE_DEACTIVATED", "Este aparelho foi desativado por um gerente."));
+    renderPos(<PosPage />);
+    expect(await screen.findByText("Este aparelho não vende sem internet: Este aparelho foi desativado por um gerente.")).toBeInTheDocument();
   });
 
   it("não existe interruptor manual de offline", async () => {

@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { FileText, Pencil, ThumbsDown, Trophy, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Field } from "@/components/ds/Field";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
@@ -40,6 +42,7 @@ const STATUS_LABEL = { aberta: "Aberta", ganha: "Ganha", perdida: "Perdida" } as
  * ganhou, perdeu, mover para outra etapa sem arrastar, editar e excluir).
  */
 export function OpportunityPanel(props: OpportunityPanelProps) {
+  const companyZone = useCompanyZone();
   const { opportunity, pipeline, partyName, salespersonName, canChange, canCreateQuote, canDelete, busy } = props;
   const baseId = useId();
   const companyId = useCrmCompanyId();
@@ -179,7 +182,7 @@ export function OpportunityPanel(props: OpportunityPanelProps) {
                     {entry.fromStageId ? `${stageName(entry.fromStageId)} → ${stageName(entry.toStageId)}` : `Entrou em ${stageName(entry.toStageId)}`}
                   </span>
                   <span className="block text-xs text-muted-foreground">
-                    {new Date(entry.createdAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" })}
+                    {formatInstant(entry.createdAt, companyZone, "curto")}
                     {entry.reason ? ` · ${entry.reason}` : ""}
                   </span>
                 </li>

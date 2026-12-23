@@ -1,3 +1,4 @@
+import type { AccessAction, AccessResource } from './access-control.js';
 import type { BusinessBranch } from './business-branch.js';
 
 /**
@@ -29,6 +30,8 @@ export const MISSION_IDS = [
   'primeira_entrada_compra',
   'primeiro_turno_caixa',
   'primeira_os',
+  // F6-J1: salvar a primeira visão de relatório; vale a partir da F6 e só para quem vê Relatórios (MISSION_ACCESS).
+  'primeira_visao_relatorio',
 ] as const;
 
 export type MissionId = (typeof MISSION_IDS)[number];
@@ -45,7 +48,7 @@ export type MissionsResponse = { missions: MissionView[]; done: number; total: n
 export type MissionPhase = 'F1' | 'F2' | 'F3' | 'F4' | 'F5' | 'F6' | 'F7' | 'F8' | 'F9' | 'F10' | 'F11';
 
 /** Fase atual para as missões. Um teste do front confere que é a mesma `CURRENT_PHASE` do registro. */
-export const MISSIONS_CURRENT_PHASE: MissionPhase = 'F5';
+export const MISSIONS_CURRENT_PHASE: MissionPhase = 'F6';
 
 /**
  * "Nada anunciado sem funcionar": uma missão só aparece a partir da fase em que a tela ou o
@@ -77,6 +80,8 @@ export const MISSION_AVAILABLE_FROM: Readonly<Record<MissionId, MissionPhase>> =
   primeira_entrada_compra: 'F5',
   primeiro_turno_caixa: 'F5',
   primeira_os: 'F5',
+  // F6-J1: a Biblioteca, com "Salvar visão", abre com a virada da F6.
+  primeira_visao_relatorio: 'F6',
 });
 
 /** Missões que valem para todo ramo. Sem ramo confirmado, só estas aparecem. */
@@ -87,6 +92,9 @@ const FINANCE_MISSIONS = Object.freeze(['conta_bancaria', 'extrato_importado', '
 
 /** F4-PEND-SRV (I7): todo ramo emite nota (DEC-63: nada é bloqueado por ramo), então a missão fiscal vale para os quatro. */
 const FISCAL_MISSIONS = Object.freeze(['emissao_notas'] as const);
+
+/** F6-J1: Relatórios existe em todo ramo (DEC-63), então a missão vale para os quatro; quem não vê Relatórios não a recebe. */
+const REPORT_MISSIONS = Object.freeze(['primeira_visao_relatorio'] as const);
 
 /**
  * F5-H3: missões de estoque, compras, caixa e ordem de serviço, só no ramo que usa a tela (DEC-63). Entram logo depois de
@@ -103,13 +111,13 @@ const SERVICE_ORDER_MISSIONS = Object.freeze(['primeira_os'] as const);
  * fim `primeiro_orcamento` (comércio, serviços e misto) e `primeira_venda` (os quatro ramos); as duas
  * só aparecem quando a fase atual chega a F2 (`MISSION_AVAILABLE_FROM`). F3-I8 acrescenta, depois delas e
  * em todo ramo (o financeiro é o mesmo para todos, DEC-63), as quatro do caminho do dinheiro. F4-PEND-SRV (I7) acrescenta no fim,
- * em todo ramo, emissao_notas (só aparece com a fase em F4).
+ * em todo ramo, emissao_notas (só aparece com a fase em F4). F6-J1 acrescenta depois dela, em todo ramo, primeira_visao_relatorio.
  */
 export const MISSION_SETS: Readonly<Record<BusinessBranch, readonly MissionId[]>> = Object.freeze({
-  comercio: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...STOCK_MISSIONS, ...POS_MISSIONS, ...FINANCE_MISSIONS, ...FISCAL_MISSIONS] as const),
-  servicos: Object.freeze([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', ...SERVICE_ORDER_MISSIONS, ...FINANCE_MISSIONS, ...FISCAL_MISSIONS] as const),
-  industria: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', ...STOCK_MISSIONS, ...FINANCE_MISSIONS, ...FISCAL_MISSIONS] as const),
-  misto: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...STOCK_MISSIONS, ...POS_MISSIONS, ...SERVICE_ORDER_MISSIONS, ...FINANCE_MISSIONS, ...FISCAL_MISSIONS] as const),
+  comercio: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...STOCK_MISSIONS, ...POS_MISSIONS, ...FINANCE_MISSIONS, ...FISCAL_MISSIONS, ...REPORT_MISSIONS] as const),
+  servicos: Object.freeze([...COMMON_MISSIONS, 'primeiro_servico', 'primeiro_compromisso', 'primeiro_orcamento', 'primeira_venda', ...SERVICE_ORDER_MISSIONS, ...FINANCE_MISSIONS, ...FISCAL_MISSIONS, ...REPORT_MISSIONS] as const),
+  industria: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeira_compra', 'primeira_venda', ...STOCK_MISSIONS, ...FINANCE_MISSIONS, ...FISCAL_MISSIONS, ...REPORT_MISSIONS] as const),
+  misto: Object.freeze([...COMMON_MISSIONS, 'primeiro_produto', 'primeiro_servico', 'primeira_venda_caixa', 'primeiro_orcamento', 'primeira_venda', ...STOCK_MISSIONS, ...POS_MISSIONS, ...SERVICE_ORDER_MISSIONS, ...FINANCE_MISSIONS, ...FISCAL_MISSIONS, ...REPORT_MISSIONS] as const),
 });
 
 /**
@@ -141,6 +149,16 @@ export const MISSION_MODULE: Readonly<Record<MissionId, string | null>> = Object
   primeira_entrada_compra: 'purchases',
   primeiro_turno_caixa: 'pos',
   primeira_os: null,
+  // F6-J1: Relatórios pode ser desligado pela empresa.
+  primeira_visao_relatorio: 'reports',
+});
+
+/**
+ * F6-J1: acesso que a PESSOA precisa ter para receber a missão. Missão fora desta lista vale para todo membro; a que está nela
+ * só aparece, e só entra na conta, para quem tem o acesso (o servidor decide a cada pedido, com falha fechada).
+ */
+export const MISSION_ACCESS: Readonly<Partial<Record<MissionId, { resource: AccessResource; action: AccessAction }>>> = Object.freeze({
+  primeira_visao_relatorio: Object.freeze({ resource: 'reports', action: 'view' } as const),
 });
 
 const MISSION_ID_SET: ReadonlySet<string> = new Set(MISSION_IDS);

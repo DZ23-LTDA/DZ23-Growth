@@ -7,7 +7,7 @@ import { STOCK_MOVEMENT_KINDS, TWO_WAY_KINDS, canViewInventoryCost } from '../..
 import { purchaseBlindScope } from '../../purchases/purchase-blind-count.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { STOCK_MOVEMENTS_METRICS } from '../catalog/metrics/movimentacoes-estoque.metrics.js';
-import { buildReportResult, metricLookupOf, pageWindow, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
+import { buildReportResult, metricLookupOf, pageWindow, reportFiltersSchema } from '../engine/index.js';
 import { INVENTORY_REPORT_MODULE, inventoryReport } from './inventory.report.js';
 import { postgresStockMovementsReader } from './stock-movements.reader.js';
 
@@ -123,8 +123,7 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
     module: INVENTORY_REPORT_MODULE,
     longPeriod: true,
     access(actorId, access) {
-      const decision = inventoryReport.access(actorId, access);
-      return decision.allowed && reportOwnOnly(access, 'inventory') ? { allowed: false, code: 'ACCESS_OWN_ONLY' } : decision;
+      return inventoryReport.access(actorId, access);
     },
     filters: stockMovementsFiltersSchema,
     async run(ctx: ReportRunContext, filters: StockMovementsFilters): Promise<ReportResult<StockMovementRow>> {

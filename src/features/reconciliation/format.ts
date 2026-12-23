@@ -3,6 +3,7 @@
  * mostradas como DD/MM/AAAA, "confiança" em palavras e os textos em português simples das sugestões.
  */
 
+import { formatInstant, type InstantZone } from "@/lib/instante";
 import type { Suggestion } from "./api";
 
 const THOUSANDS = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
@@ -72,17 +73,8 @@ export function formatDayMonth(iso: string | null | undefined): string {
   return formatDateBr(iso).slice(0, 5);
 }
 
-/** Data e hora do servidor (ISO) → "05/12/2026 14:30" no horário de Brasília. */
-export function formatDateTimeBr(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const parts = new Intl.DateTimeFormat("pt-BR", {
-    timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).formatToParts(date);
-  const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
-  return `${pick("day")}/${pick("month")}/${pick("year")} ${pick("hour")}:${pick("minute")}`;
-}
+/** Data e hora do servidor (ISO) → "05/12/2026 14:30" no fuso da empresa. */
+export const formatDateTimeBr = (iso: string | null | undefined, zone: InstantZone): string => formatInstant(iso, zone, "data-hora", "");
 
 /* ------------------------------------------------------------------------------------------------
  * Confiança em palavras

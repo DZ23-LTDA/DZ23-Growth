@@ -43,6 +43,7 @@ export interface SlaMatrix {
 
 export interface ServiceSettingsState {
   hours: BusinessHours;
+  /** Fuso do horário de atendimento; vazio = o da empresa (FUSO-3). */
   timezone: string;
   autoAssign: AutoAssignStrategy;
   queueOrder: QueueOrder;
@@ -165,7 +166,7 @@ export const useServiceSettingsStore = create<ServiceSettingsState>()(
   persist(
     (set, get) => ({
       hours: defaultHours,
-      timezone: "America/Sao_Paulo",
+      timezone: "",
       autoAssign: "round-robin",
       queueOrder: "recent",
       rrCursor: 0,

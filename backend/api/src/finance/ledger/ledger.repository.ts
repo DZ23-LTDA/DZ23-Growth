@@ -86,6 +86,11 @@ export interface FinanceLedgerRepository<Tx = DatabaseTransaction> {
   insertDocument(tx: Tx, scope: FinanceScope, doc: NewDocument, allocations: NewAllocation[], installments: NewInstallment[]): Promise<void>;
   /** `SELECT … FOR UPDATE` das parcelas da empresa, na ordem do id (evita impasse entre duas baixas). */
   lockInstallments(tx: Tx, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]>;
+  /**
+   * FIX-F6-RISCO: trava os TÍTULOS (na ordem do id) para a conta que depende do título inteiro: rateio acumulado, situação
+   * do título, "sem baixa". Ordem de travas do financeiro: parcelas → títulos → contas. Quem chama relê o título depois.
+   */
+  lockDocuments(tx: Tx, scope: FinanceScope, ids: readonly string[]): Promise<void>;
   /** F3-FIX6: as mesmas parcelas SEM trava (telas e conferências de leitura não seguram a linha de quem baixa). */
   readInstallments(tx: Tx, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]>;
   /** Baixa ou estorno; o banco recalcula o pago e a situação da parcela na mesma transação. */
@@ -269,6 +274,15 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
 
   async lockInstallments(tx: DatabaseTransaction, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]> {
     return this.selectInstallments(tx, scope, ids, true);
+  }
+
+  async lockDocuments(tx: DatabaseTransaction, scope: FinanceScope, ids: readonly string[]): Promise<void> {
+    const wanted = [...new Set(ids.filter(isLedgerUuid).map(lower))];
+    if (wanted.length === 0) return;
+    // NO KEY UPDATE: espera outra escrita do título, mas não a chave estrangeira de quem só o referencia.
+    await tx.select({ id: finDocuments.id }).from(finDocuments).where(and(
+      eq(finDocuments.tenantId, scope.tenantId), eq(finDocuments.companyId, scope.companyId), inArray(finDocuments.id, wanted),
+    )).orderBy(asc(finDocuments.id)).for('no key update');
   }
 
   async readInstallments(tx: DatabaseTransaction, scope: FinanceScope, ids: string[]): Promise<InstallmentRow[]> {

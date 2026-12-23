@@ -2,6 +2,7 @@ import { FileText, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,7 @@ function isTab(value: string | null): value is TabId {
 }
 
 function DraftsBanner({ bankAccountId, onOpen }: { bankAccountId: string; onOpen: (batchId: string) => void }) {
+  const companyZone = useCompanyZone();
   const drafts = useStatementPdfs(bankAccountId);
   const open = (drafts.data ?? []).filter((batch) => batch.status === "extraido");
   if (open.length === 0) return null;
@@ -39,7 +41,7 @@ function DraftsBanner({ bankAccountId, onOpen }: { bankAccountId: string; onOpen
       <ul className="space-y-2">
         {open.map((batch) => (
           <li key={batch.batchId} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <span className="min-w-0 break-words text-muted-foreground">{batch.fileLabel} · lido em {formatDateTimeBr(batch.createdAt)} · {batch.flaggedLines} {batch.flaggedLines === 1 ? "linha marcada" : "linhas marcadas"}</span>
+            <span className="min-w-0 break-words text-muted-foreground">{batch.fileLabel} · lido em {formatDateTimeBr(batch.createdAt, companyZone)} · {batch.flaggedLines} {batch.flaggedLines === 1 ? "linha marcada" : "linhas marcadas"}</span>
             <Button type="button" size="sm" variant="outline" onClick={() => onOpen(batch.batchId)}>Conferir</Button>
           </li>
         ))}

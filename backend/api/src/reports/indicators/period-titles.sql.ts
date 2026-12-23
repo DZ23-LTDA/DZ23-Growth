@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 
+import { isRestrictedVisibility } from '../../finance/ledger/title-visibility.js';
+
 import type { SQL } from 'drizzle-orm';
 import type { FinanceDirection } from '../../../../shared/src/finance.js';
 import type { Period } from '../../../../shared/src/report-period.js';
@@ -39,6 +41,21 @@ export function titleViewsCondition(views: TitleViews): SQL {
   const branches = (['receber', 'pagar'] as const).flatMap((direction) => {
     const view = views[direction];
     return view === null ? [] : [visibleBranch(direction, view)];
+  });
+  return branches.length === 0 ? sql`FALSE` : sql`(${sql.join(branches, sql` OR `)})`;
+}
+
+/** As duas direções sem nenhum recorte: dá para usar o primeiro registro da empresa direto, sem cruzar tabelas. */
+export function seesEveryTitle(views: TitleViews): boolean {
+  return [views.receber, views.pagar].every((view) => view !== null && !isRestrictedVisibility(view));
+}
+
+/** Conta do lançamento de caixa (`e`) dentro do escopo de quem vê, por direção do título (`d`). */
+export function ledgerAccountsCondition(views: TitleViews): SQL {
+  const branches = (['receber', 'pagar'] as const).flatMap((direction) => {
+    const view = views[direction];
+    if (view === null) return [];
+    return [view.bankAccountIds === 'all' ? sql`d.direction = ${direction}` : sql`(d.direction = ${direction} AND e.bank_account_id = ANY (${uuids(view.bankAccountIds)}))`];
   });
   return branches.length === 0 ? sql`FALSE` : sql`(${sql.join(branches, sql` OR `)})`;
 }

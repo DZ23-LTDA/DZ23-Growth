@@ -15,7 +15,7 @@
 import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli } from '../../../../shared/src/quantity.js';
-import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
+import { DEFAULT_BUSINESS_TIME_ZONE, readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { postgresBlindCounts } from '../counts/blind-counts.repository.js';
 import { numericToFactor4 } from '../ledger/index.js';
 import { uuidList } from '../ledger/sql-lists.js';
@@ -216,7 +216,7 @@ export class InMemoryInventoryAnalyticsRepository implements InventoryAnalyticsR
   }
 
   async businessTimeZone(_tx: unknown, scope: InventoryScope): Promise<string> {
-    return this.zones.get(`${scope.tenantId}\u0000${scope.companyId}`) ?? 'America/Sao_Paulo';
+    return this.zones.get(`${scope.tenantId}\u0000${scope.companyId}`) ?? DEFAULT_BUSINESS_TIME_ZONE;
   }
 
   async productAggregates(tx: unknown, scope: InventoryScope, query: ProductAggregateQuery): Promise<ProductAggregateRow[]> {

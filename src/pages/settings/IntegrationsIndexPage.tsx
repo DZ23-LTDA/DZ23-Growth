@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { combineQueries } from "@/components/ds/combineQueries";
@@ -101,9 +102,10 @@ export function IntegrationStateFacts({
   /** O cartão já mostra o estado no selo; aqui só quando não há selo ao lado. */
   showState?: boolean;
 }) {
+  const companyZone = useCompanyZone();
   const rows: Array<[string, string]> = [
     ...(showState ? [["Estado", INTEGRATION_STATE_LABELS[state]] as [string, string]] : []),
-    ["Último teste", describeLastTest(snapshot)],
+    ["Último teste", describeLastTest(snapshot, companyZone)],
     ["Escopo", describeScope(scope)],
     ["Quem conectou", describeConnectedBy(connectedBy)],
   ];

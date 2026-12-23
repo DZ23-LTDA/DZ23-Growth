@@ -1,6 +1,7 @@
 import { ArrowLeftRight, History, Pencil, PowerOff } from "lucide-react";
 import { useId } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { MetricValue } from "@/components/ds/MetricValue";
 import { Button } from "@/components/ui/button";
 
@@ -67,6 +68,7 @@ interface CardProps {
 }
 
 function AccountCard({ account, balance, balancesState, onRetryBalances, connection, can, now, onEdit, onMovements, onTransfer, onDeactivate }: CardProps) {
+  const companyZone = useCompanyZone();
   const headingId = useId();
   const line = bankLine(account);
   return (
@@ -95,7 +97,7 @@ function AccountCard({ account, balance, balancesState, onRetryBalances, connect
             <MetricValue status="ok" value={balance.balanceCents / 100} format="brl" source={SOURCE} />
             {balance.balanceCents < 0 ? <p className="text-xs font-medium text-danger">Saldo negativo</p> : null}
             <p className="text-xs text-muted-foreground">
-              {balance.lastEntryAt ? `Último lançamento em ${formatDateBR(balance.lastEntryAt)}` : "Sem lançamentos ainda"}
+              {balance.lastEntryAt ? `Último lançamento em ${formatDateBR(balance.lastEntryAt, companyZone)}` : "Sem lançamentos ainda"}
             </p>
           </>
         )}

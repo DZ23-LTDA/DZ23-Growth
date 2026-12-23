@@ -31,7 +31,7 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
     basis: 'emissao',
     origin: {
       tables: ['sales_documents', 'pos_sales'],
-      columns: ['sales_documents.total', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sales.total_cents', 'pos_sales.created_at', 'pos_sales.status'],
+      columns: ['sales_documents.total', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sales.total_cents', 'pos_sales.business_date', 'pos_sales.status'],
     },
     formula: 'Σ total das vendas confirmadas de Vendas (líquido de desconto, com frete e outros custos, como o relatório de vendas da F2) sem as vendas do PDV espelhadas + Σ total das vendas concluídas do caixa, no período.',
     refresh: 'tempo_real_na_consulta',

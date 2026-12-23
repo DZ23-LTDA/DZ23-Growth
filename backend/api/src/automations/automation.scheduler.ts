@@ -170,8 +170,8 @@ export class AutomationScheduler {
   }
 }
 
-/** `today`: o dia da empresa (AAAA-MM-DD); sem ele, o dia de São Paulo (o padrão da empresa). */
-export function scheduledCandidate(event: string, record: Record<string, unknown>, now: Date, today: string = businessToday(now)): boolean {
+/** `today`: o dia da empresa (AAAA-MM-DD), que quem chama informa; sem ele, o da empresa sem fuso gravado (o padrão do produto). */
+export function scheduledCandidate(event: string, record: Record<string, unknown>, now: Date, today: string = businessToday(now, DEFAULT_BUSINESS_TIME_ZONE)): boolean {
   if (event === 'lead.follow_up_due') {
     // F2-I2: oportunidade do funil (CrmOpportunity): só aberta e real, sem atualização há 48 h.
     if (record.status !== 'aberta' || record.isDemo === true) return false;

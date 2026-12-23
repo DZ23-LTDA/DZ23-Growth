@@ -6,5 +6,5 @@ export { InMemoryReportScheduleBackend } from './in-memory-schedule.repository.j
 export { postgresReportScheduleBackend } from './schedule.repository.js';
 export type { ReportScheduleBackend, ScheduleMember, StoredDelivery, StoredSchedule } from './schedule.repository.js';
 export { ReportScheduleService, ReportScheduleServiceError, assertReportsAuthorize } from './schedule.service.js';
-export type { AuthorizationSummary, ReportDeliveryView, ReportScheduleView } from './schedule.service.js';
+export type { AuthorizationSummary, ReportDeliveryView, ReportScheduleView, ScheduleCapabilities, ScheduleContext } from './schedule.service.js';
 export { readReportsEmailEnv, reportsEmailEnvIssues } from './schedule-env.js';

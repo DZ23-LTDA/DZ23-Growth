@@ -229,6 +229,8 @@ export type QuoteAuditWriter = (event: AuditEvent, transaction: DatabaseTransact
 
 export interface PublicQuoteView {
   seller: PublicQuoteSeller;
+  /** FUSO-3: fuso da empresa que vende, para o cliente ler o dia da resposta e do fim do link como a empresa lê. */
+  timeZone: string;
   customer: { name: string };
   quote: {
     number: number;
@@ -572,7 +574,8 @@ export class QuoteShareService<Tx = unknown> {
     if (!scope) throw notFound();
     const link = await this.links.findByTokenHash(scope, hash);
     const doc = link ? await this.store.repository.get(scope, link.documentId) : null;
-    if (!link || !doc || !this.usable(link, doc, now, this.todayIn(await salesTimeZoneOf(this.store, scope)))) throw notFound();
+    const timeZone = await salesTimeZoneOf(this.store, scope);
+    if (!link || !doc || !this.usable(link, doc, now, this.todayIn(timeZone))) throw notFound();
     if (!link.viewedAt) {
       await this.run(scope, (tx) => this.links.markViewed(tx, scope, link.id, now));
     }
@@ -581,7 +584,7 @@ export class QuoteShareService<Tx = unknown> {
       this.parties.get(scope, doc.partyId),
       this.store.repository.getSettings(scope),
     ]);
-    return publicView(doc, link, seller, party?.name, settings.quoteFooter);
+    return publicView(doc, link, seller, party?.name, settings.quoteFooter, timeZone);
   }
 
   /** Decisão do cliente: muda a situação do orçamento e registra quem decidiu, numa transação só. */
@@ -697,11 +700,12 @@ function decisionResult(link: QuoteShareLink, doc: SalesDocument): PublicDecisio
   };
 }
 
-function publicView(doc: SalesDocument, link: QuoteShareLink, seller: PublicQuoteSeller, customerName: string | undefined, footer: string | undefined): PublicQuoteView {
+function publicView(doc: SalesDocument, link: QuoteShareLink, seller: PublicQuoteSeller, customerName: string | undefined, footer: string | undefined, timeZone: string): PublicQuoteView {
   // Tira os campos vazios (a página não recebe chave sem valor).
   const pick = <T>(value: Record<string, unknown>): T => Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined && entry !== null && entry !== '')) as T;
   return {
     seller: pick<PublicQuoteSeller>({ name: seller.name, document: seller.document, email: seller.email, phone: seller.phone, city: seller.city, state: seller.state }),
+    timeZone,
     customer: { name: customerName ?? 'Cliente' },
     quote: pick<PublicQuoteView['quote']>({
       number: doc.number,

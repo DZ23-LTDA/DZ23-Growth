@@ -23,6 +23,7 @@ import {
   Upload,
   SearchCheck,
 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { SessionsSection } from "@/components/settings/SessionsSection";
 import { PasskeysSection } from "@/components/settings/PasskeysSection";
 import { SecurityActivitySection } from "@/components/settings/SecurityActivitySection";
@@ -1285,6 +1286,7 @@ function AtendimentoSection() {
 }
 
 function AtendimentoBackendSection() {
+  const companyZone = useCompanyZone();
   const { tenant } = useTenant();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1304,13 +1306,16 @@ function AtendimentoBackendSection() {
   }, [tenant.company.id]);
 
   const save = async () => {
+    // FUSO-3: sem fuso escolhido, o horário de atendimento vale no fuso da empresa (e é ele que fica gravado).
+    const timezone = useServiceSettingsStore.getState().timezone.trim() || companyZone;
+    if (!timezone) { toast.error("Não consegui ler o fuso horário da empresa. Escolha o fuso do atendimento ou tente de novo."); return; }
     setSaving(true);
     try {
       const service = useServiceSettingsStore.getState();
       await CompanySettingsApiClient.update(tenant.company.id, {
         inboxMode: useWhatsappStore.getState().mode,
         serviceSettings: {
-          hours: service.hours, timezone: service.timezone, autoAssign: service.autoAssign, queueOrder: service.queueOrder,
+          hours: service.hours, timezone, autoAssign: service.autoAssign, queueOrder: service.queueOrder,
           sla: service.sla, awayMessage: service.awayMessage, autoReplyOutside: service.autoReplyOutside,
           autoReplyFirstContact: service.autoReplyFirstContact, firstContactMessage: service.firstContactMessage,
           sectors: service.sectors, channels: service.channels, density: service.density,
@@ -1328,6 +1333,7 @@ function AtendimentoBackendSection() {
 }
 
 function AtendimentoLocalSection() {
+  const companyZone = useCompanyZone();
   const wa = useWhatsappStore();
   const svc = useServiceSettingsStore();
   const team = useTeamStore((s) => s.members);
@@ -1356,7 +1362,7 @@ function AtendimentoLocalSection() {
 
       <SettingsSection title="Horário de atendimento" description="Fora deste horário as regras de ausência são aplicadas.">
         <Field label="Fuso horário">
-          <Input value={svc.timezone} onChange={(e) => svc.setTimezone(e.target.value)} placeholder="America/Sao_Paulo" />
+          <Input value={svc.timezone || companyZone || ""} onChange={(e) => svc.setTimezone(e.target.value)} placeholder="Fuso da empresa" />
         </Field>
         <div className="space-y-2">
           {WEEKDAYS.map((d) => {

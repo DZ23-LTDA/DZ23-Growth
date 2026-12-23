@@ -3,6 +3,7 @@
  * datas de negócio AAAA-MM-DD); aqui só se escreve o número como a pessoa lê. Nenhuma conta: os números inteiros viram texto
  * por corte de dígitos, sem dividir, multiplicar nem arredondar (a regra vive em `sem-calculo-relatorios.test.ts`).
  */
+import { formatInstant as formatarInstante, type InstantZone } from "@/lib/instante";
 import type { ColumnKind } from "./api";
 
 const INTEGER = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
@@ -54,16 +55,8 @@ export function formatDateBR(date: string): string {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : date;
 }
 
-/** Instante ISO → "22/12/2026 10:30" no fuso da empresa; inválido → traço. */
-export function formatInstant(iso: string, timeZone: string): string {
-  const time = Date.parse(iso);
-  if (Number.isNaN(time)) return NO_VALUE;
-  const parts = new Intl.DateTimeFormat("pt-BR", {
-    timeZone, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).formatToParts(new Date(time));
-  const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? "";
-  return `${part("day")}/${part("month")}/${part("year")} ${part("hour")}:${part("minute")}`;
-}
+/** Instante ISO → "22/12/2026 10:30" no fuso que o servidor mandou com o relatório; inválido → traço. */
+export const formatInstant = (iso: string, timeZone: InstantZone): string => formatarInstante(iso, timeZone, "data-hora", NO_VALUE);
 
 /** Célula de tabela pelo tipo da coluna. Nulo/ausente vira traço (nunca zero); valor de tipo inesperado aparece como veio. */
 export function formatCell(value: unknown, kind: ColumnKind): string {

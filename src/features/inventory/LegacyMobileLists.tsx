@@ -5,6 +5,8 @@
  */
 import { ArrowDownLeft, ArrowUpRight, History, Settings2 } from "lucide-react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { InventoryMeta, InventoryMovement, MovementType } from "@/services/inventory.service";
@@ -60,12 +62,13 @@ export function InventoryMovementMobileList({ movements, productName }: {
   movements: InventoryMovement[];
   productName: (productId: string) => string;
 }) {
+  const companyZone = useCompanyZone();
   return (
     <div className="space-y-3 md:hidden" data-testid="inventory-movements-mobile-list">
       {movements.slice(0, 50).map((movement) => (
         <article key={movement.id} className="rounded-lg border bg-card p-4">
           <div className="flex items-start justify-between gap-3">
-            <div><p className="font-medium">{productName(movement.productId)}</p><p className="text-xs text-muted-foreground">{new Date(movement.createdAt).toLocaleString("pt-BR")}</p></div>
+            <div><p className="font-medium">{productName(movement.productId)}</p><p className="text-xs text-muted-foreground">{formatInstant(movement.createdAt, companyZone, "completo")}</p></div>
             <Badge variant="outline">{movement.type}</Badge>
           </div>
           <p className="mt-3 text-sm"><span className="text-muted-foreground">Quantidade:</span> <strong>{legacyMovementQuantity(movement) ?? "—"}</strong></p>

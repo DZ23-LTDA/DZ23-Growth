@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
+import { businessDateOf, businessToday } from '../../../shared/src/business-date.js';
 import { formatBRL } from '../../../shared/src/money.js';
 import { adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
-import { todayInBrazil } from '../sales/sales.service.js';
 import { addDays } from '../sales/sales-totals.js';
 import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../scheduling/scheduler-lease.js';
 import {
@@ -21,7 +21,7 @@ import {
   postgresAdjustmentLocks,
   repriceContract,
 } from './adjustment.service.js';
-import { contractAmountCents, postgresContractsStore } from './contracts.service.js';
+import { contractAmountCents, contractsTimeZoneOf, postgresContractsStore } from './contracts.service.js';
 import { MAX_GENERATE_DAYS_BEFORE, PIX_AUTOMATICO_MANDATE_LEAD_DAYS } from './contracts.types.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
@@ -150,6 +150,8 @@ export interface BillingRunsStore<Tx> {
 export type BillingAuditWriter = (event: AuditEvent, transaction: DatabaseTransaction | undefined) => Promise<void>;
 
 export interface CompanyBillingResult extends ContractsScope {
+  /** FUSO-3: o "hoje" desta empresa na execução (no fuso dela); ausente se o fuso não pôde ser lido. */
+  runDate?: string;
   acquired: boolean;
   contracts: number;
   generated: number;
@@ -162,7 +164,6 @@ export interface CompanyBillingResult extends ContractsScope {
 }
 
 export interface RecurringBillingRunResult {
-  runDate: string;
   companies: CompanyBillingResult[];
 }
 
@@ -181,9 +182,10 @@ export type RecurringBillingJobOptions<Tx> = {
   lease: BillingLease;
   /** Trilha; todo evento do gerador sai com `actorId: system:contratos` e `actorKind: system`. */
   audit: BillingAuditWriter;
-  /** Hoje (AAAA-MM-DD, Brasília) do instante informado. */
-  today?: (now: Date) => string;
 };
+
+/** FUSO-3: o relógio da empresa numa execução: o "hoje" e o fuso que o decidiu. */
+type CompanyDay = { today: string; timeZone: string };
 
 /** Outra execução andou o contrato entre a leitura e a trava: só segue para a próxima competência. */
 class BillingRaceError extends Error {
@@ -213,7 +215,7 @@ class BillingPartyAnonymizedError extends Error {
   }
 }
 
-type Tally = Omit<CompanyBillingResult, keyof ContractsScope | 'acquired'>;
+type Tally = Omit<CompanyBillingResult, keyof ContractsScope | 'acquired' | 'runDate'>;
 
 const FAILURE_REASONS: Record<string, string> = {
   CREDIT_LIMIT_EXCEEDED: 'o cliente passou do limite de crédito (ou está com crédito bloqueado)',
@@ -234,29 +236,31 @@ export function systemAudit(audit: BillingAuditWriter): BillingAuditWriter {
 export class RecurringBillingJob<Tx = unknown> {
   private readonly options: RecurringBillingJobOptions<Tx>;
   private readonly audit: BillingAuditWriter;
-  private readonly today: (now: Date) => string;
 
   constructor(options: RecurringBillingJobOptions<Tx>) {
     this.options = options;
     this.audit = systemAudit(options.audit);
-    this.today = options.today ?? ((now) => todayInBrazil(now));
   }
 
   async run(input: { now: Date; tenantId?: string; companyId?: string }): Promise<RecurringBillingRunResult> {
     if (input.companyId !== undefined && input.tenantId === undefined) throw new Error('RECURRING_BILLING_TENANT_REQUIRED');
-    const today = this.today(input.now);
+    // FUSO-3: cada empresa cobra pelo dia dela. A procura usa o dia UTC, que nunca é menor que o de um fuso do Brasil.
     const scopes = input.tenantId !== undefined && input.companyId !== undefined
       ? [{ tenantId: input.tenantId, companyId: input.companyId }]
-      : await this.options.companies.list(addDays(today, DUE_HORIZON_DAYS), input.tenantId);
+      : await this.options.companies.list(addDays(input.now.toISOString().slice(0, 10), DUE_HORIZON_DAYS), input.tenantId);
     const companies: CompanyBillingResult[] = [];
-    for (const scope of scopes) companies.push(await this.runCompany(scope, input.now, today));
-    return { runDate: today, companies };
+    for (const scope of scopes) companies.push(await this.runCompany(scope, input.now));
+    return { companies };
   }
 
-  private async runCompany(scope: ContractsScope, now: Date, today: string): Promise<CompanyBillingResult> {
+  private async runCompany(scope: ContractsScope, now: Date): Promise<CompanyBillingResult> {
     const tally: Tally = { contracts: 0, generated: 0, proposed: 0, applied: 0, deferred: 0, ended: 0, failures: 0, errors: [] };
     const startedAt = new Date();
+    let runDate: string | undefined;
     try {
+      const timeZone = await contractsTimeZoneOf(this.options.store, scope);
+      const day: CompanyDay = { today: businessToday(now, timeZone), timeZone };
+      runDate = day.today;
       const outcome = await this.options.lease.run(`${RECURRING_BILLING_LEASE_PREFIX}:${scope.tenantId}:${scope.companyId}`, async (lease) => {
         const contracts = await this.options.store.repository.list(scope, { status: 'ativo' });
         const withMandate = contracts.length > 0 ? await this.activeMandates(scope, tally) : new Set<string>();
@@ -266,20 +270,20 @@ export class RecurringBillingJob<Tx = unknown> {
           // F2-FIX9: erro num contrato (ex.: leitura) é falha isolada dele; os demais da empresa seguem
           // e a execução é registrada. (A perda do lease em `checkpoint` continua abortando a empresa.)
           try {
-            await this.processContract(scope, summary.id, now, today, tally, withMandate.has(summary.id));
+            await this.processContract(scope, summary.id, now, day, tally, withMandate.has(summary.id));
           } catch (error) {
             tally.failures += 1;
             tally.errors.push({ contractId: summary.id, code: errorCode(error, 'CONTRACT_FAILED') });
           }
         }
-        await this.recordRun(scope, lease, startedAt, today, tally);
+        await this.recordRun(scope, lease, startedAt, day.today, tally);
       });
-      if (!outcome.acquired) return { ...scope, acquired: false, ...tally };
+      if (!outcome.acquired) return { ...scope, runDate, acquired: false, ...tally };
     } catch (error) {
       tally.failures += 1;
       tally.errors.push({ code: errorCode(error, 'COMPANY_RUN_FAILED') });
     }
-    return { ...scope, acquired: true, ...tally };
+    return { ...scope, ...(runDate === undefined ? {} : { runDate }), acquired: true, ...tally };
   }
 
   private async recordRun(scope: ContractsScope, lease: BillingLeaseExecution, startedAt: Date, today: string, tally: Tally): Promise<void> {
@@ -321,7 +325,8 @@ export class RecurringBillingJob<Tx = unknown> {
   }
 
   /** Proposta de reajuste (quando é hora) e as competências vencidas, uma transação por competência. */
-  private async processContract(scope: ContractsScope, id: string, now: Date, today: string, tally: Tally, activeMandate = false): Promise<void> {
+  private async processContract(scope: ContractsScope, id: string, now: Date, day: CompanyDay, tally: Tally, activeMandate = false): Promise<void> {
+    const { today } = day;
     for (let attempt = 0; attempt < MAX_BILLINGS_PER_CONTRACT_RUN; attempt += 1) {
       const contract = await this.options.store.repository.get(scope, id);
       if (!contract || contract.status !== 'ativo' || !contract.nextBillingDate || contract.billing.dayOfMonth === undefined) return;
@@ -336,7 +341,7 @@ export class RecurringBillingJob<Tx = unknown> {
       }
       if (billingGenerationDate(timing, dueDate) > today) return;
       try {
-        const effect = await this.generate(scope, contract, competence, now, today, timing);
+        const effect = await this.generate(scope, contract, competence, now, day, timing);
         if (effect === 'race') continue;
         tally.generated += 1;
         if (effect.applied) tally.applied += 1;
@@ -426,7 +431,7 @@ export class RecurringBillingJob<Tx = unknown> {
   }
 
   /** Uma competência: reajuste, contrato (trava e reconfere), cobrança, venda, vínculo e trilha. */
-  private async generate(scope: ContractsScope, contract: RecurringContract, competence: string, now: Date, today: string, timing: Pick<ContractBillingSettings, 'generateDaysBefore'> = contract.billing): Promise<'race' | { applied: boolean; deferred: boolean; ended: boolean; notice?: ContractNotice }> {
+  private async generate(scope: ContractsScope, contract: RecurringContract, competence: string, now: Date, day: CompanyDay, timing: Pick<ContractBillingSettings, 'generateDaysBefore'> = contract.billing): Promise<'race' | { applied: boolean; deferred: boolean; ended: boolean; notice?: ContractNotice }> {
     const { store, locks, sales } = this.options;
     const dueDate = contract.nextBillingDate!;
     const records = await store.repository.listAdjustments(scope, contract.id);
@@ -451,7 +456,7 @@ export class RecurringBillingJob<Tx = unknown> {
           await locks.lock(tx, scope, contract.id, { competence });
           const current = (await store.repository.listAdjustments(scope, contract.id, tx)).find((record) => record.competence === competence);
           if (current?.status === 'proposto') {
-            if (noticeTooLate(current, timing, dueDate)) {
+            if (noticeTooLate(current, timing, dueDate, day.timeZone)) {
               deferred = await store.repository.updateAdjustment(tx, scope, current.id, {
                 status: 'adiado', note: 'Aviso dado com menos de 15 dias da geração: reajuste adiado para a competência seguinte',
               }, RECURRING_BILLING_ACTOR);
@@ -505,7 +510,7 @@ export class RecurringBillingJob<Tx = unknown> {
           contract: { ...contract, items: after.items, discount: after.discount },
           competence,
           dueDate,
-          issueDate: today,
+          issueDate: day.today,
           amountCents,
           idempotencyKey: `contrato:${contract.id}:${competence}`,
         });
@@ -612,9 +617,9 @@ export class RecurringBillingJob<Tx = unknown> {
 }
 
 /** Proposta avisada depois do dia da proposta (menos de 15 dias da geração): não aplica. */
-function noticeTooLate(record: ContractAdjustmentRecord, timing: Pick<ContractBillingSettings, 'generateDaysBefore'>, dueDate: string): boolean {
+function noticeTooLate(record: ContractAdjustmentRecord, timing: Pick<ContractBillingSettings, 'generateDaysBefore'>, dueDate: string, timeZone: string): boolean {
   if (!record.notifiedAt) return true;
-  return todayInBrazil(new Date(record.notifiedAt)) > adjustmentProposalDate(timing, dueDate);
+  return businessDateOf(new Date(record.notifiedAt), timeZone) > adjustmentProposalDate(timing, dueDate);
 }
 
 /** Código do erro para o registro (só `A_Z0-9_`); o resto vira o código padrão, sem mensagem. */

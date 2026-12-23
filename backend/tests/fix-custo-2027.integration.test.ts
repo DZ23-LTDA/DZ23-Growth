@@ -65,7 +65,7 @@ describeWithDatabase('FIX-CUSTO-2027: custo e conta a pagar da nota de 2027 (Pos
   let tenantId = '';
   let A: PurchaseScope;
   let B: PurchaseScope;
-  const est = { real: '', presumido: '', simplesMuda: '', semPerfil: '' };
+  const est = { real: '', presumido: '', simplesMuda: '', semPerfil: '', trocaPerfil: '' };
   const ids = { supplier: randomUUID(), paraf: randomUUID(), location: '' };
   const objects = new Map<string, Uint8Array>();
   const storage = { getObject: async (key: string) => ({ body: objects.get(key) ?? new Uint8Array() }) };
@@ -141,7 +141,7 @@ describeWithDatabase('FIX-CUSTO-2027: custo e conta a pagar da nota de 2027 (Pos
     const created = await createTenantWithCompanies(admin, 'custo-2027', 2);
     tenantId = created.tenantId;
     [A, B] = created.scopes as [PurchaseScope, PurchaseScope];
-    for (const [index, field] of (['real', 'presumido', 'simplesMuda', 'semPerfil'] as const).entries()) {
+    for (const [index, field] of (['real', 'presumido', 'simplesMuda', 'semPerfil', 'trocaPerfil'] as const).entries()) {
       est[field] = (await admin.query<{ id: string }>(`INSERT INTO public.company_establishments (tenant_id, company_id, is_head_office, name, cnpj, time_zone, created_by)
         VALUES ($1, $2, $3, $4, $5, 'America/Sao_Paulo', 'teste:c27') RETURNING id::text AS id`, [A.tenantId, A.companyId, index === 0, `Estabelecimento ${field} SINTETICO`, cnpj(`11222333000${index + 1}`)])).rows[0]!.id;
     }
@@ -150,6 +150,7 @@ describeWithDatabase('FIX-CUSTO-2027: custo e conta a pagar da nota de 2027 (Pos
     // A opção do Simples é por semestre: guia única até 30/06/2027, regime regular a partir de 01/07/2027.
     await perfil(est.simplesMuda, 'simples_nacional', '1', 'simples', 'simples', '2026-01-01', '2027-07-01');
     await perfil(est.simplesMuda, 'simples_nacional', '1', 'simples', 'simples_hibrido', '2027-07-01', null);
+    await perfil(est.trocaPerfil, 'simples_nacional', '1', 'simples', 'simples', '2026-01-01', null);
     await sql(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, document_kind, document_value, owner_id, created_by, updated_by)
       VALUES ($1, $2, $3, 'pj', ARRAY['supplier']::text[], 'Fornecedor SINTETICO', 'cnpj', $4, 'c27', 'c27', 'c27')`, [ids.supplier, A.tenantId, A.companyId, EMITTER_CNPJ]);
     await sql(`INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, gtin, sale_price, cost_price, owner_id, tracks_lots, tracks_expiry)
@@ -238,6 +239,51 @@ describeWithDatabase('FIX-CUSTO-2027: custo e conta a pagar da nota de 2027 (Pos
       VALUES (gen_random_uuid(), $1, $2, $3, 2, $4, $5, 1, gen_random_uuid(), 0, 'x')`, [A.tenantId, A.companyId, primeira.id, lineId, ids.paraf]))).toEqual(['23514', expect.stringMatching(/^DZ23_PURCHASE_RETURN_/u)]);
   });
 
+  it.each([
+    // Metade de 1.086,11 arredonda para cima nas duas pontas (passaria 1 centavo do cobrado); metade de 1.086,13, para baixo (sobraria 1 na conta).
+    ['1000.01', '1086.11', 108_611], ['1000.03', '1086.13', 108_613],
+  ])('FIX-F6-W6: duas pessoas devolvem metades da mesma linha ao mesmo tempo (nota de %s, cobrado %s): uma refaz a prévia e a conta fecha ao centavo', async (valor, cobrado, cents) => {
+    const { result } = await entrar(est.semPerfil, '2027-03-02T10:00:00-03:00', {
+      itens: [{ code: 'PARAF-SINT-01', gtin: '7891234567895', vProd: valor, vCBS: '85.28', vIBS: '0.82' }], totais: { vProd: valor, vNF: valor, vCBS: '85.28', vIBS: '0.82', vNFTot: cobrado },
+    });
+    // As duas confirmações só chegam ao razão (que trava o produto) depois que ambas leram "nada devolvido ainda".
+    let chegaram = 0;
+    let soltar: () => void = () => undefined;
+    const juntas = new Promise<void>((resolve) => { soltar = resolve; });
+    const corrida = Object.create(ledger, { post: { value: async (...args: Parameters<typeof ledger.post>) => {
+      chegaram += 1;
+      if (chegaram >= 2) soltar();
+      await juntas;
+      return ledger.post(...args);
+    } } }) as typeof ledger;
+    const servico = new PurchaseReturnService({ backend: postgresPurchaseReturnBackend(database, corrida), finance: postgresPurchaseReturnFinance({ now }), now });
+    const lines = [{ receiptLineId: result.receipt.lines[0]!.id, qtyMilli: 5_000 }];
+    const pedido = async () => ({ receiptId: result.receiptId, lines, previewHash: (await devolucoes().preview(ctx(), { receiptId: result.receiptId, lines })).previewHash, idempotencyKey: `dev-${randomUUID()}` });
+    const [um, dois] = [await pedido(), await pedido()];
+    const fim = await Promise.allSettled([servico.confirm(ctx(), um), servico.confirm(ctx(), dois)]);
+    const recusadas = fim.flatMap((item) => (item.status === 'rejected' ? [item.reason as { code?: string; statusCode?: number }] : []));
+    expect(recusadas.map((item) => [item.code, item.statusCode])).toEqual([['PURCHASE_RETURN_PREVIEW_STALE', 409]]);
+    await devolucoes().confirm(ctx(), await pedido());
+    expect(await sql(`SELECT sum(l.payable_value_cents)::int AS devolvido, count(*)::int AS partes FROM public.purchase_return_lines AS l WHERE l.receipt_line_id = $1`, [lines[0]!.receiptLineId]))
+      .toEqual([{ devolvido: cents, partes: 2 }]);
+    expect(await sql('SELECT (i.amount_cents - i.paid_cents)::int AS aberto FROM public.fin_installments AS i WHERE i.document_id = $1', [result.payableDocumentId])).toEqual([{ aberto: 0 }]);
+  }, 60_000);
+
+  it('FIX-F6-W6: o perfil fiscal muda enquanto a entrada é confirmada: 409, nada é gravado; a prévia nova traz a regra nova', async () => {
+    const input = { receivedDocumentId: await recebida(est.trocaPerfil, '2027-03-03T10:00:00-03:00'), locationId: ids.location };
+    const preview = await entradas().preview(ctx(), input);
+    expect(preview.reform).toMatchObject({ treatment: 'soma_ao_custo' });
+    // O XML é lido fora de qualquer transação, entre a leitura do perfil e a gravação: é aqui que a troca acontece.
+    const lento = { getObject: async (key: string) => {
+      await sql('UPDATE public.fiscal_profile_versions SET superseded_at = recorded_at, superseded_by = $2 WHERE establishment_id = $1 AND superseded_at IS NULL', [est.trocaPerfil, 'teste:c27']);
+      await perfil(est.trocaPerfil, 'lucro_presumido', '3', 'cumulativo', 'regular', '2026-01-01', null);
+      return storage.getObject(key);
+    } };
+    const servico = new PurchaseXmlEntryService({ backend: postgresXmlEntryBackend(database, { storage: lento, ledger, now, payable: postgresPurchaseReceiptEffects({ now }) }) });
+    await expect(servico.confirm(ctx(), { ...input, previewHash: preview.previewHash, idempotencyKey: `c27-${randomUUID()}` })).rejects.toMatchObject({ code: 'PURCHASE_XML_PREVIEW_STALE', statusCode: 409 });
+    expect(await sql('SELECT 1 AS n FROM public.purchase_receipts WHERE received_fiscal_document_id = $1', [input.receivedDocumentId])).toEqual([]);
+    expect((await entradas().preview(ctx(), input)).reform).toMatchObject({ treatment: 'credito_a_confirmar', reason: 'regime_regular' });
+  });
   it('conta lançada pela tela das notas recebidas: 1.086,10; a entrada por XML depois só liga', async () => {
     const id = await recebida(est.presumido, '2027-04-05T10:00:00-03:00');
     const service = new ReceivedPayableService({ backend: postgresReceivedPayableBackend(database, storage), now });

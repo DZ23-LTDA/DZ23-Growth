@@ -1,5 +1,7 @@
 import { Link } from "react-router";
 
+import type { InstantZone } from "@/lib/instante";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { cn } from "@/lib/utils";
 
 import { brl } from "../format";
@@ -88,12 +90,15 @@ function fromReturn(item: RelatedReturn): Entry {
  * envios por e-mail, na ordem em que aconteceram, com quem fez e quando. O nome de quem fez vem do servidor (só o nome de
  * exibição; pessoa sem nome aparece como "uma pessoa da empresa"). Protocolo só aparece quando o evento tem um.
  */
-export function FiscalTimeline({ events, deliveries, returns = [] }: {
+export function FiscalTimeline({ events, deliveries, returns = [], timeZone }: {
   events: readonly FiscalTimelineEvent[];
   deliveries: readonly FiscalDelivery[];
   /** F4-E4: devoluções e complementares desta nota (cada uma é uma NF-e própria, com link). */
   returns?: readonly RelatedReturn[];
+  /** Fuso do estabelecimento da nota; sem ele, o da empresa. */
+  timeZone?: InstantZone;
 }) {
+  const companyZone = useCompanyZone();
   const entries = [...events.map(fromEvent), ...deliveries.map(fromDelivery), ...returns.map(fromReturn)].sort((a, b) => a.at.localeCompare(b.at));
   return (
     <section aria-labelledby="linha-do-tempo-titulo" className="space-y-3">
@@ -108,7 +113,7 @@ export function FiscalTimeline({ events, deliveries, returns = [] }: {
                 <h3 className="font-medium">{entry.title}</h3>
                 <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium text-foreground", TONE_CLASS[entry.tone])}>{entry.result}</span>
               </div>
-              <p className="text-xs text-muted-foreground">{dateTimeBr(entry.at)} · {entry.who}</p>
+              <p className="text-xs text-muted-foreground">{dateTimeBr(entry.at, timeZone === undefined ? companyZone : timeZone)} · {entry.who}</p>
               {entry.details.map((line) => <p key={line} className="break-words text-xs text-muted-foreground">{line}</p>)}
               {entry.link ? <Link to={entry.link.href} className="text-xs font-medium underline underline-offset-4">{entry.link.label}</Link> : null}
             </li>

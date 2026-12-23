@@ -79,8 +79,8 @@ const listsReader: OperationalListsReader = {
     { id: 'v2', customerName: 'Caio SINTETICO', channel: 'web_chat', priority: 'low', status: 'resolved', assignee: null, overdue: false },
   ] }; },
   posSales: async (_tx, query) => { note('posSales', query); return { total: 2, totalCents: 20_000, itemsCount: 4, items: [
-    { id: 'aaaaaaaa-0000-4000-8000-000000000001', createdAt: new Date('2026-12-08T01:30:00.000Z'), itemsCount: 3, totalCents: 12_000, seller: 'Ana SINTETICO' },
-    { id: 'aaaaaaaa-0000-4000-8000-000000000002', createdAt: new Date('2026-12-06T15:00:00.000Z'), itemsCount: 1, totalCents: 8_000, seller: null },
+    { id: 'aaaaaaaa-0000-4000-8000-000000000001', businessDate: '2026-12-07', itemsCount: 3, totalCents: 12_000, seller: 'Ana SINTETICO' },
+    { id: 'aaaaaaaa-0000-4000-8000-000000000002', businessDate: '2026-12-06', itemsCount: 1, totalCents: 8_000, seller: null },
   ] }; },
   disabledModules: async () => new Set<string>(),
 };
@@ -97,13 +97,13 @@ const run = (key: string, access = OWNER, query: Record<string, unknown> = {}) =
 
 async function exportAs(key: string, format: string, access = OWNER, query: Record<string, unknown> = {}) {
   const events: AuditEvent[] = [];
-  const sink: AuditSink = { record: async () => undefined, recordInTransaction: async (_tx: unknown, _request: unknown, event: AuditEvent) => { events.push(event); } } as unknown as AuditSink;
+  const sink: AuditSink = { record: async (_request: unknown, event: AuditEvent) => { events.push(event); }, recordInTransaction: async (_tx: unknown, _request: unknown, event: AuditEvent) => { events.push(event); } } as unknown as AuditSink;
   const service = new ReportExportService({
     backend: new InMemoryReportExportBackend(), clock: () => NOW, metricLookup: lookup, reports: ALL, executor,
     storage: { putObject: async () => undefined, deleteObject: async () => undefined, createSignedDownloadUrl: async () => 'https://armazenamento.sintetico.test/' },
   });
   const out = await service.exportNow({ scope: scopeOf(access), audit: { sink, request: { id: 'req-SINTETICO' } } }, { kind: 'biblioteca', reportKey: key }, { ...PERIOD, ...query }, format);
-  return { body: out.file.body, export: out.export };
+  return { body: out.file.body, export: out.export, events };
 }
 const csv = async (key: string, access = OWNER, query: Record<string, unknown> = {}) => Buffer.from((await exportAs(key, 'csv', access, query)).body).toString('utf8').split('\r\n');
 
@@ -231,6 +231,9 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
     const out = await exportAs('tarefas', 'csv');
     expect(out.export).toMatchObject({ reportKey: 'tarefas', rowCount: 2, status: 'pronto' });
     expect(JSON.stringify(out.export)).not.toContain('Ligar SINTETICO');
+    expect(out.events).toHaveLength(1);
+    expect(out.events[0]!.after).toMatchObject({ reportKey: 'tarefas', sha256: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+    expect(JSON.stringify(out.events)).not.toContain('Ligar SINTETICO');
     expect(businessDateIn(NOW, TZ)).toBe('2026-12-21');
   });
 });

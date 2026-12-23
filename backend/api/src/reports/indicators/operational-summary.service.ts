@@ -37,8 +37,8 @@ import type { OperationalPeriodSource, OperationalReadScope, OperationalSummaryR
  *   - caixa = vendas concluídas do PDV v2 lidas no servidor (não o `usePosSales` legado do navegador).
  *
  * FIX-L1 (R-F6-33) devolve o que a tela antiga mostrava: Faturas, Total/Concluídas/Alta prioridade das tarefas, Itens/Produtos/Serviços
- * do catálogo e Total/SLA estourado/Resolvidas dos atendimentos. "Todo o período" começa no primeiro registro das fontes que a
- * pessoa vê e termina hoje. O que o segura com muito dado: as somas são do banco (a resposta tem tamanho fixo) e `timeBudgetMs`
+ * do catálogo e Total/SLA estourado/Resolvidas dos atendimentos. "Todo o período" começa no primeiro registro que a pessoa
+ * vê e termina hoje. O que o segura com muito dado: as somas são do banco (a resposta tem tamanho fixo) e `timeBudgetMs`
  * limita o resumo INTEIRO, não cada consulta; estourou → 503 REPORT_TIMEOUT.
  */
 
@@ -243,7 +243,14 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
   let period: Period;
   if (input.period === 'todo_o_periodo') {
     await keepBudget();
-    const first = await reader.firstActivityDate(ctx.tx, place, PERIOD_SOURCES.filter((block) => enabledBlocks.has(block) && can(block)));
+    const customers = partyListScope(actorId, access, 'customer');
+    const opportunities = salesListScope(actorId, access);
+    // Fonte negada nem é pedida (`can`); nas outras vale o recorte dos números, para a data de quem a pessoa não vê não aparecer.
+    const first = await reader.firstActivityDate(ctx.tx, place, PERIOD_SOURCES.filter((block) => enabledBlocks.has(block) && can(block)), {
+      customersOwnerId: customers.mode === 'own' ? customers.ownerId : null, opportunitiesOwnerId: opportunities.mode === 'own' ? opportunities.ownerId : null,
+      posOwnerId: reportOwnOnly(access, 'pos') ? actorId : null,
+      titles: { receber: titleVisibilityFor(actorId, access, 'receber'), pagar: titleVisibilityFor(actorId, access, 'pagar') },
+    });
     period = { from: first !== null && first < ctx.today ? first : ctx.today, to: ctx.today };
   } else {
     period = input.period;

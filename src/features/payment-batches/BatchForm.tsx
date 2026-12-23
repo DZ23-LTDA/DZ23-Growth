@@ -1,5 +1,6 @@
 import { Plus, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { useBusinessDayField } from "@/hooks/useBusinessDay";
 
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
@@ -67,6 +68,7 @@ function serverLineErrors(error: unknown): Map<string, string> {
  * caiu): nunca dois lotes. A alçada ("Precisa de 2 aprovações") sai do total.
  */
 function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const editing = mode.kind === "edit" ? mode.detail : null;
   const accounts = useBankAccounts();
@@ -272,7 +274,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
                 <legend className="px-1 text-sm font-medium">{line.description}</legend>
                 <div className="flex items-start justify-between gap-2">
                   <p className="min-w-0 break-words text-sm text-muted-foreground">
-                    {[line.partyName, line.dueDate ? `vence em ${dayBr(line.dueDate)}` : null, brl(line.amountCents)].filter(Boolean).join(" · ")}
+                    {[line.partyName, line.dueDate ? `vence em ${dayBr(line.dueDate, companyZone)}` : null, brl(line.amountCents)].filter(Boolean).join(" · ")}
                   </p>
                   <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`Tirar do lote: ${line.description}`} onClick={() => removeLine(line.installmentId)}>
                     <Trash2 aria-hidden="true" />
@@ -332,7 +334,7 @@ function BatchFormBody({ onOpenChange, mode, onSaved }: BatchFormProps) {
               <li key={item.installmentId} className="flex items-center justify-between gap-2 rounded-lg border border-border p-2 text-sm">
                 <span className="min-w-0">
                   <span className="block break-words font-medium">{item.description}</span>
-                  <span className="block break-words text-muted-foreground">{[item.partyName, `vence em ${dayBr(item.dueDate)}`, brl(item.openCents)].filter(Boolean).join(" · ")}</span>
+                  <span className="block break-words text-muted-foreground">{[item.partyName, `vence em ${dayBr(item.dueDate, companyZone)}`, brl(item.openCents)].filter(Boolean).join(" · ")}</span>
                 </span>
                 <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={`Adicionar ${item.description}`} onClick={() => addLine(item)}>
                   <Plus aria-hidden="true" />

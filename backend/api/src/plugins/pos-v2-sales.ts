@@ -5,6 +5,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { RECEIPT_PAPERS, ReceiptService, postgresReceiptReader } from '../pos/receipt/index.js';
 import { reprocessPendingSalesSync, syncSaleToSalesDomain } from '../pos/pos-sales-sync.js';
 import { POS_PAYMENT_METHODS, SALE_V2_ERROR_CODES, SaleV2Service, legacyPosSaleOf, postgresSaleV2Backend, saleV2ErrorStatus } from '../pos/sales-v2/index.js';
 import { TefService, createCardTerminalProvider, postgresTefBackend, tefEnvOf } from '../pos/tef/index.js';
@@ -19,6 +20,7 @@ import type { AuditSink } from '../audit-trail/audit-trail.service.js';
 import type { DatabaseService } from '../database/index.js';
 import type { PosSale } from '../pos/pos.types.js';
 import type { PosSalesSyncAction } from '../pos/pos-sales-sync.js';
+import type { ReceiptReader, ReceiptViewer } from '../pos/receipt/index.js';
 import type { PosSaleV2, SaleV2ActorContext, SaleV2Backend, SaleV2Scope } from '../pos/sales-v2/index.js';
 import type { CardTerminalProvider, TefBackend } from '../pos/tef/index.js';
 
@@ -29,6 +31,9 @@ import type { CardTerminalProvider, TefBackend } from '../pos/tef/index.js';
  *   POST /api/pos/v2/sales                       caixa: criar    vende (chave DERIVADA pos-v2:<deviceId>:<clientSaleId> + impressão)
  *   GET  /api/pos/v2/sales                       caixa: ver      lista paginada (created_at DESC, id DESC; cursor); "só os seus" filtrada
  *   GET  /api/pos/v2/sales/:id                   caixa: ver      a venda com `fiscal: { canIssue, reason? }` (NFC-e pelo botão da F4)
+ *   GET  /api/pos/v2/sales/:id/receipt           caixa: ver      comprovante (não fiscal): empresa, hora da empresa, itens, pagamentos, troco
+ *   GET  /api/pos/v2/terminals/:id/receipt-header caixa: ver     cabeçalho do comprovante, para o aparelho imprimir sem internet
+ *   POST /api/pos/v2/sales/:id/receipt/prints    caixa: ver      registra a impressão na trilha e diz a via (da 2ª em diante, segunda via)
  *   GET  /api/pos/v2/sales/:id/cancel-preview    caixa: excluir  prévia do estorno + previewHash
  *   POST /api/pos/v2/sales/:id/cancel            caixa: excluir  estorna (estoque pelo valor exato, financeiro, dinheiro no turno atual, TEF)
  *
@@ -57,6 +62,8 @@ export type PosV2SalesPluginDependencies = {
    * mesmo atalho do estoque). Padrão: `business_units` da empresa numa transação curta, ANTES da operação.
    */
   ownerBusinessUnitIds?: (scope: { tenantId: string; companyId: string }) => Promise<string[]>;
+  /** FIX-F6-FINAL: leituras do comprovante. Padrão: Postgres. */
+  receiptReader?: ReceiptReader<unknown>;
   now?: () => Date;
 };
 
@@ -90,6 +97,8 @@ const common = {
 const previewBody = z.object(common).strict();
 const finalizeBody = z.object({ ...common, deviceId: UUID, clientSaleId: UUID, payments: z.array(payment).min(1).max(20), changeCents: CENTS.default(0) }).strict();
 const cancelBody = z.object({ idempotencyKey: z.string().trim().min(16).max(128), previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'Use o previewHash da prévia.'), reason: z.string().max(500) }).strict();
+/** Impressão do comprovante: `printedAt` só da via que saiu no aparelho sem internet. */
+const receiptPrintBody = z.object({ printId: UUID, paper: z.enum(RECEIPT_PAPERS), printedAt: z.string().datetime({ offset: true, message: 'Use data e hora ISO com fuso.' }).optional() }).strict();
 const idParams = z.object({ id: UUID }).strict();
 const listQuery = z.object({ shiftId: UUID.optional(), limit: z.coerce.number().int().min(1).max(200).optional(), cursor: z.string().max(400).optional() }).strict();
 
@@ -170,6 +179,7 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
     } : null,
     ...(dependencies.now ? { now: dependencies.now } : {}),
   });
+  const receipts = new ReceiptService<unknown>(backend, dependencies.receiptReader ?? (postgresReceiptReader() as ReceiptReader<unknown>));
   const sink = dependencies.audit ?? auditSinkOf(app);
   const requireModule = dependencies.requireModule ?? requirePosModule;
   const accessOf = new WeakMap<FastifyRequest, EffectiveAccess>();
@@ -222,6 +232,13 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
     };
   };
 
+  /** Quem pede o comprovante: o acesso já decidido no preValidation (nome do cliente só para quem vê clientes). */
+  const viewerOf = (request: FastifyRequest): ReceiptViewer => {
+    const access = accessOf.get(request);
+    if (!access) throw new Error('POS_SALE_ACCESS_NOT_RESOLVED');
+    return { access };
+  };
+
   /** Espelho em Vendas depois do COMMIT; se falhar, a NFC-e espera o espelho (a pendência ficou gravada na venda). */
   const mirrored = async (request: FastifyRequest, ctx: SaleV2ActorContext, sale: PosSaleV2, action: PosSalesSyncAction): Promise<PosSaleV2> => {
     let done = false;
@@ -256,7 +273,7 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
   });
 
   app.get('/api/pos/v2/sales', {
-    schema: doc('Lista as vendas do PDV', 'Query shiftId?, limit (1–200), cursor. Ordem: mais recentes, depois id (estável). "Só os seus": só dos turnos que a pessoa abriu. Exige caixa: ver.', read, false),
+    schema: doc('Lista as vendas do PDV', 'Query shiftId?, limit (1–200), cursor. Ordem: mais recentes, depois id (estável). "Só os seus": só dos turnos que a pessoa abriu. soldOfflineAt: a hora em que a venda sem internet foi feita (null = com internet); createdAt é a hora em que ela chegou. Exige caixa: ver.', read, false),
     preValidation: accessFirst('view'),
   }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
@@ -268,6 +285,26 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
 
   app.get('/api/pos/v2/sales/:id', { schema: doc('Mostra uma venda do PDV', 'Exige caixa: ver. Venda de outro operador para quem vê só os seus → 404.', read), preValidation: accessFirst('view') },
     async (request) => successResponse({ sale: await service.get(contextOf(request, 'view'), idParams.parse(request.params ?? {}).id) }, request.id));
+
+  app.get('/api/pos/v2/terminals/:id/receipt-header', {
+    schema: doc('Cabeçalho do comprovante deste terminal', 'Exige caixa: ver. Empresa (ou estabelecimento do terminal), endereço e fuso da empresa: o aparelho guarda para imprimir a venda feita sem internet.', read),
+    preValidation: accessFirst('view'),
+  }, async (request) => successResponse({ header: await receipts.header(contextOf(request, 'view'), idParams.parse(request.params ?? {}).id) }, request.id));
+
+  app.get('/api/pos/v2/sales/:id/receipt', {
+    schema: doc('Comprovante da venda (não é documento fiscal)', 'Exige caixa: ver; o mesmo alcance da venda. Hora no fuso da empresa (timeZone), CPF mascarado; o nome do cliente só para quem vê clientes (clientHidden). prints: impressões já registradas.', read),
+    preValidation: accessFirst('view'),
+  }, async (request) => successResponse({ receipt: await receipts.get(contextOf(request, 'view'), idParams.parse(request.params ?? {}).id, viewerOf(request)) }, request.id));
+
+  app.post('/api/pos/v2/sales/:id/receipt/prints', {
+    schema: doc('Registra a impressão do comprovante', 'Corpo { printId, paper: 80mm | 58mm | a4, printedAt? }. Exige caixa: ver. Grava a trilha na mesma transação e devolve a via: 1 = primeira; 2 em diante = segunda via. O mesmo printId devolve a mesma via.', write),
+    preValidation: accessFirst('view'),
+  }, async (request, reply) => {
+    const { id } = idParams.parse(request.params ?? {});
+    const body = receiptPrintBody.parse(request.body);
+    const result = await receipts.registerPrint(contextOf(request, 'view'), id, body, viewerOf(request));
+    return reply.status(result.replayed ? 200 : 201).send(successResponse(result, request.id));
+  });
 
   app.get('/api/pos/v2/sales/:id/cancel-preview', {
     schema: doc('Prévia do cancelamento da venda', 'Exige caixa: excluir. Dinheiro devolvido (turno atual do terminal), cobranças do cartão a desfazer e previewHash.', read),

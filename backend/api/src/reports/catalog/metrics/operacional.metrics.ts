@@ -233,7 +233,7 @@ export const OPERATIONAL_METRICS: readonly MetricDefinition[] = Object.freeze<Me
     label: 'Vendas do caixa no período',
     unit: 'centavos',
     basis: 'emissao',
-    origin: { tables: ['pos_sales', 'pos_cash_registers'], columns: ['pos_sales.total_cents', 'pos_sales.status', 'pos_sales.created_at', 'pos_sales.business_unit_id', 'pos_cash_registers.created_by'] },
+    origin: { tables: ['pos_sales', 'pos_cash_registers'], columns: ['pos_sales.total_cents', 'pos_sales.status', 'pos_sales.business_date', 'pos_sales.business_unit_id', 'pos_cash_registers.created_by'] },
     formula: 'Σ total das vendas concluídas do caixa (PDV) no período, pela data da venda no fuso da empresa — a regra do relatório do caixa; venda cancelada não entra.',
     refresh: LIVE,
     limitations: [
@@ -250,7 +250,7 @@ export const OPERATIONAL_METRICS: readonly MetricDefinition[] = Object.freeze<Me
     label: 'Quantidade de vendas do caixa no período',
     unit: 'contagem',
     basis: 'emissao',
-    origin: { tables: ['pos_sales', 'pos_cash_registers'], columns: ['pos_sales.id', 'pos_sales.status', 'pos_sales.created_at', 'pos_sales.business_unit_id'] },
+    origin: { tables: ['pos_sales', 'pos_cash_registers'], columns: ['pos_sales.id', 'pos_sales.status', 'pos_sales.business_date', 'pos_sales.business_unit_id'] },
     formula: 'Quantidade de vendas concluídas do caixa (PDV) no período, pela data da venda no fuso da empresa; venda cancelada não entra.',
     refresh: LIVE,
     limitations: [

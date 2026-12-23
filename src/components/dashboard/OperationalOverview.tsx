@@ -1,4 +1,5 @@
 import { useMemo, type ReactNode } from "react";
+import { hourIn } from "@/lib/instante";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import {
@@ -14,6 +15,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -21,7 +23,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { useDocuments, useFinance, useTasks, useWhatsapp } from "@/services/hooks";
 import { useAccess } from "@/features/access/useAccess";
-import { addDays, startOfDayIso, timeBr, todayInAgenda } from "@/features/appointments/api";
+import { addDays, startOfDayIso, timeBr } from "@/features/appointments/api";
 import { useAppointments } from "@/features/appointments/hooks";
 import { centsToReais, summarizeInvoices } from "@/features/finance/invoice-summary";
 import { InvoiceTruncatedNotice } from "@/features/finance/InvoiceTruncatedNotice";
@@ -74,14 +76,16 @@ function money(value: number): string {
 }
 
 export function OperationalOverview() {
+  const companyZone = useCompanyZone();
   const { user } = useAuth();
   const tasksQuery = useTasks();
   const conversationsQuery = useWhatsapp();
-  // F5-L1 (G-28): os compromissos de hoje vêm da agenda nova (/api/appointments, dia de Brasília), com o gate calendar.view.
+  // F5-L1 (G-28): os compromissos de hoje vêm da agenda nova (/api/appointments, dia da empresa), com o gate calendar.view.
   const { can } = useAccess();
   const canCalendar = can("calendar", "view");
-  const agendaToday = todayInAgenda();
-  const calendarQuery = useAppointments({ from: startOfDayIso(agendaToday), to: startOfDayIso(addDays(agendaToday, 1)) }, canCalendar);
+  const businessDay = useBusinessDay();
+  const agendaToday = businessDay.today || "1970-01-01";
+  const calendarQuery = useAppointments({ from: startOfDayIso(agendaToday, companyZone), to: startOfDayIso(addDays(agendaToday, 1), companyZone) }, canCalendar && businessDay.state === "ready");
   const financeQuery = useFinance();
   const documentsQuery = useDocuments();
   const integrationsQuery = useIntegrationConnections();
@@ -100,7 +104,7 @@ export function OperationalOverview() {
     documentsQuery.isLoading;
 
   // FUSO-TELAS: o resumo do financeiro usa o dia da EMPRESA (sem o fuso lido, "" e nenhuma janela de dias é contada).
-  const businessToday = useBusinessDay().today;
+  const businessToday = businessDay.today;
   const summary = useMemo(() => {
     const openTasks = tasks.filter(
       (item) => !["concluida", "concluída", "done", "closed"].includes(normalizedStatus(item)),
@@ -202,7 +206,7 @@ export function OperationalOverview() {
             id="operational-overview-title"
             className="text-3xl font-semibold tracking-tight text-foreground"
           >
-            {greetingForHour(new Date().getHours())}{firstName ? `, ${firstName}` : ""}
+            {greetingForHour(hourIn(businessDay.timeZone))}{firstName ? `, ${firstName}` : ""}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Aqui está o que precisa da sua atenção hoje.
@@ -315,7 +319,7 @@ export function OperationalOverview() {
                     {item.title || "Compromisso"}
                   </span>
                   <time className="shrink-0 text-muted-foreground" dateTime={item.startsAt}>
-                    {timeBr(item.startsAt)}
+                    {timeBr(item.startsAt, companyZone)}
                   </time>
                 </div>
               ))}

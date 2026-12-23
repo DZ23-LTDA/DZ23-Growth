@@ -102,8 +102,8 @@ describe('tipos da F2 e "nada anunciado sem funcionar" (F2-I1)', () => {
     expect(parseSearchTypes('supplier,opportunity')).toEqual(['supplier', 'opportunity']);
   });
 
-  it('F5-J1: a fase atual da busca é F5, a mesma das missões (fornecedor e oportunidade, da F2, continuam valendo; a ordem de serviço entra)', () => {
-    expect(SEARCH_CURRENT_PHASE).toBe('F5');
+  it('F6-J1: a fase atual da busca é F6, a mesma das missões (fornecedor e oportunidade, da F2, continuam valendo; a ordem de serviço entra)', () => {
+    expect(SEARCH_CURRENT_PHASE).toBe('F6');
     expect(availableSearchTypes()).toEqual([...SEARCH_TYPES]);
     expect(availableSearchTypes()).toContain('service_order');
     expect(availableSearchTypes('F4')).toEqual(TYPES_BEFORE_F5);

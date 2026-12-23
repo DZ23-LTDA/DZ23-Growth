@@ -46,7 +46,7 @@ export type CmvGroupBy = 'produto' | 'origem' | 'mes' | 'total';
 export interface CmvReaderQuery {
   tenantId: string;
   companyId: string;
-  /** Fuso da empresa (nome IANA): usado só para a chave do mês. */
+  /** Fuso da empresa (nome IANA): a chave do mês e o dia do evento contábil. */
   timeZone: string;
   /** Início do período (inclusivo), do dia de negócio no fuso da empresa. */
   start: Date;
@@ -159,7 +159,10 @@ export const postgresCmvReader: CmvReader = {
        WHERE e.tenant_id = ${query.tenantId} AND e.company_id = ${query.companyId}
          AND e.source_domain = ${'inventory'}
          AND e.event_type = ANY(${textArray(CMV_EVENT_TYPES)})
-         AND e.occurred_on >= ${query.from}::date AND e.occurred_on <= ${query.to}::date
+         -- FIX-F6-W6: evento gravado noutro fuso (a empresa trocou) tem o dia do fuso antigo; aí vale o instante, como no movimento.
+         AND e.occurred_on BETWEEN ${query.from}::date - 1 AND ${query.to}::date + 1
+         AND CASE WHEN e.timezone = ${query.timeZone} THEN e.occurred_on BETWEEN ${query.from}::date AND ${query.to}::date
+                  ELSE e.recorded_at >= ${query.start} AND e.recorded_at < ${query.end} END
          AND m.movement_type = ANY(${textArray(allTypes(query.origins))})
          ${inList(sql`(line.value ->> 'productId')`, query.productIds)}${inList(sql`(line.value ->> 'locationId')`, query.locationIds)}
          ${unitScope(sql`loc.business_unit_id`, query.businessUnitIds)}`);

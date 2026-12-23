@@ -9,7 +9,9 @@
  *   divergência → trilha `reports.reconciliation.divergent` (relatório, período e diferença) e `FinanceJobDegradedError`: a
  *                 falha conta na saúde e a próxima tentativa é no dia seguinte (sem laço apertado);
  *   tudo certo  → trilha `reports.reconciliation.ok`, uma por dia;
- *   incompleta  → relatório com erro ou sem tempo: os outros seguem, nunca vira "ok" e a saúde conta a falha.
+ *   incompleta  → relatório com erro ou sem tempo: os outros seguem, nunca vira "ok" e a saúde conta a falha. A trilha
+ *                 `reports.reconciliation.incomplete` diz quais ficaram sem conferência (o sino do dono avisa) e a rodada de amanhã
+ *                 começa por outro relatório: numa empresa que não cabe no tempo, nenhum fica de fora para sempre (FIX-F6-W6).
  *
  * NUNCA corrige nada: a única escrita é a trilha, depois das leituras. O recurso da trilha não está em nenhuma área de
  * acesso de propósito: o conteúdo (tem custo e resultado) só sai para o dono da empresa. É a fonte do aviso do sino dele.
@@ -48,6 +50,9 @@ export const REPORTS_RECONCILIATION_ACTOR = 'sistema:conferencia-relatorios';
 export const REPORTS_RECONCILIATION_RESOURCE = 'report_reconciliation';
 export const REPORTS_RECONCILIATION_OK = 'reports.reconciliation.ok';
 export const REPORTS_RECONCILIATION_DIVERGENT = 'reports.reconciliation.divergent';
+export const REPORTS_RECONCILIATION_INCOMPLETE = 'reports.reconciliation.incomplete';
+/** Falta de tempo ou volume demais: repetir na rodada seguinte (um minuto depois) daria no mesmo; fica para amanhã. */
+const TOO_HEAVY = /(?:_TIMEOUT|_TIME_BUDGET|_TOO_LARGE)$/u;
 
 export interface CompanyScope { tenantId: string; companyId: string }
 
@@ -94,7 +99,7 @@ export interface ReportDivergence {
   lines: DivergentLine[];
 }
 
-export interface ReconciliationFailure { reportKey: string; variant: string; period: Period | null; code: string; cause?: unknown }
+export interface ReconciliationFailure { reportKey: string; title: string; variant: string; period: Period | null; code: string; cause?: unknown }
 
 export interface ReportsReconciliationReport {
   businessDate: BusinessDate;
@@ -176,15 +181,33 @@ function divergentEvent(scope: CompanyScope, businessDate: BusinessDate, diverge
   };
 }
 
+/** Quais relatórios ficaram sem conferência. O código do erro vai só em `after`. */
+function incompleteEvent(scope: CompanyScope, businessDate: BusinessDate, failures: readonly ReconciliationFailure[]): AuditEvent & { after: { hash: string } } {
+  const byKey = new Map(failures.map((failure) => [failure.reportKey, failure.title]));
+  const reports = [...byKey.keys()].sort();
+  const content = { reports, titles: reports.map((key) => byKey.get(key)!), codes: [...new Set(failures.map((failure) => failure.code))].sort() };
+  return {
+    ...baseEvent(scope, businessDate), action: REPORTS_RECONCILIATION_INCOMPLETE,
+    summary: `Conferência dos relatórios: ${reports.length === 1 ? '1 relatório ficou' : `${reports.length} relatórios ficaram`} sem conferir hoje. A próxima tentativa é amanhã.`,
+    after: { ...content, hash: createHash('sha256').update(JSON.stringify(content)).digest('hex') },
+  };
+}
+
+/** Nada foi lido e não foi por falta de tempo (banco fora, por exemplo): o worker tenta de novo na próxima rodada, sem esperar amanhã. */
+function retriesSoon(report: ReportsReconciliationReport): boolean {
+  return report.checked === 0 && report.failures.some((failure) => failure.cause !== undefined) && !report.failures.every((failure) => TOO_HEAVY.test(failure.code));
+}
+
 /** Repetir a rodada no mesmo dia não repete a trilha: só entra o que muda desde o último "ok" do dia. */
 function eventsToRecord(scope: CompanyScope, report: ReportsReconciliationReport, existing: readonly TrailEntry[]): AuditEvent[] {
   const sinceOk = existing.slice(existing.map((entry) => entry.action).lastIndexOf(REPORTS_RECONCILIATION_OK) + 1);
-  if (report.divergences.length > 0) {
+  if (report.divergences.length > 0 || report.failures.length > 0) {
     const known = new Set(sinceOk.map((entry) => entry.hash));
-    return report.divergences.map((divergence) => divergentEvent(scope, report.businessDate, divergence)).filter((event) => !known.has(event.after.hash));
+    return [...report.divergences.map((divergence) => divergentEvent(scope, report.businessDate, divergence)),
+      ...(report.failures.length > 0 && !retriesSoon(report) ? [incompleteEvent(scope, report.businessDate, report.failures)] : [])].filter((event) => !known.has(event.after.hash));
   }
   // Incompleta não é "ok"; e o último evento do dia já ser "ok" dispensa outro.
-  if (report.failures.length > 0 || report.checked === 0 || (existing.length > 0 && sinceOk.length === 0)) return [];
+  if (report.checked === 0 || (existing.length > 0 && sinceOk.length === 0)) return [];
   return [{ ...baseEvent(scope, report.businessDate), action: REPORTS_RECONCILIATION_OK,
     summary: 'Conferência dos relatórios: todos os totais conferidos batem com a fonte.', after: { checked: report.checked } }];
 }
@@ -201,19 +224,22 @@ const SYSTEM_ACCESS: EffectiveAccess = Object.freeze<EffectiveAccess>({
 export async function reconcileCompanyReports(runtime: ReportsReconciliationRuntime, company: CompanyScope, now: Date,
   checkpoint: () => Promise<void> = async () => undefined): Promise<ReportsReconciliationReport> {
   const scope: CompanyScope = { tenantId: company.tenantId, companyId: company.companyId };
-  const reports = runtime.reports ?? REPORTS_LIBRARY;
   const checks = runtime.checks ?? REPORT_CHECKS;
   const elapsed = runtime.elapsedMs ?? (() => performance.now());
   const deadline = elapsed() + (runtime.budgetMs ?? REPORTS_RECONCILIATION_BUDGET_MS);
   const timeZone = await runtime.timeZoneOf(scope);
   const businessDate = businessDateIn(now, timeZone);
+  const library = runtime.reports ?? REPORTS_LIBRARY;
+  const first = library.length === 0 ? 0 : Math.round(Date.parse(`${businessDate}T00:00:00Z`) / 86_400_000) % library.length;
+  const reports = [...library.slice(first), ...library.slice(0, first)];
+  const titleOf = (key: string) => library.find((item) => item.key === key)?.title ?? key;
   const reportScope = reportScopeOf({ ...scope, actorId: REPORTS_RECONCILIATION_ACTOR, access: SYSTEM_ACCESS, memberBusinessUnitIds: [], timeZone, now });
   const report: ReportsReconciliationReport = { businessDate, checked: 0, divergences: [], failures: [] };
-  for (const reportKey of uncoveredReports(reports, checks)) report.failures.push({ reportKey, variant: '', period: null, code: 'REPORTS_RECONCILIATION_UNCOVERED' });
+  for (const reportKey of uncoveredReports(reports, checks)) report.failures.push({ reportKey, title: titleOf(reportKey), variant: '', period: null, code: 'REPORTS_RECONCILIATION_UNCOVERED' });
 
   const conferOne = async (item: AnyLibraryReport, check: ReportCheck, variant: CheckVariant, period: Period): Promise<void> => {
     if (elapsed() > deadline) {
-      report.failures.push({ reportKey: item.key, variant: variant.name, period, code: 'REPORTS_RECONCILIATION_TIME_BUDGET' });
+      report.failures.push({ reportKey: item.key, title: item.title, variant: variant.name, period, code: 'REPORTS_RECONCILIATION_TIME_BUDGET' });
       return;
     }
     // Perdeu o lease: a rodada para aqui (outra instância assumiu); não é falha do relatório.
@@ -244,7 +270,7 @@ export async function reconcileCompanyReports(runtime: ReportsReconciliationRunt
         for (const half of halves(period)) await conferOne(item, check, variant, half);
         return;
       }
-      report.failures.push({ reportKey: item.key, variant: variant.name, period, code, cause: error });
+      report.failures.push({ reportKey: item.key, title: item.title, variant: variant.name, period, code, cause: error });
     }
   };
 
@@ -286,9 +312,7 @@ export function createReportsReconciliationJob(build: (ctx: FinanceJobContext) =
         divergent: report.divergences.map((item) => item.reportKey), failures }, 'conferência dos relatórios');
       if (report.divergences.length > 0) throw new ReportsReconciliationDivergentError(report.divergences);
       if (report.failures.length > 0) {
-        // Nada pôde ser lido (banco fora): erro comum, o worker tenta de novo na próxima rodada.
-        const cause = report.failures.find((failure) => failure.cause !== undefined)?.cause;
-        if (report.checked === 0 && cause !== undefined) throw cause;
+        if (retriesSoon(report)) throw report.failures.find((failure) => failure.cause !== undefined)!.cause;
         throw new FinanceJobDegradedError('REPORTS_RECONCILIATION_INCOMPLETE',
           `Parte dos relatórios não pôde ser conferida (${[...new Set(failures.map((failure) => `${failure.report}: ${failure.code}`))].join(', ')}); a próxima tentativa é amanhã.`);
       }

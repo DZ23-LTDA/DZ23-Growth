@@ -304,7 +304,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
       expect(date).toBe(day);
       await adminCompanyScope(admin, V);
       const events = await admin.query("SELECT id FROM public.accounting_events WHERE tenant_id = $1 AND company_id = $2 AND source_domain = 'inventory' ORDER BY seq DESC LIMIT 1", [V.tenantId, V.companyId]);
-      await plant(V, 'accounting_events', 'UPDATE public.accounting_events SET occurred_on = $4::date, competence = $5 WHERE tenant_id = $1 AND company_id = $2 AND id = $3', [V.tenantId, V.companyId, events.rows[0]!.id, date, date.slice(0, 7)]);
+      await plant(V, 'accounting_events', 'UPDATE public.accounting_events SET occurred_on = $4::date, competence = $5, recorded_at = $6 WHERE tenant_id = $1 AND company_id = $2 AND id = $3', [V.tenantId, V.companyId, events.rows[0]!.id, date, date.slice(0, 7), at]);
     };
     await postAt({ kind: 'entry', productId: productV, locationId: mainV, qtyMilli: 10_000, valueCents: 10_000, origin: origin('teste') }, TODAY, late);
     await postAt({ kind: 'pos_sale', productId: productV, locationId: mainV, qtyMilli: 1_000, origin: origin() }, TODAY, late);
@@ -382,7 +382,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     }
   }, 120_000);
 
-  it('virada do dia no fuso da empresa: nenhuma divergência falsa; o relatório contado em Brasília é acusado', async () => {
+  it('virada do dia no fuso da empresa: nenhuma divergência falsa; o relatório que conta a venda de amanhã é acusado', async () => {
     const report = await conference(V);
     expect(report.failures).toEqual([]);
     expect(report.divergences).toEqual([]);
@@ -390,14 +390,52 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     expect(await raw(V, 'vendas')).toMatchObject({ faturamentoPdvCents: 11_100, vendasPdv: 1 });
     expect(await raw(V, 'cmv')).toMatchObject({ cmvCents: 1_000 });
     expect(await raw(V, 'compras')).toMatchObject({ entradasCents: 50_000, devolvidoCents: 0 });
-    // Contraprova: o mesmo relatório de vendas com o dia de Brasília (como era antes da FUSO-EMPRESA).
+    // Contraprova: um relatório de vendas que conta também a venda de amanhã é acusado. FIX-F6-RISCO: o dia da venda do caixa é o gravado
+    // nela, então rodar o relatório com o fuso de Brasília já não muda o dia (a linha de baixo prova) e a contraprova passou a errar o período.
     const sales = CHECKED_REPORTS.find((item) => item.key === 'vendas')!;
     const inBrasilia = { ...sales, async run(ctx, filters) {
       return { ...(await sales.run({ ...ctx, timeZone: SAO_PAULO }, filters)), timeZone: ctx.timeZone };
     } } satisfies (typeof REPORTS_LIBRARY)[number];
-    const wrongDay = await conference(V, { reports: [inBrasilia] });
+    const otherZone = await conference(V, { reports: [inBrasilia] });
+    expect([otherZone.failures, otherZone.divergences]).toEqual([[], []]);
+    const withTomorrow = { ...sales, async run(ctx, filters) {
+      return { ...(await sales.run(ctx, { ...filters, period: { ...filters.period, to: TOMORROW } })), period: filters.period };
+    } } satisfies (typeof REPORTS_LIBRARY)[number];
+    const wrongDay = await conference(V, { reports: [withTomorrow] });
     expect(wrongDay.failures).toEqual([]);
-    expect(new Set(divergent(wrongDay))).toEqual(new Set(ZONE === SAO_PAULO ? [] : ['vendas']));
+    expect(new Set(divergent(wrongDay))).toEqual(new Set(['vendas']));
+  }, 120_000);
+
+  it('FIX-F6-W6: compra confirmada no instante da meia-noite (o recebimento com a hora da API, o movimento com a do banco) não vira divergência falsa', async () => {
+    const midnight = zonedInstant(TOMORROW, 0, ZONE);
+    const late = zonedInstant(TODAY, 23 * 60 + 30, ZONE);
+    const at = async (confirmed: Date, moved: Date) => {
+      await plant(V, 'purchase_receipts', 'UPDATE public.purchase_receipts SET confirmed_at = $3 WHERE tenant_id = $1 AND company_id = $2', [V.tenantId, V.companyId, confirmed]);
+      await plant(V, 'inventory_stock_movements', "UPDATE public.inventory_stock_movements SET created_at = $3 WHERE tenant_id = $1 AND company_id = $2 AND movement_type = 'purchase_receipt'", [V.tenantId, V.companyId, moved]);
+    };
+    await at(new Date(midnight.getTime() - 200), new Date(midnight.getTime() + 200));
+    try {
+      expect(await raw(V, 'compras')).toMatchObject({ entradasCents: 50_000, devolvidoCents: 0 });
+      expect((await conference(V)).divergences).toEqual([]);
+      // Movimento longe do documento continua sendo diferença de verdade.
+      await at(late, new Date(midnight.getTime() + 3 * 86_400_000));
+      expect(divergent(await conference(V))).toContain('compras');
+    } finally {
+      await at(late, late);
+    }
+  }, 120_000);
+
+  it('FIX-F6-W6: a empresa troca de fuso: o fato gravado com o dia do fuso antigo não vira divergência falsa no CMV', async () => {
+    const setZone = async (zone: string) => { await adminCompanyScope(admin, V); await admin.query('UPDATE public.companies SET timezone = $2 WHERE id::text = $1', [V.companyId, zone]); };
+    // 23:30 no fuso antigo já é o dia seguinte em Noronha: o movimento e o evento têm de sair juntos do período.
+    await setZone('America/Noronha');
+    try {
+      const report = await conference(V);
+      expect(report.failures).toEqual([]);
+      expect(report.divergences).toEqual([]);
+    } finally {
+      await setZone(ZONE);
+    }
   }, 120_000);
 
   it('divergência plantada no CMV: acusa 100 centavos, degrada a saúde só da A, a B segue, e nada é corrigido', async () => {
@@ -495,7 +533,9 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     const day = (date: string, timeZone: string) => raw(M, 'vendas', 0, { from: date, to: date, timeZone });
     expect(await day('2026-12-05', 'America/Manaus')).toMatchObject({ faturamentoPdvCents: 4_321, vendasPdv: 1 });
     expect(await day('2026-12-06', 'America/Manaus')).toMatchObject({ faturamentoPdvCents: 0 });
-    expect(await day('2026-12-06', SAO_PAULO)).toMatchObject({ faturamentoPdvCents: 4_321 });
+    // FIX-F6-RISCO: o dia está gravado na venda; ler com outro fuso não o muda (antes, em São Paulo ela ia para o dia 6).
+    expect(await day('2026-12-05', SAO_PAULO)).toMatchObject({ faturamentoPdvCents: 4_321, vendasPdv: 1 });
+    expect(await day('2026-12-06', SAO_PAULO)).toMatchObject({ faturamentoPdvCents: 0 });
     // "Hoje" e os períodos seguem o fuso gravado: à 01:00 de São Paulo ainda é o dia anterior em Manaus.
     const report = await conference(M, { reports: [], checks: [] }, new Date('2026-12-06T04:00:00.000Z'));
     expect(report.businessDate).toBe('2026-12-06');

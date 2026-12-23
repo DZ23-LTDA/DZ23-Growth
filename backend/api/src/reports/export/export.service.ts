@@ -143,6 +143,9 @@ export interface ReportExportView {
   expiresAt: string | null;
 }
 
+/** FIX-F6-RISCO c: a exportação com o que a rota aceita desta pessoa agora (`download`: a mesma conferência do download). */
+export type ReportExportItemView = ReportExportView & { capabilities: { download: boolean } };
+
 export interface ReportExportServiceDeps<Tx> {
   backend: ReportExportBackend<Tx>;
   storage: ReportExportStorage;
@@ -283,7 +286,7 @@ export class ReportExportService<Tx> {
 
   /* ------------------------------ segundo plano ------------------------------ */
 
-  async requestExport(ctx: ExportContext, input: { source: ExportSourceRef; query: unknown; format: unknown; idempotencyKey?: string }): Promise<{ export: ReportExportView; replayed: boolean }> {
+  async requestExport(ctx: ExportContext, input: { source: ExportSourceRef; query: unknown; format: unknown; idempotencyKey?: string }): Promise<{ export: ReportExportItemView; replayed: boolean }> {
     const chosen = this.formatOf(input.format);
     const key = input.idempotencyKey;
     if (key !== undefined && (typeof key !== 'string' || !IDEMPOTENCY_KEY.test(key))) throw new ReportExportServiceError('REPORT_EXPORT_REQUEST_INVALID', { field: 'idempotencyKey' });
@@ -299,12 +302,12 @@ export class ReportExportService<Tx> {
       idempotencyKey: key ?? null, requestFingerprint: key === undefined ? null : fingerprint,
     });
     const repository = this.deps.backend.repository;
-    return this.deps.backend.transaction(ctx.scope, async (tx) => {
+    const saved = await this.deps.backend.transaction(ctx.scope, async (tx) => {
       const replay = async () => {
         const existing = key === undefined ? null : await repository.findByIdempotency(tx, ctx.scope, ctx.scope.actorId, key);
         if (!existing) return null;
         if (existing.requestFingerprint !== fingerprint) throw new ReportExportServiceError('REPORT_IDEMPOTENCY_CONFLICT');
-        return { export: exportViewOf(existing, now), replayed: true };
+        return { row: existing, replayed: true };
       };
       const before = await replay();
       if (before) return before;
@@ -318,8 +321,10 @@ export class ReportExportService<Tx> {
         summary: `Exportação ${chosen.toUpperCase()} pedida em segundo plano.`,
         after: this.sourceFields(row),
       }, tx);
-      return { export: exportViewOf(row, now), replayed: false };
+      return { row, replayed: false };
     });
+    // Fora da transação: conferir o acesso ao relatório personalizado abre outra leitura.
+    return { export: await this.itemOf(ctx.scope, saved.row, now), replayed: saved.replayed };
   }
 
   /**
@@ -355,19 +360,22 @@ export class ReportExportService<Tx> {
 
   /* --------------------------------- leitura --------------------------------- */
 
-  async list(ctx: ExportContext, options: { limit?: number } = {}): Promise<{ items: ReportExportView[]; timeZone: string }> {
+  async list(ctx: ExportContext, options: { limit?: number } = {}): Promise<{ items: ReportExportItemView[]; timeZone: string; capabilities: { seeAll: boolean } }> {
     this.assertView(ctx.scope);
     const all = this.seesAll(ctx.scope);
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
     const now = this.now();
     const rows = await this.deps.backend.transaction(ctx.scope, (tx) => this.deps.backend.repository.list(tx, ctx.scope,
       { limit, ...(all ? {} : { requestedBy: ctx.scope.actorId }) }));
-    return { items: rows.map((row) => exportViewOf(row, now)), timeZone: ctx.scope.timeZone };
+    const known = new Map<string, Promise<boolean>>();
+    const items: ReportExportItemView[] = [];
+    for (const row of rows) items.push(await this.itemOf(ctx.scope, row, now, known));
+    return { items, timeZone: ctx.scope.timeZone, capabilities: { seeAll: all } };
   }
 
-  async get(ctx: ExportContext, id: string): Promise<{ export: ReportExportView }> {
+  async get(ctx: ExportContext, id: string): Promise<{ export: ReportExportItemView }> {
     const row = await this.visibleRow(ctx.scope, id);
-    return { export: exportViewOf(row, this.now()) };
+    return { export: await this.itemOf(ctx.scope, row, this.now()) };
   }
 
   /** Link assinado de 5 min, depois de conferir de novo o acesso ao relatório. Grava `reports.export.downloaded`. */
@@ -508,14 +516,31 @@ export class ReportExportService<Tx> {
     }
   }
 
+  /** `known`: numa lista, o acesso a cada fonte é conferido uma vez. Falha do banco sobe: não é um "não pode". */
+  private async itemOf(scope: ReportScope, row: ReportExportRow, now: Date, known = new Map<string, Promise<boolean>>()): Promise<ReportExportItemView> {
+    const view = exportViewOf(row, now);
+    if (view.status !== 'pronto' || row.storageKey === null || !coversExportAccess(scope, row.accessScope, row.requestedBy)) return { ...view, capabilities: { download: false } };
+    const key = canonicalJson(refOf(row));
+    const allowed = known.get(key) ?? this.assertCanDownloadSource(scope, row).then(() => true, (error: unknown) => {
+      if (error instanceof AccessDeniedError) return false;
+      throw error;
+    });
+    known.set(key, allowed);
+    return { ...view, capabilities: { download: await allowed } };
+  }
+
   private async assertCanDownload(scope: ReportScope, row: ReportExportRow): Promise<void> {
+    await this.assertCanDownloadSource(scope, row);
+    // O arquivo é uma foto do acesso de quem pediu: quem vê menos hoje não o baixa.
+    if (!coversExportAccess(scope, row.accessScope, row.requestedBy)) throw new AccessDeniedError('ACCESS_SCOPE_DENIED', WIDER_FILE_MESSAGE);
+  }
+
+  private async assertCanDownloadSource(scope: ReportScope, row: ReportExportRow): Promise<void> {
     // O acesso ao relatório é conferido DE NOVO (pode ter mudado desde a exportação): sem ele, 403.
     const source = await this.resolveSource(scope, refOf(row)).catch((error: unknown) => {
       throw isMissingSource(error) ? denied('ACCESS_ACTION_DENIED') : error;
     });
     await this.assertCanExport(scope, source.report, 'baixar');
-    // O arquivo é uma foto do acesso de quem pediu: quem vê menos hoje não o baixa.
-    if (!coversExportAccess(scope, row.accessScope, row.requestedBy)) throw new AccessDeniedError('ACCESS_SCOPE_DENIED', WIDER_FILE_MESSAGE);
   }
 
   private formatOf(format: unknown): ReportExportFormat {

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -89,6 +90,7 @@ function BomsSection() {
  * por versão. O link do extrato (`?ordem=<id>`) abre a ordem pelo id.
  */
 export function ProductionTab() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canCreate = can("inventory", "create");
   const canDelete = can("inventory", "delete");
@@ -115,7 +117,7 @@ export function ProductionTab() {
 
   const costVisible = query.data?.costVisible === true;
   const columns: Array<DataTableColumn<ProductionOrder>> = [
-    { id: "data", header: "Data", cell: (row) => formatDateTimeBR(row.completedAt ?? row.createdAt) },
+    { id: "data", header: "Data", cell: (row) => formatDateTimeBR(row.completedAt ?? row.createdAt, companyZone) },
     { id: "produto", header: "Produto", cell: (row) => productName(row.productId) },
     { id: "quantidade", header: "Quantidade", className: "tabular-nums", cell: (row) => formatQty(row.qtyMilli, unitOf(row.productId)) },
     { id: "deposito", header: "Depósito", cell: (row) => locationLabel(row.locationId) },

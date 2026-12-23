@@ -19,6 +19,8 @@ export type QuoteDecision = "aprovado" | "recusado";
 /** Espelho de `PublicQuoteView` (backend/api/src/sales/quote-share.service.ts). */
 export interface PublicQuoteView {
   seller: { name: string; document?: string; email?: string; phone?: string; city?: string; state?: string };
+  /** Fuso da empresa que vende (nome IANA). */
+  timeZone?: string;
   customer: { name: string };
   quote: {
     number: number;

@@ -468,6 +468,30 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     expect(other.rows[0]!.updated_by).not.toBe('invasor');
   });
 
+  /* F6-J1: a visão de relatório salva (e não apagada) conclui a missão, só na empresa que a salvou. */
+  it('F6-J1: visão de relatório salva conta; a apagada (arquivada) não conta; a da outra empresa também não', async () => {
+    const companyV = randomUUID();
+    const companyW = randomUUID();
+    await fixtures.query(`INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $3, $4, 'Empresa F6 SINTETICO', 'active'), ($2, $3, $5, 'Empresa F6 outra SINTETICO', 'active')`,
+      [companyV, companyW, tenantId, `f6-v-${run}`, `f6-w-${run}`]);
+    await settings(companyV, { branch: 'servicos', confirmed: true });
+    await settings(companyW, { branch: 'servicos', confirmed: true });
+    const f6 = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F6' });
+    const granted = new Set<MissionId>(['primeira_visao_relatorio']);
+    const status = async (companyId: string) => statusOf(await f6.list(scope(companyId), granted), 'primeira_visao_relatorio');
+    const save = (companyId: string, archived: boolean) => withScope(companyId, (client) => client.query(
+      `INSERT INTO public.report_saved_views (tenant_id, company_id, owner_id, name, target_kind, report_key, created_by, archived_at)
+        VALUES ($1, $2, $3, $4, 'biblioteca', 'compras', $3, $5)`, [tenantId, companyId, owner, 'Compras do mês SINTETICO', archived ? new Date().toISOString() : null]));
+    expect(await status(companyV)).toBe('a_fazer');
+    await save(companyV, true);
+    expect(await status(companyV)).toBe('a_fazer');
+    await save(companyV, false);
+    expect(await status(companyV)).toBe('feita');
+    expect(await status(companyW)).toBe('a_fazer');
+    // Sem a permissão dita, a missão nem aparece, mesmo feita.
+    expect(statusOf(await f6.list(scope(companyV)), 'primeira_visao_relatorio')).toBeUndefined();
+  });
+
   /* F3-FIX11 item 1 (junção J1 da I8): os quatro fatos do financeiro no Postgres, com o papel da aplicação e RLS. */
   it('F3-FIX11: conta ativa, extrato, conciliação (desfeita e ignorada não contam) e cobrança (criando/falhou não contam)', async () => {
     const f3 = new OnboardingMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F3' });
@@ -566,7 +590,7 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     await charge(companyF, 'ativa');
     expect(await f3Status(companyF)).toEqual({ conta_bancaria: 'feita', extrato_importado: 'feita', primeiras_conciliadas: 'feita', primeira_cobranca: 'feita' });
     expect(await f3Status(companyG)).toEqual({ conta_bancaria: 'a_fazer', extrato_importado: 'a_fazer', primeiras_conciliadas: 'a_fazer', primeira_cobranca: 'a_fazer' });
-    // Na fase atual (F2) nenhuma das quatro aparece, mesmo com os fatos.
+    // Este serviço está na fase escolhida pela suíte: nenhuma das quatro aparece, mesmo com os fatos.
     expect((await service.list(scope(companyF))).missions.map((mission) => mission.id)).toEqual(expect.not.arrayContaining([...F3_IDS]));
   }, 60_000);
 });

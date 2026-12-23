@@ -228,4 +228,130 @@ describe("posService: fila offline do caixa (D6) e leitura das vendas antigas", 
     expect(connection.isOffline()).toBe(true);
     expect(await posService.offline.summary()).toMatchObject({ pending: 1, offline: true });
   });
+
+  describe("FUSO-3 (item 1 do console da JUNCAO-W6): o sinal só sai de aparelho registrado", () => {
+    const beats = () => vi.mocked(api.post).mock.calls.filter(([url]) => String(url).endsWith("/heartbeat"));
+
+    /** Respostas das leituras: a configuração do caixa e os aparelhos do terminal. */
+    const answers = (offlineSalesEnabled: boolean, devices: Array<{ deviceId: string }> = []) => vi.mocked(api.get).mockImplementation(async (url: string) =>
+      (String(url).endsWith("/settings") ? { data: { settings: { offlineSalesEnabled } } } : { data: { devices } }));
+    const registrations = () => vi.mocked(api.post).mock.calls.filter(([url]) => url === "/api/pos/v2/devices");
+
+    it("aparelho novo: não manda o sinal que o servidor recusaria com 404", async () => {
+      await rememberOpenShift();
+      answers(false);
+      await expect(posService.offline.heartbeat()).resolves.toBeNull();
+      expect(beats()).toHaveLength(0);
+    });
+
+    it("FIX-F6-FINAL (ponto 2): empresa SEM a venda offline ligada — nada é registrado e a venda sem internet continua recusada", async () => {
+      await prepareOfflineCashier();
+      answers(false);
+      await posService.offline.heartbeat();
+      expect(api.post).not.toHaveBeenCalled();
+      await expect(posService.offline.enqueue(queuedSale())).rejects.toMatchObject({ code: "POS_OFFLINE_DISABLED" });
+      expect(await posService.offline.summary()).toMatchObject({ pending: 0 });
+    });
+
+    it("FIX-F6-FINAL (ponto 2): empresa COM a venda offline ligada — o aparelho novo é registrado no primeiro sinal, com internet, e já pode vender sem ela", async () => {
+      await rememberOpenShift();
+      await posService.offline.saveCatalog([{ id: productId, name: "Produto", sku: null, gtin: null, priceCents: 2500, unit: "UN", tracksLots: false }]);
+      await expect(posService.offline.enqueue(queuedSale())).rejects.toMatchObject({ code: "POS_OFFLINE_DISABLED" });
+      answers(true);
+      vi.mocked(api.post).mockResolvedValue({ data: { offlineSalesEnabled: true } });
+      const deviceId = await posService.offline.deviceId();
+      await expect(posService.offline.heartbeat()).resolves.toEqual({ offlineSalesEnabled: true });
+      expect(registrations().map(([, body]) => body)).toEqual([{ deviceId, terminalId }]);
+      await posService.offline.heartbeat();
+      expect(registrations()).toHaveLength(1);
+      expect(beats()).toHaveLength(2);
+      await expect(posService.offline.enqueue(queuedSale())).resolves.toMatchObject({ state: "na_fila" });
+    });
+
+    it("FIX-F6-FINAL (ponto 2): o servidor recusa o registro (aparelho desativado) — o motivo chega a quem chamou e a venda offline não é liberada", async () => {
+      await rememberOpenShift();
+      answers(true);
+      vi.mocked(api.post).mockRejectedValue(new ApiError({ code: "conflict", httpStatus: 409, message: "Este aparelho foi desativado.", details: { serverCode: "POS_DEVICE_DEACTIVATED" } }));
+      await expect(posService.offline.heartbeat()).rejects.toMatchObject({ message: "Este aparelho foi desativado." });
+      await expect(posService.offline.enqueue(queuedSale())).rejects.toMatchObject({ code: "POS_OFFLINE_DISABLED" });
+    });
+
+    it("FIX-F6-FINAL (ponto 2): venda offline desligada com venda ainda na fila deste aparelho — o sinal continua saindo, para o fechamento saber", async () => {
+      await prepareOfflineCashier();
+      await posService.offline.enqueue(queuedSale());
+      const deviceId = await posService.offline.deviceId();
+      answers(false, [{ deviceId }]);
+      vi.mocked(api.post).mockResolvedValue({ data: { offlineSalesEnabled: false } });
+      await posService.offline.heartbeat();
+      expect(beats().at(-1)![1]).toMatchObject({ pendingCount: 1 });
+      expect(registrations()).toHaveLength(0);
+    });
+
+    it("aparelho que o servidor já conhece: manda, e não pergunta de novo", async () => {
+      await rememberOpenShift();
+      const deviceId = await posService.offline.deviceId();
+      answers(true, [{ deviceId }]);
+      vi.mocked(api.post).mockResolvedValue({ data: { offlineSalesEnabled: true } });
+      await posService.offline.heartbeat();
+      await posService.offline.heartbeat();
+      expect(beats()).toHaveLength(2);
+      expect(api.get).toHaveBeenCalledTimes(1);
+    });
+
+    it("não deu para perguntar (sem acesso à lista): manda o sinal como antes, para o fechamento saber das pendências", async () => {
+      await rememberOpenShift();
+      vi.mocked(api.get).mockRejectedValue(new ApiError({ code: "forbidden", httpStatus: 403, message: "Sem acesso" }));
+      vi.mocked(api.post).mockResolvedValue({ data: { offlineSalesEnabled: false } });
+      await expect(posService.offline.heartbeat()).resolves.toEqual({ offlineSalesEnabled: false });
+    });
+  });
+
+  describe("FIX-F6-FINAL (ponto 1): comprovante da venda sem internet", () => {
+    const header = { timeZone: "America/Manaus", terminal: "Caixa 1", company: { name: "Padaria SINTETICO", legalName: null, unit: null, document: "11.222.333/0001-81", address: null, phone: null } };
+
+    it("usa o cabeçalho guardado com internet e os dados da fila, no terminal e turno da venda; sem cabeçalho avisa em vez de inventar", async () => {
+      await prepareOfflineCashier();
+      const sale = await posService.offline.enqueue({ ...queuedSale(), payments: [{ method: "dinheiro", amountCents: 3000 }], changeCents: 500, observations: "CPF 529.982.247-25" });
+      await expect(posService.offline.deviceReceipt(sale.clientSaleId)).rejects.toMatchObject({ code: "POS_RECEIPT_HEADER_UNKNOWN" });
+      vi.mocked(api.get).mockResolvedValue({ data: { header } });
+      await posService.offline.rememberReceiptHeader(terminalId);
+      expect(vi.mocked(api.get).mock.calls.at(-1)![0]).toBe(`/api/pos/v2/terminals/${terminalId}/receipt-header`);
+      const receipt = await posService.offline.deviceReceipt(sale.clientSaleId);
+      expect(receipt).toMatchObject({
+        ...header, pendingSend: true, soldAt: sale.soldAt, operator: "Caixa 1", totalCents: 2500, subtotalCents: 2500, discountCents: 0, changeCents: 500, prints: 0, client: null,
+        items: [{ name: "Produto", qtyMilli: 1000, unitPriceCents: 2500, totalCents: 2500 }], payments: [{ method: "dinheiro", amountCents: 3000 }],
+      });
+      expect(JSON.stringify(receipt)).not.toContain("529.982.247-25");
+      expect(await posService.offline.deviceReceipt("nao-existe")).toBeNull();
+    });
+
+    it("conta as vias no aparelho e manda cada uma para a trilha uma vez, depois que a venda é aceita, com a hora em que saiu", async () => {
+      await prepareOfflineCashier();
+      const sale = await posService.offline.enqueue(queuedSale());
+      const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+      expect(await posService.offline.registerDevicePrint(sale.clientSaleId, first, "80mm")).toBe(1);
+      expect(await posService.offline.registerDevicePrint(sale.clientSaleId, first, "80mm")).toBe(1);
+      expect(await posService.offline.registerDevicePrint(sale.clientSaleId, second, "58mm")).toBe(2);
+      let refuse = true;
+      vi.mocked(api.post).mockImplementation(async (url: string) => {
+        if (url === "/api/pos/v2/devices") return { data: {} };
+        if (url.endsWith("/heartbeat")) return { data: { offlineSalesEnabled: true } };
+        if (url.endsWith("/receipt/prints")) {
+          if (refuse) { refuse = false; throw new ApiError({ code: "network", message: "Sem rede" }); }
+          return { data: { copy: 1 } };
+        }
+        return { data: { result: { state: "aceita", saleId: "sale-server-1", offlineSaleId: "off-1" } } };
+      });
+      const sent = () => vi.mocked(api.post).mock.calls.filter(([url]) => String(url) === "/api/pos/v2/sales/sale-server-1/receipt/prints").map(([, body]) => (body as { printId: string }).printId);
+      await posService.syncOffline();
+      expect(sent()).toEqual([first]);
+      await posService.syncOffline();
+      expect(sent()).toEqual([first, first, second]);
+      const body = vi.mocked(api.post).mock.calls.filter(([url]) => String(url).endsWith("/receipt/prints")).at(-1)![1];
+      expect(body).toEqual({ printId: second, paper: "58mm", printedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/u) });
+      await posService.syncOffline();
+      expect(sent()).toHaveLength(3);
+      expect(vi.mocked(api.post).mock.calls.filter(([url]) => String(url).endsWith("/sales"))).toHaveLength(1);
+    });
+  });
 });

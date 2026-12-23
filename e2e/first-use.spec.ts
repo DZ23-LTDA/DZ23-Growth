@@ -200,6 +200,7 @@ async function finishOnboarding(page: Page, branchTitle: string) {
   await expect(ready).toContainText(branchTitle);
   await ready.getByRole("button", { name: "Concluir e ir para o Início" }).click();
   await expect(page).toHaveURL(/\/dashboard$/u);
+  await expect(page.getByText("Empresa não identificada")).toHaveCount(0);
 }
 
 function missionsPanel(page: Page): Locator {
@@ -214,6 +215,13 @@ async function expectMissionsOf(page: Page, branch: "comercio" | "servicos" | "m
   for (const [index, title] of expected.entries()) {
     await expect(items.nth(index)).toContainText(title);
   }
+}
+
+/** Salva o cadastro novo: o formulário fecha e a ficha da pessoa abre com o nome dela (F2). */
+async function saveNewPerson(page: Page, dialog: Locator, name: string) {
+  await dialog.getByRole("button", { name: "Salvar", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("dialog", { name })).toBeVisible();
 }
 
 async function expectMissionDone(page: Page, title: string) {
@@ -260,6 +268,9 @@ test.describe("F1-J2 primeiro uso sem treinamento", () => {
       await createPasswordAndLogin(page, link, email, password);
       await trace.resume();
 
+      // JUNCAO-W7: o login já traz a empresa (antes ficava "Empresa não identificada" até recarregar).
+      await expect(page.getByText("Empresa não identificada")).toHaveCount(0);
+
       if (journey.key === "comercio") {
         await lookUpCnpj(page, CNPJ_COMERCIO);
         const suggestion = page.getByRole("region", { name: "Sugestão para a sua empresa" });
@@ -276,8 +287,7 @@ test.describe("F1-J2 primeiro uso sem treinamento", () => {
         await expect(dialog).toBeVisible();
         await dialog.getByRole("textbox", { name: /^Nome/u }).fill("Primeiro Cliente da Jornada");
         await dialog.getByRole("textbox", { name: "Telefone" }).fill("11987654321");
-        await dialog.getByRole("button", { name: "Cadastrar cliente" }).click();
-        await expect(dialog).toBeHidden();
+        await saveNewPerson(page, dialog, "Primeiro Cliente da Jornada");
 
         await page.goto("/dashboard");
         await expectMissionDone(page, MISSION_CATALOG.primeiro_cliente.title);
@@ -307,11 +317,12 @@ test.describe("F1-J2 primeiro uso sem treinamento", () => {
         // Cria o serviço pela própria missão.
         const mission = missionsPanel(page).getByRole("listitem").filter({ hasText: MISSION_CATALOG.primeiro_servico.title });
         await mission.getByRole("link", { name: MISSION_CATALOG.primeiro_servico.actionLabel }).click();
-        const dialog = page.getByRole("dialog");
+        const dialog = page.getByRole("dialog", { name: "Novo serviço" });
         await expect(dialog).toBeVisible();
         await dialog.getByRole("textbox", { name: /^Nome/u }).fill("Consultoria de implantação");
-        await dialog.getByRole("spinbutton", { name: /^Preço/u }).fill("350");
-        await dialog.getByRole("button", { name: /^(Cadastrar|Salvar)/u }).click();
+        await dialog.getByRole("textbox", { name: /^Código \(SKU\)/u }).fill("CONSULTORIA");
+        await dialog.getByRole("textbox", { name: /^Preço de venda/u }).fill("350,00");
+        await dialog.getByRole("button", { name: "Salvar", exact: true }).click();
         await expect(dialog).toBeHidden();
 
         await page.goto("/dashboard");
@@ -334,16 +345,13 @@ test.describe("F1-J2 primeiro uso sem treinamento", () => {
         const first = missionSetFor("misto").find((id) => id === "primeiro_cliente" || id === "primeiro_produto")!;
         const mission = missionsPanel(page).getByRole("listitem").filter({ hasText: MISSION_CATALOG[first].title });
         await mission.getByRole("link", { name: MISSION_CATALOG[first].actionLabel }).click();
-        const dialog = page.getByRole("dialog");
+        // No misto a primeira missão de cadastro é a do cliente; se a ordem mudar, o teste avisa.
+        expect(first).toBe("primeiro_cliente");
+        const dialog = page.getByRole("dialog", { name: "Novo cliente" });
         await expect(dialog).toBeVisible();
-        await dialog.getByRole("textbox", { name: /^Nome/u }).fill(first === "primeiro_cliente" ? "Cliente da Lanchonete" : "Coxinha");
-        if (first === "primeiro_cliente") {
-          await dialog.getByRole("textbox", { name: "Telefone" }).fill("11912345678");
-        } else {
-          await dialog.getByRole("spinbutton", { name: /^Preço/u }).fill("8");
-        }
-        await dialog.getByRole("button", { name: /^(Cadastrar|Salvar)/u }).click();
-        await expect(dialog).toBeHidden();
+        await dialog.getByRole("textbox", { name: /^Nome/u }).fill("Cliente da Lanchonete");
+        await dialog.getByRole("textbox", { name: "Telefone" }).fill("11912345678");
+        await saveNewPerson(page, dialog, "Cliente da Lanchonete");
 
         await page.goto("/dashboard");
         await expectMissionDone(page, MISSION_CATALOG[first].title);

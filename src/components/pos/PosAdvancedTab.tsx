@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,7 +42,6 @@ import { inRange } from "./history-range";
 import { downloadCsv as downloadCsvFile } from "@/lib/csv";
 
 const fmt = (n: number) => `R$ ${n.toFixed(2)}`;
-const dt = (s: string) => new Date(s).toLocaleString();
 
 export function PosAdvancedTab({
   onResumeSale,
@@ -53,6 +54,7 @@ export function PosAdvancedTab({
   /** F5-R1: turno aberto no terminal (filtro "Só o turno aberto agora" do relatório do caixa). */
   currentShiftId?: string | null;
 }) {
+  const companyZone = useCompanyZone();
   const audit = useAuditLog();
   const suspended = useSuspended();
   const quotes = useQuotes();
@@ -102,7 +104,7 @@ export function PosAdvancedTab({
                     // F5-L1: o total da venda suspensa não é somado no navegador; ao retomar, o caixa mostra a prévia do servidor.
                     return (
                       <TableRow key={s.id}>
-                        <TableCell>{dt(s.createdAt)}</TableCell>
+                        <TableCell>{formatInstant(s.createdAt, companyZone, "completo")}</TableCell>
                         <TableCell>{s.operator}</TableCell>
                         <TableCell>{s.items.length}</TableCell>
                         <TableCell className="text-right space-x-2">
@@ -193,7 +195,7 @@ export function PosAdvancedTab({
               <TableBody>
                 {commissions.map((c) => (
                   <TableRow key={c.id}>
-                    <TableCell>{dt(c.createdAt)}</TableCell>
+                    <TableCell>{formatInstant(c.createdAt, companyZone, "completo")}</TableCell>
                     <TableCell>{c.vendor}</TableCell>
                     <TableCell className="font-mono text-xs">{c.saleId.slice(0, 6)}</TableCell>
                     <TableCell>{fmt(c.base)}</TableCell>
@@ -269,7 +271,7 @@ export function PosAdvancedTab({
               <TableBody>
                 {audit.map((e) => (
                   <TableRow key={e.id}>
-                    <TableCell>{dt(e.createdAt)}</TableCell>
+                    <TableCell>{formatInstant(e.createdAt, companyZone, "completo")}</TableCell>
                     <TableCell>{e.operator}</TableCell>
                     <TableCell><Badge variant="outline">{e.action}</Badge></TableCell>
                     <TableCell className="font-mono text-xs">{e.reference ?? "—"}</TableCell>
@@ -383,6 +385,7 @@ function QuotesPanel({ sales, onConvertQuote }: { sales: Sale[]; onConvertQuote?
 }
 
 function ReturnsPanel({ sales }: { sales: Sale[] }) {
+  const companyZone = useCompanyZone();
   const returns = useReturns();
   const a = usePosAdvancedActions();
   const [open, setOpen] = useState(false);
@@ -416,7 +419,7 @@ function ReturnsPanel({ sales }: { sales: Sale[] }) {
           <TableBody>
             {returns.map((r) => (
               <TableRow key={r.id}>
-                <TableCell>{dt(r.createdAt)}</TableCell>
+                <TableCell>{formatInstant(r.createdAt, companyZone, "completo")}</TableCell>
                 <TableCell className="font-mono text-xs">{r.saleId.slice(0, 6)}</TableCell>
                 <TableCell>{r.reason}</TableCell>
                 <TableCell>{r.refundMethod}</TableCell>
@@ -445,7 +448,7 @@ function ReturnsPanel({ sales }: { sales: Sale[] }) {
                   <SelectContent>
                     {sales.slice(0, 50).map((s) => (
                       <SelectItem key={s.id} value={s.id}>
-                        {s.id.slice(0, 6)} — {fmt(s.total)} — {dt(s.createdAt)}
+                        {s.id.slice(0, 6)} — {fmt(s.total)} — {formatInstant(s.createdAt, companyZone, "completo")}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -519,6 +522,7 @@ function downloadCsv(name: string, rows: (string | number)[][]) {
 }
 
 function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) {
+  const companyZone = useCompanyZone();
   const reservationsById = useReservationsStore((s) => s.reservations);
   const reservations = useMemo(() => Object.values(reservationsById), [reservationsById]);
   // FUSO-TELAS: "até" segue o dia da empresa até a pessoa escolher; "de" é 7 dias antes dele.
@@ -547,7 +551,7 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
     const rows: (string | number)[][] = [
       ["Quando", "Operador", "Ação", "Referência", "Valor", "Detalhes"],
       ...filtered.map((e) => [
-        new Date(e.createdAt).toLocaleString(),
+        formatInstant(e.createdAt, companyZone, "completo"),
         e.operator, e.action, e.reference ?? "", e.amount ?? "", e.details ?? "",
       ]),
     ];
@@ -601,7 +605,7 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
             <TableBody>
               {filtered.map((e) => (
                 <TableRow key={e.id}>
-                  <TableCell>{dt(e.createdAt)}</TableCell>
+                  <TableCell>{formatInstant(e.createdAt, companyZone, "completo")}</TableCell>
                   <TableCell>{e.operator}</TableCell>
                   <TableCell><Badge variant="outline">{e.action}</Badge></TableCell>
                   <TableCell className="font-mono text-xs">{e.reference ?? "—"}</TableCell>
@@ -641,7 +645,7 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
                     <TableCell><Badge variant="outline">{r.kind}</Badge></TableCell>
                     <TableCell>{r.items.length}</TableCell>
                     <TableCell>{r.items.reduce((a, i) => a + i.quantity, 0)}</TableCell>
-                    <TableCell>{dt(r.createdAt)}</TableCell>
+                    <TableCell>{formatInstant(r.createdAt, companyZone, "completo")}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{r.note ?? ""}</TableCell>
                   </TableRow>
                 ))}
@@ -667,7 +671,7 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
             <TableBody>
               {sales.filter((s) => inRange(s.createdAt, from, to, day.timeZone)).map((s) => (
                 <TableRow key={s.id}>
-                  <TableCell>{dt(s.createdAt)}</TableCell>
+                  <TableCell>{formatInstant(s.createdAt, companyZone, "completo")}</TableCell>
                   <TableCell className="font-mono text-xs">{s.id}</TableCell>
                   <TableCell>{s.vendor ?? "—"}</TableCell>
                   <TableCell>{fmt(s.total)}</TableCell>

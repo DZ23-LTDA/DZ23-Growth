@@ -164,7 +164,8 @@ export interface PaymentBatchesRepository<Tx = unknown> {
   claimItem(tx: Tx, scope: FinanceScope, id: string, input: { now: Date; staleBefore: Date; provider: string; actorId: string }): Promise<ClaimedBatchItem | null>;
   /** Itens ATIVOS destas parcelas (em qualquer lote da empresa). */
   activeItemsFor(tx: Tx, scope: FinanceScope, installmentIds: readonly string[]): Promise<BatchItemRow[]>;
-  findItemByProviderPayment(tx: Tx, scope: FinanceScope, providerPaymentId: string): Promise<BatchItemRow | null>;
+  /** Sem trava: diz de que lote é o pagamento. Quem vai gravar trava o LOTE e relê o item com `lock` (ordem lote → item). */
+  findItemByProviderPayment(tx: Tx, scope: FinanceScope, providerPaymentId: string, options?: { lock?: boolean }): Promise<BatchItemRow | null>;
   /**
    * F3-FIX3 (E8): itens 'agendado' com id do parceiro cujo lote tem data de pagamento até `dueBy` (o parceiro
    * já pode ter executado): os mais antigos primeiro (por `updated_at`), no máximo `limit`.
@@ -571,11 +572,11 @@ export class DrizzlePaymentBatchesRepository implements PaymentBatchesRepository
     return rows.map(toItem);
   }
 
-  async findItemByProviderPayment(tx: DatabaseTransaction, scope: FinanceScope, providerPaymentId: string): Promise<BatchItemRow | null> {
+  async findItemByProviderPayment(tx: DatabaseTransaction, scope: FinanceScope, providerPaymentId: string, options: { lock?: boolean } = {}): Promise<BatchItemRow | null> {
     const rows = (await tx.execute(sql`
       SELECT ${ITEM_COLUMNS} FROM public.fin_payment_batch_items AS i
        WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.provider_payment_id = ${providerPaymentId}
-       LIMIT 1 FOR UPDATE
+       LIMIT 1 ${options.lock ? sql`FOR UPDATE` : sql``}
     `)).rows as ItemDbRow[];
     return rows[0] ? toItem(rows[0]) : null;
   }

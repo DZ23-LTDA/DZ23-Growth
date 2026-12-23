@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 import { LogOut } from "lucide-react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { PosAdvancedTab } from "@/components/pos/PosAdvancedTab";
@@ -181,6 +182,9 @@ function PosWorkspace() {
   const [notice, setNotice] = useState<string | null>(null);
   const [incoming, setIncoming] = useState<Incoming>(EMPTY_INCOMING);
   const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
+  /** O turno que já está guardado no aparelho: o sinal lê de lá, então só sai depois. */
+  const [storedShiftId, setStoredShiftId] = useState<string | null>(null);
+  const [deviceRefusal, setDeviceRefusal] = useState<string | null>(null);
   const startClosing = useStartClosing();
   const cancelClosing = useCancelClosing();
   const keys = useRef(createIdempotencyKeeper("turno")).current;
@@ -194,22 +198,34 @@ function PosWorkspace() {
       terminalId: shift.terminalId ?? terminal.id, shiftId: shift.id, openedAt: shift.openedAt,
       operatorUserId: shift.ownerId ?? user?.id ?? "", operatorName: shift.operator,
     }).then(
-      () => { if (alive) setDeviceNotice(null); },
+      () => { if (alive) { setDeviceNotice(null); setStoredShiftId(shift.id); } },
       // G-11: cota do aparelho, modo privado… avisa agora (a venda sem internet não acharia o turno), não na hora da venda.
       () => { if (alive) setDeviceNotice(SHIFT_NOT_SAVED); },
     );
     return () => { alive = false; };
   }, [shift, terminal, companyId, user?.id]);
 
-  // Heartbeat a cada 60 s com o caixa aberto e com internet (a guarda do fechamento lê as pendências deste aparelho).
+  // Sinal a cada 60 s com o caixa aberto e com internet (a guarda do fechamento lê as pendências deste aparelho). FIX-F6-FINAL: o primeiro,
+  // ao abrir o caixa, também registra o aparelho na empresa que vende sem internet; recusa do servidor aparece agora, não na hora da queda.
   const shiftId = shift?.id ?? null;
   useEffect(() => {
-    if (!shiftId || offline) return undefined;
-    const beat = () => void posService.offline.heartbeat().catch(() => null);
+    if (!shiftId || storedShiftId !== shiftId || offline) return undefined;
+    const beat = () => void posService.offline.heartbeat().then(() => setDeviceRefusal(null), (failure: unknown) => {
+      const info = posErrorInfo(failure);
+      if (info.serverCode?.startsWith("POS_DEVICE_")) setDeviceRefusal(info.message);
+    });
     beat();
     const timer = window.setInterval(beat, 60_000);
     return () => window.clearInterval(timer);
-  }, [shiftId, offline]);
+  }, [shiftId, storedShiftId, offline]);
+
+  // FIX-F6-FINAL: o cabeçalho do comprovante (empresa, endereço, fuso) fica no aparelho para a venda feita sem internet. Falhar aqui não
+  // atrapalha a venda: sem ele, o comprovante da venda offline espera a internet, e a tela diz isso.
+  const receiptTerminalId = shift ? (shift.terminalId ?? terminal?.id ?? null) : null;
+  useEffect(() => {
+    if (!receiptTerminalId || offline) return;
+    void posService.offline.rememberReceiptHeader(receiptTerminalId).catch(() => null);
+  }, [receiptTerminalId, offline]);
 
   // Ao reconectar, a fila do aparelho é enviada (uma por vez, em ordem de soldAt — D6).
   const wasOffline = useRef(offline);
@@ -281,6 +297,7 @@ function PosWorkspace() {
         />
       ) : null}
       {notice ? <p role="alert" className="text-sm text-destructive">{notice}</p> : null}
+      {deviceRefusal ? <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{`Este aparelho não vende sem internet: ${deviceRefusal}`}</p> : null}
       {deviceNotice ? <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{deviceNotice}</p> : null}
 
       <Tabs value={activeTab} onValueChange={setTab}>
@@ -443,13 +460,14 @@ function SaleTab(props: {
 function LastShiftCard({ detail, canApprove, offline, onReopen, onAccept, onHistory }: {
   detail: ShiftDetail; canApprove: boolean; offline: boolean; onReopen: () => void; onAccept: () => void; onHistory: () => void;
 }) {
+  const companyZone = useCompanyZone();
   const { shift, closing } = detail;
   const canReopen = canApprove && detail.reopenPreviewHash !== null;
   const canAccept = canApprove && shift.status === "divergente" && !detail.divergenceAccepted && detail.acceptDivergencePreviewHash !== null;
   return (
     <section aria-label="Último turno deste caixa" className="space-y-2 rounded-lg border p-3 text-sm">
       <h2 className="text-base font-semibold">Último turno deste caixa</h2>
-      <p>{`${shift.operator} · ${SHIFT_STATUS_LABEL[shift.status]} · fechado em ${formatDateTimeBR(shift.closedAt)}`}</p>
+      <p>{`${shift.operator} · ${SHIFT_STATUS_LABEL[shift.status]} · fechado em ${formatDateTimeBR(shift.closedAt, companyZone)}`}</p>
       {closing ? (
         <ul aria-label="Fechamento vigente" className="space-y-1 text-xs">
           {closing.lines.map((line) => (

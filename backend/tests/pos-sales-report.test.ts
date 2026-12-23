@@ -29,7 +29,7 @@ const BETO = 'u-beto';
 
 function sale(id: string, extra: Partial<PosReportSaleRow> = {}): PosReportSaleRow {
   return {
-    id, createdAt: '2026-12-18T13:00:00.000Z', status: 'concluida', ownerId: ANA, operator: 'Ana SINTETICO', vendor: null, clientId: null,
+    id, createdAt: '2026-12-18T13:00:00.000Z', businessDate: '2026-12-18', status: 'concluida', ownerId: ANA, operator: 'Ana SINTETICO', vendor: null, clientId: null,
     terminalId: 'term-1', terminalName: 'Caixa 1 SINTETICO', shiftId: 'turno-1', totalCents: 0, discountCents: 0, changeCents: 0, ...extra,
   };
 }
@@ -266,11 +266,11 @@ describe('F5-R1: SQL do leitor do relatório do caixa', () => {
   }
   const base: PosSalesReportReadQuery = { from: '2026-12-01', to: '2026-12-19', timeZone: 'America/Sao_Paulo', ownerId: null, visibleOwnerId: null, shiftId: null, terminalId: null, maxSales: 10 };
   const saleRow = {
-    id: 'v1', created_at: new Date('2026-12-18T13:00:00.000Z'), status: 'concluida', owner_id: ANA, operator: 'Ana', vendor: null, client_id: null,
+    id: 'v1', created_at: new Date('2026-12-18T13:00:00.000Z'), business_date: '2026-12-18', status: 'concluida', owner_id: ANA, operator: 'Ana', vendor: null, client_id: null,
     terminal_id: 'term-1', terminal_name: 'Caixa 1', shift_id: 'turno-1', total_cents: '6055', discount_cents: '100', change_cents: '945',
   };
 
-  it('conta primeiro; lê vendas, itens e pagamentos da empresa, não apagadas, no período em Brasília, em centavos e milésimos inteiros', async () => {
+  it('conta primeiro; lê vendas, itens e pagamentos da empresa, não apagadas, no período pelo dia gravado na venda, em centavos e milésimos inteiros', async () => {
     const { result, queries } = await run(SCOPE, base, [
       [{ n: '1' }],
       [saleRow],
@@ -279,7 +279,7 @@ describe('F5-R1: SQL do leitor do relatório do caixa', () => {
     ]);
     expect(result).toEqual({
       kind: 'ok',
-      sales: [{ id: 'v1', createdAt: '2026-12-18T13:00:00.000Z', status: 'concluida', ownerId: ANA, operator: 'Ana', vendor: null, clientId: null, terminalId: 'term-1', terminalName: 'Caixa 1', shiftId: 'turno-1', totalCents: 6055, discountCents: 100, changeCents: 945 }],
+      sales: [{ id: 'v1', createdAt: '2026-12-18T13:00:00.000Z', businessDate: '2026-12-18', status: 'concluida', ownerId: ANA, operator: 'Ana', vendor: null, clientId: null, terminalId: 'term-1', terminalName: 'Caixa 1', shiftId: 'turno-1', totalCents: 6055, discountCents: 100, changeCents: 945 }],
       items: [{ saleId: 'v1', productId: 'p-queijo', name: 'Queijo', qtyMilli: 1500, unitPriceCents: 3990, discountCents: 50 }],
       payments: [{ saleId: 'v1', method: 'dinheiro', amountCents: 5000 }],
     });
@@ -290,11 +290,11 @@ describe('F5-R1: SQL do leitor do relatório do caixa', () => {
     expect(text).toContain('public.pos_sale_items');
     expect(text).toContain('public.pos_sale_payments');
     expect(text).toContain('s.deleted_at IS NULL');
-    expect(text).toMatch(/s\.created_at >= \(\$\d+::date\)::timestamp AT TIME ZONE \$\d+/u);
-    expect(text).toMatch(/s\.created_at < \(\$\d+::date \+ 1\)::timestamp AT TIME ZONE \$\d+/u);
+    expect(text).toMatch(/s\.business_date BETWEEN \$\d+::date AND \$\d+::date/u);
+    expect(text).not.toMatch(/AT TIME ZONE/u);
     expect(text).toContain('total_cents');
     expect(text).not.toMatch(/\bs\.total\b|\bamount\b,/u);
-    expect(queries.flatMap((query) => query.params)).toEqual(expect.arrayContaining(['t', 'c', '2026-12-01', '2026-12-19', 'America/Sao_Paulo']));
+    expect(queries.flatMap((query) => query.params)).toEqual(expect.arrayContaining(['t', 'c', '2026-12-01', '2026-12-19']));
   });
 
   it('mais vendas que o limite: devolve too_large sem ler as linhas', async () => {

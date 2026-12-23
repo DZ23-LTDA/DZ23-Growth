@@ -19,6 +19,8 @@ export interface DraftScope {
 export interface StoredDraft<T = unknown> {
   version: 1;
   savedAt: number;
+  /** FIX-F6-FINAL: o dia da empresa a que as datas sugeridas deste rascunho pertencem (AAAA-MM-DD). Ausente nos antigos e sem fuso. */
+  day?: string;
   values: T;
 }
 
@@ -104,10 +106,10 @@ export function pickSavedFields<T>(values: T, savedFields?: readonly string[]): 
   return Object.fromEntries(Object.entries(values).filter(([key]) => allowed.has(key))) as T;
 }
 
-export function saveDraft<T>(scope: DraftScope, formKey: string, values: T, sensitiveFields: readonly string[] = [], savedFields?: readonly string[]): void {
+export function saveDraft<T>(scope: DraftScope, formKey: string, values: T, sensitiveFields: readonly string[] = [], savedFields?: readonly string[], day?: string): void {
   const store = storage();
   if (!store) return;
-  const payload: StoredDraft<T> = { version: 1, savedAt: Date.now(), values: stripNeverSavedFields(pickSavedFields(values, savedFields), sensitiveFields) };
+  const payload: StoredDraft<T> = { version: 1, savedAt: Date.now(), ...(day ? { day } : {}), values: stripNeverSavedFields(pickSavedFields(values, savedFields), sensitiveFields) };
   try {
     store.setItem(buildDraftKey(scope, formKey), JSON.stringify(payload));
   } catch {

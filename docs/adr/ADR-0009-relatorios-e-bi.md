@@ -260,7 +260,9 @@ números entre crases são centavos (`*Cents`), milésimos (`*QtyMilli`) ou pont
     mês corrente até ontem): executa cada relatório como sistema (acesso total da empresa, só leitura) e recalcula os
     totais direto da fonte bruta (`raw-totals.reader.ts`, SQL independente do leitor do relatório). Divergência → trilha
     `reports.reconciliation.divergent`, sino ao dono e saúde degradada (`FinanceJobDegradedError`, sem laço apertado);
-    sem divergência → `reports.reconciliation.ok` uma vez por dia. **Nunca corrige nada.**
+    sem divergência → `reports.reconciliation.ok` uma vez por dia. Relatório que não pôde ser conferido (tempo, volume ou erro) →
+    `reports.reconciliation.incomplete` com os nomes, aviso ao dono e saúde degradada; a ordem da biblioteca roda um lugar por dia,
+    para nenhum ficar sempre de fora (FIX-F6-W6). **Nunca corrige nada.**
 - **Motivo.** Aceite do GOAL §12: "cada total reconcilia com a fonte transacional". Um envelope único deixa a tela, a
   exportação e o envio iguais e impede relatório sem conferência.
 - **Alternativa rejeitada.** Formato próprio por relatório e conferência só em alguns (como hoje: vendas × recebíveis

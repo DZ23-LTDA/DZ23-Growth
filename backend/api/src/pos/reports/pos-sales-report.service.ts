@@ -66,6 +66,8 @@ export interface PosSalesReportReadQuery {
 export interface PosReportSaleRow {
   id: string;
   createdAt: string;
+  /** Dia da venda gravado nela (AAAA-MM-DD): é por ele que o período filtra e soma. */
+  businessDate: string;
   status: 'concluida' | 'cancelada';
   /** Quem abriu o turno da venda. */
   ownerId: string | null;

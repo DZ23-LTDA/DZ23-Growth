@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { RecordHistory } from "@/components/ds/RecordHistory";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
@@ -53,6 +54,7 @@ export function TitleDetail({ documentId, onClose, onEdit }: TitleDetailProps) {
 }
 
 function DetailBody({ documentId, onEdit }: { documentId: string; onEdit: (detail: TitleDetailData) => void }) {
+  const companyZone = useCompanyZone();
   const query = useDocument(documentId);
   if (query.isPending) {
     return (
@@ -79,6 +81,7 @@ function DetailBody({ documentId, onEdit }: { documentId: string; onEdit: (detai
 }
 
 function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (detail: TitleDetailData) => void }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const doc = detail.document;
   const resource = doc.direction === "receber" ? "finance_receivables" : "finance_payables";
@@ -203,7 +206,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
                     {wasReversed ? <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium">Desfeito</span> : null}
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    {`${PAYMENT_METHOD_LABELS[settlement.method]} · ${accountName(settlement.bankAccountId)} · por ${names.nameOf({ actorId: settlement.createdBy, actorKind: "user" })} em ${formatAuditDateTime(settlement.createdAt)}`}
+                    {`${PAYMENT_METHOD_LABELS[settlement.method]} · ${accountName(settlement.bankAccountId)} · por ${names.nameOf({ actorId: settlement.createdBy, actorKind: "user" })} em ${formatAuditDateTime(settlement.createdAt, companyZone)}`}
                   </p>
                   {settlement.fineCents + settlement.interestCents > 0 || settlement.discountCents > 0 ? (
                     <p className="text-xs text-muted-foreground">
@@ -274,6 +277,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
 
 /** Cobranças e mensagens da régua de UMA parcela (só para quem pode ver cobranças). Falha aqui não derruba o detalhe. */
 function InstallmentExtras({ installmentId, number, total }: { installmentId: string; number: number; total: number }) {
+  const companyZone = useCompanyZone();
   const charges = useInstallmentCharges(installmentId, true);
   const dunning = useInstallmentDunning(installmentId, true);
   const label = total > 1 ? `parcela ${number}` : "a parcela";
@@ -294,7 +298,7 @@ function InstallmentExtras({ installmentId, number, total }: { installmentId: st
       {messages.length > 0 ? (
         <ul aria-label={`Mensagens da régua d${label === "a parcela" ? "a parcela" : `a ${label}`}`} className="space-y-0.5 text-muted-foreground">
           {messages.map((message) => (
-            <li key={message.id}>{`${message.channel} · ${message.sentAt ? `enviada em ${formatAuditDateTime(message.sentAt)}` : message.scheduledFor ? `agendada para ${formatAuditDateTime(message.scheduledFor)}` : message.status}${message.skipReason ? ` (${message.skipReason})` : ""}`}</li>
+            <li key={message.id}>{`${message.channel} · ${message.sentAt ? `enviada em ${formatAuditDateTime(message.sentAt, companyZone)}` : message.scheduledFor ? `agendada para ${formatAuditDateTime(message.scheduledFor, companyZone)}` : message.status}${message.skipReason ? ` (${message.skipReason})` : ""}`}</li>
           ))}
         </ul>
       ) : null}

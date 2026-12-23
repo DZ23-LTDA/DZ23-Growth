@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useScreenState } from "@/components/ds/useScreenState";
@@ -26,6 +27,7 @@ export interface OrdersListProps {
  * depender de ele estar nesta página.
  */
 export function OrdersList({ onOpen, onNew }: OrdersListProps) {
+  const companyZone = useCompanyZone();
   const [status, setStatusValue] = useState<OrderStatus | undefined>(undefined);
   const [pageNumber, setPageNumber] = useState(1);
   const query = useOrders({ ...(status ? { status } : {}), limit: PAGE_SIZE, offset: (pageNumber - 1) * PAGE_SIZE });
@@ -38,7 +40,7 @@ export function OrdersList({ onOpen, onNew }: OrdersListProps) {
   const columns: DataTableColumn<PurchaseOrder>[] = [
     { id: "number", header: "Pedido", cell: (order) => <span className="font-medium">{order.number}</span> },
     { id: "supplier", header: "Fornecedor", cell: (order) => nameOf(order.supplierPartyId) },
-    { id: "expected", header: "Previsão", cell: (order) => formatDateBR(order.expectedOn) },
+    { id: "expected", header: "Previsão", cell: (order) => formatDateBR(order.expectedOn, companyZone) },
     { id: "total", header: "Total", cell: (order) => formatCents(order.totalCents), className: "text-right" },
     { id: "status", header: "Situação", cell: (order) => <OrderStatusBadge status={order.status} /> },
     {

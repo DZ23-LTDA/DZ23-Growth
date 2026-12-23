@@ -5,6 +5,7 @@
  * pessoa vê ou digita. Nenhuma conta com ponto flutuante: reais viram centavos por leitura do
  * texto, não por multiplicação.
  */
+import { formatDayOrInstant, type InstantZone } from "@/lib/instante";
 import { MAX_MONEY_CENTS } from "../../../backend/shared/src/money";
 
 export const BANK_ACCOUNT_KINDS = ["corrente", "poupanca", "caixa", "cartao_credito", "aplicacao", "pagamento"] as const;
@@ -78,23 +79,15 @@ export function parseMoneyInput(text: string, options: MoneyInputOptions = {}): 
  * Datas e tempo
  * ---------------------------------------------------------------------------------------------- */
 
-const BR_DATE = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" });
-
-/** "2026-12-03" → "03/12/2026" (data pura, sem fuso); data e hora ISO → dia de Brasília. */
-export function formatDateBR(value: string | null | undefined): string {
-  if (!value) return "—";
-  const pure = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
-  if (pure) return `${pure[3]}/${pure[2]}/${pure[1]}`;
-  const time = Date.parse(value);
-  return Number.isNaN(time) ? "—" : BR_DATE.format(new Date(time));
-}
+/** "2026-12-03" → "03/12/2026" (data pura, sem fuso); data e hora ISO → dia no fuso da empresa. */
+export const formatDateBR = (value: string | null | undefined, zone: InstantZone): string => formatDayOrInstant(value, zone);
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
 /** "agora há pouco", "há 5 minutos", "há 2 horas", "há 3 dias"; passado de 30 dias vira "em dd/mm/aaaa". */
-export function timeAgo(iso: string | null | undefined, now: Date = new Date()): string {
+export function timeAgo(iso: string | null | undefined, zone: InstantZone, now: Date = new Date()): string {
   if (!iso) return "nunca";
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return "nunca";
@@ -106,7 +99,7 @@ export function timeAgo(iso: string | null | undefined, now: Date = new Date()):
   if (hours < 24) return `há ${plural(hours, "hora", "horas")}`;
   const days = Math.floor(hours / 24);
   if (days < 30) return `há ${plural(days, "dia", "dias")}`;
-  return `em ${formatDateBR(iso)}`;
+  return `em ${formatDateBR(iso, zone)}`;
 }
 
 /* ------------------------------------------------------------------------------------------------

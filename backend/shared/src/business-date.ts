@@ -148,6 +148,20 @@ export function instantOfLocalText(text: string, timeZone: string = DEFAULT_BUSI
   return Date.parse(`${date}T00:00:00.000Z`) + (minutes - shift) * 60_000 + rest;
 }
 
+/**
+ * FIX-F6-FINAL: o MESMO instante escrito com a hora do relógio de `timeZone` (`2026-12-09T23:30:00.000-05:00`). Quem recebe sabe o dia e a
+ * hora do lugar sem precisar saber qual fuso está configurado.
+ */
+export function instantWithOffset(instant: Date, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): string {
+  const at = validInstant(instant).getTime();
+  const local = localTimeOf(instant, timeZone);
+  const [year, month, day] = local.date.split('-').map(Number) as [number, number, number];
+  const offset = Math.round((Date.UTC(year, month - 1, day, local.hour, local.minute) - Math.floor(at / 60_000) * 60_000) / 60_000);
+  const two = (value: number) => String(value).padStart(2, '0');
+  const size = Math.abs(offset);
+  return `${new Date(at + offset * 60_000).toISOString().slice(0, -1)}${offset < 0 ? '-' : '+'}${two(Math.floor(size / 60))}:${two(size % 60)}`;
+}
+
 /** Milissegundos de `now` até a próxima meia-noite do relógio da empresa (sempre ≥ 1). */
 export function msUntilNextBusinessDay(now: Date, timeZone: string = DEFAULT_BUSINESS_TIME_ZONE): number {
   const today = businessDateOf(now, timeZone);

@@ -2,6 +2,7 @@ import { useId, useMemo, type ReactNode } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, Info } from "lucide-react";
 import { Link } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { CURRENT_PHASE, type Phase } from "@/app/modules/types";
 import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { MetricValue } from "@/components/ds/MetricValue";
@@ -98,6 +99,7 @@ const plural = (count: number, one: string, many: string) => (count === 1 ? one 
 type Query<T> = { isPending: boolean; isError: boolean; error: unknown; data: T | undefined; refetch: () => unknown };
 
 function BalanceCard({ query, canCreateAccount }: { query: Query<BalancesResult>; canCreateAccount: boolean }) {
+  const companyZone = useCompanyZone();
   const data = query.data;
   const empty = data !== undefined && data.accounts.length === 0;
   let body: ReactNode;
@@ -116,7 +118,7 @@ function BalanceCard({ query, canCreateAccount }: { query: Query<BalancesResult>
       <>
         <MetricValue status="ok" value={data.totalCents / 100} format="brl" source={FINANCE_ANSWERS.saldo_hoje.source} />
         <p className="text-xs text-muted-foreground">
-          {asOf ? `Até hoje, ${formatDateBR(asOf)} · ` : ""}soma de {data.accounts.length} {plural(data.accounts.length, "conta", "contas")}
+          {asOf ? `Até hoje, ${formatDateBR(asOf, companyZone)} · ` : ""}soma de {data.accounts.length} {plural(data.accounts.length, "conta", "contas")}
         </p>
         {data.totalCents < 0 ? <p className="text-sm font-medium">No vermelho: a soma das contas está negativa.</p> : null}
         {data.partial ? <PartialNote>Você vê só parte das contas</PartialNote> : null}

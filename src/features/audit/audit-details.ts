@@ -1,3 +1,4 @@
+import type { InstantZone } from "@/lib/instante";
 import { describeChange, fieldLabel, historySentence, type AuditChanges } from "@/features/audit/audit-format";
 
 /**
@@ -19,26 +20,27 @@ function isPersonalPair([before, after]: [unknown, unknown]): boolean {
  * Uma linha por campo alterado; dado pessoal vira "E-mail alterado (dado pessoal, …)". Dentro da
  * frase "Ana alterou …" (`inSentence`), sai sem o "alterado" repetido.
  */
-export function describeAuditChanges(changes: AuditChanges | null | undefined, options: { inSentence?: boolean } = {}): string[] {
+export function describeAuditChanges(changes: AuditChanges | null | undefined, zone: InstantZone, options: { inSentence?: boolean } = {}): string[] {
   if (!changes) return [];
   const personalSuffix = options.inSentence ? "" : " alterado";
   return Object.entries(changes).map(([key, pair]) => (isPersonalPair(pair)
     ? `${fieldLabel(key)}${personalSuffix} (dado pessoal, o valor não fica na auditoria)`
-    : describeChange(key, pair)));
+    : describeChange(key, pair, zone)));
 }
 
 /** Frase do histórico do registro, com dado pessoal e evento restrito tratados. */
 export function recordHistorySentence(
   event: { action: string; summary: string; changes: AuditChanges | null; restricted?: boolean },
   who: string,
+  zone: InstantZone,
 ): string {
   if (event.restricted) {
     const verb = event.action === "record.create" ? "criou" : event.action === "record.delete" ? "excluiu" : "alterou";
     return `${who} ${verb} o registro (detalhes restritos ao seu perfil)`;
   }
   if (event.action === "record.update") {
-    const lines = describeAuditChanges(event.changes, { inSentence: true });
+    const lines = describeAuditChanges(event.changes, zone, { inSentence: true });
     if (lines.length > 0) return `${who} alterou ${lines.join("; ")}`;
   }
-  return historySentence(event, who);
+  return historySentence(event, who, zone);
 }

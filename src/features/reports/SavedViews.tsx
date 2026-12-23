@@ -113,7 +113,7 @@ function SavedViewsBody() {
         <span className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${view.name}`} onClick={() => setOpened(view.id)}>Abrir</Button>
           {view.capabilities.edit ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${view.name}`} onClick={() => setEditing(view)}>Editar</Button> : null}
-          {view.capabilities.share && view.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar ${view.name} com a empresa`} onClick={() => setSharing(view)}>Compartilhar com a empresa</Button> : null}
+          {view.capabilities.share && view.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar com a empresa: ${view.name}`} onClick={() => setSharing(view)}>Compartilhar com a empresa</Button> : null}
           {view.capabilities.archive ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${view.name}`} onClick={() => setArchiving(view)}>Arquivar</Button> : null}
         </span>
       ),

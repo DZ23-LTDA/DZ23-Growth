@@ -8,7 +8,7 @@ import { TenantContext, type TenantContextValue } from "@/contexts/tenant-contex
 import { ApiError } from "@/lib/http/ApiError";
 import type { Tenant } from "@/types/tenant";
 
-import { ACCESS, makeSchedule } from "./test-utils-envios";
+import { ACCESS, makeSchedule, schedulesFor } from "./test-utils-envios";
 
 const listSchedules = vi.hoisted(() => vi.fn());
 vi.mock("./api-schedules", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api-schedules")>()), listSchedules }));
@@ -34,7 +34,7 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   vi.clearAllMocks();
   accessState.access = ACCESS.financeiro;
-  listSchedules.mockResolvedValue([SUSPENSO]);
+  listSchedules.mockResolvedValue(schedulesFor(accessState.access, [SUSPENSO]));
 });
 
 describe("useScheduleAlerts — o aviso do sino quando o envio é suspenso (REQ-F6-022)", () => {
@@ -54,10 +54,10 @@ describe("useScheduleAlerts — o aviso do sino quando o envio é suspenso (REQ-
   });
 
   it("só o envio suspenso e do próprio dono conta: ativo, pausado, aguardando e envio de outra pessoa não geram aviso", async () => {
-    listSchedules.mockResolvedValue([
+    listSchedules.mockResolvedValue(schedulesFor(accessState.access, [
       makeSchedule({ id: "i-1", status: "ativo" }), makeSchedule({ id: "i-2", status: "pausado" }), makeSchedule({ id: "i-3", status: "aguardando_autorizacao" }),
       makeSchedule({ id: "i-4", status: "encerrado" }), { ...SUSPENSO, id: "i-5", isMine: false, ownerId: "u-outro" },
-    ]);
+    ]));
     const { result } = renderHook(() => useScheduleAlerts({ enabled: true }), { wrapper });
     await waitFor(() => expect(listSchedules).toHaveBeenCalled());
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -65,7 +65,7 @@ describe("useScheduleAlerts — o aviso do sino quando o envio é suspenso (REQ-
   });
 
   it("dois envios suspensos geram dois avisos, cada um com o seu motivo", async () => {
-    listSchedules.mockResolvedValue([SUSPENSO, { ...SUSPENSO, id: "i-6", name: "DRE mensal SINTETICO", suspendedReason: "fonte_indisponivel", suspendedMessage: "O relatório deste envio foi arquivado." }]);
+    listSchedules.mockResolvedValue(schedulesFor(accessState.access, [SUSPENSO, { ...SUSPENSO, id: "i-6", name: "DRE mensal SINTETICO", suspendedReason: "fonte_indisponivel", suspendedMessage: "O relatório deste envio foi arquivado." }]));
     const { result } = renderHook(() => useScheduleAlerts({ enabled: true }), { wrapper });
     await waitFor(() => expect(result.current.alerts).toHaveLength(2));
     expect(result.current.alerts.map((alert) => alert.detail)).toEqual([SUSPENSO.suspendedMessage, "O relatório deste envio foi arquivado."]);
@@ -73,7 +73,7 @@ describe("useScheduleAlerts — o aviso do sino quando o envio é suspenso (REQ-
   });
 
   it("motivo que a tela não conhece: mantém o aviso e manda abrir a lista (nunca some)", async () => {
-    listSchedules.mockResolvedValue([{ ...SUSPENSO, suspendedMessage: null, suspendedReason: "motivo_novo" }]);
+    listSchedules.mockResolvedValue(schedulesFor(accessState.access, [{ ...SUSPENSO, suspendedMessage: null, suspendedReason: "motivo_novo" }]));
     const { result } = renderHook(() => useScheduleAlerts({ enabled: true }), { wrapper });
     await waitFor(() => expect(result.current.alerts).toHaveLength(1));
     expect(result.current.alerts[0]?.detail).toBe("O envio foi suspenso pelo sistema. Abra a lista de envios para ver o motivo e autorizar de novo.");
@@ -93,7 +93,7 @@ describe("useScheduleAlerts — o aviso do sino quando o envio é suspenso (REQ-
     const { result } = renderHook(() => useScheduleAlerts({ enabled: true }), { wrapper });
     await waitFor(() => expect(result.current.failed).toEqual(["envios agendados de relatórios"]));
     expect(result.current.alerts).toEqual([]);
-    listSchedules.mockResolvedValue([SUSPENSO]);
+    listSchedules.mockResolvedValue(schedulesFor(accessState.access, [SUSPENSO]));
     result.current.refetch();
     await waitFor(() => expect(result.current.alerts).toHaveLength(1));
     expect(result.current.failed).toEqual([]);

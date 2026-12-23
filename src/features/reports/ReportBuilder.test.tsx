@@ -297,7 +297,7 @@ describe("ReportBuilder — quem vê os botões", () => {
   it("dono vê 'Compartilhar com a empresa' no que é dele; financeiro cria e edita os próprios, mas NÃO vê o botão (R-F6-01)", async () => {
     serve();
     const dono = open();
-    expect(await screen.findByRole("button", { name: `Compartilhar ${DEF.name} com a empresa` })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: `Compartilhar com a empresa: ${DEF.name}` })).toBeInTheDocument();
     dono.unmount();
 
     serve();
@@ -317,8 +317,8 @@ describe("ReportBuilder — quem vê os botões", () => {
   it("administrador vê o botão e o que é da empresa ele edita; só o que está privado oferece compartilhar", async () => {
     serve();
     open("admin", ACCESS_ADMIN);
-    expect(await screen.findByRole("button", { name: `Compartilhar ${DEF.name} com a empresa` })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: `Compartilhar ${SHARED.name} com a empresa` })).toBeNull();
+    expect(await screen.findByRole("button", { name: `Compartilhar com a empresa: ${DEF.name}` })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: `Compartilhar com a empresa: ${SHARED.name}` })).toBeNull();
     expect(screen.getByRole("button", { name: `Editar ${SHARED.name}` })).toBeInTheDocument();
   });
 
@@ -364,7 +364,7 @@ describe("ReportBuilder — quem vê os botões", () => {
     expect(await screen.findByRole("button", { name: "Novo relatório" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: `Editar ${SHARED.name}` })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: `Arquivar ${SHARED.name}` })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: `Compartilhar ${DEF.name} com a empresa` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `Compartilhar com a empresa: ${DEF.name}` })).toBeInTheDocument();
   });
 
   it("vendedora sem criar: lista o que pode abrir e nada de escrita", async () => {
@@ -400,7 +400,7 @@ describe("ReportBuilder — abrir, compartilhar, arquivar e estados", () => {
     });
     open();
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: `Compartilhar ${DEF.name} com a empresa` }));
+    await user.click(await screen.findByRole("button", { name: `Compartilhar com a empresa: ${DEF.name}` }));
     expect(await screen.findByRole("dialog", { name: "Compartilhar com a empresa" })).toBeInTheDocument();
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancelar" }));
 

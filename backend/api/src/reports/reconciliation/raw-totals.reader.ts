@@ -109,13 +109,20 @@ const count = (total: string, label: string, source: string): CheckedTotal => ({
  * Leituras brutas
  * ---------------------------------------------------------------------------------------------- */
 
-/** Compras: entradas e devoluções pela corrente de valor do razão; pedidos pelo cabeçalho. */
+/**
+ * Compras: entradas e devoluções pela corrente de valor do razão; pedidos pelo cabeçalho. O dia é o do documento de origem (FIX-F6-W6):
+ * o movimento leva a hora do banco, instantes depois, e na meia-noite os dois cairiam em dias diferentes. Movimento a mais de um dia do
+ * período fica fora: aí é diferença de verdade.
+ */
 async function purchases(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> {
   const ledger = await one(tx, sql`
     SELECT COALESCE(SUM(m.resulting_value_cents - m.previous_value_cents) FILTER (WHERE m.movement_type = 'purchase_receipt'), 0)::text AS received,
            COALESCE(SUM(m.previous_value_cents - m.resulting_value_cents) FILTER (WHERE m.movement_type = 'purchase_return'), 0)::text AS returned
       FROM public.inventory_stock_movements AS m
-     WHERE ${mine('m', query)} AND ${during('m.created_at', query)}
+      LEFT JOIN public.purchase_receipts AS r ON m.movement_type = 'purchase_receipt' AND r.tenant_id = m.tenant_id AND r.company_id = m.company_id AND r.id::text = m.origin_id
+      LEFT JOIN public.purchase_returns AS b ON m.movement_type = 'purchase_return' AND b.tenant_id = m.tenant_id AND b.company_id = m.company_id AND b.id::text = m.origin_id
+     WHERE ${mine('m', query)} AND m.created_at >= ${starts(query)} - interval '1 day' AND m.created_at < ${ends(query)} + interval '1 day'
+       AND ${during('COALESCE(r.confirmed_at, b.confirmed_at, m.created_at)', query)}
        AND m.movement_type IN ('purchase_receipt', 'purchase_return') AND m.origin_kind = m.movement_type`);
   const orders = await one(tx, sql`
     SELECT COUNT(*)::text AS issued, COALESCE(SUM(o.goods_cents), 0)::text AS goods
@@ -133,7 +140,10 @@ const COGS_OUTFLOWS = ['sale_output', 'pos_sale', 'service_order_consume'];
 const COGS_RETURNS = ['sale_reversal', 'pos_reversal', 'service_order_reversal'];
 const COGS_EVENTS = ['inventory.cogs.posted', 'inventory.service_order.consumed'];
 
-/** CMV só pelos eventos contábeis do estoque: o estorno vale quando o evento original é de CMV. Não passa pelos movimentos. */
+/**
+ * CMV só pelos eventos contábeis do estoque: o estorno vale quando o evento original é de CMV. Não passa pelos movimentos. O evento
+ * gravado noutro fuso (a empresa trocou) tem o dia do fuso antigo: nele vale o instante da gravação (FIX-F6-W6).
+ */
 async function cogsByEvents(tx: DatabaseTransaction, query: RawTotalsQuery): Promise<bigint> {
   const row = await one(tx, sql`
     SELECT COALESCE(-SUM((line.item ->> 'amountCents')::bigint), 0)::text AS cogs
@@ -141,7 +151,9 @@ async function cogsByEvents(tx: DatabaseTransaction, query: RawTotalsQuery): Pro
       LEFT JOIN public.accounting_events AS original
         ON original.tenant_id = e.tenant_id AND original.company_id = e.company_id AND original.id = e.reversal_of
      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(e.payload -> 'lines') AS line(item)
-     WHERE ${mine('e', query)} AND e.source_domain = 'inventory' AND ${onDays('e.occurred_on', query)}
+     WHERE ${mine('e', query)} AND e.source_domain = 'inventory'
+       AND e.occurred_on BETWEEN ${query.from}::date - 1 AND ${query.to}::date + 1
+       AND CASE WHEN e.timezone = ${query.timeZone} THEN ${onDays('e.occurred_on', query)} ELSE ${during('e.recorded_at', query)} END
        AND (e.event_type IN ${list(COGS_EVENTS)}
          OR (e.event_type = 'inventory.movement.reversed' AND original.event_type IN ${list(COGS_EVENTS)}))`);
   return big(row.cogs);
@@ -166,9 +178,9 @@ async function salesFacts(tx: DatabaseTransaction, query: RawTotalsQuery): Promi
            (SELECT COALESCE(SUM((s.total * 100)::bigint), 0) FROM public.sales_documents AS s WHERE ${mine('s', query)} AND s.kind = 'venda'
               AND s.status = 'confirmada' AND s.deleted_at IS NULL AND s.origin <> 'pdv' AND ${onDays('s.issue_date', query)})::text AS sales_cents,
            (SELECT COUNT(*) FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada' AND p.deleted_at IS NULL
-              AND ${during('p.created_at', query)})::text AS pos_count,
+              AND ${onDays('p.business_date', query)})::text AS pos_count,
            (SELECT COALESCE(SUM(p.total_cents), 0) FROM public.pos_sales AS p WHERE ${mine('p', query)} AND p.status <> 'cancelada'
-              AND p.deleted_at IS NULL AND ${during('p.created_at', query)})::text AS pos_cents`);
+              AND p.deleted_at IS NULL AND ${onDays('p.business_date', query)})::text AS pos_cents`);
   return { salesCents: big(row.sales_cents), salesCount: big(row.sales_count), posCents: big(row.pos_cents), posCount: big(row.pos_count) };
 }
 
@@ -426,7 +438,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     notReconciled: { ticketMedioCents: 'É o faturamento dividido pela quantidade, e os dois são conferidos aqui; o ticket médio é refeito no relatório de indicadores.' },
     ignoredLines: [{
       label: /relatório de vendas \(F2, com as vendas do PDV espelhadas/u,
-      reason: 'Compara o caixa com o espelho em Vendas, que é gravado depois e pode faltar ou cair noutro dia: venda do caixa sem espelho não é erro do relatório. O faturamento é conferido direto em pos_sales.',
+      reason: 'Compara o caixa com o espelho em Vendas, que é gravado depois e pode faltar: venda do caixa sem espelho não é erro do relatório. O faturamento é conferido direto em pos_sales.',
     }],
   },
   {

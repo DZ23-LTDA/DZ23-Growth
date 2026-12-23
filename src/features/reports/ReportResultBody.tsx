@@ -6,6 +6,7 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+import { reportTextLabel } from "../../../backend/shared/src/report-channel";
 import { extraReportTotal } from "../../../backend/shared/src/report-totals";
 
 import type { ColumnKind, MetricDefinition, ReportResult, ReportRow } from "./api";
@@ -26,6 +27,9 @@ const UNIT_TO_KIND: Readonly<Record<MetricDefinition["unit"], ColumnKind>> = { c
 
 /** Contagem cega (T-O12-03): o servidor manda `quantidade: null` e `contagemCega: true`; a célula diz o motivo, nunca traço, vazio ou zero. */
 export const BLIND_COUNT_TEXT = "Oculto (contagem cega)";
+/** Célula como a pessoa lê: o canal sai pelo nome ("PDV (caixa)"), o resto pelo tipo da coluna. */
+const cellText = (key: string, value: unknown, kind: ColumnKind): string => formatCell(typeof value === "string" && kind === "texto" ? reportTextLabel(key, value) : value, kind);
+
 function isBlindQuantity(row: ReportRow, columnKey: string): boolean {
   return columnKey === "quantidade" && row.contagemCega === true && row.quantidade === null;
 }
@@ -81,7 +85,7 @@ export function ReportResultBody({ result, catalog, loading = false, onPage, not
   const columns: DataTableColumn<{ id: string; row: ReportRow }>[] = result.columns.map((column) => ({
     id: column.key,
     header: column.label,
-    cell: ({ row }) => (isBlindQuantity(row, column.key) ? BLIND_COUNT_TEXT : formatCell(row[column.key], column.kind)),
+    cell: ({ row }) => (isBlindQuantity(row, column.key) ? BLIND_COUNT_TEXT : cellText(column.key, row[column.key], column.kind)),
     ...(NUMERIC_KINDS.includes(column.kind) ? { className: "text-right tabular-nums" } : {}),
   }));
   const paging = result.page;

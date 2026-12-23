@@ -10,6 +10,7 @@ import type { MissionId } from "../../../backend/shared/src/onboarding-missions"
  */
 export {
   COMMON_MISSIONS,
+  MISSION_ACCESS,
   MISSION_AVAILABLE_FROM,
   MISSION_IDS,
   MISSION_MODULE,
@@ -176,6 +177,13 @@ export const MISSION_CATALOG: Readonly<Record<MissionId, MissionCatalogEntry>> =
     actionLabel: "Abrir uma OS",
     path: "/dashboard/ordens-de-servico",
     query: { novo: "1" },
+  },
+  primeira_visao_relatorio: {
+    title: "Salve sua primeira visão de relatório",
+    why: "Com o período e os filtros guardados, o relatório que você mais usa abre pronto com um clique.",
+    actionLabel: "Abrir a Biblioteca",
+    path: "/dashboard/relatorios",
+    query: { aba: "biblioteca" },
   },
 };
 

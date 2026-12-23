@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { CheckCircle2, Circle, ListChecks, Pencil, Plus, Trash2 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -27,6 +28,7 @@ import {
 } from "./tasks-page.helpers";
 
 export function TasksPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Tarefas");
   const tasksQuery = useTasks();
   const { data: tasks = [], isLoading } = tasksQuery as unknown as { data: Task[]; isLoading: boolean };
@@ -199,7 +201,7 @@ export function TasksPage() {
           <div className="divide-y">
             {filtered.map((t) => {
               const meta = getTaskDisplayMeta(t);
-              const details = getTaskDetailLines(t);
+              const details = getTaskDetailLines(t, companyZone);
               return (
                 // Below sm the row stacks. It used to keep the desktop grid at
                 // every width, so on a 390px screen the title and description were

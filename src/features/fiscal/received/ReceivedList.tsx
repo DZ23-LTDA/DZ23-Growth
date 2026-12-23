@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
+import { useEstablishmentZones } from "../establishment-zone";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,7 @@ const ALERT_TONE: Record<ReceivedAlert["thresholdDays"], DeadlineTone> = { 7: "w
  * Tabela em tela larga e cartões em 390 px. Estado, prazo, contadores e o que cabe vêm do servidor; a tela só mostra.
  */
 export function ReceivedList() {
+  const zoneOf = useEstablishmentZones();
   const { can } = useAccess();
   const wide = useWideLayout();
   const [search] = useSearchParams();
@@ -257,7 +259,7 @@ export function ReceivedList() {
                   {issuerBlock(note)}
                   <p className="shrink-0 text-sm font-semibold tabular-nums">{amountText(note)}</p>
                 </div>
-                <p className="text-xs text-muted-foreground">{`${note.model === "nfe" ? "NF-e" : note.model === "cte" ? "CT-e" : "NFS-e Nacional"} · Emissão ${issuedOn(note.issuedAt)}`}</p>
+                <p className="text-xs text-muted-foreground">{`${note.model === "nfe" ? "NF-e" : note.model === "cte" ? "CT-e" : "NFS-e Nacional"} · Emissão ${issuedOn(note.issuedAt, zoneOf(note))}`}</p>
                 {situationBlock(note)}
                 {deadlineBlock(note)}
                 {actionsBlock(note)}
@@ -284,7 +286,7 @@ export function ReceivedList() {
             {items.map((note) => (
               <tr key={note.id} data-received-id={note.id}>
                 <td className="max-w-[16rem] px-3 py-2 align-top">{issuerBlock(note)}</td>
-                <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums">{issuedOn(note.issuedAt)}</td>
+                <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums">{issuedOn(note.issuedAt, zoneOf(note))}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-right align-top tabular-nums">{amountText(note)}</td>
                 <td className="px-3 py-2 align-top">{situationBlock(note)}</td>
                 <td className="px-3 py-2 align-top">{deadlineBlock(note)}</td>

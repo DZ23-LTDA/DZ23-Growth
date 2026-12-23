@@ -1,3 +1,4 @@
+import { DEFAULT_BUSINESS_TIME_ZONE } from '../companies/business-time-zone.js';
 import { DrizzleAuditTrailRepository } from './audit-trail.repository.js';
 import { DrizzleAuditTrailQueryRepository } from './audit-trail.query.js';
 import { InMemoryAuditTrailStore } from './in-memory-audit-trail.repository.js';
@@ -41,6 +42,13 @@ export class SelectingAuditTrailRepository implements AuditTrailRepository, Audi
   async list(scope: AuditTrailScope, filters: AuditTrailFilters, after: AuditTrailCursor | null, limit: number): Promise<AuditTrailListedEvent[]> {
     if (await this.connected()) return this.postgresQuery.list(scope, filters, after, limit);
     return this.fallback().list(scope, filters, after, limit);
+  }
+
+  /** FUSO-3: com banco, o fuso da empresa; sem banco (só fora de produção), o padrão do produto. */
+  async businessTimeZone(scope: AuditTrailScope): Promise<string> {
+    if (await this.connected()) return this.postgresQuery.businessTimeZone(scope);
+    this.fallback();
+    return DEFAULT_BUSINESS_TIME_ZONE;
   }
 
   private async connected(): Promise<boolean> {

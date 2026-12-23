@@ -134,12 +134,15 @@ export async function expectDialogClosed(dialog: Locator, what: string) {
 export async function openFiscalModel(page: Page, label: string) {
   await openRoute(page, FISCAL_PATH);
   const tab = page.getByRole("tab", { name: label, exact: true });
+  const more = page.getByLabel("Mais tipos");
+  // As abas dependem do ramo e chegam depois da tela: espera o modelo aparecer num dos dois lugares antes de escolher o caminho.
+  await expect.poll(async () => (await tab.count()) + (await more.locator("option").filter({ hasText: label }).count()), { message: `${label}: nem aba nem "Mais tipos"` }).toBeGreaterThan(0);
   if (await tab.count()) {
     await tab.click();
     await expect(tab).toHaveAttribute("aria-selected", "true");
     return;
   }
-  await page.getByLabel("Mais tipos").selectOption({ label });
+  await more.selectOption({ label });
 }
 
 /** Rótulos das abas e de "Mais tipos" de Notas fiscais (o que a pessoa vê). */

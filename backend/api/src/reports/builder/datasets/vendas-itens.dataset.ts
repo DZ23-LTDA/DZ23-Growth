@@ -59,7 +59,7 @@ function salesUnion(scope: DatasetScope): SQL {
       CASE WHEN ps.client_id ~ ${UUID_TEXT} THEN pg_catalog.lower(ps.client_id)::uuid END AS party_id,
       CASE WHEN ps.client_id IS NULL THEN 'Sem cliente informado' ELSE 'Cliente do caixa sem cadastro' END AS cliente_rotulo,
       NULL::uuid AS salesperson_id, COALESCE('Caixa: ' || r.operator, 'Caixa sem operador') AS vendedor_rotulo,
-      (ps.created_at AT TIME ZONE ${scope.timeZone})::date AS issue_date
+      ps.business_date AS issue_date
     FROM public.pos_sales AS ps
     LEFT JOIN public.pos_cash_registers AS r ON r.tenant_id = ps.tenant_id AND r.company_id = ps.company_id AND r.id = ps.register_id
     WHERE ${sql.join(posConditions, sql` AND `)}`;

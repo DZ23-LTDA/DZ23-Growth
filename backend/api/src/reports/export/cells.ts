@@ -9,6 +9,7 @@
  * - A proteção contra injeção de fórmula vale SÓ para texto: número negativo continua número.
  */
 
+import { reportTextLabel } from '../../../../shared/src/report-channel.js';
 import { HiddenCell } from './hidden-cells.js';
 
 export type ExportColumnKind = 'texto' | 'centavos' | 'milesimos' | 'inteiro' | 'pontos_base' | 'data' | 'dias';
@@ -175,7 +176,7 @@ export function normalizeCell(column: ExportColumn, raw: unknown, rowNumber: num
   switch (column.kind) {
     case 'texto':
       if (typeof raw !== 'string') throw cellTypeError(column, rowNumber, 'texto');
-      return { kind: 'texto', text: raw };
+      return { kind: 'texto', text: reportTextLabel(column.key, raw) };
     case 'data':
       if (typeof raw !== 'string') throw cellTypeError(column, rowNumber, 'uma data AAAA-MM-DD');
       parseBusinessDate(raw);

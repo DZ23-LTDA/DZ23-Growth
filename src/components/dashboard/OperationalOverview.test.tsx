@@ -1,15 +1,16 @@
+import { hojeLocal } from "@/lib/date-br";
 import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addDays, startOfDayIso, todayInAgenda } from "@/features/appointments/api";
+import { addDays, startOfDayIso } from "@/features/appointments/api";
 
 import { OperationalOverview } from "./OperationalOverview";
 
 /** Agendamento da agenda nova (formato da API) hoje, às `hour` em Brasília. */
 function appointmentToday(id: string, title: string, hour: number, status = "agendado"): Record<string, unknown> {
-  const startsAt = new Date(`${todayInAgenda()}T${String(hour).padStart(2, "0")}:00:00-03:00`).toISOString();
+  const startsAt = new Date(`${hojeLocal()}T${String(hour).padStart(2, "0")}:00:00-03:00`).toISOString();
   return {
     id, professionalMemberId: "membro-1", customerPartyId: null, serviceOrderId: null, businessUnitId: null, startsAt,
     endsAt: new Date(Date.parse(startsAt) + 3_600_000).toISOString(), durationMin: 60, status, type: "reuniao", title, notes: null,
@@ -167,7 +168,7 @@ describe("OperationalOverview", () => {
   });
 
   it("G-28 (F5-L1): os compromissos de hoje vêm de GET /api/appointments (dia de Brasília); o que só existe no JSON antigo não aparece", async () => {
-    const today = todayInAgenda();
+    const today = hojeLocal();
     agenda.items = [
       appointmentToday("novo-2", "Visita técnica", 15),
       appointmentToday("novo-1", "Reunião da agenda nova", 9),
@@ -187,7 +188,7 @@ describe("OperationalOverview", () => {
     const items = screen.getAllByText(/Reunião da agenda nova|Visita técnica/u).map((node) => node.textContent);
     expect(items).toEqual(["Reunião da agenda nova", "Visita técnica"]);
     expect(screen.getByText("09:00")).toBeInTheDocument();
-    expect(agenda.calls).toEqual([{ from: startOfDayIso(today), to: startOfDayIso(addDays(today, 1)) }]);
+    expect(agenda.calls).toEqual([{ from: startOfDayIso(today, "America/Sao_Paulo"), to: startOfDayIso(addDays(today, 1), "America/Sao_Paulo") }]);
   });
 
   it("G-28 (F5-L1): sem calendar.view a agenda não é pedida e o texto continua o mesmo", async () => {

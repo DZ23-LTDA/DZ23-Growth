@@ -36,7 +36,7 @@ export const INDICATORS_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     ],
     origin: {
       tables: ['sales_documents', 'pos_sales', 'inventory_stock_movements', 'inventory_locations'],
-      columns: ['sales_documents.total', 'sales_documents.issue_date', 'pos_sales.total_cents', 'pos_sales.created_at', 'inventory_stock_movements.value_cents',
+      columns: ['sales_documents.total', 'sales_documents.issue_date', 'pos_sales.total_cents', 'pos_sales.business_date', 'inventory_stock_movements.value_cents',
         'inventory_stock_movements.created_at'],
     },
     formula: '(faturamento − CMV) ÷ faturamento, em pontos-base inteiros (1 % = 100 bp) arredondados pela NBR 5891: ratioBp(faturamento − cmv, faturamento). '

@@ -5,12 +5,13 @@
  * P-E6-a: um perfil só de agenda não depende mais da permissão das ordens de serviço).
  *
  * Só HTTP e formato: quem decide horário livre, conflito e expediente é o servidor (e, no fim, o banco). A tela nunca inventa
- * um horário: ela só oferece os `slots` que o servidor devolveu. Datas aparecem no horário de Brasília.
+ * um horário: ela só oferece os `slots` que o servidor devolveu. 
+ * FUSO-3: o compromisso é um INSTANTE; a tela o escreve no fuso da EMPRESA (quem chama passa o fuso), nunca no do computador.
  */
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
-
-import { localTimeOf, zonedInstant } from "../../../backend/shared/src/business-date";
+import { dayIn, formatInstant, isoToLocalInput, localInputToIso, startOfDayIn, type InstantZone } from "@/lib/instante";
+import { FUSO_PADRAO } from "@/lib/date-br";
 
 export const APPOINTMENT_STATUSES = ["agendado", "confirmado", "concluido", "cancelado", "faltou"] as const;
 export type AppointmentStatus = (typeof APPOINTMENT_STATUSES)[number];
@@ -71,7 +72,8 @@ export interface AvailabilitySlot {
 export interface Availability {
   professionalMemberId: string;
   date: string;
-  timeZone: string;
+  /** Fuso do expediente do profissional; `null` se o servidor não disse. */
+  timeZone: string | null;
   durationMin: number;
   workingHoursConfigured: boolean;
   slots: AvailabilitySlot[];
@@ -143,17 +145,11 @@ function unwrap<T>(raw: unknown): T {
 }
 
 /* ------------------------------------------------------------------------------------------------
- * Datas no horário de Brasília
+ * Datas no fuso da empresa
  * ---------------------------------------------------------------------------------------------- */
 
-export const AGENDA_TIME_ZONE = "America/Sao_Paulo";
 const WEEKDAY_SHORT = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"] as const;
 export const WEEKDAY_NAMES = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado"] as const;
-
-/** Dia de hoje (AAAA-MM-DD) em Brasília. */
-export function todayInAgenda(now: Date = new Date()): string {
-  return localTimeOf(now, AGENDA_TIME_ZONE).date;
-}
 
 /** AAAA-MM-DD + n dias (conta de calendário, sem fuso). */
 export function addDays(date: string, days: number): string {
@@ -173,10 +169,8 @@ export function weekOf(date: string): string[] {
   return Array.from({ length: 7 }, (_, index) => addDays(sunday, index));
 }
 
-/** Começo do dia em Brasília como instante ISO. */
-export function startOfDayIso(date: string): string {
-  return zonedInstant(date, 0, AGENDA_TIME_ZONE).toISOString();
-}
+/** Meia-noite do dia, no fuso da empresa, como instante ISO (o limite do período pedido ao servidor). */
+export const startOfDayIso = startOfDayIn;
 
 /** "15/12/2026". */
 export function dateBr(date: string): string {
@@ -195,17 +189,21 @@ export function longDayLabel(date: string): string {
   return `${WEEKDAY_NAMES[weekdayOf(date)]}, ${dateBr(date)}`;
 }
 
-/** Instante → "09:00" no horário de Brasília. */
-export function timeBr(iso: string): string {
-  const local = localTimeOf(new Date(iso), AGENDA_TIME_ZONE);
-  return `${String(local.hour).padStart(2, "0")}:${String(local.minute).padStart(2, "0")}`;
-}
+/** Instante → "09:00" no fuso da empresa. */
+export const timeBr = (iso: string, zone: InstantZone): string => formatInstant(iso, zone, "hora");
 
-/** Instante → dia (AAAA-MM-DD) em Brasília. */
-export function dayOf(iso: string): string {
-  return localTimeOf(new Date(iso), AGENDA_TIME_ZONE).date;
-}
+/** Instante → dia (AAAA-MM-DD) no fuso da empresa. */
+export const dayOf = dayIn;
 
+/**
+ * A mesma faixa de horário no relógio de Brasília, só quando ela é DIFERENTE da mostrada (empresa em Noronha, Manaus, Acre…). Até a FUSO-3
+ * a agenda mostrava Brasília: a hora que a pessoa (e talvez o cliente) anotou continua na tela, com o nome dela.
+ */
+export function brasiliaRange(startsAt: string, endsAt: string, zone: InstantZone): string | null {
+  if (zone === null || timeBr(startsAt, zone) === timeBr(startsAt, FUSO_PADRAO)) return null;
+  const otherDay = dayOf(startsAt, zone) === dayOf(startsAt, FUSO_PADRAO) ? "" : ` de ${dateBr(dayOf(startsAt, FUSO_PADRAO))}`;
+  return `${timeBr(startsAt, FUSO_PADRAO)} às ${timeBr(endsAt, FUSO_PADRAO)}${otherDay}`;
+}
 /** Minuto do dia → "08:30". */
 export function minuteToTime(minute: number): string {
   return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
@@ -220,24 +218,9 @@ export function timeToMinute(text: string): number | null {
   return minute;
 }
 
-/** `datetime-local` ("2026-12-15T09:00") lido como horário de Brasília → instante ISO; `null` se inválido. */
-export function brLocalToIso(value: string): string | null {
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})$/u.exec(value.trim());
-  if (!match) return null;
-  const minute = Number(match[2]) * 60 + Number(match[3]);
-  if (Number(match[2]) > 23 || Number(match[3]) > 59) return null;
-  try {
-    return zonedInstant(match[1]!, minute, AGENDA_TIME_ZONE).toISOString();
-  } catch {
-    return null;
-  }
-}
-
-/** Instante → valor de `datetime-local` no horário de Brasília. */
-export function isoToBrLocal(iso: string): string {
-  return `${dayOf(iso)}T${timeBr(iso)}`;
-}
-
+/** `datetime-local` lido no fuso da empresa → instante ISO, e o caminho de volta (o formatador único, `src/lib/instante.ts`). */
+export const brLocalToIso = localInputToIso;
+export const isoToBrLocal = isoToLocalInput;
 /* ------------------------------------------------------------------------------------------------
  * Erros
  * ---------------------------------------------------------------------------------------------- */
@@ -281,13 +264,13 @@ export function appointmentErrorInfo(error: unknown, fallback = "Não foi possí
 
 /**
  * Conflito do servidor dito com o nome de quem já está ocupado: "Lucas Pereira já tem atendimento das 09:00 às 10:00".
- * Horário de Brasília; se o atendimento termina em outro dia, a data vai junto.
+ * Horário da empresa; se o atendimento termina em outro dia, a data vai junto.
  */
-export function conflictText(name: string, conflict: { startsAt: string; endsAt: string } | null): string {
+export function conflictText(name: string, conflict: { startsAt: string; endsAt: string } | null, zone: InstantZone): string {
   if (!conflict) return `${name} já tem atendimento neste horário.`;
-  const sameDay = dayOf(conflict.startsAt) === dayOf(conflict.endsAt);
-  const until = sameDay ? timeBr(conflict.endsAt) : `${dateBr(dayOf(conflict.endsAt))} ${timeBr(conflict.endsAt)}`;
-  return `${name} já tem atendimento das ${timeBr(conflict.startsAt)} às ${until}.`;
+  const sameDay = dayOf(conflict.startsAt, zone) === dayOf(conflict.endsAt, zone);
+  const until = sameDay ? timeBr(conflict.endsAt, zone) : `${dateBr(dayOf(conflict.endsAt, zone))} ${timeBr(conflict.endsAt, zone)}`;
+  return `${name} já tem atendimento das ${timeBr(conflict.startsAt, zone)} às ${until}.`;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -313,7 +296,7 @@ export async function getAvailability(params: { professionalMemberId: string; da
   return {
     professionalMemberId: availability?.professionalMemberId ?? params.professionalMemberId,
     date: availability?.date ?? params.date,
-    timeZone: availability?.timeZone ?? AGENDA_TIME_ZONE,
+    timeZone: availability?.timeZone ?? null,
     durationMin: availability?.durationMin ?? params.durationMin,
     workingHoursConfigured: availability?.workingHoursConfigured === true,
     slots: Array.isArray(availability?.slots) ? availability.slots : [],
@@ -345,7 +328,7 @@ export async function getWorkingHours(memberId: string): Promise<WorkingHours> {
   const hours = data?.workingHours;
   return {
     professionalMemberId: hours?.professionalMemberId ?? memberId,
-    timeZone: hours?.timeZone ?? AGENDA_TIME_ZONE,
+    timeZone: hours?.timeZone ?? "",
     configured: hours?.configured === true,
     intervals: Array.isArray(hours?.intervals) ? hours.intervals : [],
   };

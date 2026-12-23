@@ -2,7 +2,7 @@ import type { BrowserContext, Route } from "@playwright/test";
 import { PRESET_PROFILES } from "../../backend/api/src/access-control/presets";
 import { WORKSPACE_ACCESS_RESOURCE_MAP } from "../../backend/api/src/access-control/workspace-resource-map";
 import type { AccessResource } from "../../backend/shared/src/access-control";
-import type { Persona as SessionPersona } from "./seller-session";
+import { presetOf, type Persona as SessionPersona } from "./seller-session";
 
 /** Persona da sessão do e2e ou qualquer perfil pronto (ex.: atendente, que não tem sessão própria). */
 type Persona = SessionPersona | keyof typeof PRESET_PROFILES;
@@ -60,11 +60,14 @@ function businessRouteResource(pathname: string): AccessResource | null {
   if (pathname === "/api/agent-tools/registry" || pathname === "/api/agent-tool-operations" || pathname === "/api/agent-tool-limits") return "sofia";
   if (/^\/api\/agents\/[^/]+\/tools$/u.test(pathname)) return "sofia";
   if (pathname === "/api/integrations/google/calendar/events") return "calendar";
+  // F6-J1: toda rota de Relatórios exige ver Relatórios (só dono, administrador, financeiro, contador e quem só lê).
+  if (pathname.startsWith("/api/reports/")) return "reports";
   return null;
 }
 
 function grantsOf(persona: Persona, resource: AccessResource, action: "view" | "edit") {
-  return PRESET_PROFILES[persona as Exclude<Persona, "dono">].grants.filter((grant) => grant.resource === resource && grant.actions.includes(action));
+  const preset = persona === "financeiro_centro_custo" ? presetOf(persona) : persona;
+  return PRESET_PROFILES[preset].grants.filter((grant) => grant.resource === resource && grant.actions.includes(action));
 }
 
 function can(persona: Persona, resource: AccessResource, action: "view" | "edit" = "view"): boolean {

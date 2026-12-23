@@ -1,13 +1,12 @@
 /**
  * F6-F3 — envios agendados de relatórios no SERVIDOR (E1): lista, criação, edição, prévia e autorização vinculadas, pausa, retomada,
- * encerramento e entregas. Aqui só HTTP, conferência de formato, quem pode o quê (o servidor decide de novo) e os textos das
- * situações. A autorização, as próximas datas, o fuso e o motivo da suspensão chegam prontos; nada é calculado no navegador.
+ * encerramento e entregas. Aqui só HTTP, conferência de formato e os textos das situações. Quem pode o quê vem do servidor em
+ * `capabilities` (FIX-F6-RISCO). A autorização, as próximas datas, o fuso e o motivo da suspensão chegam prontos; nada é calculado no navegador.
  */
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import type { AccessAction, EffectiveAccess } from "../../../backend/shared/src/access-control";
-import { canAccess, useAccess } from "@/features/access/useAccess";
+import { useAccess } from "@/features/access/useAccess";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 import { TeamApiClient } from "@/services/team.service";
@@ -21,8 +20,12 @@ export const SCHEDULE_STATUSES: readonly ScheduleStatus[] = ["aguardando_autoriz
 export type ScheduleFrequency = "diaria" | "semanal" | "mensal";
 export type ScheduleSource = { kind: "biblioteca"; reportKey: string } | { kind: "personalizado"; definitionId: string; definitionVersion: number };
 
+/** O que a pessoa pode fazer com o envio agora, dito pelo servidor com as mesmas regras das rotas. A tela só mostra o que vier `true`. */
+export interface ScheduleCapabilities { edit: boolean; authorize: boolean; pause: boolean; resume: boolean; close: boolean }
+
 export interface ReportSchedule {
   id: string;
+  capabilities: ScheduleCapabilities;
   name: string;
   ownerId: string;
   /** O envio é de quem está logado. */
@@ -50,6 +53,8 @@ export interface ReportSchedule {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface ScheduleList { items: ReportSchedule[]; capabilities: { create: boolean } }
 
 export type DeliveryStatus = "enviada" | "pulada" | "falhou" | "incerta";
 
@@ -104,7 +109,8 @@ export const SCHEDULE_MAX_RECIPIENTS = 20;
 export const schedulesKeys = {
   list: (companyId: string) => ["reports", companyId, "schedules"] as const,
   deliveries: (companyId: string, scheduleId: string, page: number) => ["reports", companyId, "schedules", scheduleId, "deliveries", page] as const,
-  preview: (companyId: string, scheduleId: string) => ["reports", companyId, "schedules", scheduleId, "preview"] as const,
+  /** Fora do ramo `schedules`: autorizar atualiza a lista, e a prévia do envio já ativo não é pedida de novo (o servidor responde 409). */
+  preview: (companyId: string, scheduleId: string) => ["reports", companyId, "schedule-preview", scheduleId] as const,
   members: (companyId: string) => ["reports", companyId, "members"] as const,
 };
 
@@ -128,8 +134,11 @@ function isSource(value: unknown): value is ScheduleSource {
   return value.kind === "personalizado" && isText(value.definitionId) && typeof value.definitionVersion === "number";
 }
 
+const CAPABILITIES = ["edit", "authorize", "pause", "resume", "close"] as const;
+const isCapabilities = (value: unknown): value is ScheduleCapabilities => isRecord(value) && CAPABILITIES.every((action) => typeof value[action] === "boolean");
+
 export function isSchedule(value: unknown): value is ReportSchedule {
-  return isRecord(value) && isText(value.id) && isText(value.name) && isText(value.ownerId) && typeof value.isMine === "boolean" && isSource(value.source)
+  return isRecord(value) && isCapabilities(value.capabilities) && isText(value.id) && isText(value.name) && isText(value.ownerId) && typeof value.isMine === "boolean" && isSource(value.source)
     && isRecord(value.filters) && isText(value.format) && (value.frequency === "diaria" || value.frequency === "semanal" || value.frequency === "mensal")
     && isNumberOrNull(value.weekday) && isNumberOrNull(value.monthDay) && isText(value.localTime) && isText(value.timeZone)
     && isText(value.status) && (SCHEDULE_STATUSES as readonly string[]).includes(value.status) && typeof value.version === "number"
@@ -169,11 +178,12 @@ function timingOf(input: Pick<ScheduleInput, "frequency" | "weekday" | "monthDay
   return {};
 }
 
-export async function listSchedules(): Promise<ReportSchedule[]> {
+export async function listSchedules(): Promise<ScheduleList> {
   const data = unwrap(await api.get("/api/reports/schedules", QUIET));
   const items = isRecord(data) ? data.items : null;
-  if (!Array.isArray(items) || !items.every(isSchedule)) throw parseError("lista de envios agendados");
-  return items;
+  const capabilities = isRecord(data) ? data.capabilities : null;
+  if (!Array.isArray(items) || !items.every(isSchedule) || !isRecord(capabilities) || typeof capabilities.create !== "boolean") throw parseError("lista de envios agendados");
+  return { items, capabilities: { create: capabilities.create } };
 }
 
 /** Cria o envio: nasce "Aguardando autorização" e nada é enviado antes dela. A chave de repetição evita envio duplicado. */
@@ -238,38 +248,10 @@ export async function listDeliveries(id: string, page: number): Promise<Delivery
   return { items: data.items, page: data.page, pageSize: data.pageSize, total: data.total };
 }
 
-/* ------------------------------------------------------------------------------------------------
- * Quem pode o quê (o servidor decide de novo em cada rota; aqui só se esconde o que ele recusaria)
- * ---------------------------------------------------------------------------------------------- */
-
-export interface ReportsPermissions {
-  view: boolean;
-  create: boolean;
-  /** Autorizar envio: "relatórios: autorizar" SEM "só os seus" (dono e administrador, R-F6-01). */
-  authorize: boolean;
-  canEdit: (schedule: Pick<ReportSchedule, "isMine">) => boolean;
-  canOperate: (schedule: Pick<ReportSchedule, "isMine">) => boolean;
-  canClose: (schedule: Pick<ReportSchedule, "isMine">) => boolean;
-}
-
-export function reportsPermissionsOf(access: EffectiveAccess | null): ReportsPermissions {
-  const allowed = (action: AccessAction): boolean => canAccess(access, "reports", action);
-  /** Age sobre o item de qualquer dono: dono da empresa ou a ação concedida sem "só os seus". */
-  const onAnyOwner = (action: AccessAction): boolean => access !== null
-    && (access.isOwner || (allowed(action) && access.grants.some((grant) => grant.resource === "reports" && grant.actions.includes(action) && !grant.ownOnly)));
-  return {
-    view: allowed("view"),
-    create: allowed("create"),
-    authorize: onAnyOwner("approve"),
-    canEdit: (schedule) => (schedule.isMine && allowed("edit")) || onAnyOwner("edit"),
-    canOperate: (schedule) => onAnyOwner("approve") || (schedule.isMine && allowed("edit")),
-    canClose: (schedule) => (schedule.isMine && allowed("delete")) || onAnyOwner("delete"),
-  };
-}
-
-export function useReportsPermissions(): ReportsPermissions {
-  const { access } = useAccess();
-  return useMemo(() => reportsPermissionsOf(access), [access]);
+/** Quem vê relatórios abre as abas. O resto (criar, editar, autorizar, pausar, encerrar) o servidor diz em `capabilities`. */
+export function useReportsPermissions(): { view: boolean } {
+  const { can } = useAccess();
+  return { view: can("reports", "view") };
 }
 
 /** Pessoas da empresa (a mesma lista da trilha de auditoria): escolher destinatários e escrever nomes no lugar de identificadores. */
