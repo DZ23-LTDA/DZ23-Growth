@@ -188,6 +188,28 @@ describe('F3-E7: planejar e enviar', () => {
     expect(built.channels.whatsapp.sent[0]).toMatchObject({ templateName: 'cobranca_atraso', templateParams: ['Maria', expect.any(String), 'R$ 123,45', '27/11/2026', '-'] });
   });
 
+  it('F7-A3: quem não pode receber por WhatsApp segue por e-mail e SMS; a política é lida de novo logo antes do envio', async () => {
+    const seen: unknown[] = [];
+    const refused = buildDunningService({ whatsappTemplate: 'cobranca_atraso', whatsappPolicy: async (_tx, _scope, message) => { seen.push(message); return 'whatsapp_sem_consentimento'; } });
+    seedOpen(refused, PARCELA_1, '2026-11-27');
+    expect(await cycle(refused, MON_08)).toMatchObject({ planned: 3, sent: 2, failed: 0 });
+    expect([refused.channels.email.sent.length, refused.channels.sms.sent.length, refused.channels.whatsapp.sent.length]).toEqual([1, 1, 0]);
+    expect(refused.repository.messages(DUNNING_SCOPE).find((row) => row.channel === 'whatsapp')).toMatchObject({ status: 'pulada', skipReason: 'whatsapp_sem_consentimento' });
+    expect(seen).toEqual([{ partyId: PARTY_MARIA, phone: '5511987654321', template: { name: 'cobranca_atraso', language: 'pt_BR', params: ['Maria', expect.any(String), 'R$ 123,45', '27/11/2026', '-'] } }]);
+
+    let calls = 0;
+    const late = buildDunningService({ whatsappTemplate: 'cobranca_atraso', whatsappPolicy: async () => ((calls += 1) === 1 ? null : 'cliente_optou_por_nao_receber') });
+    seedOpen(late, PARCELA_1, '2026-11-27');
+    expect(await cycle(late, MON_08)).toMatchObject({ sent: 2, failed: 0 });
+    expect(late.channels.whatsapp.sent).toHaveLength(0);
+    expect(late.repository.messages(DUNNING_SCOPE).find((row) => row.channel === 'whatsapp')).toMatchObject({ status: 'pulada', skipReason: 'cliente_optou_por_nao_receber' });
+
+    const down = buildDunningService({ whatsappTemplate: 'cobranca_atraso', whatsappPolicy: async () => { throw new Error('banco fora'); } });
+    seedOpen(down, PARCELA_1, '2026-11-27');
+    await cycle(down, MON_08);
+    expect([down.channels.email.sent.length, down.channels.sms.sent.length, down.channels.whatsapp.sent.length]).toEqual([1, 1, 0]);
+  });
+
   it('WhatsApp sem modelo aprovado → pulada (nunca texto livre); canal sem provedor → pulada sem erro; sem contato → pulada', async () => {
     const built = buildDunningService({ channels: { sms: 'canal_sem_provedor' } });
     seedOpen(built, PARCELA_1, '2026-11-27');

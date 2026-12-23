@@ -29,7 +29,7 @@ export const CONSTRUTOR_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     refresh: 'tempo_real_na_consulta',
     limitations: [
       BUILDER,
-      'A venda do PDV conta uma vez, pelo caixa (pelo dia da venda em Brasília); o espelho dela em Vendas (origem pdv) fica fora.',
+      'A venda do PDV conta uma vez, pelo caixa (pelo dia da venda no fuso da empresa); o espelho dela em Vendas (origem pdv) fica fora.',
       'Quantidade de Vendas com mais de 3 casas é arredondada por item em milésimos (NBR 5891); a do caixa já tem 3 casas.',
       'Soma unidades de produtos diferentes: só faz sentido agrupada por produto.',
       'Vendas de Vendas não têm unidade de negócio; as do caixa respeitam a unidade de quem vê.',

@@ -4,12 +4,12 @@
  * (linhas, totais, comparação, conferência) vem pronto, no mesmo formato do visualizador da F1. Resposta fora do contrato vira erro
  * com "Tentar de novo", nunca um zero inventado.
  *
- * Quem pode o quê: o SERVIDOR decide (A1, R-F6-01). As funções `canShareWithCompany`, `isReadOnlyProfile` e `useBuilderAccess` só
- * escondem o botão que o servidor já recusaria; o servidor confere de novo em toda rota.
+ * Quem pode o quê: o SERVIDOR decide (A1, R-F6-01) e diz na resposta (JUNCAO-W6): cada item traz `capabilities` (editar, arquivar,
+ * compartilhar) e cada lista diz se a pessoa cria e se salva visão. A tela só mostra o botão que veio `true`; nenhuma regra de papel ou
+ * de perfil é refeita aqui. O servidor confere de novo em toda rota; um 403 mesmo assim vira texto claro em `builderErrorMessage`.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type { AccessAction, EffectiveAccess } from "../../../backend/shared/src/access-control";
 import { useAccess } from "@/features/access/useAccess";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
@@ -62,6 +62,12 @@ export interface ReportDefinitionBody {
   comparison: ComparisonMode;
 }
 
+/** O que esta pessoa pode fazer com o item AGORA, dito pelo servidor com as regras das rotas. */
+export interface ItemCapabilities { edit: boolean; archive: boolean; share: boolean }
+export interface ListCapabilities { create: boolean; saveView: boolean }
+/** Lista com o que a pessoa pode criar. */
+export interface ItemList<T> { items: T[]; capabilities: ListCapabilities }
+
 export interface DefinitionView {
   id: string;
   name: string;
@@ -75,6 +81,7 @@ export interface DefinitionView {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  capabilities: ItemCapabilities;
 }
 
 export interface DefinitionSharePreview {
@@ -109,6 +116,7 @@ export interface SavedView {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  capabilities: ItemCapabilities;
 }
 
 export interface ViewSharePreview {
@@ -162,9 +170,12 @@ function isDefinitionBody(value: unknown): value is ReportDefinitionBody {
     && Array.isArray(value.sort) && isRecord(value.period) && isComparison(value.comparison);
 }
 
+const isItemCapabilities = (value: unknown): value is ItemCapabilities => isRecord(value) && typeof value.edit === "boolean" && typeof value.archive === "boolean" && typeof value.share === "boolean";
+const isListCapabilities = (value: unknown): value is ListCapabilities => isRecord(value) && typeof value.create === "boolean" && typeof value.saveView === "boolean";
+
 function isDefinitionView(value: unknown): value is DefinitionView {
   return isRecord(value) && isText(value.id) && isText(value.name) && isText(value.dataset) && isDefinitionBody(value.definition)
-    && typeof value.version === "number" && isVisibility(value.visibility) && typeof value.isMine === "boolean" && isText(value.updatedAt);
+    && typeof value.version === "number" && isVisibility(value.visibility) && typeof value.isMine === "boolean" && isText(value.updatedAt) && isItemCapabilities(value.capabilities);
 }
 
 function isViewTarget(value: unknown): value is ViewTarget {
@@ -173,7 +184,7 @@ function isViewTarget(value: unknown): value is ViewTarget {
 
 function isSavedView(value: unknown): value is SavedView {
   return isRecord(value) && isText(value.id) && isText(value.name) && isViewTarget(value.target) && isRecord(value.filters) && isComparison(value.comparison)
-    && isVisibility(value.visibility) && typeof value.version === "number" && typeof value.isMine === "boolean" && isText(value.updatedAt);
+    && isVisibility(value.visibility) && typeof value.version === "number" && typeof value.isMine === "boolean" && isText(value.updatedAt) && isItemCapabilities(value.capabilities);
 }
 
 function isSharePreview<T extends { name: string; notice: string }>(value: unknown): value is SharePreview<T> {
@@ -184,6 +195,14 @@ function listOf<T>(data: unknown, guard: (item: unknown) => item is T, what: str
   const items = isRecord(data) ? data.items : null;
   if (!Array.isArray(items) || !items.every(guard)) throw parseError(what);
   return items;
+}
+
+/** Lista do construtor: itens e o que a pessoa pode criar. Sem `capabilities` do servidor é resposta inválida, nunca permissão chutada. */
+function itemListOf<T>(data: unknown, guard: (item: unknown) => item is T, what: string): ItemList<T> {
+  const items = listOf(data, guard, what);
+  const capabilities = isRecord(data) ? data.capabilities : null;
+  if (!isListCapabilities(capabilities)) throw parseError(what);
+  return { items, capabilities };
 }
 
 function fieldOf<T>(data: unknown, name: string, guard: (item: unknown) => item is T, what: string): T {
@@ -218,8 +237,8 @@ export async function createDefinition(input: CreateDefinitionInput): Promise<{ 
   return { definition: fieldOf(data, "definition", isDefinitionView, "relatório personalizado"), replayed: isRecord(data) && data.replayed === true };
 }
 
-export async function listDefinitions(): Promise<DefinitionView[]> {
-  return listOf(unwrap(await api.get("/api/reports/definitions", QUIET)), isDefinitionView, "relatórios personalizados");
+export async function listDefinitions(): Promise<ItemList<DefinitionView>> {
+  return itemListOf(unwrap(await api.get("/api/reports/definitions", QUIET)), isDefinitionView, "relatórios personalizados");
 }
 
 export async function getDefinition(id: string): Promise<DefinitionView> {
@@ -258,8 +277,8 @@ export async function shareDefinition(id: string, previewHash: string): Promise<
 export interface CreateViewInput { name: string; target: ViewTarget; filters: Record<string, unknown>; comparison: ComparisonMode; idempotencyKey: string }
 export interface UpdateViewInput { expectedVersion: number; name?: string; filters?: Record<string, unknown>; comparison?: ComparisonMode }
 
-export async function listViews(): Promise<SavedView[]> {
-  return listOf(unwrap(await api.get("/api/reports/views", QUIET)), isSavedView, "visões salvas");
+export async function listViews(): Promise<ItemList<SavedView>> {
+  return itemListOf(unwrap(await api.get("/api/reports/views", QUIET)), isSavedView, "visões salvas");
 }
 
 export async function createView(input: CreateViewInput): Promise<{ view: SavedView; replayed: boolean }> {
@@ -306,67 +325,50 @@ export function serverCodeOf(error: unknown): string | undefined {
 export function builderErrorMessage(error: unknown, fallback = "Não foi possível concluir agora. Tente de novo em instantes."): string {
   if (error instanceof ApiError) {
     if (error.code === "network") return "Confira a internet e tente de novo.";
+    if (error.httpStatus === 403) return forbiddenMessage(error);
     if (error.message) return error.message;
   }
   return fallback;
 }
 
-/* ------------------------------------------------------------------------------------------------
- * Quem vê os botões (espelho do servidor)
- * ---------------------------------------------------------------------------------------------- */
-
 /**
- * Perfil só-leitura: não tem nenhuma ação além de "ver", em nenhum recurso (o perfil pronto "Somente leitura", que é o do papel `viewer` da
- * empresa). Esse papel não grava nem visão privada (o servidor responde 403), então a tela não mostra botão de escrita. Vale o PERFIL que o
- * servidor mandou, não o `membership.role` do navegador: o mapeamento daquele rótulo joga "financeiro", "contador" e "vendas" em "viewer".
- * Sem acesso conhecido, fecha.
+ * 403 na gravação: a tela só mostra o botão que o servidor informou que vale (ver `useBuilderAccess`), mas o servidor confere de novo e pode
+ * recusar (permissão mudou depois de abrir a tela, item de outra pessoa...). O papel da empresa (RBAC) vem do servidor em inglês técnico, então
+ * ganha texto próprio; os outros 403 usam a mensagem do servidor e, sem ela, um texto com a próxima ação.
  */
-export function isReadOnlyProfile(access: EffectiveAccess | null): boolean {
-  if (!access) return true;
-  if (access.isOwner) return false;
-  return access.grants.every((grant) => grant.actions.every((action) => action === "view"));
+function forbiddenMessage(error: ApiError): string {
+  const code = serverCodeOf(error);
+  if (code === "AUTH_PERMISSION_DENIED") return "O seu papel na empresa não permite gravar relatórios. Peça a quem administra a empresa para liberar.";
+  if (error.message) return error.message;
+  if (code === "ACCESS_OWN_ONLY") return "Você só pode alterar os seus próprios relatórios. Peça a quem administra a empresa se precisar mexer neste.";
+  return "Você não tem permissão para fazer isso. Peça acesso a quem administra a empresa.";
 }
 
-/** Tem a ação em relatórios SEM "só os seus" (dono, administrador): é o que o servidor pede para compartilhar (R-F6-01). */
-export function actsOnAnyReportOwner(access: EffectiveAccess | null, action: AccessAction): boolean {
-  if (!access) return false;
-  if (access.isOwner) return true;
-  return access.grants.some((grant) => grant.resource === "reports" && grant.actions.includes(action) && !grant.ownOnly);
-}
-
-/** Só dono e administrador compartilham com a empresa. */
-export function canShareWithCompany(access: EffectiveAccess | null): boolean {
-  return actsOnAnyReportOwner(access, "edit");
-}
+/* ------------------------------------------------------------------------------------------------
+ * Quem vê os botões (o servidor diz)
+ * ---------------------------------------------------------------------------------------------- */
 
 export interface BuilderAccess {
   status: "loading" | "ready" | "error";
   canView: boolean;
   canCreate: boolean;
   canSaveViews: boolean;
-  canShare: boolean;
-  readOnly: boolean;
-  /** Editar ou arquivar este item? Próprio (com a ação), visão privada própria (relatórios: ver) ou qualquer um (sem "só os seus"). */
-  canTouch: (item: { isMine: boolean; visibility: ReportVisibility }, action: "edit" | "delete", kind: "definition" | "view") => boolean;
 }
 
+/**
+ * Criar relatório e salvar visão: o que a lista do servidor trouxe em `capabilities`. Carregando → "loading" (a tela não pisca botões); erro ou
+ * resposta fora do formato → fechado. Os botões de cada item seguem `item.capabilities`.
+ */
 export function useBuilderAccess(): BuilderAccess {
-  const { access, can, status } = useAccess();
-  const readOnly = isReadOnlyProfile(access);
+  const { can, status: accessStatus } = useAccess();
   const canView = can("reports", "view");
+  const companyId = useReportsCompanyId();
+  const list = useQuery({ ...definitionsQuery(companyId), enabled: accessStatus === "ready" && canView, select: (data) => data.capabilities });
   return {
-    status,
+    status: accessStatus === "ready" && canView && list.isPending ? "loading" : accessStatus,
     canView,
-    readOnly,
-    canCreate: !readOnly && can("reports", "create"),
-    canSaveViews: !readOnly && canView,
-    canShare: !readOnly && canShareWithCompany(access),
-    canTouch: (item, action, kind) => {
-      if (readOnly) return false;
-      if (item.isMine && can("reports", action)) return true;
-      if (kind === "view" && item.isMine && item.visibility === "privada" && canView) return true;
-      return actsOnAnyReportOwner(access, action);
-    },
+    canCreate: list.data?.create === true,
+    canSaveViews: list.data?.saveView === true,
   };
 }
 
@@ -450,9 +452,12 @@ export function useDatasets(enabled = true) {
   return useQuery({ queryKey: builderKeys.datasets(companyId), queryFn: listDatasets, retry: false, enabled });
 }
 
+/** A mesma leitura para a lista e para "o que posso criar" (uma chamada só, no cache). */
+const definitionsQuery = (companyId: string) => ({ queryKey: builderKeys.definitions(companyId), queryFn: listDefinitions, retry: false as const });
+
 export function useDefinitions(enabled = true) {
   const companyId = useReportsCompanyId();
-  return useQuery({ queryKey: builderKeys.definitions(companyId), queryFn: listDefinitions, retry: false, enabled });
+  return useQuery({ ...definitionsQuery(companyId), enabled, select: (data) => data.items });
 }
 
 export function useDefinitionRun(id: string | null, page: number) {
@@ -465,7 +470,7 @@ export function useDefinitionRun(id: string | null, page: number) {
 
 export function useViews(enabled = true) {
   const companyId = useReportsCompanyId();
-  return useQuery({ queryKey: builderKeys.views(companyId), queryFn: listViews, retry: false, enabled });
+  return useQuery({ queryKey: builderKeys.views(companyId), queryFn: listViews, retry: false, enabled, select: (data) => data.items });
 }
 
 export function useViewRun(id: string | null, page: number) {

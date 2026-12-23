@@ -15,6 +15,7 @@ import type {
   InboxStatus,
 } from './inbox.types.js';
 import { addBusinessMinutes } from './inbox-sla.js';
+import { plainChannelAddress } from './links/contact-match.js';
 import type { OutboundMessageEnqueuer } from '../omnichannel/omnichannel.repository.js';
 
 type ActorInput = InboxScope & { actorId: string };
@@ -34,6 +35,11 @@ export type AddMessageInput = ActorInput & {
   mentions?: InboxMention[];
   kind?: 'text' | 'audio' | 'image' | 'document';
   mediaAssetId?: string;
+  /** F7-B1: modelo aprovado; o texto da conversa é montado no servidor. */
+  template?: NonNullable<InboxMessage['template']>;
+  category?: NonNullable<InboxMessage['category']>;
+  /** F7-B1: quem começou. Ausente = resposta de quem atende. */
+  initiative?: NonNullable<InboxMessage['initiative']>;
 };
 
 export class InboxService {
@@ -434,12 +440,15 @@ export class InboxService {
     if (!input.recipient) return this.repository.createConversation(conversation, audit);
     if (!this.outbound)
       throw new InboxError('INBOX_OUTBOUND_UNAVAILABLE', 'Outbound delivery is unavailable.', 503);
-    const externalId = input.recipient.externalId.trim();
+    // FIX-F7-W1: com máscara, o mesmo número virava outro contato, sem o pedido de sair nem o histórico da pessoa.
+    const plain = (value: string) => (input.channel === 'web_chat' ? value.trim() : plainChannelAddress(value.trim()));
+    const externalId = plain(input.recipient.externalId);
     if (!externalId)
       throw new InboxError('INBOX_RECIPIENT_REQUIRED', 'A channel recipient is required.', 400);
     const recipient = {
       ...input.recipient,
       externalId,
+      ...(input.recipient.phone ? { phone: plain(input.recipient.phone) } : {}),
       displayName: input.recipient.displayName?.trim() || conversation.customerName,
     };
     return this.outbound.createOutboundConversation({
@@ -447,7 +456,7 @@ export class InboxService {
       audit,
       contactId: randomUUID(),
       recipient,
-      providerConversationId: input.providerConversationId?.trim() || externalId,
+      providerConversationId: (input.providerConversationId && plain(input.providerConversationId)) || externalId,
     });
   }
 
@@ -512,6 +521,8 @@ export class InboxService {
    * resendUncertainMessage o passa, pelo segundo argumento.
    */
   private async createMessage(input: AddMessageInput, resendOfMessageId?: string) {
+    if (input.template && (input.direction !== 'outbound' || input.mediaAssetId || (input.kind && input.kind !== 'text')))
+      throw new InboxError('INBOX_TEMPLATE_MESSAGE_INVALID', 'Modelo de mensagem só vale para envio de texto, sem anexo.', 400);
     validateScope(input);
     await this.requireConversation(input, input.conversationId);
     if (!/^[A-Za-z0-9._:-]{16,128}$/u.test(input.idempotencyKey))
@@ -521,7 +532,7 @@ export class InboxService {
         400,
       );
     const body = input.body.trim();
-    if ((!body && !input.mediaAssetId) || body.length > 10_000)
+    if ((!body && !input.mediaAssetId && !input.template) || body.length > 10_000)
       throw new InboxError(
         'INBOX_MESSAGE_INVALID',
         'Message must contain text or a stored attachment.',
@@ -538,7 +549,9 @@ export class InboxService {
     );
     if (existing) {
       if (
-        existing.body !== body ||
+        // F7-B1: o texto do modelo é montado no servidor; o que identifica o pedido é o modelo.
+        (!input.template && existing.body !== body) ||
+        JSON.stringify(templateKey(existing.template)) !== JSON.stringify(templateKey(input.template)) ||
         existing.direction !== input.direction ||
         existing.kind !== (input.kind ?? 'text') ||
         existing.mediaAssetId !== input.mediaAssetId ||
@@ -580,6 +593,11 @@ export class InboxService {
         createdAt: now,
         authorActorId: input.actorId,
         ...(resendOfMessageId ? { resendOfMessageId } : {}),
+        ...(input.direction === 'outbound' ? {
+          ...(input.initiative ? { initiative: input.initiative } : {}),
+          ...(input.template ? { template: { name: input.template.name, language: input.template.language, params: [...input.template.params] } } : {}),
+          ...(input.category ? { category: input.category } : {}),
+        } : {}),
       };
     const audit = {
         ...event(
@@ -632,6 +650,9 @@ export class InboxService {
       ...(original.kind !== 'text' && original.kind !== 'system' ? { kind: original.kind } : {}),
       ...(original.mediaAssetId ? { mediaAssetId: original.mediaAssetId } : {}),
       ...(original.mentions.length > 0 ? { mentions: original.mentions } : {}),
+      ...(original.template ? { template: original.template } : {}),
+      ...(original.category ? { category: original.category } : {}),
+      ...(original.initiative ? { initiative: original.initiative } : {}),
     }, original.id);
   }
 
@@ -690,6 +711,8 @@ export class InboxService {
     return { deleted: true, changed };
   }
 }
+
+const templateKey = (template: InboxMessage['template']) => (template ? [template.name, template.language, template.params] : null);
 
 function validateScope(scope: InboxScope) {
   if (!scope.tenantId.trim() || !scope.companyId.trim())

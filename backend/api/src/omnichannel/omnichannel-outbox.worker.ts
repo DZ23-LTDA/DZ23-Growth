@@ -34,6 +34,9 @@ export type OmnichannelOutboxConfigPause = { reasonCode: string; until: Date; co
 export const OMNICHANNEL_OUTBOX_CONFIG_PAUSE_INITIAL_MS = 30_000;
 export const OMNICHANNEL_OUTBOX_CONFIG_PAUSE_MAX_MS = 15 * 60_000;
 
+/** F7-B1: teto de faixas por processo; cada uma ocupa uma conexão com o provedor. */
+export const OMNICHANNEL_OUTBOX_MAX_LANES = 8;
+
 export class OmnichannelOutboxWorker {
   readonly metrics: OmnichannelOutboxMetrics = { claimed: 0, completed: 0, retried: 0, deadLettered: 0, leaseLost: 0, failed: 0, awaiting: 0, uncertain: 0, configErrors: 0 };
   /**
@@ -45,15 +48,20 @@ export class OmnichannelOutboxWorker {
    * voltou, e limpar ali recomeçava o backoff do zero).
    */
   pause: OmnichannelOutboxConfigPause | undefined;
+  /** F7-B1: a pausa desta rodada já foi contada (duas faixas recusadas juntas são um erro só). */
+  private pausedInRun = false;
+  private readonly lanes: number;
   private readonly pauseInitialMs: number;
   private readonly pauseMaxMs: number;
   constructor(private readonly repository: OmnichannelOutboxLeaseStore, private readonly process: (record: ChannelOutboxLease, context: OmnichannelOutboxEffectContext) => Promise<OmnichannelOutboxEffectResult>,
-    private readonly options: { workerId: string; leaseMs?: number; maxAttempts?: number; batchSize?: number; logger?: WorkerLogger; now?: () => Date; configPause?: { initialMs?: number; maxMs?: number } }) {
+    private readonly options: { workerId: string; leaseMs?: number; maxAttempts?: number; batchSize?: number; /** F7-B1: envios ao mesmo tempo (1 a 8; padrão 1). Cada faixa reclama uma linha por vez. */ lanes?: number; logger?: WorkerLogger; now?: () => Date; configPause?: { initialMs?: number; maxMs?: number } }) {
     if (!options.workerId.trim()) throw new Error('OUTBOX_WORKER_ID_REQUIRED');
     if ((options.leaseMs ?? 30_000) < 300) throw new Error('OUTBOX_LEASE_INVALID');
     // F0-B8: só o máximo que a loja de produção suporta (fixo nas funções SQL do worker dedicado).
     if (options.maxAttempts !== undefined && options.maxAttempts !== OMNICHANNEL_OUTBOX_MAX_ATTEMPTS) throw new Error('OUTBOX_MAX_ATTEMPTS_INVALID');
     if ((options.batchSize ?? 25) < 1 || (options.batchSize ?? 25) > 100) throw new Error('OUTBOX_BATCH_SIZE_INVALID');
+    this.lanes = options.lanes ?? 1;
+    if (!Number.isInteger(this.lanes) || this.lanes < 1 || this.lanes > OMNICHANNEL_OUTBOX_MAX_LANES) throw new Error('OUTBOX_LANES_INVALID');
     this.pauseInitialMs = options.configPause?.initialMs ?? OMNICHANNEL_OUTBOX_CONFIG_PAUSE_INITIAL_MS;
     this.pauseMaxMs = options.configPause?.maxMs ?? OMNICHANNEL_OUTBOX_CONFIG_PAUSE_MAX_MS;
     if (!(this.pauseInitialMs >= 1) || !(this.pauseMaxMs >= this.pauseInitialMs)) throw new Error('OUTBOX_CONFIG_PAUSE_INVALID');
@@ -71,15 +79,29 @@ export class OmnichannelOutboxWorker {
     if (pausedNow) await this.settleExhaustedWhilePaused(scope, now);
     let configError = false;
     let dispatched = false;
-    for (let index = 0; index < (this.options.batchSize ?? 25) && !configError; index++) {
-      const records = await this.repository.claimOutbox({ scope, workerId: this.options.workerId, limit: 1, leaseMs: this.options.leaseMs ?? 30_000, maxAttempts: this.options.maxAttempts ?? OMNICHANNEL_OUTBOX_MAX_ATTEMPTS,
-        now: index === 0 ? now : this.options.now?.() ?? new Date(), ...(effects ? { effects } : {}) });
-      if (!records[0]) break;
-      claimed++; this.metrics.claimed++;
-      const outcome = await this.handle(records[0]);
-      configError = outcome === 'config_error';
-      if (outcome === 'dispatched') dispatched = true;
-    }
+    let taken = 0;
+    this.pausedInRun = false;
+    /**
+     * F7-B1: as faixas dividem o mesmo lote. A ordem por conversa e o "no máximo uma vez" são do claim (só a frente da conversa,
+     * uma linha por lease), não daqui: valem com várias faixas e com vários processos.
+     */
+    const lane = async () => {
+      while (taken < (this.options.batchSize ?? 25) && !configError) {
+        const first = taken === 0;
+        taken++;
+        const records = await this.repository.claimOutbox({ scope, workerId: this.options.workerId, limit: 1, leaseMs: this.options.leaseMs ?? 30_000, maxAttempts: this.options.maxAttempts ?? OMNICHANNEL_OUTBOX_MAX_ATTEMPTS,
+          now: first ? now : this.options.now?.() ?? new Date(), ...(effects ? { effects } : {}) });
+        if (!records[0]) return;
+        claimed++; this.metrics.claimed++;
+        const outcome = await this.handle(records[0]);
+        if (outcome === 'config_error') configError = true;
+        if (outcome === 'dispatched') dispatched = true;
+      }
+    };
+    // Todas terminam antes de a rodada acabar, mesmo se uma falhar: nenhum envio fica solto.
+    const ended = await Promise.allSettled(Array.from({ length: this.lanes }, lane));
+    const broken = ended.find((result) => result.status === 'rejected');
+    if (broken) throw broken.reason;
     if (probing && !configError && dispatched && this.pause === probing) {
       this.pause = undefined;
       this.options.logger?.info?.({ event: 'omnichannel_outbox', workerId: this.options.workerId, outcome: 'resumed', reasonCode: probing.reasonCode, consecutive: probing.consecutive },
@@ -149,7 +171,8 @@ export class OmnichannelOutboxWorker {
       if (effectError.configError === true) {
         this.metrics.configErrors++;
         const at = this.options.now?.() ?? new Date();
-        const consecutive = (this.pause?.consecutive ?? 0) + 1;
+        const consecutive = this.pausedInRun && this.pause ? this.pause.consecutive : (this.pause?.consecutive ?? 0) + 1;
+        this.pausedInRun = true;
         const delayMs = Math.min(this.pauseInitialMs * 2 ** Math.min(consecutive - 1, 30), this.pauseMaxMs);
         this.pause = { reasonCode, consecutive, until: new Date(at.getTime() + delayMs) };
         const released = await this.repository.releaseClaimedOutbox?.({ scope: record, id: record.id, leaseToken: record.leaseToken, reasonCode, now: at });

@@ -1,19 +1,18 @@
-import { useState } from "react";
-
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
-import { hojeLocal } from "@/lib/date-br";
 
 import { fiscalErrorInfo } from "../api";
 import { EnvironmentTotalsNote } from "../EnvironmentTotalsNote";
 import { brl, countText } from "../format";
 import { FISCAL_PATH } from "../paths";
 import type { SupplierTotal, SupplierTotalsParams } from "./api";
-import { cnpjText, monthStartIso } from "./format";
+import { cnpjText } from "./format";
 import { useSupplierTotals } from "./hooks";
+import { useReformaPeriod } from "./useReformaPeriod";
 
 const supplierName = (item: SupplierTotal): string => item.issuerName?.trim() || "Fornecedor sem nome";
 const notesText = (count: number) => `${countText(count)} ${count === 1 ? "nota" : "notas"}`;
@@ -28,11 +27,11 @@ export function SupplierCredit() {
   const { can } = useAccess();
   const wide = useWideLayout();
   const allowed = can("fiscal_received", "view");
-  const [from, setFrom] = useState(() => monthStartIso());
-  const [to, setTo] = useState(() => hojeLocal());
+  // FUSO-TELAS: período do 1º do mês de hoje até hoje NO DIA DA EMPRESA; sem o fuso a consulta fica desligada.
+  const { from, to, setFrom, setTo, day, ready } = useReformaPeriod();
 
   const params: SupplierTotalsParams = { ...(from ? { from } : {}), ...(to ? { to } : {}) };
-  const query = useSupplierTotals(params, allowed);
+  const query = useSupplierTotals(params, allowed && ready);
   const items = query.data?.items ?? [];
   const totals = query.data?.totals;
 
@@ -61,6 +60,11 @@ export function SupplierCredit() {
   }
 
   const body = () => {
+    if (!ready) {
+      return day.state === "loading"
+        ? <ScreenState kind="loading" title="Lendo o fuso horário da empresa…" />
+        : <ScreenState kind="empty" headingLevel="h2" title="Escolha o período" description="Não consegui ler o fuso horário da empresa para sugerir o período. Preencha as duas datas acima." />;
+    }
     if (query.isPending) return <ScreenState kind="loading" title="Somando o IBS e a CBS das notas recebidas…" />;
     if (query.isError) {
       const info = fiscalErrorInfo(query.error);
@@ -140,6 +144,7 @@ export function SupplierCredit() {
         apuração nem vira crédito a abater. Só entram notas autorizadas com o XML guardado.
       </section>
 
+      <BusinessDayNotice day={day} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[12rem_12rem_1fr]">
         <Field label="Emissão de"><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></Field>
         <Field label="Emissão até"><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></Field>

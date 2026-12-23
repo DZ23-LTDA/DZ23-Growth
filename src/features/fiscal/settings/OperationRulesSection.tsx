@@ -7,13 +7,15 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
-import { hojeLocal } from "@/lib/date-br";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay, useSeedDays, type BusinessDay } from "@/hooks/useBusinessDay";
 import { ApiError } from "@/lib/http/ApiError";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { FiscalCodeField } from "../../catalog/FiscalCodeField";
 import { cenqRangeForIpiCst } from "../../../../backend/shared/src/ipi-cenq";
 import { FISCAL_MODEL_INFO } from "../../../../backend/shared/src/fiscal-document-models";
+import { dayForSave } from "../day";
 import { fiscalErrorInfo, type FiscalDocumentModel } from "../api";
 import { dateBr } from "../format";
 import { useFiscalModels } from "../hooks";
@@ -48,8 +50,9 @@ const percentText = (ppm: number | null): string => (ppm === null ? "" : ppmToPe
 export function OperationRulesSection() {
   const { can } = useAccess();
   const canEdit = can("fiscal_setup", "edit");
-  const [today] = useState(() => hojeLocal());
-  const rules = useOperationRulesList(today);
+  // FUSO-TELAS: as regras valem pelo dia da EMPRESA. Sem o fuso, a consulta fica desligada e a tela avisa.
+  const day = useBusinessDay();
+  const rules = useOperationRulesList(day.today);
   const models = useFiscalModels();
   const install = useInstallDefaultRules();
   const [editing, setEditing] = useState<OperationRule | null>(null);
@@ -81,7 +84,8 @@ export function OperationRulesSection() {
 
   return (
     <SettingsSection id="regras" title="Regras por operação" description="Cada operação (venda de mercadoria, prestação de serviço, devolução…) tem o CFOP, o CST e as alíquotas que valem. O contador confere e registra que validou.">
-      {rules.isPending ? <SectionLoading title="Carregando as regras…" /> : null}
+      <BusinessDayNotice day={day} />
+      {day.state === "ready" && rules.isPending ? <SectionLoading title="Carregando as regras…" /> : null}
       {rules.isError ? <SectionProblem error={rules.error} onRetry={() => void rules.refetch()} /> : null}
       {empty ? <p className="text-sm">Nenhuma regra por operação ainda. As regras padrão cobrem as operações mais comuns e nascem sem alíquota, para o contador preencher.</p> : null}
       {groups.main.map(([type, items]) => <RuleList key={type} type={type} rules={items} canEdit={canEdit} onEdit={setEditing} />)}
@@ -104,6 +108,7 @@ export function OperationRulesSection() {
       {editing ? (
         <RuleDialog
           rule={editing}
+          day={day}
           onClose={() => setEditing(null)}
           onSaved={(saved) => { setEditing(null); setNote(`Regra salva: ${saved.name} (versão ${saved.version}).`); }}
           onReload={() => { setEditing(null); void rules.refetch(); }}
@@ -184,7 +189,7 @@ type RuleErrors = Partial<Record<keyof RuleForm, string>>;
 const text = (value: string | null): string => value ?? "";
 const orNull = (value: string): string | null => (value.trim() === "" ? null : value.trim());
 
-function formOf(rule: OperationRule): RuleForm {
+function formOf(rule: OperationRule, today: string): RuleForm {
   return {
     cfopInternal: text(rule.cfopInternal), cfopInterstate: text(rule.cfopInterstate), cfopExport: text(rule.cfopExport),
     icmsCst: text(rule.icms.cst), icmsCsosn: text(rule.icms.csosn), icmsRate: percentText(rule.icms.ratePpm), cBenef: text(rule.icms.cBenef),
@@ -192,7 +197,7 @@ function formOf(rule: OperationRule): RuleForm {
     pisCofinsCst: text(rule.pisCofins.cst), cclasstrib: text(rule.ibsCbs.cclasstrib),
     lc116: text(rule.iss.lc116), municipalTaxCode: text(rule.iss.municipalTaxCode), issRate: percentText(rule.iss.ratePpm),
     issRetained: rule.iss.retained === true ? "sim" : rule.iss.retained === false ? "nao" : "padrao",
-    validatedBy: text(rule.validatedBy), validFrom: hojeLocal(),
+    validatedBy: text(rule.validatedBy), validFrom: today,
   };
 }
 
@@ -264,17 +269,20 @@ function ipiFieldOf(error: unknown): { key: "ipiCst" | "ipiCEnq"; message: strin
 
 interface DialogProps {
   rule: OperationRule;
+  day: BusinessDay;
   onClose: () => void;
   onSaved: (rule: OperationRule) => void;
   onReload: () => void;
 }
 
-function RuleDialog({ rule, onClose, onSaved, onReload }: DialogProps) {
+function RuleDialog({ rule, day, onClose, onSaved, onReload }: DialogProps) {
   const save = useSaveOperationRule();
   const [keeper] = useState(() => createIdempotencyKeeper("regra-operacao"));
   const busyRef = useRef(false);
   const nonceRef = useRef(0);
-  const [form, setForm] = useState<RuleForm>(() => formOf(rule));
+  const [form, setForm] = useState<RuleForm>(() => formOf(rule, day.today));
+  // A nova versão começa "hoje": o campo acompanha a virada do dia enquanto a pessoa não muda a data.
+  useSeedDays(day, setForm, ["validFrom"]);
   const [errors, setErrors] = useState<RuleErrors>({});
   const [problem, setProblem] = useState<{ message: string; conflict: boolean; nonce: number } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -303,7 +311,7 @@ function RuleDialog({ rule, onClose, onSaved, onReload }: DialogProps) {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busyRef.current) return;
-    const built = buildSave(rule, form);
+    const built = buildSave(rule, { ...form, validFrom: dayForSave(form.validFrom, day) });
     if ("errors" in built) {
       setErrors(built.errors);
       return;

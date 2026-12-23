@@ -142,7 +142,8 @@ export interface DunningPartyContact {
   prefs: PartyDunningPrefs | null;
 }
 
-export interface NewDunningDispatch { id: string; partyId: string; channel: DunningChannel; localDate: string; provider: string; attemptedAt: string; createdBy: string }
+/** inboxMessageId (F7-B7): a mensagem da fila única que leva a cobrança; quem sabe do resultado dela é a fila. */
+export interface NewDunningDispatch { id: string; partyId: string; channel: DunningChannel; localDate: string; provider: string; attemptedAt: string; createdBy: string; inboxMessageId?: string }
 
 export interface DunningMessagePatch {
   status?: DunningMessageStatus;
@@ -360,7 +361,10 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
     const rows = (await tx.execute(sql`
       SELECT ${MESSAGE_COLUMNS} FROM ${MESSAGE_FROM}
        WHERE ${this.scoped('m', scope)} AND m.scheduled_for <= ${nowIso}::timestamptz
-         AND ((m.status = 'agendada' AND m.dispatch_id IS NULL) OR (m.status = 'falhou' AND m.attempts < ${DUNNING_MAX_ATTEMPTS}))
+         AND ((m.status = 'agendada' AND m.dispatch_id IS NULL) OR (m.status = 'falhou' AND m.attempts < ${DUNNING_MAX_ATTEMPTS}
+           -- F7-B7: WhatsApp que pode ter saído não é cobrado de novo sozinho (R-F7-47).
+           AND NOT (m.channel = 'whatsapp' AND EXISTS (SELECT 1 FROM public.fin_dunning_dispatches AS d
+             WHERE d.tenant_id = m.tenant_id AND d.company_id = m.company_id AND d.id = m.dispatch_id AND d.status = 'incerta'))))
        ORDER BY m.scheduled_for, m.id
        LIMIT ${limit}
     `)).rows as MessageRow[];
@@ -460,9 +464,9 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
       // SAVEPOINT: a recusa do único não estraga a transação de quem chama.
       await tx.transaction(async (inner) => {
         await inner.execute(sql`
-          INSERT INTO public.fin_dunning_dispatches (id, tenant_id, company_id, party_id, channel, local_date, status, provider, attempted_at, created_by)
+          INSERT INTO public.fin_dunning_dispatches (id, tenant_id, company_id, party_id, channel, local_date, status, provider, attempted_at, created_by, inbox_message_id)
           VALUES (${row.id}::uuid, ${scope.tenantId}, ${scope.companyId}, ${row.partyId}::uuid, ${row.channel}, ${row.localDate}::date, 'enviando', ${row.provider},
-                  ${row.attemptedAt}::timestamptz, ${row.createdBy})
+                  ${row.attemptedAt}::timestamptz, ${row.createdBy}, ${row.inboxMessageId ?? null}::uuid)
         `);
       });
       return 'reserved';
@@ -477,7 +481,7 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
       UPDATE public.fin_dunning_dispatches AS d
          SET status = ${patch.status}, provider_message_id = ${patch.providerMessageId ?? null}, body_sha256 = ${patch.bodySha256 ?? null},
              error_code = ${patch.errorCode ?? null}, finished_at = pg_catalog.now(), updated_by = ${patch.updatedBy}
-       WHERE ${this.scoped('d', scope)} AND d.id = ${id}::uuid AND d.status = 'enviando'
+       WHERE ${this.scoped('d', scope)} AND d.id = ${id}::uuid AND (d.status = 'enviando' OR (d.status = 'incerta' AND d.inbox_message_id IS NOT NULL AND ${patch.status}::text = 'enviada'))
     `);
   }
 
@@ -485,7 +489,7 @@ export class DrizzleDunningRepository implements DunningRepository<DatabaseTrans
     const rows = (await tx.execute(sql`
       UPDATE public.fin_dunning_dispatches AS d
          SET status = 'incerta', error_code = 'RESULTADO_INCERTO', finished_at = pg_catalog.now(), updated_by = ${actorId}
-       WHERE ${this.scoped('d', scope)} AND d.status = 'enviando' AND d.attempted_at < ${beforeIso}::timestamptz
+       WHERE ${this.scoped('d', scope)} AND d.status = 'enviando' AND d.inbox_message_id IS NULL AND d.attempted_at < ${beforeIso}::timestamptz
       RETURNING d.id
     `)).rows as Array<{ id: string }>;
     return rows.map((row) => row.id);
@@ -873,7 +877,9 @@ export class InMemoryDunningRepository implements DunningRepository<unknown> {
   }
 
   async dueMessages(_tx: unknown, scope: FinanceScope, nowIso: string, limit: number): Promise<DunningMessageRecord[]> {
+    const uncertain = new Set(this.dispatchList(scope).filter((row) => row.status === 'incerta').map((row) => row.id));
     return this.messages(scope)
+      .filter((row) => !(row.channel === 'whatsapp' && row.status === 'falhou' && row.dispatchId !== null && uncertain.has(row.dispatchId)))
       .filter((row) => row.scheduledFor <= nowIso && ((row.status === 'agendada' && row.dispatchId === null) || (row.status === 'falhou' && row.attempts < DUNNING_MAX_ATTEMPTS)))
       .sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor) || a.id.localeCompare(b.id))
       .slice(0, limit);
@@ -940,14 +946,14 @@ export class InMemoryDunningRepository implements DunningRepository<unknown> {
 
   async finishDispatch(_tx: unknown, scope: FinanceScope, id: string, patch: { status: Exclude<DunningDispatchStatus, 'enviando'>; providerMessageId?: string | null; bodySha256?: string | null; errorCode?: string | null }): Promise<void> {
     const row = this.dispatches.get(keyOf(scope, id));
-    if (!row || row.status !== 'enviando') return;
+    if (!row || !(row.status === 'enviando' || (row.status === 'incerta' && row.inboxMessageId && patch.status === 'enviada'))) return;
     this.dispatches.set(keyOf(scope, id), { ...row, status: patch.status, providerMessageId: patch.providerMessageId ?? null, bodySha256: patch.bodySha256 ?? null, errorCode: patch.errorCode ?? null });
   }
 
   async expireStaleDispatches(_tx: unknown, scope: FinanceScope, beforeIso: string): Promise<string[]> {
     const expired: string[] = [];
     for (const [key, row] of this.dispatches) {
-      if (inScope(scope, key) && row.status === 'enviando' && row.attemptedAt < beforeIso) {
+      if (inScope(scope, key) && row.status === 'enviando' && !row.inboxMessageId && row.attemptedAt < beforeIso) {
         this.dispatches.set(key, { ...row, status: 'incerta', errorCode: 'RESULTADO_INCERTO' });
         expired.push(row.id);
       }

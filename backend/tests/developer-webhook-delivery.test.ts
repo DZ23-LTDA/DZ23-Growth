@@ -27,12 +27,16 @@ describe('developer webhook delivery', () => {
       event: 'contact.created',
       payload: { id: 'event-1' },
       timeoutMs: 1_000,
+      deliveryId: 'delivery-1',
       fetcher: fetcher as typeof fetch,
       resolveHost: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]) as never,
       now: () => now,
     });
 
     expect(fetcher).toHaveBeenCalledOnce();
+    // F7-B5: os ids para quem recebe descartar repetido.
+    const sent = new Headers(fetcher.mock.calls[0]![1]?.headers);
+    expect([sent.get('x-dz23-event-id'), sent.get('x-dz23-delivery-id'), sent.get('x-dz23-timestamp')]).toEqual(['event-1', 'delivery-1', now.toISOString()]);
     expect(result).toMatchObject({ ok: true, status: 202, responseSnippet: '{ "accepted": true }' });
   });
 

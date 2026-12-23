@@ -8,12 +8,14 @@ import { expectNoAxeViolations } from "@/test/axe";
 import { SINTETICO_ESTIMATE_METRIC, SINTETICO_METRIC, renderWithProviders } from "./test-utils";
 
 const getMetricDefinition = vi.hoisted(() => vi.fn());
-vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), getMetricDefinition }));
+const listMetricCatalog = vi.hoisted(() => vi.fn());
+vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), getMetricDefinition, listMetricCatalog }));
 
 import { MetricInfoButton, MetricInfoPanel } from "./MetricInfoPanel";
 
 beforeEach(() => {
   getMetricDefinition.mockReset();
+  listMetricCatalog.mockReset().mockResolvedValue([]);
 });
 
 describe("MetricInfoPanel — 'Sobre esta métrica'", () => {
@@ -48,6 +50,17 @@ describe("MetricInfoPanel — 'Sobre esta métrica'", () => {
     expect(await within(panel).findByText("Estimativa")).toBeInTheDocument();
     expect(within(panel).getByText(/cada parte usa a sua base/iu)).toBeInTheDocument();
     expect(within(panel).getByText(/vendas_faturamento/u)).toBeInTheDocument();
+    expect(within(panel).getByText(/cmv_total/u)).toBeInTheDocument();
+  });
+
+  it("FIX-F6-W5: a parte da métrica composta aparece pelo nome do catálogo, não pela chave técnica", async () => {
+    getMetricDefinition.mockResolvedValue(SINTETICO_ESTIMATE_METRIC);
+    listMetricCatalog.mockResolvedValue([SINTETICO_METRIC]);
+    renderWithProviders(<MetricInfoPanel metricKey="indicador_estimado" open onOpenChange={() => undefined} />);
+    const panel = await screen.findByRole("dialog", { name: "Sobre esta métrica" });
+    expect(await within(panel).findByText(/^Faturamento SINTETICO: Data de emissão/u)).toBeInTheDocument();
+    expect(within(panel).queryByText(/vendas_faturamento/u)).toBeNull();
+    // Parte que o perfil não revela continua com a chave: melhor que sumir.
     expect(within(panel).getByText(/cmv_total/u)).toBeInTheDocument();
   });
 

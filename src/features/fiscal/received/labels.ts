@@ -67,10 +67,6 @@ const dayCount = (iso: string): number | null => {
 };
 const plural = (count: number): string => (count === 1 ? "1 dia" : `${count} dias`);
 
-/** Data civil de hoje no fuso de São Paulo (o prazo da manifestação é uma data civil; o relógio da máquina não decide). */
-export function todayCivil(now: Date = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-}
 
 /**
  * "vence em 3 dias", "vence hoje", "prazo vencido há 2 dias": a distância entre a data de hoje e o prazo que o servidor gravou.

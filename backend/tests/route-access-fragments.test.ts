@@ -100,12 +100,12 @@ describe('F2-A1: inventário final = herança da F1 + fragmentos', () => {
     expect(Object.isFrozen(ROUTE_ACCESS_INVENTORY)).toBe(true);
   });
 
-  it('(c) cada fragmento tem nome único no formato f<fase>-<area> e só chaves "MÉTODO /api/..."', () => {
+  it('(c) cada fragmento tem nome único no formato f<fase>-<area> e só chaves "MÉTODO /api/..." (e os endereços públicos do OAuth, F7-B3)', () => {
     const names = ROUTE_ACCESS_FRAGMENTS.map((item) => item.name);
     expect(new Set(names).size).toBe(names.length);
     for (const item of ROUTE_ACCESS_FRAGMENTS) {
       expect(item.name).toMatch(/^f\d+-[a-z][a-z0-9-]*$/u);
-      for (const key of Object.keys(item.routes)) expect(key, item.name).toMatch(/^(GET|POST|PUT|PATCH|DELETE) \/api\//u);
+      for (const key of Object.keys(item.routes)) expect(key, item.name).toMatch(/^(GET|POST|PUT|PATCH|DELETE) \/(?:api|oauth|\.well-known)\//u);
     }
   });
 });

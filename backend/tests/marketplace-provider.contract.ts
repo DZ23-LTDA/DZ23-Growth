@@ -3,10 +3,10 @@ import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { backoffDecision } from '../api/src/marketplaces/backoff.js';
-import { MarketplaceError } from '../api/src/marketplaces/marketplace.port.js';
+import { MarketplaceError, ORDER_AMOUNT_FIELDS } from '../api/src/marketplaces/marketplace.port.js';
 
 import type { MarketplaceFunction } from '../api/src/marketplaces/capabilities.js';
-import type { MarketplaceAccess, MarketplaceId, MarketplaceOrder, MarketplaceProvider } from '../api/src/marketplaces/marketplace.port.js';
+import type { MarketplaceAccess, MarketplaceId, MarketplaceOrder, MarketplaceProvider, OrderAmountField } from '../api/src/marketplaces/marketplace.port.js';
 import type { SimulatedStore } from '../scripts/simuladores/marketplaces-simulador.js';
 
 /*
@@ -28,6 +28,11 @@ export interface MarketplaceContractOptions {
   timeoutMs: number;
   /** O adaptador deste teste pode exercitar função `a_confirmar`? Só o do simulador. */
   allowUnconfirmed: boolean;
+  /**
+   * R-F7-50: valores que esta loja NUNCA informa, conferidos na documentação dela. O adaptador tem de devolver `null` neles, nunca zero; e o que
+   * não está aqui tem de vir preenchido. Pedido com desconto, frete ou tarifa sem quem pagou vai para "precisa de atenção".
+   */
+  neverInforms: readonly OrderAmountField[];
   start(): Promise<MarketplaceContractHarness>;
 }
 
@@ -256,6 +261,36 @@ export function describeMarketplaceProviderContract(name: string, options: Marke
         const order = (await get(id))!;
         expect(order).toMatchObject({ externalId: id, currency: 'BRL', shippingCents: 1_500, discountCents: 500, totalCents: 10_980 });
         expect(order.items).toEqual([expect.objectContaining({ sku: 'CAM-01', qtyMilli: 2_000, unitPriceCents: 4_990, totalCents: 9_980 })]);
+      }));
+
+      const amountsOf = (order: MarketplaceOrder) => ({ shippingCents: order.shippingCents, discountCents: order.discountCents, ...order.amounts });
+      /** O pedido pela consulta e pela lista (se a loja tem): os dois caminhos seguem a mesma regra. */
+      const readings = async (id: string) => {
+        const read = [amountsOf((await get(id))!)];
+        if (usable('listar_pedidos')) read.push(amountsOf(latest((await readAll()).orders).get(id)!));
+        return read;
+      };
+      const expected = (values: Record<OrderAmountField, unknown>) => ({ ...values, ...Object.fromEntries(options.neverInforms.map((field) => [field, null])) });
+      const PAID = { sellerDiscountCents: 200, storeDiscountCents: 300, buyerShippingCents: 1_100, sellerShippingCents: 250, storeShippingCents: 150, feeCents: 1_297, feePaidBy: 'comprador', buyerInterestCents: 77 } as const;
+
+      it('R-F7-50: diz quem pagou desconto, frete e tarifa, com o valor de cada um', () => when('obter_pedido', one, async () => {
+        const { id } = store.addOrder({ items: [{ sku: 'X', title: 'X', quantity: 1, unitPriceCents: 5_000 }], shippingCents: 1_500, discountCents: 500, amounts: PAID });
+        for (const read of await readings(id)) expect(read).toEqual(expected({ shippingCents: 1_500, discountCents: 500, ...PAID, buyerPaidCents: 5_600 + 77 + 1_297 }));
+      }));
+
+      it('R-F7-50: quando a loja diz que é zero, chega zero', () => when('obter_pedido', one, async () => {
+        const { id } = store.addOrder({ items: [{ sku: 'X', title: 'X', quantity: 1, unitPriceCents: 5_000 }], shippingCents: 0, discountCents: 0 });
+        const zero = { shippingCents: 0, discountCents: 0, sellerDiscountCents: 0, storeDiscountCents: 0, buyerShippingCents: 0, sellerShippingCents: 0, storeShippingCents: 0, feeCents: 0, feePaidBy: 'vendedor', buyerInterestCents: 0, buyerPaidCents: 5_000 };
+        for (const read of await readings(id)) expect(read).toEqual(expected(zero));
+      }));
+
+      it('R-F7-50: quando a loja não informa, chega null, nunca zero', () => when('obter_pedido', one, async () => {
+        for (const field of ORDER_AMOUNT_FIELDS) {
+          const { id } = store.addOrder({ shippingCents: 1_500, discountCents: 500, amounts: PAID, unsaid: [field] });
+          expect(amountsOf((await get(id))!)[field], field).toBeNull();
+        }
+        const { id } = store.addOrder({ unsaid: ORDER_AMOUNT_FIELDS });
+        for (const read of await readings(id)) expect(read).toEqual(Object.fromEntries(ORDER_AMOUNT_FIELDS.map((field) => [field, null])));
       }));
 
       it('valores que quebram em ponto flutuante chegam exatos', () => when('obter_pedido', one, async () => {

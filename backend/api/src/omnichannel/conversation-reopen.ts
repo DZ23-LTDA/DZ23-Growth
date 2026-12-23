@@ -1,4 +1,4 @@
-import { addBusinessMinutes } from '../inbox/inbox-sla.js';
+import { addBusinessMinutes, businessMinutesBetween } from '../inbox/inbox-sla.js';
 
 import type { BusinessWindow } from '../inbox/index.js';
 
@@ -73,19 +73,4 @@ export function planReopen(input: {
 /** O banco devolve `time` com segundos; o cálculo do prazo usa HH:MM. */
 function shortTimes(window: BusinessWindow): BusinessWindow {
   return { weekday: window.weekday, opensAt: window.opensAt.slice(0, 5), closesAt: window.closesAt.slice(0, 5) };
-}
-
-/** Inverso de addBusinessMinutes, com a mesma contagem minuto a minuto. */
-function businessMinutesBetween(start: Date, end: Date, schedule: QueueSchedule): number {
-  const format = new Intl.DateTimeFormat('en-CA', { timeZone: schedule.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const holidays = new Set(schedule.holidays);
-  let minutes = 0;
-  for (let at = start.getTime(); at < end.getTime(); at += 60_000) {
-    const parts = Object.fromEntries(format.formatToParts(at).map((part) => [part.type, part.value]));
-    const date = `${parts.year}-${parts.month}-${parts.day}`;
-    const clock = `${parts.hour}:${parts.minute}`;
-    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
-    if (!holidays.has(date) && schedule.windows.some((item) => item.weekday === weekday && clock >= item.opensAt && clock < item.closesAt)) minutes += 1;
-  }
-  return minutes;
 }

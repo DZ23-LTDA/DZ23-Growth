@@ -35,7 +35,8 @@ const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
 // Dezenas de transações por teste: com a máquina cheia, 20 s não bastam. Impasse o Postgres acusa em 1 s, como erro.
-vi.setConfig({ testTimeout: 90_000 });
+// A limpeza e o down pedem a tabela inteira: outra suíte escrevendo no mesmo banco os faz esperar (FIX-F7-W1, investigação da falha solta).
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 
 type PgError = { code?: string; message?: string };
 
@@ -75,6 +76,15 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
   };
   const company = (scope: typeof A) => ({ 'dz23.tenant_id': scope.tenantId, 'dz23.company_id': scope.companyId });
 
+  /** Vínculo da pessoa com a conta e com a empresa. */
+  const member = async (scope: typeof A, userId: string) => {
+    await admin.query(`INSERT INTO public.company_memberships (id, tenant_id, company_id, user_id, role, status) VALUES ($1, $2, $3, $4, 'viewer', 'active')`, [randomUUID(), scope.tenantId, scope.companyId, userId]);
+    await admin.query(`INSERT INTO public.tenant_memberships (id, tenant_id, user_id, role, status) SELECT $1, $2, $3, 'member', 'active'
+      WHERE NOT EXISTS (SELECT 1 FROM public.tenant_memberships WHERE tenant_id = $2 AND user_id = $3)`, [randomUUID(), scope.tenantId, userId]);
+  };
+  const suspend = (table: 'company_memberships' | 'tenant_memberships', userId: string, status: string) =>
+    admin.query(`UPDATE public.${table} SET status = $1 WHERE tenant_id = $2 AND user_id = $3`, [status, tenantId, userId]);
+
   beforeAll(async () => {
     database = new DatabaseService(ConfigService.fromEnv(validEnv({
       DATABASE_URL: appUrl, DATABASE_POOL_MAX: '12', DATABASE_CONNECTION_TIMEOUT: '10000', DATABASE_STATEMENT_TIMEOUT: '20000',
@@ -85,6 +95,7 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
     });
     await admin.connect();
     await app.connect();
+    for (const scope of [A, B]) await member(scope, 'pessoa-1');
   });
 
   afterAll(async () => {
@@ -93,6 +104,7 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
     await admin.query('ALTER TABLE public.oauth_audit_events DISABLE TRIGGER USER');
     for (const table of TABLES) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
     await admin.query('ALTER TABLE public.oauth_audit_events ENABLE TRIGGER USER');
+    for (const table of ['company_memberships', 'tenant_memberships']) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
     await admin.query('COMMIT');
     await Promise.all([admin.end(), app.end(), database.shutdown()]);
   });
@@ -149,6 +161,55 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
       expect(await active(tokens)).toBe(false);
       if (renewed!.status === 'fulfilled') expect(await active(renewed!.value)).toBe(false);
     }
+  });
+
+  it.each(['company_memberships', 'tenant_memberships'] as const)('FIX-F7-W1: vínculo desligado em %s: não renova, não troca, e religar não ressuscita', async (table) => {
+    const tokens = await exchange(await authorize());
+    const pending = await authorize();
+    try {
+      await suspend(table, 'pessoa-1', 'inactive');
+      await expect(refresh(tokens.refresh_token!)).rejects.toMatchObject({ error: 'invalid_grant' });
+      await expect(exchange(pending)).rejects.toMatchObject({ error: 'invalid_grant' });
+    } finally {
+      await suspend(table, 'pessoa-1', 'active');
+    }
+    expect((await tokensOf(tokens.access_token)).every((row) => row.revoked && row.grant_revoked && row.reason === 'pessoa_sem_acesso')).toBe(true);
+    await expect(refresh(tokens.refresh_token!)).rejects.toMatchObject({ error: 'invalid_grant' });
+    await expect(exchange(pending)).rejects.toMatchObject({ error: 'invalid_grant' });
+  });
+
+  it('FIX-F7-W1: o servidor que renova está 2 s atrasado do que trocou o código: a renovação funciona', async () => {
+    const tokens = await exchange(await authorize());
+    const late = new OAuthService({
+      repository: new PostgresOAuthRepository(database), issuer: ISSUER, resources: [{ uri: MCP, scopes: ['sales:read', 'balances:read'] }], now: () => new Date(Date.now() - 2_000),
+      clientMetadata: { resolve: async () => ({ clientId: CIMD, name: 'Assistente SINTETICO', redirectUris: [REDIRECT], refreshAllowed: true }) },
+    });
+    await expect(late.refresh({ clientId: CIMD, refreshToken: tokens.refresh_token!, requestId: 'req' })).resolves.toMatchObject({ token_type: 'Bearer' });
+  });
+
+  it('FIX-F7-W1: desativar o aplicativo é tudo ou nada, mesmo com uma autorização travada no meio', async () => {
+    const { client } = await service.registerClient({ ...A, name: 'Tudo ou nada SINTETICO', redirectUris: [REDIRECT], confidential: false, actorId: 'dona-1', requestId: 'req' });
+    const own = { ...params, client_id: client.clientId };
+    const tokens: OAuthTokenResponse[] = [];
+    for (let index = 0; index < 2; index += 1) {
+      const { requestHash } = await service.startAuthorization(own, A);
+      const { redirectTo } = await service.approve({ ...A, params: own, userId: 'pessoa-1', requestHash, requestId: 'req' });
+      tokens.push(await service.exchangeCode({ clientId: client.clientId, code: new URL(redirectTo).searchParams.get('code')!, codeVerifier: VERIFIER, requestId: 'req' }));
+    }
+    const grants = (await admin.query<{ id: string }>('SELECT id FROM public.oauth_grants WHERE client_ref = $1 ORDER BY id', [client.id])).rows;
+    await admin.query('BEGIN');
+    await admin.query('SELECT 1 FROM public.oauth_grants WHERE id = $1 FOR UPDATE', [grants[1]!.id]);
+    const disabling = service.disableClient({ ...A, id: client.id, actorId: 'dona-1', requestId: 'req' });
+    const waiting = async () => (await app.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_catalog.pg_locks AS l JOIN pg_catalog.pg_stat_activity AS a ON a.pid = l.pid WHERE a.datname = current_database() AND NOT l.granted`)).rows[0]!.n;
+    await vi.waitFor(async () => expect(await waiting()).toBeGreaterThan(0), { timeout: 10_000 });
+    // Quem olha de fora agora: ou nada mudou, ou tudo mudou. Metade é o acesso que sobraria se o processo caísse aqui.
+    const half = await asApp(company(A), async () => (await app.query<{ disabled: boolean; revoked: number }>(
+      `SELECT (SELECT disabled_at IS NOT NULL FROM public.oauth_clients WHERE id = $1) AS disabled, (SELECT count(*)::int FROM public.oauth_grants WHERE client_ref = $1 AND revoked_at IS NOT NULL) AS revoked`, [client.id])).rows[0]);
+    await admin.query('ROLLBACK');
+    expect(half).toEqual({ disabled: false, revoked: 0 });
+    expect(await disabling).toBe(true);
+    for (const token of tokens) expect(await active(token)).toBe(false);
+    expect(await service.disableClient({ ...A, id: 'nao-e-uuid', actorId: 'dona-1', requestId: 'req' })).toBe(false);
   });
 
   it('nenhuma coluna guarda código, token, segredo, verificador ou state em claro', async () => {
@@ -248,6 +309,8 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
 
     await admin.query('BEGIN');
     try {
+      // Falha com "lock timeout" e o nome da tabela, em vez de estourar o tempo do teste sem dizer por quê.
+      await admin.query("SET LOCAL lock_timeout = '45s'");
       await admin.query('ALTER TABLE public.oauth_audit_events DISABLE TRIGGER USER');
       for (const table of TABLES) await admin.query(`DELETE FROM public.${table}`);
       await admin.query('ALTER TABLE public.oauth_audit_events ENABLE TRIGGER USER');

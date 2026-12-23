@@ -19,6 +19,7 @@ import type { StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { PurchaseActorContext, PurchaseReadContext, PurchaseScope } from '../purchases.types.js';
 import type { ReceiptLine, ReceiptRecord } from '../receipts/receipt.types.js';
 import type { PurchaseReturnBackend } from './return.backend.js';
+import type { ReturnedLineTotals } from './return.repository.js';
 import type {
   PurchaseReturn, PurchaseReturnConfirmInput, PurchaseReturnConfirmResult, PurchaseReturnFinanceOutcome, PurchaseReturnFinancePort, PurchaseReturnFiscalNote,
   PurchaseReturnLine, PurchaseReturnLineInput, PurchaseReturnPreview, PurchaseReturnPreviewInput, PurchaseReturnPreviewLine, PurchaseReturnRecord,
@@ -35,6 +36,10 @@ import type {
  * quantidade leva o resto), limitado ao valor em estoque (`applyValuedOutflow`; a devolução que zera a posição leva o valor
  * inteiro). O serviço NUNCA manda valor; grava o efetivo e a diferença (`costDifferenceCents`, com sinal) que o razão
  * devolve. A prévia mostra os dois como ESTIMADOS (fora do hash, R-F5-04).
+ *
+ * Conta do fornecedor (FIX-CUSTO-2027, R-F6-35): na nota de 2027 em diante o custo e o valor cobrado são diferentes (CBS e IBS vão por
+ * fora e o ICMS recuperado sai do custo). A conta volta pela parte do que o fornecedor COBROU por aquela linha (`payableValueCents`), não
+ * pelo valor que sai do estoque. Nota de 2026 e recebimento manual: a conta volta pelo valor do estoque, como sempre.
  *
  * `confirm` — uma transação, travas na ordem T1–T7 da ADR-0007 §2.9:
  *   T1 `purchase_returns`: a inserção do cabeçalho 'registrando' reivindica a chave (uma segunda confirmação com a mesma
@@ -88,7 +93,7 @@ function shapeLines(lines: unknown): PurchaseReturnLineInput[] {
 }
 
 /** Valores do efeito no título: somados dão o valor da devolução, então saem junto com ele (a prévia também os omite). */
-const FINANCE_COST_FIELDS = ['abatedCents', 'supplierCreditCents'] as const;
+const FINANCE_COST_FIELDS = ['abatedCents', 'supplierCreditCents', 'payableValueCents'] as const;
 
 /**
  * O que a API mostra (sem a chave). Quem não vê custo (R-F5-08, `canViewInventoryCost`) não recebe valor, diferença de custo
@@ -97,7 +102,7 @@ const FINANCE_COST_FIELDS = ['abatedCents', 'supplierCreditCents'] as const;
 function toView(record: PurchaseReturnRecord, costVisible: boolean): PurchaseReturn {
   const { idempotencyKey: _key, requestFingerprint: _fingerprint, ...view } = record;
   if (costVisible) return view;
-  const header: Record<string, unknown> = withoutCostFields({ ...view, lines: view.lines.map((line) => withoutCostFields({ ...line }, false)) }, false);
+  const header: Record<string, unknown> = withoutCostFields({ ...view, lines: view.lines.map(({ payableValueCents: _payable, ...line }) => withoutCostFields({ ...line }, false)) }, false);
   for (const field of FINANCE_COST_FIELDS) delete header[field];
   // Os campos de custo saem do objeto (o tipo os declara; para quem não vê custo eles simplesmente não vêm no JSON).
   return header as unknown as PurchaseReturn;
@@ -158,7 +163,19 @@ function blindReturnView(view: PurchaseReturn, blind: BlindScope, costVisible: b
   return header as unknown as PurchaseReturn;
 }
 
-type PreparedItem = { input: PurchaseReturnLineInput; receiptLine: ReceiptLine; returned: { qtyMilli: number; valueCents: number } };
+type PreparedItem = { input: PurchaseReturnLineInput; receiptLine: ReceiptLine; returned: ReturnedLineTotals };
+
+/** FIX-CUSTO-2027: quanto a linha volta na conta do fornecedor (a parte que completa a quantidade leva o resto); null = nota de 2026 ou manual. */
+function payableValueOf(item: PreparedItem): number | null {
+  const { reform, stockQtyMilli } = item.receiptLine;
+  return reform ? proportionalValue(reform.payableCents, stockQtyMilli, item.input.qtyMilli, item.returned.qtyMilli, item.returned.payableCents) : null;
+}
+
+/** Σ das linhas; null quando nenhuma linha é de nota de 2027 em diante (um recebimento é de uma nota só). */
+function payableTotalOf(values: readonly (number | null)[]): number | null {
+  return values.every((value) => value === null) ? null : values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+}
+
 type Prepared = { receipt: ReceiptRecord; items: PreparedItem[]; previewHash: string };
 
 /** Hash da prévia: recebimento (id e versão), linhas pedidas, quantidades e o já devolvido de cada linha (nada de valor derivado). */
@@ -221,7 +238,7 @@ export class PurchaseReturnService<Tx = unknown> {
     const items = lines.map((input): PreparedItem => {
       const receiptLine = receipt.lines.find((line) => line.id === input.receiptLineId);
       if (!receiptLine || receiptLine.stockMovementId === null) throw new PurchaseReturnError('PURCHASE_RETURN_LINE_INVALID', undefined, { receiptLineId: input.receiptLineId });
-      const already = returned.get(receiptLine.id) ?? { qtyMilli: 0, valueCents: 0 };
+      const already = returned.get(receiptLine.id) ?? { qtyMilli: 0, valueCents: 0, payableCents: 0 };
       if (already.qtyMilli + input.qtyMilli > receiptLine.stockQtyMilli) {
         throw new PurchaseReturnError('PURCHASE_RETURN_EXCEEDS_RECEIVED', undefined, {
           receiptLineId: receiptLine.id, receivedQtyMilli: receiptLine.stockQtyMilli, alreadyReturnedQtyMilli: already.qtyMilli, requestedQtyMilli: input.qtyMilli,
@@ -272,10 +289,12 @@ export class PurchaseReturnService<Tx = unknown> {
         }
         estimatedValue += value;
         estimatedDifference += desired - value;
+        const payable = payableValueOf(item);
         const shown: PurchaseReturnPreviewLine = {
           receiptLineId: line.id, productId: line.productId, lotId: line.lotId, receivedQtyMilli: line.stockQtyMilli, alreadyReturnedQtyMilli: item.returned.qtyMilli,
           qtyMilli: item.input.qtyMilli, availableQtyMilli, insufficientStock: availableQtyMilli < item.input.qtyMilli,
-          ...(costVisible ? { entryValueCents: line.costCents, desiredValueCents: desired, estimatedValueCents: value, estimatedCostDifferenceCents: desired - value } : {}),
+          ...(costVisible ? { entryValueCents: line.costCents, desiredValueCents: desired, estimatedValueCents: value, estimatedCostDifferenceCents: desired - value,
+            ...(payable === null ? {} : { payableValueCents: payable }) } : {}),
         };
         // FIX-O14A (R3-M-01): em contagem cega NO DEPÓSITO do recebimento → sem disponível e sem "insuficiente" (repetir a prévia
         // mudando a quantidade acharia o número); em contagem na EMPRESA → sem os estimados, que vêm da posição (mesma regra de
@@ -291,9 +310,10 @@ export class PurchaseReturnService<Tx = unknown> {
       // FIX-O14A: os totais estimados (valor, diferença, abatimento e crédito) somam os estimados das linhas — saem junto.
       if (this.finance && costVisible && !companyHidden) {
         const open = receipt.payableDocumentId ? await this.finance.openCents(tx, scope, receipt.payableDocumentId) : 0;
-        const abatement = Math.min(estimatedValue, open);
+        const returning = payableTotalOf(items.map(payableValueOf)) ?? estimatedValue;
+        const abatement = Math.min(returning, open);
         finance.estimatedAbatementCents = abatement;
-        finance.estimatedSupplierCreditCents = estimatedValue - abatement;
+        finance.estimatedSupplierCreditCents = returning - abatement;
       }
       return {
         receiptId: receipt.id, supplierPartyId: receipt.supplierPartyId, locationId: receipt.locationId, businessUnitId: receipt.businessUnitId, lines: previewLines, previewHash,
@@ -376,16 +396,18 @@ export class PurchaseReturnService<Tx = unknown> {
       const returnLines: PurchaseReturnLine[] = items.map((item, index) => ({
         id: lineIds[index]!, lineNo: index + 1, receiptLineId: item.receiptLine.id, productId: item.receiptLine.productId, lotId: posted[index]!.lotId,
         qtyMilli: item.input.qtyMilli, stockMovementId: posted[index]!.id, valueCents: posted[index]!.valueCents, costDifferenceCents: posted[index]!.costDifferenceCents,
+        payableValueCents: payableValueOf(item),
       }));
       const valueCents = returnLines.reduce((sum, line) => sum + line.valueCents, 0);
       const costDifferenceCents = returnLines.reduce((sum, line) => sum + line.costDifferenceCents, 0);
+      const payableValueCents = payableTotalOf(returnLines.map((line) => line.payableValueCents ?? null));
 
-      /* T6 — a conta do recebimento (abatimento pelo valor EFETIVO; o resto vira crédito do fornecedor) */
+      /* T6 — a conta do recebimento (abatimento pelo valor EFETIVO ou, na nota de 2027 em diante, pelo cobrado; o resto vira crédito do fornecedor) */
       let financeOutcome: PurchaseReturnFinanceOutcome = 'sem_financeiro';
       let finance = { abatedCents: 0, supplierCreditCents: 0, creditDocumentId: null as string | null };
       if (this.finance) {
         const result = await this.finance.record(tx, ctx, { returnId: id, receiptId: receipt.id, payableDocumentId: receipt.payableDocumentId,
-          supplierPartyId: receipt.supplierPartyId, amountCents: valueCents });
+          supplierPartyId: receipt.supplierPartyId, amountCents: payableValueCents ?? valueCents });
         financeOutcome = result.outcome;
         finance = { abatedCents: result.abatedCents, supplierCreditCents: result.supplierCreditCents, creditDocumentId: result.creditDocumentId };
       }
@@ -393,13 +415,13 @@ export class PurchaseReturnService<Tx = unknown> {
       /* T7 — linhas, confirmação e trilha */
       await this.backend.returns.insertLines(tx, ctx.scope, id, returnLines, ctx.actorId);
       const confirmedAt = this.now().toISOString();
-      if (!await this.backend.returns.confirm(tx, ctx.scope, id, { valueCents, costDifferenceCents, financeOutcome, ...finance, confirmedAt })) {
+      if (!await this.backend.returns.confirm(tx, ctx.scope, id, { valueCents, costDifferenceCents, payableValueCents, financeOutcome, ...finance, confirmedAt })) {
         throw new PurchaseReturnError('PURCHASE_RETURN_CONCURRENT_UPDATE');
       }
-      const confirmed: PurchaseReturnRecord = { ...record, status: 'confirmada', valueCents, costDifferenceCents, financeOutcome, ...finance, lines: returnLines, confirmedAt };
+      const confirmed: PurchaseReturnRecord = { ...record, status: 'confirmada', valueCents, costDifferenceCents, payableValueCents, financeOutcome, ...finance, lines: returnLines, confirmedAt };
       await ctx.audit({ scope, action: 'purchases.return.confirm', resource: 'purchase_returns', recordId: id,
         summary: `Devolução de compra confirmada: ${returnLines.length} item(ns) saíram do estoque por ${valueCents} centavos (diferença de custo ${costDifferenceCents}); título: ${financeOutcome}; nota fiscal de devolução pendente (fase futura)`.slice(0, 500),
-        after: { receiptId: receipt.id, valueCents, costDifferenceCents, financeOutcome, ...finance, payableDocumentId: receipt.payableDocumentId,
+        after: { receiptId: receipt.id, valueCents, costDifferenceCents, ...(payableValueCents === null ? {} : { payableValueCents }), financeOutcome, ...finance, payableDocumentId: receipt.payableDocumentId,
           movements: posted.map((movement) => movement.id), fiscalNoteStatus: PURCHASE_RETURN_FISCAL_NOTE_PENDING, reason } },
       this.backend.receipts.purchases.auditTransaction(tx));
       const costVisible = canViewInventoryCost(ctx.access);

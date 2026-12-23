@@ -12,7 +12,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useFiscalAlerts } from "@/features/fiscal/hooks";
+import { useMessagingAlerts } from "@/features/home/useMessagingAlerts";
 import { useOperationsAlerts } from "@/features/home/useOperationsAlerts";
+import { useReconciliationAlerts } from "@/features/reports/useReconciliationAlerts";
 import { useScheduleAlerts } from "@/features/reports/useScheduleAlerts";
 
 /** Preferências de notificação (não há central de avisos própria além dos avisos fiscais da F4). */
@@ -24,6 +26,8 @@ const ALERTS_AVAILABLE_FROM: Phase = "F4";
 const OPERATIONS_ALERTS_AVAILABLE_FROM: Phase = "F5";
 /** F6-F3: o aviso de envio agendado de relatório suspenso (o dono do envio vê o motivo e o que fazer) entra com a F6. */
 const REPORTS_ALERTS_AVAILABLE_FROM: Phase = "F6";
+/** F7-B7: prazo da autorização na cobrança por WhatsApp e webhook pausado entram com a F7. */
+const MESSAGING_ALERTS_AVAILABLE_FROM: Phase = "F7";
 
 const bellLabel = (count: number): string => (count === 0 ? "Notificações" : `Notificações, ${count} ${count === 1 ? "aviso" : "avisos"}`);
 
@@ -91,12 +95,14 @@ function OperationsAlertsMenu({ phase }: { phase: Phase }) {
   const fiscal = useFiscalAlerts({ enabled: true });
   const operations = useOperationsAlerts({ enabled: true });
   const reports = useScheduleAlerts({ enabled: isAvailable(REPORTS_ALERTS_AVAILABLE_FROM, phase) });
-  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts, ...reports.alerts]);
+  const reconciliation = useReconciliationAlerts({ enabled: isAvailable(REPORTS_ALERTS_AVAILABLE_FROM, phase) });
+  const messaging = useMessagingAlerts({ enabled: isAvailable(MESSAGING_ALERTS_AVAILABLE_FROM, phase) });
+  const alerts = uniqueById([...fiscal.alerts, ...operations.alerts, ...reports.alerts, ...reconciliation.alerts, ...messaging.alerts]);
   const state: AlertsMenuState = {
     alerts,
-    loading: (fiscal.loading || operations.loading || reports.loading) && alerts.length === 0,
-    failed: [...fiscal.failed, ...operations.failed, ...reports.failed],
-    refetch: () => { fiscal.refetch(); operations.refetch(); reports.refetch(); },
+    loading: (fiscal.loading || operations.loading || reports.loading || reconciliation.loading || messaging.loading) && alerts.length === 0,
+    failed: [...fiscal.failed, ...operations.failed, ...reports.failed, ...reconciliation.failed, ...messaging.failed],
+    refetch: () => { fiscal.refetch(); operations.refetch(); reports.refetch(); reconciliation.refetch(); messaging.refetch(); },
   };
   return <AlertsMenu state={state} />;
 }

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Download, Info } from "lucide-react";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { MetricValue, type MetricStatus } from "@/components/ds/MetricValue";
 import { PageHeader } from "@/components/ds/PageHeader";
@@ -32,6 +33,7 @@ import { PayoutDialog } from "@/features/commissions/PayoutDialog";
 import { formatMoneyCents, listCommissionRules } from "@/features/pricing/api";
 import { pricingKeys } from "@/features/pricing/keys";
 import { formatDateBR, usePricingCompanyId } from "@/features/pricing/pricing-hooks";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { exportCsv } from "@/lib/csv";
 
@@ -131,7 +133,11 @@ export function CommissionsPage() {
   const canOpenRules = can("settings", "view");
 
   const ids = { from: useId(), to: useId(), seller: useId(), status: useId() };
-  const [period, setPeriod] = useState(() => defaultPeriod());
+  // FUSO-TELAS: o período padrão (1º do mês até hoje) é o do dia da EMPRESA e vira com ele; a data que a pessoa escolhe fica.
+  const day = useBusinessDay();
+  const [chosenPeriod, setChosenPeriod] = useState<{ from?: string; to?: string }>({});
+  const defaults = defaultPeriod(day.today);
+  const period = { from: chosenPeriod.from ?? defaults.from, to: chosenPeriod.to ?? defaults.to };
   const [salespersonId, setSalespersonId] = useState("");
   const [status, setStatus] = useState<CommissionEntryStatus | "">("");
   const [page, setPage] = useState(1);
@@ -259,14 +265,14 @@ export function CommissionsPage() {
       <form aria-label="Filtros das comissões" className={`grid gap-3 ${ownOnly ? "sm:grid-cols-3" : "sm:grid-cols-2 lg:grid-cols-4"}`} onSubmit={(event) => event.preventDefault()}>
         <Field label="De" id={ids.from}>
           <Input id={ids.from} type="date" value={period.from} aria-invalid={missingDate && !period.from ? true : undefined}
-            onChange={(event) => setPeriod((current) => ({ ...current, from: event.target.value }))} />
+            onChange={(event) => setChosenPeriod((current) => ({ ...current, from: event.target.value }))} />
         </Field>
         <div className="space-y-1">
           <Field label="Até" id={ids.to}>
             <Input id={ids.to} type="date" value={period.to}
               aria-invalid={periodError || (missingDate && !period.to) ? true : undefined}
               aria-describedby={describedBy(periodError && `${ids.to}-erro`)}
-              onChange={(event) => setPeriod((current) => ({ ...current, to: event.target.value }))} />
+              onChange={(event) => setChosenPeriod((current) => ({ ...current, to: event.target.value }))} />
           </Field>
           <FieldError id={`${ids.to}-erro`} message={periodError ?? undefined} />
         </div>
@@ -285,6 +291,7 @@ export function CommissionsPage() {
           </NativeSelect>
         </Field>
       </form>
+      <BusinessDayNotice day={day} />
 
       {validPeriod ? (
         <section aria-labelledby="comissoes-resumo" className="space-y-3">

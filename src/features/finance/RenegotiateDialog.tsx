@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -8,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { FieldError } from "@/features/catalog/fields";
 import { draftSignature } from "@/features/drafts/useDraftForm";
-import { hojeLocal } from "@/lib/date-br";
+import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { financeErrorInfo, type FinanceDirection } from "./api";
@@ -22,6 +23,7 @@ import {
   installmentLinesFrom,
   installmentsGapCents,
   planInstallments,
+  reseedDays,
   type InstallmentLine,
   type TitleFormValues,
 } from "./title-form.schema";
@@ -52,9 +54,14 @@ export function RenegotiateDialog({ open, onOpenChange, items, onDone }: Renegot
   return <RenegotiateBody open={open} onOpenChange={onOpenChange} items={items} {...(onDone ? { onDone } : {})} />;
 }
 
+const RENEGOTIATE_SEEDED_DAYS = ["firstDueDate"] as const;
+
 function RenegotiateBody({ open, onOpenChange, items, onDone }: RenegotiateDialogProps) {
-  const [today] = useState(() => hojeLocal());
+  const day = useBusinessDay();
+  const today = day.today;
   const [values, setValues] = useState<TitleFormValues>(() => ({ ...emptyTitleForm(items[0]!.direction, { today, fineBp: 0, interestMonthlyBp: 0 }), installmentCount: "2" }));
+  // FUSO-TELAS: o 1º vencimento nasce com o "hoje" da empresa: espera o fuso e segue a virada do dia.
+  useSeedDays(day, setValues, RENEGOTIATE_SEEDED_DAYS);
   const [adjustment, setAdjustment] = useState("");
   const [reason, setReason] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -77,19 +84,23 @@ function RenegotiateBody({ open, onOpenChange, items, onDone }: RenegotiateDialo
   const confirm = async () => {
     if (busyRef.current) return;
     setProblem(null);
+    // FUSO-TELAS: o dia que vale é o do relógio da empresa neste instante (tela aberta desde ontem).
+    const submitted = reseedDays(values, day.today, day.todayNow(), RENEGOTIATE_SEEDED_DAYS);
+    if (submitted !== values) setValues(submitted);
+    const finalPlan = submitted === values ? plan : planInstallments(submitted, newTotal ?? 0);
     const found: Record<string, string> = {};
     if (!samePerson) found.items = "Só dá para renegociar parcelas da mesma pessoa e do mesmo tipo (todas a receber ou todas a pagar).";
     if (adjustmentCents === null) found.adjustment = "Use um valor em reais, como 25,00 ou -10,00.";
     if (newTotal !== null && newTotal <= 0) found.adjustment = "O desconto não pode zerar nem passar do valor em aberto.";
     if (reason.trim().length < 3) found.reason = "Explique o motivo (pelo menos 3 letras).";
-    if (plan.length === 0 || plan.some((item) => !/^\d{4}-\d{2}-\d{2}$/u.test(item.dueDate) || item.amountCents <= 0)) found.installments = "Confira o número de parcelas e o 1º vencimento.";
-    else if (gap) found.installments = gap;
+    if (finalPlan.length === 0 || finalPlan.some((item) => !/^\d{4}-\d{2}-\d{2}$/u.test(item.dueDate) || item.amountCents <= 0)) found.installments = "Confira o número de parcelas e o 1º vencimento.";
+    else if (gap && submitted === values) found.installments = gap;
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     busyRef.current = true;
     setBusy(true);
     try {
-      const installments = plan.map(({ dueDate, amountCents }) => ({ dueDate, amountCents }));
+      const installments = finalPlan.map(({ dueDate, amountCents }) => ({ dueDate, amountCents }));
       const body = { installmentIds: items.map((item) => item.installmentId), adjustmentCents: adjustmentCents!, reason: reason.trim(), installments };
       const result = await renegotiate.mutateAsync({ ...body, idempotencyKey: keeper.current.keyFor(draftSignature(body)) });
       keeper.current.reset();
@@ -145,6 +156,7 @@ function RenegotiateBody({ open, onOpenChange, items, onDone }: RenegotiateDialo
           onAutomatic={() => patch({ customInstallments: false, installments: [] })}
           onLineChange={onLineChange}
         />
+        <BusinessDayNotice day={day} />
         <FieldError id="renegociar-parcelas-erro" message={errors.installments} />
 
         <div className="space-y-1">

@@ -8,6 +8,9 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
+import { backfillContacts } from '../api/src/inbox/links/backfill-contacts.job.js';
+import { PostgresLinksStore } from '../api/src/inbox/links/links.repository.js';
+import { ConsentService, DrizzleMessagingPolicyRepository } from '../api/src/messaging-policy/index.js';
 import { DrizzleOmnichannelRepository, OmnichannelService } from '../api/src/omnichannel/index.js';
 
 import type { ChannelIdentity } from '../api/src/omnichannel/omnichannel.types.js';
@@ -68,7 +71,7 @@ describeWithDatabase('J-3: identidades do canal na entrada real', () => {
       await client.query('BEGIN');
       await client.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [scope.tenantId, scope.companyId]);
       await withAuditTriggersDisabled(client, async () => {
-        for (const table of ['inbox_audit_events', 'inbox_channel_events', 'inbox_channel_outbox', 'inbox_messages', 'inbox_conversations', 'inbox_contacts', 'inbox_queues']) await client.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [scope.tenantId]);
+        for (const table of ['messaging_consents', 'messaging_consent_events', 'inbox_audit_events', 'inbox_channel_events', 'inbox_channel_outbox', 'inbox_messages', 'inbox_conversations', 'inbox_contacts', 'inbox_queues']) await client.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [scope.tenantId]);
       });
       await client.query('COMMIT');
     } finally {
@@ -94,6 +97,45 @@ describeWithDatabase('J-3: identidades do canal na entrada real', () => {
     expect((await receive({ phone: value })).conversationId).toBe(joined.conversationId);
     expect(await rows('SELECT DISTINCT contact_id FROM public.inbox_conversations WHERE id = ANY ($1::uuid[])', [one.conversationId, two.conversationId])).toEqual([{ contact_id: joined.contactId }]);
     expect(await rows('SELECT count(*)::int AS n FROM public.inbox_messages WHERE conversation_id = ANY ($1::uuid[])', [one.conversationId, two.conversationId])).toEqual([{ n: 5 }]);
+  });
+
+  const masked = (value: string) => `+55 (11) ${value.slice(4, 9)}-${value.slice(9)}`;
+
+  it('FIX-F7-W1: telefone digitado com máscara é a mesma pessoa: quem pediu para sair continua bloqueado', async () => {
+    const value = phone();
+    const first = await receive({ phone: value });
+    const policy = new DrizzleMessagingPolicyRepository();
+    const consents = new ConsentService({ repository: policy, transaction: (target, work) => database.withTenantScope(target, work) });
+    await consents.record(scope, { contactId: first.contactId }, { action: 'revogado', purpose: 'todas', origin: 'telefone' }, { actorId: actor.actorId });
+    const opened = await open({ externalId: masked(value) });
+    expect(await rows('SELECT DISTINCT contact_id FROM public.inbox_conversations WHERE id = ANY ($1::uuid[])', [first.conversationId, opened.id])).toEqual([{ contact_id: first.contactId }]);
+    const fresh = phone();
+    const created = await open({ externalId: masked(fresh), phone: masked(fresh) });
+    expect(await rows('SELECT c.external_id, c.phone FROM public.inbox_contacts c JOIN public.inbox_conversations v ON v.contact_id = c.id WHERE v.id = $1', created.id)).toEqual([{ external_id: fresh, phone: fresh }]);
+  });
+
+  it('FIX-F7-W1: contato antigo gravado com máscara: quando o número muda de dono, a conversa antiga não responde para o dono novo', async () => {
+    const [value, before, after] = [phone(), bsuid(), bsuid()];
+    const oldId = randomUUID();
+    await rows(`INSERT INTO public.inbox_contacts (id, tenant_id, company_id, channel, external_id, display_name, phone, created_at, updated_at) VALUES ($1, $2, $3, 'meta_whatsapp', $4, 'Antiga SINTETICA', $4, now(), now())`,
+      oldId, scope.tenantId, scope.companyId, masked(value));
+    await backfillContacts(new PostgresLinksStore(database), scope, { dryRun: false });
+    expect((await receive({ phone: value, bsuid: before })).contactId).toBe(oldId);
+    expect((await receive({ phone: value, bsuid: after })).contactId).not.toBe(oldId);
+    expect(await rows('SELECT external_id, phone FROM public.inbox_contacts WHERE id = $1', oldId)).toEqual([{ external_id: before, phone: null }]);
+  });
+
+  it('FIX-F7-W1: duas junções do mesmo par e uma mensagem de cada lado, tudo ao mesmo tempo: um contato, nenhuma mensagem perdida', async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const [value, stable] = [phone(), bsuid()];
+      const [one, two] = [await receive({ phone: value }), await receive({ bsuid: stable })];
+      expect(one.contactId).not.toBe(two.contactId);
+      await Promise.all([receive({ phone: value, bsuid: stable }), receive({ bsuid: stable }), receive({ phone: value }), receive({ phone: value, bsuid: stable })]);
+      const last = await receive({ bsuid: stable });
+      expect((await receive({ phone: value })).contactId).toBe(last.contactId);
+      expect(await rows('SELECT count(*)::int AS n FROM public.inbox_contacts WHERE id = ANY ($1::uuid[]) AND merged_into_id IS NULL', [one.contactId, two.contactId])).toEqual([{ n: 1 }]);
+      expect(await rows('SELECT count(*)::int AS n FROM public.inbox_messages m JOIN public.inbox_conversations v ON v.id = m.conversation_id WHERE v.contact_id = $1', last.contactId)).toEqual([{ n: 8 }]);
+    }
   });
 
   it('avisos simultâneos: 5 mensagens, 1 contato, 1 conversa; o mesmo aviso repetido junto é 1 mensagem', async () => {

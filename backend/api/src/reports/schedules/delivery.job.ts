@@ -19,6 +19,7 @@ import { postgresDefinitionsRepository } from '../views/index.js';
 import { dueOccurrences, nextOccurrences } from './occurrences.js';
 import { REPORTS_DELIVERY_ACTOR, composeReportEmail, createReportEmailResolver, reportDeliveryIdempotencyKey } from './report-email.js';
 import { readReportsEmailEnv } from './schedule-env.js';
+import { workerModuleEnabled } from './module-enabled.js';
 import { postgresReportScheduleBackend } from './schedule.repository.js';
 import { canViewReports, recordScheduleAudit, resolveScheduleSource, scheduleAuditFields, scheduleAuthorizationHash } from './schedule.service.js';
 
@@ -26,7 +27,7 @@ import type { AuditSink } from '../../audit-trail/audit-trail.service.js';
 import type { MessageChannel } from '../../dunning/channels/channel.port.js';
 import type { FinanceJobContext } from '../../scheduler/finance-worker.runtime.js';
 import type { ReportsJob } from '../../scheduler/reports-worker.runtime.js';
-import type { ReportScope } from '../engine/index.js';
+import type { AnyLibraryReport, ReportScope } from '../engine/index.js';
 import type { ExportAuditContext, ReportExportService, ReportExportView, RequesterAccessResolver } from '../export/export.service.js';
 import type { Occurrence } from './occurrences.js';
 import type { ReportEmailResolver } from './report-email.js';
@@ -37,11 +38,13 @@ import type { ScheduleSourceDeps, SuspensionReason } from './schedule.service.js
  * F6-E1 (REQ-F6-020, REQ-F6-021, REQ-F6-022; R-F6-21; ADR-0009 §2.9): a rotina `envio-agendado-relatorios`, a cada 5 minutos.
  *
  * Para cada agendamento ativo com ocorrência vencida:
- *   1. a configuração gravada é a autorizada? O dono continua na empresa, cria relatórios e acessa a fonte? Senão → `suspenso`;
+ *   1. a configuração gravada é a autorizada? O dono continua na empresa, cria relatórios e acessa a fonte? O módulo do relatório
+ *      está ligado na empresa (senão o link não abriria para ninguém)? Senão → `suspenso`;
  *   2. só a ocorrência mais recente é enviada; as anteriores ficam `pulada: ocorrencia_perdida`;
  *   3. para cada destinatário da versão autorizada: acesso DELE conferido na hora (sem acesso → `pulada: sem_acesso`), provedor e
  *      contato, e a exportação gerada com o acesso dele pela D2 (chave de repetição por ocorrência: nova tentativa não gera outro
- *      arquivo; o período é o do dia da ocorrência);
+ *      arquivo; o período é o do dia da ocorrência). Depois de gerar, tudo é conferido DE NOVO: acesso à fonte, conta ativa, contato
+ *      e se ela pode baixar aquele arquivo (perdeu uma unidade ou um centro de custo → `sem_acesso`);
  *   4. RESERVA a entrega numa transação própria, confirmada, depois de travar o agendamento e conferir que a versão autorizada
  *      ainda vale; só então chama o provedor, FORA de transação; o resultado vai para `report_deliveries` com o id da reserva.
  *
@@ -83,6 +86,8 @@ export interface ScheduledDeliveryRunnerDeps<Tx> extends ScheduleSourceDeps {
   requesterAccess: RequesterAccessResolver;
   email: ReportEmailResolver;
   publicBaseUrl: string;
+  /** Módulo ligado na empresa e na licença (a mesma pergunta da API). Sem ela, a rotina não confere (testes). */
+  moduleEnabled?: (scope: CompanyScope, moduleId: string) => Promise<boolean>;
   /** Relógio dos registros (a reserva é marcada com a hora real, não com o início da rodada). */
   clock: () => Date;
   ids?: () => string;
@@ -173,7 +178,9 @@ export class ScheduledDeliveryRunner<Tx> {
     const owner = await this.scopeOf(round, schedule.ownerId, round.now);
     if (!owner) return this.suspend(round, schedule, 'dono_fora_da_empresa');
     if (!reportsActionAllowed(owner, 'create')) return this.suspend(round, schedule, 'dono_sem_permissao');
-    if (!(await this.canUseSource(owner, schedule))) return this.suspend(round, schedule, 'fonte_indisponivel');
+    const report = await this.usableReport(owner, schedule);
+    if (!report) return this.suspend(round, schedule, 'fonte_indisponivel');
+    if (this.deps.moduleEnabled && !(await this.deps.moduleEnabled(round.company, report.module))) return this.suspend(round, schedule, 'modulo_desligado');
 
     const { send, missed } = dueOccurrences(schedule, new Date(Date.parse(schedule.nextOccurrenceAt ?? round.now.toISOString()) - 1), round.now);
     if (missed.length > 0 && !(await this.skipMissed(round, schedule, missed))) return;
@@ -261,15 +268,11 @@ export class ScheduledDeliveryRunner<Tx> {
 
     // O "hoje" do relatório é o dia da ocorrência: uma nova tentativa depois não muda o período.
     const scope = await this.scopeOf(round, recipient, occurrence.at);
-    if (!scope || !(await this.canUseSource(scope, schedule))) return skip('sem_acesso');
+    if (!scope || !(await this.usableReport(scope, schedule))) return skip('sem_acesso');
     const channel = await this.deps.email.resolve(round.company);
     if (!channel) return skip('sem_provedor');
-    const person = (await this.deps.backend.transaction(round.company, (tx) => this.deps.backend.repository.members(tx, round.company, [recipient]))).get(recipient);
-    if (!person) return skip('sem_acesso');
-    // Sem conta encontrada não há contato; conta encontrada e desativada perde o acesso.
-    if (!person.userActive && person.email !== null) return skip('sem_acesso');
-    const to = normalizeEmail(person.email);
-    if (!to) return skip('sem_contato');
+    const before = await this.contactOf(round, recipient);
+    if ('skip' in before) return skip(before.skip);
 
     const generated = await this.generate(round, schedule, occurrence, scope);
     if (generated.kind === 'deferred') {
@@ -279,11 +282,13 @@ export class ScheduledDeliveryRunner<Tx> {
     }
     if (generated.kind === 'refused') return NO_ACCESS_CODES.has(generated.code) ? skip('sem_acesso') : skip(generated.code, 'falhou');
 
-    // Gerar pode levar minutos: o acesso é conferido de novo na hora de mandar.
+    // Gerar pode levar minutos (ou ter sido noutra rodada): acesso, arquivo, conta e contato são conferidos de novo na hora de mandar.
     const stillAllowed = await this.scopeOf(round, recipient, occurrence.at);
-    if (!stillAllowed || !(await this.canUseSource(stillAllowed, schedule))) return skip('sem_acesso');
+    if (!stillAllowed || !(await this.usableReport(stillAllowed, schedule)) || !(await this.deps.exports.canDownload({ scope: stillAllowed }, generated.exported.id))) return skip('sem_acesso');
     await this.checkpoint(round);
-    return this.send(round, schedule, occurrence, { recipient, to, channel, exported: generated.exported });
+    const contact = await this.contactOf(round, recipient);
+    if ('skip' in contact) return skip(contact.skip);
+    return this.send(round, schedule, occurrence, { recipient, to: contact.to, channel, exported: generated.exported });
   }
 
   /** Reserva (confirmada) → provedor (fora de transação) → resultado. */
@@ -367,9 +372,20 @@ export class ScheduledDeliveryRunner<Tx> {
     }) : null;
   }
 
-  private async canUseSource(scope: ReportScope, schedule: StoredSchedule): Promise<boolean> {
-    if (!canViewReports(scope)) return false;
-    return (await resolveScheduleSource(this.deps, scope, schedule.source))?.access.allowed === true;
+  /** O relatório da fonte, se a pessoa pode usá-lo agora; senão `null`. */
+  private async usableReport(scope: ReportScope, schedule: StoredSchedule): Promise<AnyLibraryReport | null> {
+    if (!canViewReports(scope)) return null;
+    const found = await resolveScheduleSource(this.deps, scope, schedule.source);
+    return found?.access.allowed ? found.report : null;
+  }
+
+  /** O e-mail de AGORA da pessoa, ou por que não mandar. */
+  private async contactOf(round: Round, userId: string): Promise<{ to: string } | { skip: 'sem_acesso' | 'sem_contato' }> {
+    const person = (await this.deps.backend.transaction(round.company, (tx) => this.deps.backend.repository.members(tx, round.company, [userId]))).get(userId);
+    // Sem conta encontrada não há contato; conta encontrada e desativada perde o acesso.
+    if (!person || (!person.userActive && person.email !== null)) return { skip: 'sem_acesso' };
+    const to = normalizeEmail(person.email);
+    return to ? { to } : { skip: 'sem_contato' };
   }
 
   /* -------------------------------------- gravação -------------------------------------- */
@@ -456,6 +472,7 @@ export function defaultScheduledDeliveryRuntime(ctx: FinanceJobContext): Schedul
       requesterAccess: exportsRuntime.requesterAccess,
       email: createReportEmailResolver({ env, connections, emailConsumer: new EmailIntegrationConsumer({ connections }) }),
       publicBaseUrl: config.get('APP_PUBLIC_URL'),
+      moduleEnabled: workerModuleEnabled(config, ctx.database),
       clock: () => new Date(),
     }),
     audit: { sink: trail, request: workerAuditRequest('worker:relatorios') },

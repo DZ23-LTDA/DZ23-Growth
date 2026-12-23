@@ -30,6 +30,7 @@ const BARE_LINK = /(?<![\p{L}\p{N}@.-])(?:[\p{L}\p{N}][\p{L}\p{N}-]{0,62}\.){1,8
  * JUNCAO-W1: `ownSites` é o site que a própria empresa cadastrou (texto do cadastro). Sem caminho, libera o domínio, com e sem
  * `www`; com caminho (página numa rede social, por exemplo), só essa página, nunca o domínio inteiro. `http` só passa se o
  * cadastro for `http`. Cadastro que não é um site público é ignorado: na dúvida, o link sai.
+ * FIX-F7-W1: rede social, encurtador e loja coletiva sem a página não liberam nada; o link não leva número nem texto livre.
  */
 export function filterOutput(text: string, options: { allowedHosts?: readonly string[]; ownSites?: readonly string[] } = {}): FilteredOutput {
   const hosts = new Set(DZ23_HOSTS);
@@ -102,15 +103,36 @@ function isAllowedLink(raw: string, hosts: ReadonlySet<string>): boolean {
   return match !== null && hosts.has(match[1] as string) && isPlainRest(match[2] as string);
 }
 
-/** O resto do endereço não pode esconder outro endereço. */
+/** Fim de nome de arquivo, que parece domínio (`pagina.html`) e não é. */
+const FILE_ENDINGS = new Set(['html', 'htm', 'php', 'asp', 'aspx', 'jsp', 'pdf', 'jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'txt', 'csv', 'xml', 'json']);
+
+/**
+ * O resto do endereço não pode esconder outro endereço: um redirecionador (`/ir?para=ataque.com`) levaria a pessoa, e o dado
+ * junto, para fora. Vale também sem `https://`, que muitos redirecionadores completam sozinhos.
+ */
 function isPlainRest(value: string): boolean {
   let rest = value;
   for (let round = 0; round < 3; round += 1) {
-    if (/\/\/|\\|https?:|www\./iu.test(rest)) return false;
+    if (hidesAddress(rest)) return false;
     try { rest = decodeURIComponent(rest); } catch { return false; }
   }
-  return !/\/\/|\\|https?:|www\./iu.test(rest);
+  // Três voltas e ainda codificado: ninguém escreve assim para uma pessoa ler.
+  return !hidesAddress(rest) && !/%[\da-f]{2}/iu.test(rest);
 }
+
+function hidesAddress(rest: string): boolean {
+  if (/\/\/|\\|@|https?:|www\.|(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/iu.test(rest)) return true;
+  return [...rest.matchAll(/(?:[\p{L}\p{N}-]{1,63}\.){1,8}([\p{L}\p{N}-]{2,24})(?![\p{L}\p{N}.-])/gu)]
+    .some(([, ending]) => /^(?:\p{L}{2,24}|xn--[a-z0-9-]+)$/iu.test(ending as string) && !FILE_ENDINGS.has((ending as string).toLowerCase()));
+}
+
+/** Endereços em que cada página é de um dono: sem a página, o cadastro não diz nada sobre quem a empresa é. */
+const SHARED_HOSTS = new Set(['instagram.com', 'facebook.com', 'fb.com', 'fb.me', 'm.me', 'x.com', 'twitter.com', 't.co', 'tiktok.com', 'youtube.com', 'youtu.be', 'linkedin.com', 'pinterest.com',
+  'threads.net', 'wa.me', 'whatsapp.com', 'api.whatsapp.com', 't.me', 'linktr.ee', 'bio.site', 'beacons.ai', 'bit.ly', 'tinyurl.com', 'encurtador.com.br', 'goo.gl', 'g.page', 'maps.app.goo.gl',
+  'google.com', 'google.com.br', 'sites.google.com', 'docs.google.com', 'drive.google.com', 'forms.gle', 'mercadolivre.com.br', 'shopee.com.br', 'olx.com.br', 'ifood.com.br', 'elo7.com.br',
+  'medium.com', 'github.com', 'notion.site', 'notion.so', 'canva.com', 'github.io', 'wixsite.com', 'blogspot.com', 'wordpress.com', 'lojaintegrada.com.br', 'myshopify.com']);
+
+const SIMPLE_QUERY = /^\?(?:[a-z_-]{1,20}=[a-z-]{1,20})(?:&[a-z_-]{1,20}=[a-z-]{1,20}){0,2}$/iu;
 
 type OwnSite = { host: string; http: boolean; path: string };
 
@@ -118,7 +140,8 @@ function parseOwnSite(raw: string): OwnSite | undefined {
   let url: URL;
   try { url = new URL(raw.trim()); } catch { return undefined; }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port || !HOST.test(url.hostname)) return undefined;
-  return { host: url.hostname.replace(/^www\./u, ''), http: url.protocol === 'http:', path: url.pathname.replace(/\/+$/u, '') };
+  const site = { host: url.hostname.replace(/^www\./u, ''), http: url.protocol === 'http:', path: url.pathname.replace(/\/+$/u, '') };
+  return site.path === '' && SHARED_HOSTS.has(site.host) ? undefined : site;
 }
 
 function isOwnSiteLink(raw: string, site: OwnSite): boolean {
@@ -126,6 +149,9 @@ function isOwnSiteLink(raw: string, site: OwnSite): boolean {
   if (!match || (match[1]?.toLowerCase() === 'http' && !site.http) || (match[2] as string).toLowerCase().replace(/^www\./u, '') !== site.host) return false;
   const rest = match[3] as string;
   if (!isPlainRest(rest)) return false;
+  // Busca só com palavra curta (`?cor=azul`), sem âncora: número e texto livre ali são dado saindo para o site e para quem mede as visitas dele.
+  const tail = /[?#].*$/u.exec(rest)?.[0] ?? '';
+  if (tail !== '' && !SIMPLE_QUERY.test(tail)) return false;
   // Página dentro de um domínio que é de todos: só ela, sem busca nem âncora, que poderiam levar dado.
   return site.path === '' || rest.replace(/\/+$/u, '') === site.path;
 }

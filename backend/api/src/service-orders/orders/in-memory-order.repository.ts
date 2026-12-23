@@ -89,6 +89,10 @@ export class InMemoryServiceOrderRepository implements ServiceOrderRepository<In
   /** Fuso de negócio da empresa (ADR-0002); padrão America/Sao_Paulo. */
   readonly timeZones = new InMemoryBusinessTimeZones();
 
+  async businessTimeZone(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope): Promise<string> {
+    return this.timeZones.get(scope);
+  }
+
   async missingMembers(_tx: InMemoryServiceOrderTx, scope: ServiceOrderScope, memberIds: readonly string[]): Promise<string[]> {
     return [...new Set(memberIds)].filter((id) => this.state.references[`membro:${scopeKey(scope)}:${id}`] !== true);
   }

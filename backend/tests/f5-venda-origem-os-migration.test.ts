@@ -39,7 +39,7 @@ describe('F5-E4: migração da venda de origem ordem_servico', () => {
     expect(body).toContain('ALTER TABLE public.sales_documents DROP CONSTRAINT sales_documents_origin_check;');
     const match = /ADD CONSTRAINT sales_documents_origin_check\s+CHECK \(origin IN \(([^)]*)\)\) NOT VALID;/u.exec(body);
     expect(match).not.toBeNull();
-    expect(match![1]!.split(',').map((value) => value.trim().replace(/'/gu, ''))).toEqual([...SALES_ORIGINS]);
+    expect(match![1]!.split(',').map((value) => value.trim().replace(/'/gu, ''))).toEqual(SALES_ORIGINS.filter((origin) => origin !== 'marketplace')); // F7-B4: 'marketplace' entrou em 20270101000500
     expect(body).toContain('ALTER TABLE public.sales_documents VALIDATE CONSTRAINT sales_documents_origin_check;');
   });
 

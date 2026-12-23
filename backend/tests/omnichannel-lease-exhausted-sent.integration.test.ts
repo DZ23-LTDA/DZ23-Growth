@@ -5,6 +5,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 
 import { withAuditTriggersDisabled } from './helpers/audit-fixture-cleanup.js';
 import { buildTestApp } from './helpers/app.js';
+import { clienteEscreveuNoBanco } from './helpers/cliente-escreveu.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository } from '../api/src/omnichannel/index.js';
 
@@ -46,6 +47,7 @@ describeWithDatabase('lease esgotado com provider_message_id conclui como enviad
       ...scope, queueId: queue.id, customerName: 'Contato controlado', channel: 'web_chat',
       providerConversationId: `exh-${label}-${run}@example.invalid`, recipient: { externalId: `exh-${label}-${run}@example.invalid` },
     });
+    await clienteEscreveuNoBanco(migrator, scope, conversation.id); // F7-B1: sem mensagem do cliente a política recusa.
     return (await service.addMessage({ ...scope, conversationId: conversation.id, body: `conteudo-${label}`, direction: 'outbound', idempotencyKey: `exh-sent-${label}-${run}` })).id;
   }
 

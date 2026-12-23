@@ -13,6 +13,8 @@ export const inboxChannelOutbox = pgTable('inbox_channel_outbox', {
   attempts: integer('attempts').notNull(), nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull(),
   reasonCode: text('reason_code'), leaseOwner: text('lease_owner'), leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
   leaseToken: uuid('lease_token'), correlationId: uuid('correlation_id').notNull(), completedAt: timestamp('completed_at', { withTimezone: true }),
+  // F7-B1: a ordem na fila (queue_seq) é dada pelo banco.
+  conversationId: uuid('conversation_id'), channel: text('channel'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull(), updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
 });
 

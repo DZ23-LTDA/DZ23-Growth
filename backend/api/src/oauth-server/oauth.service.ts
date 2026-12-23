@@ -10,6 +10,9 @@
  *   Reapresentar uma renovação já trocada derruba a família (§4.3.1).
  * - Token preso a um recurso (RFC 8707), a uma pessoa e a uma empresa.
  *
+ * - Trocar e renovar exigem que a pessoa ainda tenha vínculo ativo com a conta e a empresa. Quem saiu perde a autorização de
+ *   vez: voltar à empresa não ressuscita o acesso. A cada chamada, quem confere vínculo e perfil é a F7-B3.
+ *
  * Decisão de recusar que muda o banco (derrubar a família, registrar) é DEVOLVIDA pela transação e só depois vira erro: um
  * erro lançado lá dentro desfaria a revogação.
  */
@@ -46,6 +49,7 @@ const SECRET_PREFIX = 'dz23_ocs_';
 const CLIENT_PREFIX = 'dz23_app_';
 const MAX_STATE_LENGTH = 2048;
 const MAX_SCOPE_LENGTH = 2000;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
 export interface OAuthResource {
   /** Endereço do recurso, como em `/.well-known/oauth-protected-resource` (ex.: `https://api…/mcp`). */
@@ -243,7 +247,7 @@ export class OAuthService {
     if (!located) throw new OAuthError('invalid_grant', TEXT.grant);
 
     return this.decide(located, located.grantId, async (family) => {
-      const now = this.now();
+      const now = this.familyNow(family);
       const refuse = this.refuser(family, input.requestId, now, 'codigo_recusado');
       const code = await family.code(codeHash);
       if (!code || !constantTimeEqual(code.codeHash, codeHash)) return refuse('invalid_grant', TEXT.grant, 'codigo_desconhecido');
@@ -261,6 +265,7 @@ export class OAuthService {
       }
       if (family.grant.revokedAt) return refuse('invalid_grant', TEXT.grant, 'autorizacao_revogada');
       if (code.expiresAt.getTime() <= now.getTime()) return refuse('invalid_grant', TEXT.grant, 'codigo_vencido');
+      if (!await family.personActive()) return this.dropAbsent(family, now, input.requestId, refuse);
 
       await family.markCodeUsed(code.id, now);
       const response = await this.issue(family, now, family.grant.scopes, new Date(now.getTime() + REFRESH_TOKEN_TTL_MS));
@@ -281,7 +286,7 @@ export class OAuthService {
     if (!located || located.kind !== 'renovacao') throw new OAuthError('invalid_grant', TEXT.grant);
 
     return this.decide(located, located.familyId, async (family) => {
-      const now = this.now();
+      const now = this.familyNow(family);
       const refuse = this.refuser(family, input.requestId, now, 'renovacao_recusada');
       const token = await family.token(tokenHash);
       if (!token || !constantTimeEqual(token.tokenHash, tokenHash)) return refuse('invalid_grant', TEXT.grant, 'renovacao_desconhecida');
@@ -297,6 +302,8 @@ export class OAuthService {
       if (!sameResource(input.resource, token.resource)) return refuse('invalid_target', TEXT.target, 'recurso_diferente');
       const scopes = input.scope === undefined ? token.scopes : parseScopes(input.scope);
       if (!scopes || !scopes.every((scope) => token.scopes.includes(scope))) return refuse('invalid_scope', 'A renovação não pode pedir permissão nova.', 'escopo_maior');
+
+      if (!await family.personActive()) return this.dropAbsent(family, now, input.requestId, refuse);
 
       await family.markRefreshUsed(token.id, now);
       await family.revokeAccessTokens(now, 'renovado');
@@ -351,7 +358,7 @@ export class OAuthService {
 
   /** "Desconectar". Com `userId`, só se a autorização for da pessoa. `false` = não existe (responda 404). */
   async revokeGrant(input: OAuthScope & { grantId: string; userId?: string; requestId: string }): Promise<boolean> {
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(input.grantId)) return false;
+    if (!UUID.test(input.grantId)) return false;
     return (await this.repository.withFamily(input, input.grantId, async (family) => {
       if (input.userId !== undefined && family.grant.userId !== input.userId) return false;
       await this.revokeFamily(family, this.now(), 'pessoa', input.requestId);
@@ -381,15 +388,12 @@ export class OAuthService {
 
   /** Desativa o aplicativo e derruba as autorizações dele nesta empresa. */
   async disableClient(input: OAuthScope & { id: string; actorId: string; requestId: string }): Promise<boolean> {
+    if (!UUID.test(input.id)) return false;
     const at = this.now();
-    const grants = await this.repository.disableClient(input, input.id, {
+    return this.repository.disableClient(input, input.id, {
       at, actorId: input.actorId, event: (client) => clientEvent(client, 'cliente_desativado', input.actorId, input.requestId, at),
+      revoke: (family) => this.revokeFamily(family, at, 'cliente_desativado', input.requestId),
     });
-    if (!grants) return false;
-    for (const grantId of grants) {
-      await this.repository.withFamily(input, grantId, (family) => this.revokeFamily(family, at, 'cliente_desativado', input.requestId));
-    }
-    return true;
   }
 
   /* ---------------------------------------------------------------- Internos */
@@ -400,6 +404,20 @@ export class OAuthService {
     if (outcome === undefined) throw new OAuthError('invalid_grant', TEXT.grant);
     if (outcome instanceof OAuthError) throw outcome;
     return outcome;
+  }
+
+  /**
+   * Com mais de um servidor, o que renova pode estar com o relógio atrás do que trocou o código. Dentro da família o tempo não
+   * volta: senão o token novo teria "mais de 30 dias" e o banco recusaria a gravação.
+   */
+  private familyNow(family: OAuthFamily): Date {
+    return new Date(Math.max(this.now().getTime(), (family.grant.lastUsedAt ?? family.grant.createdAt).getTime()));
+  }
+
+  /** A pessoa saiu da conta ou da empresa: derruba a família, para o acesso não voltar se ela voltar. */
+  private async dropAbsent(family: OAuthFamily, at: Date, requestId: string, refuse: ReturnType<OAuthService['refuser']>): Promise<OAuthError> {
+    await this.revokeFamily(family, at, 'pessoa_sem_acesso', requestId);
+    return refuse('invalid_grant', TEXT.grant, 'pessoa_sem_acesso');
   }
 
   private refuser(family: OAuthFamily, requestId: string, now: Date, action: OAuthAuditAction) {

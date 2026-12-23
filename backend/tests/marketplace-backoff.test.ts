@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { backoffDecision, classifyHttpFailure, classifyTransportFailure, DEFAULT_BACKOFF_POLICY, parseRetryAfter } from '../api/src/marketplaces/backoff.js';
+import { requestMarketplaceJson, backoffDecision, classifyHttpFailure, classifyTransportFailure, DEFAULT_BACKOFF_POLICY, parseRetryAfter } from '../api/src/marketplaces/backoff.js';
 import { MarketplaceError } from '../api/src/marketplaces/marketplace.port.js';
 
 /*
@@ -111,5 +111,19 @@ describe('F7-A6: classificação da falha', () => {
   it('a falha do transporte não leva a mensagem original (pode ter endereço com token)', () => {
     const failure = classifyTransportFailure(new Error('https://loja.test/auth?refresh_token=SINTETICO-abc'));
     expect(`${failure.message} ${failure.stack} ${JSON.stringify(failure)} ${String(failure.cause)}`).not.toContain('SINTETICO-abc');
+  });
+});
+
+describe('FIX-F7-W1: quem chama também pode cancelar', () => {
+  it('o sinal de quem chama derruba a chamada antes do prazo, com resultado incerto', async () => {
+    const outside = new AbortController();
+    const call = requestMarketplaceJson(new URL('https://loja.exemplo/pedidos'), { method: 'GET', signal: outside.signal }, {
+      timeoutMs: 2_000, waitHint: { in: 'nenhum' }, now: () => new Date(),
+      fetch: (_url, init) => new Promise((_resolve, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason as Error)); }),
+    });
+    const started = Date.now();
+    outside.abort();
+    await expect(call).rejects.toMatchObject({ kind: 'uncertain', code: 'MARKETPLACE_TIMEOUT' });
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 });

@@ -18,7 +18,14 @@ export type InboxConversationRecipient = {
   phone?: string;
 };
 export type InboxConversation = InboxScope & { id: string; queueId: string; customerName: string; channel: InboxChannel; status: InboxStatus; priority: InboxPriority; assigneeActorId?: string; assigneeTeamId?: string; version: number; unreadCount: number; firstResponseDueAt?: Date; resolutionDueAt?: Date; firstRespondedAt?: Date; resolvedAt?: Date; createdAt: Date; updatedAt: Date; recipient?: InboxConversationRecipient; providerConversationId?: string };
-export type InboxMessage = InboxScope & { id: string; conversationId: string; direction: 'inbound' | 'outbound' | 'internal'; kind: 'text' | 'audio' | 'image' | 'document' | 'system'; body: string; mentions: InboxMention[]; authorActorId?: string; mediaAssetId?: string; deliveryStatus: 'accepted' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'uncertain'; idempotencyKey: string; createdAt: Date; /** F0-D8d: reenvio manual desta mensagem original (no máximo um por original). */ resendOfMessageId?: string };
+export type InboxMessage = InboxScope & { id: string; conversationId: string; direction: 'inbound' | 'outbound' | 'internal'; kind: 'text' | 'audio' | 'image' | 'document' | 'system'; body: string; mentions: InboxMention[]; authorActorId?: string; mediaAssetId?: string; deliveryStatus: 'accepted' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'uncertain'; idempotencyKey: string; createdAt: Date; /** F0-D8d: reenvio manual desta mensagem original (no máximo um por original). */ resendOfMessageId?: string;
+  /** F7-B1: modelo aprovado. As variáveis podem ter dado do cliente. */
+  template?: { name: string; language: string; params: string[] };
+  category?: 'utilidade' | 'marketing' | 'autenticacao';
+  /** F7-B1: quem começou. Ausente = resposta de quem atende. */
+  initiative?: 'resposta' | 'empresa' | 'confirmacao_saida';
+  /** F7-B1: por que não saiu, em código estável. */
+  reasonCode?: string };
 export type InboxAuditEvent = InboxScope & { id: string; conversationId?: string; actorId: string; action: string; expectedVersion?: number; resultingVersion?: number; metadata: Record<string, unknown>; createdAt: Date };
 export type BusinessWindow = { weekday: number; opensAt: string; closesAt: string };
 

@@ -81,6 +81,9 @@ import { registerInternalRoutesPlugin } from './plugins/internal-routes.js';
 import { registerInternalAuthPlugin } from './plugins/internal-auth.js';
 import { registerInternalNetworkPlugin } from './plugins/internal-network.js';
 import { registerLoggerPlugin } from './plugins/logger.js';
+import { registerDelegatedAuthPlugin } from './plugins/delegated-auth.js';
+import { registerOAuthClientRoutes } from './plugins/oauth-clients.js';
+import { registerOAuthServerRoutes, type OAuthServerPluginDependencies } from './plugins/oauth-server.js';
 import { registerPublicAuthRoutes } from './plugins/public-auth.js';
 import { registerPublicAuthTotpRoutes } from './plugins/public-auth-totp.js';
 import { registerPublicAutomationRoutes } from './plugins/public-automations.js';
@@ -95,6 +98,7 @@ import { registerPublicOperationalIntelligenceRoutes } from './plugins/public-op
 import { registerPublicFiscalFocusRoutes } from './plugins/public-fiscal-focus.js';
 import { registerPublicIntegrationConnectionRoutes } from './plugins/public-integration-connections.js';
 import { registerPublicIntegrationOAuthRoutes } from './plugins/public-integration-oauth.js';
+import { registerInboxLinksRoutes, type InboxLinksPluginDependencies } from './plugins/inbox-links.js';
 import { registerPublicInboxRoutes } from './plugins/public-inbox.js';
 import { registerPublicOnboardingRoutes } from './plugins/public-onboarding.js';
 import { registerPublicPasskeyRoutes } from './plugins/public-passkeys.js';
@@ -192,7 +196,7 @@ import { registerBankingConnectionsRoutes } from './plugins/banking-connections.
 import type { BankingConnectionsPluginDependencies } from './plugins/banking-connections.js';
 import { registerOpenFinanceWebhookRoutes } from './plugins/open-finance-webhook.js';
 import { bankConnectionsHealthDeps } from './banking/connections/connections.health.js';
-import { registerPaymentsChargesRoutes, type PaymentsChargesPluginDependencies } from './plugins/payments-charges.js';
+import { authorizer as chargesAuthorizer, chargesServiceOptions, registerPaymentsChargesRoutes, type PaymentsChargesPluginDependencies } from './plugins/payments-charges.js';
 import { registerPublicChargesRoutes } from './plugins/public-charges.js';
 import { registerFinanceTitlesRoutes, type FinanceTitlesPluginDependencies } from './plugins/finance-titles.js';
 import { registerFinanceCashFlowRoutes } from './plugins/finance-cash-flow.js';
@@ -201,6 +205,8 @@ import { registerFinanceDreRoutes } from './plugins/finance-dre.js';
 import type { FinanceDrePluginDependencies } from './plugins/finance-dre.js';
 import { registerFinanceRecurrencesRoutes } from './plugins/finance-recurrences.js';
 import type { FinanceRecurrencesPluginDependencies } from './plugins/finance-recurrences.js';
+import { registerMarketplaceOrderRoutes } from './plugins/marketplace-orders.js';
+import { registerMarketplaceWebhookRoutes } from './plugins/marketplace-webhooks.js';
 import { registerPaymentWebhookRoutes } from './plugins/payment-webhooks.js';
 import type { PaymentWebhooksPluginDependencies } from './plugins/payment-webhooks.js';
 import { pixMandateEventsFor, registerPaymentsMandatesRoutes, type PaymentsMandatesPluginDependencies } from './plugins/payments-mandates.js';
@@ -240,7 +246,7 @@ import {
 import { registerFiscalCorrectionLetterRoutes, type FiscalCorrectionLetterPluginDependencies } from './plugins/fiscal-correction-letter.js';
 import { registerFiscalDeliveryRoutes, type FiscalDeliveryPluginDependencies } from './plugins/fiscal-delivery.js';
 import { registerFiscalVoidNumbersRoutes, type FiscalVoidNumbersPluginDependencies } from './plugins/fiscal-void-numbers.js';
-import { registerSalesFiscalRoutes, type SalesFiscalPluginDependencies } from './plugins/sales-fiscal.js';
+import { ownOnlyFor as fiscalOwnOnlyFor, registerSalesFiscalRoutes, type SalesFiscalPluginDependencies } from './plugins/sales-fiscal.js';
 import { registerFiscalReturnRoutes, type FiscalReturnPluginDependencies } from './plugins/fiscal-returns.js';
 import { registerFiscalAutoIssueRoutes, type FiscalAutoIssuePluginDependencies } from './plugins/fiscal-auto-issue.js';
 import { registerFiscalRulesRoutes, type FiscalRulesPluginDependencies } from './plugins/fiscal-rules.js';
@@ -504,6 +510,10 @@ export async function buildApp(
   customerHealth: CustomerHealthPluginDependencies = {},
   // F7-A3: consentimento e modelos de mensagem.
   messagingPolicy: MessagingPolicyPluginDependencies = {},
+  // F7-B3: servidor OAuth e identidade delegada. App de teste: em memória. Padrão: Postgres.
+  oauthServer: OAuthServerPluginDependencies = {},
+  // F7-B2: da conversa ao negócio. Padrão: Postgres e as MESMAS portas de vendas, funil, cobranças e notas.
+  inboxLinks: Partial<InboxLinksPluginDependencies> = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
@@ -511,9 +521,10 @@ export async function buildApp(
     logController: new LogController({ disableRequestLogging: true }),
     genReqId: (request) => {
       const header = request.headers['x-request-id'];
-      return typeof header === 'string' && header.length > 0 ? header : randomUUID();
+      return typeof header === 'string' && /^[A-Za-z0-9._:-]{1,200}$/u.test(header) && !header.includes('dz23_') ? header : randomUUID();
     },
-    requestIdHeader: 'x-request-id',
+    // F7-B3: sem `requestIdHeader`: com ele o Fastify usa o cabeçalho cru e pula a conferência acima.
+    requestIdHeader: false,
     trustProxy: buildTrustProxyPolicy(env.TRUST_PROXY_HOPS, env.TRUST_PROXY_ADDRESSES),
   });
 
@@ -542,6 +553,8 @@ export async function buildApp(
   await registerCompaniesPlugin(app, companies, companySettings);
   await registerSecurityPlugins(app, config);
   await registerAuthPlugin(app, config);
+  // F7-B3: logo depois da sessão e antes de qualquer rota: token de aplicativo só entra na lista fechada.
+  await registerDelegatedAuthPlugin(app, { routes: oauthServer.delegatedRoutes });
   await registerInternalAuthPlugin(app, config);
   await registerInternalNetworkPlugin(app, config);
   await registerRoutePolicyPlugin(app);
@@ -557,6 +570,9 @@ export async function buildApp(
   await registerPublicBusinessUnitRoutes(app, config);
   await registerPublicIntegrationConnectionRoutes(app, config);
   await registerAccessControl(app);
+  // F7-B3: servidor OAuth (metadados, autorização, troca, aplicativos conectados) e o cadastro manual de aplicativo.
+  await registerOAuthServerRoutes(app, config, oauthServer);
+  await registerOAuthClientRoutes(app);
   await registerPublicWorkspaceRecordRoutes(app, config);
   const resolvedModuleAccess = moduleAccess ?? new WorkspaceModuleAccessService(
     app.workspaceRecords,
@@ -643,6 +659,8 @@ export async function buildApp(
     commissions: sales.commissions ?? commissionsService,
     ...(salesInventory ? { inventory: salesInventory } : {}),
   });
+  // F7-B4: pedidos das lojas, ligação dos anúncios e a loja (usa app.access, app.auditTrail, app.config e app.database).
+  await registerMarketplaceOrderRoutes(app);
   await registerCrmRoutes(app, {
     ...crm,
     sales: crm.sales ?? {
@@ -731,6 +749,8 @@ export async function buildApp(
     executions: paymentBatchesServiceFor(app, paymentsBatches),
     ...paymentWebhooks,
   });
+  // F7-B4: aviso das lojas (corpo cru, sem sessão): só diz qual pedido consultar.
+  await registerMarketplaceWebhookRoutes(app);
   // F3-B5: API de títulos; reprogramar/cancelar/renegociar parcela a receber cancela a cobrança viva (E1).
   await registerFinanceTitlesRoutes(app, financeTitles);
   // F3-D5: conciliação (lista com sugestões e trilha, resumo, confirmar, criar título, transferência, ignorar, lote,
@@ -845,7 +865,7 @@ export async function buildApp(
   });
   // F4-H1: emitir nota a partir da venda, do ciclo do contrato e da venda do PDV (prévia + emissão da D4, as MESMAS peças).
   const { sources: _salesFiscalSources, ...salesFiscalRest } = salesFiscal;
-  await registerSalesFiscalRoutes(app, {
+  const salesFiscalParts: SalesFiscalPluginDependencies = {
     backend: fiscalDocumentsBackend,
     origins: fiscalDocuments.origins ?? fiscalRouting.origins,
     composer: fiscalDocuments.composer ?? fiscalRouting.composer,
@@ -860,7 +880,8 @@ export async function buildApp(
     ...(fiscalDocuments.clock ? { clock: fiscalDocuments.clock } : {}),
     ...(fiscalDocuments.audit ? { audit: fiscalDocuments.audit } : {}),
     ...salesFiscalRest,
-  });
+  };
+  await registerSalesFiscalRoutes(app, salesFiscalParts);
   // F4-M1: prestação de transporte e comprovante de entrega (emitir o CT-e é a rota da D4 acima, origem prestacao_transporte).
   await registerFiscalTransportRoutes(app, { documents: fiscalDocumentsBackend, providers: issuingProviders, ...fiscalTransport, backend: transportBackend });
   // F4-M2: prévia de impostos da prestação de transporte (mesmo leitor de origem e mesmo serviço da emissão).
@@ -1033,6 +1054,20 @@ export async function buildApp(
   await registerAgentExecutionsPlugin(app, config, database, agentExecutions, agentTools);
   await registerPublicIntegrationOAuthRoutes(app, config);
   await registerPublicInboxRoutes(app, config);
+  // F7-B2: da conversa ao negócio, sobre os serviços que já existem.
+  await registerInboxLinksRoutes(app, {
+    sales: {
+      ...sales,
+      lookups: salesLookups,
+      receivables: sales.receivables ?? salesReceivables,
+      commissions: sales.commissions ?? commissionsService,
+      ...(salesInventory ? { inventory: salesInventory } : {}),
+    },
+    crm,
+    charges: { options: () => chargesServiceOptions(app, paymentsCharges), authorize: chargesAuthorizer },
+    fiscal: { parts: salesFiscalParts, ownOnly: fiscalOwnOnlyFor },
+    ...inboxLinks,
+  });
   await registerPublicFiscalFocusRoutes(app, config, resolvedModuleAccess);
   await registerSystemRoutes(app, config);
 

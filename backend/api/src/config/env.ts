@@ -144,6 +144,8 @@ export const envSchema = z.object({
   WHATSAPP_PHONE_NUMBER_ID: optionalNonEmptyString,
   WHATSAPP_BUSINESS_ACCOUNT_ID: optionalNonEmptyString,
   WHATSAPP_API_VERSION: optionalNonEmptyString,
+  // F7-B1 (R-F7-38): Evolution só para a instância que já estava conectada na migração 20270101000400.
+  WHATSAPP_EVOLUTION_POLICY: z.enum(['desligado', 'existentes', 'permitido']).default('existentes'),
   WHATSAPP_VERIFY_TOKEN: optionalNonEmptyString,
   WHATSAPP_APP_SECRET: optionalNonEmptyString,
   NODE_ENV: z.enum(['development', 'test', 'production']),
@@ -285,6 +287,8 @@ export const envSchema = z.object({
   // segunda chave PRIVACY_RETENTION_MATRIX_RATIFIED=true (matriz de guarda ratificada pela dona). Sem ela, simula.
   PRIVACY_PURGE_MODE: z.enum(['simular', 'real']).default('simular'),
   PRIVACY_RETENTION_MATRIX_RATIFIED: booleanString.default(() => false),
+  // F7-B5: por quantos dias as entregas de webhook ficam guardadas (worker:integracoes). Vazio = 30.
+  WEBHOOK_RETENTION_DAYS: z.preprocess((value) => (value === '' ? undefined : value), z.coerce.number().int().min(7).max(365).default(30)),
   ROTATION_VERIFIER_PUBLIC_KEYS_JSON: optionalVerifierKeyring,
   INTERNAL_SERVICE_NAME: z.string().min(1).default('dz23-internal'),
   INTERNAL_SERVICE_ALLOWED_NAMES: z.string().min(1).default('dz23-internal')
@@ -565,6 +569,7 @@ export const OMNICHANNEL_WORKER_ENV_KEYS = [
   // com rota de envio quando quem envia é a API.
   'SOFIA_CHANNEL_SEND_TIMEOUT_MS',
   'OMNICHANNEL_OUTBOX_DISPATCH_MODE',
+  'OMNICHANNEL_WORKER_LANES',
   'OUTBOX_WORKER_ONCE',
 ] as const;
 

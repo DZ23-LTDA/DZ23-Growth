@@ -1,5 +1,7 @@
 import type { InboxAuditEvent, InboxConversation, InboxConversationRecipient, InboxMessage, InboxScope } from '../inbox/index.js';
+import type { SendDecision } from '../messaging-policy/index.js';
 import type { ChannelDeliveryStatus, ChannelIdentity, ChannelInboundMessage, ChannelKind } from './omnichannel.types.js';
+import type { ThrottleTarget } from './provider-reasons.js';
 
 /**
  * F0-B7: máximo de tentativas da fila do omnichannel, num lugar só. As funções SQL do worker
@@ -54,6 +56,8 @@ export type ChannelOutboxRecord = InboxScope & {
   providerMessageId?: string;
   /** F0-D8b: lease token que começou o envio (impede envio em dobro com o mesmo token). */
   dispatchToken?: string;
+  /** F7-B1: quantas vezes o provedor pediu para esperar. */
+  throttledCount?: number;
 };
 
 export type ChannelOutboxLease = ChannelOutboxRecord & {
@@ -72,6 +76,7 @@ export type OutboundDispatch = {
   media?: { externalId: string };
   /** F0-D8c: id do provedor já correlacionado na mensagem (para o already_sent). */
   providerMessageId?: string;
+  template?: { name: string; language: string; params: string[]; parameterNames: string[] | null };
 };
 
 /**
@@ -97,6 +102,11 @@ export interface OutboundDispatchLeaseStore {
   releaseOutboundDispatch(input: { id: string; leaseToken: string }): Promise<boolean>;
   /** F0-D8c: o provedor foi chamado e o resultado é desconhecido; encerra a linha como incerta. */
   markOutboundDispatchUncertain(input: { id: string; leaseToken: string; cause: string }): Promise<boolean>;
+  /**
+   * F7-B1: o provedor disse que passou do limite (não processou). Devolve a linha à fila sem gastar tentativa, com espera
+   * crescente; `expired` = mais de 24 h assim. Sem o lease: undefined.
+   */
+  deferOutboundDispatch(input: { id: string; leaseToken: string; reasonCode: string; target: ThrottleTarget; now: Date }): Promise<'deferred' | 'expired' | undefined>;
 }
 
 export interface OutboundMessageEnqueuer {
@@ -173,6 +183,10 @@ export interface OmnichannelRepository extends OutboundMessageEnqueuer {
     occurredAt: Date;
   }): Promise<'duplicate' | 'updated' | 'review'>;
   loadOutboundDispatch(input: { scope: InboxScope; id: string; messageId: string }): Promise<OutboundDispatch | undefined>;
+  /** F7-B1: a política, lida agora, para a mensagem que está para sair. */
+  checkOutboundPolicy(input: { scope: InboxScope; messageId: string }): Promise<SendDecision>;
+  /** F7-B1: o motivo público de não ter saído. Só enquanto a mensagem não tem o id do provedor. */
+  recordOutboundReason(input: { scope: InboxScope; messageId: string; reasonCode: string }): Promise<void>;
   recordOutboundDispatch(input: {
     scope: InboxScope;
     id: string;

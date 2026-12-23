@@ -60,6 +60,10 @@ export interface ChannelProvider {
     kind: ChannelMessageKind;
     body: string;
     media?: ChannelMedia;
+    /** F7-B1: modelo aprovado; `parameterNames` quando as variáveis são por nome. */
+    template?: { name: string; language: string; params: string[]; parameterNames: string[] | null };
+    /** F7-B1: última conferência da política. Quem envia chama logo antes do provedor; se recusar, lança e nada sai. */
+    confirm?: () => Promise<void>;
   }): Promise<{ providerMessageId: string; status: ChannelDeliveryStatus }>;
 }
 

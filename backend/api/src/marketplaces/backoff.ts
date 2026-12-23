@@ -112,7 +112,8 @@ export async function requestMarketplaceJson(
   let response: Response;
   let text: string;
   try {
-    response = await options.fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(options.timeoutMs) });
+    const deadline = AbortSignal.timeout(options.timeoutMs);
+    response = await options.fetch(url, { ...init, redirect: 'manual', signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       throw classifyHttpFailure(response, options.waitHint, options.now());

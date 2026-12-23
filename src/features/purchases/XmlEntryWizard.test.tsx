@@ -88,6 +88,37 @@ describe("XmlEntryWizard — entrada de compra pela nota do fornecedor (F5-F1)",
     expect(within(items).getByLabelText("Fator de conversão do item 1")).toHaveValue("12");
   });
 
+  it("nota de 2027 (FIX-CUSTO-2027): mostra o valor a pagar com CBS e IBS e só confirma depois de marcar o ponto conferido", async () => {
+    server.xmlPreview = preview({
+      reform: {
+        treatment: "credito_a_confirmar", message: "CBS e IBS são cobrados por fora e ficam fora do custo.", amountDue: { cents: 108610, source: "calculado" },
+        totals: { cbsCents: 8528, ibsCents: 82, monophasicCents: 0, selectiveCents: 0, addedToCostCents: 0, creditToConfirmCents: 8610 },
+        reviews: [
+          { id: "TOTAL_CALCULADO", code: "TOTAL_CALCULADO", blocking: false, xmlItem: null, message: "O valor a pagar foi calculado." },
+          { id: "TRANSICAO_ART_408:1", code: "TRANSICAO_ART_408", blocking: true, xmlItem: 1, message: "Item ainda tributado por PIS e COFINS." },
+        ],
+        pendingReviewIds: ["TRANSICAO_ART_408:1"],
+      },
+    });
+    const { container } = renderWizard();
+    const panel = await goToItems();
+    await userEvent.click(await within(panel).findByRole("button", { name: "Ver o efeito no estoque" }));
+    const taxes = await within(panel).findByRole("region", { name: "CBS, IBS e Imposto Seletivo da nota" });
+    expect(within(taxes).getByText(/Valor a pagar ao fornecedor: R\$\s1\.086,10 \(calculado: confira\)/u)).toBeInTheDocument();
+    expect(within(taxes).getByText("Crédito a confirmar (ainda não disponível)")).toBeInTheDocument();
+    expect(within(taxes).getAllByRole("checkbox")).toHaveLength(1);
+    const confirm = within(panel).getByRole("button", { name: "Confirmar entrada no estoque" });
+    expect(confirm).toBeDisabled();
+    await expectNoAxeViolations(container);
+    await userEvent.click(within(taxes).getByRole("checkbox", { name: "Conferi este ponto do item 1" }));
+    expect(confirm).toBeEnabled();
+    await userEvent.click(confirm);
+    const dialog = await screen.findByRole("dialog", { name: "Confirmar a entrada da nota" });
+    expect(within(dialog).getByText(/a conta a pagar será de R\$\s1\.086,10/u)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith("/api/purchases/xml-entries", expect.objectContaining({ acceptedReviewIds: ["TRANSICAO_ART_408:1"] }), expect.anything()));
+  });
+
   it("item sem sugestão pede o produto e bloqueia o passo seguinte", async () => {
     server.xmlPreview = preview({
       lines: [line({ suggestion: { productId: null, orderLineId: null, conversionFactor4: 10000, reason: "nenhum" }, chosen: { productId: null, orderLineId: null, conversionFactor4: 10000 }, qtyStockMilli: 2000 })],

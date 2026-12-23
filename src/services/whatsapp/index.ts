@@ -12,16 +12,44 @@ interface ApiEnvelope<T> {
 
 interface SendWhatsAppTestMessageResponse {
   provider: "meta_whatsapp" | "evolution";
-  status: "sent" | "skipped" | "failed";
+  /** F7-B1: a mensagem entra na fila; a resposta diz em que pé ela está. */
+  status: "queued" | "accepted" | "sent" | "delivered" | "read" | "failed" | "uncertain" | "skipped";
+  label?: string;
   messageId?: string;
+  conversationId?: string;
   reasonCode?: string;
+  reason?: { code: string; message: string; nextStep: string };
 }
 
 export type SendWhatsAppProvider = SendWhatsAppTestMessageResponse["provider"];
 
 export interface SendWhatsAppTestMessageResult extends SendWhatsAppTestMessageResponse {
+  /** O WhatsApp aceitou. "Na fila" ainda não é. */
   ok: boolean;
   at: string;
+  /** F7-B1: o que dizer a quem enviou. Só diz "enviada" quando o WhatsApp confirma. */
+  notice: { tone: "success" | "info" | "error"; text: string };
+}
+
+const PROVIDER_NAMES: Record<SendWhatsAppProvider, string> = { meta_whatsapp: "WhatsApp oficial (Meta)", evolution: "Evolution API" };
+
+function testMessageNotice(result: SendWhatsAppTestMessageResponse): SendWhatsAppTestMessageResult["notice"] {
+  const why = result.reason ? ` ${result.reason.message} ${result.reason.nextStep}` : "";
+  switch (result.status) {
+    case "queued":
+      return { tone: "info", text: `Mensagem na fila de envio.${why || " Acompanhe pela conversa no Atendimento."}` };
+    case "accepted":
+      return { tone: "success", text: `Mensagem aceita pelo ${PROVIDER_NAMES[result.provider]}. A entrega ainda não foi confirmada.` };
+    case "sent":
+      return { tone: "success", text: "Mensagem enviada." };
+    case "delivered":
+    case "read":
+      return { tone: "success", text: "Mensagem entregue." };
+    case "uncertain":
+      return { tone: "error", text: why.trim() || "Não dá para saber se a mensagem chegou. Não mande de novo ainda: confira com a pessoa." };
+    default:
+      return { tone: "error", text: `Mensagem não enviada.${why || " Confira a conexão do WhatsApp e tente de novo."}` };
+  }
 }
 
 function unwrap<T>(value: ApiEnvelope<T> | T): T {
@@ -65,7 +93,9 @@ export async function sendTestMessage(
   options: { provider?: SendWhatsAppProvider; channelKey?: string } = {},
 ): Promise<SendWhatsAppTestMessageResult> {
   if (runtime.USE_REST_API) {
-    const result = await api.post<ApiEnvelope<SendWhatsAppTestMessageResponse>>(
+    let result: ApiEnvelope<SendWhatsAppTestMessageResponse> | SendWhatsAppTestMessageResponse;
+    try {
+      result = await api.post<ApiEnvelope<SendWhatsAppTestMessageResponse>>(
       "/api/whatsapp/test-message",
       {
         to,
@@ -77,22 +107,27 @@ export async function sendTestMessage(
         retry: false,
         skipGlobalErrorHandler: true,
       },
-    );
+      );
+    } catch (error) {
+      // Recusa da API (409 e 402): o texto já vem pronto para a pessoa. No resto, nem código nem texto técnico.
+      const { httpStatus, message } = (error ?? {}) as { httpStatus?: number; message?: string };
+      const refused = (httpStatus === 409 || httpStatus === 402) && message;
+      const response = { provider: options.provider ?? "meta_whatsapp", status: "failed" } as const;
+      return { ok: false, ...response, at: new Date().toISOString(), notice: refused ? { tone: "error", text: `Mensagem não enviada. ${message}` } : testMessageNotice(response) };
+    }
 
+    const response = unwrap(result);
     return {
-      ok: unwrap(result).status === "sent",
-      ...unwrap(result),
+      ok: ["accepted", "sent", "delivered", "read"].includes(response.status),
+      ...response,
       at: new Date().toISOString(),
+      notice: testMessageNotice(response),
     };
   }
 
   await delay();
   void to;
   void body;
-  return {
-    ok: true,
-    provider: options.provider ?? "meta_whatsapp",
-    status: "sent",
-    at: new Date().toISOString(),
-  };
+  const response = { provider: options.provider ?? "meta_whatsapp", status: "queued" } as const;
+  return { ok: false, ...response, at: new Date().toISOString(), notice: testMessageNotice(response) };
 }

@@ -12,7 +12,6 @@ import { MESSAGES_SIMULATOR_CREDENTIALS } from '../api/src/dunning/channels/chan
 import { ResendCompatibleEmailChannel } from '../api/src/dunning/channels/email.channel.js';
 import { StaticChannelResolver } from '../api/src/dunning/channels/simulated.channels.js';
 import { ZenviaSmsChannel } from '../api/src/dunning/channels/sms.channel.js';
-import { MetaWhatsAppTemplateChannel } from '../api/src/dunning/channels/whatsapp.channel.js';
 import { DrizzleDunningDeliveryStore, DunningDeliveryService } from '../api/src/dunning/delivery-receipts.js';
 import { DEFAULT_POLICY_STEPS, DrizzleDunningRepository } from '../api/src/dunning/dunning.repository.js';
 import { DunningService, dunningOptOutToken } from '../api/src/dunning/dunning.service.js';
@@ -21,6 +20,7 @@ import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/fina
 import { transactionalFinanceAuditWriter } from '../api/src/finance/pos-finance-ledger.service.js';
 import { DrizzleFinanceSetupRepository, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { startMessagesSimulator, type MessagesSimulator } from '../scripts/simuladores/mensagens-simulador.js';
+import { simulatedTemplateChannel } from './helpers/canal-whatsapp-modelo.js';
 import { MON_08 } from './helpers/dunning-fixtures.js';
 import { validEnv } from './helpers/env.js';
 import { ledgerFixture, titleDraft } from './helpers/finance-ledger-contract.js';
@@ -78,8 +78,7 @@ describeWithDatabase('F3-E7: régua de cobrança no PostgreSQL', () => {
     const resolver = new StaticChannelResolver({
       email: new ResendCompatibleEmailChannel({ baseUrl: simulator.url, apiKey: MESSAGES_SIMULATOR_CREDENTIALS.emailApiKey, from: MESSAGES_SIMULATOR_CREDENTIALS.emailFrom, provider: 'simulador' }),
       sms: new ZenviaSmsChannel({ baseUrl: simulator.url, apiToken: MESSAGES_SIMULATOR_CREDENTIALS.smsApiToken, from: MESSAGES_SIMULATOR_CREDENTIALS.smsFrom, provider: 'simulador' }),
-      ...(options.whatsapp === false ? {} : { whatsapp: new MetaWhatsAppTemplateChannel({ graphApiBaseUrl: simulator.url, accessToken: MESSAGES_SIMULATOR_CREDENTIALS.whatsappAccessToken,
-        phoneNumberId: MESSAGES_SIMULATOR_CREDENTIALS.whatsappPhoneNumberId, languageCode: 'pt_BR', provider: 'simulador' }) }),
+      ...(options.whatsapp === false ? {} : { whatsapp: simulatedTemplateChannel(simulator.url) }),
     });
     return new DunningService<DatabaseTransaction>({
       backend: { repository, transaction: (scope, work) => database.withTenantScope(scope, work) },
@@ -87,6 +86,7 @@ describeWithDatabase('F3-E7: régua de cobrança no PostgreSQL', () => {
       systemAudit: async (scope, event, tx) => {
         await writer({ ...event, scope }, tx as DatabaseTransaction, { actorId: event.actorId ?? 'sistema', access: 'system', via: 'api' });
       },
+      whatsappPolicy: async () => null, // F7-A3: a política tem integração própria.
       now: () => MON_08,
     });
   }

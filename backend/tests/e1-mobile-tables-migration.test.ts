@@ -115,6 +115,8 @@ describe('travas de linha nas migrações para a frente (F0-E1b)', () => {
       // F1-FIX3 item 2: a 140000 (busca) passou a ter a guarda da F0 nas duas conferências.
       '20261201140000_workspace_search.sql:public.workspace_records',
       '20261201140000_workspace_search.sql:public.fiscal_documents',
+      // F7-B1/B7: conferência final da fila de saída, com a guarda completa.
+      '20270101000400_f7_saida_mensagens.sql:public.inbox_channel_outbox',
     ]);
   });
 });

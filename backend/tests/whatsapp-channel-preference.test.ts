@@ -16,7 +16,7 @@ async function token(actorId: string, companyId: string) {
 describe('WhatsApp tenant channel preference', () => {
   afterEach(() => { });
 
-  it('never exposes a persisted Meta preference to a tenant company', async () => {
+  it('R-F7-01: a persisted Meta preference is shown to its own company, as not connected while there is no connection', async () => {
     const context = await buildTestApp();
     try {
       const scope = { tenantId: 'tenant_1', companyId: 'company-1', actorId: 'user-1' };
@@ -27,13 +27,13 @@ describe('WhatsApp tenant channel preference', () => {
 
       const response = await context.app.inject({ method: 'GET', url: '/api/whatsapp/channel-preference', headers: { authorization: `Bearer ${await token('user-1', 'company-1')}` } });
       expect(response.statusCode, response.body).toBe(200);
-      expect(response.json().data).toMatchObject({ provider: null, options: [{ provider: 'evolution' }] });
-      expect(response.json().data.options).toHaveLength(1);
-      await expect(resolvePreferredWhatsAppProvider(context.app, scope)).resolves.toBeUndefined();
+      expect(response.json().data).toMatchObject({ provider: 'meta_whatsapp', options: [{ provider: 'meta_whatsapp', connected: false }, { provider: 'evolution' }] });
+      expect(response.json().data.options).toHaveLength(2);
+      await expect(resolvePreferredWhatsAppProvider(context.app, scope)).resolves.toBe('meta_whatsapp');
     } finally { await context.close(); }
   });
 
-  it('rejects selecting Meta from a tenant company context', async () => {
+  it('R-F7-01: rejects selecting Meta while the company has not connected it', async () => {
     const context = await buildTestApp();
     try {
       const response = await context.app.inject({
@@ -41,16 +41,17 @@ describe('WhatsApp tenant channel preference', () => {
         headers: { authorization: `Bearer ${await token('user-1', 'company-1')}` },
         payload: { provider: 'meta_whatsapp' },
       });
-      expect(response.statusCode).toBe(400);
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({ code: 'WHATSAPP_CHANNEL_NOT_CONNECTED' });
     } finally { await context.close(); }
   });
 
-  it('keeps Evolution as the only selectable company provider', async () => {
+  it('R-F7-01: offers the official channel and Evolution, both disconnected in a new company', async () => {
     const context = await buildTestApp();
     try {
       const response = await context.app.inject({ method: 'GET', url: '/api/whatsapp/channel-preference', headers: { authorization: `Bearer ${await token('user-1', 'company-1')}` } });
       expect(response.statusCode).toBe(200);
-      expect(response.json().data.options).toEqual([{ provider: 'evolution', connected: false, label: 'Evolution API', reasonCode: 'EVOLUTION_NOT_CONNECTED' }]);
+      expect(response.json().data.options).toEqual([{ provider: 'meta_whatsapp', connected: false, label: 'WhatsApp oficial (Meta)', reasonCode: 'META_WHATSAPP_NOT_CONNECTED' }, { provider: 'evolution', connected: false, label: 'Evolution API', reasonCode: 'EVOLUTION_NOT_CONNECTED' }]);
     } finally { await context.close(); }
   });
 });

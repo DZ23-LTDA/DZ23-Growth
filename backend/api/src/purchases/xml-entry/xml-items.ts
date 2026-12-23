@@ -1,7 +1,9 @@
 import { NFE_XML_ROOTS, tryParseFiscalXmlTree } from '../../fiscal/archive/xml-inspector.js';
+import { readNfeReform } from '../../fiscal/received/reform-xml.js';
 import { InventoryMathError, parseQuantityMachine } from '../../../../shared/src/quantity.js';
 
 import type { FiscalXmlNode, FiscalXmlTree } from '../../fiscal/archive/xml-inspector.js';
+import type { NfeReformFacts } from '../../fiscal/received/reform-xml.js';
 
 /**
  * F5-C3: leitura dos itens da NF-e recebida para a entrada no estoque — XML como DADO NÃO CONFIÁVEL do emitente.
@@ -22,6 +24,8 @@ import type { FiscalXmlNode, FiscalXmlTree } from '../../fiscal/archive/xml-insp
  *   `vICMS` do ICMSSN900), `vPIS` do grupo `PIS` e `vCOFINS` do grupo `COFINS` (PIS-ST e COFINS-ST ficam fora). Nenhum é
  *   conferido com o total (o SEFAZ já validou a nota autorizada; a nota não é recusada por eles). Quem decide se abatem é o
  *   regime do estabelecimento (`acquisition-credits.ts`).
+ * - FIX-CUSTO-2027: CBS, IBS, monofásico e Imposto Seletivo (`reform`, de `reform-xml.ts`) são lidos à parte. A nota de 2026 os
+ *   ignora (campo ruim ali não recusa a nota); a de 2027 usa no custo, no crédito a confirmar e no valor devido.
  */
 export const MAX_XML_ITEMS = 990;
 const MONEY = /^\d{1,13}(\.\d{1,2})?$/u;
@@ -92,7 +96,7 @@ export interface XmlDocumentFacts {
 }
 
 export type XmlReadResult =
-  | { valid: true; items: XmlItem[]; header: XmlHeader; facts: XmlDocumentFacts }
+  | { valid: true; items: XmlItem[]; header: XmlHeader; facts: XmlDocumentFacts; reform: NfeReformFacts }
   | { valid: false; reason: string; items: []; header: XmlHeader; facts: XmlDocumentFacts };
 
 const EMPTY_HEADER: XmlHeader = Object.freeze({ freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0, totalCents: 0, productsCents: 0 });
@@ -294,7 +298,7 @@ export function readNfeItems(xml: Uint8Array): XmlReadResult {
       totalCents: total('vNF') ?? 0,
       productsCents: sumOf(items, (item) => item.productCents),
     };
-    return { valid: true, items: items.sort((left, right) => left.itemNumber - right.itemNumber), header, facts };
+    return { valid: true, items: items.sort((left, right) => left.itemNumber - right.itemNumber), header, facts, reform: readNfeReform(tree, infNFe) };
   } catch (error) {
     if (error instanceof XmlFieldError) return { valid: false, reason: error.reason, items: [], header: { ...EMPTY_HEADER }, facts };
     throw error;

@@ -7,6 +7,7 @@ import { MetaWhatsAppClient, normalizeMetaWhatsAppWebhook, verifyMetaWhatsAppSig
 import { handleMetaWhatsAppWebhookPost } from '../api/src/routes/webhooks/meta-whatsapp.handlers.js';
 import { startMessagesSimulator } from '../scripts/simuladores/mensagens-simulador.js';
 import { MESSAGES_SIMULATOR_CREDENTIALS } from '../api/src/dunning/channels/channel.port.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 import type { InMemoryOmnichannelRepository } from '../api/src/omnichannel/index.js';
 
@@ -44,7 +45,7 @@ async function fixture() {
     WHATSAPP_APP_SECRET: APP_SECRET, WHATSAPP_ACCESS_TOKEN: 'token-SINTETICO', WHATSAPP_PHONE_NUMBER_ID: 'phone-number-id',
   }, { billing: cobrancaComPlano(), sofiaOrchestratorFallbackData: { routes: [metaRoute] } });
   const { app } = context;
-  const repository = app.omnichannelDispatch.repository as InMemoryOmnichannelRepository;
+  const repository = clienteEscreveu(app.omnichannelDispatch.repository as InMemoryOmnichannelRepository);
   const actor = { ...scope, actorId: 'atendente-SINTETICO' };
   const queue = await app.inbox.createQueue({ ...actor, name: 'Fila SINTETICA', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC' });
   const conversationTo = (externalId: string) => app.inbox.create({
@@ -213,6 +214,24 @@ describe('F7-A2 D-2: contato sem telefone', () => {
     expect(events.map((event) => ({ who: event.contactWaId ?? event.messages[0]?.from, name: event.contactName, user: event.senderUserId, ids: event.messages.map((item) => item.messageId), statuses: event.statuses.length }))).toEqual([
       { who: PHONE, name: 'Primeira', user: BSUID, ids: ['wamid.1'], statuses: 1 },
       { who: NEW_BSUID, name: 'Segunda', user: NEW_BSUID, ids: ['wamid.2'], statuses: 0 },
+    ]);
+  });
+});
+
+describe('FIX-F7-W1: aviso com duas pessoas e um contato só', () => {
+  const who = (value: Value) => normalize(value).map((event) => ({ who: event.contactWaId ?? event.messages[0]?.from, name: event.contactName, user: event.messages[0]?.senderUserId }));
+
+  it('a mensagem de quem não está na lista não leva o telefone nem o nome do outro', () => {
+    const contacts = [{ wa_id: PHONE, profile: { name: 'Primeira' } }];
+    const other = '5511911112222';
+    expect(who({ contacts, messages: [text('wamid.1', { from: PHONE }), text('wamid.2', { from: other, from_user_id: BSUID })] })).toEqual([
+      { who: PHONE, name: 'Primeira', user: undefined }, { who: other, name: undefined, user: BSUID },
+    ]);
+  });
+
+  it('uma pessoa só: o contato vale mesmo escrito de outro jeito (celular sem o nono dígito)', () => {
+    expect(who({ contacts: [{ wa_id: '556181003000', profile: { name: 'Primeira' } }], messages: [text('wamid.1', { from: '5561981003000' }), text('wamid.2', { from: '5561981003000' })] })).toEqual([
+      { who: '556181003000', name: 'Primeira', user: undefined },
     ]);
   });
 });

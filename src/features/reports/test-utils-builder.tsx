@@ -10,7 +10,7 @@ import { apiError, ok } from "@/test/parties";
 import type { MembershipRole, Tenant } from "@/types/tenant";
 
 import type { ReportResult } from "./api";
-import type { DatasetSummary, DefinitionView, ReportDefinitionBody, SavedView } from "./api-builder";
+import type { DatasetSummary, DefinitionView, ItemCapabilities, ReportDefinitionBody, SavedView } from "./api-builder";
 import { sinteticoResult } from "./test-utils";
 
 /**
@@ -38,6 +38,12 @@ export const ACCESS_VENDEDORA: EffectiveAccess = {
 export const ACCESS_SOMENTE_LEITURA: EffectiveAccess = {
   profileId: "p-leitura", profileName: "Somente leitura", isOwner: false, scopes: SCOPES,
   grants: [{ resource: "reports", actions: ["view"], ownOnly: false }],
+};
+
+/** Perfil PERSONALIZADO (não é o do dono): ver, criar, editar e excluir relatórios de qualquer pessoa. O que o servidor diz do papel da empresa decide se grava. */
+export const ACCESS_PERSONALIZADO: EffectiveAccess = {
+  profileId: "p-custom", profileName: "Personalizado SINTETICO", isOwner: false, scopes: SCOPES,
+  grants: [{ resource: "reports", actions: ["view", "create", "edit", "delete"], ownOnly: false }],
 };
 
 const TENANT_BASE = {
@@ -74,12 +80,49 @@ function matchRoute(pattern: string, path: string): Record<string, string> | nul
   return found ? Object.fromEntries(names.map((name, index) => [name, found[index + 1] ?? ""])) : null;
 }
 
+/** As permissões do papel na empresa, do lado do SERVIDOR falso (papel de gravação ou só de leitura). */
+export const WRITE_PERMISSIONS: readonly string[] = ["user:read:self", "company:read", "workspace:data:read", "workspace:data:write"];
+export const READ_PERMISSIONS: readonly string[] = ["user:read:self", "company:read", "workspace:data:read"];
+let serverPermissions: readonly string[] = WRITE_PERMISSIONS;
+/** Muda o papel que o servidor falso vê (chamar depois de `serveApi`, que volta ao padrão de gravação). */
+export function setServerPermissions(permissions: readonly string[]): void { serverPermissions = permissions; }
+let serverProfile: EffectiveAccess | null = ACCESS_DONO;
+/** O perfil que o servidor falso usa para responder `capabilities` (o mesmo que a tela recebe em `useAccess`). */
+export function setServerProfile(access: EffectiveAccess | null): void { serverProfile = access; }
+
+const has = (action: AccessAction): boolean => serverProfile?.isOwner === true || (serverProfile?.grants.some((grant) => grant.resource === "reports" && grant.actions.includes(action)) ?? false);
+const onAnyOwner = (action: AccessAction): boolean => serverProfile?.isOwner === true || (serverProfile?.grants.some((grant) => grant.resource === "reports" && grant.actions.includes(action) && !grant.ownOnly) ?? false);
+const serverWrites = (): boolean => serverPermissions.includes("workspace:data:write");
+
+/** `capabilities` como o servidor calcula. A regra de verdade e a prova dela ficam em `backend/tests/reports-builder-routes.test.ts`. */
+function serverCapabilities(item: Pick<DefinitionView, "isMine" | "visibility" | "archivedAt">, kind: "definition" | "view"): ItemCapabilities {
+  const active = serverWrites() && item.archivedAt === null;
+  const touch = (action: "edit" | "delete") => active && ((item.isMine && has(action)) || onAnyOwner(action) || (kind === "view" && item.isMine && item.visibility === "privada" && has("view")));
+  return { edit: touch("edit"), archive: touch("delete"), share: active && onAnyOwner("edit") };
+}
+
+/** Acrescenta `capabilities` às respostas de relatórios personalizados e visões, como as rotas reais. */
+function withCapabilities(path: string, data: unknown): unknown {
+  const kind = path.startsWith("/api/reports/definitions") ? "definition" : path.startsWith("/api/reports/views") ? "view" : null;
+  if (kind === null || typeof data !== "object" || data === null) return data;
+  const body = data as Record<string, unknown>;
+  const mark = (item: unknown) => ({ ...(item as DefinitionView), capabilities: serverCapabilities(item as DefinitionView, kind) });
+  return {
+    ...body,
+    ...(Array.isArray(body.items) ? { items: body.items.map(mark), capabilities: { create: serverWrites() && has("create"), saveView: serverWrites() && has("view") } } : {}),
+    ...(typeof body[kind] === "object" && body[kind] !== null ? { [kind]: mark(body[kind]) } : {}),
+  };
+}
+
 /** Liga o `api` falso à tabela. Rota sem entrada derruba o teste ("chamada inesperada"): nada é ignorado em silêncio. */
 export function serveApi(api: unknown, table: Record<string, FakeHandler>): FakeCall[] {
   const calls: FakeCall[] = [];
   const mock = api as FakeApi;
+  serverPermissions = WRITE_PERMISSIONS;
   for (const method of ["get", "post", "patch", "delete"] as const) {
     mock[method].mockImplementation(async (path: string, arg?: unknown) => {
+      // JUNCAO-W6: "o que posso criar" vem da lista do servidor; teste de tela que só abre um relatório não precisa declarar a rota.
+      if (method === "get" && path === "/api/reports/definitions" && !("GET /api/reports/definitions" in table)) return ok(withCapabilities(path, { items: [] }));
       const options = (method === "get" || method === "delete" ? arg : undefined) as { query?: Record<string, string> } | undefined;
       const call: FakeCall = { method: method.toUpperCase(), path, body: method === "post" || method === "patch" ? arg : undefined, query: options?.query ?? {} };
       calls.push(call);
@@ -87,7 +130,7 @@ export function serveApi(api: unknown, table: Record<string, FakeHandler>): Fake
         const [keyMethod, pattern] = key.split(" ") as [string, string];
         if (keyMethod !== call.method) continue;
         const params = matchRoute(pattern, path);
-        if (params) return ok(handler({ ...call, params }));
+        if (params) return ok(withCapabilities(path, handler({ ...call, params })));
       }
       throw new Error(`chamada inesperada: ${call.method} ${path}`);
     });
@@ -135,7 +178,7 @@ export function definitionView(overrides: Partial<DefinitionView> = {}): Definit
   return {
     id: "d1d1d1d1-1111-4111-8111-111111111111", name: "Vendas por produto SINTETICO", description: null, dataset: "vendas_itens",
     definition: { ...DEFINICAO_PADRAO }, version: 1, visibility: "privada", ownerId: "usuario-1", isMine: true, archivedAt: null,
-    createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", ...overrides,
+    createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { edit: true, archive: true, share: true }, ...overrides,
   };
 }
 
@@ -143,7 +186,7 @@ export function savedView(overrides: Partial<SavedView> = {}): SavedView {
   return {
     id: "a1a1a1a1-1111-4111-8111-111111111111", name: "Vendas do mês SINTETICO", target: { kind: "biblioteca", reportKey: "vendas" },
     filters: { preset: "mes_atual", canal: "todos", agruparPor: "canal" }, comparison: "nenhuma", visibility: "privada", version: 1,
-    ownerId: "usuario-1", isMine: true, archivedAt: null, createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", ...overrides,
+    ownerId: "usuario-1", isMine: true, archivedAt: null, createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { edit: true, archive: true, share: true }, ...overrides,
   };
 }
 

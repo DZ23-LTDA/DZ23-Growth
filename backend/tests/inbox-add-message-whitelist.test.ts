@@ -10,6 +10,7 @@ const buildTestApp: typeof buildTestAppBase = (overrides = {}, options = {}) =>
   buildTestAppBase(overrides, { billing: cobrancaComPlano('business', 'tenant_1', 'company-1'), ...options });
 import { InboxService, InMemoryInboxRepository } from '../api/src/inbox/index.js';
 import { InMemoryOmnichannelRepository } from '../api/src/omnichannel/index.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 /*
  * F0-D8e item 3: InboxService.addMessage espalhava `...input` na mensagem gravada. Qualquer
@@ -22,7 +23,7 @@ const scope = { tenantId: 'tenant-a', companyId: 'company-a', actorId: 'agent-1'
 async function fixture() {
   const inbox = new InMemoryInboxRepository();
   inbox.queues.push({ tenantId: scope.tenantId, companyId: scope.companyId, id: 'queue-1', name: 'QA', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
-  const omnichannel = new InMemoryOmnichannelRepository(inbox);
+  const omnichannel = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
   const service = new InboxService(inbox, () => new Date('2026-11-30T08:00:00Z'), omnichannel);
   const conversation = await service.create({ ...scope, queueId: 'queue-1', customerName: 'Contato', channel: 'web_chat', providerConversationId: 'c@example.invalid', recipient: { externalId: 'c@example.invalid' } });
   return { inbox, omnichannel, service, conversation };

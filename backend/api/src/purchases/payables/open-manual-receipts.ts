@@ -213,7 +213,7 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
     // Trava as notas candidatas (com ou sem conta) antes de ler a conta: a conta da F4 em corrida trava a nota primeiro.
     if (options.lock) await queryRows(tx, sql`SELECT d.id::text AS id ${candidates} ORDER BY d.id FOR UPDATE OF d`);
     const rows = await queryRows(tx, sql`
-      SELECT d.id::text AS id, d.access_key, d.issued_at, d.total_cents::text AS total_cents, d.payable_document_id::text AS payable_document_id
+      SELECT d.id::text AS id, d.access_key, d.issued_at, COALESCE(d.amount_due_cents, d.total_cents)::text AS total_cents, d.payable_document_id::text AS payable_document_id
         ${candidates}
          AND EXISTS (SELECT 1 FROM public.fin_documents AS f
                       WHERE f.tenant_id = d.tenant_key AND f.company_id = d.company_key AND f.id = d.payable_document_id AND f.origin = 'nota_recebida')
@@ -254,7 +254,7 @@ export class PostgresOpenManualReceiptStore implements OpenManualReceiptStore<Da
     // estão seguras (nenhuma inversão de ordem entre as duas conferências).
     if (options.lock) await queryRows(tx, sql`SELECT d.id::text AS id ${notes} ${window} ORDER BY d.id FOR UPDATE OF d`);
     const rows = await queryRows(tx, sql`
-      SELECT d.id::text AS id, d.access_key, d.issued_at, d.total_cents::text AS total_cents, e.receipt_id::text AS receipt_id,
+      SELECT d.id::text AS id, d.access_key, d.issued_at, COALESCE(d.amount_due_cents, d.total_cents)::text AS total_cents, e.receipt_id::text AS receipt_id,
              e.purchase_order_id::text AS purchase_order_id
         ${notes}
         JOIN public.purchase_xml_entries AS e

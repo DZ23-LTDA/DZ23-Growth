@@ -59,6 +59,7 @@ export type OAuthRevocationReason =
   | 'renovado'
   | 'aplicativo'
   | 'pessoa'
+  | 'pessoa_sem_acesso'
   | 'cliente_desativado';
 
 export interface OAuthGrantRecord extends OAuthScope {

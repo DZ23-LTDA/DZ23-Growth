@@ -86,6 +86,9 @@ const STORED_KEY: Record<HealthFactorKey, keyof StoredHealthWeights> = {
   recencia: "recencia",
 };
 
+/** Peso na escala da tela (passos de 5) e como o registro o guarda (fração). Tabela fixa: a tela não faz conta. */
+const STORED_WEIGHT: Readonly<Record<number, number>> = { 0: 0, 5: 0.05, 10: 0.1, 15: 0.15, 20: 0.2, 25: 0.25, 30: 0.3, 35: 0.35, 40: 0.4, 45: 0.45, 50: 0.5, 55: 0.55, 60: 0.6, 65: 0.65, 70: 0.7, 75: 0.75, 80: 0.8, 85: 0.85, 90: 0.9, 95: 0.95, 100: 1 };
+
 const QUIET = { retry: false, skipGlobalErrorHandler: true } as const;
 
 const defaults = (): HealthScoreSettings => ({
@@ -201,7 +204,7 @@ export function useHealthScoreSettings(options: { enabled: boolean }) {
     setWeight: (key: HealthFactorKey, percent: number) =>
       change((current) => ({
         ...current,
-        config: { ...current.config, weights: { ...current.config.weights, [STORED_KEY[key]]: percent / 100 } },
+        config: { ...current.config, weights: { ...current.config.weights, [STORED_KEY[key]]: storedWeight(percent) } },
       })),
     setOverride: (customerId: string, score: number | null) =>
       change((current) => {
@@ -219,6 +222,12 @@ export function useHealthScoreSettings(options: { enabled: boolean }) {
         overrides: { ...legacy.overrides, ...current.overrides },
       })),
   };
+}
+
+function storedWeight(percent: number): number {
+  const stored = STORED_WEIGHT[percent];
+  if (stored === undefined) throw new Error("O peso precisa estar entre 0% e 100%, de 5 em 5.");
+  return stored;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -8,10 +8,13 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { NativeSelect } from "@/features/catalog/fields";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
+
 import { useFiscalEstablishments } from "../hooks";
 import type { TransportErrorInfo } from "../transport/api";
 import { usePartyOptions } from "../transport/hooks";
-import { centsToInput, digitsOnly, todayBr } from "../transport/labels";
+import { centsToInput, digitsOnly } from "../transport/labels";
 import { FIELD_ERROR_CLASS, TransportProblemAlert } from "../transport/shared";
 
 import {
@@ -52,7 +55,10 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
   const [role, setRole] = useState<DceEmitterRole>(declaration?.emitterRole ?? "proprio");
   const [senderId, setSenderId] = useState(declaration?.senderPartyId ?? "");
   const [recipientId, setRecipientId] = useState(declaration?.recipientPartyId ?? "");
-  const [factDate, setFactDate] = useState(declaration?.factDate ?? todayBr());
+  // FUSO-TELAS: a data do fato nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa escolher a dela; declaração já gravada mantém a data.
+  const day = useBusinessDay();
+  const [chosenFactDate, setFactDate] = useState<string | null>(declaration?.factDate ?? null);
+  const factDate = chosenFactDate ?? day.today;
   const [items, setItems] = useState<ItemDraft[]>(declaration
     ? declaration.items.map((item) => ({ description: item.description, ncm: item.ncm ?? "", quantity: item.quantityDec, value: centsToInput(item.unitValueCents) }))
     : [emptyItem()]);
@@ -95,7 +101,7 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
       emitterRole: role,
       senderPartyId: role === "proprio" ? null : senderId,
       recipientPartyId: recipientId,
-      factDate,
+      factDate: chosenFactDate ?? day.todayNow(),
       items: built,
       transport: { mode, carrierCnpj: mode === "transportadora" ? digitsOnly(carrierCnpj) : null },
       additionalInfo: info.trim() === "" ? null : info.trim(),
@@ -160,7 +166,7 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
               {error("recipient")}
             </div>
             <div className="space-y-1">
-              <Field label="Data do fato"><Input type="date" value={factDate} onChange={(event) => setFactDate(event.target.value)} aria-invalid={invalid("factDate")} /></Field>
+              <BusinessDayNotice day={day} /><Field label="Data do fato"><Input type="date" value={factDate} onChange={(event) => setFactDate(event.target.value)} aria-invalid={invalid("factDate")} /></Field>
               {error("factDate")}
             </div>
           </div>

@@ -300,6 +300,49 @@ describe('revogação', () => {
   });
 });
 
+describe('FIX-F7-W1: a pessoa saiu da empresa', () => {
+  it('renovar é recusado, a família cai e voltar para a empresa não ressuscita o acesso', async () => {
+    const tokens = await exchange(await authorize());
+    const other = await exchange(await authorize({}, A, 'pessoa-2'));
+    repository.personActive = (scope, userId) => scope.companyId === A.companyId && userId !== 'pessoa-1';
+    expect(await failure(refresh(tokens.refresh_token!))).toMatchObject(GRANT_ERROR);
+    expect(reasons()).toContain('pessoa_sem_acesso');
+    expect(await active(tokens)).toBe(false);
+    await expect(refresh(other.refresh_token!)).resolves.toBeTruthy();
+    repository.personActive = () => true;
+    expect(await failure(refresh(tokens.refresh_token!))).toMatchObject(GRANT_ERROR);
+    expect(await active(tokens)).toBe(false);
+  });
+
+  it('trocar o código é recusado e nenhum token nasce', async () => {
+    const code = await authorize();
+    repository.personActive = () => false;
+    expect(await failure(exchange(code))).toMatchObject(GRANT_ERROR);
+    expect(repository.state.tokens).toEqual([]);
+    repository.personActive = () => true;
+    expect(await failure(exchange(code))).toMatchObject(GRANT_ERROR);
+  });
+
+  it('pedido inválido não derruba a família nem conta que a pessoa saiu', async () => {
+    const tokens = await exchange(await authorize());
+    repository.personActive = () => false;
+    await failure(refresh(tokens.refresh_token!, { clientId: 'https://outro.exemplo/cliente.json' }));
+    expect(await active(tokens)).toBe(true);
+  });
+});
+
+describe('FIX-F7-W1: servidores com relógios diferentes', () => {
+  it('quem renova com o relógio atrasado não grava um token com mais de 30 dias nem data anterior à família', async () => {
+    const tokens = await exchange(await authorize());
+    at('2027-01-04T11:59:58Z');
+    await expect(refresh(tokens.refresh_token!)).resolves.toMatchObject({ expires_in: 900 });
+    for (const token of repository.state.tokens) {
+      expect(token.createdAt.getTime()).toBeGreaterThanOrEqual(Date.parse('2027-01-04T12:00:00Z'));
+      expect(token.expiresAt.getTime() - token.createdAt.getTime()).toBeLessThanOrEqual(30 * 24 * 60 * 60_000);
+    }
+  });
+});
+
 describe('aplicativo cadastrado à mão', () => {
   const register = (confidential: boolean) => service.registerClient({ ...A, name: ' Integrador SINTETICO ', redirectUris: ['https://integrador.exemplo/volta'], confidential, actorId: 'dona-1', requestId: 'r' });
   const local = (clientId: string) => ({ client_id: clientId, redirect_uri: 'https://integrador.exemplo/volta' });

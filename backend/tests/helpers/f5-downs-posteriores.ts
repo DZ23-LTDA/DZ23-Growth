@@ -46,6 +46,9 @@ import type { Client } from 'pg';
  *   000300 e 000450 (pela 001800)  ← 002000 (FIX-O13C, H-01: CREATE OR REPLACE das duas funções da LGPD do PDV da 001800). Sai ANTES
  *                                    da 001800 (volta o texto da 001800; o down/ da 001800 depois apaga as funções). O down/ não
  *                                    recusa por dado.
+ *   000500 (recebimentos, C2)      ← 20261222000870 (FIX-CUSTO-2027, F6: FK dos impostos da linha para o recebimento e a linha; colunas e
+ *                                    CHECK na devolução). É a mais nova: sai primeiro; 000200 e 000250 também (pela 000500). O down/
+ *                                    recusa com compra de nota de 2027 gravada: o dado sai antes, só na transação do teste.
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -235,14 +238,30 @@ const LGPD_POS: LaterDown = { migration: '20261213001800_f5_lgpd_pdv_os.sql', ta
 const NOTE_ENTERED_BY_XML_GUARD: LaterDown = { migration: '20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', table: 'public.purchase_receipts', prepare: [] };
 // FIX-O13C (H-01): a 002000 troca (CREATE OR REPLACE) as duas funções da LGPD do PDV da 001800; o down/ volta o texto da 001800.
 const LGPD_POS_CLIENT: LaterDown = { migration: '20261213002000_f5_lgpd_pdv_cliente_texto.sql', table: 'public.pos_offline_sales', prepare: [] };
+// FIX-CUSTO-2027 (F6): impostos da linha, valor devido da nota (FORCE RLS sem política do migrador: NO FORCE só nesta transação) e a parte
+// da conta na devolução.
+const PURCHASE_COST_2027: LaterDown = {
+  migration: '20261222000870_f6_custo_compra_2027.sql',
+  table: 'public.purchase_receipt_line_reform_taxes',
+  prepare: [
+    'DELETE FROM public.purchase_receipt_line_reform_taxes',
+    'ALTER TABLE public.fiscal_received_documents NO FORCE ROW LEVEL SECURITY', 'ALTER TABLE public.fiscal_received_documents DISABLE TRIGGER USER',
+    'UPDATE public.fiscal_received_documents SET amount_due_source = NULL, amount_due_cents = NULL WHERE amount_due_source IS NOT NULL',
+    'ALTER TABLE public.fiscal_received_documents ENABLE TRIGGER USER', 'ALTER TABLE public.fiscal_received_documents FORCE ROW LEVEL SECURITY',
+    ...['purchase_return_lines', 'purchase_returns'].map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    'UPDATE public.purchase_returns SET payable_value_cents = NULL, value_cents = payable_value_cents WHERE payable_value_cents IS NOT NULL',
+    'UPDATE public.purchase_return_lines SET payable_value_cents = NULL WHERE payable_value_cents IS NOT NULL',
+    ...['purchase_return_lines', 'purchase_returns'].map((table) => `ALTER TABLE public.${table} ENABLE TRIGGER USER`),
+  ],
+};
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
-  '000200': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
-  '000250': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
+  '000200': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
+  '000250': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
   '000300': [LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
   '000350': [OS_BILLING, OS_EXECUTION, AGENDA],
   '000450': [LGPD_POS_CLIENT, LGPD_POS, POS_OFFLINE],
-  '000500': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
+  '000500': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
   '000850': [OS_BILLING],
 };
 

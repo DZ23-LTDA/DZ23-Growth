@@ -387,6 +387,27 @@ export interface XmlPreviewLine {
   blindCount?: true;
 }
 
+/** FIX-CUSTO-2027: um ponto de imposto da nota de 2027 em diante; `blocking` = a pessoa precisa marcar como conferido. */
+export interface XmlReformReview {
+  id: string;
+  code: string;
+  blocking: boolean;
+  xmlItem: number | null;
+  message: string;
+  expectedCents?: number;
+  foundCents?: number;
+}
+
+/** FIX-CUSTO-2027: CBS, IBS e Imposto Seletivo da nota de 2027 em diante, como o servidor os tratou. Valores só para quem vê custo. */
+export interface XmlReformPreview {
+  treatment: "credito_a_confirmar" | "soma_ao_custo";
+  message: string;
+  amountDue?: { cents: number; source: "vnftot" | "calculado" };
+  totals?: { cbsCents: number; ibsCents: number; monophasicCents: number; selectiveCents: number; addedToCostCents: number; creditToConfirmCents: number };
+  reviews: XmlReformReview[];
+  pendingReviewIds: string[];
+}
+
 export interface XmlEntryPreview {
   document: { id: string; accessKey: string; emitterCnpj: string; emitterName: string | null; environment: string };
   supplier: { partyId: string; name: string };
@@ -395,6 +416,8 @@ export interface XmlEntryPreview {
   receiptId: string;
   lines: XmlPreviewLine[];
   totals?: { goodsCents: number; totalCostCents: number };
+  /** Ausente na nota de 2026. */
+  reform?: XmlReformPreview;
   unmatchedItems: number[];
   divergences: Divergence[];
   pendingDivergenceIds: string[];
@@ -419,6 +442,8 @@ export interface XmlEntryConfirmBody extends XmlEntryInput {
   previewHash: string;
   idempotencyKey: string;
   acceptedDivergenceIds?: string[];
+  /** FIX-CUSTO-2027: os pontos de imposto que a pessoa marcou como conferidos. */
+  acceptedReviewIds?: string[];
 }
 
 export interface XmlEntryConfirmResult {
@@ -783,6 +808,7 @@ const CODE_MESSAGES: Record<string, string> = {
   PURCHASE_XML_ITEM_UNMATCHED: "Há item da nota sem produto. Escolha o produto de cada item antes de confirmar.",
   PURCHASE_ORDER_PREVIEW_STALE: "O pedido mudou depois que você abriu. Veja o pedido de novo antes de aprovar.",
   PURCHASE_RECEIPT_PREVIEW_STALE: "O recebimento mudou depois da prévia. Veja a prévia de novo antes de confirmar.",
+  PURCHASE_XML_REVIEW_REQUIRED: "Há ponto de imposto da nota sem conferir. Volte à prévia, confira cada um e marque antes de confirmar.",
   PURCHASE_XML_PREVIEW_STALE: "A nota ou o pedido mudou depois da prévia. Veja a prévia de novo antes de confirmar.",
   PURCHASE_RETURN_PREVIEW_STALE: "O recebimento ou as devoluções dele mudaram depois da prévia. Veja a prévia de novo antes de confirmar.",
   PURCHASE_SELF_APPROVAL_FORBIDDEN: "Pela alçada da empresa, quem criou o pedido não pode aprová-lo. Peça a outra pessoa com permissão de aprovar.",

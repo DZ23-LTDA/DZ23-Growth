@@ -15,6 +15,7 @@ import {
   inboxTeams,
 } from './inbox.schema.js';
 import { InboxError } from './inbox.types.js';
+import { firstResponseDue } from './links/conversation-list.repository.js';
 import type {
   InboxAuditEvent,
   InboxBusinessHour,
@@ -67,9 +68,11 @@ export class DrizzleInboxRepository implements InboxRepository {
   }
   async createConversation(value: InboxConversation, audit: InboxAuditEvent) {
     return this.database.withTenantScope(value, async (tx) => {
+      const firstResponseDueAt = value.firstResponseDueAt
+        ?? await firstResponseDue(tx, { tenantId: value.tenantId, companyId: value.companyId }, value.queueId, { startsAt: value.createdAt, receivedAt: value.createdAt });
       const rows = await tx
         .insert(inboxConversations)
-        .values(conversationInsert(value))
+        .values({ ...conversationInsert(value), firstResponseDueAt })
         .returning();
       await tx.insert(inboxAuditEvents).values(auditInsert(audit));
       if (!rows[0]) throw new Error('INBOX_WRITE_FAILED');
@@ -584,6 +587,10 @@ const message = (row: typeof inboxMessages.$inferSelect): InboxMessage => ({
   ...(row.authorActorId ? { authorActorId: row.authorActorId } : {}),
   ...(row.mediaAssetId ? { mediaAssetId: row.mediaAssetId } : {}),
   ...(row.resendOfMessageId ? { resendOfMessageId: row.resendOfMessageId } : {}),
+  ...(row.template ? { template: row.template } : {}),
+  ...(row.category ? { category: row.category as NonNullable<InboxMessage['category']> } : {}),
+  ...(row.initiative ? { initiative: row.initiative as NonNullable<InboxMessage['initiative']> } : {}),
+  ...(row.reasonCode ? { reasonCode: row.reasonCode } : {}),
 });
 const messageInsert = (value: InboxMessage): typeof inboxMessages.$inferInsert => ({
   ...value,

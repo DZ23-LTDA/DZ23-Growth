@@ -243,6 +243,8 @@ import type { ReportsSchedulesPluginDependencies } from '../../api/src/plugins/r
 import { InMemoryReportScheduleBackend } from '../../api/src/reports/schedules/index.js';
 import type { CustomerHealthPluginDependencies } from '../../api/src/plugins/customer-health.js';
 import type { MessagingPolicyPluginDependencies } from '../../api/src/plugins/messaging-policy.js';
+import type { OAuthServerPluginDependencies } from '../../api/src/plugins/oauth-server.js';
+import type { InboxLinksPluginDependencies } from '../../api/src/plugins/inbox-links.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -406,6 +408,10 @@ export type BuildTestAppOptions = {
   reportsSchedules?: ReportsSchedulesPluginDependencies;
   customerHealth?: CustomerHealthPluginDependencies;
   messagingPolicy?: MessagingPolicyPluginDependencies;
+  /** F7-B3: servidor OAuth e as rotas de prova que aceitam token. */
+  oauthServer?: OAuthServerPluginDependencies;
+  /** F7-B2: da conversa ao negócio; o teste da rota passa as peças em memória. */
+  inboxLinks?: Partial<InboxLinksPluginDependencies>;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -878,6 +884,10 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     { timeZoneOf: async () => 'America/Sao_Paulo', executor: { run: async () => { throw new Error('REPORTS_EXECUTOR_NOT_CONFIGURED'); } }, ...(options.customerHealth ?? {}) },
     // F7-A3: consentimento e modelos (Postgres por padrão; o teste da rota passa o repositório em memória).
     options.messagingPolicy ?? {},
+    // F7-B3: sem banco conectado, o servidor OAuth fica em memória sozinho.
+    options.oauthServer ?? {},
+    // F7-B2: da conversa ao negócio (Postgres por padrão, montado só no primeiro uso).
+    options.inboxLinks ?? {},
   );
 
   return {

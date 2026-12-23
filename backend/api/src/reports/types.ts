@@ -110,5 +110,7 @@ export interface LibraryReport<Filters, Row> {
   module: string;
   access(actorId: string, access: EffectiveAccess): AccessDecision;
   filters: z.ZodType<Filters>;
+  /** Aceita período maior que 366 dias ("todo o período"): só para lista paginada e somada no banco, que o tempo-limite segura (FIX-L1). */
+  longPeriod?: true;
   run(ctx: ReportRunContext, filters: Filters): Promise<ReportResult<Row>>;
 }

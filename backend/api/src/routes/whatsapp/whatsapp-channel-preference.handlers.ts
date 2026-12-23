@@ -9,13 +9,12 @@ import { createTenantContext } from '../../tenant/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
-// Tenant companies use only their own Evolution instance. The official Meta
-// number is reserved for the central DZ23 Support service and never selectable
-// from a tenant company context.
-export type WhatsAppSelectableProvider = 'evolution';
+// F7-B1 (R-F7-01): a empresa escolhe entre o canal oficial, com a conexão DELA, e a Evolution que ela já tinha. O número de suporte
+// da DZ23 não aparece aqui.
+export type WhatsAppSelectableProvider = 'meta_whatsapp' | 'evolution';
 type ChannelOption = { provider: WhatsAppSelectableProvider; connected: boolean; label: string; displayNumber?: string; reasonCode?: string };
 
-const preferenceBody = z.object({ provider: z.literal('evolution') }).strict();
+const preferenceBody = z.object({ provider: z.enum(['meta_whatsapp', 'evolution']) }).strict();
 
 export async function handleGetWhatsAppChannelPreference(request: FastifyRequest, app: FastifyInstance) {
   requireAuthentication(request);
@@ -27,7 +26,7 @@ export async function handleGetWhatsAppChannelPreference(request: FastifyRequest
     selectableOptions(app, scope),
   ]);
   const provider = settings.whatsappOutboundProvider;
-  return successResponse({ provider: provider === 'evolution' && options.some((option) => option.provider === provider) ? provider : null, options }, request.id);
+  return successResponse({ provider: options.some((option) => option.provider === provider) ? provider : null, options }, request.id);
 }
 
 export async function handleSetWhatsAppChannelPreference(request: FastifyRequest, app: FastifyInstance) {
@@ -61,13 +60,20 @@ export async function resolvePreferredWhatsAppProvider(app: FastifyInstance, sco
     source: 'internal_service',
     policy: { requireCompany: true, allowInternalService: true, allowedCompanyIds: [scope.companyId] },
   }), scope).catch(() => undefined);
-  return settings?.whatsappOutboundProvider === 'evolution' ? 'evolution' : undefined;
+  const provider = settings?.whatsappOutboundProvider;
+  return provider === 'evolution' || provider === 'meta_whatsapp' ? provider : undefined;
 }
 
 async function selectableOptions(app: FastifyInstance, scope: { tenantId: string; companyId: string }): Promise<ChannelOption[]> {
-  const evolution = await app.evolutionTenantInstances.observeState(scope).catch(() => undefined);
+  const [meta, evolution, allowed] = await Promise.all([
+    app.whatsappChannels.isMetaConnected(scope).catch(() => false),
+    app.evolutionTenantInstances.observeState(scope).catch(() => undefined),
+    app.whatsappChannels.assertEvolutionAllowed(scope).then(() => true, () => false),
+  ]);
+  const evolutionConnected = evolution?.connected === true && allowed;
   return [
-    { provider: 'evolution', connected: evolution?.connected === true, label: 'Evolution API', ...(evolution?.connected !== true ? { reasonCode: 'EVOLUTION_NOT_CONNECTED' } : {}) },
+    { provider: 'meta_whatsapp', connected: meta, label: 'WhatsApp oficial (Meta)', ...(meta ? {} : { reasonCode: 'META_WHATSAPP_NOT_CONNECTED' }) },
+    { provider: 'evolution', connected: evolutionConnected, label: 'Evolution API', ...(evolutionConnected ? {} : { reasonCode: evolution?.connected === true ? 'WHATSAPP_EVOLUTION_NOT_ALLOWED' : 'EVOLUTION_NOT_CONNECTED' }) },
   ];
 }
 

@@ -10,12 +10,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAccess } from "@/features/access/useAccess";
-import { hojeLocal } from "@/lib/date-br";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay, useSeedDays, type BusinessDay } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { FISCAL_MODEL_INFO } from "../../../../backend/shared/src/fiscal-document-models";
 import { fiscalErrorInfo, type FiscalDocumentModel, type FiscalModelsInfo } from "../api";
 import { useFiscalModels } from "../hooks";
+import { dayForSave } from "../day";
 import { dateBr } from "../format";
 
 
@@ -54,8 +56,9 @@ export function ProviderSection({ establishment }: { establishment: SectionEstab
   const { can } = useAccess();
   const canApprove = can("fiscal_setup", "approve");
   const models = useFiscalModels();
-  const [today] = useState(() => hojeLocal());
-  const profile = useFiscalProfile(establishment.id, today);
+  // FUSO-TELAS: o dia é o do ESTABELECIMENTO. Sem o fuso dele a tela avisa e não consulta nem sugere dia nenhum.
+  const day = useBusinessDay({ timeZone: establishment.timeZone });
+  const profile = useFiscalProfile(establishment.id, day.today);
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<{ environment: EmissionEnvironment; validFrom: string } | null>(null);
 
@@ -65,7 +68,8 @@ export function ProviderSection({ establishment }: { establishment: SectionEstab
 
   return (
     <SettingsSection id="emissor" title="Emissor e ambiente" description={`Por onde as notas de ${establishment.name} são emitidas e se elas valem ou não.`}>
-      {profile.isPending || models.isPending ? <SectionLoading title="Carregando o emissor e o ambiente…" /> : null}
+      <BusinessDayNotice day={day} />
+      {(day.state === "ready" && profile.isPending) || models.isPending ? <SectionLoading title="Carregando o emissor e o ambiente…" /> : null}
       {profile.isError ? <SectionProblem error={profile.error} onRetry={() => void profile.refetch()} /> : null}
       {models.isError ? <SectionProblem error={models.error} onRetry={() => void models.refetch()} /> : null}
       {profile.data ? (
@@ -89,6 +93,7 @@ export function ProviderSection({ establishment }: { establishment: SectionEstab
           establishmentId={establishment.id}
           target={target}
           label={switchLabel}
+          day={day}
           onClose={() => setOpen(false)}
           onDone={(result) => { setOpen(false); setDone(result); }}
         />
@@ -101,20 +106,24 @@ interface DialogProps {
   establishmentId: string;
   target: EmissionEnvironment;
   label: string;
+  day: BusinessDay;
   onClose: () => void;
   onDone: (result: { environment: EmissionEnvironment; validFrom: string }) => void;
 }
 
-function ActivationDialog({ establishmentId, target, label, onClose, onDone }: DialogProps) {
+function ActivationDialog({ establishmentId, target, label, day, onClose, onDone }: DialogProps) {
   const preview = useActivationPreview(establishmentId);
   const activate = useActivate(establishmentId);
   const [keeper] = useState(() => createIdempotencyKeeper("ambiente"));
   const busyRef = useRef(false);
   const nonceRef = useRef(0);
-  const [validFrom, setValidFrom] = useState(() => hojeLocal());
+  const [fields, setFields] = useState({ validFrom: day.today });
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string | null>(null);
   const [shown, setShown] = useState<ActivationPreview | null>(null);
+  // O dia acompanha a virada só enquanto não há prévia na tela: a prévia vale para o dia dela (o hash a prende).
+  useSeedDays(day, setFields, ["validFrom"], { enabled: shown === null });
+  const validFrom = fields.validFrom;
   const [agreed, setAgreed] = useState(false);
   const [problem, setProblem] = useState<{ message: string; stale: boolean; nonce: number } | null>(null);
   const production = target === "producao";
@@ -136,10 +145,13 @@ function ActivationDialog({ establishmentId, target, label, onClose, onDone }: D
     setReasonError(null);
     setProblem(null);
     setAgreed(false);
+    // Tela aberta desde ontem: o dia que não foi mexido vale o de agora.
+    const chosenFrom = dayForSave(validFrom, day);
+    if (chosenFrom !== validFrom) setFields({ validFrom: chosenFrom });
     // A prévia antiga sai da tela já: enquanto a nova carrega, não há o que confirmar.
     setShown(null);
     try {
-      setShown(await preview.mutateAsync({ emissionEnvironment: target, validFrom, reason: reason.trim() }));
+      setShown(await preview.mutateAsync({ emissionEnvironment: target, validFrom: chosenFrom, reason: reason.trim() }));
     } catch (error) {
       setShown(null);
       fail(error);
@@ -171,7 +183,7 @@ function ActivationDialog({ establishmentId, target, label, onClose, onDone }: D
         <div className="space-y-4 text-sm">
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="A partir de">
-              <Input type="date" value={validFrom} disabled={shown !== null || preview.isPending} onChange={(event) => setValidFrom(event.target.value)} />
+              <Input type="date" value={validFrom} disabled={shown !== null || preview.isPending} onChange={(event) => setFields({ validFrom: event.target.value })} />
             </Field>
           </div>
           <div className="space-y-1">

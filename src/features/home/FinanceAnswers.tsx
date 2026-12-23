@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, CheckCircle2, Info } from "lucide-react";
 import { Link } from "react-router";
 
 import { CURRENT_PHASE, type Phase } from "@/app/modules/types";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { MetricValue } from "@/components/ds/MetricValue";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -13,6 +14,7 @@ import type { CashFlowReport } from "@/features/finance-reports/api";
 import { financeLink } from "@/features/finance-reports/links";
 import { monthLabel } from "@/features/finance-reports/format";
 import type { TitlesPage } from "@/features/finance/api";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { useTenant } from "@/hooks/useTenant";
 
 import { homeErrorInfo } from "./api";
@@ -264,7 +266,9 @@ export function FinanceAnswers({ phase = CURRENT_PHASE }: FinanceAnswersProps) {
   const needsBanking = BANKING_ANSWERS.some(shows);
 
   const balances = useHomeBalances(companyId, shows("saldo_hoje") || needsBanking);
-  const today = homeToday(needsBanking, balances);
+  // FUSO-TELAS: sem saldos, o "hoje" é o dia da empresa; fuso com erro mostra o aviso com "Tentar de novo" (os cartões esperam).
+  const businessDay = useBusinessDay();
+  const today = homeToday(needsBanking, balances, businessDay.today);
   const soon = useHomeSoon(companyId, today, shows("entra_e_sai"));
   const month = useHomeMonth(companyId, today, shows("mes_no_azul"));
   const overdue = useHomeOverdue(companyId, shows("atrasados"));
@@ -283,6 +287,7 @@ export function FinanceAnswers({ phase = CURRENT_PHASE }: FinanceAnswersProps) {
         <h2 id="finance-answers-title" className="text-lg font-semibold">O financeiro hoje</h2>
         <p className="text-sm text-muted-foreground">As quatro perguntas do dia. Cada número diz de onde veio.</p>
       </div>
+      {businessDay.state === "error" ? <BusinessDayNotice day={businessDay} className="mb-3" /> : null}
       <div data-answers-grid className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {shows("saldo_hoje") ? <BalanceCard query={balances} canCreateAccount={can("bank_accounts", "create")} /> : null}
         {shows("entra_e_sai") ? <SoonCard query={soon} today={today} links={soonLinks} /> : null}

@@ -378,13 +378,7 @@ export class ReportExportService<Tx> {
       throw new ReportExportServiceError('REPORT_EXPORT_EXPIRED');
     }
     if (row.status !== 'pronto' || row.storageKey === null) throw new ReportExportServiceError('REPORT_EXPORT_NOT_READY', { status: row.status });
-    // O acesso ao relatório é conferido DE NOVO (pode ter mudado desde a exportação): sem ele, 403.
-    const source = await this.resolveSource(ctx.scope, refOf(row)).catch((error: unknown) => {
-      throw isMissingSource(error) ? denied('ACCESS_ACTION_DENIED') : error;
-    });
-    await this.assertCanExport(ctx.scope, source.report, 'baixar');
-    // O arquivo é uma foto do acesso de quem pediu: quem vê menos hoje não o baixa.
-    if (!coversExportAccess(ctx.scope, row.accessScope, row.requestedBy)) throw new AccessDeniedError('ACCESS_SCOPE_DENIED', WIDER_FILE_MESSAGE);
+    await this.assertCanDownload(ctx.scope, row);
     const format = REPORT_EXPORT_FORMATS.find((candidate) => candidate === row.format);
     const fileName = format ? exportFileName({ reportKey: row.reportKey ?? 'personalizado', period: periodOfRow(row), format }) : `relatorio-${row.id}`;
     let url: string;
@@ -402,6 +396,17 @@ export class ReportExportService<Tx> {
       after: { ...this.sourceFields(row), sha256: row.sha256, byteSize: row.byteSize, rowCount: row.rowCount },
     }, tx));
     return { url, expiresInSeconds: EXPORT_DOWNLOAD_TTL_SECONDS, expiresAt: new Date(now.getTime() + EXPORT_DOWNLOAD_TTL_SECONDS * 1000).toISOString(), export: exportViewOf(row, now) };
+  }
+
+  /** A pessoa de `ctx` baixaria este arquivo agora? A mesma conferência do download; falha do banco sobe (não é "não"). */
+  async canDownload(ctx: Pick<ExportContext, 'scope'>, id: string): Promise<boolean> {
+    try {
+      await this.assertCanDownload(ctx.scope, await this.visibleRow(ctx.scope, id));
+      return true;
+    } catch (error) {
+      if (error instanceof AccessDeniedError || (error instanceof ReportExportServiceError && error.code === 'REPORT_EXPORT_NOT_FOUND')) return false;
+      throw error;
+    }
   }
 
   /** Rotina `limpeza-exportacoes`: apaga o objeto de cada pronto vencido, marca `expirado` e grava a trilha. */
@@ -503,6 +508,16 @@ export class ReportExportService<Tx> {
     }
   }
 
+  private async assertCanDownload(scope: ReportScope, row: ReportExportRow): Promise<void> {
+    // O acesso ao relatório é conferido DE NOVO (pode ter mudado desde a exportação): sem ele, 403.
+    const source = await this.resolveSource(scope, refOf(row)).catch((error: unknown) => {
+      throw isMissingSource(error) ? denied('ACCESS_ACTION_DENIED') : error;
+    });
+    await this.assertCanExport(scope, source.report, 'baixar');
+    // O arquivo é uma foto do acesso de quem pediu: quem vê menos hoje não o baixa.
+    if (!coversExportAccess(scope, row.accessScope, row.requestedBy)) throw new AccessDeniedError('ACCESS_SCOPE_DENIED', WIDER_FILE_MESSAGE);
+  }
+
   private formatOf(format: unknown): ReportExportFormat {
     const chosen = REPORT_EXPORT_FORMATS.find((candidate) => candidate === format);
     if (!chosen) throw new ReportExportServiceError('REPORT_EXPORT_FORMAT_INVALID');
@@ -567,7 +582,7 @@ export class ReportExportService<Tx> {
     delete query.page;
     delete query.pageSize;
     delete query.comparison;
-    const { base, rest } = resolveBaseFilters(query, scope.today);
+    const { base, rest } = resolveBaseFilters(query, scope.today, MAX_REPORT_PAGE_SIZE, { longPeriod: report.longPeriod });
     const normalized: Record<string, unknown> = Object.assign(Object.create(null) as Record<string, unknown>, rest,
       { preset: 'personalizado', from: base.period.from, to: base.period.to, granularity: base.granularity });
     const parsed = report.filters.safeParse({ ...rest, ...base, comparison: 'nenhuma', page: 1, pageSize: MAX_REPORT_PAGE_SIZE });
@@ -582,7 +597,7 @@ export class ReportExportService<Tx> {
   /** Todas as linhas do período numa transação só (o motor: READ ONLY REPEATABLE READ, tempo-limite, uma conexão). */
   private async collect(report: AnyLibraryReport, scope: ReportScope, filters: Record<string, unknown>, maxRows: number,
     tooLarge: 'REPORT_EXPORT_TOO_LARGE_SYNC' | 'REPORT_EXPORT_TOO_LARGE', statementTimeoutMs: number | undefined, now?: Date): Promise<{ result: ReportResult<unknown>; rows: unknown[]; companyName: string | null }> {
-    const { base, rest } = resolveBaseFilters(filters, scope.today);
+    const { base, rest } = resolveBaseFilters(filters, scope.today, MAX_REPORT_PAGE_SIZE, { longPeriod: report.longPeriod });
     const parsed = report.filters.safeParse({ ...rest, ...base, comparison: 'nenhuma', page: 1, pageSize: MAX_REPORT_PAGE_SIZE });
     if (!parsed.success) throw new ReportEngineError('REPORT_QUERY_INVALID', { reason: 'filtros_do_relatorio' });
     const first = parsed.data;

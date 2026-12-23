@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
 import { draftSignature } from "@/features/drafts/useDraftForm";
-import { hojeLocal } from "@/lib/date-br";
+import { useBusinessDayField } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { financeErrorInfo, type CreateRecurrenceBody, type FinanceDirection, type FinancePaymentMethod, type RecurrenceEnd, type RecurrenceFrequency } from "./api";
@@ -36,7 +37,6 @@ export function RecurrenceForm({ open, onOpenChange }: RecurrenceFormProps) {
 
 function RecurrenceFormBody({ open, onOpenChange }: RecurrenceFormProps) {
   const { can } = useAccess();
-  const [today] = useState(() => hojeLocal());
   const canReceive = can("finance_receivables", "create");
   const canPay = can("finance_payables", "create");
   const [direction, setDirection] = useState<FinanceDirection>(canPay ? "pagar" : "receber");
@@ -45,7 +45,7 @@ function RecurrenceFormBody({ open, onOpenChange }: RecurrenceFormProps) {
   const [categoryId, setCategoryId] = useState("");
   const [costCenterId, setCostCenterId] = useState("");
   const [frequency, setFrequency] = useState<RecurrenceFrequency>("mensal");
-  const [startDate, setStartDate] = useState(today);
+  const startField = useBusinessDayField();
   const [endMode, setEndMode] = useState<EndMode>("sem_fim");
   const [endCount, setEndCount] = useState("12");
   const [endDate, setEndDate] = useState("");
@@ -64,6 +64,8 @@ function RecurrenceFormBody({ open, onOpenChange }: RecurrenceFormProps) {
   const submit = async () => {
     if (busyRef.current) return;
     setProblem(null);
+    // FUSO-TELAS: sem escolha da pessoa, o 1º vencimento é o dia da empresa neste instante (tela aberta desde ontem).
+    const startDate = startField.current();
     const found: Record<string, string> = {};
     const cents = parseMoneyCents(amount);
     if (!description.trim()) found.description = "Escreva a descrição.";
@@ -157,7 +159,8 @@ function RecurrenceFormBody({ open, onOpenChange }: RecurrenceFormProps) {
             </NativeSelect>
           </Field>
           <div className="space-y-1">
-            <Field label="1º vencimento"><Input type="date" value={startDate} aria-invalid={errors.startDate ? true : undefined} onChange={(event) => setStartDate(event.target.value)} /></Field>
+            <Field label="1º vencimento"><Input type="date" value={startField.value} aria-invalid={errors.startDate ? true : undefined} onChange={(event) => startField.set(event.target.value)} /></Field>
+          <BusinessDayNotice day={startField.day} />
             <FieldError id="fixa-data-erro" message={errors.startDate} />
           </div>
           <Field label="Terminar">

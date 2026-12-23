@@ -1,6 +1,7 @@
 import { OmnichannelError } from './omnichannel.types.js';
 
 import type { ChannelDeliveryStatus } from './omnichannel.types.js';
+import type { ThrottleTarget } from './provider-reasons.js';
 import type { OmnichannelRepository, OutboundDispatchLeaseStore } from './omnichannel.repository.js';
 import type { ChannelProviderRegistry } from './omnichannel.service.js';
 
@@ -26,6 +27,10 @@ import type { ChannelProviderRegistry } from './omnichannel.service.js';
  *      impede um segundo envio se a resposta se perder);
  *   5. correlaciona a mensagem (provider_message_id, status, evento de entrega, auditoria).
  *
+ * F7-B1: entre 2 e 3 a política de mensagens decide de novo, e o provedor da empresa a consulta mais uma vez (`confirm`) logo antes da
+ * chamada. Recusou: nada sai, 422 com o código da política. Não deu para ler: nada sai, 503 (tenta depois). Se o provedor
+ * responde que passou do limite, a linha volta à fila com espera (409 OMNICHANNEL_OUTBOX_DEFERRED).
+ *
  * Idempotência no provedor: a chave estável da linha (correlation_id) vai ao adaptador. A Meta
  * Cloud API não deduplica por chave (o campo vai em `biz_opaque_callback_data`, só para
  * correlação no webhook) e a Evolution não aceita nada equivalente: a garantia "no máximo uma
@@ -42,7 +47,18 @@ export type OutboundDispatchResult =
 /** O que se sabe de uma chamada ao provedor que falhou. */
 export type DispatchOutcome = 'not_attempted' | 'rejected' | 'uncertain';
 
+export const OMNICHANNEL_OUTBOX_DEFERRED = 'OMNICHANNEL_OUTBOX_DEFERRED';
 const STABLE_REASON = /^[A-Z][A-Z0-9_]{0,99}$/u;
+
+/** F7-B1: a política recusou na hora do envio. */
+export class OutboundPolicyRefusal extends Error {
+  readonly statusCode = 409;
+
+  constructor(readonly code: string) {
+    super(code);
+    this.name = 'OutboundPolicyRefusal';
+  }
+}
 
 /** Erro com código estável para a resposta da rota; `reasonCode` vai em details. */
 export class OutboundDispatchError extends OmnichannelError {
@@ -71,12 +87,16 @@ export type DispatchFailureHandling = 'lease_lost' | 'uncertain' | 'await' | 're
 
 export function classifyDispatchFailure(status: number, code: string | undefined): DispatchFailureHandling {
   if (status === 409 && code === 'OMNICHANNEL_OUTBOX_LEASE_INVALID') return 'lease_lost';
+  // F7-B1: a API já devolveu a linha à fila; ela não é mais deste lease.
+  if (status === 409 && code === OMNICHANNEL_OUTBOX_DEFERRED) return 'lease_lost';
   if (status === 409 && code === 'OMNICHANNEL_DISPATCH_UNCERTAIN') return 'uncertain';
   if (status === 422) return 'permanent';
   if (status === 503 && code === 'OUTBOUND_PROVIDER_NOT_ATTEMPTED') return 'retry';
   if (status === 400 || status === 401 || status === 403 || status === 404) return 'config';
   return 'await';
 }
+
+type DispatchTarget = { id: string; leaseToken: string; scope: { tenantId: string; companyId: string }; messageId: string };
 
 export class OmnichannelOutboundDispatcher {
   constructor(
@@ -132,15 +152,36 @@ export class OmnichannelOutboundDispatcher {
         typeof code === 'string' && STABLE_REASON.test(code) ? code : 'CHANNEL_PROVIDER_UNAVAILABLE');
     }
 
+    // F7-B1: primeiro aqui, para nem preparar o canal; de novo pelo provedor (`confirm`), depois de tudo pronto.
+    // O erro da política fica guardado: o adaptador pode embrulhá-lo, e "não chamou o provedor" não pode virar "incerto".
+    let policyError: { error: unknown } | undefined;
+    const confirm = async () => {
+      try {
+        const decision = await this.repository.checkOutboundPolicy({ scope: begun.scope, messageId: begun.messageId });
+        if (!decision.allowed) throw new OutboundPolicyRefusal(decision.code);
+      } catch (error) {
+        policyError = { error };
+        throw error;
+      }
+    };
+    const target = { ...input, scope: begun.scope, messageId: begun.messageId };
+    try {
+      await confirm();
+    } catch (error) {
+      throw await this.policyFailure(target, error);
+    }
+
     let sent: { providerMessageId: string; status: ChannelDeliveryStatus };
     try {
       sent = await provider.send({
         scope: dispatch.scope, recipient: dispatch.recipient, idempotencyKey: begun.correlationId,
-        kind: dispatch.kind, body: dispatch.body,
+        kind: dispatch.kind, body: dispatch.body, confirm,
         ...(dispatch.media ? { media: dispatch.media } : {}),
+        ...(dispatch.template ? { template: dispatch.template } : {}),
       });
     } catch (error) {
-      throw await this.providerFailure(input, error);
+      if (policyError) throw await this.policyFailure(target, policyError.error);
+      throw await this.providerFailure(target, error);
     }
     if (!sent.providerMessageId) {
       // 2xx sem id: o provedor pode ter enviado. Incerto, nunca reenvio.
@@ -160,13 +201,37 @@ export class OmnichannelOutboundDispatcher {
     return { status: 'sent', providerMessageId: sent.providerMessageId, deliveryStatus: sent.status };
   }
 
-  private async providerFailure(input: { id: string; leaseToken: string }, error: unknown): Promise<OutboundDispatchError> {
-    const value = (error ?? {}) as { code?: unknown; dispatchOutcome?: unknown };
+  /** Nada saiu. Recusa (4xx da política) é definitiva; qualquer outra falha tenta depois. */
+  private async policyFailure(input: DispatchTarget, error: unknown): Promise<OutboundDispatchError> {
+    const value = (error ?? {}) as { code?: unknown; statusCode?: unknown };
+    const refused = typeof value.code === 'string' && STABLE_REASON.test(value.code) && typeof value.statusCode === 'number' && value.statusCode < 500;
+    if (refused) await this.note(input, value.code as string);
+    await this.leases.releaseOutboundDispatch(input);
+    return refused
+      ? new OutboundDispatchError(value.code as string, 'The messaging policy refused this message; the provider was not called.', 422)
+      : new OutboundDispatchError('OUTBOUND_PROVIDER_NOT_ATTEMPTED', 'The messaging policy could not be read; the provider was not called.', 503, 'MESSAGING_POLICY_UNAVAILABLE');
+  }
+
+  /** O motivo público é acessório: não gravar não pode prender a linha nem mudar o desfecho. */
+  private async note(input: DispatchTarget, reasonCode: string): Promise<void> {
+    await this.repository.recordOutboundReason({ scope: input.scope, messageId: input.messageId, reasonCode }).catch(() => undefined);
+  }
+
+  private async providerFailure(input: DispatchTarget, error: unknown): Promise<OutboundDispatchError> {
+    const value = (error ?? {}) as { code?: unknown; dispatchOutcome?: unknown; throttle?: ThrottleTarget };
     const reasonCode = typeof value.code === 'string' && STABLE_REASON.test(value.code) ? value.code : 'CHANNEL_SEND_FAILED';
     const outcome: DispatchOutcome = value.dispatchOutcome === 'not_attempted' || value.dispatchOutcome === 'rejected' ? value.dispatchOutcome : 'uncertain';
     if (outcome === 'uncertain') {
       await this.leases.markOutboundDispatchUncertain({ ...input, cause: reasonCode });
       return new OutboundDispatchError('OMNICHANNEL_DISPATCH_UNCERTAIN', 'Provider result is unknown; the message will not be resent automatically.', 409, reasonCode);
+    }
+    await this.note(input, reasonCode);
+    if (value.throttle) {
+      const deferred = await this.leases.deferOutboundDispatch({ id: input.id, leaseToken: input.leaseToken, reasonCode, target: value.throttle, now: this.now() });
+      if (deferred === 'deferred') return new OutboundDispatchError(OMNICHANNEL_OUTBOX_DEFERRED, 'The provider asked to wait; the message returned to the queue.', 409, reasonCode);
+      if (deferred === undefined) return new OutboundDispatchError('OMNICHANNEL_OUTBOX_LEASE_INVALID', 'Outbox lease changed during dispatch.', 409);
+      await this.leases.releaseOutboundDispatch(input);
+      return new OutboundDispatchError(reasonCode, 'The provider kept asking to wait for more than a day.', 422);
     }
     await this.leases.releaseOutboundDispatch(input);
     return outcome === 'rejected'

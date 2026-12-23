@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InboxService, InMemoryInboxRepository } from '../api/src/inbox/index.js';
 import { InMemoryOmnichannelRepository, OmnichannelOutboxWorker, OmnichannelService } from '../api/src/omnichannel/index.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 const scope = { tenantId: 'tenant-a', companyId: 'company-a' };
 const inbound = { providerMessageId: 'provider-1', idempotencyKey: 'idem-1', sender: { externalId: 'contact-1' },
@@ -55,7 +56,7 @@ describe('omnichannel outbox worker', () => {
   it('marks outbound messages failed only when retries reach the dead-letter ceiling', async () => {
     const inbox = new InMemoryInboxRepository();
     inbox.queues.push({ ...scope, id: 'queue-outbound', name: 'QA', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
-    const repository = new InMemoryOmnichannelRepository(inbox);
+    const repository = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
     const service = new InboxService(inbox, () => new Date('2026-09-09T08:00:00Z'), repository);
     const conversation = await service.create({ ...scope, actorId: 'qa-actor', queueId: 'queue-outbound', customerName: 'Controlled QA', channel: 'web_chat', providerConversationId: 'controlled@example.invalid', recipient: { externalId: 'controlled@example.invalid', email: 'controlled@example.invalid' } });
     await service.addMessage({ ...scope, actorId: 'qa-actor', conversationId: conversation.id, body: 'controlled failure', direction: 'outbound', idempotencyKey: 'controlled-outbound-failure-0001' });

@@ -12,6 +12,7 @@ import {
 import { toast } from "sonner";
 
 import { EmptyState } from "@/components/common/EmptyState";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { IntegrationsHealth } from "@/components/dashboard/IntegrationsHealth";
 import { SofiaExecutiveSummary } from "@/components/dashboard/SofiaExecutiveSummary";
 import { buildAvailabilityNotice } from "@/services/dashboard-availability";
@@ -30,6 +31,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
 import { useAccess } from "@/features/access/useAccess";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTenant } from "@/hooks/useTenant";
 import { exportCsv } from "@/lib/csv";
@@ -105,9 +107,11 @@ export function DashboardPage() {
   const [period, setPeriod] = useState<DashboardPeriodKey>("30d");
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  // FUSO-TELAS (J1): "hoje / 7 / 30 dias" contam no fuso da EMPRESA, não no do computador. Sem o fuso lido, nada é pedido.
+  const businessDay = useBusinessDay();
+  const timezone = businessDay.timeZone;
   const filters = useMemo(
-    () => ({ companyId: tenant.company.id, period, timezone }),
+    () => ({ companyId: tenant.company.id, period, timezone: timezone ?? "" }),
     [period, tenant.company.id, timezone],
   );
   // F1-C5: o que aparece aqui vem do acesso efetivo do servidor (sem `view`, o bloco não aparece).
@@ -120,6 +124,7 @@ export function DashboardPage() {
   const summaryQuery = useQuery({
     queryKey: dashboardQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardSummary(filters),
+    enabled: timezone !== null,
     staleTime: 30_000,
   });
   // The insight is a second, slower call on purpose: the numbers must render
@@ -127,7 +132,7 @@ export function DashboardPage() {
   const insightQuery = useQuery({
     queryKey: dashboardInsightQueryKey(tenant.company.id, filters),
     queryFn: () => getDashboardInsight(filters),
-    enabled: canUseSofia && summaryQuery.data?.availability !== "unavailable",
+    enabled: timezone !== null && canUseSofia && summaryQuery.data?.availability !== "unavailable",
     staleTime: 120_000,
     retry: false,
   });
@@ -272,6 +277,7 @@ export function DashboardPage() {
             ) : null}
           </div>
         </div>
+        {timezone === null ? <BusinessDayNotice day={businessDay} className="mt-3" /> : null}
       </header>
 
       {summaryQuery.isError ? (
@@ -364,7 +370,7 @@ export function DashboardPage() {
       </section> : null}
 
       {hasWidget("revenueChart") && dashboardDataAvailable ? (
-        <section aria-label="Receita e fluxo de caixa">
+        <section aria-label="Recebido e fluxo de caixa">
           <Suspense fallback={<Skeleton className="h-96 rounded-xl" />}>
             <DashboardRevenueChart data={summaryQuery.data?.revenue ?? []} loading={summaryQuery.isLoading} />
           </Suspense>
@@ -552,7 +558,7 @@ function FinanceOverview({ data }: { data: DashboardFinanceOverviewDto }) {
   return (
     <Card className="rounded-xl" aria-labelledby="finance-overview-title">
       <CardHeader>
-        <h2 id="finance-overview-title" className="text-base font-semibold leading-none tracking-tight">Receita e fluxo de caixa</h2>
+        <h2 id="finance-overview-title" className="text-base font-semibold leading-none tracking-tight">Recebido e fluxo de caixa</h2>
         <p className="text-sm text-muted-foreground">Movimentações e obrigações confirmadas. Saldo líquido não representa lucro.</p>
       </CardHeader>
       <CardContent>

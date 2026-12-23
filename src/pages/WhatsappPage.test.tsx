@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,6 +60,7 @@ vi.mock("@/services/whatsapp-runtime-api-client", () => ({
 }));
 
 vi.mock("@/services/whatsapp", () => ({ sendTestMessage: vi.fn() }));
+import { sendTestMessage } from "@/services/whatsapp";
 import { WhatsappPage } from "./WhatsappPage";
 
 function runtimeStatus(evolutionRouteActive = false) {
@@ -102,6 +103,26 @@ describe("WhatsappPage backend-backed controls", () => {
     connectEvolution.mockResolvedValue({ state: "connecting", qrCode: "data:image/png;base64,qr" });
     deleteMetaConnection.mockResolvedValue(undefined);
     deleteEvolutionInstance.mockResolvedValue(undefined);
+  });
+
+  it.each([
+    ["info", "status", "Mensagem na fila de envio. Acompanhe pela conversa no Atendimento."],
+    ["success", "status", "Mensagem aceita pelo WhatsApp oficial (Meta). A entrega ainda não foi confirmada."],
+    ["error", "alert", "Mensagem não enviada. O WhatsApp da empresa não está conectado. Conecte em Configurações."],
+    ["error", "alert", "Não dá para saber se a mensagem chegou. Não mande de novo ainda: confira com a pessoa."],
+  ] as const)("F7-B1: the test message result (%s) is read out in plain words inside the dialog", async (tone, role, text) => {
+    vi.mocked(sendTestMessage).mockResolvedValue({ ok: tone === "success", provider: "meta_whatsapp", status: "queued", reasonCode: "CODIGO_INTERNO", at: "", notice: { tone, text } });
+    const user = userEvent.setup();
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+    await screen.findByText(/linha pareada/i);
+    await user.click(document.querySelector<HTMLElement>('[aria-haspopup="menu"]')!);
+    await user.click(await screen.findByRole("menuitem", { name: "Enviar teste" }));
+    const dialog = await screen.findByRole("dialog", { name: "Enviar mensagem de teste" });
+    await user.type(within(dialog).getByPlaceholderText("Telefone destino"), "+5511999999999");
+    await user.type(within(dialog).getByPlaceholderText("Mensagem"), "Teste");
+    await user.click(within(dialog).getByRole("button", { name: "Enviar" }));
+    await waitFor(() => expect(within(dialog).getByRole(role)).toHaveTextContent(text));
+    expect(screen.queryByText(/CODIGO_INTERNO/)).not.toBeInTheDocument();
   });
 
   it("shows the real Evolution destination number returned by the provider", async () => {

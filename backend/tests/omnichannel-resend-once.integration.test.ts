@@ -5,6 +5,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 
 import { withAuditTriggersDisabled } from './helpers/audit-fixture-cleanup.js';
 import { buildTestApp } from './helpers/app.js';
+import { clienteEscreveuNoBanco } from './helpers/cliente-escreveu.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository } from '../api/src/omnichannel/index.js';
 
@@ -41,6 +42,7 @@ describeWithDatabase('reenvio manual uma vez por original no banco real (F0-D8d)
       providerConversationId: `resend-${label}-${run}@example.invalid`, recipient: { externalId: `resend-${label}-${run}@example.invalid` },
     });
     conversations[label] = conversation.id;
+    await clienteEscreveuNoBanco(migrator, scope, conversation.id); // F7-B1: sem mensagem do cliente a política recusa.
     const message = await service.addMessage({ ...scope, conversationId: conversation.id, body: `conteudo-${label}`, direction: 'outbound', idempotencyKey: `resend-orig-${label}-${run}`,
       mentions: [{ actorId: 'ana', offset: 0, length: 8 }] });
     await scoped(scope, (client) => client.query("UPDATE inbox_messages SET delivery_status = 'uncertain' WHERE id = $1", [message.id]));

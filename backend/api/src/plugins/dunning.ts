@@ -9,7 +9,9 @@ import { createDunningChannelResolver } from '../dunning/dunning.job.js';
 import { DrizzleDunningRepository, DUNNING_MESSAGE_STATUSES } from '../dunning/dunning.repository.js';
 import { DunningError, DunningService } from '../dunning/dunning.service.js';
 import { DUNNING_TEMPLATE_KEYS } from '../dunning/templates.js';
+import { DunningConsentService, dunningConsentPolicy } from '../dunning/whatsapp-consent.js';
 import { EmailIntegrationConsumer } from '../integration-connections/email-integration.consumer.js';
+import { MANUAL_ORIGINS } from '../messaging-policy/index.js';
 import { PublicQuoteRateLimiter } from '../sales/quote-share.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
@@ -33,6 +35,11 @@ import type { FinanceScope } from '../finance/setup/setup.repository.js';
  *   PUT  /api/parties/:id/dunning-prefs                       clientes: editar
  *   GET  /api/finance/dunning/messages?status&from&to         cobranças: ver (só parcelas visíveis ao perfil)
  *   POST /api/public/dunning/opt-out/:token                   sem sessão: "não quero mais receber" (10/min por IP)
+ *   GET  /api/finance/dunning/whatsapp-consent                F7-B1: autorização exigida? quantos clientes sem ela
+ *   GET  /api/finance/dunning/whatsapp-consent/alerts         F7-B7: aviso do prazo no sino (15, 7 e 1 dia)
+ *   POST /api/finance/dunning/whatsapp-consent/activate       F7-B1: liga a exigência (só de ida)
+ *   GET  /api/finance/dunning/manual-collection               F7-B1: "cobrar à mão" (também alimenta o sino)
+ *   POST /api/finance/dunning/consents                        F7-B1: autorizações já dadas, em lote
  *
  * Ordem (padrão de rota F3): sessão (401) → empresa ativa → RBAC `workspace:data:*` → perfil (403 ACCESS_*) — no
  * `preValidation`, antes de ler o corpo — → zod (400) → serviço numa transação → trilha `dunning.*` na mesma
@@ -91,6 +98,15 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(200),
 }).strict();
 
+const activateBody = z.object({ withoutConsent: z.number().int().min(0) }).strict();
+const consentsBody = z.object({
+  partyIds: z.array(z.string().uuid()).min(1).max(200),
+  origin: z.enum(MANUAL_ORIGINS),
+  noticeText: z.string().trim().min(1).max(2_000),
+  occurredAt: z.string().datetime({ offset: true }).optional(),
+}).strict();
+const batchKey = z.string().trim().min(8).max(120);
+
 /* ------------------------------------------------------------------------------------------------
  * OpenAPI (só documentação; quem valida é o zod, depois do acesso)
  * ---------------------------------------------------------------------------------------------- */
@@ -143,6 +159,20 @@ const schemas = {
     response: { 200: ok('{ prefs }'), 400: E400, 401: E401, 403: E403, 404: E404, 503: E503 } },
   messages: { tags, security, summary: 'Mensagens da régua (filtros: situação, de, até); só parcelas visíveis ao perfil',
     description: 'Exige cobranças: ver.', response: { 200: ok('{ items }'), 400: E400, 401: E401, 403: E403 } },
+  consent: { tags, security, summary: 'Autorização do cliente na cobrança por WhatsApp: modo e contagem',
+    description: 'mode: exigida (regra) ou transicao (só quem já cobrava por WhatsApp antes; warning traz o aviso). withoutConsent: clientes com parcela em aberto que deixam de receber por WhatsApp. deadline e daysLeft: o dia em que a autorização passa a ser exigida e quantos dias faltam (só na transição). Exige configurações do financeiro: ver.',
+    response: { 200: ok('{ mode, activatedAt, deadline, daysLeft, customers, withoutConsent, template, warning }'), 401: E401, 403: E403 } },
+  consentAlerts: { tags, security, summary: 'Aviso do sino: o prazo da autorização na cobrança por WhatsApp está acabando',
+    description: 'No máximo um item, o do marco atual (15, 7 ou 1 dia). O id é o mesmo enquanto o marco vale. Exige configurações do financeiro: ver.', response: { 200: ok('{ items: [{ id, deadline, daysLeft, withoutConsent }] }'), 401: E401, 403: E403 } },
+  consentActivate: { tags, security, summary: 'Passa a exigir autorização registrada na cobrança por WhatsApp (não volta atrás)',
+    description: 'Corpo { withoutConsent }: a contagem que a pessoa viu; se mudou, 409 com a nova. Exige configurações do financeiro: editar.',
+    response: { 200: ok('{ mode, activatedAt, deadline, daysLeft, customers, withoutConsent, template, warning }'), 400: E400, 401: E401, 403: E403,
+      409: errorEnvelope(409, ['DUNNING_CONSENT_COUNT_CHANGED', 'DUNNING_CONSENT_ALREADY_REQUIRED', 'DUNNING_CONSENT_TEMPLATE_NOT_APPROVED'], 'Contagem mudou, já estava ligada ou o modelo não está aprovado'), 503: E503 } },
+  manualCollection: { tags, security, summary: '"Cobrar à mão": clientes sem autorização que nenhum outro canal alcança',
+    description: 'Até 1000 parcelas em aberto, agrupadas por cliente, só as visíveis ao perfil. count alimenta o sino. Exige cobranças: ver.', response: { 200: ok('{ count, items }'), 401: E401, 403: E403 } },
+  consents: { tags, security, summary: 'Registra em lote autorizações que os clientes já deram',
+    description: `Corpo { partyIds (1 a 200), origin (${MANUAL_ORIGINS.join(' | ')}), noticeText (o texto mostrado, com o nome da empresa), occurredAt? }. Idempotency-Key obrigatória. Cada cliente vira um evento com origem e autor. Quem pediu para sair não volta por aqui. Exige clientes: editar.`,
+    response: { 200: ok('{ registered, results: [{ partyId, status, code? }] }'), 400: E400, 401: E401, 403: E403, 503: E503 } },
   optOut: {
     tags: ['public'], summary: '"Não quero mais receber" pelo link da mensagem (sem login)',
     description: 'O token do link (43 caracteres, só o SHA-256 no banco) é o acesso. Marca o cliente para não receber a régua; repetir é inofensivo. 10 pedidos por minuto por IP.',
@@ -228,6 +258,7 @@ export function dunningServiceFor(app: FastifyInstance, dependencies: DunningPlu
   const publicBaseUrl = dependencies.publicBaseUrl ?? config?.get('APP_PUBLIC_URL');
   if (!tokenSecret || !publicBaseUrl) throw new Error('DUNNING_PUBLIC_CONFIG_REQUIRED');
   const sink = dependencies.audit ?? auditSinkOf(app);
+  const consentPolicy = dunningConsentPolicy(dependencies.now);
   const systemRequest = { id: 'publico:regua-cobranca', ip: undefined, authenticated: false } as unknown as FastifyRequest;
   const service = new DunningService<unknown>({
     backend, channels, tokenSecret, publicBaseUrl,
@@ -235,6 +266,8 @@ export function dunningServiceFor(app: FastifyInstance, dependencies: DunningPlu
       if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
       await recordAuditMaybeInForeignTransaction(sink, systemRequest, { ...event, scope }, transaction as DatabaseTransaction | undefined);
     },
+    // As rotas não enviam; quem envia é o worker. A política é a mesma para não haver caminho sem ela.
+    whatsappPolicy: (tx, scope, message) => consentPolicy(tx as DatabaseTransaction, scope, message),
     ...(dependencies.now ? { now: dependencies.now } : {}),
   });
   servicesByApp.set(app, service);
@@ -328,6 +361,41 @@ export async function registerDunningRoutes(app: FastifyInstance, dependencies: 
       { limit: query.limit, ...(query.status ? { status: query.status } : {}), ...(query.from ? { from: query.from } : {}), ...(query.to ? { to: query.to } : {}) },
       chargeVisibility(session.actorId, access));
     return successResponse({ items }, request.id);
+  });
+
+  /* F7-B1 (R-F7-32): autorização na cobrança por WhatsApp. */
+  const consents = new DunningConsentService((scope, work) => app.database.withTenantScope(scope, work), dependencies.now);
+  const consentContext = async (request: FastifyRequest, session: Session) => {
+    const hook = auditHook(request, sink);
+    const access = await effectiveAccess(request);
+    return {
+      actorId: session.actorId,
+      authorize: (subject: { ownerId: string | null }) => decideAccess(session.actorId, access, { resource: 'customers', action: 'edit', record: subject.ownerId ? { ownerId: subject.ownerId } : {} }).allowed,
+      audit: async (transaction: DatabaseTransaction, event: { action: string; resource: string; recordId?: string; summary: string; after: Record<string, unknown> }) => {
+        if (!sink) throw new AuditWriteError(new Error('trilha de auditoria não registrada'));
+        await hook([event], transaction);
+      },
+    };
+  };
+  app.get('/api/finance/dunning/whatsapp-consent', { schema: schemas.consent, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) =>
+    successResponse(await consents.situation(sessionOf(request, 'workspace:data:read').scope), request.id));
+  app.get('/api/finance/dunning/whatsapp-consent/alerts', { schema: schemas.consentAlerts, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) =>
+    successResponse({ items: await consents.alerts(sessionOf(request, 'workspace:data:read').scope) }, request.id));
+  app.post('/api/finance/dunning/whatsapp-consent/activate', { schema: schemas.consentActivate, config, preValidation: accessFirst('finance_setup', 'edit', 'workspace:data:write') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const body = activateBody.parse(request.body);
+    return successResponse(await consents.activate(session.scope, body.withoutConsent, await consentContext(request, session)), request.id);
+  });
+  app.get('/api/finance/dunning/manual-collection', { schema: schemas.manualCollection, preValidation: accessFirst('charges', 'view', 'workspace:data:read') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:read');
+    return successResponse(await consents.manualCollection(session.scope, chargeVisibility(session.actorId, await effectiveAccess(request))), request.id);
+  });
+  app.post('/api/finance/dunning/consents', { schema: schemas.consents, config, preValidation: accessFirst('customers', 'edit', 'workspace:data:write') }, async (request) => {
+    const session = sessionOf(request, 'workspace:data:write');
+    const { occurredAt, ...body } = consentsBody.parse(request.body);
+    const key = batchKey.parse(request.headers['idempotency-key']);
+    const results = await consents.recordBatch(session.scope, { ...body, key, ...(occurredAt ? { occurredAt: new Date(occurredAt) } : {}) }, await consentContext(request, session));
+    return successResponse({ registered: results.filter((item) => item.status === 'registrada').length, results }, request.id);
   });
 
   app.post('/api/public/dunning/opt-out/:token', {

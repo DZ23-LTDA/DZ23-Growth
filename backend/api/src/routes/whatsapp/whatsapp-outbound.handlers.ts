@@ -1,10 +1,14 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { createSofiaChannelAdapter } from '../../ai/sofia/channels/sofia-channel.adapters.js';
 import { requireValidLicense } from '../../billing/index.js';
 import { successResponse } from '../../core/responses.js';
 import { requireAccess } from '../../access-control/require-access.js';
+import { InboxError } from '../../inbox/index.js';
+import { channelError } from '../../omnichannel/channel-selection.js';
+import { deliveryLabel, metaFailure, outboundReason } from '../../omnichannel/provider-reasons.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
+import { WhatsAppClientConfigurationError, WhatsAppClientRequestError } from '../../whatsapp/index.js';
 import { sendWhatsAppTestMessageSchema } from './whatsapp.schemas.js';
 import { resolvePreferredWhatsAppProvider } from './whatsapp-channel-preference.handlers.js';
 
@@ -15,12 +19,28 @@ import type {
   SofiaExternalChannelProvider,
 } from '../../ai/sofia/channels/sofia-channel.types.js';
 import type { SuccessResponse } from '../../core/responses.js';
+import type { ChannelDeliveryStatus } from '../../omnichannel/index.js';
+import type { OutboundReason, ThrottleTarget } from '../../omnichannel/provider-reasons.js';
 
-type WhatsAppTestMessageResult = {
+/** Resultado de UMA chamada ao provedor (fila). `outcome`: o que se sabe dela quando não há id. */
+type WhatsAppSendResult = {
   provider: 'meta_whatsapp' | 'evolution';
   status: SofiaChannelDeliveryResult['status'];
   messageId?: string;
   reasonCode?: string;
+  outcome?: 'rejected' | 'not_attempted';
+  throttle?: ThrottleTarget;
+};
+
+/** F7-B1: a mensagem de teste entra na fila; a resposta diz em que pé ela está, nunca "enviada" antes da hora. */
+type WhatsAppTestMessageResult = {
+  provider: 'meta_whatsapp' | 'evolution';
+  status: ChannelDeliveryStatus | 'skipped';
+  label?: string;
+  messageId?: string;
+  conversationId?: string;
+  reasonCode?: string;
+  reason?: OutboundReason;
 };
 
 type WhatsAppRouteScope = {
@@ -39,7 +59,14 @@ export type ScopedWhatsAppSendInput = WhatsAppRouteScope & {
   signal?: AbortSignal;
   /** F0-D8c: chave estável da linha de envio (correlation_id), repassada ao adaptador. */
   idempotencyKey?: string;
+  /** F7-B1: modelo aprovado (só na Meta). */
+  template?: { name: string; language: string; params: string[]; parameterNames: string[] | null };
+  /** F7-B1: a última conferência da política; roda colada na chamada ao provedor. */
+  confirm?: () => Promise<void>;
 };
+
+const TEST_MESSAGE_WAIT_MS = 10_000;
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{16,128}$/u;
 
 export async function handleSendWhatsAppTestMessage(
   request: FastifyRequest,
@@ -61,17 +88,60 @@ export async function handleSendWhatsAppTestMessage(
   // fica em `settings.edit`; conectar/desconectar a instância exige dono/administrador (papel).
   await requireAccess(request, { resource: 'inbox', action: 'create' });
   const body = sendWhatsAppTestMessageSchema.parse(request.body);
+  const headerKey = request.headers['idempotency-key'];
+  if (headerKey !== undefined && (typeof headerKey !== 'string' || !IDEMPOTENCY_KEY.test(headerKey))) {
+    throw new WhatsAppRouteError('INBOX_IDEMPOTENCY_KEY_INVALID', 'A valid Idempotency-Key is required.');
+  }
 
-  return successResponse(await sendWhatsAppForScope(app, {
+  return successResponse(await enqueueTestMessage(app, {
     ...scope,
     actorId: request.actor?.id ?? 'authenticated-user',
-    requestId: request.id,
+    idempotencyKey: headerKey ?? randomUUID(),
     to: body.to,
     text: body.text,
     ...(body.mediaAssetId ? { mediaAssetId: body.mediaAssetId } : {}),
     ...(body.provider ? { provider: body.provider } : {}),
     ...(body.channelKey ? { channelKey: body.channelKey } : {}),
   }), request.id);
+}
+
+/**
+ * F7-B1 (R-F7-05): a mensagem de teste é uma mensagem do atendimento como outra: entra na conversa, passa pela política, vai para a
+ * fila e sai pelo mesmo caminho. Espera um pouco pelo resultado para a tela poder mostrá-lo.
+ */
+async function enqueueTestMessage(app: FastifyInstance, input: WhatsAppRouteScope & {
+  actorId: string; idempotencyKey: string; to: string; text: string; mediaAssetId?: string; provider?: 'meta_whatsapp' | 'evolution'; channelKey?: string;
+}): Promise<WhatsAppTestMessageResult> {
+  const scope = { tenantId: input.tenantId, companyId: input.companyId };
+  await requireValidLicense(app.billing.licenses, scope);
+  const preferred = input.provider ? undefined : await resolvePreferredWhatsAppProvider(app, scope);
+  const provider = await app.whatsappChannels.choose(scope, { ...(input.provider ? { requested: input.provider } : {}), ...(preferred ? { preferred } : {}) });
+  const channel = await resolveCompanyChannel(app, scope, provider, input.channelKey);
+  if (!channel) return { provider, status: 'skipped', reasonCode: 'EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED', reason: outboundReason('EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED')! };
+  const recipient = normalizeRecipient(input.to, provider);
+  const media = input.mediaAssetId ? await resolveOutboundMedia(app, scope, input.mediaAssetId) : undefined;
+  const queue = (await app.inbox.listQueues(scope)).find((item) => item.active);
+  if (!queue) throw new InboxError('INBOX_QUEUE_REQUIRED', 'A empresa ainda não tem uma fila de atendimento. Crie uma em Configurações e envie de novo.', 409);
+
+  const conversation = await app.inbox.create({
+    ...scope, actorId: input.actorId, queueId: queue.id, customerName: recipient, channel: provider,
+    recipient: { externalId: recipient, displayName: recipient, ...(BUSINESS_SCOPED_USER_ID.test(recipient) ? {} : { phone: recipient }) },
+  });
+  const message = {
+    ...scope, actorId: input.actorId, conversationId: conversation.id, body: input.text, direction: 'outbound' as const, idempotencyKey: input.idempotencyKey,
+    ...(media && input.mediaAssetId ? { mediaAssetId: input.mediaAssetId, kind: media.messageType } : {}),
+  };
+  await app.inbox.addMessage(message);
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    app.omnichannelOutbox.runOnce(scope).catch((error: unknown) => app.log.error({ event: 'omnichannel_outbox_run_failed', err: error }, 'Omnichannel outbox run failed')),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, TEST_MESSAGE_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+  // A mesma chave devolve a mensagem como ela está agora; nada é criado de novo.
+  const current = await app.inbox.addMessage(message);
+  const reason = current.deliveryStatus === 'failed' || current.deliveryStatus === 'uncertain' || current.deliveryStatus === 'queued' ? outboundReason(current.reasonCode) : undefined;
+  return { provider, status: current.deliveryStatus, label: deliveryLabel(current.deliveryStatus), messageId: current.id, conversationId: conversation.id, ...(reason ? { reasonCode: reason.code, reason } : {}) };
 }
 
 /**
@@ -93,7 +163,7 @@ export function isWhatsAppSendNotStarted(error: unknown): boolean {
   return error !== null && (typeof error === 'object' || typeof error === 'function') && (error as Record<symbol, unknown>)[NOT_STARTED] === true;
 }
 
-export async function sendWhatsAppForScope(app: FastifyInstance, input: ScopedWhatsAppSendInput): Promise<WhatsAppTestMessageResult> {
+export async function sendWhatsAppForScope(app: FastifyInstance, input: ScopedWhatsAppSendInput): Promise<WhatsAppSendResult> {
   let prepared: Awaited<ReturnType<typeof prepareWhatsAppSend>>;
   try {
     prepared = await prepareWhatsAppSend(app, input);
@@ -106,17 +176,22 @@ export async function sendWhatsAppForScope(app: FastifyInstance, input: ScopedWh
   // Also combines rather than overwrites: this wrapper sits outside the adapter's
   // timeout wrapper, so replacing the signal here cancelled the timeout the
   // adapter had just installed.
-  const scopedFetch: typeof fetch = operationSignal
-    ? (resource, init) => fetch(resource, {
-        ...init,
-        signal: init?.signal ? AbortSignal.any([init.signal, operationSignal]) : operationSignal,
-      })
-    : fetch;
+  // F7-B1: a política é conferida aqui, colada na chamada: depois de achar a credencial e montar o corpo, nada mais acontece entre o
+  // "pode" e o envio.
+  const scopedFetch: typeof fetch = async (resource, init) => {
+    await input.confirm?.();
+    return fetch(resource, operationSignal
+      ? { ...init, signal: init?.signal ? AbortSignal.any([init.signal, operationSignal]) : operationSignal }
+      : init);
+  };
   // Daqui em diante o provedor pode ter sido chamado: nenhuma exceção recebe a marca.
   const adapter = createSofiaChannelAdapter(provider, app.config, scopedFetch, app.integrationConnections);
   const delivery = await adapter.send({
     to: normalizedRecipient,
     text: input.text,
+    credentials: 'empresa',
+    scope: { tenantId: input.tenantId, companyId: input.companyId },
+    ...(input.template ? { template: input.template } : {}),
     messageType: media?.messageType ?? 'text',
     ...(media ? { mediaUrl: media.url, mediaMimeType: media.mimeType, mediaFilename: media.filename } : {}),
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
@@ -127,17 +202,55 @@ export async function sendWhatsAppForScope(app: FastifyInstance, input: ScopedWh
     text: input.text,
     requestId: input.requestId,
     resolvedRoute,
-  })).catch((error: unknown): SofiaChannelDeliveryResult => ({
-    status: 'failed',
-    reasonCode: sanitizeWhatsAppDeliveryError(error),
-  }));
+  })).catch((error: unknown): Omit<WhatsAppSendResult, 'provider'> => {
+    if (error instanceof WhatsAppClientRequestError && error.providerCode) {
+      app.log.warn({ event: 'whatsapp_provider_refused', provider, providerCode: error.providerCode, tenantId: input.tenantId, companyId: input.companyId }, 'WhatsApp provider answered with an error');
+    }
+    return whatsAppFailure(error);
+  });
 
-  return {
-    provider,
-    status: delivery.status,
-    ...(delivery.messageId ? { messageId: delivery.messageId } : {}),
-    ...(delivery.reasonCode ? { reasonCode: delivery.reasonCode } : {}),
-  };
+  return { provider, ...delivery };
+}
+
+/** Códigos em que a própria Meta não diz se processou (página "error-codes"): nunca viram recusa. */
+const AMBIGUOUS_META_CODES = new Set(['1', '2', '131000', '131016']);
+
+/**
+ * F7-B1: decide pelo CÓDIGO da Meta, não pelo HTTP (é o que a documentação manda). Recusa conhecida ou 4xx com código: não saiu.
+ * Limite: não processou, espera. Sem código, tempo esgotado ou erro dela: não se sabe.
+ */
+function whatsAppFailure(error: unknown): Omit<WhatsAppSendResult, 'provider'> {
+  // Falta dado para montar o pedido: a chamada não aconteceu.
+  if (error instanceof WhatsAppClientConfigurationError) return { status: 'failed', reasonCode: error.code, outcome: 'rejected' };
+  if (error instanceof WhatsAppClientRequestError && error.providerCode) {
+    const known = metaFailure(error.providerCode);
+    if (known) return { status: 'failed', reasonCode: known.code, outcome: known.outcome, ...('throttle' in known ? { throttle: known.throttle } : {}) };
+    if (error.statusCode === 400 && !AMBIGUOUS_META_CODES.has(error.providerCode)) return { status: 'failed', reasonCode: 'WHATSAPP_PROVIDER_REJECTED', outcome: 'rejected' };
+  }
+  return { status: 'failed', reasonCode: sanitizeWhatsAppDeliveryError(error) };
+}
+
+/**
+ * O canal que é da própria empresa. Meta: a conexão dela, nunca a do ambiente. Evolution: a instância dela, se a política deixa.
+ * `undefined`: a instância existe e está desconectada.
+ */
+async function resolveCompanyChannel(app: FastifyInstance, scope: WhatsAppRouteScope, provider: 'meta_whatsapp' | 'evolution', requestedKey?: string): Promise<string | undefined> {
+  if (provider === 'meta_whatsapp') {
+    const connection = await app.integrationConnections.resolveRuntimeCredentialSet(scope, 'meta_whatsapp');
+    const number = connection?.credentials.phoneNumberId;
+    if (!number) throw channelError('WHATSAPP_CONNECTION_REQUIRED');
+    if (requestedKey && requestedKey !== number) throw new WhatsAppRouteError('WHATSAPP_META_CHANNEL_FORBIDDEN', 'Este número não é o da conexão da empresa.', 403);
+    return number;
+  }
+  await app.whatsappChannels.assertEvolutionAllowed(scope);
+  // Tenant delivery must use an instance owned by this exact company. Never fall back to EVOLUTION_INSTANCE_DEFAULT: it is a
+  // process-wide setting and could point at another tenant's instance or the DZ23 test account.
+  const owned = await app.evolutionTenantInstances.observeState(scope).catch(() => undefined);
+  if (!owned?.connected) return undefined;
+  if (requestedKey && requestedKey !== owned.instance.instanceName) {
+    throw new WhatsAppRouteError('WHATSAPP_EVOLUTION_CHANNEL_FORBIDDEN', 'Evolution channel is outside the authenticated company.', 403);
+  }
+  return owned.instance.instanceName;
 }
 
 /** Fase anterior ao adaptador: nada aqui chama o provedor de WhatsApp. */
@@ -152,38 +265,19 @@ async function prepareWhatsAppSend(app: FastifyInstance, input: ScopedWhatsAppSe
     ? await resolveOutboundMedia(app, scope, input.mediaAssetId)
     : undefined;
 
-  if (input.provider === 'meta_whatsapp') {
-    throw new WhatsAppRouteError(
-      'META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT',
-      'The official Meta WhatsApp number is reserved for DZ23 Support.',
-      403,
-    );
-  }
-  const storedProvider = input.provider ? undefined : await resolvePreferredWhatsAppProvider(app, scope);
-  const provider = input.provider ?? storedProvider ?? 'evolution';
-  if (provider !== 'evolution') {
-    throw new WhatsAppRouteError('WHATSAPP_TENANT_PROVIDER_FORBIDDEN', 'Tenant WhatsApp delivery requires Evolution.', 403);
-  }
+  // F7-B1 (R-F7-01): a Meta vale com a conexão da própria empresa; sem escolha pedida, vale a preferência, e depois o que existe.
+  const preferred = input.provider ? undefined : await resolvePreferredWhatsAppProvider(app, scope);
+  const provider = await app.whatsappChannels.choose(scope, { ...(input.provider ? { requested: input.provider } : {}), ...(preferred ? { preferred } : {}) });
+  // Quem não vem da fila não pergunta à política. Até a C5 passar `whatsapp.send_text` para a fila, ela continua sem alcançar a Meta.
+  if (provider === 'meta_whatsapp' && !input.confirm) throw new WhatsAppRouteError('WHATSAPP_QUEUE_REQUIRED', 'O WhatsApp oficial só envia pela fila do atendimento.', 409);
+  if (input.template && provider !== 'meta_whatsapp') throw new WhatsAppRouteError('MESSAGING_TEMPLATE_NOT_APPROVED', 'Modelo de mensagem só sai pelo WhatsApp oficial.', 409);
 
-  const normalizedRecipient = normalizeRecipient(input.to);
-  const ownedEvolution = await app.evolutionTenantInstances.observeState(scope).catch(() => undefined);
-  // Tenant delivery must use an instance owned by this exact company. Never
-  // fall back to EVOLUTION_INSTANCE_DEFAULT: it is a process-wide setting and
-  // could point at another tenant's instance or the DZ23 test account.
-  if (!ownedEvolution?.connected) {
+  const normalizedRecipient = normalizeRecipient(input.to, provider);
+  const channelKey = await resolveCompanyChannel(app, scope, provider, input.channelKey);
+  if (!channelKey) {
     return { status: 'skipped' as const, result: { provider, status: 'skipped' as const, reasonCode: 'EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED' } };
   }
-  if (input.channelKey && input.channelKey !== ownedEvolution.instance.instanceName) {
-    throw new WhatsAppRouteError(
-      'WHATSAPP_EVOLUTION_CHANNEL_FORBIDDEN',
-      'Evolution channel is outside the authenticated company.',
-      403,
-    );
-  }
-  const channelKey = ownedEvolution.instance.instanceName;
-  const resolvedRoute = channelKey
-    ? await app.sofiaOrchestrator.resolveRouteForScope(provider, channelKey, scope.tenantId, scope.companyId)
-    : undefined;
+  const resolvedRoute = await app.sofiaOrchestrator.resolveRouteForScope(provider, channelKey, scope.tenantId, scope.companyId);
   return { status: 'ready' as const, provider, channelKey, normalizedRecipient, media, resolvedRoute };
 }
 
@@ -217,7 +311,11 @@ function resolveWhatsAppRouteScope(request: FastifyRequest): WhatsAppRouteScope 
   };
 }
 
-function normalizeRecipient(value: string): string {
+/** F7-A2: identidade de quem não mostra o telefone; a Meta exige o valor inteiro, sem alterar. */
+const BUSINESS_SCOPED_USER_ID = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/u;
+
+function normalizeRecipient(value: string, provider: 'meta_whatsapp' | 'evolution'): string {
+  if (provider === 'meta_whatsapp' && BUSINESS_SCOPED_USER_ID.test(value.trim())) return value.trim();
   const digits = value.replace(/\D/gu, '');
   if (digits.length < 8 || digits.length > 15) {
     throw new WhatsAppRouteError('WHATSAPP_RECIPIENT_INVALID', 'WhatsApp recipient is invalid.');

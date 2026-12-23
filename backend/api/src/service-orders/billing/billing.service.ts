@@ -30,7 +30,8 @@ import { canonicalServiceOrderJson } from '../acceptance/content-hash.js';
 import { fingerprintText } from '../orders/order.service.js';
 import { itemTotalCents } from '../orders/order-totals.js';
 import { ServiceOrderError } from '../service-order.errors.js';
-import { saoPauloToday } from '../../inventory/ledger/index.js';
+import { businessToday } from '../../../../shared/src/business-date.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { addDays, computeTotals, defaultInstallments, isIsoDate } from '../../sales/sales-totals.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { PAYMENT_METHODS } from '../../../../shared/src/sales.js';
@@ -216,7 +217,7 @@ export interface ServiceOrderBillingSalePort<Tx> {
 export interface ServiceOrderBillingDependencies<Tx> {
   module: Pick<ServiceOrderModule<Tx>, 'orders' | 'core'>;
   sales: ServiceOrderBillingSalePort<Tx>;
-  /** Padrão: o relógio da OS. A data de emissão e os vencimentos são o dia de São Paulo dele. */
+  /** Padrão: o relógio da OS. A data de emissão e os vencimentos são o dia dele no fuso da empresa. */
   clock?: ServiceOrderClock;
   /**
    * F5-J2-FIX: regras de operação da C2 (natureza da operação da peça). Sem a porta, nenhuma natureza é oferecida nem
@@ -400,7 +401,8 @@ export const serviceOrderSaleKey = (orderId: string): string => `os-faturamento:
  * Serviço
  * ---------------------------------------------------------------------------------------------- */
 
-type SeenOrder = { row: OrderRow; content: ServiceOrderContent; hasAcceptance: boolean; returned: Map<string, number> };
+/** `today`: o dia de negócio da empresa na leitura (emissão da venda e vencimentos). */
+type SeenOrder = { row: OrderRow; content: ServiceOrderContent; hasAcceptance: boolean; returned: Map<string, number>; today: string };
 
 /** Comparação estável do devolvido (item → milésimos) entre a leitura curta e a transação do faturar. */
 const returnedSignature = (returned: ReadonlyMap<string, number>): string => JSON.stringify([...returned.entries()].filter(([, qty]) => qty > 0).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -416,8 +418,9 @@ export class ServiceOrderBillingService<Tx> {
     return this.deps.module.core;
   }
 
-  private today(): string {
-    return saoPauloToday(() => this.clock.now());
+  /** O dia de negócio da empresa (FUSO-EMPRESA), na transação da OS e sem trava. */
+  private async todayOf(tx: Tx, ctx: ServiceOrderContext): Promise<string> {
+    return businessToday(this.clock.now(), await businessTimeZoneOf(this.core.repository, tx, { tenantId: ctx.tenantId, companyId: ctx.companyId }));
   }
 
   /**
@@ -470,9 +473,10 @@ export class ServiceOrderBillingService<Tx> {
     const read = await this.core.transaction(ctx, async (tx) => {
       const row = await this.core.loadVisible(tx, ctx, orderId, false);
       const billedSale = row.status === 'faturada' ? await this.deps.sales.findByServiceOrder(tx, ctx, row.id) : null;
-      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row), returned: await this.returned(tx, ctx, row), billedSale };
+      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row), returned: await this.returned(tx, ctx, row), billedSale,
+        today: await this.todayOf(tx, ctx) };
     });
-    const today = this.today();
+    const { today } = read;
     const terms = normalizeBillingTerms(paymentTerms, today);
     if (read.row.status !== 'faturada') this.assertBillable(read.row, read.hasAcceptance);
     const lines = billingLines(read.content, read.returned);
@@ -488,11 +492,12 @@ export class ServiceOrderBillingService<Tx> {
       const row = await this.core.loadVisible(tx, ctx, orderId, false);
       const replayed = await this.replay(tx, ctx, row, input);
       if (replayed) return replayed;
-      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row), returned: await this.returned(tx, ctx, row) };
+      return { row, content: await this.core.content(tx, ctx, row), hasAcceptance: await this.hasAcceptance(tx, ctx, row), returned: await this.returned(tx, ctx, row),
+        today: await this.todayOf(tx, ctx) };
     });
     if ('replayed' in seen) return seen;
     const keyHash = this.core.keyHash(input.idempotencyKey);
-    const today = this.today();
+    const { today } = seen;
     const terms = normalizeBillingTerms(input.paymentTerms, today);
     this.assertBillable(seen.row, seen.hasAcceptance);
     const lines = billingLines(seen.content, seen.returned);
@@ -560,7 +565,7 @@ export class ServiceOrderBillingService<Tx> {
     }
     const existing = keyHash === null ? null : await this.core.repository.findRequest(tx, ctx, keyHash);
     if (existing) {
-      const terms = normalizeBillingTerms(input.paymentTerms, this.today());
+      const terms = normalizeBillingTerms(input.paymentTerms, await this.todayOf(tx, ctx));
       this.core.matchesRequest(existing, { operation: 'bill', orderId: row.id, actorId: ctx.actorId, fingerprint: this.fingerprint(input, terms) });
     }
     if (!existing && row.status !== 'faturada') return null;

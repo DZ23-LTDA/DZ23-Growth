@@ -20,10 +20,12 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { issuedMonthOfAccessKey, usesReformCost } from '../../../../shared/src/acquisition-reform.js';
+import { businessDateOf } from '../../../../shared/src/business-date.js';
 import { buildContentDisposition } from '../../storage/index.js';
 import { conclusiveDueDate } from './manifestation-rules.js';
 import { toReceivedView } from './received.repository.js';
-import { readReceivedReformTaxes } from './reform-xml.js';
+import { readNoteAmountDue, readReceivedReformTaxes } from './reform-xml.js';
 import {
   FiscalReceivedError,
   RECEIVED_LIST_MAX_LIMIT,
@@ -368,6 +370,28 @@ export class FiscalReceivedService<Tx = unknown> {
     };
   }
 
+  /**
+   * FIX-CUSTO-2027: grava o valor devido da NF-e e devolve o valor que o evento contábil da nota usa — o da lista na nota de 2026, o
+   * devido na de 2027 em diante. Nota de 2027 cujo XML não deixa somar: `null` (o evento não nasce com o vNF, que ficaria menor).
+   */
+  private async recordAmountDue(tx: Tx, scope: ReceivedScope, row: ReceivedRow, body: Uint8Array): Promise<number | null> {
+    let due = readNoteAmountDue(body, null);
+    let issuedOn = issuedMonthOfAccessKey(row.accessKey);
+    if (due === null) {
+      // Sem `dhEmi` legível: a data gravada, no fuso do estabelecimento; sem ela, o mês da chave de acesso.
+      const establishment = row.issuedAt === null ? null : await this.repository.establishment(tx, scope, row.establishmentId);
+      if (row.issuedAt !== null && establishment) issuedOn = businessDateOf(new Date(row.issuedAt), establishment.timeZone);
+      due = readNoteAmountDue(body, issuedOn);
+    }
+    if (due !== null) {
+      await this.repository.recordAmountDue(tx, scope, row.id, due);
+      return due.source === 'vnf' ? row.totalCents : due.cents;
+    }
+    if (issuedOn === null || !usesReformCost(issuedOn)) return row.totalCents;
+    this.deps.logger?.error({ event: 'fiscal.received.amount_due_unread', receivedId: row.id }, 'valor devido da nota de 2027 em diante não lido do XML; a conta a pagar espera a conferência');
+    return null;
+  }
+
   /** Baixa e guarda o XML completo (G1). Falha de um não para os outros nem a captura. */
   private async downloadXmls(ctx: ReceivedActorContext, resolved: ResolvedReceivedSource, rows: readonly ReceivedRow[], report: ReceivedCaptureReport): Promise<void> {
     const scope: ReceivedScope = { tenantId: ctx.tenantId, companyId: ctx.companyId };
@@ -384,8 +408,10 @@ export class FiscalReceivedService<Tx = unknown> {
           await this.repository.markXmlDownloaded(tx, scope, row.id, this.now().toISOString());
           // F4-SRV-TELAS (F): IBS/CBS destacados, lidos UMA vez do XML guardado (leiaute IBSCBSTot da NF-e).
           if (row.model === 'nfe') await this.repository.recordReformTaxes(tx, scope, row.id, readReceivedReformTaxes(body), this.now().toISOString());
+          // FIX-CUSTO-2027: o valor devido (nota de 2027 em diante: com CBS, IBS e Imposto Seletivo), lido UMA vez do XML guardado.
+          const totalCents = row.model === 'nfe' ? await this.recordAmountDue(tx, scope, row, body) : row.totalCents;
           // F4-H3: a recebida com o XML completo guardado vira AccountingEvent, na MESMA transação.
-          await this.deps.accounting?.onReceivedRegistered(tx, scope, { ...row, xmlDownloaded: true }, ctx);
+          await this.deps.accounting?.onReceivedRegistered(tx, scope, { ...row, totalCents, xmlDownloaded: true }, ctx);
         });
         report.xmlStored += 1;
       } catch (error) {

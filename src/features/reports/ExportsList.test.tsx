@@ -11,8 +11,9 @@ import { ACCESS, MEMBERS, makeExport, renderReports } from "./test-utils-envios"
 
 const listReportExports = vi.hoisted(() => vi.fn());
 const reportExportDownloadLink = vi.hoisted(() => vi.fn());
+const getReportExport = vi.hoisted(() => vi.fn());
 const openDownloadLink = vi.hoisted(() => vi.fn());
-vi.mock("./api-exports", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api-exports")>()), listReportExports, reportExportDownloadLink, openDownloadLink }));
+vi.mock("./api-exports", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api-exports")>()), listReportExports, getReportExport, reportExportDownloadLink, openDownloadLink }));
 const listReportLibrary = vi.hoisted(() => vi.fn());
 vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), listReportLibrary }));
 const teamList = vi.hoisted(() => vi.fn());
@@ -175,6 +176,47 @@ describe("ExportsList — pedidos de exportação (REQ-F6-016, REQ-F6-017)", () 
     expect(screen.getByRole("link", { name: "Abrir a biblioteca" })).toHaveAttribute("href", "/dashboard/relatorios?aba=biblioteca");
   });
 
+  it("FIX-F6-W5: a frase do estado vazio não diz que o arquivo pequeno some (ele também fica na lista)", async () => {
+    serve([]);
+    renderReports(<ExportsList />);
+    await screen.findByText("Nenhuma exportação ainda");
+    expect(screen.queryByText(/não aparecem aqui/u)).toBeNull();
+    expect(screen.getByText(/Todos aparecem nesta lista, e cada arquivo fica disponível por 7 dias/u)).toBeInTheDocument();
+  });
+
+  it("FIX-F6-W5: o link do e-mail (?id=) mostra aquele arquivo no alto, mesmo fora das 50 mais recentes, e baixa por ele", async () => {
+    serve([makeExport({ id: ID_A, reportKey: "novo_relatorio" })]);
+    getReportExport.mockResolvedValue(makeExport({ id: ID_B, format: "pdf" }));
+    const { container } = renderReports(<ExportsList />, { route: `/dashboard/relatorios?aba=exportacoes&id=${ID_B}` });
+    const linked = await screen.findByRole("region", { name: "Arquivo do link que você abriu" });
+    expect(getReportExport).toHaveBeenCalledWith(ID_B);
+    expect(await within(linked).findByText("Vendas por canal")).toBeInTheDocument();
+    expect(within(linked).getByText("Vence em 29/12/2026")).toBeInTheDocument();
+    await userEvent.setup().click(within(linked).getByRole("button", { name: "Baixar Vendas por canal em PDF" }));
+    await waitFor(() => expect(reportExportDownloadLink).toHaveBeenCalledWith(ID_B));
+    await expectNoAxeViolations(container);
+  });
+
+  it("FIX-F6-W5: link de arquivo que não é da pessoa ou é de outra empresa diz o que fazer; sem id nada é pedido", async () => {
+    serve([]);
+    getReportExport.mockRejectedValue(apiError(404, "REPORT_EXPORT_NOT_FOUND", "Exportação não encontrada nesta empresa. Confira a lista de exportações."));
+    const first = renderReports(<ExportsList />, { route: `/dashboard/relatorios?aba=exportacoes&id=${ID_B}` });
+    const linked = await screen.findByRole("region", { name: "Arquivo do link que você abriu" });
+    expect(await within(linked).findByRole("alert")).toHaveTextContent(/não encontrada nesta empresa.*troque de empresa/iu);
+    first.unmount();
+    getReportExport.mockClear();
+    renderReports(<ExportsList />);
+    await screen.findByText("Nenhuma exportação ainda");
+    expect(getReportExport).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Arquivo do link que você abriu" })).toBeNull();
+  });
+
+  it("FIX-F6-W5: perdeu o acesso no meio (403) → a tela mostra o motivo do servidor, não 'algo deu errado do nosso lado'", async () => {
+    listReportExports.mockRejectedValueOnce(new ApiError({ code: "forbidden", httpStatus: 403, message: "O seu perfil não vê relatórios. Peça acesso a quem administra a empresa." }));
+    renderReports(<ExportsList />);
+    expect(await screen.findByText("Não foi possível carregar as exportações")).toBeInTheDocument();
+    expect(screen.getByText("O seu perfil não vê relatórios. Peça acesso a quem administra a empresa.")).toBeInTheDocument();
+  });
   it("erro ao ler a lista: mensagem com 'Tentar de novo', nunca lista vazia", async () => {
     serve([makeExport({ id: ID_A })]);
     listReportExports.mockRejectedValueOnce(new ApiError({ code: "server", httpStatus: 500, message: "falhou" }));

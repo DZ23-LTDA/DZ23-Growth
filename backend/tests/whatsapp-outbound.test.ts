@@ -2,6 +2,7 @@ import { SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
 
 import { buildTestApp as buildTestAppBase } from './helpers/app.js';
+import { evolutionJaExistia } from './helpers/cliente-escreveu.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
 // F0-G (DEC-65): escrita no inbox e envio de WhatsApp exigem licença válida (sem ela: 402
@@ -28,20 +29,21 @@ describe('WhatsApp tenant outbound API', () => {
     } finally { await context.close(); }
   });
 
-  it('rejects explicit Meta delivery from a tenant company', async () => {
+  it('R-F7-01: explicit Meta delivery needs the company own connection', async () => {
     const context = await buildTestApp();
     try {
       const response = await context.app.inject({
         method: 'POST', url: '/api/whatsapp/test-message', headers: { authorization: `Bearer ${await token()}` },
         payload: { provider: 'meta_whatsapp', to: '+5561999999999', text: 'Teste' },
       });
-      expect(response.statusCode).toBe(403);
-      expect(response.json()).toMatchObject({ code: 'META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT' });
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({ code: 'WHATSAPP_CONNECTION_REQUIRED' });
     } finally { await context.close(); }
   });
 
   it('uses only Evolution when no explicit tenant provider is supplied', async () => {
     const context = await buildTestApp({ WHATSAPP_ACCESS_TOKEN: 'placeholder-meta-token', WHATSAPP_PHONE_NUMBER_ID: 'official-support-only' });
+    evolutionJaExistia(context.app); // F7-B1 (R-F7-38): a empresa já usava a Evolution.
     try {
       const response = await context.app.inject({ method: 'POST', url: '/api/whatsapp/test-message', headers: { authorization: `Bearer ${await token()}` }, payload: { to: '+5561999999999', text: 'Teste' } });
       expect(response.statusCode).toBe(200);
@@ -55,6 +57,7 @@ describe('WhatsApp tenant outbound API', () => {
       EVOLUTION_API_KEY: 'placeholder-evolution-key',
       EVOLUTION_INSTANCE_DEFAULT: 'dz23-test-instance',
     });
+    evolutionJaExistia(context.app);
     try {
       const response = await context.app.inject({
         method: 'POST',

@@ -234,7 +234,7 @@ const accessFirst = (action: Extract<AccessAction, 'view' | 'create'>) => async 
  * "Só os seus": `fiscal` com todas as concessões da ação só dos seus, ou `sales` (ver) só dos seus quando o perfil tem
  * vendas. O dono nunca. Sem serviço de acesso ou com erro: true (falha fechada).
  */
-async function ownOnlyFor(request: FastifyRequest, action: AccessAction): Promise<boolean> {
+export async function ownOnlyFor(request: FastifyRequest, action: AccessAction): Promise<boolean> {
   try {
     const access = await request.server.access.forRequest(request);
     if (access.isOwner === true) return false;

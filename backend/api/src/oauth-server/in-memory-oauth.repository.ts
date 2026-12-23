@@ -17,6 +17,8 @@ const sameScope = (left: OAuthScope, right: OAuthScope) => left.tenantId === rig
 
 export class InMemoryOAuthRepository implements OAuthRepository {
   state: State = { clients: [], grants: [], codes: [], tokens: [], events: [] };
+  /** Sem banco não há vínculo para ler: o teste diz quem saiu. */
+  personActive: (scope: OAuthScope, userId: string) => boolean = () => true;
   private queue: Promise<unknown> = Promise.resolve();
 
   async findClient(scope: OAuthScope, clientId: string): Promise<OAuthClientRecord | undefined> {
@@ -28,12 +30,13 @@ export class InMemoryOAuthRepository implements OAuthRepository {
     this.state.events.push({ ...event });
   }
 
-  async disableClient(scope: OAuthScope, id: string, input: Parameters<OAuthRepository['disableClient']>[2]): Promise<string[] | undefined> {
+  async disableClient(scope: OAuthScope, id: string, input: Parameters<OAuthRepository['disableClient']>[2]): Promise<boolean> {
     const client = this.state.clients.find((item) => sameScope(item, scope) && item.id === id);
-    if (!client) return undefined;
+    if (!client) return false;
     client.disabledAt ??= input.at;
     this.state.events.push(input.event(client));
-    return this.state.grants.filter((grant) => sameScope(grant, scope) && grant.clientRef === id && !grant.revokedAt).map((grant) => grant.id);
+    for (const grant of this.state.grants) if (sameScope(grant, scope) && grant.clientRef === id && !grant.revokedAt) await input.revoke(this.family(grant, client));
+    return true;
   }
 
   async authorize({ client, grant, code, event }: Parameters<OAuthRepository['authorize']>[0]): Promise<boolean> {
@@ -89,6 +92,7 @@ export class InMemoryOAuthRepository implements OAuthRepository {
     return {
       grant: structuredClone(grant),
       client: structuredClone(client),
+      personActive: async () => this.personActive(grant, grant.userId),
       code: async (codeHash) => copy(codes.find((code) => code.grantId === grant.id && code.codeHash === codeHash)),
       token: async (tokenHash) => copy(family.find((token) => token.tokenHash === tokenHash)),
       markCodeUsed: async (codeId, at) => { mark(codes.find((code) => code.id === codeId), at); },

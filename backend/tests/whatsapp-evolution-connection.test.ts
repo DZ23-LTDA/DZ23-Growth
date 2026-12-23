@@ -2,6 +2,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildTestApp as buildTestAppBase } from './helpers/app.js';
+import { evolutionJaExistia } from './helpers/cliente-escreveu.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { opaqueInstanceName } from '../api/src/whatsapp/evolution-tenant-instance.service.js';
 
@@ -9,8 +10,12 @@ import type { JwtClaimsPayload } from '../api/src/security/index.js';
 
 // D6b: convite, upload e conexão de WhatsApp gastam cota do plano (D18) — sem
 // assinatura válida a API recusa com 402. Estes contratos rodam com plano Business.
-const buildTestApp: typeof buildTestAppBase = (overrides = {}, options = {}) =>
-  buildTestAppBase(overrides, { billing: cobrancaComPlano('business', 'tenant_1', 'company-1'), ...options });
+// F7-B1 (R-F7-38): são os contratos da instância que a empresa já tinha; a conexão nova está em whatsapp-evolution-policy.test.ts.
+const buildTestApp: typeof buildTestAppBase = async (overrides = {}, options = {}) => {
+  const context = await buildTestAppBase(overrides, { billing: cobrancaComPlano('business', 'tenant_1', 'company-1'), ...options });
+  evolutionJaExistia(context.app);
+  return context;
+};
 
 const secret = 'placeholder-jwt-secret-at-least-32-chars';
 const issuer = 'dz23-auth-test';

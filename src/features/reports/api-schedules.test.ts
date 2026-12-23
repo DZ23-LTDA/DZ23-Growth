@@ -129,7 +129,11 @@ describe("api-schedules — quem pode o quê (o servidor decide de novo; a tela 
     const financeiro = reportsPermissionsOf(ACCESS.financeiro);
     expect(financeiro.create).toBe(true);
     expect(financeiro.canEdit(mine)).toBe(true);
-    expect(financeiro.canEdit(theirs)).toBe(true); // financeiro tem "editar" sem "só os seus"
+    expect(financeiro.canEdit(theirs)).toBe(false);
+    expect(financeiro.canClose(theirs)).toBe(false);
+    expect(financeiro.canOperate(theirs)).toBe(false);
+    const editaTodos = reportsPermissionsOf(ACCESS.editaTodos);
+    expect([editaTodos.canEdit(theirs), editaTodos.canClose(theirs), editaTodos.canOperate(theirs), editaTodos.authorize]).toEqual([true, true, false, false]);
     const soOsSeus = reportsPermissionsOf(ACCESS.autorizaSoOsSeus);
     expect(soOsSeus.canEdit(mine)).toBe(true);
     expect(soOsSeus.canEdit(theirs)).toBe(false);
@@ -178,6 +182,16 @@ describe("api-schedules — textos", () => {
     expect(deliveryHelp(makeDelivery({ status: "pulada", reason: "ocorrencia_perdida" }))).toMatch(/não é enviada depois/u);
     expect(deliveryHelp(makeDelivery({ status: "pulada", reason: "sem_acesso" }))).toMatch(/não tem acesso/u);
     expect(deliveryHelp(makeDelivery())).toBeNull();
+  });
+
+  it("FIX-F6-W5: falhou por causa do e-mail não diz que o arquivo não foi gerado; falhou na geração continua dizendo o motivo", () => {
+    for (const reason of ["EMAIL_PROVIDER_REJECTED", "SMTP_REQUEST_REJECTED", "RESEND_CREDENTIAL_REJECTED", "INTEGRATION_CONNECTION_REQUIRED", "CHANNEL_FAILED"]) {
+      const help = deliveryHelp(makeDelivery({ status: "falhou", reason }));
+      expect(help, reason).toMatch(/O e-mail não saiu/u);
+      expect(help, reason).toMatch(/aba Exportações/u);
+      expect(help, reason).not.toMatch(/gerar este arquivo/u);
+    }
+    expect(deliveryHelp(makeDelivery({ status: "falhou", reason: "REPORT_TIMEOUT" }))).toMatch(/demorou demais/u);
   });
 
   it("a ocorrência é a data e a hora da empresa, escritas DD/MM/AAAA HH:MM", () => {

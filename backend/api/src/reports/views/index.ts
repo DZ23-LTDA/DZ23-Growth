@@ -6,5 +6,5 @@ export { InMemoryViewsRepository } from './in-memory-views.repository.js';
 export type { InMemoryViewsTx } from './in-memory-views.repository.js';
 export { postgresDefinitionsRepository, postgresViewsRepository } from './views.repository.js';
 export type { NewView, StoredView, ViewChange, ViewChangeOutcome, ViewCreateOutcome, ViewTarget, ViewsRepository } from './views.repository.js';
-export { ReportViewsService } from './views.service.js';
+export { ReportViewsService, viewCapabilities } from './views.service.js';
 export type { ReportViewsServiceOptions, ViewOutput, ViewSharePreview } from './views.service.js';

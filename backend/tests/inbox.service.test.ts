@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { addBusinessMinutes, InboxService, InMemoryInboxRepository } from '../api/src/inbox/index.js';
 import { InMemoryOmnichannelRepository } from '../api/src/omnichannel/index.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 const a = { tenantId: 'tenant-a', companyId: 'company-a', actorId: 'owner-a' };
 const b = { tenantId: 'tenant-b', companyId: 'company-b', actorId: 'owner-b' };
@@ -11,7 +12,7 @@ function setup() {
   repository.queues.push({ ...b, id: 'queue-b', name: 'Other', routingMode: 'manual', maxConcurrentPerAgent: 10, timezone: 'UTC', active: true });
   repository.members.push({ ...a, id: 'member-a', teamId: 'team-a', queueId: 'queue-a', actorId: 'agent-a', capacity: 1, availability: 'online' });
   repository.teams.push({ ...a, id: 'team-a', queueId: 'queue-a', name: 'Support', active: true });
-  const omnichannel = new InMemoryOmnichannelRepository(repository);
+  const omnichannel = clienteEscreveu(new InMemoryOmnichannelRepository(repository));
   return { repository, omnichannel, service: new InboxService(repository, () => now, omnichannel) };
 }
 
@@ -80,6 +81,7 @@ describe('canonical inbox operations', () => {
     const conversation = await service.create({ ...a, queueId: 'queue-a', customerName: 'Idempotent', channel: 'web_chat' });
     omnichannel.contacts.push({ ...a, id: 'contact-a', channel: 'web_chat', externalId: 'qa@example.invalid', displayName: 'QA' });
     omnichannel.conversations.push({ ...a, id: conversation.id, queueId: 'queue-a', contactId: 'contact-a', channel: 'web_chat', providerConversationId: 'qa@example.invalid' });
+    omnichannel.inboundAt.set('contact-a', new Date()); // F7-B1: o cliente escreveu agora.
     const input = { ...a, conversationId: conversation.id, body: 'Resposta segura', direction: 'outbound' as const, idempotencyKey: 'message-request-0001' };
     const first = await service.addMessage(input);
     expect(await service.addMessage(input)).toEqual(first);

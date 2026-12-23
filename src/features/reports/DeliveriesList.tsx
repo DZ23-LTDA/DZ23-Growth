@@ -5,8 +5,7 @@ import { useState } from "react";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
-import { ApiError } from "@/lib/http/ApiError";
-
+import { loadErrorDescription } from "./api-exports";
 import {
   NO_PROVIDER_NOTICE, deliveryHelp, deliveryStatusText, listDeliveries, occurrenceText, schedulesKeys, useReportMembers,
   type ReportSchedule, type ScheduleDelivery,
@@ -33,8 +32,7 @@ export function DeliveriesList({ schedule }: { schedule: ReportSchedule }) {
 
   if (query.isPending) return <ScreenState kind="loading" title="Carregando as entregas…" />;
   if (query.isError) {
-    const message = query.error instanceof ApiError && query.error.code === "network" ? "Confira a internet e tente de novo." : undefined;
-    return <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar as entregas" {...(message ? { description: message } : {})} action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />;
+    return <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar as entregas" {...loadErrorDescription(query.error)} action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />;
   }
 
   const { items, total, pageSize } = query.data;

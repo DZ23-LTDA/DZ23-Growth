@@ -3,7 +3,7 @@
  * valor. Implementa `StockLedgerPort` sobre um `StockLedgerRepository<Tx>` (Postgres ou memória).
  *
  * `post(tx, scope, actorId, requests)` roda na transação do chamador, que já travou o documento de origem (T1):
- *   0. confere os pedidos (forma, tipo × campos, valor só onde é permitido) e lê catálogo, depósitos, lotes e originais;
+ *   0. confere os pedidos (forma, tipo × campos, valor só onde é permitido) e lê fuso da empresa, catálogo, depósitos, lotes e originais;
  *   1. T2 — trava as reservas do dono citadas (`consumeReservation`) e cria/obtém os lotes novos (`newLot`, lot-upsert);
  *   2. T3 empresa → T4 unidade → T5 depósito × lote (com FEFO, TODAS as linhas do produto no depósito) — tudo travado ANTES
  *      de aplicar, agrupado só para travar uma vez (cada pedido continua um movimento com a sua chave);
@@ -19,12 +19,14 @@
  */
 import { createHash } from 'node:crypto';
 
+import { businessToday, zonedInstant } from '../../../../shared/src/business-date.js';
 import { applyEntry, applyOutflow, applyValuedOutflow, proportionalValue } from '../../../../shared/src/inventory-math.js';
 import { assertQtyMilli, formatQuantityBR, InventoryMathError, multiplyQty } from '../../../../shared/src/quantity.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 import { isExpired, pickFefo } from './fefo.js';
 import { lotKey, normalizeNewLot, upsertNewLots } from './lot-upsert.js';
 import { InventoryAccountingRecorder } from '../../accounting-events/inventory-accounting.recorder.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import {
   AVERAGE_OUTFLOW_KINDS, DOCUMENT_REVERSIBLE_KINDS, EXPIRED_REFUSED_KINDS, INBOUND_KINDS, InventoryLedgerError, MANUALLY_REVERSIBLE_KINDS, RETURN_OF, SALE_LIKE_KINDS,
   STOCK_MOVEMENT_KINDS, TWO_WAY_KINDS, VALUE_ALLOWED_KINDS, availabilityKey,
@@ -43,30 +45,23 @@ import type {
 export interface StockLedgerDeps<Tx> {
   /** Fato contábil (F5-H1). Padrão: o `InventoryAccountingRecorder` (grava o fato na mesma transação, decisão 18); `NoopInventoryAccountingPort` desliga. */
   accounting?: InventoryAccountingPort<Tx>;
-  /** Data de negócio (AAAA-MM-DD) do FEFO e do vencimento. Padrão: hoje em America/Sao_Paulo. */
+  /** Dia fixo (AAAA-MM-DD) do FEFO e do vencimento, para teste. Sem ele: o dia de `now` no fuso da EMPRESA, lido na transação recebida. */
   today?: () => string;
-}
-
-/** Relógio padrão (injetável): o dia de negócio em America/Sao_Paulo. */
-export function saoPauloToday(now: () => Date = () => new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now());
+  /** Relógio. Padrão: agora. */
+  now?: () => Date;
 }
 
 /**
- * FIX-F5-O3b (R1): o fim do dia `date` (AAAA-MM-DD) em America/Sao_Paulo — o instante em que o dia seguinte começa lá (o lote
- * que vence em `date` ainda sai em `date` e está vencido a partir deste instante). Devolve ISO-8601 em UTC. O deslocamento é
- * conferido pelo próprio fuso (horário de verão antigo incluído), nunca fixado à mão.
+ * FIX-F5-O3b (R1), FUSO-EMPRESA: o fim do dia `date` (AAAA-MM-DD) no fuso da empresa — o instante em que o dia seguinte começa
+ * lá (o lote que vence em `date` ainda sai em `date` e está vencido a partir deste instante). Devolve ISO-8601 em UTC. O
+ * deslocamento vem do próprio fuso (horário de verão antigo incluído), nunca fixado à mão.
  */
-export function saoPauloEndOfDay(date: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(date);
-  if (!match) throw new InventoryLedgerError('INVENTORY_REQUEST_INVALID', 'Data fora do formato AAAA-MM-DD para calcular o fim do dia.');
-  const next = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + 1));
-  const nextDay = next.toISOString().slice(0, 10);
-  for (const offsetHours of [3, 2, 4, 1, 5]) {
-    const at = new Date(next.getTime() + offsetHours * 3_600_000);
-    if (saoPauloToday(() => at) === nextDay && saoPauloToday(() => new Date(at.getTime() - 1)) === date) return at.toISOString();
+export function businessEndOfDay(date: string, timeZone: string): string {
+  const day = new Date(`${date}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(date) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) {
+    throw new InventoryLedgerError('INVENTORY_REQUEST_INVALID', 'Data inexistente ou fora do formato AAAA-MM-DD para calcular o fim do dia.');
   }
-  throw new InventoryLedgerError('INVENTORY_REQUEST_INVALID', 'Não foi possível calcular o fim do dia no fuso de São Paulo.');
+  return zonedInstant(date, 24 * 60, timeZone).toISOString();
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -315,13 +310,13 @@ const effectSuffix = (key: string) => {
 
 export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
   private readonly accounting: InventoryAccountingPort<Tx>;
-  private readonly today: () => string;
+  private readonly now: () => Date;
 
-  constructor(private readonly repository: StockLedgerRepository<Tx>, deps: StockLedgerDeps<Tx> = {}) {
+  constructor(private readonly repository: StockLedgerRepository<Tx>, private readonly deps: StockLedgerDeps<Tx> = {}) {
     // F5 onda 6 (junção): o fato contábil do estoque (H1) nasce na MESMA transação do movimento, em todos os razões que não
     // passam outra porta (no Postgres lê pela própria tx; em memória, pelo repositório). `NoopInventoryAccountingPort` desliga.
     this.accounting = deps.accounting ?? new InventoryAccountingRecorder<Tx>({ movements: repository });
-    this.today = deps.today ?? (() => saoPauloToday());
+    this.now = deps.now ?? (() => new Date());
   }
 
   async post(tx: Tx, scope: InventoryScope, actorId: string, requests: StockMovementRequest[], options: PostOptions<Tx> = {}): Promise<PostedMovement[]> {
@@ -350,7 +345,7 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
   async available(tx: Tx, scope: InventoryScope, items: Array<{ productId: string; locationId: string; lotId: string | null }>): Promise<Map<string, number>> {
     const pairs = [...new Map(items.map((item) => [`${item.locationId}|${item.productId}`, { locationId: item.locationId.toLowerCase(), productId: item.productId.toLowerCase() }])).values()];
     const rows = await this.repository.readLocationBalances(tx, scope, pairs);
-    const today = this.today();
+    const today = this.todayIn(await businessTimeZoneOf(this.repository, tx, scope));
     const result = new Map<string, number>();
     for (const item of items) {
       const location = item.locationId.toLowerCase();
@@ -362,6 +357,11 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
       result.set(availabilityKey(item.productId, item.locationId, item.lotId), available);
     }
     return result;
+  }
+
+  /** O dia de negócio de agora no fuso da empresa (ou o dia fixo do teste). */
+  private todayIn(timeZone: string): string {
+    return this.deps.today?.() ?? businessToday(this.now(), timeZone);
   }
 
   async position(tx: Tx, scope: InventoryScope, productId: string): Promise<StockPosition & { costUnknown: boolean }> {
@@ -386,7 +386,8 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
       keys.add(item.effectKey);
     }
 
-    /* ---- 0. leituras (sem trava): catálogo (relido sob a T3 — JUNCAO-O11), depósitos, lotes e originais ---- */
+    /* ---- 0. leituras (sem trava): fuso da empresa, catálogo (relido sob a T3 — JUNCAO-O11), depósitos, lotes e originais ---- */
+    const timeZone = await businessTimeZoneOf(this.repository, tx, scope);
     const products = await this.repository.loadProducts(tx, scope, items.map((item) => item.productId));
     for (const item of items) {
       const product = products.get(item.productId);
@@ -528,7 +529,8 @@ export class StockLedgerService<Tx> implements StockLedgerPort<Tx> {
     const posted = new Map<number, PostedMovement[]>();
     const portionsOf = new Map<number, Portion[]>();
     const productionValue = new Map<string, number>();
-    const today = this.today();
+    // O fuso foi lido antes das travas; o relógio é o de agora (quem esperou uma trava até depois da meia-noite já está no dia novo).
+    const today = this.todayIn(timeZone);
 
     /* ---- aplica, na ordem dos pedidos ---- */
     for (const item of items) {

@@ -88,8 +88,8 @@ function counted(calls: Map<string, number>, behavior: (job: FinanceJob, ctx: Fi
 }
 
 describe('F5-B3: rotinas registradas no worker de operações', () => {
-  it('registra alertas-validade, conferencia-estoque (B2), reconsulta-tef (D4), limpeza-fotos-os, reservas-expiradas (B4, junção O3) e expurgo-midia-os (FIX-PEND-88, JUNCAO-W3 da F6), com a frequência e o horário de cada uma', () => {
-    expect(OPERATIONS_JOBS.map((job) => job.name)).toEqual([EXPIRY_ALERTS_JOB, INVENTORY_RECONCILIATION_JOB, TEF_RECHECK_JOB, ORPHAN_PHOTOS_JOB, INVENTORY_RESERVATION_EXPIRY_JOB, MEDIA_RETENTION_JOB]);
+  it('registra alertas-validade, conferencia-estoque (B2), reconsulta-tef (D4), limpeza-fotos-os, reservas-expiradas (B4, junção O3), expurgo-midia-os (FIX-PEND-88, JUNCAO-W3 da F6) e limpeza-oauth (F7-B3), com a frequência e o horário de cada uma', () => {
+    expect(OPERATIONS_JOBS.map((job) => job.name)).toEqual([EXPIRY_ALERTS_JOB, INVENTORY_RECONCILIATION_JOB, TEF_RECHECK_JOB, ORPHAN_PHOTOS_JOB, INVENTORY_RESERVATION_EXPIRY_JOB, MEDIA_RETENTION_JOB, 'limpeza-oauth']);
     expect(OPERATIONS_JOBS).toContain(tefRecheckOperationsJob);
     expect(OPERATIONS_JOBS).toContain(inventoryReconciliationOperationsJob);
     const schedule = Object.fromEntries(OPERATIONS_JOBS.map((job) => [job.name, { everyMs: job.everyMs, notBeforeHour: job.notBeforeHour, daily: job.oncePerBusinessDay === true }]));
@@ -100,6 +100,7 @@ describe('F5-B3: rotinas registradas no worker de operações', () => {
       'limpeza-fotos-os': { everyMs: 86_400_000, notBeforeHour: 3, daily: true },
       'reservas-expiradas': { everyMs: INVENTORY_RESERVATION_EXPIRY_EVERY_MS, notBeforeHour: undefined, daily: false },
       'expurgo-midia-os': { everyMs: 86_400_000, notBeforeHour: 4, daily: true },
+      'limpeza-oauth': { everyMs: 86_400_000, notBeforeHour: 3, daily: true },
     });
     expect(MEDIA_RETENTION_EVERY_MS).toBe(86_400_000);
     expect(MEDIA_RETENTION_NOT_BEFORE_HOUR).toBe(4);

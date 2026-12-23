@@ -6,6 +6,7 @@ import { titleVisibilityFor } from '../../finance/ledger/title-visibility.js';
 import { partyListScope } from '../../routes/parties/party-access.js';
 import { salesListScope } from '../../sales/sales-access.js';
 import { OPERATIONAL_METRICS } from '../catalog/metrics/operacional.metrics.js';
+import { ReportEngineError } from '../engine/report-envelope.js';
 import { reportOwnOnly } from '../engine/report-scope.js';
 
 import type { MetricBasis } from '../../../../shared/src/report-metric.types.js';
@@ -14,7 +15,7 @@ import type { AccessTarget } from '../../access-control/access-policy.js';
 import type { AccessResource } from '../../access-control/access.types.js';
 import type { TitleVisibility } from '../../finance/ledger/ledger.types.js';
 import type { ReportRunContext } from '../types.js';
-import type { OperationalReadScope, OperationalSummaryReader, OperationalTaskRecord } from './operational-summary.reader.js';
+import type { OperationalPeriodSource, OperationalReadScope, OperationalSummaryReader, OperationalTaskRecord } from './operational-summary.reader.js';
 
 /*
  * F6-I1 (REQ-F6-009, REQ-F6-038, REQ-F6-041; ADR-0009 §2.3, §2.6): RESUMO OPERACIONAL calculado no servidor. Substitui os
@@ -34,6 +35,11 @@ import type { OperationalReadScope, OperationalSummaryReader, OperationalTaskRec
  *     de agora; vazio, inválido ou dia que não existe nunca atrasa;
  *   - financeiro = a regra do Início (recebido do caixa do razão; em aberto e vencido da lista de títulos);
  *   - caixa = vendas concluídas do PDV v2 lidas no servidor (não o `usePosSales` legado do navegador).
+ *
+ * FIX-L1 (R-F6-33) devolve o que a tela antiga mostrava: Faturas, Total/Concluídas/Alta prioridade das tarefas, Itens/Produtos/Serviços
+ * do catálogo e Total/SLA estourado/Resolvidas dos atendimentos. "Todo o período" começa no primeiro registro das fontes que a
+ * pessoa vê e termina hoje. O que o segura com muito dado: as somas são do banco (a resposta tem tamanho fixo) e `timeBudgetMs`
+ * limita o resumo INTEIRO, não cada consulta; estourou → 503 REPORT_TIMEOUT.
  */
 
 export const OPERATIONAL_BLOCKS = ['clientes', 'crm', 'tarefas', 'produtos', 'conversas', 'financeiro', 'caixa'] as const;
@@ -58,15 +64,17 @@ export const OPERATIONAL_SOURCE_TARGETS: readonly AccessTarget[] = Object.freeze
 export interface OperationalSummaryBlocks {
   clientes?: { totalCount: number; newCount: number } | null;
   crm?: { openCount: number; wonCount: number; lostCount: number; conversionBp: number | null; openValueCents: number } | null;
-  tarefas?: { openCount: number; overdueCount: number } | null;
-  produtos?: { activeCount: number } | null;
-  conversas?: { pendingCount: number } | null;
-  financeiro?: { receivedCents: number; openCents: number; overdueCents: number } | null;
+  tarefas?: { totalCount: number; openCount: number; doneCount: number; overdueCount: number; highPriorityCount: number } | null;
+  produtos?: { totalCount: number; activeCount: number; productsCount: number; servicesCount: number } | null;
+  conversas?: { totalCount: number; pendingCount: number; overdueCount: number; resolvedCount: number } | null;
+  financeiro?: { receivedCents: number; openCents: number; overdueCents: number; periodTitlesCount: number } | null;
   caixa?: { salesCents: number; salesCount: number } | null;
 }
 
 export interface OperationalSummary {
   period: Period;
+  /** O período é "todo o período" (do primeiro registro até hoje). */
+  allTime: boolean;
   timeZone: string;
   /** "Hoje" da empresa (corte de tarefa atrasada e de título vencido). */
   today: BusinessDate;
@@ -110,7 +118,14 @@ export function isTaskOverdue(due: unknown, clock: { today: BusinessDate; nowMs:
   return instant !== undefined && instant < clock.nowMs;
 }
 
-function isOpenTask(record: OperationalTaskRecord): boolean {
+/** Prioridade da tarefa como a tela de Tarefas a escreve; a Sofia grava em inglês ("high", "urgent"). Fora da lista = Média. */
+export function taskPriorityLabel(priority: unknown): 'Alta' | 'Média' | 'Baixa' {
+  const value = typeof priority === 'string' ? priority.trim().toLocaleLowerCase('pt-BR') : '';
+  if (['alta', 'high', 'urgent'].includes(value)) return 'Alta';
+  return ['baixa', 'low'].includes(value) ? 'Baixa' : 'Média';
+}
+
+export function isOpenTask(record: Pick<OperationalTaskRecord, 'status'>): boolean {
   const status = typeof record.status === 'string' ? record.status.trim().toLocaleLowerCase('pt-BR') : '';
   return !CLOSED_TASK_STATUSES.has(status);
 }
@@ -119,37 +134,87 @@ const restrictedView = (view: TitleVisibility): boolean => view.ownerId !== unde
 
 export interface SummarizeOperationalInput {
   ctx: ReportRunContext;
-  period: Period;
+  period: Period | 'todo_o_periodo';
   /** Blocos cujo módulo está ligado na empresa (os demais não aparecem). */
   enabledBlocks: ReadonlySet<OperationalBlockKey>;
   reader: OperationalSummaryReader;
+  /** Tempo total do resumo, somando todas as consultas. Sem ele vale só o limite por consulta do motor. */
+  timeBudgetMs?: number;
+  /** Relógio que só anda para a frente (padrão: `performance.now`). */
+  elapsedMs?: () => number;
 }
 
-const METRICS_BY_BLOCK: Readonly<Record<OperationalBlockKey, readonly string[]>> = Object.freeze({
-  clientes: ['operacional_clientes_cadastrados', 'operacional_clientes_novos'],
-  crm: ['operacional_oportunidades_abertas', 'operacional_oportunidades_ganhas', 'operacional_oportunidades_perdidas', 'operacional_conversao_crm_bp', 'operacional_funil_aberto'],
-  tarefas: ['operacional_tarefas_abertas', 'operacional_tarefas_atrasadas'],
-  produtos: ['operacional_produtos_ativos'],
-  conversas: ['operacional_conversas_pendentes'],
-  financeiro: ['operacional_recebido', 'operacional_contas_a_receber_em_aberto', 'operacional_contas_a_receber_vencidas'],
-  caixa: ['operacional_caixa_vendas', 'operacional_caixa_vendas_quantidade'],
+/** Um número do resumo: a métrica do catálogo, o rótulo da tela e o valor no bloco. Fonte única da tela, do arquivo e das métricas. */
+export interface OperationalIndicator { metricKey: string; label: string; kind: 'centavos' | 'inteiro' | 'pontos_base'; value: number | null }
+
+type Definitions = { [Block in OperationalBlockKey]: ReadonlyArray<Omit<OperationalIndicator, 'value'> & { read: (block: NonNullable<OperationalSummaryBlocks[Block]>) => number | null }> };
+
+const INDICATORS: Readonly<Definitions> = Object.freeze<Definitions>({
+  clientes: [
+    { metricKey: 'operacional_clientes_cadastrados', label: 'Clientes', kind: 'inteiro', read: (b) => b.totalCount },
+    { metricKey: 'operacional_clientes_novos', label: 'Clientes novos no período', kind: 'inteiro', read: (b) => b.newCount },
+  ],
+  crm: [
+    { metricKey: 'operacional_oportunidades_abertas', label: 'Oportunidades abertas', kind: 'inteiro', read: (b) => b.openCount },
+    { metricKey: 'operacional_oportunidades_ganhas', label: 'Ganhas', kind: 'inteiro', read: (b) => b.wonCount },
+    { metricKey: 'operacional_oportunidades_perdidas', label: 'Perdidas', kind: 'inteiro', read: (b) => b.lostCount },
+    { metricKey: 'operacional_conversao_crm_bp', label: 'Conversão', kind: 'pontos_base', read: (b) => b.conversionBp },
+    { metricKey: 'operacional_funil_aberto', label: 'Valor do funil aberto', kind: 'centavos', read: (b) => b.openValueCents },
+  ],
+  tarefas: [
+    { metricKey: 'operacional_tarefas_total', label: 'Total de tarefas', kind: 'inteiro', read: (b) => b.totalCount },
+    { metricKey: 'operacional_tarefas_abertas', label: 'Tarefas abertas', kind: 'inteiro', read: (b) => b.openCount },
+    { metricKey: 'operacional_tarefas_concluidas', label: 'Tarefas concluídas', kind: 'inteiro', read: (b) => b.doneCount },
+    { metricKey: 'operacional_tarefas_atrasadas', label: 'Tarefas atrasadas', kind: 'inteiro', read: (b) => b.overdueCount },
+    { metricKey: 'operacional_tarefas_alta_prioridade', label: 'Alta prioridade', kind: 'inteiro', read: (b) => b.highPriorityCount },
+  ],
+  produtos: [
+    { metricKey: 'operacional_catalogo_itens', label: 'Itens no catálogo', kind: 'inteiro', read: (b) => b.totalCount },
+    { metricKey: 'operacional_produtos_ativos', label: 'Produtos e serviços ativos', kind: 'inteiro', read: (b) => b.activeCount },
+    { metricKey: 'operacional_catalogo_produtos', label: 'Produtos', kind: 'inteiro', read: (b) => b.productsCount },
+    { metricKey: 'operacional_catalogo_servicos', label: 'Serviços', kind: 'inteiro', read: (b) => b.servicesCount },
+  ],
+  conversas: [
+    { metricKey: 'operacional_conversas_total', label: 'Total de atendimentos', kind: 'inteiro', read: (b) => b.totalCount },
+    { metricKey: 'operacional_conversas_pendentes', label: 'Atendimentos pendentes', kind: 'inteiro', read: (b) => b.pendingCount },
+    { metricKey: 'operacional_conversas_atrasadas', label: 'SLA estourado', kind: 'inteiro', read: (b) => b.overdueCount },
+    { metricKey: 'operacional_conversas_resolvidas', label: 'Atendimentos resolvidos', kind: 'inteiro', read: (b) => b.resolvedCount },
+  ],
+  financeiro: [
+    { metricKey: 'operacional_recebido', label: 'Recebido', kind: 'centavos', read: (b) => b.receivedCents },
+    { metricKey: 'operacional_contas_a_receber_em_aberto', label: 'A receber em aberto', kind: 'centavos', read: (b) => b.openCents },
+    { metricKey: 'operacional_contas_a_receber_vencidas', label: 'Vencido', kind: 'centavos', read: (b) => b.overdueCents },
+    { metricKey: 'operacional_faturas_periodo', label: 'Faturas no período', kind: 'inteiro', read: (b) => b.periodTitlesCount },
+  ],
+  caixa: [
+    { metricKey: 'operacional_caixa_vendas', label: 'Vendas do caixa', kind: 'centavos', read: (b) => b.salesCents },
+    { metricKey: 'operacional_caixa_vendas_quantidade', label: 'Vendas do caixa (quantidade)', kind: 'inteiro', read: (b) => b.salesCount },
+  ],
 });
 
+/** Os números de um bloco, na ordem da tela; bloco ausente ou restrito → lista vazia. */
+export function operationalIndicators(blocks: OperationalSummaryBlocks, block: OperationalBlockKey): OperationalIndicator[] {
+  const list = <Block extends OperationalBlockKey>(key: Block): OperationalIndicator[] => {
+    const value = blocks[key];
+    if (value === undefined || value === null) return [];
+    return INDICATORS[key].map(({ metricKey, label, kind, read }) => ({ metricKey, label, kind, value: read(value as NonNullable<OperationalSummaryBlocks[Block]>) }));
+  };
+  return list(block);
+}
+
+/** Blocos com número que depende do período. */
+const PERIOD_SOURCES: readonly OperationalPeriodSource[] = Object.freeze(['clientes', 'crm', 'financeiro', 'caixa'] as const);
 const BASIS_BY_KEY: ReadonlyMap<string, MetricBasis> = new Map(OPERATIONAL_METRICS.map((metric) => [metric.key, metric.basis]));
 
 const GENERAL_LIMITATIONS: readonly string[] = Object.freeze([
   'Resumo da empresa ativa, calculado no servidor no momento da consulta, com o acesso de quem vê.',
   'Clientes, oportunidades, tarefas, produtos, conversas e financeiro não têm unidade de negócio: somam a empresa inteira; só o caixa respeita a unidade.',
-  'Posições (abertas, ativos, pendentes, em aberto, vencido) são da data da consulta; o período vale para novos, ganhas, perdidas, recebido e vendas do caixa.',
+  'Posições (abertas, ativos, pendentes, em aberto, vencido) são da data da consulta; o período vale para novos, ganhas, perdidas, recebido, faturas e vendas do caixa.',
 ]);
 
 /** Monta o resumo dentro da transação de leitura do motor (`ctx.tx`), com o acesso de quem vê (`ctx.access`). */
 export async function summarizeOperational(input: SummarizeOperationalInput): Promise<OperationalSummary> {
-  const { ctx, period, enabledBlocks, reader } = input;
-  const scope: OperationalReadScope = {
-    tenantId: ctx.tenantId, companyId: ctx.companyId, businessUnitIds: ctx.businessUnitIds === null ? null : [...ctx.businessUnitIds],
-    timeZone: ctx.timeZone, period, today: ctx.today,
-  };
+  const { ctx, enabledBlocks, reader } = input;
   const actorId = ctx.actorId;
   const access = ctx.access;
   const blocks: OperationalSummaryBlocks = {};
@@ -160,9 +225,34 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
     restricted.push(block);
     return null;
   };
+  const elapsedMs = input.elapsedMs ?? (() => performance.now());
+  const startedAt = elapsedMs();
+  /** Antes de cada fonte: as consultas dela só podem gastar o que sobrou do tempo total. */
+  const keepBudget = async (): Promise<void> => {
+    if (input.timeBudgetMs === undefined) return;
+    const left = Math.ceil(input.timeBudgetMs - (elapsedMs() - startedAt));
+    if (left <= 0) throw new ReportEngineError('REPORT_TIMEOUT', { timeBudgetMs: input.timeBudgetMs });
+    await reader.limitTime(ctx.tx, left);
+  };
+
+  const place = {
+    tenantId: ctx.tenantId, companyId: ctx.companyId, businessUnitIds: ctx.businessUnitIds === null ? null : [...ctx.businessUnitIds],
+    timeZone: ctx.timeZone, today: ctx.today,
+  };
+  const allTime = input.period === 'todo_o_periodo';
+  let period: Period;
+  if (input.period === 'todo_o_periodo') {
+    await keepBudget();
+    const first = await reader.firstActivityDate(ctx.tx, place, PERIOD_SOURCES.filter((block) => enabledBlocks.has(block) && can(block)));
+    period = { from: first !== null && first < ctx.today ? first : ctx.today, to: ctx.today };
+  } else {
+    period = input.period;
+  }
+  const scope: OperationalReadScope = { ...place, period };
 
   for (const block of OPERATIONAL_BLOCKS) {
     if (!enabledBlocks.has(block)) continue;
+    await keepBudget();
     switch (block) {
       case 'clientes': {
         const reach = partyListScope(actorId, access, 'customer');
@@ -193,28 +283,36 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
         partial ||= visible.length < all.length;
         const open = visible.filter(isOpenTask);
         const clock = { today: ctx.today, nowMs: Date.parse(ctx.generatedAt), timeZone: ctx.timeZone };
-        blocks.tarefas = { openCount: open.length, overdueCount: open.filter((record) => isTaskOverdue(record.dueAt, clock)).length };
+        blocks.tarefas = {
+          totalCount: visible.length, openCount: open.length, doneCount: visible.length - open.length,
+          overdueCount: open.filter((record) => isTaskOverdue(record.dueAt, clock)).length,
+          highPriorityCount: visible.filter((record) => taskPriorityLabel(record.priority) === 'Alta').length,
+        };
         break;
       }
       case 'produtos': {
         if (!can(block)) { blocks.produtos = deny(block); break; }
         const ownerId = reportOwnOnly(access, 'products') ? actorId : null;
         partial ||= ownerId !== null;
-        blocks.produtos = { activeCount: await reader.activeProducts(ctx.tx, scope, ownerId) };
+        blocks.produtos = await reader.catalogItems(ctx.tx, scope, ownerId);
         break;
       }
       case 'conversas': {
         if (!can(block)) { blocks.conversas = deny(block); break; }
         const assigneeId = reportOwnOnly(access, 'inbox') ? actorId : null;
         partial ||= assigneeId !== null;
-        blocks.conversas = { pendingCount: await reader.pendingConversations(ctx.tx, scope, assigneeId) };
+        blocks.conversas = await reader.conversations(ctx.tx, scope, assigneeId, ctx.generatedAt);
         break;
       }
       case 'financeiro': {
         const view = titleVisibilityFor(actorId, access, 'receber');
         if (view === null) { blocks.financeiro = deny(block); break; }
-        partial ||= restrictedView(view);
-        blocks.financeiro = await reader.receivables(ctx.tx, scope, view);
+        const payables = titleVisibilityFor(actorId, access, 'pagar');
+        partial ||= restrictedView(view) || (payables !== null && restrictedView(payables));
+        blocks.financeiro = {
+          ...await reader.receivables(ctx.tx, scope, view),
+          periodTitlesCount: await reader.periodTitlesCount(ctx.tx, scope, { receber: view, pagar: payables }),
+        };
         break;
       }
       case 'caixa': {
@@ -228,7 +326,7 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
     }
   }
 
-  const metrics = OPERATIONAL_BLOCKS.filter((block) => blocks[block] !== undefined && blocks[block] !== null).flatMap((block) => METRICS_BY_BLOCK[block]);
+  const metrics = OPERATIONAL_BLOCKS.flatMap((block) => operationalIndicators(blocks, block)).map((indicator) => indicator.metricKey);
   const metricBases: Record<string, MetricBasis> = Object.create(null) as Record<string, MetricBasis>;
   for (const key of metrics) {
     const basis = BASIS_BY_KEY.get(key);
@@ -240,7 +338,7 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
   if (restricted.length > 0) limitations.push(`Sem acesso para ver: ${restricted.join(', ')}.`);
 
   return {
-    period: { from: period.from, to: period.to }, timeZone: ctx.timeZone, today: ctx.today, blocks, restricted, partial,
+    period: { from: period.from, to: period.to }, allTime, timeZone: ctx.timeZone, today: ctx.today, blocks, restricted, partial,
     metrics, metricBases: { ...metricBases }, limitations, generatedAt: ctx.generatedAt, dataAsOf: ctx.dataAsOf,
   };
 }

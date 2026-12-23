@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  MAX_PINNED_DISPATCHERS,
   PublicNetworkTargetError,
   fetchPinnedPublicUrl,
   getPinnedPublicDispatcher,
@@ -77,6 +78,21 @@ describe('pinned public-network fetch policy', () => {
     expect(replaced).not.toBe(first);
     expect(resolver).toHaveBeenCalledTimes(2);
     await replaced.close();
+  });
+
+  it('FIX-F7-W1: a guarda de conexões tem teto (o endereço do aplicativo OAuth é escolhido por terceiro)', async () => {
+    const resolver = async () => [{ address: '1.1.1.1', family: 4 as const }];
+    const at = 1_000 * 60 * 60 * 24;
+    const url = (index: number) => new URL(`https://teto-${index}.example/`);
+    const first = await getPinnedPublicDispatcher(url(0), resolver, at);
+    const close = vi.spyOn(first, 'close');
+    await getPinnedPublicDispatcher(url(1), resolver, at);
+    expect(close).not.toHaveBeenCalled();
+    for (let index = 1; index <= MAX_PINNED_DISPATCHERS; index += 1) await getPinnedPublicDispatcher(url(index), resolver, at);
+    // O undici chama o próprio `close` por dentro: basta que a conexão mais antiga tenha sido fechada.
+    expect(close).toHaveBeenCalled();
+    expect(await getPinnedPublicDispatcher(url(MAX_PINNED_DISPATCHERS), resolver, at)).toBe(await getPinnedPublicDispatcher(url(MAX_PINNED_DISPATCHERS), resolver, at));
+    expect(await getPinnedPublicDispatcher(url(0), resolver, at)).not.toBe(first);
   });
 
   it('rejects a private literal without consulting DNS', async () => {

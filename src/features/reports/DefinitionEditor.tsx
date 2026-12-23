@@ -1,11 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Loader2 } from "lucide-react";
+import { useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
-import { ScreenState } from "@/components/ds/ScreenState";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
@@ -16,138 +14,33 @@ import { useDraftForm } from "@/features/drafts/useDraftForm";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { cn } from "@/lib/utils";
 
-import type { ColumnKind, ComparisonMode, ReportResult, ReportRow } from "./api";
+import type { ComparisonMode } from "./api";
 import {
   BUILDER_LIMITS, COMPARISON_LABELS, builderErrorMessage, createDefinition, getDefinition, previewDefinition, serverCodeOf, updateDefinition, useRefreshBuilder,
   type DatasetFilterInfo, type DatasetSummary, type DefinitionFilter, type DefinitionPeriod, type DefinitionView, type ReportDefinitionBody,
 } from "./api-builder";
-import { ComparisonBadge } from "./ComparisonBadge";
+import { CadastroFilterField, cadastroSourceOf } from "./CadastroFilter";
 import { DatasetPicker } from "./DatasetPicker";
-import { formatBp, formatCell, formatCents, formatDateBR, formatInstant, formatInteger } from "./format";
-import { MetricInfoButton, MetricInfoPanel } from "./MetricInfoPanel";
 import { PeriodPicker, isPeriodValid, type PeriodValue } from "./PeriodPicker";
-import { ReconciliationNotice } from "./ReconciliationNotice";
+import { ReportResultBody } from "./ReportResultBody";
 import { ConflictNotice, SharedEditWarning } from "./SaveViewPanel";
 
 const SELECT_CLASS = "flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-const NUMERIC_KINDS: readonly ColumnKind[] = ["centavos", "milesimos", "inteiro", "pontos_base", "dias"];
 const COMPARISONS: readonly ComparisonMode[] = ["nenhuma", "periodo_anterior", "ano_anterior"];
 const VALUE_LABELS: Readonly<Record<string, string>> = { vendas: "Vendas", pdv: "Caixa (PDV)" };
 const valueLabel = (value: string) => VALUE_LABELS[value] ?? (value.charAt(0).toUpperCase() + value.slice(1)).replaceAll("_", " ");
-
-/* ------------------------------------------------------------------------------------------------
- * O relatório que o servidor devolveu (prévia, execução, visão): só formatado, nada recalculado
- * ---------------------------------------------------------------------------------------------- */
-
-/** Diferença do comparativo já escrita pelo tipo do total ("+R$ 220,00", "+3"); só o que tem leitura clara. */
-function deltaTextOf(kind: ColumnKind, delta: number): string | undefined {
-  const sign = delta > 0 ? "+" : "";
-  if (kind === "centavos") return `${sign}${formatCents(delta)}`;
-  if (kind === "inteiro") return `${sign}${formatInteger(delta)}`;
-  if (kind === "pontos_base") return `${sign}${formatBp(delta)}`;
-  return undefined;
-}
-
-/**
- * Totais, conferência, tabela paginada pelo servidor (cartões em 390 px), "Sobre esta métrica", parcial, limitações e "atualizado em". É a
- * mesma leitura do visualizador da biblioteca (F1); aqui não há catálogo de métricas na tela, então o rótulo e o tipo vêm das colunas.
- */
-export function ReportResultView({ result, loading = false, onPage, notice }: { result: ReportResult; loading?: boolean; onPage?: ((page: number) => void) | undefined; notice?: ReactNode }) {
-  const [infoKey, setInfoKey] = useState<string | null>(null);
-  const columnByKey = new Map(result.columns.map((column) => [column.key, column] as const));
-  const totals = Object.entries(result.totals);
-  const columns: DataTableColumn<{ id: string; row: ReportRow }>[] = result.columns.map((column) => ({
-    id: column.key,
-    header: column.label,
-    cell: ({ row }) => formatCell(row[column.key], column.kind),
-    ...(NUMERIC_KINDS.includes(column.kind) ? { className: "text-right tabular-nums" } : {}),
-  }));
-  const rows = result.rows.map((row, index) => ({ id: `${result.page?.page ?? 1}-${index}`, row }));
-  const paging = result.page;
-  const pages = paging ? Math.max(1, Math.ceil(paging.total / paging.pageSize)) : 1;
-
-  return (
-    <div aria-busy={loading} className={cn("space-y-4 transition-opacity", loading && "opacity-70")}>
-      {notice}
-      {result.partial ? (
-        <div role="status" className="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm">
-          <p className="font-medium text-foreground">Parte dos dados não aparece pelo seu acesso.</p>
-          <p className="text-muted-foreground">O relatório soma só o que o seu perfil pode ver. Para ver tudo, peça acesso a quem administra a empresa.</p>
-        </div>
-      ) : null}
-
-      {totals.length > 0 ? (
-        <div data-testid="relatorio-totais" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {totals.map(([key, value]) => {
-            const column = columnByKey.get(key);
-            const kind: ColumnKind = column?.kind ?? "inteiro";
-            const label = column?.label ?? key;
-            const comparison = value === null ? undefined : result.totalsComparison?.[key];
-            const metricKey = column?.metricKey ?? (result.metrics.includes(key) ? key : null);
-            return (
-              <div key={key} role="group" aria-label={label} className="min-w-0 space-y-1 rounded-lg border bg-muted/30 p-3">
-                <div className="flex items-start justify-between gap-2">
-                  <p aria-hidden="true" className="text-xs font-medium text-muted-foreground">{label}</p>
-                  {metricKey ? <MetricInfoButton metricKey={metricKey} label={label} onOpen={setInfoKey} /> : null}
-                </div>
-                <p className="text-lg font-semibold tabular-nums text-foreground">{value === null ? (result.restricted.includes(key) ? "Restrito ao seu perfil" : "sem base") : formatCell(value, kind)}</p>
-                {comparison ? <ComparisonBadge percentBp={comparison.percentBp} deltaText={deltaTextOf(kind, comparison.deltaCents)} /> : null}
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-
-      <ReconciliationNotice lines={result.reconciliation} />
-
-      <DataTable
-        label={result.title}
-        columns={columns}
-        rows={rows}
-        getRowId={(entry) => entry.id}
-        state="ready"
-        emptyState={<ScreenState kind="empty" headingLevel="h2" title="Nenhuma linha neste período" description="Mude o período ou os filtros. O relatório só mostra o que existe nos dias escolhidos." />}
-      />
-
-      {paging ? (
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">{formatInteger(paging.total)} {paging.total === 1 ? "linha" : "linhas"}</p>
-          {pages > 1 && onPage ? (
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" className="h-11" aria-label="Página anterior" disabled={paging.page <= 1} onClick={() => onPage(paging.page - 1)}><ChevronLeft aria-hidden="true" className="h-4 w-4" /></Button>
-              <span className="text-sm tabular-nums">Página {paging.page} de {pages}</span>
-              <Button type="button" variant="outline" className="h-11" aria-label="Próxima página" disabled={paging.page >= pages} onClick={() => onPage(paging.page + 1)}><ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      <p data-testid="relatorio-meta" className="text-xs text-muted-foreground">
-        Período {formatDateBR(result.period.from)} a {formatDateBR(result.period.to)}
-        {result.comparison.period ? ` · comparado com ${formatDateBR(result.comparison.period.from)} a ${formatDateBR(result.comparison.period.to)}` : ""}
-        {` · fuso ${result.timeZone} · Atualizado em ${formatInstant(result.generatedAt, result.timeZone)} · dados até ${formatInstant(result.dataAsOf, result.timeZone)}`}
-      </p>
-
-      {result.limitations.length > 0 ? (
-        <details className="rounded-lg border p-3 text-sm">
-          <summary className="cursor-pointer font-medium text-foreground">Limitações deste relatório</summary>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-muted-foreground">
-            {result.limitations.map((limitation) => <li key={limitation}>{limitation}</li>)}
-          </ul>
-        </details>
-      ) : null}
-      <MetricInfoPanel metricKey={infoKey} open={infoKey !== null} onOpenChange={(open) => { if (!open) setInfoKey(null); }} />
-    </div>
-  );
-}
 
 /* ------------------------------------------------------------------------------------------------
  * O formulário
  * ---------------------------------------------------------------------------------------------- */
 
 /** O que a pessoa preencheu num filtro (cada tipo usa o seu pedaço). */
-interface FilterDraft { values: string[]; text: string; from: string; to: string }
+/** `labels` guarda o nome dos cadastros escolhidos (filtro por cadastro); rascunho antigo não tem. */
+interface FilterDraft { values: string[]; text: string; from: string; to: string; labels?: Record<string, string> }
 const EMPTY_FILTER: FilterDraft = { values: [], text: "", from: "", to: "" };
+
+interface SortEntry { key: string; direction: "asc" | "desc" }
+const MAX_SORTS = 3;
 
 interface EditorValues {
   name: string;
@@ -156,12 +49,15 @@ interface EditorValues {
   dimensions: string[];
   measures: string[];
   filters: Record<string, FilterDraft>;
+  /** Ordenação do relatório (até 3, só colunas do resultado); rascunho antigo não tem. */
+  sort?: SortEntry[];
   period: PeriodValue;
   comparison: ComparisonMode;
 }
 
-/** Os filtros que esta tela sabe montar: lista fechada, texto, igual (texto) e intervalo de datas. Filtro por cadastro (uuid) fica de fora. */
+/** Os filtros que esta tela sabe montar: lista fechada, cadastro (uuid de cliente, fornecedor, produto, vendedor...), texto, igual (texto) e intervalo de datas. */
 function isEditableFilter(filter: DatasetFilterInfo): boolean {
+  if (filter.kind === "em_lista" && filter.valueType === "uuid") return cadastroSourceOf(filter.key) !== undefined;
   if (filter.kind === "em_lista") return filter.valueType === "lista_fechada" && (filter.allowedValues?.length ?? 0) > 0;
   if (filter.kind === "igual") return filter.valueType === "texto";
   if (filter.kind === "texto_contem") return true;
@@ -174,7 +70,7 @@ const definitionPeriodOf = (period: PeriodValue): DefinitionPeriod => (period.pr
   : { preset: period.preset });
 
 function valuesFromDefinition(definition: DefinitionView | null, datasets: readonly DatasetSummary[]): EditorValues {
-  if (!definition) return { name: "", description: "", dataset: "", dimensions: [], measures: [], filters: {}, period: { preset: "mes_atual", from: "", to: "" }, comparison: "nenhuma" };
+  if (!definition) return { name: "", description: "", dataset: "", dimensions: [], measures: [], filters: {}, sort: [], period: { preset: "mes_atual", from: "", to: "" }, comparison: "nenhuma" };
   const body = definition.definition;
   const dataset = datasets.find((candidate) => candidate.key === body.dataset);
   const filters: Record<string, FilterDraft> = {};
@@ -188,11 +84,12 @@ function valuesFromDefinition(definition: DefinitionView | null, datasets: reado
       to: filter.op === "intervalo_data" ? filter.to : "",
     };
   }
+  const dimensions = body.dimensions.filter((key) => dataset?.dimensions.some((item) => item.key === key));
+  const measures = body.measures.filter((key) => dataset?.measures.some((item) => item.key === key));
   return {
     name: definition.name, description: definition.description ?? "", dataset: body.dataset,
-    dimensions: body.dimensions.filter((key) => dataset?.dimensions.some((item) => item.key === key)),
-    measures: body.measures.filter((key) => dataset?.measures.some((item) => item.key === key)),
-    filters, period: periodOf(body.period), comparison: body.comparison,
+    dimensions, measures, filters, sort: body.sort.filter((entry) => [...dimensions, ...measures].includes(entry.key)).slice(0, MAX_SORTS),
+    period: periodOf(body.period), comparison: body.comparison,
   };
 }
 
@@ -215,7 +112,7 @@ function definitionFromValues(values: EditorValues, dataset: DatasetSummary, bas
     return draft.from !== "" && draft.to !== "" ? [{ key: info.key, op: "intervalo_data", from: draft.from, to: draft.to }] : [];
   });
   const columns = [...values.dimensions, ...values.measures];
-  const sort = base && base.definition.dataset === values.dataset ? base.definition.sort.filter((entry) => columns.includes(entry.key)) : [];
+  const sort = (values.sort ?? []).filter((entry) => columns.includes(entry.key)).slice(0, MAX_SORTS);
   return {
     dataset: values.dataset, dimensions: values.dimensions, measures: values.measures,
     filters: [...filters, ...keptFilters(base, dataset, values.dataset)], sort, period: definitionPeriodOf(values.period), comparison: values.comparison,
@@ -302,8 +199,14 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
   const changeDataset = (key: string) => {
     setErrors({});
     previewer.reset();
-    patch({ dataset: key, dimensions: [], measures: [], filters: {} });
+    patch({ dataset: key, dimensions: [], measures: [], filters: {}, sort: [] });
   };
+  /** Trocar dimensões ou medidas: a ordenação por uma coluna que saiu do resultado sai junto (o servidor a recusaria). */
+  const changeColumns = (change: Partial<Pick<EditorValues, "dimensions" | "measures">>) => setValues((current) => {
+    const next = { ...current, ...change };
+    const columns = [...next.dimensions, ...next.measures];
+    return { ...next, sort: (current.sort ?? []).filter((entry) => columns.includes(entry.key)) };
+  });
   const changeFilter = (key: string, change: Partial<FilterDraft>) => setValues((current) => ({
     ...current, filters: { ...current.filters, [key]: { ...(current.filters[key] ?? EMPTY_FILTER), ...change } },
   }));
@@ -420,11 +323,11 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <CheckList legend={`Agrupar por (até ${BUILDER_LIMITS.maxDimensions})`} hint="Cada grupo vira uma linha do relatório. Sem agrupar, o relatório mostra só os totais."
               options={dataset.dimensions.map((item) => ({ value: item.key, label: item.label }))} selected={values.dimensions} max={BUILDER_LIMITS.maxDimensions}
-              onToggle={(key) => patch({ dimensions: toggle(values.dimensions, key) })} />
+              onToggle={(key) => changeColumns({ dimensions: toggle(values.dimensions, key) })} />
             <div className="space-y-1">
               <CheckList legend={`Medidas (de 1 a ${BUILDER_LIMITS.maxMeasures})`} hint="O que o servidor soma ou conta em cada grupo."
                 options={dataset.measures.map((item) => ({ value: item.key, label: item.label }))} selected={values.measures} max={BUILDER_LIMITS.maxMeasures}
-                onToggle={(key) => patch({ measures: toggle(values.measures, key) })} />
+                onToggle={(key) => changeColumns({ measures: toggle(values.measures, key) })} />
               {errors.measures ? <p className="text-xs text-danger">{errors.measures}</p> : null}
             </div>
           </div>
@@ -435,9 +338,13 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 {editableFilters.map((info) => <FilterControl key={info.key} info={info} draft={values.filters[info.key] ?? EMPTY_FILTER} onChange={(change) => changeFilter(info.key, change)} />)}
               </div>
-              {hasCadastroFilters ? <p className="text-xs text-muted-foreground">Os filtros por cadastro (cliente, produto, vendedor) ainda não estão nesta tela. Os que já estiverem no relatório continuam valendo.</p> : null}
+              {hasCadastroFilters ? <p className="text-xs text-muted-foreground">Alguns filtros por cadastro ainda não podem ser editados aqui. Os que já estiverem no relatório continuam valendo.</p> : null}
             </div>
           ) : null}
+
+          <SortEditor
+            columns={[...values.dimensions.map((key) => ({ key, label: dataset.dimensions.find((item) => item.key === key)?.label ?? key })), ...values.measures.map((key) => ({ key, label: dataset.measures.find((item) => item.key === key)?.label ?? key }))]}
+            sort={values.sort ?? []} onChange={(sort) => patch({ sort })} />
 
           <div className="grid grid-cols-1 gap-4">
             <PeriodPicker value={values.period} onChange={(period) => patch({ period })} />
@@ -474,7 +381,7 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
         <section aria-label="Prévia" className="space-y-2">
           <h3 className="text-sm font-semibold text-foreground">Prévia</h3>
           <p className="text-xs text-muted-foreground">Calculada agora pelo servidor, com o seu acesso. Nada foi salvo.</p>
-          <ReportResultView result={previewer.data} loading={previewer.isPending} onPage={(page) => runPreview(page)} />
+          <ReportResultBody result={previewer.data} loading={previewer.isPending} onPage={(page) => runPreview(page)} />
         </section>
       ) : null}
 
@@ -495,8 +402,48 @@ export function DefinitionEditor({ datasets, definition = null, onCancel, onSave
   );
 }
 
+/** Ordenação (até 3 colunas do próprio relatório). A ordem final é completada pelo servidor, que sempre desempata pelo id. */
+function SortEditor({ columns, sort, onChange }: { columns: ReadonlyArray<{ key: string; label: string }>; sort: readonly SortEntry[]; onChange: (sort: SortEntry[]) => void }) {
+  const baseId = useId();
+  const rows = sort.filter((entry) => columns.some((column) => column.key === entry.key));
+  const free = columns.filter((column) => !rows.some((entry) => entry.key === column.key));
+  const update = (index: number, change: Partial<SortEntry>) => onChange(rows.map((entry, position) => (position === index ? { ...entry, ...change } : entry)));
+  if (columns.length === 0) return null;
+  return (
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-semibold text-foreground">Ordenar por</legend>
+      <p className="text-xs text-muted-foreground">Até {MAX_SORTS} colunas do relatório. Sem escolher, o servidor ordena pelo que for mais estável.</p>
+      {rows.map((entry, index) => {
+        const options = columns.filter((column) => column.key === entry.key || !rows.some((other) => other.key === column.key));
+        return (
+          <div key={entry.key} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_12rem_auto] sm:items-end">
+            <div className="space-y-1">
+              <label htmlFor={`${baseId}-${index}-col`} className="text-xs text-muted-foreground">Ordenar por {index + 1}</label>
+              <select id={`${baseId}-${index}-col`} className={SELECT_CLASS} value={entry.key} onChange={(event) => update(index, { key: event.target.value })}>
+                {options.map((column) => <option key={column.key} value={column.key}>{column.label}</option>)}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`${baseId}-${index}-dir`} className="text-xs text-muted-foreground">Direção da ordenação {index + 1}</label>
+              <select id={`${baseId}-${index}-dir`} className={SELECT_CLASS} value={entry.direction} onChange={(event) => update(index, { direction: event.target.value === "desc" ? "desc" : "asc" })}>
+                <option value="asc">Crescente</option>
+                <option value="desc">Decrescente</option>
+              </select>
+            </div>
+            <Button type="button" variant="outline" className="h-11" aria-label={`Remover ordenação ${index + 1}`} onClick={() => onChange(rows.filter((_, position) => position !== index))}>Remover</Button>
+          </div>
+        );
+      })}
+      <Button type="button" variant="outline" className="h-11" disabled={rows.length >= MAX_SORTS || free.length === 0} onClick={() => { const next = free[0]; if (next) onChange([...rows, { key: next.key, direction: "asc" }]); }}>Adicionar ordenação</Button>
+    </fieldset>
+  );
+}
+
 function FilterControl({ info, draft, onChange }: { info: DatasetFilterInfo; draft: FilterDraft; onChange: (change: Partial<FilterDraft>) => void }) {
   const id = useId();
+  if (info.kind === "em_lista" && info.valueType === "uuid") {
+    return <CadastroFilterField info={info} selected={draft.values} labels={draft.labels ?? {}} onChange={(next) => onChange({ values: next.values, labels: next.labels })} />;
+  }
   if (info.kind === "em_lista") {
     return (
       <CheckList legend={info.label} options={(info.allowedValues ?? []).map((value) => ({ value, label: valueLabel(value) }))} selected={draft.values}

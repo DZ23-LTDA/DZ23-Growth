@@ -10,8 +10,9 @@
  *     `mensagens-simulador` (compatível com a Resend); none → pulado;
  *   - SMS: SMS_PROVIDER=none (padrão) | simulador | zenvia (ZENVIA_API_TOKEN + ZENVIA_SMS_FROM; sem eles →
  *     "Pronto, aguardando credencial" e o canal é pulado com motivo, sem erro);
- *   - WhatsApp: WHATSAPP_DUNNING_PROVIDER=conexao (padrão) → conexão `meta_whatsapp` da empresa (modelo
- *     aprovado); só Evolution → pulado (a régua não usa API não oficial); simulador → `mensagens-simulador`.
+ *   - WhatsApp: WHATSAPP_DUNNING_PROVIDER=conexao (padrão) e conexão `meta_whatsapp` da empresa → fila única do
+ *     atendimento (F7-B7); só Evolution → pulado; none ou simulador → pulado: a fila usa a conexão de verdade da
+ *     empresa, e quem escolheu o simulador não pode mandar mensagem real.
  * Produção recusa qualquer simulador (`readDunningChannelsEnv`): a rotina falha com o código, sem enviar.
  *
  * Junção (`scheduler/finance-jobs.ts`):
@@ -32,7 +33,8 @@ import {
 import { MESSAGES_SIMULATOR_CREDENTIALS, readDunningChannelsEnv } from './channels/channel.port.js';
 import { ConnectionEmailChannel, ResendCompatibleEmailChannel } from './channels/email.channel.js';
 import { smsChannelFromEnv } from './channels/sms.channel.js';
-import { MetaWhatsAppTemplateChannel } from './channels/whatsapp.channel.js';
+import { dunningConsentPolicy } from './whatsapp-consent.js';
+import { DrizzleDunningWhatsappQueue } from './whatsapp-queue.js';
 import { DrizzleDunningRepository } from './dunning.repository.js';
 import { DUNNING_SYSTEM_ACTOR, DunningService } from './dunning.service.js';
 
@@ -42,6 +44,7 @@ import type { FinanceScope } from '../finance/setup/setup.repository.js';
 import type { IntegrationConnectionService as ConnectionService } from '../integration-connections/index.js';
 import type { FinanceJob, FinanceJobContext } from '../scheduler/finance-worker.runtime.js';
 import type { ChannelResolution, DunningChannel, DunningChannelResolver, DunningChannelsEnv } from './channels/channel.port.js';
+import type { DunningSystemAudit } from './dunning.service.js';
 
 export const DUNNING_JOB = 'regua-cobranca';
 export const DUNNING_EVERY_MS = 15 * 60_000;
@@ -78,17 +81,12 @@ export function createDunningChannelResolver(deps: { env: DunningChannelsEnv; co
         }
         return { skip: 'canal_sem_provedor' };
       }
-      if (env.WHATSAPP_DUNNING_PROVIDER === 'none') return { skip: 'canal_sem_provedor' };
-      if (env.WHATSAPP_DUNNING_PROVIDER === 'simulador') {
-        return { channel: new MetaWhatsAppTemplateChannel({ graphApiBaseUrl: env.MESSAGES_SIMULATOR_URL, accessToken: MESSAGES_SIMULATOR_CREDENTIALS.whatsappAccessToken,
-          phoneNumberId: MESSAGES_SIMULATOR_CREDENTIALS.whatsappPhoneNumberId, languageCode: 'pt_BR', provider: 'simulador', ...fetchOption }) };
-      }
+      if (env.WHATSAPP_DUNNING_PROVIDER !== 'conexao') return { skip: 'canal_sem_provedor' };
       const meta = await credentialSet(scope, 'meta_whatsapp');
       if (!meta) return { skip: 'canal_sem_provedor' };
       try {
-        const credentials = parseMetaWhatsAppCredentials(meta.credentials);
-        return { channel: new MetaWhatsAppTemplateChannel({ accessToken: credentials.accessToken, phoneNumberId: credentials.phoneNumberId, languageCode: 'pt_BR',
-          provider: 'meta_whatsapp', ...fetchOption }) };
+        parseMetaWhatsAppCredentials(meta.credentials);
+        return { queue: true, provider: 'meta_whatsapp' };
       } catch {
         return { skip: 'canal_sem_provedor' };
       }
@@ -112,12 +110,17 @@ export function defaultDunningRuntime(ctx: FinanceJobContext): DunningRuntime {
   const trail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(ctx.database), ipSalt: config.env.AUDIT_IP_SALT, nodeEnv: config.env.NODE_ENV });
   // A trilha pede uma requisição: o worker usa uma sintética, sem sessão (actorKind: system).
   const systemRequest = { id: `worker:${DUNNING_JOB}`, ip: undefined, authenticated: false } as unknown as FastifyRequest;
+  const repository = new DrizzleDunningRepository(ctx.database);
+  const systemAudit: DunningSystemAudit = (scope, event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, scope }, tx as DatabaseTransaction);
   const service = new DunningService<DatabaseTransaction>({
-    backend: { repository: new DrizzleDunningRepository(ctx.database), transaction: (scope, work) => ctx.database.withTenantScope(scope, work) },
+    backend: { repository, transaction: (scope, work) => ctx.database.withTenantScope(scope, work) },
     channels: createDunningChannelResolver({ env, connections, emailConsumer: new EmailIntegrationConsumer({ connections }) }),
     tokenSecret: config.get('JWT_SECRET'),
     publicBaseUrl: config.get('APP_PUBLIC_URL'),
-    systemAudit: (scope, event, tx) => recordAuditMaybeInForeignTransaction(trail, systemRequest, { ...event, scope }, tx as DatabaseTransaction),
+    systemAudit,
+    whatsappPolicy: dunningConsentPolicy(() => ctx.now),
+    // F7-B7: grava na fila com a mesma política que a API pergunta de novo no envio.
+    whatsappQueue: new DrizzleDunningWhatsappQueue({ database: ctx.database, repository, systemAudit, now: () => ctx.now }),
     now: () => ctx.now,
     // F3-FIX5: falha inesperada de um grupo vira aviso com código (sem dado pessoal).
     logger: ctx.logger,
@@ -142,10 +145,10 @@ export function createDunningJob(build: (ctx: FinanceJobContext) => DunningRunti
       const planned = await ctx.database.withTenantScope(ctx.scope, (tx) => runtime.service.plan(tx, ctx.scope, ctx.now));
       await ctx.checkpoint();
       const report = await runtime.service.send(ctx.scope, ctx.now);
-      if (planned > 0 || report.sent > 0 || report.failed > 0) {
-        ctx.logger.info({ job: DUNNING_JOB, planned, sent: report.sent, skipped: report.skipped, failed: report.failed }, 'régua de cobrança');
+      if (planned > 0 || report.sent > 0 || report.queued > 0 || report.failed > 0) {
+        ctx.logger.info({ job: DUNNING_JOB, planned, sent: report.sent, queued: report.queued, skipped: report.skipped, failed: report.failed }, 'régua de cobrança');
       }
-      return { processed: planned + report.sent + report.skipped, failed: report.failed };
+      return { processed: planned + report.sent + report.queued + report.skipped, failed: report.failed };
     },
   };
 }

@@ -67,9 +67,9 @@ describe('junção F5 onda 3: área da trilha dos recursos novos', () => {
 });
 
 describe('junção F5 onda 3: worker de operações', () => {
-  it('as cinco rotinas da F5 (mais expurgo-midia-os da FIX-PEND-88, no fim), nomes únicos, com reservas-expiradas (B4) a cada 5 min', () => {
+  it('as cinco rotinas da F5 (mais expurgo-midia-os da FIX-PEND-88 e limpeza-oauth da F7-B3, no fim), nomes únicos, com reservas-expiradas (B4) a cada 5 min', () => {
     const names = OPERATIONS_JOBS.map((job) => job.name);
-    expect(names).toEqual(['alertas-validade', 'conferencia-estoque', 'reconsulta-tef', 'limpeza-fotos-os', 'reservas-expiradas', 'expurgo-midia-os']);
+    expect(names).toEqual(['alertas-validade', 'conferencia-estoque', 'reconsulta-tef', 'limpeza-fotos-os', 'reservas-expiradas', 'expurgo-midia-os', 'limpeza-oauth']);
     expect(new Set(names).size).toBe(names.length);
     expect(OPERATIONS_JOBS.find((job) => job.name === 'reservas-expiradas')!.everyMs).toBe(5 * 60_000);
   });
@@ -83,12 +83,13 @@ describe('junção F5 onda 3: worker de operações', () => {
 });
 
 describe('junção F5 onda 3: Vendas movimenta o estoque com a porta real de reservas', () => {
-  it('app.ts troca o NoopInventoryPort pelo adaptador ligado às reservas Postgres, nos TRÊS registros (Vendas, funil e faturamento da OS)', () => {
+  it('app.ts troca o NoopInventoryPort pelo adaptador ligado às reservas Postgres, nos QUATRO registros (Vendas, funil, faturamento da OS e atendimento)', () => {
     const app = src('app.ts');
     expect(app).toContain("import { createSalesInventoryWithReservations } from './inventory/sales-inventory.wiring.js';");
     expect(app).toMatch(/const salesInventory = sales\.inventory \?\? \(sales\.store \? undefined : createSalesInventoryWithReservations\(/u);
     // Junção O6: o faturamento da OS (E4) usa as MESMAS portas de vendas — o terceiro registro com o adaptador.
-    expect(app.match(/\.\.\.\(salesInventory \? \{ inventory: salesInventory \} : \{\}\),/gu) ?? []).toHaveLength(3);
+    // F7-B2: e o atendimento (venda criada da conversa) é o quarto.
+    expect(app.match(/\.\.\.\(salesInventory \? \{ inventory: salesInventory \} : \{\}\),/gu) ?? []).toHaveLength(4);
     const wiring = src('inventory/sales-inventory.wiring.ts');
     expect(wiring).toContain('new InventoryReservationService<LedgerSqlClient>(new PostgresInventoryHoldRepository()');
     expect(wiring).toContain('createPostgresSalesInventoryAdapter({');

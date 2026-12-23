@@ -4,6 +4,7 @@
  * sempre na transação da OS (nenhuma abre conexão).
  */
 import type { Appointment, AppointmentContext, AppointmentResult, AppointmentStatus, CreateAppointmentInput, RescheduleAppointmentInput, SetAppointmentStatusOptions } from '../../appointments/appointment.types.js';
+import type { BusinessTimeZoneSource } from '../../companies/business-time-zone.js';
 import type { InventoryScope, LedgerLocationRow, LedgerProductRow, PostedMovement, PostOptions, StockMovementRequest } from '../../inventory/ledger/index.js';
 import type { LedgerReservationRow, LocationBalanceRow, ReturnedTotals } from '../../inventory/ledger/stock-ledger.repository.js';
 import type { HoldOptions, ReservationOwnerFilter, ReserveInput, ReserveResult } from '../../inventory/reservations/reservation.types.js';
@@ -45,7 +46,7 @@ export interface ConsumedMovementRow {
 }
 
 /** Leituras de estoque na transação da OS (sem trava; o `post` e a porta de reservas conferem de novo sob trava). */
-export interface ExecutionReads<Tx> {
+export interface ExecutionReads<Tx> extends BusinessTimeZoneSource<Tx> {
   products(tx: Tx, scope: InventoryScope, productIds: readonly string[]): Promise<Map<string, LedgerProductRow>>;
   locations(tx: Tx, scope: InventoryScope, locationIds: readonly string[]): Promise<Map<string, LedgerLocationRow>>;
   lotBalances(tx: Tx, scope: InventoryScope, locationId: string, productId: string): Promise<LocationBalanceRow[]>;
@@ -143,6 +144,6 @@ export interface ServiceOrderExecutionDeps<Tx> {
   appointments: ExecutionAppointments<Tx>;
   /** Relógio (cronômetro, data de negócio do FEFO). Padrão: agora. */
   now?: () => Date;
-  /** Data de negócio AAAA-MM-DD (lote vencido). Padrão: hoje em America/Sao_Paulo pelo `now`. */
+  /** Dia fixo AAAA-MM-DD (lote vencido), para teste. Sem ele: o dia de `now` no fuso da EMPRESA, lido na transação da OS. */
   today?: () => string;
 }

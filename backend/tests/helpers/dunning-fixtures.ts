@@ -4,6 +4,7 @@ import { DunningService } from '../../api/src/dunning/dunning.service.js';
 
 import type { AuditEvent } from '../../api/src/audit-trail/index.js';
 import type { DunningChannel, DunningSkipReason } from '../../api/src/dunning/channels/channel.port.js';
+import type { DunningWhatsappQueue } from '../../api/src/dunning/whatsapp-queue.js';
 import type { FinanceScope } from '../../api/src/finance/setup/setup.repository.js';
 
 /** F3-E7: fixtures da régua (sem banco, sem rede). */
@@ -31,6 +32,8 @@ export const COBRANCA_1 = 'cccccccc-0000-4000-8000-000000000001';
 export type ChannelSetup = Partial<Record<DunningChannel, InMemoryMessageChannel | DunningSkipReason>>;
 
 export function buildDunningService(options: { channels?: ChannelSetup; now?: () => Date; whatsappTemplate?: string | null;
+  whatsappPolicy?: ConstructorParameters<typeof DunningService<unknown>>[0]['whatsappPolicy'];
+  whatsappQueue?: DunningWhatsappQueue<unknown>;
   logger?: { warn(payload: Record<string, unknown>, message: string): void } } = {}) {
   const repository = new InMemoryDunningRepository({ now: options.now ?? (() => MON_08) });
   repository.seedCompany(DUNNING_SCOPE, 'Padaria Boa Massa');
@@ -49,7 +52,10 @@ export function buildDunningService(options: { channels?: ChannelSetup; now?: ()
     tokenSecret: DUNNING_SECRET,
     publicBaseUrl: DUNNING_PUBLIC_URL,
     systemAudit: async (scope, event) => { audits.push({ scope, event }); },
+    // F7-A3: a política tem teste próprio; aqui, liberada, salvo no caso que a testa.
+    whatsappPolicy: options.whatsappPolicy ?? (async () => null),
     now: options.now ?? (() => MON_08),
+    ...(options.whatsappQueue ? { whatsappQueue: options.whatsappQueue } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
   });
   if (options.whatsappTemplate !== undefined) repository.setWhatsappTemplate(DUNNING_SCOPE, options.whatsappTemplate);
@@ -74,7 +80,8 @@ const dunningActors: Record<DunningActorKey, { id: string; companyRole: string; 
   centroB: { id: 'user-centro-b', companyRole: 'operator', tenantRole: 'operator', profile: 'centroB' },
 };
 
-export async function buildDunningApp() {
+/** `sessionScope` (F7-B1): a empresa da sessão, quando o teste usa um banco de verdade. */
+export async function buildDunningApp(sessionScope?: { tenantId: string; companyId: string }) {
   const { default: Fastify } = await import('fastify');
   const { AccessService } = await import('../../api/src/access-control/access.service.js');
   const { AuditTrailService, InMemoryAuditTrailStore } = await import('../../api/src/audit-trail/index.js');
@@ -92,7 +99,7 @@ export async function buildDunningApp() {
   repository.updateParty(DUNNING_SCOPE, PARTY_JOAO, { email: 'joao@cliente.test' });
 
   const access = new InMemoryAccessRepository();
-  const scope = { tenantId: DUNNING_SCOPE.tenantId, companyId: DUNNING_SCOPE.companyId };
+  const scope = sessionScope ?? { tenantId: DUNNING_SCOPE.tenantId, companyId: DUNNING_SCOPE.companyId };
   const presets = access.seedPresets(scope);
   const profiles: Record<DunningActorKey, string> = {
     dono: presets.dono,

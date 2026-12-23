@@ -87,8 +87,11 @@ export class MetaWhatsAppClient {
       );
     }
 
+    // F7-B1: sem `biz_opaque_callback_data`. O registro de mudanças da Meta (14/11/2023) só o declara para mensagem livre; o
+    // modelo cujo resultado se perde fica incerto e visível.
     return this.sendMessage({
       messaging_product: 'whatsapp',
+      recipient_type: 'individual',
       ...recipientOf(input.to),
       type: 'template',
       template: {
@@ -122,6 +125,7 @@ export class MetaWhatsAppClient {
 
     return this.sendMessage({
       messaging_product: 'whatsapp',
+      recipient_type: 'individual',
       ...recipientOf(input.to),
       type,
       [type]: {

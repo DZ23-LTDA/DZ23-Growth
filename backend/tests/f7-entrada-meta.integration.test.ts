@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { withAuditTriggersDisabled } from './helpers/audit-fixture-cleanup.js';
 import { buildTestApp } from './helpers/app.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+import { clienteEscreveuNoBanco } from './helpers/cliente-escreveu.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository, OmnichannelOutboundDispatcher, OmnichannelService } from '../api/src/omnichannel/index.js';
 import { handleMetaWhatsAppWebhookPost } from '../api/src/routes/webhooks/meta-whatsapp.handlers.js';
@@ -107,6 +108,7 @@ describeWithDatabase('F7-A2: entrada e retornos da Meta no banco real', () => {
   const conversationTo = (scope: Scope, externalId: string) => inbox.create({ ...actor(scope), queueId: queues.get(scope.companyId)!, customerName: 'Cliente SINTETICO', channel: 'meta_whatsapp', recipient: { externalId, displayName: 'Cliente SINTETICO' } });
   async function outbound(scope: Scope, to = phone()) {
     const conversation = await conversationTo(scope, to);
+    await clienteEscreveuNoBanco(migrator, scope, conversation.id); // F7-B1: sem mensagem do cliente a política recusa.
     const message = await inbox.addMessage({ ...actor(scope), conversationId: conversation.id, body: 'SINTETICO', direction: 'outbound', idempotencyKey: next('sintetico-saida') });
     const [outbox] = await rows(scope, 'SELECT id, correlation_id FROM inbox_channel_outbox WHERE message_id = $1', message.id);
     return { conversation, message, outboxId: String(outbox!.id), correlationId: String(outbox!.correlation_id) };

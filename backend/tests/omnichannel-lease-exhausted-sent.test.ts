@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InboxService, InMemoryInboxRepository } from '../api/src/inbox/index.js';
 import { InMemoryOmnichannelRepository } from '../api/src/omnichannel/index.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 /*
  * F0-D8e item 2: lease esgotado de um envio que JÁ tem provider_message_id (o id prova que a
@@ -50,7 +51,7 @@ describe(`migração ${name} (F0-D8e item 2)`, () => {
 async function sentButLeaseLost() {
   const inbox = new InMemoryInboxRepository();
   inbox.queues.push({ ...scope, id: 'queue-1', name: 'QA', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
-  const repository = new InMemoryOmnichannelRepository(inbox);
+  const repository = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
   const service = new InboxService(inbox, () => new Date('2026-11-30T08:00:00Z'), repository);
   const conversation = await service.create({ ...scope, actorId: 'qa', queueId: 'queue-1', customerName: 'Contato', channel: 'web_chat', providerConversationId: 'c@example.invalid', recipient: { externalId: 'c@example.invalid' } });
   const message = await service.addMessage({ ...scope, actorId: 'qa', conversationId: conversation.id, body: 'oi', direction: 'outbound', idempotencyKey: 'lease-exhausted-sent-0001' });

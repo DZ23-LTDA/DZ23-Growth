@@ -1869,6 +1869,400 @@
         }
       }
     },
+    "/.well-known/oauth-authorization-server": {
+      "get": {
+        "summary": "Metadados do servidor de autorização",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "RFC 8414. Só código com PKCE S256; sem registro dinâmico.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/oauth-protected-resource": {
+      "get": {
+        "summary": "Metadados do recurso protegido (MCP)",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "RFC 9728: diz qual servidor autoriza e as permissões de leitura.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/oauth-protected-resource/mcp": {
+      "get": {
+        "summary": "Metadados do recurso protegido (MCP)",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "RFC 9728: diz qual servidor autoriza e as permissões de leitura.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/oauth-protected-resource/api/v1": {
+      "get": {
+        "summary": "Metadados do recurso protegido (API)",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "RFC 9728: diz qual servidor autoriza e as permissões de leitura.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/authorize": {
+      "get": {
+        "summary": "Começa a autorização",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Leva à tela de autorização do DZ23 com os parâmetros do pedido. A conferência acontece na tela, com a pessoa e a empresa.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/consent": {
+      "get": {
+        "summary": "O que a tela de autorização mostra",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Mesmos parâmetros de /oauth/authorize. Devolve aplicativo, domínio de retorno, empresa, permissões (o que muda dado nunca vem marcado), avisos, prazo, como desligar e o formToken. Pedido inválido com retorno já conferido traz details.returnTo para voltar ao aplicativo.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Permitir ou recusar o aplicativo",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Corpo { params, requestHash, formToken, companyId, decision: permitir | recusar, scopes }. Permitir exige ter entrado no DZ23 há no máximo 15 minutos. Devolve { redirectTo }: navegue até lá na hora e não guarde.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/grants": {
+      "get": {
+        "summary": "Aplicativos conectados",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Os da própria pessoa. Com todos=true, os da empresa (dono ou administrador).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/grants/{id}": {
+      "delete": {
+        "summary": "Desconectar um aplicativo",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Vale na hora. Dono e administrador desconectam o de qualquer pessoa da empresa.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "summary": "Troca o código ou renova o acesso",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Formulário. grant_type authorization_code (code, code_verifier) ou refresh_token. Erros no formato do OAuth 2.1.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/revoke": {
+      "post": {
+        "summary": "Revoga um token",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "RFC 7009. Token desconhecido também responde 200.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/clients": {
+      "get": {
+        "summary": "Aplicativos da empresa",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Nome, endereços de retorno e se está ativo. Nunca devolve o segredo nem o resumo dele.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Cadastra um aplicativo",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Corpo { name, redirectUris (https, ou http no próprio computador), confidential }. Com confidential, a resposta traz clientSecret, mostrado só desta vez.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/clients/{id}": {
+      "delete": {
+        "summary": "Desativa um aplicativo",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Derruba na hora todas as autorizações dele nesta empresa. Não volta: cadastre outro.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/knowledge/{id}/train": {
       "post": {
         "summary": "Submit to /api/knowledge/:id/train",
@@ -43885,6 +44279,973 @@
         }
       }
     },
+    "/api/marketplaces/orders": {
+      "get": {
+        "summary": "Pedidos das lojas",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Filtros: state, storeId, cursor e limit (até 100). Sem dado pessoal do comprador.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/marketplaces/orders/{id}": {
+      "get": {
+        "summary": "Pedido da loja",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Itens, valores e a história do pedido.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/marketplaces/orders/{id}/retry": {
+      "post": {
+        "summary": "Tenta de novo",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Volta o pedido à fila: a loja é consultada outra vez.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/marketplaces/orders/{id}/resolve": {
+      "post": {
+        "summary": "Marca como resolvido",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Corpo { note }. Sai de \"precisa de atenção\" e só volta se o pedido mudar. Não mexe em venda nem estoque.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/marketplaces/orders/{id}/payers": {
+      "post": {
+        "summary": "Informa quem pagou",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Quando a loja não diz quem pagou o desconto, o frete ou a tarifa. Corpo em centavos: { discount: { sellerCents, storeCents }, shipping: { buyerCents, sellerCents, storeCents }, fee: { paidBy } }, só com o que falta. O pedido volta à fila.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/marketplaces/stores": {
+      "get": {
+        "summary": "Lojas ligadas",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Situação, depósito e o endereço do aviso de cada loja. Nunca devolve a credencial.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Configura a loja",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Corpo { marketplace, displayName, locationId, payoutTermDays, salespersonId }. A loja precisa estar conectada em Integrações.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/marketplaces/stores/{id}/activate": {
+      "post": {
+        "summary": "Liga a loja",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Só com depósito ativo. Pedidos pagos antes da primeira vez não viram venda.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/marketplaces/stores/{id}/pause": {
+      "post": {
+        "summary": "Pausa a loja",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Os pedidos continuam entrando na fila; nada vira venda até ligar de novo.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/marketplaces/stores/{id}/items": {
+      "get": {
+        "summary": "Anúncios ligados",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Anúncio e variação (ou SKU) e o produto do catálogo.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Liga um anúncio a um produto",
+        "tags": [
+          "Lojas"
+        ],
+        "description": "Corpo { listingId, variationId, sku, itemId, variantId }. Os pedidos parados por este item voltam à fila.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/crm/pipelines": {
       "get": {
         "summary": "Lista os funis da empresa com as etapas (o padrão nasce na primeira leitura)",
@@ -85709,6 +87070,41 @@
         }
       }
     },
+    "/api/webhooks/marketplaces/{storeId}": {
+      "post": {
+        "summary": "Aviso de pedido de uma loja (Mercado Livre, Nuvemshop, Shopify e outras)",
+        "tags": [
+          "webhooks"
+        ],
+        "description": "Público. Só diz qual pedido consultar; valor e situação vêm da consulta autenticada. Assinatura inválida → 401 sem gravar. Loja desconhecida → 404.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "storeId",
+            "required": true,
+            "description": "Identificador da loja no DZ23"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/finance/titles": {
       "get": {
         "summary": "Lista as parcelas (contas a receber e a pagar) com o documento e os totais do filtro",
@@ -108789,6 +110185,1053 @@
         }
       }
     },
+    "/api/finance/dunning/whatsapp-consent": {
+      "get": {
+        "summary": "Autorização do cliente na cobrança por WhatsApp: modo e contagem",
+        "tags": [
+          "finance"
+        ],
+        "description": "mode: exigida (regra) ou transicao (só quem já cobrava por WhatsApp antes; warning traz o aviso). withoutConsent: clientes com parcela em aberto que deixam de receber por WhatsApp. deadline e daysLeft: o dia em que a autorização passa a ser exigida e quantos dias faltam (só na transição). Exige configurações do financeiro: ver.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ mode, activatedAt, deadline, daysLeft, customers, withoutConsent, template, warning }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ mode, activatedAt, deadline, daysLeft, customers, withoutConsent, template, warning }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/dunning/whatsapp-consent/alerts": {
+      "get": {
+        "summary": "Aviso do sino: o prazo da autorização na cobrança por WhatsApp está acabando",
+        "tags": [
+          "finance"
+        ],
+        "description": "No máximo um item, o do marco atual (15, 7 ou 1 dia). O id é o mesmo enquanto o marco vale. Exige configurações do financeiro: ver.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ items: [{ id, deadline, daysLeft, withoutConsent }] }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ items: [{ id, deadline, daysLeft, withoutConsent }] }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/dunning/whatsapp-consent/activate": {
+      "post": {
+        "summary": "Passa a exigir autorização registrada na cobrança por WhatsApp (não volta atrás)",
+        "tags": [
+          "finance"
+        ],
+        "description": "Corpo { withoutConsent }: a contagem que a pessoa viu; se mudou, 409 com a nova. Exige configurações do financeiro: editar.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ mode, activatedAt, deadline, daysLeft, customers, withoutConsent, template, warning }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ mode, activatedAt, deadline, daysLeft, customers, withoutConsent, template, warning }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409: Contagem mudou, já estava ligada ou o modelo não está aprovado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "409: Contagem mudou, já estava ligada ou o modelo não está aprovado",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "DUNNING_CONSENT_COUNT_CHANGED",
+                            "DUNNING_CONSENT_ALREADY_REQUIRED",
+                            "DUNNING_CONSENT_TEMPLATE_NOT_APPROVED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha não gravou (nada gravado)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha não gravou (nada gravado)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/dunning/manual-collection": {
+      "get": {
+        "summary": "\"Cobrar à mão\": clientes sem autorização que nenhum outro canal alcança",
+        "tags": [
+          "finance"
+        ],
+        "description": "Até 1000 parcelas em aberto, agrupadas por cliente, só as visíveis ao perfil. count alimenta o sino. Exige cobranças: ver.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ count, items }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ count, items }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/finance/dunning/consents": {
+      "post": {
+        "summary": "Registra em lote autorizações que os clientes já deram",
+        "tags": [
+          "finance"
+        ],
+        "description": "Corpo { partyIds (1 a 200), origin (mensagem | presencial | telefone | formulario | email | outro), noticeText (o texto mostrado, com o nome da empresa), occurredAt? }. Idempotency-Key obrigatória. Cada cliente vira um evento com origem e autor. Quem pediu para sair não volta por aqui. Exige clientes: editar.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ registered, results: [{ partyId, status, code? }] }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ registered, results: [{ partyId, status, code? }] }",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Pedido inválido (campo fora do formato ou desconhecido)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil não permite a ação, ou o registro é de outro dono (\"só os seus\")",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "503: A trilha não gravou (nada gravado)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "503: A trilha não gravou (nada gravado)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUDIT_WRITE_FAILED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/public/dunning/opt-out/{token}": {
       "post": {
         "summary": "\"Não quero mais receber\" pelo link da mensagem (sem login)",
@@ -118767,6 +121210,7 @@
                             "CONTRACT_CYCLE_NOT_BILLED",
                             "FISCAL_ORIGIN_NOT_SYNCED",
                             "FISCAL_ORIGIN_USE_OTHER",
+                            "MARKETPLACE_INVOICE_NOT_READY",
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -119191,6 +121635,7 @@
                             "CONTRACT_CYCLE_NOT_BILLED",
                             "FISCAL_ORIGIN_NOT_SYNCED",
                             "FISCAL_ORIGIN_USE_OTHER",
+                            "MARKETPLACE_INVOICE_NOT_READY",
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -119887,6 +122332,7 @@
                             "CONTRACT_CYCLE_NOT_BILLED",
                             "FISCAL_ORIGIN_NOT_SYNCED",
                             "FISCAL_ORIGIN_USE_OTHER",
+                            "MARKETPLACE_INVOICE_NOT_READY",
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -120319,6 +122765,7 @@
                             "CONTRACT_CYCLE_NOT_BILLED",
                             "FISCAL_ORIGIN_NOT_SYNCED",
                             "FISCAL_ORIGIN_USE_OTHER",
+                            "MARKETPLACE_INVOICE_NOT_READY",
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -121015,6 +123462,7 @@
                             "CONTRACT_CYCLE_NOT_BILLED",
                             "FISCAL_ORIGIN_NOT_SYNCED",
                             "FISCAL_ORIGIN_USE_OTHER",
+                            "MARKETPLACE_INVOICE_NOT_READY",
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -121439,6 +123887,7 @@
                             "CONTRACT_CYCLE_NOT_BILLED",
                             "FISCAL_ORIGIN_NOT_SYNCED",
                             "FISCAL_ORIGIN_USE_OTHER",
+                            "MARKETPLACE_INVOICE_NOT_READY",
                             "FISCAL_ORIGIN_MODEL_MISMATCH",
                             "FISCAL_ORIGIN_ESTABLISHMENT_REQUIRED",
                             "FISCAL_PROVIDER_NOT_CONNECTED",
@@ -158389,6 +160838,7 @@
                             "PAYABLE_ALREADY_CREATED",
                             "FISCAL_RECEIVED_PAYABLE_NOT_ALLOWED",
                             "FISCAL_RECEIVED_PAYABLE_HOMOLOGATION",
+                            "FISCAL_RECEIVED_PAYABLE_TOTAL_UNAVAILABLE",
                             "FISCAL_RECEIVED_PAYABLE_OPEN_MANUAL_RECEIPT"
                           ]
                         },
@@ -178615,7 +181065,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Consulta: preset (hoje | ontem | ultimos_7_dias | ultimos_30_dias | mes_atual | mes_anterior | trimestre_atual | ano_atual | ano_anterior | personalizado; padrão ultimos_30_dias), from e to (AAAA-MM-DD, só no personalizado; dias de negócio no fuso da empresa; até 366 dias). Devolve { summary } com os blocos clientes (totalCount, newCount), crm (openCount, wonCount, lostCount, conversionBp = ganhas ÷ (ganhas + perdidas) em pontos-base, null sem base; openValueCents), tarefas (openCount, overdueCount pelo dia da empresa), produtos (activeCount), conversas (pendingCount), financeiro (receivedCents do caixa, openCents e overdueCents em aberto — a regra do Início) e caixa (salesCents, salesCount das vendas concluídas do PDV). Bloco ausente = módulo desligado; null = sem acesso à fonte (nome em restricted); partial = parte cortada pelo acesso de quem vê. Traz metrics e metricBases (catálogo), limitações, generatedAt, dataAsOf (instante do retrato) e timeZone. Só leitura, numa transação READ ONLY REPEATABLE READ com tempo-limite.",
+        "description": "Consulta: preset (hoje | ontem | ultimos_7_dias | ultimos_30_dias | mes_atual | mes_anterior | trimestre_atual | ano_atual | ano_anterior | personalizado, e só nesta rota ultimos_90_dias | ultimo_ano (365 dias) | todo_o_periodo; padrão ultimos_30_dias), from e to (AAAA-MM-DD, só no personalizado; dias de negócio no fuso da empresa; até 366 dias; todo_o_periodo vai do primeiro registro até hoje e volta com allTime = true). Devolve { summary } com os blocos clientes (totalCount, newCount), crm (openCount, wonCount, lostCount, conversionBp = ganhas ÷ (ganhas + perdidas) em pontos-base, null sem base; openValueCents), tarefas (totalCount, openCount, doneCount, overdueCount pelo dia da empresa, highPriorityCount), produtos (totalCount, activeCount, productsCount, servicesCount), conversas (totalCount, pendingCount, overdueCount, resolvedCount), financeiro (receivedCents do caixa, openCents e overdueCents em aberto — a regra do Início —, periodTitlesCount = faturas do período) e caixa (salesCents, salesCount das vendas concluídas do PDV). Bloco ausente = módulo desligado; null = sem acesso à fonte (nome em restricted); partial = parte cortada pelo acesso de quem vê. Traz metrics e metricBases (catálogo), limitações, generatedAt, dataAsOf (instante do retrato) e timeZone. Só leitura, numa transação READ ONLY REPEATABLE READ com tempo-limite do resumo inteiro.",
         "security": [
           {
             "bearerAuth": []
@@ -181845,7 +184295,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados.",
+        "description": "Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.",
         "security": [
           {
             "bearerAuth": []
@@ -184660,7 +187110,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "As próprias e as compartilhadas com a empresa, sem as arquivadas.",
+        "description": "As próprias e as compartilhadas com a empresa, sem as arquivadas. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.",
         "security": [
           {
             "bearerAuth": []
@@ -203027,7 +205477,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?: [{ xmlItem (nItem), productId, orderLineId? (ausente = a linha do pedido do mesmo produto, unidade e fator; null = nenhuma), conversionFactor4 (×10⁴; \"CX com 12\" = 120000), saveLink? (grava o vínculo fornecedor × cProd × uCom), newLot? { code, expiresOn?, manufacturedOn? } (produto com lote e XML sem rastro) }] — sem escolha vale a sugestão. }. Devolve, por item, a sugestão de vínculo (vinculo_salvo > gtin > codigo_fornecedor > pedido > nenhum), a quantidade do estoque convertida, o custo de aquisição do XML rateado (vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST) e o custo médio ESTIMADO (fora do hash, R-F5-04); itens sem produto (bloqueiam), divergências com o pedido (regras da C2), a conta a pagar que a nota já tem e o previewHash. Custo só para quem vê custo (R-F5-08). Não grava nada. JUNCAO-O13 (aviso da R2-M-01, fora do hash): manualReceiptsInReview [{ id, status (rascunho | em_conferencia), openedAt, purchaseOrderId }] lista os recebimentos manuais ainda abertos, sem nota, do fornecedor emitente (que a pessoa vê; hiddenManualReceiptsInReview conta os demais) — se esta nota entrar agora, o confirm deles recusa com 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED (entrada e conta em dobro). Confira se a mercadoria é a mesma antes de dar entrada. Com pedido na entrada e no recebimento, o recebimento não aparece (o pedido já confere). FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, o item de produto em contagem cega em qualquer depósito sai sem o custo médio estimado (blindCount: true) e o topo traz blindCountActive: true.",
+        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?: [{ xmlItem (nItem), productId, orderLineId? (ausente = a linha do pedido do mesmo produto, unidade e fator; null = nenhuma), conversionFactor4 (×10⁴; \"CX com 12\" = 120000), saveLink? (grava o vínculo fornecedor × cProd × uCom), newLot? { code, expiresOn?, manufacturedOn? } (produto com lote e XML sem rastro) }] — sem escolha vale a sugestão. }. Devolve, por item, a sugestão de vínculo (vinculo_salvo > gtin > codigo_fornecedor > pedido > nenhum), a quantidade do estoque convertida, o custo de aquisição do XML rateado (vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST) e o custo médio ESTIMADO (fora do hash, R-F5-04); itens sem produto (bloqueiam), divergências com o pedido (regras da C2), a conta a pagar que a nota já tem e o previewHash. Custo só para quem vê custo (R-F5-08). Não grava nada. JUNCAO-O13 (aviso da R2-M-01, fora do hash): manualReceiptsInReview [{ id, status (rascunho | em_conferencia), openedAt, purchaseOrderId }] lista os recebimentos manuais ainda abertos, sem nota, do fornecedor emitente (que a pessoa vê; hiddenManualReceiptsInReview conta os demais) — se esta nota entrar agora, o confirm deles recusa com 409 PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED (entrada e conta em dobro). Confira se a mercadoria é a mesma antes de dar entrada. Com pedido na entrada e no recebimento, o recebimento não aparece (o pedido já confere). FIX-O14A (R3-M-02, contagem cega): para quem não aprova inventário, o item de produto em contagem cega em qualquer depósito sai sem o custo médio estimado (blindCount: true) e o topo traz blindCountActive: true. FIX-CUSTO-2027 (nota emitida de 01/01/2027 em diante): reform traz o tratamento da CBS e do IBS pelo regime do estabelecimento (credito_a_confirmar | soma_ao_custo), amountDue { cents, source: vnftot | calculado } (o valor cobrado, que vira a conta a pagar), totals e reviews [{ id, code, blocking, xmlItem, message, expectedCents?, foundCents? }]; pendingReviewIds são as conferências que travam a confirmação até o aceite. Cada linha traz reform com os impostos, o que somou ao custo e o crédito a confirmar (não é saldo disponível). Nota de 2026: sem esses campos.",
         "security": [
           {
             "bearerAuth": []
@@ -203323,7 +205773,8 @@
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
                             "INVENTORY_LEDGER_INCONSISTENT",
-                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT"
+                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT",
+                            "PURCHASE_XML_REVIEW_REQUIRED"
                           ]
                         },
                         "message": {
@@ -203437,7 +205888,7 @@
         "tags": [
           "Purchases"
         ],
-        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?, previewHash, idempotencyKey (16 a 128), acceptedDivergenceIds? }. Numa transação: a nota travada, o recebimento de origem xml (C2) com as linhas e o custo do XML, o razão (purchase_receipt por linha, lote do rastro), o pedido e a entrada da nota (uma por chave de acesso, entre a entrada por XML e a importação de produtos F2-I2). A conta a pagar que a nota já tem é reaproveitada; a C3 não cria título. Mesma chave e corpo → 200 com o mesmo resultado (replayed). FIX-O14A (R3-M-02): para quem não aprova inventário, o movimento de produto em contagem cega sai sem companyQtyMilli, companyValueCents e averageUnitCost, com blindCount: true.",
+        "description": "Corpo { receivedDocumentId, locationId, purchaseOrderId?, choices?, previewHash, idempotencyKey (16 a 128), acceptedDivergenceIds?, acceptedReviewIds? (as conferências de imposto da nota de 2027 em diante, reform.pendingReviewIds da prévia; faltando alguma → 409 PURCHASE_XML_REVIEW_REQUIRED com details.reviews) }. Numa transação: a nota travada, o recebimento de origem xml (C2) com as linhas e o custo do XML, o razão (purchase_receipt por linha, lote do rastro), o pedido e a entrada da nota (uma por chave de acesso, entre a entrada por XML e a importação de produtos F2-I2). A conta a pagar que a nota já tem é reaproveitada; a C3 não cria título. Mesma chave e corpo → 200 com o mesmo resultado (replayed). FIX-O14A (R3-M-02): para quem não aprova inventário, o movimento de produto em contagem cega sai sem companyQtyMilli, companyValueCents e averageUnitCost, com blindCount: true.",
         "security": [
           {
             "bearerAuth": []
@@ -203745,7 +206196,8 @@
                             "INVENTORY_CONCURRENT_UPDATE",
                             "INVENTORY_IDEMPOTENCY_CONFLICT",
                             "INVENTORY_LEDGER_INCONSISTENT",
-                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT"
+                            "PURCHASE_XML_OPEN_MANUAL_RECEIPT",
+                            "PURCHASE_XML_REVIEW_REQUIRED"
                           ]
                         },
                         "message": {
@@ -223334,7 +225786,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia da venda, fuso de Brasília). totals: salesCount e totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: { count, limit, items [{ productId, name, qtyMilli, totalCents }] } com o desconto da venda rateado: count é o total de produtos diferentes e items traz só os limit mais vendidos; a soma de TODOS os produtos é totalCents (a de items só fecha quando count <= limit). \"Só os seus\" (decidido pelo perfil, não é parâmetro; a resposta traz ownOnly: true): só as vendas dos turnos que a pessoa abriu; outro vendedor ou turno alheio = 404. Tudo em centavos e milésimos inteiros.",
+        "description": "Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia da venda no fuso da empresa). totals: salesCount e totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: { count, limit, items [{ productId, name, qtyMilli, totalCents }] } com o desconto da venda rateado: count é o total de produtos diferentes e items traz só os limit mais vendidos; a soma de TODOS os produtos é totalCents (a de items só fecha quando count <= limit). \"Só os seus\" (decidido pelo perfil, não é parâmetro; a resposta traz ownOnly: true): só as vendas dos turnos que a pessoa abriu; outro vendedor ou turno alheio = 404. Tudo em centavos e milésimos inteiros.",
         "parameters": [
           {
             "schema": {
@@ -223343,7 +225795,7 @@
             "in": "query",
             "name": "from",
             "required": false,
-            "description": "AAAA-MM-DD (dia em Brasília), obrigatório"
+            "description": "AAAA-MM-DD (dia no fuso da empresa), obrigatório"
           },
           {
             "schema": {
@@ -223352,7 +225804,7 @@
             "in": "query",
             "name": "to",
             "required": false,
-            "description": "AAAA-MM-DD (dia em Brasília), obrigatório; até 366 dias depois de from"
+            "description": "AAAA-MM-DD (dia no fuso da empresa), obrigatório; até 366 dias depois de from"
           },
           {
             "schema": {
@@ -223954,7 +226406,7 @@
             "in": "query",
             "name": "from",
             "required": false,
-            "description": "AAAA-MM-DD (dia em Brasília), obrigatório"
+            "description": "AAAA-MM-DD (dia no fuso da empresa), obrigatório"
           },
           {
             "schema": {
@@ -223963,7 +226415,7 @@
             "in": "query",
             "name": "to",
             "required": false,
-            "description": "AAAA-MM-DD (dia em Brasília), obrigatório; até 366 dias depois de from"
+            "description": "AAAA-MM-DD (dia no fuso da empresa), obrigatório; até 366 dias depois de from"
           },
           {
             "schema": {
@@ -248658,6 +251110,81 @@
         }
       }
     },
+    "/api/developer/webhooks/alerts": {
+      "get": {
+        "summary": "Read /api/developer/webhooks/alerts",
+        "tags": [
+          "developer"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/developer/logs": {
       "get": {
         "summary": "Read /api/developer/logs",
@@ -248977,6 +251504,251 @@
     "/api/developer/webhooks/{id}/toggle": {
       "post": {
         "summary": "Submit to /api/developer/webhooks/:id/toggle",
+        "tags": [
+          "developer"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/developer/webhooks/{id}/resume": {
+      "post": {
+        "summary": "Submit to /api/developer/webhooks/:id/resume",
+        "tags": [
+          "developer"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/developer/webhooks/deliveries": {
+      "get": {
+        "summary": "Read /api/developer/webhooks/deliveries",
+        "tags": [
+          "developer"
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "Lista filtrada pelo perfil de acesso: perfil sem acesso recebe a lista vazia (ou sem os itens que não vê); o 403 vale quando a rota recusa a ação pedida (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Lista filtrada pelo perfil de acesso: perfil sem acesso recebe a lista vazia (ou sem os itens que não vê); o 403 vale quando a rota recusa a ação pedida (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/developer/webhooks/deliveries/{id}/resend": {
+      "post": {
+        "summary": "Submit to /api/developer/webhooks/deliveries/:id/resend",
         "tags": [
           "developer"
         ],
@@ -255052,6 +257824,1177 @@
         "summary": "Submit to /api/inbox/conversations/:id/messages",
         "tags": [
           "inbox"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations": {
+      "get": {
+        "summary": "Conversas por página",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Da atividade mais nova para a mais antiga. Filtros: status, channel, queueId, priority, assignee (id, \"me\" ou \"none\"). limit até 100; nextCursor nulo na última página. Mensagem que chega durante a leitura não repete nem pula conversa. firstResponseLate e resolutionLate são nulos quando a conversa não tem prazo.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/panel": {
+      "get": {
+        "summary": "Painel do cliente",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Cadastro ligado (ou sugestões), oportunidades, vendas, cobranças, parcelas cobráveis e notas. Bloco sem acesso à fonte vem só { restricted: true }. actions traz, para cada botão permitido, a chave que vai em Idempotency-Key.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/contact/confirm": {
+      "post": {
+        "summary": "Confirma o cadastro sugerido",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Corpo { partyId }. Negócio já feito não muda de cliente.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/contact/link": {
+      "post": {
+        "summary": "Liga o contato a um cadastro",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Corpo { partyId }. Negócio já feito não muda de cliente.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/contact/refuse": {
+      "post": {
+        "summary": "Recusa a sugestão ou desliga o cadastro",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Sem corpo. O contato não é ligado de novo sozinho. Negócio já feito continua com o cliente dele.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/actions/opportunity": {
+      "post": {
+        "summary": "Cria a oportunidade",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "O corpo da oportunidade do funil, sem cliente. Pode nascer antes de confirmar o cadastro. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/actions/quote": {
+      "post": {
+        "summary": "Cria o orçamento",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "O corpo do orçamento, sem cliente: vale o cadastro ligado à conversa. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/actions/sale": {
+      "post": {
+        "summary": "Cria a venda",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "O corpo da venda, sem cliente: vale o cadastro ligado à conversa. Contato só sugerido → 409 INBOX_ACTION_NEEDS_CONTACT. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/actions/charge": {
+      "post": {
+        "summary": "Gera a cobrança",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Corpo { installmentId, kind, maxInstallments? }. Só parcela do cadastro ligado. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/actions/invoice": {
+      "post": {
+        "summary": "Emite a nota da venda",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Corpo { saleId, type, previewHash, establishmentId? }, com o previewHash da prévia. Só venda do cadastro ligado. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/v2/conversations/{id}/actions/invoice-preview": {
+      "post": {
+        "summary": "Prévia da nota da venda",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Corpo { saleId, type, establishmentId? }. A mesma prévia da venda; nada é gravado.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/queues/{id}/response-time": {
+      "get": {
+        "summary": "Tempo de primeira resposta da fila",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Minutos de atendimento, no fuso da empresa. minutes nulo = a fila não tem prazo.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Define o tempo de primeira resposta da fila",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Corpo { minutes } de 1 a 10080, ou { minutes: null } para não ter prazo. Vale para as conversas que começarem ou reabrirem depois.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
         ],
         "parameters": [
           {

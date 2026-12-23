@@ -53,13 +53,13 @@ describe('endereço de retorno', () => {
     ]) expect(matchesRegisteredRedirectUri(uri, registered), uri).toBe(false);
   });
 
-  it('a porta só varia no IP de loopback (OAuth 2.1 §8.4.2); o caminho continua exato e localhost por nome não entra', () => {
+  it('a porta só varia no próprio computador (OAuth 2.1 §8.4.2 e R-F7-23); o caminho continua exato', () => {
     const local = ['http://127.0.0.1/retorno', 'http://[::1]:3000/retorno', 'http://localhost:3000/retorno'];
-    for (const uri of ['http://127.0.0.1/retorno', 'http://127.0.0.1:51004/retorno', 'http://[::1]:9/retorno', 'http://localhost:3000/retorno']) {
+    for (const uri of ['http://127.0.0.1/retorno', 'http://127.0.0.1:51004/retorno', 'http://[::1]:9/retorno', 'http://localhost:3000/retorno', 'http://localhost:3001/retorno', 'http://localhost/retorno']) {
       expect(matchesRegisteredRedirectUri(uri, local), uri).toBe(true);
     }
     for (const uri of [
-      'http://localhost:3001/retorno', 'http://localhost/retorno', 'http://127.0.0.1:51004/retorno/', 'http://127.0.0.1:51004/', 'http://127.0.0.2:51004/retorno', 'https://127.0.0.1:51004/retorno',
+      'http://localhost:3001/retorno/', 'https://localhost:3001/retorno', 'http://localhost.exemplo:3000/retorno', 'http://127.0.0.1:51004/retorno/', 'http://127.0.0.1:51004/', 'http://127.0.0.2:51004/retorno', 'https://127.0.0.1:51004/retorno',
       'http://127.0.0.1:51004' + '@evil.exemplo/retorno', 'http://127.0.0.1:99999/retorno', 'http://127.0.0.1.evil.exemplo/retorno', 'http://127.1:3000/retorno',
     ]) expect(matchesRegisteredRedirectUri(uri, local), uri).toBe(false);
     // Cadastro em https nunca ganha a exceção.
@@ -70,7 +70,7 @@ describe('endereço de retorno', () => {
     for (const uri of ['https://a.exemplo/', 'http://localhost/x', 'http://127.0.0.1:1/x', 'https://a.exemplo/x?tenant=1']) expect(isAcceptableRedirectUri(uri), uri).toBe(true);
     for (const uri of [
       'http://a.exemplo/x', 'com.exemplo.app:/x', 'javascript:alert(1)', 'data:text/html,x', 'https://a.exemplo/x#y', 'https://usuario:placeholder@a.exemplo/x', 'https://a.exemplo/x?code=1', 'https://a.exemplo/x?st%61te=1',
-      'https://a.exemplo\\@evil.exemplo/x', 'https://a.exemplo/ x', 'https://a.exemplo/\nx', 'https://exémplo.com/x', '//a.exemplo/x', '', `https://a.exemplo/${'x'.repeat(2048)}`,
+      'https://a.exemplo\\@evil.exemplo/x', 'https://a.exemplo/ x', 'https://a.exemplo/\nx', 'https://exémplo.com/x', '//a.exemplo/x', '', 'https:a.exemplo/x', 'https:/a.exemplo/x', 'https:///a.exemplo/x', 'HTTPS://a.exemplo/x', `https://a.exemplo/${'x'.repeat(2048)}`,
     ]) expect(isAcceptableRedirectUri(uri), uri).toBe(false);
   });
 

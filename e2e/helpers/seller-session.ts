@@ -44,7 +44,8 @@ function personaMeBody(persona: Exclude<Persona, "dono">, branch: OwnerBranch) {
       companies: [{ id: COMPANY_A.id, companyId: COMPANY_A.id, tenantId: "tenant-a", name: COMPANY_A.name, businessBranch: branch, role: who.companyRole }],
       activeCompanyId: COMPANY_A.id,
       memberships: { tenantRole: "member", companyRole: who.companyRole, status: "active", roles: [who.companyRole] },
-      permissions: [],
+      // JUNCAO-W6 (F2B): todos estes papéis gravam na empresa (`COMPANY_ROLE_PERMISSIONS`); quem limita é o perfil de acesso.
+      permissions: ["company:read", "workspace:data:read", "workspace:data:write"],
       access: {
         profileId: `preset-${who.preset}`,
         profileName: preset.name,

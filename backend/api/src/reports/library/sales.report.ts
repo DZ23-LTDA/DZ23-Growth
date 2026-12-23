@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { assertSafeCents } from '../../../../shared/src/money.js';
 import { assertPeriodLimit, businessDateIn } from '../../../../shared/src/report-period.js';
 import { decideAccess } from '../../access-control/access-policy.js';
-import { POS_SALES_REPORT_TIME_ZONE, PosSalesReportService, buildPosSalesReportBody } from '../../pos/reports/index.js';
+import { PosSalesReportService, buildPosSalesReportBody } from '../../pos/reports/index.js';
 import { SalesReportService, divideCentsNbr5891 } from '../../sales-reports/index.js';
 import { salesListScope } from '../../sales/sales-access.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
@@ -24,7 +24,7 @@ import type { SalesChannelReader, SalesOriginMode } from './sales-channel.reader
  * Fonte única (plano, decisão 1): o relatório NÃO recalcula as regras de venda — chama os serviços que já existem:
  *   - canal Vendas = `SalesReportService` (F2-C8: só venda confirmada, pela data de emissão; líquido = total da venda) sobre
  *     a base SEM os espelhos do PDV (`salesBaseExcludingMirrors`);
- *   - canal PDV = `PosSalesReportService` (F5-R1: vendas concluídas do caixa pelo dia em Brasília; canceladas fora) — a
+ *   - canal PDV = `PosSalesReportService` (F5-R1: vendas concluídas do caixa pelo dia no fuso da empresa; canceladas fora) — a
  *     venda do PDV conta aqui, UMA vez; o espelho dela em Vendas (origem `pdv`) fica fora do canal Vendas.
  * Os dois serviços leem pelas portas que já recebem, implementadas sobre o `tx` da execução (`sales-channel.reader.ts`):
  * uma conexão, um retrato READ ONLY REPEATABLE READ. As rotas antigas (`/api/sales/reports/summary` e
@@ -86,7 +86,7 @@ const NO_CLIENT = 'Sem cliente informado';
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Faturamento = vendas confirmadas pela data de emissão (não é receita da DRE nem dinheiro recebido).',
   'A venda do PDV também aparece em Vendas (origem pdv): aqui ela conta uma vez, no canal PDV; o canal Vendas exclui esses espelhos.',
-  'Canal PDV pelo dia da venda em Brasília (regra do relatório do caixa); canal Vendas pela data de emissão.',
+  'Canal PDV pelo dia da venda no fuso da empresa (regra do relatório do caixa); canal Vendas pela data de emissão.',
   'Vendas de Vendas não têm unidade de negócio (somam a empresa inteira).',
   'Por vendedor, cliente e item, as linhas de cada canal vêm separadas (Vendas usa o cadastro de vendedores; o caixa, quem abriu o turno).',
   'Por item, o canal Vendas mostra o valor dos itens líquido de desconto, sem frete nem outros custos (regra da F2); o total do canal inclui frete.',
@@ -104,10 +104,11 @@ export interface SalesReportOptions {
   metricLookup?: MetricLookup;
 }
 
-/** O que o caixa leu, para agrupar venda a venda com as mesmas regras do serviço da F5-R1. */
-function capturing(reader: PosSalesReportReader): PosSalesReportReader & { last: Extract<PosSalesReportReadResult, { kind: 'ok' }> | null } {
+/** O que o caixa leu, para agrupar venda a venda com as mesmas regras do serviço da F5-R1; o dia é o do fuso DESTE relatório. */
+function capturing(reader: PosSalesReportReader, timeZone: string): PosSalesReportReader & { last: Extract<PosSalesReportReadResult, { kind: 'ok' }> | null } {
   const wrapper = {
     last: null as Extract<PosSalesReportReadResult, { kind: 'ok' }> | null,
+    businessTimeZone: async () => timeZone,
     async read(...args: Parameters<PosSalesReportReader['read']>): Promise<PosSalesReportReadResult> {
       const result = await reader.read(...args);
       wrapper.last = result.kind === 'ok' ? result : null;
@@ -225,7 +226,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
       let pos: PosSalesReport | null = null;
       let posFacts: PosSaleFacts[] = [];
       if (wantPos && posVisible) {
-        const captured = capturing(reader.posReader(ctx.tx));
+        const captured = capturing(reader.posReader(ctx.tx), ctx.timeZone);
         pos = await new PosSalesReportService({ reader: captured, now })
           .report({ ...scope, businessUnitIds: posUnits }, { from: period.from, to: period.to }, { actorId: ctx.actorId, ownOnly: posOwnOnly });
         posFacts = captured.last ? posSaleFacts(captured.last) : [];
@@ -249,7 +250,7 @@ export function createSalesReport(options: SalesReportOptions = {}): LibraryRepo
       } else if (grouping === 'dia' || grouping === 'mes') {
         for (const group of sales?.groups ?? []) bucket(group.key, group.label, 'vendas', group.count, group.netCents);
         for (const fact of posFacts) {
-          const day = businessDateIn(new Date(fact.sale.createdAt), POS_SALES_REPORT_TIME_ZONE);
+          const day = businessDateIn(new Date(fact.sale.createdAt), ctx.timeZone);
           const key = grouping === 'dia' ? day : day.slice(0, 7);
           bucket(key, grouping === 'dia' ? dayLabel(key) : monthLabel(key), 'pdv', 1, fact.totalCents);
         }

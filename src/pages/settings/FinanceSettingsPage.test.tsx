@@ -82,6 +82,12 @@ describe("Configurações › Financeiro (F3-I7)", () => {
     expect(screen.getByText(/Título sem valor/u)).toBeInTheDocument();
   });
 
+  it("a aba da régua traz a autorização na cobrança por WhatsApp junto com a régua", async () => {
+    renderSettings(<FinanceSettingsPage />, `${URL}?aba=regua`);
+    expect(await screen.findByRole("region", { name: "Autorização para cobrar por WhatsApp" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Régua de cobrança ligada/u })).toBeInTheDocument();
+  });
+
   it("390 px: abas rolam dentro da própria faixa e o conteúdo é uma coluna só (sem tabela)", async () => {
     setViewport(390);
     renderSettings(<FinanceSettingsPage />, `${URL}?aba=alcadas`);

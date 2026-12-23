@@ -3,8 +3,12 @@ import type { InMemoryInboxRepository } from '../inbox/in-memory-inbox.repositor
 import { InboxError } from '../inbox/inbox.types.js';
 import { planReopen } from './conversation-reopen.js';
 import { nextDeliveryStatus } from './delivery-status.js';
+import { assertTemplateParams, decideSend } from '../messaging-policy/index.js';
+import { assertAllowed, parameterNames, renderTemplate } from './outbound-policy.js';
+import { reasonFromWebhook, settledReason } from './provider-reasons.js';
+import type { ConsentSnapshot, MessagingTemplate, SendDecision } from '../messaging-policy/index.js';
 import type { ReopenTrigger } from './conversation-reopen.js';
-import type { InboxConversation } from '../inbox/inbox.types.js';
+import type { InboxConversation, InboxMessage } from '../inbox/inbox.types.js';
 import type { ChannelDeliveryStatus } from './omnichannel.types.js';
 import type { OmnichannelRepository, CanonicalChannelContact, CanonicalChannelConversation, CanonicalChannelMessage, ChannelOutboxLease, ChannelOutboxRecord, OutboundDispatchBegin, OutboundDispatchLeaseStore } from './omnichannel.repository.js';
 
@@ -16,6 +20,16 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
   readonly deliveryEvents: Array<{ tenantId: string; companyId: string; channel: string; providerMessageId: string; status: ChannelDeliveryStatus }> = [];
   /** F7-A2: espelho de inbox_channel_events (só ids e códigos). */
   readonly channelEvents: Array<{ tenantId: string; companyId: string; channel: string; providerEventId: string; eventType: string; reasonCode?: string }> = [];
+
+  /**
+   * F7-B1: o que a política lê. A decisão é a mesma do banco (`decideSend`), com os dados que o teste puser: sem registro e sem
+   * mensagem recebida, a resposta é não.
+   */
+  readonly consents = new Map<string, 'concedido' | 'revogado'>();
+  readonly templates: Array<{ tenantId: string; companyId: string } & Pick<MessagingTemplate, 'name' | 'language' | 'category' | 'bodyText' | 'variables' | 'supported' | 'status'>> = [];
+  /** Hora da última mensagem recebida, por contato. */
+  readonly inboundAt = new Map<string, Date>();
+  private readonly throttles = new Map<string, { until: Date; consecutive: number }>();
 
   constructor(private readonly inbox?: InMemoryInboxRepository, private readonly options: {
     now?: () => Date;
@@ -44,6 +58,14 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
         const conversation = this.inboxConversation(canonical);
         return conversation ? [{ canonical, conversation }] : [];
       });
+    // F7-B1: a conversa que só a entrada criou (o ingest em memória não a mostra na caixa) passa a aparecer, com o mesmo id.
+    const hidden = candidates.length === 0 && this.inbox ? this.conversations.find((value) => scoped(value) && value.channel === input.conversation.channel && value.contactId === contact.id) : undefined;
+    if (hidden) {
+      const conversation = structuredClone({ ...input.conversation, id: hidden.id });
+      this.inbox!.conversations.push(conversation);
+      this.inbox!.audit.push(structuredClone({ ...input.audit, conversationId: hidden.id }));
+      return structuredClone({ ...conversation, recipient: recipient(contact), providerConversationId: hidden.providerConversationId });
+    }
     const existing = candidates.find(({ conversation }) => conversation.status !== 'resolved') ?? candidates[0];
     if (existing) {
       // F7-A2 (D-4): a conversa é única por contato no canal; a resolvida volta a abrir.
@@ -95,7 +117,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     if (!conversation || !contact) throw new InboxError('INBOX_OUTBOUND_RECIPIENT_MISSING', 'Conversation has no channel recipient.', 409);
     const existing = this.inbox?.messages.find((value) => scoped(value) && value.conversationId === input.message.conversationId && value.idempotencyKey === input.message.idempotencyKey);
     if (existing) {
-      if (existing.body !== input.message.body || existing.direction !== 'outbound'
+      if ((!input.message.template && existing.body !== input.message.body) || JSON.stringify(existing.template) !== JSON.stringify(input.message.template) || existing.direction !== 'outbound'
         || existing.kind !== input.message.kind || existing.mediaAssetId !== input.message.mediaAssetId
         || existing.resendOfMessageId !== input.message.resendOfMessageId)
         throw new InboxError('INBOX_IDEMPOTENCY_CONFLICT', 'Idempotency-Key was used with another request.', 409);
@@ -104,7 +126,11 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     // F0-D8d: igual ao índice único do banco: um reenvio por mensagem original.
     if (input.message.resendOfMessageId && this.inbox?.messages.some((value) => scoped(value) && value.resendOfMessageId === input.message.resendOfMessageId))
       throw new InboxError('INBOX_MESSAGE_ALREADY_RESENT', 'This message was already resent.', 409);
-    const message = { ...input.message, deliveryStatus: 'queued' as const };
+    const template = input.message.template;
+    const content = template && this.templates.find((value) => scoped(value) && value.name === template.name && value.language === template.language);
+    assertAllowed(this.decide(input.message, contact));
+    const category = input.message.category === 'marketing' ? 'marketing' as const : content?.category ?? input.message.category;
+    const message = { ...input.message, ...(category ? { category } : {}), ...(template && content ? { body: renderTemplate(content, template.params) } : {}), deliveryStatus: 'queued' as const };
     this.inbox?.messages.push(structuredClone(message));
     this.inbox?.audit.push(structuredClone({ ...input.audit, metadata: { ...input.audit.metadata, channel: conversation.channel, outboxId: input.outboxId, deliveryStatus: 'queued' } }));
     this.messages.push({
@@ -120,13 +146,48 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     return structuredClone(message);
   }
 
+  private decide(message: InboxMessage, contact: CanonicalChannelContact): SendDecision {
+    const now = this.options.now?.() ?? new Date();
+    const template = message.template ? this.templates.find((value) => value.tenantId === message.tenantId && value.companyId === message.companyId
+      && value.name === message.template!.name && value.language === message.template!.language) ?? null : null;
+    const status = this.consents.get(contact.id) ?? 'sem_registro';
+    const consent: ConsentSnapshot = { status, revokedAt: status === 'revogado' ? now : null, revokedByWord: status === 'revogado' };
+    const decision = decideSend({ now, lastInboundAt: this.inboundAt.get(contact.id) ?? null, channel: contact.channel, kind: message.template ? 'modelo' : 'livre',
+      initiative: message.initiative ?? 'resposta', category: message.category ?? 'utilidade', consent: { utilidade: consent, marketing: consent }, dunningOptOut: false, template });
+    if (decision.allowed && template) assertTemplateParams(template, message.template!.params);
+    return decision;
+  }
+
+  async checkOutboundPolicy(input: Parameters<OmnichannelRepository['checkOutboundPolicy']>[0]) {
+    const scoped = (value: { tenantId: string; companyId: string }) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId;
+    const message = this.inbox?.messages.find((value) => scoped(value) && value.id === input.messageId);
+    const conversation = message && this.conversations.find((value) => scoped(value) && value.id === message.conversationId);
+    const contact = conversation && this.contacts.find((value) => scoped(value) && value.id === conversation.contactId);
+    if (!message || !contact) throw new InboxError('INBOX_OUTBOUND_RECIPIENT_MISSING', 'Conversation has no channel recipient.', 409);
+    return this.decide(message, contact);
+  }
+
+  async recordOutboundReason(input: Parameters<OmnichannelRepository['recordOutboundReason']>[0]) {
+    const scoped = (value: { tenantId: string; companyId: string; id: string }) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === input.messageId;
+    const message = this.inbox?.messages.find(scoped);
+    if (message && !this.messages.find(scoped)?.providerMessageId) message.reasonCode = input.reasonCode;
+  }
+
+  /** O motivo público acompanha o status: só fica quando a mensagem falhou. */
+  private show(message: InboxMessage, status: ChannelDeliveryStatus, reasonCode?: string) {
+    message.deliveryStatus = status;
+    if (status === 'failed') message.reasonCode = reasonFromWebhook(reasonCode); else delete message.reasonCode;
+  }
+
   async loadOutboundDispatch(input: Parameters<OmnichannelRepository['loadOutboundDispatch']>[0]) {
     const outbox = this.outbox.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === input.id && value.messageId === input.messageId && value.effect === 'outbound_send');
     const message = outbox && this.inbox?.messages.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === input.messageId && value.direction === 'outbound');
     const conversation = message && this.conversations.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === message.conversationId);
     const contact = conversation && this.contacts.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === conversation.contactId && value.channel === conversation.channel);
     const canonical = message && this.messages.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.id === input.messageId);
-    return message && conversation && contact ? { scope: input.scope, channel: conversation.channel, recipient: { externalId: contact.externalId, ...(contact.displayName ? { displayName: contact.displayName } : {}), ...(contact.email ? { email: contact.email } : {}), ...(contact.phone ? { phone: contact.phone } : {}) }, kind: message.kind as 'text' | 'audio' | 'image' | 'document', body: message.body, ...(message.mediaAssetId ? { media: { externalId: message.mediaAssetId } } : {}), ...(canonical?.providerMessageId ? { providerMessageId: canonical.providerMessageId } : {}) } : undefined;
+    const template = message?.template;
+    const content = template && this.templates.find((value) => value.tenantId === input.scope.tenantId && value.companyId === input.scope.companyId && value.name === template.name && value.language === template.language);
+    return message && conversation && contact ? { ...(template ? { template: { ...structuredClone(template), parameterNames: parameterNames(content?.variables ?? []) } } : {}), scope: input.scope, channel: conversation.channel, recipient: { externalId: contact.externalId, ...(contact.displayName ? { displayName: contact.displayName } : {}), ...(contact.email ? { email: contact.email } : {}), ...(contact.phone ? { phone: contact.phone } : {}) }, kind: message.kind as 'text' | 'audio' | 'image' | 'document', body: message.body, ...(message.mediaAssetId ? { media: { externalId: message.mediaAssetId } } : {}), ...(canonical?.providerMessageId ? { providerMessageId: canonical.providerMessageId } : {}) } : undefined;
   }
 
   async recordOutboundDispatch(input: Parameters<OmnichannelRepository['recordOutboundDispatch']>[0]) {
@@ -139,7 +200,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const known = canonical.providerMessageId ? nextDeliveryStatus(canonical.deliveryStatus, input.status) : input.status;
     canonical.providerMessageId = input.providerMessageId;
     const status = this.applyStoredDeliveries(input, known);
-    message.deliveryStatus = status; canonical.deliveryStatus = status;
+    this.show(message, status); canonical.deliveryStatus = status;
     if (status === 'failed' && known !== 'failed') this.auditDeliveryFailure(input, canonical.conversationId);
     this.storeDelivery(input);
     return true;
@@ -249,6 +310,8 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     };
     this.messages.push(message);
     this.outbox.push(outbox);
+    const last = this.inboundAt.get(contact.id);
+    if (!last || last < input.message.occurredAt) this.inboundAt.set(contact.id, input.message.occurredAt);
     const shown = this.inboxConversation(conversation);
     if (shown) {
       shown.unreadCount += 1; shown.updatedAt = input.message.occurredAt;
@@ -268,7 +331,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     if (status !== message.deliveryStatus && status === 'failed') this.auditDeliveryFailure(input, message.conversationId);
     message.deliveryStatus = status;
     const shown = this.inbox?.messages.find((value) => scoped(value) && value.id === message.id);
-    if (shown) shown.deliveryStatus = status;
+    if (shown && shown.deliveryStatus !== status) this.show(shown, status, input.reasonCode);
     return true;
   }
 
@@ -311,7 +374,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
   async claimOutbox(input: Parameters<OmnichannelRepository['claimOutbox']>[0]) {
     const claimed = this.outbox.filter((record) => record.tenantId === input.scope.tenantId
       && record.companyId === input.scope.companyId
-      && (!input.effects || input.effects.includes(record.effect))
+      && (!input.effects || input.effects.includes(record.effect)) && (record.effect !== 'outbound_send' || this.canGo(record, input.now))
       && ((record.status === 'pending' && record.nextAttemptAt <= input.now)
         || (record.status === 'processing' && !!record.leaseExpiresAt && record.leaseExpiresAt <= input.now)))
       .sort((a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime()).slice(0, input.limit);
@@ -326,6 +389,39 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
       record.leaseToken = randomUUID(); record.leaseExpiresAt = new Date(input.now.getTime() + input.leaseMs);
       return [record as ChannelOutboxLease];
     });
+  }
+
+  /** F7-B1: mesmo contrato do claim do banco: a frente da conversa e fora da espera do provedor. */
+  private canGo(record: ChannelOutboxRecord, now: Date): boolean {
+    const messageOf = (value: ChannelOutboxRecord) => this.messages.find((item) => item.tenantId === value.tenantId && item.companyId === value.companyId && item.id === value.messageId);
+    const message = messageOf(record);
+    if (!message) return true;
+    const paused = this.throttles.get(`${record.tenantId}:${record.companyId}:${message.channel}`);
+    if (paused && paused.until > now) return false;
+    return !this.outbox.slice(0, this.outbox.indexOf(record)).some((ahead) => ahead.effect === 'outbound_send' && ahead.tenantId === record.tenantId && ahead.companyId === record.companyId
+      && (ahead.status === 'pending' || ahead.status === 'processing') && messageOf(ahead)?.conversationId === message.conversationId);
+  }
+
+  /** F7-B1: mesmo contrato de defer_omnichannel_dispatch (migração 20270101000400). */
+  async deferOutboundDispatch(input: Parameters<OutboundDispatchLeaseStore['deferOutboundDispatch']>[0]): Promise<'deferred' | 'expired' | undefined> {
+    const record = this.outbox.find((value) => value.id === input.id && value.effect === 'outbound_send' && value.status === 'processing'
+      && value.leaseToken === input.leaseToken && value.dispatchToken === input.leaseToken && !value.providerMessageId);
+    if (!record) return undefined;
+    const message = this.inbox?.messages.find((value) => value.tenantId === record.tenantId && value.companyId === record.companyId && value.id === record.messageId);
+    if (message && input.now.getTime() - message.createdAt.getTime() > 24 * 60 * 60_000) return 'expired';
+    const wait = (times: number) => Math.min(15 * 60_000, 1000 * 4 ** Math.min(times, 6));
+    let delay = wait(record.throttledCount ?? 0);
+    const channel = this.messages.find((value) => value.tenantId === record.tenantId && value.companyId === record.companyId && value.id === record.messageId)?.channel;
+    if (input.target === 'numero' && channel) {
+      const key = `${record.tenantId}:${record.companyId}:${channel}`;
+      const consecutive = (this.throttles.get(key)?.consecutive ?? 0) + 1;
+      delay = wait(consecutive - 1);
+      this.throttles.set(key, { consecutive, until: new Date(input.now.getTime() + delay) });
+    }
+    record.status = 'pending'; record.nextAttemptAt = new Date(input.now.getTime() + delay); record.reasonCode = input.reasonCode;
+    record.throttledCount = (record.throttledCount ?? 0) + 1;
+    delete record.leaseOwner; delete record.leaseToken; delete record.leaseExpiresAt; delete record.dispatchToken;
+    return 'deferred';
   }
 
   async settleExhaustedOutbox(input: Parameters<OmnichannelRepository['settleExhaustedOutbox']>[0]) {
@@ -400,7 +496,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     // F7-A2: um aviso guardado antes desta correlação vale mais que o "aceito".
     const delivery = { scope: { tenantId: record.tenantId, companyId: record.companyId }, channel: conversation?.channel ?? '', providerMessageId: record.providerMessageId };
     const status = this.applyStoredDeliveries(delivery, 'accepted');
-    message.deliveryStatus = status;
+    this.show(message, status);
     if (canonical) { canonical.deliveryStatus = status; canonical.providerMessageId = record.providerMessageId; }
     if (status === 'failed') this.auditDeliveryFailure(delivery, message.conversationId);
     this.inbox?.audit.push({
@@ -419,6 +515,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     const canonical = this.messages.find(scoped);
     if (!message || canonical?.providerMessageId) return;
     message.deliveryStatus = status;
+    message.reasonCode = settledReason(message.reasonCode, reasonCode);
     if (canonical) canonical.deliveryStatus = status;
     this.inbox?.audit.push({
       tenantId: record.tenantId, companyId: record.companyId, id: randomUUID(), conversationId: message.conversationId,

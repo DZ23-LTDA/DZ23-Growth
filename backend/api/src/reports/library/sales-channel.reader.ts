@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli } from '../../../../shared/src/quantity.js';
+import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { POS_PAYMENT_METHODS } from '../../pos/sales-v2/sale-v2.types.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -227,6 +228,7 @@ function method(value: unknown): PosPaymentMethod {
 
 function postgresPosReader(tx: DatabaseTransaction): PosSalesReportReader {
   return {
+    businessTimeZone: (scope) => readCompanyTimeZone(tx, scope),
     async read(scope: PosSalesReportScope, query: PosSalesReportReadQuery): Promise<PosSalesReportReadResult> {
       if (query.shiftId !== null && !UUID.test(query.shiftId)) return { kind: 'shift_not_found' };
       if (query.terminalId !== null && !UUID.test(query.terminalId)) return { kind: 'terminal_not_found' };

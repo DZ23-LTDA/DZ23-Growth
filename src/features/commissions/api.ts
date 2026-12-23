@@ -6,7 +6,6 @@
  * botão de pagar) e traduz os códigos de erro em mensagens com a próxima ação.
  */
 import { api } from "@/lib/api";
-import { hojeLocal } from "@/lib/date-br";
 import { ApiError } from "@/lib/http/ApiError";
 import { formatPercent } from "@/features/pricing/api";
 
@@ -185,9 +184,12 @@ export function commissionRuleLabel(entry: Pick<CommissionEntry, "kind" | "ruleI
   return scope ? `Regra: ${scope}, ${percent}` : `Regra: ${percent}`;
 }
 
-/** Do dia 1º do mês corrente até hoje, no fuso de Brasília. */
-export function defaultPeriod(now: Date = new Date()): { from: string; to: string } {
-  const today = hojeLocal(now);
+/**
+ * Do dia 1º do mês corrente até hoje. `today` é o dia da EMPRESA (`useBusinessDay`); sem ele (fuso ainda lendo, ou com erro)
+ * o período fica vazio e a pessoa escolhe as datas.
+ */
+export function defaultPeriod(today: string): { from: string; to: string } {
+  if (!today) return { from: "", to: "" };
   return { from: `${today.slice(0, 7)}-01`, to: today };
 }
 

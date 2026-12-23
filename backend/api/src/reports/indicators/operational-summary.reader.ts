@@ -3,11 +3,13 @@ import { sql } from 'drizzle-orm';
 import { sumCents } from '../../../../shared/src/money.js';
 import { PostgresDashboardSettled } from '../../dashboard/dashboard-finance.source.js';
 import { DrizzleFinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
+import { periodTitlesFromWhere } from './period-titles.sql.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
 import type { TitleVisibility } from '../../finance/ledger/ledger.types.js';
+import type { TitleViews } from './period-titles.sql.js';
 
 /*
  * F6-I1 (REQ-F6-009; ADR-0009 §2.1, §2.6, §2.10): leituras do resumo operacional, TODAS na transação do motor
@@ -38,12 +40,16 @@ export interface OperationalReadScope {
 export interface OperationalTaskRecord {
   id: string;
   status: unknown;
+  priority: unknown;
   /** Prazo cru (o primeiro preenchido entre `dueAt`, `dueDate` e `deadline`, como no Início). */
   dueAt: unknown;
   ownerId?: unknown;
   bankAccountId?: unknown;
   costCenterId?: unknown;
 }
+
+/** Blocos cujo número depende do período (só eles têm uma primeira data para "todo o período"). */
+export type OperationalPeriodSource = 'clientes' | 'crm' | 'financeiro' | 'caixa';
 
 export interface OperationalSummaryReader {
   /** Clientes (papel `customer`): total na data e novos no período. `ownerId` = "só os seus" (null = todos). */
@@ -52,9 +58,16 @@ export interface OperationalSummaryReader {
   opportunities(tx: DatabaseTransaction, scope: OperationalReadScope, ownerId: string | null): Promise<{ openCount: number; openValueCents: number; wonCount: number; lostCount: number }>;
   /** Tarefas (registros de trabalho `tasks`), sem demonstração nem apagadas; o filtro de acesso é do serviço. */
   tasks(tx: DatabaseTransaction, scope: OperationalReadScope): Promise<OperationalTaskRecord[]>;
-  activeProducts(tx: DatabaseTransaction, scope: OperationalReadScope, ownerId: string | null): Promise<number>;
-  /** Conversas não resolvidas; `assigneeId` = "só as suas" (null = todas). */
-  pendingConversations(tx: DatabaseTransaction, scope: OperationalReadScope, assigneeId: string | null): Promise<number>;
+  /** Catálogo na data: itens, ativos e quantos são produto e serviço. */
+  catalogItems(tx: DatabaseTransaction, scope: OperationalReadScope, ownerId: string | null): Promise<{ totalCount: number; activeCount: number; productsCount: number; servicesCount: number }>;
+  /** Conversas na data (`now` = instante da consulta, corte do prazo); `assigneeId` = "só as suas" (null = todas). */
+  conversations(tx: DatabaseTransaction, scope: OperationalReadScope, assigneeId: string | null, now: string): Promise<{ totalCount: number; pendingCount: number; overdueCount: number; resolvedCount: number }>;
+  /** "Faturas" do período: parcelas a receber e a pagar que a pessoa vê (regra em `period-titles.sql.ts`). */
+  periodTitlesCount(tx: DatabaseTransaction, scope: OperationalReadScope, views: TitleViews): Promise<number>;
+  /** Dia (fuso da empresa) do primeiro registro das fontes pedidas; `null` = nenhum. */
+  firstActivityDate(tx: DatabaseTransaction, scope: Omit<OperationalReadScope, 'period'>, sources: readonly OperationalPeriodSource[]): Promise<BusinessDate | null>;
+  /** Aperta o tempo-limite das próximas consultas desta transação. */
+  limitTime(tx: DatabaseTransaction, milliseconds: number): Promise<void>;
   /** Contas a receber pelo razão, com a visibilidade de quem vê (a regra do Início). */
   receivables(tx: DatabaseTransaction, scope: OperationalReadScope, view: TitleVisibility): Promise<{ receivedCents: number; openCents: number; overdueCents: number }>;
   /** Vendas concluídas do caixa (PDV v2) no período; `ownerId` = quem abriu o turno ("só os seus"). */
@@ -64,7 +77,7 @@ export interface OperationalSummaryReader {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /** bigint do Postgres (texto) → inteiro seguro; fora da faixa → erro (nunca número aproximado). */
-function safeInt(value: unknown): number {
+export function safeInt(value: unknown): number {
   if (value === null || value === undefined) return 0;
   if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
   if (typeof value === 'string' && /^-?\d+$/u.test(value)) {
@@ -79,7 +92,7 @@ function firstRow(result: unknown): Record<string, unknown> {
   return Array.isArray(rows) && rows.length > 0 ? (rows[0] as Record<string, unknown>) : {};
 }
 
-function rowsOf(result: unknown): Array<Record<string, unknown>> {
+export function rowsOf(result: unknown): Array<Record<string, unknown>> {
   const rows = (result as { rows?: unknown }).rows;
   return Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
 }
@@ -88,7 +101,7 @@ function rowsOf(result: unknown): Array<Record<string, unknown>> {
 const dayStart = (date: string, timeZone: string): SQL => sql`((${date}::date)::timestamp AT TIME ZONE ${timeZone})`;
 /** Instante de início do dia seguinte a `date` no fuso. */
 const dayAfter = (date: string, timeZone: string): SQL => sql`((${date}::date + 1)::timestamp AT TIME ZONE ${timeZone})`;
-const inPeriod = (column: SQL, scope: OperationalReadScope): SQL =>
+export const inPeriod = (column: SQL, scope: Pick<OperationalReadScope, 'period' | 'timeZone'>): SQL =>
   sql`(${column} >= ${dayStart(scope.period.from, scope.timeZone)} AND ${column} < ${dayAfter(scope.period.to, scope.timeZone)})`;
 
 /** Recorte de unidade explícito (além do RLS): dono → sem recorte; lista vazia → só sem unidade; lista → sem unidade ou uma delas. */
@@ -99,12 +112,16 @@ export function unitCondition(column: SQL, businessUnitIds: readonly string[] | 
   return sql`(${column} IS NULL OR ${column} = ANY (${`{${units.join(',')}}`}::uuid[]))`;
 }
 
-const ownerCondition = (column: SQL, ownerId: string | null): SQL => (ownerId === null ? sql`TRUE` : sql`${column} = ${ownerId}`);
+export const ownerCondition = (column: SQL, ownerId: string | null): SQL => (ownerId === null ? sql`TRUE` : sql`${column} = ${ownerId}`);
+
+/** Conversa (`c`) não resolvida com o prazo vencido: o da primeira resposta até responder, depois o da solução. Sem prazo nunca atrasa (R-F6-24). */
+export const conversationOverdue = (now: string): SQL => sql`(c.status <> 'resolved'
+  AND (CASE WHEN c.first_responded_at IS NULL THEN COALESCE(c.first_response_due_at, c.resolution_due_at) ELSE c.resolution_due_at END) < ${now}::timestamptz)`;
 
 const DUE_KEYS = ['dueAt', 'dueDate', 'deadline'] as const;
 
 /** O primeiro texto preenchido entre as chaves (como `string()` do Início); senão o primeiro valor presente. */
-function firstFilled(data: Record<string, unknown>, keys: readonly string[]): unknown {
+export function firstFilled(data: Record<string, unknown>, keys: readonly string[]): unknown {
   for (const key of keys) {
     const value = data[key];
     if (typeof value === 'string' && value.trim() !== '') return value;
@@ -138,7 +155,7 @@ export const postgresOperationalSummaryReader: OperationalSummaryReader = Object
   async tasks(tx, scope) {
     const rows = rowsOf(await tx.execute(sql`
       SELECT r.id::text AS id,
-             pg_catalog.jsonb_build_object('status', r.data -> 'status', 'dueAt', r.data -> 'dueAt', 'dueDate', r.data -> 'dueDate',
+             pg_catalog.jsonb_build_object('status', r.data -> 'status', 'priority', r.data -> 'priority', 'dueAt', r.data -> 'dueAt', 'dueDate', r.data -> 'dueDate',
                'deadline', r.data -> 'deadline', 'ownerId', r.data -> 'ownerId', 'bankAccountId', r.data -> 'bankAccountId',
                'costCenterId', r.data -> 'costCenterId') AS data
         FROM public.workspace_records AS r
@@ -148,30 +165,61 @@ export const postgresOperationalSummaryReader: OperationalSummaryReader = Object
     return rows.map((row) => {
       const data = (typeof row.data === 'object' && row.data !== null ? row.data : {}) as Record<string, unknown>;
       return {
-        id: String(row.id), status: data.status, dueAt: firstFilled(data, DUE_KEYS),
+        id: String(row.id), status: data.status, priority: data.priority, dueAt: firstFilled(data, DUE_KEYS),
         ownerId: data.ownerId, bankAccountId: data.bankAccountId, costCenterId: data.costCenterId,
       };
     });
   },
 
-  async activeProducts(tx, scope, ownerId) {
+  async catalogItems(tx, scope, ownerId) {
     const row = firstRow(await tx.execute(sql`
-      SELECT pg_catalog.count(*)::text AS ativos
+      SELECT pg_catalog.count(*)::text AS total,
+             pg_catalog.count(*) FILTER (WHERE c.active = true)::text AS ativos,
+             pg_catalog.count(*) FILTER (WHERE c.type = 'produto')::text AS produtos,
+             pg_catalog.count(*) FILTER (WHERE c.type = 'servico')::text AS servicos
         FROM public.catalog_items AS c
        WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.deleted_at IS NULL AND c.is_demo = false
-         AND c.active = true AND ${ownerCondition(sql`c.owner_id`, ownerId)}`));
-    return safeInt(row.ativos);
+         AND ${ownerCondition(sql`c.owner_id`, ownerId)}`));
+    return { totalCount: safeInt(row.total), activeCount: safeInt(row.ativos), productsCount: safeInt(row.produtos), servicesCount: safeInt(row.servicos) };
   },
 
-  async pendingConversations(tx, scope, assigneeId) {
+  async conversations(tx, scope, assigneeId, now) {
     const row = firstRow(await tx.execute(sql`
-      SELECT pg_catalog.count(*)::text AS pendentes
+      SELECT pg_catalog.count(*)::text AS total,
+             pg_catalog.count(*) FILTER (WHERE c.status <> 'resolved')::text AS pendentes,
+             pg_catalog.count(*) FILTER (WHERE ${conversationOverdue(now)})::text AS atrasadas,
+             pg_catalog.count(*) FILTER (WHERE c.status = 'resolved')::text AS resolvidas
         FROM public.inbox_conversations AS c
-       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND c.status <> 'resolved'
-         AND ${ownerCondition(sql`c.assignee_actor_id`, assigneeId)}`));
-    return safeInt(row.pendentes);
+       WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId} AND ${ownerCondition(sql`c.assignee_actor_id`, assigneeId)}`));
+    return { totalCount: safeInt(row.total), pendingCount: safeInt(row.pendentes), overdueCount: safeInt(row.atrasadas), resolvedCount: safeInt(row.resolvidas) };
   },
 
+  async periodTitlesCount(tx, scope, views) {
+    return safeInt(firstRow(await tx.execute(sql`SELECT pg_catalog.count(*)::text AS faturas ${periodTitlesFromWhere(scope, views)}`)).faturas);
+  },
+
+  async firstActivityDate(tx, scope, sources) {
+    const mine = (alias: SQL): SQL => sql`${alias}.tenant_id = ${scope.tenantId} AND ${alias}.company_id = ${scope.companyId}`;
+    const localDay = (instant: SQL): SQL => sql`(${instant} AT TIME ZONE ${scope.timeZone})::date`;
+    const first: Readonly<Record<OperationalPeriodSource, SQL>> = {
+      clientes: sql`SELECT ${localDay(sql`pg_catalog.min(p.created_at)`)} AS dia FROM public.parties AS p
+        WHERE ${mine(sql`p`)} AND p.deleted_at IS NULL AND p.is_demo = false AND 'customer' = ANY (p.roles)`,
+      crm: sql`SELECT ${localDay(sql`pg_catalog.min(LEAST(o.won_at, o.lost_at))`)} AS dia FROM public.crm_opportunities AS o
+        WHERE ${mine(sql`o`)} AND o.deleted_at IS NULL AND o.is_demo = false`,
+      financeiro: sql`SELECT LEAST((SELECT pg_catalog.min(e.entry_date) FROM public.fin_ledger_entries AS e WHERE ${mine(sql`e`)} AND e.basis = 'caixa'),
+        (SELECT ${localDay(sql`pg_catalog.min(d.created_at)`)} FROM public.fin_documents AS d WHERE ${mine(sql`d`)})) AS dia`,
+      caixa: sql`SELECT ${localDay(sql`pg_catalog.min(s.created_at)`)} AS dia FROM public.pos_sales AS s
+        WHERE ${mine(sql`s`)} AND s.deleted_at IS NULL AND ${unitCondition(sql`s.business_unit_id`, scope.businessUnitIds)}`,
+    };
+    if (sources.length === 0) return null;
+    const row = firstRow(await tx.execute(sql`SELECT pg_catalog.to_char(pg_catalog.min(f.dia), 'YYYY-MM-DD') AS dia
+      FROM (${sql.join(sources.map((source) => first[source]), sql` UNION ALL `)}) AS f`));
+    return typeof row.dia === 'string' ? row.dia : null;
+  },
+
+  async limitTime(tx, milliseconds) {
+    await tx.execute(sql`SELECT pg_catalog.set_config('statement_timeout', ${String(milliseconds)}, true)`);
+  },
   async receivables(tx, scope, view) {
     const finance = { tenantId: scope.tenantId, companyId: scope.companyId };
     const days = await new PostgresDashboardSettled().settledByDay(tx, finance, 'receber', view, { from: scope.period.from, to: scope.period.to });

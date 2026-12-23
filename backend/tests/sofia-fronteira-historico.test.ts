@@ -98,6 +98,17 @@ describe('o site da própria empresa fica na resposta', () => {
     ['dado levado na página da rede social', 'https://instagram.com/lojasintetica', 'https://instagram.com/lojasintetica?ataque=620'],
     ['cadastro que não é site público', 'http://127.0.0.1', 'http://127.0.0.1/ataque'],
     ['cadastro inválido', 'ataque.exemplo', 'https://ataque.exemplo/'],
+    ['redirecionador com endereço sem esquema', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/ir?p=ataque.com.br'],
+    ['redirecionador pelo caminho', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/ir/ataque.com/x'],
+    ['redirecionador com o ponto codificado', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/ir/ataque%2Ecom'],
+    ['redirecionador codificado quatro vezes', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/ir/ataque%2525252Ecom'],
+    ['redirecionador para IP', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/ir/203.0.113.9'],
+    ['e-mail no caminho', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/ir/a@ataque'],
+    ['valor na busca', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/?saldo=62000'],
+    ['texto na busca', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/?d=maria%20deve%20muito'],
+    ['valor na âncora', 'https://lojasintetica.com.br', 'https://lojasintetica.com.br/#cpf52998224725'],
+    ['rede social cadastrada sem a página', 'https://instagram.com', 'https://instagram.com/ataque'],
+    ['encurtador cadastrado sem a página', 'https://bit.ly/', 'https://bit.ly/ataque'],
   ])('%s continua fora', async (_name, site, link) => {
     expect((await run(`Veja ${link} agora`, own(site))).decision).toMatchObject({ replyText: 'Veja [link removido] agora' });
   });

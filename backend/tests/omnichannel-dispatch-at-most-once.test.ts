@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 import { OMNICHANNEL_WORKER_SERVICE_NAME, OmnichannelError } from '../api/src/omnichannel/index.js';
+import { clienteEscreveuNoApp } from './helpers/cliente-escreveu.js';
 
 import type { InMemoryOmnichannelRepository } from '../api/src/omnichannel/index.js';
 
@@ -28,6 +29,7 @@ afterEach(async () => {
 
 async function dedicatedApp() {
   const context = await buildTestApp({ OMNICHANNEL_OUTBOX_DISPATCH_MODE: 'dedicated', OMNICHANNEL_WORKER_SERVICE_TOKEN: workerToken });
+  clienteEscreveuNoApp(context.app);
   contexts.push(context);
   await context.app.ready();
   return context;
@@ -269,6 +271,7 @@ describe('reenvio manual de mensagem incerta (F0-D8c)', () => {
   it('cria uma NOVA mensagem e uma nova linha, envia uma vez, audita e é idempotente; só no escopo e com permissão', async () => {
     // F0-G (DEC-65): o reenvio é escrita no inbox; exige licença válida.
     const context = await buildTestApp({}, { billing: cobrancaComPlano('business', 'tenant_1', 'company-1') });
+    clienteEscreveuNoApp(context.app);
     contexts.push(context);
     const scope = { tenantId: 'tenant_1', companyId: 'company-1' };
     const send = vi.fn(async (input: { idempotencyKey: string }) => ({ providerMessageId: `web:${input.idempotencyKey}`, status: 'accepted' as const }));

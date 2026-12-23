@@ -9,7 +9,7 @@ import type { MembershipRole } from "@/types/tenant";
 
 import { LIBRARY_COMPLETA, SINTETICO_METRIC, sinteticoResult } from "./test-utils";
 import {
-  ACCESS_ADMIN, ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_SOMENTE_LEITURA, ACCESS_VENDEDORA, builderResult, definitionView, renderBuilder, savedView, serveApi,
+  ACCESS_ADMIN, ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_PERSONALIZADO, ACCESS_SOMENTE_LEITURA, ACCESS_VENDEDORA, READ_PERMISSIONS, builderResult, definitionView, renderBuilder, savedView, serveApi, setServerPermissions, setServerProfile,
   type FakeCall, type FakeHandler,
 } from "./test-utils-builder";
 
@@ -52,6 +52,7 @@ const callsTo = (method: string, path: string) => calls.filter((call) => call.me
 
 function open(role: MembershipRole = "owner", access: EffectiveAccess | null = ACCESS_DONO) {
   profile = access;
+  setServerProfile(access);
   return renderBuilder(<SavedViews />, { role });
 }
 
@@ -59,6 +60,7 @@ beforeEach(() => {
   Object.values(http).forEach((fn) => fn.mockReset());
   Object.values(toast).forEach((fn) => fn.mockReset());
   profile = ACCESS_DONO;
+  setServerProfile(ACCESS_DONO);
   items = [MINE, SHARED, CUSTOM];
   setViewport(1280);
   window.localStorage.clear();
@@ -181,8 +183,18 @@ describe("SavedViews — quem vê os botões", () => {
     expect(screen.getByRole("button", { name: `Abrir ${SHARED.name}` })).toBeInTheDocument();
   });
 
+  it("perfil PERSONALIZADO com editar e excluir, mas o servidor informa papel só de leitura: nenhum botão de escrita nas visões", async () => {
+    serve();
+    setServerPermissions(READ_PERMISSIONS);
+    open("owner", ACCESS_PERSONALIZADO);
+    await screen.findByText(MINE.name);
+    for (const label of [/^Editar /u, /^Arquivar /u, /com a empresa$/u]) expect(screen.queryByRole("button", { name: label })).toBeNull();
+    expect(screen.getByRole("button", { name: `Abrir ${SHARED.name}` })).toBeInTheDocument();
+  });
+
   it("perfil só-leitura: só abre; nenhum botão de escrita que daria erro", async () => {
     serve();
+    setServerPermissions(READ_PERMISSIONS);
     open("viewer", ACCESS_SOMENTE_LEITURA);
     await screen.findByText(MINE.name);
     for (const label of [/^Editar /u, /^Arquivar /u, /com a empresa$/u]) expect(screen.queryByRole("button", { name: label })).toBeNull();

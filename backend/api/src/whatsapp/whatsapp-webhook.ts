@@ -109,6 +109,7 @@ export function normalizeMetaWhatsAppWebhook(rawBody: Buffer): NormalizedWhatsAp
       const bySender = new Map<string, NormalizedWhatsAppInboundEvent>();
       const systemEvents: NormalizedWhatsAppInboundEvent[] = [];
       let invalidMessages = 0;
+      const senders = new Set((value.messages ?? []).filter((message) => !normalizeSystemEvent(message)).map((message) => normalizeMessage(message)?.from).filter(Boolean));
       for (const message of value.messages ?? []) {
         const systemEvent = normalizeSystemEvent(message);
         if (systemEvent) {
@@ -127,7 +128,7 @@ export function normalizeMetaWhatsAppWebhook(rawBody: Buffer): NormalizedWhatsAp
         }
         bySender.set(normalized.from, {
           ...base,
-          ...contactFields(contactOf(contacts, message)),
+          ...contactFields(contactOf(contacts, message, senders.size === 1)),
           ...(normalized.senderUserId ? { senderUserId: normalized.senderUserId } : {}),
           messages: [normalized],
           statuses: [],
@@ -154,11 +155,15 @@ function identity(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 200 ? value.trim() : undefined;
 }
 
-/** O contato da mensagem; quando o aviso só traz um contato, é ele (como sempre foi). */
-function contactOf(contacts: MetaWebhookContact[], message: MetaWebhookMessage): MetaWebhookContact | undefined {
+/**
+ * O contato da mensagem. Um contato só, de quem escreve uma pessoa só, é ele mesmo que o número venha escrito de outro jeito
+ * (celular sem o nono dígito). Com duas pessoas no aviso, a que não está na lista fica sem contato: herdar o telefone da outra
+ * juntaria as duas num cadastro só.
+ */
+function contactOf(contacts: MetaWebhookContact[], message: MetaWebhookMessage, onlySender: boolean): MetaWebhookContact | undefined {
   return contacts.find((contact) => (message.from !== undefined && contact.wa_id === message.from)
     || (message.from_user_id !== undefined && contact.user_id === message.from_user_id))
-    ?? (contacts.length === 1 ? contacts[0] : undefined);
+    ?? (contacts.length === 1 && onlySender ? contacts[0] : undefined);
 }
 
 function contactFields(contact: MetaWebhookContact | undefined) {

@@ -6,8 +6,8 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { useAccess } from "@/features/access/useAccess";
-import { hojeLocal } from "@/lib/date-br";
 
 import { FISCAL_MODEL_INFO } from "../../../../backend/shared/src/fiscal-document-models";
 
@@ -17,7 +17,7 @@ import { FiscalEnvironmentSeal } from "../FiscalStatusBadge";
 import { brl, countText, dateBr } from "../format";
 import { useFiscalDocuments } from "../hooks";
 import { fiscalDocumentPath, SALES_PATH } from "../paths";
-import { monthStartIso } from "./format";
+import { useReformaPeriod } from "./useReformaPeriod";
 
 const PAGE_SIZE = 50;
 const NO_NOTES: readonly FiscalDocument[] = [];
@@ -44,8 +44,8 @@ export function IbsCbsByDocument() {
   const { can } = useAccess();
   const wide = useWideLayout();
   const canCreate = can("fiscal", "create");
-  const [from, setFrom] = useState(() => monthStartIso());
-  const [to, setTo] = useState(() => hojeLocal());
+  // FUSO-TELAS: o período padrão é do 1º do mês de hoje até hoje NO DIA DA EMPRESA; sem o fuso a consulta fica desligada.
+  const { from, to, setFrom, setTo, day, ready } = useReformaPeriod();
   const [page, setPage] = useState(1);
 
   const params: FiscalListParams = {
@@ -55,7 +55,7 @@ export function IbsCbsByDocument() {
     ...(from ? { from } : {}),
     ...(to ? { to } : {}),
   };
-  const query = useFiscalDocuments(params);
+  const query = useFiscalDocuments(params, { enabled: ready });
   const items = useMemo(() => query.data?.items ?? NO_NOTES, [query.data]);
   const total = query.data?.total ?? 0;
   const period = query.data?.counters.reformTaxesCents ?? null;
@@ -72,6 +72,11 @@ export function IbsCbsByDocument() {
   );
 
   const body = () => {
+    if (!ready) {
+      return day.state === "loading"
+        ? <ScreenState kind="loading" title="Lendo o fuso horário da empresa…" />
+        : <ScreenState kind="empty" headingLevel="h2" title="Escolha o período" description="Não consegui ler o fuso horário da empresa para sugerir o período. Preencha as duas datas acima." />;
+    }
     if (query.isPending) return <ScreenState kind="loading" title="Carregando as notas do período…" />;
     if (query.isError) {
       const info = fiscalErrorInfo(query.error);
@@ -156,6 +161,7 @@ export function IbsCbsByDocument() {
       </div>
 
 
+      <BusinessDayNotice day={day} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[12rem_12rem_1fr]">
         <Field label="Emissão de"><Input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(1); }} /></Field>
         <Field label="Emissão até"><Input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(1); }} /></Field>

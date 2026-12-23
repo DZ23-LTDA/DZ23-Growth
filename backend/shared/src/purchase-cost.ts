@@ -9,6 +9,8 @@
  * é abatido DEPOIS do rateio (as despesas do cabeçalho continuam rateadas pelo líquido), então
  *   custo = vProd − vDesc + vFrete + vSeg + vOutro + vIPI + vICMSST − crédito recuperável.
  * Ausente = 0 (o recebimento manual e a importação F2-I2 não têm valor de crédito com origem confiável: custo como antes).
+ * FIX-CUSTO-2027: `addedTaxCents` = impostos por fora da nota de 2027 que o regime não recupera (`acquisition-reform.ts`); soma exata
+ * depois do rateio (ausente = 0, a nota de 2026).
  * IPI e ICMS-ST nunca são abatidos aqui. Crédito maior que o custo da linha → `PURCHASE_COST_CREDIT_EXCEEDS_COST`.
  *
  * Despesas do CABEÇALHO (`PurchaseHeaderCosts`) são as que NÃO vieram por item. Elas são rateadas só por
@@ -41,6 +43,8 @@ export interface PurchaseLineInput {
   icmsStCents: number;
   /** FIX-PEND-78: crédito recuperável da linha (centavos; ausente = 0), abatido depois do rateio. */
   recoverableCreditCents?: number;
+  /** FIX-CUSTO-2027: CBS, IBS, monofásico e Imposto Seletivo que entram no custo (centavos; ausente = 0). */
+  addedTaxCents?: number;
 }
 
 export interface PurchaseHeaderCosts {
@@ -69,7 +73,7 @@ export class PurchaseCostError extends Error {
 
 const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 type ExpenseField = 'freightCents' | 'insuranceCents' | 'otherCents';
-type LineMoneyField = 'productCents' | 'discountCents' | 'ipiCents' | 'icmsStCents' | 'recoverableCreditCents' | ExpenseField;
+type LineMoneyField = 'productCents' | 'discountCents' | 'ipiCents' | 'icmsStCents' | 'recoverableCreditCents' | 'addedTaxCents' | ExpenseField;
 type HeaderField = keyof PurchaseHeaderCosts;
 
 const EXPENSE_FIELDS: ReadonlyArray<{ field: ExpenseField; label: string }> = [
@@ -88,6 +92,7 @@ const FIELD_LABELS: Readonly<Record<LineMoneyField, string>> = {
   insuranceCents: 'seguro',
   otherCents: 'outras despesas',
   recoverableCreditCents: 'crédito de imposto recuperável',
+  addedTaxCents: 'imposto cobrado por fora',
 };
 
 export function allocatePurchaseCosts(
@@ -113,7 +118,8 @@ export function allocatePurchaseCosts(
   const net = lineNet.map((value, index) => value - headerDiscounts[index]!);
 
   // 2. Frete, seguro e outras: o valor próprio da linha ou o rateio do cabeçalho entre as linhas sem valor próprio.
-  const costs = net.map((value, index) => BigInt(value) + BigInt(lines[index]!.ipiCents) + BigInt(lines[index]!.icmsStCents));
+  const costs = net.map((value, index) => BigInt(value) + BigInt(lines[index]!.ipiCents) + BigInt(lines[index]!.icmsStCents)
+    + BigInt(lines[index]!.addedTaxCents ?? 0));
   for (const { field, label } of EXPENSE_FIELDS) {
     const allocated = allocateHeader(
       header[field],
@@ -181,6 +187,7 @@ function validateLines(lines: PurchaseLineInput[]): void {
       if (line[field] !== null) assertCents(line[field], field, `no item ${line.lineId}`);
     }
     if (line.recoverableCreditCents !== undefined) assertCents(line.recoverableCreditCents, 'recoverableCreditCents', `no item ${line.lineId}`);
+    if (line.addedTaxCents !== undefined) assertCents(line.addedTaxCents, 'addedTaxCents', `no item ${line.lineId}`);
     if (line.discountCents > line.productCents) {
       throw new PurchaseCostError(
         'PURCHASE_COST_DISCOUNT_EXCEEDS_PRODUCT',

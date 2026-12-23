@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { DrizzleInboxRepository, InboxError, InboxService, InMemoryInboxRepository } from '../inbox/index.js';
 import { CallbackChannelProvider, createOmnichannelOutboxProcessor, DrizzleOmnichannelRepository, InboxIntelligenceService, InboxQualityService, InMemoryOmnichannelRepository, OMNICHANNEL_OUTBOX_DISPATCH_ROUTE, OMNICHANNEL_WORKER_SERVICE_NAME, OmnichannelError, OmnichannelOutboundDispatcher, OmnichannelOutboxWorker, OmnichannelService } from '../omnichannel/index.js';
+import { postgresExistingEvolution, readEvolutionPolicy, WhatsAppChannelSelection } from '../omnichannel/channel-selection.js';
+import { deliveryLabel, outboundReason } from '../omnichannel/provider-reasons.js';
+import { dueOutboxScopes, OutboxTicker } from '../omnichannel/outbox-ticker.js';
+import { DrizzleDunningRepository } from '../dunning/dunning.repository.js';
+import { dunningOutboundPolicy } from '../dunning/whatsapp-queue.js';
 import type { InboxQualitySample, OmnichannelOutboxLeaseStore } from '../omnichannel/index.js';
 import { errorResponse } from '../core/responses.js';
 import { requireInternalNetwork } from '../security/index.js';
@@ -27,6 +32,8 @@ declare module 'fastify' {
     omnichannel: OmnichannelService;
     omnichannelOutbox: OmnichannelOutboxWorker;
     omnichannelDispatch: OmnichannelOutboundDispatcher;
+    /** F7-B1: por qual WhatsApp a empresa pode enviar (Meta da empresa; Evolution só a que já existia). */
+    whatsappChannels: WhatsAppChannelSelection;
   }
 }
 const inboxTarget = (action: AccessAction): AccessTarget => ({ resource: 'inbox', action });
@@ -87,10 +94,16 @@ const messageBody = z
     kind: z.enum(['text', 'audio', 'image', 'document']).default('text'),
     mediaAssetId: z.string().uuid().optional(),
     mentions: z.array(mention).max(50).optional(),
+    /** F7-B1: modelo aprovado na Meta; o texto e a categoria vêm do modelo guardado, nunca de quem pede. */
+    template: z.object({
+      name: z.string().trim().min(1).max(512), language: z.string().trim().min(2).max(20), params: z.array(z.string().max(1024)).max(50).default([]),
+    }).strict().optional(),
   })
   .strict()
   .superRefine((value, context) => {
-    if (!value.body && !value.mediaAssetId)
+    if (value.template && (value.body || value.mediaAssetId || value.direction !== 'outbound' || value.kind !== 'text'))
+      context.addIssue({ code: 'custom', path: ['template'], message: 'A template message carries no text or attachment of its own.' });
+    if (!value.body && !value.mediaAssetId && !value.template)
       context.addIssue({ code: 'custom', path: ['body'], message: 'Text or a stored attachment is required.' });
     if (value.mediaAssetId && (value.direction !== 'outbound' || value.kind === 'text'))
       context.addIssue({ code: 'custom', path: ['mediaAssetId'], message: 'Stored attachments require an outbound media kind.' });
@@ -192,9 +205,16 @@ export async function registerPublicInboxRoutes(
       : new DrizzleInboxRepository(app.database);
   const omnichannelRepository = config.get('NODE_ENV') === 'test'
       ? new InMemoryOmnichannelRepository(inboxRepository as InMemoryInboxRepository)
-      : new DrizzleOmnichannelRepository(app.database);
+      // F7-B7: a cobrança espera na mesma fila; logo antes de enviar, a parcela é conferida de novo.
+      : new DrizzleOmnichannelRepository(app.database, undefined, dunningOutboundPolicy(new DrizzleDunningRepository(app.database)));
   app.decorate('inbox', new InboxService(inboxRepository, undefined, omnichannelRepository));
   app.decorate('omnichannel', new OmnichannelService(omnichannelRepository));
+  const existingEvolution = postgresExistingEvolution(app.database);
+  app.decorate('whatsappChannels', new WhatsAppChannelSelection({
+    evolutionPolicy: readEvolutionPolicy({ WHATSAPP_EVOLUTION_POLICY: config.get('WHATSAPP_EVOLUTION_POLICY') }),
+    isExistingEvolution: config.get('NODE_ENV') === 'test' ? async () => false : existingEvolution,
+    isMetaConnected: async (scope) => (await app.integrationConnections.resolveRuntimeCredentialSet(scope, 'meta_whatsapp')) !== undefined,
+  }));
   // F0-D8b (DEC-51): no modo dedicado quem consome a fila é o dz23-worker-omnichannel (os dois
   // efeitos); o worker interno da API não reclama linha nenhuma, para nunca haver dois
   // consumidores da mesma linha. No modo api (padrão) segue como antes.
@@ -210,6 +230,11 @@ export async function registerPublicInboxRoutes(
     apiOutboxStore, createOmnichannelOutboxProcessor(omnichannelRepository, app.omnichannel.providers, undefined, app.log),
     { workerId: `inbox-api-${process.pid}`, logger: app.log },
   ));
+  if (!dedicatedDispatch && config.get('NODE_ENV') !== 'test') {
+    const ticker = new OutboxTicker({ dueScopes: () => dueOutboxScopes(app.database), run: (scope) => app.omnichannelOutbox.runOnce(scope), logger: app.log });
+    app.addHook('onReady', async () => ticker.start());
+    app.addHook('onClose', () => ticker.stop());
+  }
   app.decorate('omnichannelDispatch', new OmnichannelOutboundDispatcher(omnichannelRepository, omnichannelRepository, app.omnichannel.providers));
   registerChannelProviders(app);
   registerPolicies(app);
@@ -560,6 +585,8 @@ export async function registerPublicInboxRoutes(
     return successResponse(
       events
         .filter((item) => visible.all || (item.conversationId !== undefined && ids.has(item.conversationId)))
+        // F7-B2: vínculo com venda, cobrança ou nota só pelo painel, que confere o acesso de cada um.
+        .filter((item) => item.action !== 'conversation.link_created' && item.action !== 'conversation.link_removed')
         .map((item) => ({ ...item, createdAt: item.createdAt.toISOString() })),
       request.id,
     );
@@ -712,6 +739,7 @@ export async function registerPublicInboxRoutes(
           kind: body.kind,
           ...(body.mediaAssetId ? { mediaAssetId: body.mediaAssetId } : {}),
           ...(body.mentions ? { mentions: body.mentions } : {}),
+          ...(body.template ? { template: body.template } : {}),
           conversationId: id,
           idempotencyKey: key,
           actorId: actor.id,
@@ -811,6 +839,7 @@ function registerChannelProviders(app: FastifyInstance) {
         result = await sendWhatsAppForScope(app, {
           ...input.scope, actorId: 'omnichannel-outbox', requestId: input.idempotencyKey, idempotencyKey: input.idempotencyKey,
           to: recipient, text: input.body, provider: channelValue,
+          ...(input.template ? { template: input.template } : {}), ...(input.confirm ? { confirm: input.confirm } : {}),
           ...(input.media?.externalId ? { mediaAssetId: input.media.externalId } : {}),
         });
       } catch (error) {
@@ -823,7 +852,7 @@ function registerChannelProviders(app: FastifyInstance) {
       }
       if (!result.messageId || result.status !== 'sent') {
         const reasonCode = result.reasonCode ?? 'CHANNEL_SEND_FAILED';
-        throw Object.assign(new OmnichannelError(reasonCode, 'WhatsApp provider did not accept the message.', 502), { dispatchOutcome: whatsAppDispatchOutcome(result.status, reasonCode) });
+        throw Object.assign(new OmnichannelError(reasonCode, 'WhatsApp provider did not accept the message.', 502), { dispatchOutcome: result.outcome ?? whatsAppDispatchOutcome(result.status, reasonCode), ...(result.throttle ? { throttle: result.throttle } : {}) });
       }
       // A successful provider HTTP response only means that Evolution accepted
       // the request. Device delivery is established later by messages.update;
@@ -887,7 +916,16 @@ function viewConversation(
   };
 }
 function viewMessage(value: Awaited<ReturnType<InboxService['addMessage']>>) {
-  return { ...value, createdAt: value.createdAt.toISOString() };
+  // F7-B1: o motivo e o rótulo vão prontos, em português; o código interno, quem iniciou e as variáveis do modelo não saem.
+  const { reasonCode, initiative: _initiative, template, ...rest } = value;
+  const code = value.deliveryStatus === 'uncertain' ? 'OMNICHANNEL_DISPATCH_UNCERTAIN' : value.deliveryStatus === 'failed' ? reasonCode ?? 'CHANNEL_DELIVERY_FAILED' : value.deliveryStatus === 'queued' ? reasonCode : undefined;
+  const reason = value.direction === 'outbound' ? outboundReason(code) : undefined;
+  return {
+    ...rest, createdAt: value.createdAt.toISOString(),
+    ...(template ? { template: { name: template.name, language: template.language } } : {}),
+    ...(value.direction === 'outbound' ? { deliveryLabel: deliveryLabel(value.deliveryStatus) } : {}),
+    ...(reason ? { reason } : {}),
+  };
 }
 function registerPolicies(app: FastifyInstance) {
   const read = [
@@ -948,10 +986,8 @@ function qualitySamples(
       ? { kind: surveyEvent.metadata.kind as 'csat' | 'nps', score: surveyEvent.metadata.score, submittedAt: surveyEvent.createdAt }
       : undefined;
     const resolutionEvent = events.find((event) => event.action === 'conversation.updated' && event.metadata.toStatus === 'resolved');
-    const slaBreached = Boolean(
-      conversation.firstResponseDueAt && (!conversation.firstRespondedAt || conversation.firstRespondedAt > conversation.firstResponseDueAt)
-      || conversation.resolutionDueAt && (!conversation.resolvedAt || conversation.resolvedAt > conversation.resolutionDueAt),
-    );
+    const late = (due: Date | undefined, done: Date | undefined) => Boolean(due && (done ?? new Date()) > due);
+    const slaBreached = late(conversation.firstResponseDueAt, conversation.firstRespondedAt) || late(conversation.resolutionDueAt, conversation.resolvedAt);
     return {
       channel: conversation.channel, queueId: conversation.queueId,
       ...(conversation.assigneeActorId ? { agentId: conversation.assigneeActorId } : {}),

@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/http/ApiError";
 
 import { listReportLibrary } from "./api";
-import { FALLBACK_TIME_ZONE } from "./api-exports";
+import { FALLBACK_TIME_ZONE, loadErrorDescription } from "./api-exports";
 import {
   closeSchedule, frequencyText, listSchedules, pauseSchedule, resumeSchedule, scheduleStatusText, schedulesKeys, useReportMembers, useReportsPermissions,
   type ReportSchedule,
@@ -135,8 +135,7 @@ export function SchedulesList() {
   if (list.isPending) {
     body = <ScreenState kind="loading" title="Carregando os envios agendados…" />;
   } else if (list.isError) {
-    const message = list.error instanceof ApiError && list.error.code === "network" ? "Confira a internet e tente de novo." : undefined;
-    body = <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar os envios agendados" {...(message ? { description: message } : {})} action={{ label: "Tentar de novo", onClick: () => void list.refetch() }} />;
+    body = <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar os envios agendados" {...loadErrorDescription(list.error)} action={{ label: "Tentar de novo", onClick: () => void list.refetch() }} />;
   } else {
     body = (
       <>

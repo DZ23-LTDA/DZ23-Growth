@@ -33,6 +33,7 @@ for (const id of MARKETPLACE_IDS) {
     store: id,
     timeoutMs: TIMEOUT_MS,
     allowUnconfirmed: true,
+    neverInforms: [],
     start: async () => {
       let clock = Date.parse('2026-12-22T12:00:00.000Z');
       const now = () => new Date(clock);
@@ -91,6 +92,11 @@ describe('F7-A6: ambiente das lojas', () => {
 });
 
 describe('F7-A6: o simulador', () => {
+  it('FIX-F7-W1: recusa pedido com quantidade quebrada em vez de mandar "1.5.00"', async () => {
+    const store = (await start()).store('nuvemshop');
+    for (const quantity of [1.5, 0, -1]) expect(() => store.addOrder({ items: [{ title: 'X', quantity, unitPriceCents: 1_000 }] }), String(quantity)).toThrow('quantidade inteira');
+  });
+
   it('por padrão respeita a tabela: função a_confirmar recusa sem chamar', async () => {
     const simulator = await start();
     const provider = new SimulatorMarketplaceProvider({ store: 'shopee', baseUrl: simulator.url });

@@ -16,11 +16,11 @@ import {
   archiveDefinition, builderErrorMessage, useBuilderAccess, useDatasets, useDefinitionRun, useDefinitions, useRefreshBuilder,
   type BuilderAccess, type DatasetSummary, type DefinitionView, type ReportVisibility,
 } from "./api-builder";
-import { DefinitionEditor, ReportResultView } from "./DefinitionEditor";
+import { DefinitionEditor } from "./DefinitionEditor";
+import { ReportResultBody } from "./ReportResultBody";
 import { SaveViewPanel } from "./SaveViewPanel";
 import { ShareConfirmDialog } from "./ShareConfirmDialog";
 
-export { ReportResultView } from "./DefinitionEditor";
 
 type Mode = { kind: "list" } | { kind: "new" } | { kind: "edit"; id: string } | { kind: "run"; id: string };
 
@@ -74,11 +74,11 @@ function RunView({ id, access, onBack, onEdit, onShare, onSaveView }: {
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
           {access.canSaveViews ? <Button type="button" variant="outline" className="h-11" onClick={() => onSaveView(definition)}><Save aria-hidden="true" className="mr-2 h-4 w-4" />Salvar visão</Button> : null}
-          {access.canTouch(definition, "edit", "definition") ? <Button type="button" variant="outline" className="h-11" onClick={() => onEdit(definition)}>Editar</Button> : null}
-          {access.canShare && definition.visibility === "privada" ? <Button type="button" variant="outline" className="h-11" onClick={() => onShare(definition)}>Compartilhar com a empresa</Button> : null}
+          {definition.capabilities.edit ? <Button type="button" variant="outline" className="h-11" onClick={() => onEdit(definition)}>Editar</Button> : null}
+          {definition.capabilities.share && definition.visibility === "privada" ? <Button type="button" variant="outline" className="h-11" onClick={() => onShare(definition)}>Compartilhar com a empresa</Button> : null}
         </div>
       </div>
-      <ReportResultView result={report} loading={run.isFetching} onPage={setPage} />
+      <ReportResultBody result={report} loading={run.isFetching} onPage={setPage} />
     </section>
   );
 }
@@ -105,9 +105,9 @@ function DefinitionList({ definitions, datasets, access, onOpen, onEdit, onShare
       cell: (item) => (
         <span className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${item.name}`} onClick={() => onOpen(item)}>Abrir</Button>
-          {access.canTouch(item, "edit", "definition") ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${item.name}`} onClick={() => onEdit(item)}>Editar</Button> : null}
-          {access.canShare && item.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar ${item.name} com a empresa`} onClick={() => onShare(item)}>Compartilhar com a empresa</Button> : null}
-          {access.canTouch(item, "delete", "definition") ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${item.name}`} onClick={() => onArchive(item)}>Arquivar</Button> : null}
+          {item.capabilities.edit ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${item.name}`} onClick={() => onEdit(item)}>Editar</Button> : null}
+          {item.capabilities.share && item.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar ${item.name} com a empresa`} onClick={() => onShare(item)}>Compartilhar com a empresa</Button> : null}
+          {item.capabilities.archive ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${item.name}`} onClick={() => onArchive(item)}>Arquivar</Button> : null}
         </span>
       ),
     },

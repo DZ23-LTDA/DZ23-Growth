@@ -150,13 +150,17 @@ describe('F3-H2: matriz de acesso do financeiro', () => {
     expect(matrixRoutes.filter((route) => !registered.includes(route)), 'linha da matriz sem rota registrada').toEqual([]);
 
     const problems: string[] = [];
+    // F7-B1: sem versão em memória; aqui não há banco, e a LEITURA que chega a ele prova que passou do portão (o resultado é da integração).
+    // Só vale para o perfil que a matriz permite. A escrita não entra: o corpo vazio daqui tem de parar em 400, antes do banco.
+    const databaseReads = new Set([...inventoryF3Routes()].filter(([route, entry]) => entry.fragment === 'f7-saida-mensagens' && route.startsWith('GET ')).map(([route]) => route));
     for (const key of MATRIX_PROFILE_KEYS) {
       for (const route of profileRoutes) {
         const expected = expectedFor(key, route);
         const seen = observed.get(`${key}|${route}`)!;
         if (expected.allowed && isAccessDenied(seen)) problems.push(`${key} ${route}: matriz permite, portão negou ${seen.status} ${seen.code}`);
         if (!expected.allowed && !isAccessDenied(seen)) problems.push(`${key} ${route}: matriz nega, portão deixou passar ${seen.status} ${seen.code}`);
-        if (seen.status >= 500 && seen.status !== 503) problems.push(`${key} ${route}: ${seen.status} ${seen.code}`);
+        const reachedDatabase = expected.allowed && databaseReads.has(route) && seen.code === 'ECONNREFUSED';
+        if (seen.status >= 500 && seen.status !== 503 && !reachedDatabase) problems.push(`${key} ${route}: ${seen.status} ${seen.code}`);
       }
     }
     for (const route of publicRoutes) {

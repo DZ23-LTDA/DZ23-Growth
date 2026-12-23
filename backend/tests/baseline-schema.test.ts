@@ -209,9 +209,16 @@ const FORWARD_MIGRATIONS = [
   '20261222000500_f6_reservas_entrega.sql', // F6-E1: f6-envios-migration.test.ts, f6-envios.integration.test.ts
   '20261222000600_f6_guarda_classes_19_20.sql', // FIX-GUARDA-19: f6-guarda-classes-19-20-migration.test.ts, f6-guarda-classes-19-20.integration.test.ts
   '20261222000700_f6_exportacoes_recorte_tentativas.sql', // FIX-F6-W4: f6-exportacao-recorte-migration.test.ts, f6-exportacao-recorte.integration.test.ts
+  '20261222000870_f6_custo_compra_2027.sql', // FIX-CUSTO-2027: fix-custo-2027-migration.test.ts, fix-custo-2027.integration.test.ts
   '20270101000100_f7_vinculos_atendimento.sql', // F7-A1: f7-vinculos-atendimento-migration.test.ts, f7-vinculos-atendimento.integration.test.ts
   '20270101000200_f7_politica_mensagens.sql', // F7-A3: f7-politica-mensagens-migration.test.ts, f7-politica-mensagens.integration.test.ts
   '20270101000300_f7_oauth_servidor.sql', // F7-A5: f7-oauth-servidor-migration.test.ts, f7-oauth-servidor.integration.test.ts
+  '20270101000400_f7_saida_mensagens.sql', // F7-B1: f7-saida-mensagens-migration.test.ts, f7-saida-mensagens.integration.test.ts
+  '20270101000450_f7_oauth_limpeza.sql', // F7-B3: f7-oauth-limpeza-migration.test.ts, f7-identidade-delegada.integration.test.ts
+  '20270101000500_f7_lojas.sql', // F7-B4: f7-lojas-migration.test.ts, f7-lojas-pedidos.integration.test.ts
+  '20270101000600_f7_webhooks_saida.sql', // F7-B5: f7-webhooks-saida-migration.test.ts, f7-webhooks-saida.integration.test.ts
+  '20270101000700_f7_conversa_negocio.sql', // F7-B2: f7-conversa-negocio.integration.test.ts
+  '20270101000800_f7_cobranca_na_fila.sql', // F7-B7: f7-cobranca-na-fila-migration.test.ts, f7-cobranca-na-fila.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

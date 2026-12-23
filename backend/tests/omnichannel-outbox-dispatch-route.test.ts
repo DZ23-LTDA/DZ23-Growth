@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildTestApp } from './helpers/app.js';
 import { OMNICHANNEL_WORKER_SERVICE_NAME } from '../api/src/omnichannel/index.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 import type { InMemoryOmnichannelRepository } from '../api/src/omnichannel/index.js';
 
@@ -39,6 +40,7 @@ async function dedicatedApp(extra: Record<string, string> = {}) {
 /** Cria uma conversa web_chat + mensagem de saída no escopo e reclama a linha como o worker faria. */
 async function claimedOutbound(context: Context, scope: { tenantId: string; companyId: string }, body: string) {
   const app = context.app;
+  clienteEscreveu(app.omnichannelDispatch.repository as InMemoryOmnichannelRepository);
   const queue = await app.inbox.createQueue({ ...scope, actorId: 'qa', name: `Fila ${body}`, routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
   const conversation = await app.inbox.create({
     ...scope, actorId: 'qa', queueId: queue.id, customerName: 'Contato controlado', channel: 'web_chat',
@@ -197,6 +199,7 @@ describe('rota interna de envio da fila do omnichannel (F0-D8b)', () => {
 
     // O provedor não foi chamado: o token foi liberado, e o worker devolve a linha com backoff.
     const repository = context.app.omnichannelDispatch.repository as InMemoryOmnichannelRepository;
+    clienteEscreveu(repository);
     expect(repository.outbox.find((row) => row.id === lease.id)?.dispatchToken).toBeUndefined();
     await repository.failClaimedOutbox({ scope: a, id: lease.id, leaseToken: lease.leaseToken, maxAttempts: 5, reasonCode: 'OUTBOUND_PROVIDER_NOT_ATTEMPTED', now: new Date() });
     repository.outbox.find((row) => row.id === lease.id)!.nextAttemptAt = new Date(0);
@@ -228,6 +231,7 @@ describe('rota interna de envio da fila do omnichannel (F0-D8b)', () => {
     const context = await dedicatedApp();
     const send = fakeProvider(context);
     const app = context.app;
+    clienteEscreveu(app.omnichannelDispatch.repository as InMemoryOmnichannelRepository);
     const queue = await app.inbox.createQueue({ ...a, actorId: 'qa', name: 'Fila api', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
     const conversation = await app.inbox.create({ ...a, actorId: 'qa', queueId: queue.id, customerName: 'C', channel: 'web_chat', providerConversationId: 'c@example.invalid', recipient: { externalId: 'c@example.invalid' } });
     await app.inbox.addMessage({ ...a, actorId: 'qa', conversationId: conversation.id, body: 'fica na fila', direction: 'outbound', idempotencyKey: 'dispatch-api-mode-0001' });

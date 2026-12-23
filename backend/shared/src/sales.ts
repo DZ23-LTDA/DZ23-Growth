@@ -88,8 +88,9 @@ export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 /**
  * F5-E4: `ordem_servico` = venda do faturamento da OS (migração 20261213001050; a F2 nasceu com as cinco primeiras). A venda
  * guarda a OS em `serviceOrderId` (uma venda viva por OS) e o estoque da venda IGNORA esta origem (as peças saíram na E3).
+ * F7-B4: `marketplace` = pedido de loja (migração 20270101000500). Qual loja e qual pedido: `marketplace_orders.sales_document_id`.
  */
-export const SALES_ORIGINS = ['manual', 'pdv', 'contrato', 'funil', 'importacao', 'ordem_servico'] as const;
+export const SALES_ORIGINS = ['manual', 'pdv', 'contrato', 'funil', 'importacao', 'ordem_servico', 'marketplace'] as const;
 export type SalesOrigin = (typeof SALES_ORIGINS)[number];
 
 export const SALES_DISCOUNT_TYPES = ['valor', 'percentual'] as const;

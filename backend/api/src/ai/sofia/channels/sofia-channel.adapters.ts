@@ -29,15 +29,20 @@ export class MetaWhatsAppChannelAdapter implements SofiaChannelAdapter {
 
   async send(input: SofiaChannelOutboundMessage, event: SofiaChannelInboundEvent): Promise<SofiaChannelDeliveryResult> {
     const to = event.contactWaId ?? event.messages[0]?.from;
-    const scope = event.resolvedRoute?.companyId
+    const scope = input.scope ?? (event.resolvedRoute?.companyId
       ? { tenantId: event.resolvedRoute.tenantId, companyId: event.resolvedRoute.companyId }
-      : undefined;
+      : undefined);
     const managed = scope
       ? await this.integrationConnections?.resolveRuntimeCredentialSet(scope, 'meta_whatsapp')
       : undefined;
     const managedCredentials = managed ? parseMetaWhatsAppCredentials(managed.credentials) : undefined;
-    const phoneNumberId = managedCredentials?.phoneNumberId ?? event.channelKey ?? this.config.get('WHATSAPP_PHONE_NUMBER_ID');
-    const accessToken = managedCredentials?.accessToken ?? this.config.get('WHATSAPP_ACCESS_TOKEN');
+    // F7-B1 (R-F7-01): a credencial do ambiente é do número de suporte da DZ23 e só fala por ele. Empresa sem conexão não envia.
+    const supportNumber = this.config.get('WHATSAPP_PHONE_NUMBER_ID');
+    const support = input.credentials !== 'empresa' && supportNumber && (event.channelKey ?? supportNumber) === supportNumber
+      ? { phoneNumberId: supportNumber, accessToken: this.config.get('WHATSAPP_ACCESS_TOKEN') }
+      : undefined;
+    const phoneNumberId = managedCredentials?.phoneNumberId ?? support?.phoneNumberId;
+    const accessToken = managedCredentials?.accessToken ?? support?.accessToken;
 
     if (!to || !phoneNumberId || !accessToken) {
       return { status: 'skipped', reasonCode: 'SOFIA_META_WHATSAPP_NOT_CONFIGURED' };
@@ -53,7 +58,11 @@ export class MetaWhatsAppChannelAdapter implements SofiaChannelAdapter {
 
     const protectedText = markSofiaAutomatedWhatsAppText(input.text);
     const callback = input.idempotencyKey ? { callbackData: input.idempotencyKey } : {};
-    const result = input.mediaUrl && input.messageType === 'image'
+    const template = input.template;
+    const result = template
+      ? await client.sendTemplateMessage({ to, name: template.name, languageCode: template.language, ...(template.params.length > 0 ? { components: [{ type: 'body',
+          parameters: template.params.map((text, index) => ({ type: 'text', ...(template.parameterNames ? { parameter_name: template.parameterNames[index] } : {}), text })) }] } : {}) })
+      : input.mediaUrl && input.messageType === 'image'
       ? await client.sendImageMessage({ to, mediaLink: input.mediaUrl, ...(input.text ? { caption: protectedText } : {}), ...callback })
       : input.mediaUrl && input.messageType === 'document'
         ? await client.sendDocumentMessage({ to, mediaLink: input.mediaUrl, ...(input.text ? { caption: protectedText } : {}), ...(input.mediaFilename ? { filename: input.mediaFilename } : {}), ...callback })

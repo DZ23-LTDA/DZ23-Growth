@@ -9,8 +9,8 @@ import { apiError, apiMock, setViewport } from "@/test/parties";
 import type { MembershipRole } from "@/types/tenant";
 
 import {
-  ACCESS_ADMIN, ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_SOMENTE_LEITURA, ACCESS_VENDEDORA, DATASET_TITULOS, DATASET_VENDAS_ITENS,
-  builderResult, definitionView, renderBuilder, serveApi, type FakeCall, type FakeHandler,
+  ACCESS_ADMIN, ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_PERSONALIZADO, ACCESS_SOMENTE_LEITURA, ACCESS_VENDEDORA, DATASET_TITULOS, DATASET_VENDAS_ITENS, READ_PERMISSIONS,
+  builderResult, definitionView, renderBuilder, serveApi, setServerPermissions, setServerProfile, type FakeCall, type FakeHandler,
 } from "./test-utils-builder";
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }));
@@ -46,6 +46,7 @@ const callsTo = (method: string, path: string) => calls.filter((call) => call.me
 
 function open(role: MembershipRole = "owner", access: EffectiveAccess | null = ACCESS_DONO) {
   profile = access;
+  setServerProfile(access);
   return renderBuilder(<ReportBuilder />, { role });
 }
 
@@ -53,6 +54,7 @@ beforeEach(() => {
   Object.values(http).forEach((fn) => fn.mockReset());
   Object.values(toast).forEach((fn) => fn.mockReset());
   profile = ACCESS_DONO;
+  setServerProfile(ACCESS_DONO);
   items = [DEF, SHARED];
   setViewport(1280);
   window.localStorage.clear();
@@ -110,22 +112,22 @@ describe("ReportBuilder — escolher conjunto, dimensão e medida; a prévia vem
     expect(within(measures).getAllByRole("checkbox").map((box) => (box as HTMLInputElement).value)).toEqual(["faturamento_liquido", "vendas_quantidade"]);
   });
 
-  it("filtro por cadastro (clientes) não é oferecido nesta tela e a limitação aparece; filtro de lista fechada vai no corpo", async () => {
-    serve();
+  it("filtros por cadastro (clientes) são editáveis; o de lista fechada e o de texto vão no corpo junto com o de cliente", async () => {
+    serve({ "GET /api/parties": () => ({ items: [{ id: "c1c1c1c1-1111-4111-8111-111111111111", name: "Cliente SINTETICO" }] }) });
     open();
     const user = userEvent.setup();
     await fillNewReport(user);
-    expect(screen.queryByText("Clientes")).toBeNull();
-    expect(screen.getByText(/filtros por cadastro/iu)).toBeInTheDocument();
+    expect(screen.queryByText(/filtros por cadastro/iu)).toBeNull();
+    await user.type(screen.getByRole("textbox", { name: "Clientes" }), "cli");
+    await user.click(await screen.findByRole("button", { name: "Cliente SINTETICO" }));
     await user.click(within(screen.getByRole("group", { name: "Canais" })).getByRole("checkbox", { name: "Caixa (PDV)" }));
     await user.type(screen.getByLabelText("Descrição do item contém"), "camisa");
     await user.click(screen.getByRole("button", { name: "Pré-visualizar" }));
     await screen.findByRole("table", { name: "Vendas por produto SINTETICO" });
     expect((callsTo("POST", "/api/reports/definitions/preview")[0]?.body as { definition: { filters: unknown } }).definition.filters).toEqual([
-      { key: "canal", op: "em_lista", values: ["pdv"] }, { key: "descricao", op: "texto_contem", text: "camisa" },
+      { key: "canal", op: "em_lista", values: ["pdv"] }, { key: "descricao", op: "texto_contem", text: "camisa" }, { key: "cliente", op: "em_lista", values: ["c1c1c1c1-1111-4111-8111-111111111111"] },
     ]);
   });
-
   it("não deixa escolher mais de duas dimensões nem salvar sem nome ou sem medida; nada é enviado", async () => {
     serve();
     open();
@@ -279,6 +281,18 @@ describe("ReportBuilder — conflito de versão (409): diz o que houve, o próxi
   });
 });
 
+describe("ReportBuilder — 403 na gravação (enquanto o servidor não informa a permissão de cada item)", () => {
+  it("se o servidor recusar mesmo assim, a mensagem diz o motivo e a próxima ação, o formulário continua e nada vira sucesso", async () => {
+    serve({ "POST /api/reports/definitions": () => { throw apiError(403, "AUTH_PERMISSION_DENIED", ""); } });
+    open();
+    const user = userEvent.setup();
+    await fillNewReport(user);
+    await user.click(screen.getByRole("button", { name: "Salvar relatório" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/papel.*não permite gravar.*quem administra/iu);
+    expect(screen.getByLabelText("Nome do relatório")).toHaveValue("Vendas por produto SINTETICO");
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});
 describe("ReportBuilder — quem vê os botões", () => {
   it("dono vê 'Compartilhar com a empresa' no que é dele; financeiro cria e edita os próprios, mas NÃO vê o botão (R-F6-01)", async () => {
     serve();
@@ -319,6 +333,7 @@ describe("ReportBuilder — quem vê os botões", () => {
 
   it("perfil só-leitura abre os relatórios mas não vê Novo, Editar, Arquivar, Compartilhar nem Salvar visão (não há botão que dê erro)", async () => {
     serve();
+    setServerPermissions(READ_PERMISSIONS);
     open("viewer", ACCESS_SOMENTE_LEITURA);
     const user = userEvent.setup();
     await screen.findByText(DEF.name);
@@ -328,6 +343,28 @@ describe("ReportBuilder — quem vê os botões", () => {
     await user.click(screen.getByRole("button", { name: `Abrir ${DEF.name}` }));
     await screen.findByRole("table", { name: "Vendas por produto SINTETICO" });
     expect(screen.queryByRole("button", { name: "Salvar visão" })).toBeNull();
+  });
+
+  it("perfil PERSONALIZADO com criar, editar e excluir, mas o servidor informa papel de empresa só de leitura: nenhum botão de escrita (nem Salvar visão), e abrir continua", async () => {
+    serve();
+    setServerPermissions(READ_PERMISSIONS);
+    open("owner", ACCESS_PERSONALIZADO);
+    const user = userEvent.setup();
+    await screen.findByText(DEF.name);
+    expect(screen.queryByRole("button", { name: "Novo relatório" })).toBeNull();
+    for (const label of [/^Editar /u, /^Arquivar /u, /com a empresa$/u]) expect(screen.queryByRole("button", { name: label })).toBeNull();
+    await user.click(screen.getByRole("button", { name: `Abrir ${DEF.name}` }));
+    await screen.findByRole("table", { name: "Vendas por produto SINTETICO" });
+    expect(screen.queryByRole("button", { name: "Salvar visão" })).toBeNull();
+  });
+
+  it("o mesmo perfil personalizado, com o papel de gravação do servidor, vê todos os botões", async () => {
+    serve();
+    open("viewer", ACCESS_PERSONALIZADO);
+    expect(await screen.findByRole("button", { name: "Novo relatório" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: `Editar ${SHARED.name}` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `Arquivar ${SHARED.name}` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `Compartilhar ${DEF.name} com a empresa` })).toBeInTheDocument();
   });
 
   it("vendedora sem criar: lista o que pode abrir e nada de escrita", async () => {

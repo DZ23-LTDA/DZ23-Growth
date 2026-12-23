@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 
 import { kitPriceCents } from '../catalog/catalog-rules.js';
 import { DrizzleCatalogRepository } from '../catalog/catalog.repository.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { DrizzleSalesRepository } from '../sales/sales.repository.js';
 import { DOCUMENT_SEQUENCE_KINDS, DocumentSequenceError, DocumentSequenceService, DrizzleDocumentSequenceRepository } from '../sequences/index.js';
 import { DrizzlePricingRepository } from './pricing.repository.js';
@@ -75,6 +76,8 @@ export interface PricingApiBackend<Tx = unknown> {
   readonly catalog: PricingCatalogLookup<Tx>;
   /** Tabela de preço padrão da pessoa: `undefined` = pessoa não existe; `null` = sem padrão. */
   partyDefaultPriceList(scope: PricingScope, partyId: string): Promise<string | null | undefined>;
+  /** FUSO-EMPRESA: fuso da empresa (o "hoje" do preço unitário sem data). Sem ele (memória), America/Sao_Paulo. */
+  businessTimeZone?(scope: PricingScope): Promise<string>;
   transaction<T>(scope: PricingScope, work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Transação de banco para a trilha gravar junto; `undefined` em memória (grava direto, dentro da unidade). */
   auditTransaction(tx: Tx): DatabaseTransaction | undefined;
@@ -97,6 +100,7 @@ export function postgresPricingApiBackend(database: DatabaseService): PricingApi
   return {
     pricing: new DrizzlePricingRepository(database),
     settings: new DrizzleSalesRepository(database),
+    businessTimeZone: (scope) => database.withTenantScope(scope, (tx) => readCompanyTimeZone(tx, scope)),
     sequences: new DrizzleDocumentSequenceRepository(),
     catalog: {
       async findItem(scope, itemId) {

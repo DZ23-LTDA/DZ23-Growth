@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { toast } from "sonner";
 import { Loader2, UserPlus } from "lucide-react";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { FormSection } from "@/components/ds/FormSection";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,7 @@ import { createCatalogItem } from "@/features/catalog/api";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
 import { DraftFormGuard, DraftRestoredNotice } from "@/features/drafts/DraftFormGuard";
 import { draftSignature, useDraftForm } from "@/features/drafts/useDraftForm";
-import { hojeLocal } from "@/lib/date-br";
+import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper, makeIdempotencyKey } from "@/lib/idempotency";
 
 import { PAYMENT_METHODS, type PaymentMethod, type SalesDocument } from "../../../backend/shared/src/sales";
@@ -51,6 +52,7 @@ import {
   PAYMENT_METHOD_LABELS,
   planInstallments,
   recurrencePreview,
+  reseedSalesDays,
   toContractBody,
   toSalesDocumentBody,
   validateSalesForm,
@@ -111,14 +113,16 @@ export function SalesDocumentForm(props: SalesDocumentFormProps) {
 function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, onRestart, editing }: SalesDocumentFormProps & { onRestart: () => void }) {
   const baseId = useId();
   const { can } = useAccess();
-  const [today] = useState(() => hojeLocal());
+  // FUSO-TELAS: o "hoje" é o da empresa ativa. Enquanto o fuso carrega (ou se deu erro) as datas ficam vazias e a pessoa escolhe;
+  // quando ele chega, as datas ainda vazias recebem o dia, e na virada do dia as que ainda estão no dia anterior seguem.
+  const day = useBusinessDay();
   const editingDoc = editing?.document;
   const editingName = editing?.partyName ?? "";
   const initial = useMemo(
-    () => (editingDoc ? formFromDocument(editingDoc, editingName) : emptySalesForm(initialKind, { today })),
-    // O documento em edição é lido uma vez (o rascunho guarda o que a pessoa mudou depois).
+    () => (editingDoc ? formFromDocument(editingDoc, editingName) : emptySalesForm(initialKind, { today: day.today })),
+    // O documento em edição é lido uma vez (o rascunho guarda o que a pessoa mudou depois); o dia entra pelo `useSeedDays`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [editingDoc?.id, editingDoc?.updatedAt, initialKind, today],
+    [editingDoc?.id, editingDoc?.updatedAt, initialKind],
   );
   const form = useDraftForm<SalesFormValues>({
     formKey: editingDoc ? `vendas:editar:${editingDoc.id}:${editingDoc.updatedAt}` : `vendas:novo:${initialKind}`,
@@ -128,6 +132,23 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const { values, setValues } = form;
   const valuesRef = useRef(values);
   valuesRef.current = values;
+  // Formulário ainda limpo: o dia semeado vira o ponto de partida (fechar sem mexer não pergunta "Descartar edições?").
+  const dirtyRef = useRef(form.isDirty);
+  dirtyRef.current = form.isDirty;
+  const { clearOnSave: rebaseDraft } = form;
+  const seedValues = useCallback<Dispatch<SetStateAction<SalesFormValues>>>((action) => {
+    const clean = !dirtyRef.current;
+    setValues(action);
+    if (clean) rebaseDraft();
+  }, [setValues, rebaseDraft]);
+  const seedStartDate = useCallback<Dispatch<SetStateAction<{ startDate: string }>>>((action) => {
+    seedValues((current) => {
+      const next = typeof action === "function" ? action({ startDate: current.recurrence.startDate }) : action;
+      return next.startDate === current.recurrence.startDate ? current : { ...current, recurrence: { ...current.recurrence, startDate: next.startDate } };
+    });
+  }, [seedValues]);
+  useSeedDays(day, seedValues, ["issueDate", "firstDueDate"], { enabled: !editingDoc });
+  useSeedDays(day, seedStartDate, ["startDate"], { enabled: !editingDoc });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -205,7 +226,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
   const resolvePrice = useCallback(async (key: string, itemId: string, variantId: string) => {
     const current = valuesRef.current;
     try {
-      const price = await getUnitPrice({ itemId, variantId, partyId: current.partyId, priceListId: current.priceListId, on: current.kind === "recorrente" ? current.recurrence.startDate : current.issueDate });
+      const price = await getUnitPrice({ itemId, variantId, partyId: current.partyId, priceListId: current.priceListId, on: (current.kind === "recorrente" ? current.recurrence.startDate : current.issueDate) || undefined });
       patchLine(key, { unitPrice: centsToInput(price.unitPriceCents), priceSource: price.source, priceListUsed: price.priceListId }, itemId);
     } catch {
       // Sem permissão para a tabela ou falha momentânea: fica o preço do cadastro, que a pessoa pode ajustar.
@@ -337,7 +358,12 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
     if (busyRef.current) return;
     setProblem(null);
     lastIntent.current = intent;
-    const found = validateSalesForm(values, totals);
+    // FUSO-TELAS: tela aberta desde ontem. O que vale é o dia do relógio da empresa neste instante: as datas que ainda estão no dia
+    // que a tela sugeriu passam para o dia de agora (as que a pessoa escolheu ficam como estão).
+    const dayNow = day.todayNow();
+    const dated = editingDoc ? values : reseedSalesDays(values, day.today, dayNow);
+    if (dated !== values) setValues(dated);
+    const found = validateSalesForm(dated, totals);
     if (Object.keys(found).length > 0) {
       setErrors(found);
       setFocusTick((tick) => tick + 1);
@@ -356,11 +382,11 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
       if (recurring) {
         let contract = savedContract.current;
         if (!contract) {
-          const body = toContractBody(values);
+          const body = toContractBody(dated);
           contract = await createContract.mutateAsync({ body, idempotencyKey: contractKeeper.current.keyFor(draftSignature(body)) });
           savedContract.current = contract;
         }
-        if (values.recurrence.activateNow && contract.status !== "ativo") {
+        if (dated.recurrence.activateNow && contract.status !== "ativo") {
           try {
             contract = await activateContract.mutateAsync(contract.id);
           } catch (error) {
@@ -373,7 +399,9 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
         finish(contract, intent, `Contrato nº ${contract.number} salvo${contract.status === "ativo" ? " e ativo" : " em rascunho"}.`);
         return;
       }
-      const body = { ...toSalesDocumentBody(values, totals, { defaultValidityDays }), ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+      // A pessoa não escolheu outro dia: a emissão não vai e o servidor usa o dia da empresa (é ele quem decide o "hoje").
+      const issueDate = dayNow !== "" && dated.issueDate === dayNow ? "empresa" : "informada";
+      const body = { ...toSalesDocumentBody(dated, totals, { defaultValidityDays, issueDate }), ...(overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
       let document = await createDocument.mutateAsync({ body, idempotencyKey: keepers.current[body.kind === "orcamento" ? "orcamento" : "venda"].keyFor(draftSignature(body)) });
       if (intent.send && document.kind === "orcamento") {
         try {
@@ -554,6 +582,7 @@ function SalesDocumentFormBody({ initialKind, onDone, onCancel, onKindChange, on
               </div>
             ) : null}
           </div>
+          {!editingDoc ? <BusinessDayNotice day={day} /> : null}
         </FormSection>
 
         <FormSection title="Itens">

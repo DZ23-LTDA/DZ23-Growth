@@ -42,6 +42,7 @@ export const FALLBACK_TIME_ZONE = "America/Sao_Paulo";
 /** Chaves do TanStack Query: a empresa sempre na 2ª posição (trocar de empresa nunca mostra o cache da anterior). */
 export const exportsKeys = {
   list: (companyId: string) => ["reports", companyId, "exports"] as const,
+  one: (companyId: string, id: string) => ["reports", companyId, "exports", id] as const,
 };
 
 const QUIET = { skipGlobalErrorHandler: true } as const;
@@ -74,6 +75,14 @@ export async function listReportExports(): Promise<ReportExportList> {
   const items = isRecord(data) ? data.items : null;
   if (!Array.isArray(items) || !items.every(isExportItem)) throw parseError("lista de exportações");
   return { items, timeZone: isRecord(data) && isText(data.timeZone) ? data.timeZone : null };
+}
+
+/** Uma exportação pelo id (o link do e-mail do envio agendado). De outra pessoa ou de outra empresa → 404. */
+export async function getReportExport(id: string): Promise<ReportExportItem> {
+  const data = unwrap(await api.get(`/api/reports/exports/${encodeURIComponent(id)}`, QUIET));
+  const item = isRecord(data) ? data.export : null;
+  if (!isExportItem(item)) throw parseError("exportação");
+  return item;
 }
 
 /** Período e filtros da tela como o servidor lê: datas só no personalizado; filtro vazio não vai; sem página nem comparação. */
@@ -139,11 +148,23 @@ export function isTooLargeForNow(error: unknown): boolean {
   return error instanceof ApiError && error.httpStatus === 422 && error.details?.serverCode === "REPORT_EXPORT_TOO_LARGE_SYNC";
 }
 
+/** A chave de repetição já é de outro pedido (ex.: o dia virou e "mês atual" passou a ser outro período). */
+export function isKeyTaken(error: unknown): boolean {
+  return error instanceof ApiError && error.details?.serverCode === "REPORT_IDEMPOTENCY_CONFLICT";
+}
+
 /** Mensagem do servidor (já em português, com a próxima ação) ou um texto genérico de rede/erro. */
 export function exportErrorMessage(error: unknown, fallback = "Não foi possível exportar agora. Tente de novo."): string {
   if (error instanceof ApiError && error.code === "network") return "Confira a internet e tente de novo.";
   if (error instanceof ApiError && error.message) return error.message;
   return fallback;
+}
+
+/** Texto da falha de LEITURA de uma lista: rede, ou o motivo do servidor quando ele recusou (4xx). Falha dele (5xx) → o texto padrão da tela. */
+export function loadErrorDescription(error: unknown): { description?: string } {
+  if (!(error instanceof ApiError)) return {};
+  if (error.code === "network") return { description: "Confira a internet e tente de novo." };
+  return error.httpStatus !== undefined && error.httpStatus >= 400 && error.httpStatus < 500 && error.message ? { description: error.message } : {};
 }
 
 /** Salva o arquivo do servidor no aparelho. O endereço temporário só é liberado depois de o download começar. */

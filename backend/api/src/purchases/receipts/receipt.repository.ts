@@ -11,7 +11,7 @@ import type { DatabaseTransaction } from '../../database/index.js';
 import type { DbRow } from '../purchase-db.js';
 import type { PurchaseScope } from '../purchases.types.js';
 import type {
-  Divergence, DivergenceKind, PurchaseReceiptSource, PurchaseReceiptStatus, ReceiptHeaderCosts, ReceiptLine, ReceiptListQuery, ReceiptRecord,
+  Divergence, DivergenceKind, PurchaseReceiptSource, PurchaseReceiptStatus, ReceiptHeaderCosts, ReceiptLine, ReceiptLineReform, ReceiptListQuery, ReceiptRecord,
 } from './receipt.types.js';
 
 /**
@@ -93,6 +93,17 @@ function lineOf(row: DbRow): ReceiptLine {
     lotId: textOrNull(row.lot_id),
     // F5-C3: nItem da NF-e (recebimento de origem xml); null na linha conferida à mão.
     xmlItemNumber: row.xml_item_number === null || row.xml_item_number === undefined ? null : Number(row.xml_item_number),
+    ...(row.reform_treatment === null || row.reform_treatment === undefined ? {} : { reform: reformOf(row) }),
+  };
+}
+
+/** FIX-CUSTO-2027: os impostos por fora da linha (nota de 2027 em diante). */
+function reformOf(row: DbRow): ReceiptLineReform {
+  return {
+    issuedOn: String(row.reform_issued_on), treatment: String(row.reform_treatment) as ReceiptLineReform['treatment'], cbsCents: centsOf(row.cbs_cents), ibsCents: centsOf(row.ibs_cents),
+    monoCbsCents: centsOf(row.mono_cbs_cents), monoIbsCents: centsOf(row.mono_ibs_cents), selectiveCents: centsOf(row.selective_cents), addedToCostCents: centsOf(row.added_to_cost_cents),
+    cbsCreditCents: centsOf(row.cbs_credit_cents), ibsCreditCents: centsOf(row.ibs_credit_cents), creditStatus: String(row.credit_status) as ReceiptLineReform['creditStatus'],
+    payableCents: centsOf(row.payable_cents), amountDueSource: String(row.amount_due_source) as ReceiptLineReform['amountDueSource'],
   };
 }
 
@@ -203,6 +214,16 @@ export class PostgresReceiptRepository implements ReceiptRepository<DatabaseTran
           ${line.unitPriceCents}, ${line.discountCents}, ${line.ipiCents}, ${line.icmsStCents}, ${line.productCents}, ${line.costCents}, ${line.lot?.code ?? null},
           ${line.lot?.expiresOn ?? null}::date, ${line.lot?.manufacturedOn ?? null}::date, ${line.xmlItemNumber ?? null}::integer,
           ${record.updatedBy ?? record.createdBy}, ${record.updatedBy ?? record.createdBy})`);
+      // FIX-CUSTO-2027: os impostos por fora da linha (só na nota de 2027 em diante), à parte e só inserção.
+      const { reform } = line;
+      if (reform) {
+        await tx.execute(sql`
+          INSERT INTO public.purchase_receipt_line_reform_taxes (tenant_id, company_id, receipt_id, receipt_line_id, issued_on, treatment, cbs_cents, ibs_cents,
+            mono_cbs_cents, mono_ibs_cents, selective_cents, added_to_cost_cents, cbs_credit_cents, ibs_credit_cents, credit_status, payable_cents, amount_due_source, created_by)
+          VALUES (${scope.tenantId}, ${scope.companyId}, ${record.id}::uuid, ${line.id}::uuid, ${reform.issuedOn}::date, ${reform.treatment}, ${reform.cbsCents}, ${reform.ibsCents},
+            ${reform.monoCbsCents}, ${reform.monoIbsCents}, ${reform.selectiveCents}, ${reform.addedToCostCents}, ${reform.cbsCreditCents}, ${reform.ibsCreditCents},
+            ${reform.creditStatus}, ${reform.payableCents}, ${reform.amountDueSource}, ${record.updatedBy ?? record.createdBy})`);
+      }
     }
     for (const item of record.divergences) {
       await tx.execute(sql`
@@ -301,8 +322,13 @@ export class PostgresReceiptRepository implements ReceiptRepository<DatabaseTran
              l.unit_price_cents::text AS unit_price_cents, l.discount_cents::text AS discount_cents, l.ipi_cents::text AS ipi_cents,
              l.icms_st_cents::text AS icms_st_cents, l.product_cents::text AS product_cents, l.cost_cents::text AS cost_cents, l.lot_code,
              l.lot_expires_on::text AS lot_expires_on, l.lot_manufactured_on::text AS lot_manufactured_on, l.stock_movement_id::text AS stock_movement_id,
-             l.lot_id::text AS lot_id, l.xml_item_number
+             l.lot_id::text AS lot_id, l.xml_item_number,
+             t.issued_on::text AS reform_issued_on, t.treatment AS reform_treatment, t.cbs_cents::text AS cbs_cents, t.ibs_cents::text AS ibs_cents,
+             t.mono_cbs_cents::text AS mono_cbs_cents, t.mono_ibs_cents::text AS mono_ibs_cents, t.selective_cents::text AS selective_cents,
+             t.added_to_cost_cents::text AS added_to_cost_cents, t.cbs_credit_cents::text AS cbs_credit_cents, t.ibs_credit_cents::text AS ibs_credit_cents,
+             t.credit_status, t.payable_cents::text AS payable_cents, t.amount_due_source
         FROM public.purchase_receipt_lines AS l
+        LEFT JOIN public.purchase_receipt_line_reform_taxes AS t ON t.tenant_id = l.tenant_id AND t.company_id = l.company_id AND t.receipt_line_id = l.id
        WHERE l.tenant_id = ${scope.tenantId} AND l.company_id = ${scope.companyId} AND l.receipt_id::text = ANY(${textArray(ids)})
        ORDER BY l.receipt_id, l.line_no, l.id`);
     const divergenceRows = await queryRows(tx, sql`

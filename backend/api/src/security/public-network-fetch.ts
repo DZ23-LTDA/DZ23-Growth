@@ -10,6 +10,8 @@ type Address = { address: string; family: 4 | 6 };
 type Resolver = (hostname: string) => Promise<Address[]>;
 
 const dispatcherTtlMs = 15 * 60 * 1000;
+/** Teto da guarda de conexões. Sem ele, quem informa endereço (aplicativo OAuth, aviso de saída) faria a memória crescer sem fim. */
+export const MAX_PINNED_DISPATCHERS = 500;
 const dispatchers = new Map<string, { agent: Agent; expiresAt: number }>();
 const nativeFetch = globalThis.fetch;
 
@@ -88,6 +90,13 @@ export async function getPinnedPublicDispatcher(
       }) as never,
     },
   });
+  // Apagar antes de gravar põe a origem renovada no fim da fila; o primeiro é sempre o que vence antes.
+  dispatchers.delete(key);
+  for (const [oldKey, old] of dispatchers) {
+    if (dispatchers.size < MAX_PINNED_DISPATCHERS && old.expiresAt > now) break;
+    dispatchers.delete(oldKey);
+    void old.agent.close().catch(() => {});
+  }
   dispatchers.set(key, { agent, expiresAt: now + dispatcherTtlMs });
   // Closing a replaced dispatcher is best effort; a rejection here must not
   // reach the process-level handler.

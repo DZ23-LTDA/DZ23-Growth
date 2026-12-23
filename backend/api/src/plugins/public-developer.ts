@@ -1,4 +1,5 @@
 import { canViewAllOf, filterByAccess, requireAccess } from '../access-control/require-access.js';
+import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { auditedRecordWritesFor } from '../audit-trail/workspace-record-audit.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -6,14 +7,26 @@ import { z } from 'zod';
 import { successResponse } from '../core/responses.js';
 import { deliverDeveloperWebhook } from '../developer/index.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
+import {
+  InMemoryWebhookDeliveryRepository, PostgresWebhookDeliveryRepository, WEBHOOK_CREDENTIAL_KEY_ID, WEBHOOK_EVENT_AREAS, WEBHOOK_SUBSCRIBABLE_EVENTS, canonicalWebhookEvent, webhookAreasFor,
+} from '../integration-events/index.js';
+import { pausedWebhookAlerts } from '../integration-events/webhook-alerts.js';
 import { matchedRoutePath, requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
 import type { DeveloperApiKeyRecord } from '../developer/index.js';
+import type { WebhookDeliveryRepository } from '../integration-events/index.js';
 import type { WorkspaceRecordData } from '../workspace-records/index.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/index.js';
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    /** F7-B5: entregas dos webhooks de saída (Postgres; memória no app de teste). */
+    webhookDeliveries: WebhookDeliveryRepository;
+  }
+}
 
 type DeveloperEnvironment = 'sandbox' | 'production';
 
@@ -38,31 +51,8 @@ const permissions = [
   'reports:read',
   'gym:checkin',
 ] as const;
-const webhookEvents = [
-  'contact.created',
-  'contact.updated',
-  'contact.deleted',
-  'product.created',
-  'product.updated',
-  'product.deleted',
-  'deal.created',
-  'deal.updated',
-  'deal.won',
-  'deal.lost',
-  'task.created',
-  'task.completed',
-  'invoice.created',
-  'invoice.paid',
-  'sale.created',
-  'stock.low',
-  'appointment.created',
-  'whatsapp.message.received',
-  'whatsapp.message.sent',
-  'document.signed',
-  'sofia.insight.created',
-  'module.activated',
-  'module.deactivated',
-] as const;
+// F7-B5: os fatos reais (R-F7-39) e os nomes que o portal já aceitava.
+const webhookEvents = WEBHOOK_SUBSCRIBABLE_EVENTS;
 
 const listQuerySchema = z.object({
   companyId: z.string().trim().min(1).optional(),
@@ -104,6 +94,12 @@ const updateWebhookSchema = createWebhookSchema.partial().refine((value) => Obje
   message: 'At least one webhook field is required.',
 });
 
+const deliveriesQuerySchema = listQuerySchema.extend({
+  state: z.enum(['pendente', 'enviando', 'entregue', 'nao_entregue', 'cancelada']).optional(),
+  webhookId: z.string().trim().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
 const testWebhookSchema = z.object({
   event: z.enum(webhookEvents).default('contact.created'),
 }).strict();
@@ -124,6 +120,10 @@ export async function registerPublicDeveloperRoutes(
   config: ConfigService,
 ): Promise<void> {
   const rateLimit = rateLimitConfig(config);
+  const deliveries: WebhookDeliveryRepository = config.get('NODE_ENV') === 'test'
+    ? new InMemoryWebhookDeliveryRepository()
+    : new PostgresWebhookDeliveryRepository({ database: app.database, audit: auditSinkOf(app), auditRequest: { id: 'portal:webhooks', ip: undefined, authenticated: false } });
+  app.decorate('webhookDeliveries', deliveries);
 
   /**
    * A API pública é vendida a partir do Business, e nenhuma destas dez rotas
@@ -162,7 +162,7 @@ export async function registerPublicDeveloperRoutes(
 
   const credentialCrypto = new IntegrationCredentialCrypto({
     secret: config.get('JWT_SECRET'),
-    keyId: 'developer-webhook-v1',
+    keyId: WEBHOOK_CREDENTIAL_KEY_ID,
   });
 
   // F1-FIX3 item 7 (risco 2): chaves, webhooks e entregas são configuração da empresa
@@ -252,13 +252,29 @@ export async function registerPublicDeveloperRoutes(
   app.get('/api/developer/webhooks', async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
     const items = await filterByAccess(request, resource, await listRecords(app, scope, webhookRecordType));
-    return successResponse(items.map(sanitizeWebhook), request.id);
+    const states = new Map((items.length === 0 ? [] : await deliveries.endpoints(scope)).map((state) => [state.id, state]));
+    return successResponse(items.map((item) => {
+      const state = states.get(String(item.id));
+      return {
+        ...sanitizeWebhook(item),
+        delivery: state ? { status: state.status, consecutiveFailures: state.consecutiveFailures, failingSince: state.failingSince, lastSuccessAt: state.lastSuccessAt, pausedAt: state.pausedAt, pauseCode: state.pauseCode } : null,
+      };
+    }), request.id);
+  });
+
+  // F7-B7 (R-F7-52): fonte do sino. Só para quem pode retomar o destino; um item por pausa.
+  app.get('/api/developer/webhooks/alerts', async (request) => {
+    const scope = resolveScope(request, 'workspace:data:read');
+    await requireAccess(request, { resource: 'settings', action: 'edit' });
+    const names = new Map((await listRecords(app, scope, webhookRecordType)).map((item) => [String(item.id), typeof item.name === 'string' ? item.name : '']));
+    const items = pausedWebhookAlerts(await deliveries.endpoints(scope)).filter((item) => names.has(item.webhookId));
+    return successResponse({ items: items.map((item) => ({ ...item, name: names.get(item.webhookId) || null })) }, request.id);
   });
 
   app.get('/api/developer/logs', async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
-    const deliveries = await filterByAccess(request, resource, await listRecords(app, scope, deliveryRecordType));
-    return successResponse(deliveries.map((record) => ({
+    const records = await filterByAccess(request, resource, await listRecords(app, scope, deliveryRecordType));
+    return successResponse(records.map((record) => ({
       id: record.id,
       type: 'webhook',
       method: 'POST',
@@ -277,13 +293,13 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     let deleted = 0;
     for (let batch = 0; batch < 100; batch += 1) {
-      const deliveries = await listRecords(app, scope, deliveryRecordType);
-      if (deliveries.length === 0) break;
-      for (const delivery of deliveries) {
+      const records = await listRecords(app, scope, deliveryRecordType);
+      if (records.length === 0) break;
+      for (const delivery of records) {
         const id = requiredString(delivery.id, 'Delivery identifier is unavailable.');
         if (await auditedRecordWritesFor(request, app).delete({ ...scope, resource, id, actorId: actor.id })) deleted += 1;
       }
-      if (deliveries.length < 100) break;
+      if (records.length < 100) break;
       if (batch === 99) throw new DeveloperRouteError('DEVELOPER_LOG_CLEAR_LIMIT', 'Log cleanup exceeded the safe batch limit.', 409);
     }
     await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'logs.cleared', targetId: scope.companyId, outcome: 'success', status: deleted });
@@ -295,6 +311,7 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     const body = createWebhookSchema.parse(request.body);
     assertAllowedWebhookUrl(body.url, body.environment);
+    await assertCanReceive(request, body.events);
     const secret = makeWebhookSecret();
     const secretDigest = hashSecret(secret);
     const secretCredential = credentialCrypto.encrypt(secret, {
@@ -313,6 +330,8 @@ export async function registerPublicDeveloperRoutes(
         secretDigest,
         secretCredential,
         secretMasked: maskWebhookSecret(secret),
+        subscribedAt: Object.fromEntries(body.events.map((name) => [name, now])),
+        responsibleId: actor.id,
         createdAt: now,
       },
     });
@@ -335,9 +354,10 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
-    await assertRecordType(app, scope, id, webhookRecordType);
+    const current = await assertRecordType(app, scope, id, webhookRecordType);
     const body = updateWebhookSchema.parse(request.body);
     if (body.url) assertAllowedWebhookUrl(body.url, body.environment ?? 'production');
+    const subscription = await changedSubscription(request, current, body);
     const updated = await auditedRecordWritesFor(request, app).update({
       ...scope,
       resource,
@@ -345,6 +365,7 @@ export async function registerPublicDeveloperRoutes(
       actorId: actor.id,
       data: {
         ...body,
+        ...subscription,
         updatedAt: new Date().toISOString(),
       },
     });
@@ -358,13 +379,16 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
     const current = await assertRecordType(app, scope, id, webhookRecordType);
+    const active = !asBoolean(current.active, true);
+    const subscription = await changedSubscription(request, current, { active });
     const updated = await auditedRecordWritesFor(request, app).update({
       ...scope,
       resource,
       id,
       actorId: actor.id,
       data: {
-        active: !asBoolean(current.active, true),
+        active,
+        ...subscription,
         updatedAt: new Date().toISOString(),
       },
     });
@@ -386,6 +410,42 @@ export async function registerPublicDeveloperRoutes(
     });
 
     return successResponse({ deleted, id }, request.id);
+  });
+
+  // F7-B5: o destino pausado por só falhar (ou por quem respondia por ele ter saído) volta por aqui; quem retoma passa a responder por ele.
+  app.post('/api/developer/webhooks/:id/resume', { config: rateLimit }, async (request) => {
+    const actor = requireAuthentication(request);
+    const scope = resolveScope(request, 'workspace:data:write');
+    const { id } = idParamsSchema.parse(request.params);
+    const current = await assertRecordType(app, scope, id, webhookRecordType);
+    await assertCanReceive(request, stringList(current.events));
+    const paused = (await deliveries.endpoints(scope)).some((state) => state.id === id && state.status === 'pausado');
+    if (!paused) throw new DeveloperRouteError('WEBHOOK_NOT_PAUSED', 'Este destino não está pausado.', 409);
+    // Antes de retomar: senão o processo o pausaria de novo por causa do responsável antigo.
+    await auditedRecordWritesFor(request, app).update({ ...scope, resource, id, actorId: actor.id, data: { responsibleId: actor.id } });
+    await deliveries.resume(scope, id, new Date());
+    await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'webhook.resumed', targetId: id, outcome: 'success' });
+    return successResponse({ resumed: true, id }, request.id);
+  });
+
+  app.get('/api/developer/webhooks/deliveries', async (request) => {
+    const query = deliveriesQuerySchema.parse(request.query);
+    const scope = resolveScope(request, 'workspace:data:read');
+    if (!(await canViewAllOf(request, 'settings'))) return successResponse([], request.id);
+    const items = await deliveries.list(scope, { limit: query.limit, ...(query.state ? { state: query.state } : {}), ...(query.webhookId ? { endpointId: query.webhookId } : {}) });
+    return successResponse(items.map(({ endpointId, eventName, ...item }) => ({ ...item, webhookId: endpointId, event: eventName })), request.id);
+  });
+
+  // Reenvio manual do que esgotou as tentativas: a mesma entrega, com os mesmos ids, volta para a fila.
+  app.post('/api/developer/webhooks/deliveries/:id/resend', { config: rateLimit }, async (request) => {
+    const actor = requireAuthentication(request);
+    const scope = resolveScope(request, 'workspace:data:write');
+    const { id } = idParamsSchema.parse(request.params);
+    const result = await deliveries.resend(scope, id, new Date());
+    if (result === 'nao_encontrada') throw new DeveloperRouteError('WEBHOOK_DELIVERY_NOT_FOUND', 'Entrega não encontrada.', 404);
+    if (result === 'estado') throw new DeveloperRouteError('WEBHOOK_DELIVERY_NOT_RESENDABLE', 'Só dá para reenviar a entrega que esgotou as tentativas.', 409);
+    await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'webhook.delivery_resent', targetId: id, outcome: 'success' });
+    return successResponse({ queued: true, id }, request.id);
   });
 
   app.post('/api/developer/webhooks/:id/test', { config: rateLimit }, async (request) => {
@@ -463,7 +523,7 @@ export async function registerPublicDeveloperRoutes(
       asBoolean(record.active, true) && record.environment === body.environment &&
       Array.isArray(record.events) && record.events.includes(body.event),
     );
-    const deliveries = [];
+    const sent = [];
     for (const current of candidates) {
       const id = requiredString(current.id, 'Webhook identifier is unavailable.');
       const secretDigest = requiredString(current.secretDigest, 'Webhook signing digest is unavailable.');
@@ -478,21 +538,50 @@ export async function registerPublicDeveloperRoutes(
       const saved = await auditedRecordWritesFor(request, app).create({ ...scope, resource, actorId: actor.id, data: delivery });
       await auditedRecordWritesFor(request, app).update({ ...scope, resource, id, actorId: actor.id, data: { lastDeliveryAt: now } });
       await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'webhook.event_dispatched', targetId: id, outcome: result.ok ? 'success' : 'failure', status: result.status });
-      deliveries.push({ ...delivery, id: saved.id });
+      sent.push({ ...delivery, id: saved.id });
     }
-    await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'event.dispatch_completed', targetId: payload.id, outcome: deliveries.every((item) => item.ok) ? 'success' : 'failure', status: deliveries.length });
-    return successResponse({ eventId: payload.id, matched: candidates.length, deliveries }, request.id);
+    await appendDeveloperAudit(request, app, { ...scope, actorId: actor.id, requestId: request.id, action: 'event.dispatch_completed', targetId: payload.id, outcome: sent.every((item) => item.ok) ? 'success' : 'failure', status: sent.length });
+    return successResponse({ eventId: payload.id, matched: candidates.length, deliveries: sent }, request.id);
   });
+}
+
+const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
+
+/** O destino só pode receber o que quem o cadastra vê inteiro. O título vale se a pessoa vê um dos lados; o outro lado não é enviado. */
+async function assertCanReceive(request: FastifyRequest, events: readonly string[]): Promise<void> {
+  const areas = webhookAreasFor(request.actor?.id ?? '', await requireAccess(request, { resource: 'settings', action: 'edit' }));
+  const denied = events.filter((name) => {
+    const type = canonicalWebhookEvent(name);
+    return type !== null && !WEBHOOK_EVENT_AREAS[type].some((area) => areas.has(area));
+  });
+  if (denied.length > 0) throw new DeveloperRouteError('WEBHOOK_EVENT_ACCESS_DENIED', `Seu perfil não vê a área destes eventos: ${denied.join(', ')}.`, 403);
+}
+
+type SubscriptionChange = { url?: string | undefined; events?: readonly string[] | undefined; active?: boolean | undefined; environment?: DeveloperEnvironment | undefined };
+
+/** Mudou para onde, o quê ou voltou a valer: confere o acesso de quem mudou, que passa a responder pelo destino, e marca desde quando cada tipo vale. */
+async function changedSubscription(request: FastifyRequest, current: WorkspaceRecordData, change: SubscriptionChange): Promise<Record<string, unknown>> {
+  const restarts = (change.active === true && !asBoolean(current.active, true)) || (change.environment !== undefined && change.environment !== current.environment);
+  if (!restarts && change.url === undefined && change.events === undefined) return {};
+  const events = change.events ?? stringList(current.events);
+  await assertCanReceive(request, events);
+  const known = isRecord(current.subscribedAt) ? current.subscribedAt : {};
+  const before = stringList(current.events);
+  const now = new Date().toISOString();
+  // Destino antigo, sem data: o tipo que já estava escolhido continua sem data (vale desde a importação).
+  const subscribedAt = Object.fromEntries(events.flatMap((name) => (restarts || !before.includes(name) ? [[name, now]] : known[name] ? [[name, known[name]]] : [])));
+  return { subscribedAt, responsibleId: request.actor?.id };
 }
 
 async function deliverWithRetry(input: { url: string; secret: string; event: string; payload: unknown; timeoutMs: number; policy: 'none' | 'linear' | 'exponential' }) {
   const maxAttempts = input.policy === 'none' ? 1 : 3;
-  let result = await deliverDeveloperWebhook(input);
+  const deliveryId = randomUUID();
+  let result = await deliverDeveloperWebhook({ ...input, deliveryId });
   let attempts = 1;
   while (!result.ok && attempts < maxAttempts) {
     const delay = input.policy === 'exponential' ? 250 * (2 ** (attempts - 1)) : 250 * attempts;
     await new Promise((resolve) => setTimeout(resolve, delay));
-    result = await deliverDeveloperWebhook(input);
+    result = await deliverDeveloperWebhook({ ...input, deliveryId });
     attempts += 1;
   }
   return { ...result, attempts };
@@ -573,6 +662,8 @@ function sanitizeWebhook(record: WorkspaceRecordData) {
     tokenDigest: _tokenDigest,
     secretDigest: _secretDigest,
     secretCredential: _secretCredential,
+    subscribedAt: _subscribedAt,
+    responsibleId: _responsibleId,
     ...safe
   } = record;
   return {

@@ -1068,8 +1068,9 @@ function TestMessageModal({
   const [to, setTo] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState<Awaited<ReturnType<typeof sendTestMessage>>["notice"] | null>(null);
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open={open} onOpenChange={(o) => { if (!o) { setNotice(null); onClose(); } }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Enviar mensagem de teste</DialogTitle>
@@ -1081,21 +1082,17 @@ function TestMessageModal({
         <div className="space-y-2">
           <Input value={to} onChange={(e) => setTo(e.target.value)} placeholder="Telefone destino" />
           <Textarea rows={3} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Mensagem" />
+          {/* F7-B1: dentro do diálogo e sempre montado, para o leitor de tela ler o resultado. */}
+          <p role={notice?.tone === "error" ? "alert" : "status"} className="text-sm text-foreground">{notice?.text}</p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
           <Button disabled={sending} onClick={async () => {
             if (!to.trim() || !body.trim()) return toast.error("Preencha destino e mensagem");
             setSending(true);
+            setNotice(null);
             try {
-              const result = await sendTestMessage(to, body, { provider, channelKey });
-              if (result.ok) {
-                toast.success(`Mensagem aceita pelo provedor: ${formatOutboundProvider(result.provider)}`);
-                onClose();
-                return;
-              }
-
-              toast.error(result.reasonCode ?? "Mensagem não foi enviada pelo provedor");
+              setNotice((await sendTestMessage(to, body, { provider, channelKey })).notice);
             } finally {
               setSending(false);
             }
@@ -1106,6 +1103,3 @@ function TestMessageModal({
   );
 }
 
-function formatOutboundProvider(provider: SendWhatsAppProvider): string {
-  return provider === "meta_whatsapp" ? "Meta WhatsApp Cloud API" : "Evolution API";
-}

@@ -220,9 +220,10 @@ export class FiscalDeliveryService<Tx = unknown> {
       let channelProvider: string | null = null;
       let providerMessageId: string | null = null;
       const resolution = await this.deps.channels.resolve(scope, 'email');
-      if ('skip' in resolution) {
+      if (!('channel' in resolution)) {
         outcome = 'nao_enviado';
-        errorCode = `EMAIL_${resolution.skip.toUpperCase()}`;
+        // A fila é só do WhatsApp; no e-mail ela não acontece.
+        errorCode = `EMAIL_${'skip' in resolution ? resolution.skip.toUpperCase() : 'CANAL_SEM_PROVEDOR'}`;
       } else {
         channelProvider = resolution.channel.provider;
         try {

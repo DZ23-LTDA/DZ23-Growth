@@ -51,6 +51,8 @@ export interface ReceivedDocumentSnapshot {
    * `regime: null` = sem perfil na data → nada é abatido do custo.
    */
   acquisitionCredit?: AcquisitionCreditPolicy;
+  /** FIX-CUSTO-2027: data civil da emissão gravada (AAAA-MM-DD) no fuso do estabelecimento; só vale quando o XML não traz `dhEmi`. */
+  issuedOn?: string | null;
 }
 
 export interface ReceivedDocumentReader<Tx> {
@@ -97,7 +99,8 @@ export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<Da
     const rows = await queryRows(tx, sql`
       SELECT r.id::text AS id, r.access_key, r.model, r.environment, r.issuer_cnpj, r.issuer_name, r.provider_status, r.manifestation_status,
              r.payable_document_id::text AS payable_document_id, r.issued_at, f.object_key, f.sha256, f.size_bytes,
-             profile.regime AS tax_regime, profile.pis_cofins_regime
+             profile.regime AS tax_regime, profile.pis_cofins_regime, profile.ibs_cbs_regime,
+             ((r.issued_at AT TIME ZONE COALESCE(establishment.time_zone, 'America/Sao_Paulo'))::date)::text AS issued_on
         FROM public.fiscal_received_documents AS r
         LEFT JOIN LATERAL (
           SELECT file.object_key, file.sha256, file.size_bytes FROM public.fiscal_document_files AS file
@@ -107,7 +110,7 @@ export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<Da
           ON establishment.tenant_id = r.tenant_key AND establishment.company_id = r.company_key AND establishment.id = r.establishment_id
         LEFT JOIN LATERAL (
           -- FIX-PEND-78: o perfil fiscal do estabelecimento em vigor na data de emissão (fuso do estabelecimento), conhecimento atual.
-          SELECT version.regime, version.pis_cofins_regime FROM public.fiscal_profile_versions AS version
+          SELECT version.regime, version.pis_cofins_regime, version.ibs_cbs_regime FROM public.fiscal_profile_versions AS version
            WHERE version.tenant_id = r.tenant_key AND version.company_id = r.company_key AND version.establishment_id = r.establishment_id
              AND version.superseded_at IS NULL
              AND version.valid_from <= (COALESCE(r.issued_at, ${today}) AT TIME ZONE establishment.time_zone)::date
@@ -124,7 +127,8 @@ export class PostgresReceivedDocumentReader implements ReceivedDocumentReader<Da
       manifestationStatus: String(row.manifestation_status), recipientRefused: REFUSED.has(String(row.manifestation_status)),
       payableDocumentId: textOrNull(row.payable_document_id), issuedAt: isoOrNull(row.issued_at),
       xmlFile: objectKey === null ? null : { objectKey, sha256: String(row.sha256), sizeBytes: Number(row.size_bytes) },
-      acquisitionCredit: { regime: textOrNull(row.tax_regime), pisCofinsRegime: textOrNull(row.pis_cofins_regime) },
+      acquisitionCredit: { regime: textOrNull(row.tax_regime), pisCofinsRegime: textOrNull(row.pis_cofins_regime), ibsCbsRegime: textOrNull(row.ibs_cbs_regime) },
+      issuedOn: textOrNull(row.issued_on),
     };
   }
 }

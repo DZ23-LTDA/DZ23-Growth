@@ -1,3 +1,4 @@
+import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { createTenantContextFromRequest } from '../composition/index.js';
 import { PricingApiService, postgresPricingApiBackend } from '../pricing/pricing-api.service.js';
@@ -24,7 +25,6 @@ import {
   pricingAccessFirst,
 } from '../routes/pricing/pricing.handlers.js';
 import { pricingRouteSchemas } from '../routes/pricing/pricing.schemas.js';
-import { todayInBrazil } from '../sales/sales.service.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -39,7 +39,7 @@ export type PricingPluginDependencies = {
   audit?: AuditSink;
   /** Vínculo do vendedor. Padrão: `app.membership` (vínculo da empresa com status `active`). */
   isActiveMember?: (request: FastifyRequest, userId: string) => Promise<boolean>;
-  /** Hoje (AAAA-MM-DD) para o preço unitário sem `on`. Padrão: data UTC do servidor. */
+  /** Dia fixo (AAAA-MM-DD) para o preço unitário sem `on`, para teste. Padrão: o dia de agora no fuso da EMPRESA (`backend.businessTimeZone`). */
   today?: () => string;
 };
 
@@ -74,8 +74,9 @@ export async function registerPricingRoutes(app: FastifyInstance, dependencies: 
       });
       return membership?.status === 'active';
     }),
-    // F2-FIX6 (BAIXO): "hoje" no fuso de Brasília (UTC daria o dia seguinte depois das 21h).
-    today: dependencies.today ?? (() => todayInBrazil()),
+    // FUSO-EMPRESA: o mesmo dia que a venda usa para escolher o preço (`SalesService`).
+    today: async (scope) => dependencies.today?.() ?? businessToday(new Date(),
+      backend.businessTimeZone ? await backend.businessTimeZone(scope) : DEFAULT_BUSINESS_TIME_ZONE),
   };
   const s = pricingRouteSchemas;
   const a = pricingAccessFirst;

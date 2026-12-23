@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { dunningRouteAccess } from '../api/src/access-control/route-inventory/f3-regua.js';
+import { outboundMessagingRouteAccess } from '../api/src/access-control/route-inventory/f7-saida-mensagens.js';
 import { dunningOptOutToken } from '../api/src/dunning/dunning.service.js';
 import { buildDunningApp, DUNNING_SCOPE, DUNNING_SECRET, MON_08, PARCELA_1, PARCELA_2, PARCELA_3, PARTY_FORNECEDOR, PARTY_JOAO, PARTY_MARIA } from './helpers/dunning-fixtures.js';
 
@@ -36,7 +37,22 @@ async function fixture() {
 describe('F3-E7: rotas da régua de cobrança', () => {
   it('o fragmento de acesso cobre exatamente as rotas registradas', async () => {
     const { routes } = await fixture();
-    expect([...routes].sort()).toEqual(Object.keys(dunningRouteAccess.routes).sort());
+    // F7-B1: as rotas da autorização no WhatsApp moram no mesmo plugin, com fragmento próprio.
+    expect([...routes].sort()).toEqual([...Object.keys(dunningRouteAccess.routes), ...Object.keys(outboundMessagingRouteAccess.routes)].sort());
+  });
+
+  it('F7-B1: autorização no WhatsApp: sem sessão → 401; perfil sem a ação → 403 antes do corpo e do banco', async () => {
+    const { call } = await fixture();
+    for (const route of Object.keys(outboundMessagingRouteAccess.routes)) {
+      const [method, url] = route.split(' ') as ['GET' | 'POST', string];
+      const body = method === 'POST' ? { lixo: true } : undefined;
+      expect((await call(null, method, url, body)).status, route).toBe(401);
+      const denied = await call('vazio', method, url, body);
+      expect([denied.status, denied.body.error?.code], route).toEqual([403, 'ACCESS_ACTION_DENIED']);
+    }
+    // O vendedor cobra e cuida dos clientes dele, mas não liga a exigência nem vê a configuração.
+    for (const [method, url] of [['GET', '/api/finance/dunning/whatsapp-consent'], ['POST', '/api/finance/dunning/whatsapp-consent/activate']] as const) expect((await call('vendedor', method, url, method === 'POST' ? {} : undefined)).status, url).toBe(403);
+    expect((await call('dono', 'POST', '/api/finance/dunning/consents', { partyIds: [], origin: 'palavra', noticeText: ' ' })).status).toBe(400);
   });
 
   it('política: dono lê os 5 passos e altera (modelo do WhatsApp, janela, passos), com trilha; regra violada → 422; campo estranho → 400', async () => {

@@ -147,6 +147,10 @@ const ERRORS = {
     status: 409,
     message: 'Esta venda nasceu em outro lugar: emita a nota pela origem dela (o ciclo do contrato ou a venda do PDV), para não haver nota em dobro.',
   },
+  MARKETPLACE_INVOICE_NOT_READY: {
+    status: 409,
+    message: 'Esta venda veio de uma loja virtual, e a nota precisa dizer qual loja intermediou. Essa parte ainda não está pronta no DZ23.',
+  },
   FISCAL_ORIGIN_MODEL_MISMATCH: {
     status: 409,
     message: 'Este modelo de nota não serve para os itens desta operação: produto sai em NF-e (ou NFC-e no PDV) e serviço sai em NFS-e.',

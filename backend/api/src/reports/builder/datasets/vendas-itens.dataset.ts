@@ -2,7 +2,6 @@ import { sql } from 'drizzle-orm';
 
 import { SALES_ORIGINS } from '../../../../../shared/src/sales.js';
 import { decideAccess } from '../../../access-control/access-policy.js';
-import { POS_SALES_REPORT_TIME_ZONE } from '../../../pos/reports/index.js';
 import { salesBaseExcludingMirrors } from '../../library/sales-channel.reader.js';
 import { accessWithOwnerFilter, isOwnOnly, milliHalfEven, textContainsFilter, textInFilter, unitScopeCondition, uuidInFilter } from '../compile.js';
 
@@ -16,7 +15,7 @@ import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetS
  *   - canal Vendas = itens das vendas confirmadas de Vendas pela data de emissão SEM os espelhos do PDV
  *     (`salesBaseExcludingMirrors` da C5): cancelada não entra; valor do item líquido de desconto (o da linha e o rateado do
  *     cabeçalho), sem frete nem outros custos — a regra da F2-C8 por item;
- *   - canal PDV = itens das vendas CONCLUÍDAS do caixa (`pos_sales`/`pos_sale_items`), pelo dia da venda em Brasília (a regra
+ *   - canal PDV = itens das vendas CONCLUÍDAS do caixa (`pos_sales`/`pos_sale_items`), pelo dia da venda no fuso da empresa (a regra
  *     do relatório do caixa, F5-R1); valor do item = arredondamento NBR 5891 de quantidade × preço − desconto do item − a
  *     parte do desconto da venda, rateado pelo MAIOR RESTO na ordem dos itens (o mesmo `allocateProportionally` do relatório
  *     do caixa, aqui em SQL). A venda do PDV conta UMA vez, aqui; o espelho dela em Vendas fica fora.
@@ -32,7 +31,7 @@ import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetS
  * Forma (sem SQL do usuário): `public.companies` ancora a empresa da leitura (o RLS de `companies` também confere) e os dois
  * canais entram como duas uniões em subconsulta — `s` (as vendas, um registro por venda) e `i` (os itens) — com as mesmas
  * colunas nos dois lados; dimensões, medidas e filtros só usam as colunas de `s`, `i` e dos cadastros (`p`, `pa`, `sp`). O
- * fuso de Brasília do caixa entra como PARÂMETRO, dentro da base; as dimensões ficam sem parâmetro.
+ * fuso da empresa entra como PARÂMETRO, dentro da base; as dimensões ficam sem parâmetro.
  */
 
 const UUID_TEXT = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
@@ -60,7 +59,7 @@ function salesUnion(scope: DatasetScope): SQL {
       CASE WHEN ps.client_id ~ ${UUID_TEXT} THEN pg_catalog.lower(ps.client_id)::uuid END AS party_id,
       CASE WHEN ps.client_id IS NULL THEN 'Sem cliente informado' ELSE 'Cliente do caixa sem cadastro' END AS cliente_rotulo,
       NULL::uuid AS salesperson_id, COALESCE('Caixa: ' || r.operator, 'Caixa sem operador') AS vendedor_rotulo,
-      (ps.created_at AT TIME ZONE ${POS_SALES_REPORT_TIME_ZONE})::date AS issue_date
+      (ps.created_at AT TIME ZONE ${scope.timeZone})::date AS issue_date
     FROM public.pos_sales AS ps
     LEFT JOIN public.pos_cash_registers AS r ON r.tenant_id = ps.tenant_id AND r.company_id = ps.company_id AND r.id = ps.register_id
     WHERE ${sql.join(posConditions, sql` AND `)}`;
@@ -150,7 +149,7 @@ export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
     { key: 'descricao', label: 'Descrição do item contém', kind: 'texto_contem', valueType: 'texto', sql: textContainsFilter(sql`i.description`) },
   ]),
   limitations: Object.freeze<string[]>([
-    'Faturamento = vendas confirmadas de Vendas (data de emissão) + vendas concluídas do caixa (dia da venda em Brasília); cancelada, orçamento e pedido não entram.',
+    'Faturamento = vendas confirmadas de Vendas (data de emissão) + vendas concluídas do caixa (dia da venda no fuso da empresa); cancelada, orçamento e pedido não entram.',
     'A venda do PDV conta UMA vez, pelo caixa; o espelho dela em Vendas (origem pdv) fica fora (a mesma regra do relatório de vendas por canal).',
     'Valor do item líquido de desconto (no caixa, com o desconto da venda rateado pelo maior resto), sem frete nem outros custos: o total por canal da biblioteca inclui o frete de Vendas.',
     'Canal PDV só para quem vê o caixa; "só os seus" do caixa = os turnos que você abriu; unidade do caixa: só sem unidade e as suas (o dono vê todas).',

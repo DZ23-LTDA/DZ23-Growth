@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InboxService, InMemoryInboxRepository } from '../api/src/inbox/index.js';
 import { ChannelProviderRegistry, createOmnichannelOutboxProcessor, InMemoryOmnichannelRepository, OmnichannelOutboxWorker } from '../api/src/omnichannel/index.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 const scope = { tenantId: 'tenant-a', companyId: 'company-a' };
 const otherScope = { tenantId: 'tenant-b', companyId: 'company-b' };
@@ -9,7 +10,7 @@ const now = new Date('2026-09-09T09:00:00Z');
 async function fixture() {
   const inbox = new InMemoryInboxRepository();
   inbox.queues.push({ ...scope, id: 'queue-a', name: 'QA', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
-  const repository = new InMemoryOmnichannelRepository(inbox);
+  const repository = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
   const service = new InboxService(inbox, () => now, repository);
   const conversation = await service.create({
     ...scope,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InMemoryInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { InMemoryOmnichannelRepository, OmnichannelService } from '../api/src/omnichannel/index.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 import type { ChannelDeliveryStatus } from '../api/src/omnichannel/index.js';
 
@@ -12,7 +13,7 @@ const now = new Date('2027-01-04T12:00:00Z');
 async function outbound(start?: 'uncertain') {
   const inbox = new InMemoryInboxRepository();
   inbox.queues.push({ ...scope, id: 'fila', name: 'SINTETICO', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
-  const repository = new InMemoryOmnichannelRepository(inbox);
+  const repository = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
   const service = new InboxService(inbox, () => now, repository);
   const actor = { ...scope, actorId: 'atendente' };
   const conversation = await service.create({ ...actor, queueId: 'fila', customerName: 'SINTETICO', channel: 'meta_whatsapp', recipient: { externalId: '5511987654321', displayName: 'SINTETICO' } });

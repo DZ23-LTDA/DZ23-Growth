@@ -46,6 +46,8 @@ export class AccessService {
 
   /** Acesso do autor da requisição na empresa da sessão; sem empresa na sessão, nega (403). */
   forRequest(request: FastifyRequest): Promise<EffectiveAccess> {
+    // F7-B3: chamada de aplicativo usa SEMPRE o perfil recortado pelos escopos, lido nesta chamada.
+    if (request.delegated) return Promise.resolve(request.delegated.access);
     const cached = this.perRequest.get(request);
     if (cached) return cached;
     const membership = request.membershipContext;

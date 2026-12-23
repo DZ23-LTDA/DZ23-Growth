@@ -12,16 +12,16 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/http/ApiError";
 
 import {
-  archiveView, builderErrorMessage, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type BuilderAccess, type SavedView,
+  archiveView, builderErrorMessage, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type SavedView,
 } from "./api-builder";
-import { ReportResultView } from "./DefinitionEditor";
+import { ReportResultBody } from "./ReportResultBody";
 import { useReportLibrary } from "./hooks";
 import { VisibilityBadge } from "./ReportBuilder";
 import { SaveViewPanel } from "./SaveViewPanel";
 import { ShareConfirmDialog } from "./ShareConfirmDialog";
 
-function ViewRunView({ id, targetTitle, access, onBack, onEdit, onShare }: {
-  id: string; targetTitle: (view: SavedView) => string; access: BuilderAccess; onBack: () => void; onEdit: (view: SavedView) => void; onShare: (view: SavedView) => void;
+function ViewRunView({ id, targetTitle, onBack, onEdit, onShare }: {
+  id: string; targetTitle: (view: SavedView) => string; onBack: () => void; onEdit: (view: SavedView) => void; onShare: (view: SavedView) => void;
 }) {
   const [page, setPage] = useState(1);
   const run = useViewRun(id, page);
@@ -56,11 +56,11 @@ function ViewRunView({ id, targetTitle, access, onBack, onEdit, onShare }: {
           <p className="text-sm text-muted-foreground">Relatório: {targetTitle(view)}</p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
-          {access.canTouch(view, "edit", "view") ? <Button type="button" variant="outline" className="h-11" onClick={() => onEdit(view)}>Editar</Button> : null}
-          {access.canShare && view.visibility === "privada" ? <Button type="button" variant="outline" className="h-11" onClick={() => onShare(view)}>Compartilhar com a empresa</Button> : null}
+          {view.capabilities.edit ? <Button type="button" variant="outline" className="h-11" onClick={() => onEdit(view)}>Editar</Button> : null}
+          {view.capabilities.share && view.visibility === "privada" ? <Button type="button" variant="outline" className="h-11" onClick={() => onShare(view)}>Compartilhar com a empresa</Button> : null}
         </div>
       </div>
-      <ReportResultView
+      <ReportResultBody
         result={report}
         loading={run.isFetching}
         onPage={setPage}
@@ -74,7 +74,7 @@ function ViewRunView({ id, targetTitle, access, onBack, onEdit, onShare }: {
   );
 }
 
-function SavedViewsBody({ access }: { access: BuilderAccess }) {
+function SavedViewsBody() {
   const refresh = useRefreshBuilder();
   const views = useViews();
   const library = useReportLibrary();
@@ -112,9 +112,9 @@ function SavedViewsBody({ access }: { access: BuilderAccess }) {
       cell: (view) => (
         <span className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${view.name}`} onClick={() => setOpened(view.id)}>Abrir</Button>
-          {access.canTouch(view, "edit", "view") ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${view.name}`} onClick={() => setEditing(view)}>Editar</Button> : null}
-          {access.canShare && view.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar ${view.name} com a empresa`} onClick={() => setSharing(view)}>Compartilhar com a empresa</Button> : null}
-          {access.canTouch(view, "delete", "view") ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${view.name}`} onClick={() => setArchiving(view)}>Arquivar</Button> : null}
+          {view.capabilities.edit ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${view.name}`} onClick={() => setEditing(view)}>Editar</Button> : null}
+          {view.capabilities.share && view.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar ${view.name} com a empresa`} onClick={() => setSharing(view)}>Compartilhar com a empresa</Button> : null}
+          {view.capabilities.archive ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${view.name}`} onClick={() => setArchiving(view)}>Arquivar</Button> : null}
         </span>
       ),
     },
@@ -122,7 +122,7 @@ function SavedViewsBody({ access }: { access: BuilderAccess }) {
 
   let body;
   if (opened !== null) {
-    body = <ViewRunView id={opened} targetTitle={targetTitle} access={access} onBack={() => setOpened(null)} onEdit={setEditing} onShare={setSharing} />;
+    body = <ViewRunView id={opened} targetTitle={targetTitle} onBack={() => setOpened(null)} onEdit={setEditing} onShare={setSharing} />;
   } else if (views.isPending) {
     body = <div role="status" aria-busy="true" aria-label="Carregando as visões" className="space-y-2"><span className="sr-only">Carregando…</span><Skeleton className="h-12 w-full" /><Skeleton className="h-12 w-full" /></div>;
   } else if (views.isError) {
@@ -181,5 +181,5 @@ export function SavedViews() {
   const access = useBuilderAccess();
   if (access.status === "loading") return <ScreenState kind="loading" headingLevel="h2" />;
   if (!access.canView) return <ScreenState kind="forbidden" headingLevel="h2" />;
-  return <SavedViewsBody access={access} />;
+  return <SavedViewsBody />;
 }

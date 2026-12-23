@@ -1,0 +1,91 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { renderOperations } from "@/features/home/operations-test-utils";
+import { api } from "@/lib/api";
+import type { FakeAccessOptions } from "@/test/access";
+import { expectNoAxeViolations } from "@/test/axe";
+import { apiError, apiMock, ok, routeApi } from "@/test/parties";
+
+import { NotificationsBell } from "./NotificationsBell";
+
+vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess: fake } = await import("@/test/access");
+  return { useAccess: () => fake(accessState.options) };
+});
+
+/* F7-B7 (R-F7-48 e R-F7-52): prazo da autorização e webhook pausado no sino, só a partir da F7 e só para quem resolve. */
+const CONSENT = "/api/finance/dunning/whatsapp-consent/alerts";
+const WEBHOOKS = "/api/developer/webhooks/alerts";
+const mocked = apiMock(api);
+let calls: string[];
+let answers: Record<string, () => unknown>;
+
+const open = async () => {
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /^Notificações/u }));
+  return { user, menu: await screen.findByRole("menu") };
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  calls = [];
+  accessState.options = { allow: ["finance_setup", "settings"] };
+  answers = {
+    [CONSENT]: () => ok({ items: [{ id: "whatsapp-autorizacao:2027-02-01:7", deadline: "2027-02-01", daysLeft: 7, withoutConsent: 12 }] }),
+    [WEBHOOKS]: () => ok({ items: [{ id: "webhook-pausado:w1:2027-01-20T10:00:00.000Z", webhookId: "w1", name: "Destino SINTETICO", pausedAt: "2027-01-20T10:00:00.000Z", code: "HTTP_500" }] }),
+  };
+  routeApi(mocked, { get: (path) => {
+    // O fuso da empresa é lido por outros avisos; não é fonte daqui.
+    if (path.endsWith("/settings")) return ok({ businessTimezone: "America/Sao_Paulo" });
+    calls.push(path); const answer = answers[path]; if (!answer) throw new Error(`chamada inesperada: ${path}`); return answer(); } });
+});
+
+describe("sino — autorização na cobrança por WhatsApp e webhook pausado (F7-B7)", () => {
+  it("mostra os dois avisos, com a data, a contagem e o lugar de resolver", async () => {
+    renderOperations(<NotificationsBell phase="F7" />);
+    await screen.findByRole("button", { name: "Notificações, 2 avisos" });
+    const { menu } = await open();
+    const consent = within(menu).getByRole("menuitem", { name: /faltam 7 dias/u });
+    expect(consent).toHaveTextContent("Em 01/02/2027 a cobrança por WhatsApp passa a exigir autorização. 12 clientes ainda estão sem.");
+    expect(consent).toHaveAttribute("href", "/dashboard/configuracoes/financeiro?aba=regua");
+    expect(within(menu).getByRole("menuitem", { name: /Webhook pausado: Destino SINTETICO/u })).toHaveAttribute("href", "/dashboard/desenvolvedores");
+    await expectNoAxeViolations(document.body);
+  });
+
+  it("no último dia e com um cliente, o texto fica no singular", async () => {
+    answers[CONSENT] = () => ok({ items: [{ id: "whatsapp-autorizacao:2027-02-01:1", deadline: "2027-02-01", daysLeft: 1, withoutConsent: 1 }] });
+    renderOperations(<NotificationsBell phase="F7" />);
+    const { menu } = await open();
+    expect(await within(menu).findByRole("menuitem", { name: /falta 1 dia/u })).toHaveTextContent("1 cliente ainda está sem.");
+  });
+
+  it("antes da F7 não pede nada; na F7, só pede a quem pode resolver", async () => {
+    const before = renderOperations(<NotificationsBell phase="F6" />);
+    await open();
+    expect(calls).toEqual([]);
+    before.unmount();
+    accessState.options = { allow: ["finance_setup", "settings"], denyActions: [["settings", "edit"]] };
+    renderOperations(<NotificationsBell phase="F7" />);
+    await screen.findByRole("button", { name: "Notificações, 1 aviso" });
+    expect(calls).toEqual([CONSENT]);
+  });
+
+  it("plano sem webhooks (403) não é falha; erro do servidor é, e tentar de novo resolve", async () => {
+    answers[CONSENT] = () => ok({ items: [] });
+    answers[WEBHOOKS] = () => { throw apiError(403, "BILLING_FEATURE_DISABLED", "Fora do plano."); };
+    const denied = renderOperations(<NotificationsBell phase="F7" />);
+    expect(await within((await open()).menu).findByText("Nenhum aviso agora.")).toBeInTheDocument();
+    denied.unmount();
+    answers[WEBHOOKS] = () => { throw apiError(500, "INTERNAL", "Falhou."); };
+    renderOperations(<NotificationsBell phase="F7" />);
+    const { user, menu } = await open();
+    expect(await within(menu).findByText("Não foi possível ler os avisos de webhooks. Tente de novo.")).toBeInTheDocument();
+    answers[WEBHOOKS] = () => ok({ items: [] });
+    await user.click(within(menu).getByRole("menuitem", { name: "Tentar de novo" }));
+    await waitFor(() => expect(within(menu).getByText("Nenhum aviso agora.")).toBeInTheDocument());
+  });
+});

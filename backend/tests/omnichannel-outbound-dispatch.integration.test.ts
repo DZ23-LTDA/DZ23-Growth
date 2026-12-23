@@ -5,6 +5,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 
 import { withAuditTriggersDisabled } from './helpers/audit-fixture-cleanup.js';
 import { buildTestApp } from './helpers/app.js';
+import { clienteEscreveuNoBanco } from './helpers/cliente-escreveu.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository } from '../api/src/omnichannel/index.js';
 
@@ -45,11 +46,12 @@ describeWithDatabase('envio outbound_send pelo worker dedicado no banco real (F0
   async function outbound(scope: Scope & { actorId: string }, label: string) {
     const inbox = new DrizzleInboxRepository(context.database);
     const service = new InboxService(inbox, undefined, new DrizzleOmnichannelRepository(context.database));
-    const queue = await service.createQueue({ ...scope, name: `Envio ${label} ${run}`, routingMode: 'manual', maxConcurrentPerAgent: 2, timezone: 'UTC', active: true });
+    const queue = await service.createQueue({ ...scope, name: `Envio ${label} ${run}`, routingMode: 'manual', maxConcurrentPerAgent: 2, timezone: 'UTC' });
     const conversation = await service.create({
       ...scope, queueId: queue.id, customerName: 'Contato controlado', channel: 'web_chat',
-      providerConversationId: `controlled-${label}-${run}@example.invalid`, recipient: { externalId: `controlled-${label}-${run}@example.invalid` },
+      providerConversationId: `controlled-${label}-${run}@example.invalid`, recipient: { externalId: `controlled-${label}-${run}@example.invalid`, displayName: 'Contato controlado' },
     });
+    await clienteEscreveuNoBanco(migrator, scope, conversation.id); // F7-B1: sem mensagem do cliente a política recusa.
     const message = await service.addMessage({ ...scope, conversationId: conversation.id, body: `conteudo-${label}`, direction: 'outbound', idempotencyKey: `dispatch-${label}-${run}` });
     messages[label] = message.id;
   }
@@ -144,6 +146,8 @@ describeWithDatabase('envio outbound_send pelo worker dedicado no banco real (F0
       { fn: 'complete_omnichannel_outbox_sent(uuid,uuid,text)', worker: true, app: false, definer: true },
       { fn: 'fail_omnichannel_outbox(uuid,uuid,text,boolean)', worker: true, app: false, definer: true },
       { fn: 'finish_omnichannel_outbox_dispatch(uuid,uuid,text)', worker: false, app: true, definer: true },
+      // F7-B7 (20270101000800): só ids das empresas com linha vencida, para a rotina de 1 minuto da API.
+      { fn: 'list_due_omnichannel_outbox_scopes(integer)', worker: false, app: true, definer: true },
       // F0-D8c (20261128160000).
       { fn: 'mark_omnichannel_outbox_dispatch_uncertain(uuid,uuid,text)', worker: false, app: true, definer: true },
       { fn: 'omnichannel_outbox_backlog()', worker: true, app: false, definer: true },

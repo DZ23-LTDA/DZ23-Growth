@@ -92,8 +92,17 @@ export async function matchContact<Tx>(
 
 const E164_DIGITS = /^\+?([1-9]\d{7,14})(?:@s\.whatsapp\.net)?$/u;
 
+/** Número escrito por uma pessoa: só dígitos e a pontuação de telefone. O envio tira a pontuação, então é a mesma linha. */
+const WRITTEN_PHONE = /^\+?[\d\s().-]+$/u;
+
 export function channelPhone(value: string | null | undefined): string | null {
-  return E164_DIGITS.exec((value ?? '').trim())?.[1] ?? null;
+  const text = (value ?? '').trim();
+  return E164_DIGITS.exec(WRITTEN_PHONE.test(text) ? text.replace(/[\s().-]/gu, '') : text)?.[1] ?? null;
+}
+
+/** Endereço digitado para abrir conversa: telefone com máscara vira só dígitos; o resto fica como veio. */
+export function plainChannelAddress(value: string): string {
+  return /[\s().-]/u.test(value) && WRITTEN_PHONE.test(value) ? channelPhone(value) ?? value : value;
 }
 
 /** As identidades que o endereço do contato já revela. A migração 20270101000100 preenche com a mesma regra. */

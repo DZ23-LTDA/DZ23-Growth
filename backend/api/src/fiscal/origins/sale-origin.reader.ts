@@ -80,6 +80,8 @@ export function createSaleOriginReader<Tx>(sources: FiscalOriginSources<Tx>): Fi
       if (sale.origin === 'pdv' || (sale.origin === 'contrato' && sale.contractId)) {
         throw new FiscalOriginError('FISCAL_ORIGIN_USE_OTHER', undefined, { saleOrigin: sale.origin });
       }
+      // F7-B4 (D1 substitui): sem o intermediador, a nota sairia errada.
+      if (sale.origin === 'marketplace') throw new FiscalOriginError('MARKETPLACE_INVOICE_NOT_READY');
       const payload = await payloadFromSale(sources, tx as Tx, scope, sale, { label: `Venda nº ${sale.number}`, factDate: sale.issueDate });
       return {
         kind: 'venda',

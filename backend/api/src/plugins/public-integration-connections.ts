@@ -12,6 +12,7 @@ import {
   IntegrationProviderRegistry,
   integrationProviderIds,
 } from '../integration-connections/index.js';
+import { assertMetaNumberFree } from '../routes/whatsapp/whatsapp-connection.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { openNotasConnectionOptionsFrom } from '../fiscal/providers/runtime.js';
 
@@ -71,6 +72,15 @@ const focusCredentialsBodySchema = z.object({
   credentials: z.object({
     apiKey: z.string().trim().min(8).max(8192),
     rntrc: z.string().trim().min(1).max(64).optional(),
+  }).strict(),
+});
+const metaWhatsAppCredentialsBodySchema = z.object({
+  credentials: z.object({
+    accessToken: z.string().trim().min(16).max(8192),
+    phoneNumberId: z.string().trim().min(1).max(128),
+    wabaId: z.string().trim().min(1).max(128),
+    verifyToken: z.string().trim().min(16).max(8192),
+    appSecret: z.string().trim().min(16).max(8192),
   }).strict(),
 });
 const emailSendBodySchema = z.object({
@@ -141,12 +151,11 @@ export async function registerPublicIntegrationConnectionRoutes(
   app.put('/api/integration-connections/meta_whatsapp/credentials', mutationOptions(config, metaWhatsAppCredentialSchema), async (request) => {
     // Authenticate and authorize before returning the policy decision so the route
     // cannot become an account-discovery oracle.
-    requireIntegrationScope(request, true);
-    throw new IntegrationConnectionError(
-      'META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT',
-      'The official Meta WhatsApp number is managed exclusively by DZ23 Support.',
-      403,
-    );
+    const scope = requireIntegrationScope(request, true);
+    // F7-B1 (R-F7-01): a empresa conecta o número DELA; o de suporte da DZ23 e o que já atende outra empresa são recusados.
+    const { credentials } = metaWhatsAppCredentialsBodySchema.parse(request.body);
+    await assertMetaNumberFree(app, scope, credentials.phoneNumberId);
+    return successResponse(await app.integrationConnections.saveCredentialSet(scope, 'meta_whatsapp', { credentials }), request.id);
   });
 
   app.put('/api/integration-connections/resend/credentials', mutationOptions(config, resendCredentialSchema), async (request) => {

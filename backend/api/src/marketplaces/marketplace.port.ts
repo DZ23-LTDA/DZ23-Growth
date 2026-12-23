@@ -8,6 +8,7 @@
  * Regras que todo adaptador cumpre (bateria em `tests/marketplace-provider.contract.ts`):
  *  - dinheiro em centavos inteiros e quantidade em milésimos, já convertidos na fronteira pelo formato que a loja declara;
  *  - aviso é só sinal: `verifyNotification` devolve QUAL registro olhar; valor e situação vêm da consulta autenticada;
+ *  - o que a loja NÃO informou é `null`; zero é só o que ela disse que é zero (R-F7-50);
  *  - toda falha é um `MarketplaceError`, que diz se a loja pode ter recebido o pedido;
  *  - nenhum erro leva token, segredo, dado do comprador ou texto da loja;
  *  - dado pessoal: por padrão só o identificador do comprador. Nome, documento e endereço (o que a nota pede) só com
@@ -147,6 +148,32 @@ export interface MarketplaceOrderItem {
   totalCents: number;
 }
 
+/**
+ * F7-B4 (R-F7-50): quem pagou o quê, em centavos. `null` = a loja NÃO informou; `0` = a loja disse que é zero. Nunca troque um pelo outro: com
+ * desconto, frete ou tarifa sem quem pagou, o pedido espera uma pessoa em vez de virar venda com valor errado.
+ */
+export interface MarketplaceOrderAmounts {
+  /** As duas partes do desconto somam `discountCents`. */
+  sellerDiscountCents: number | null;
+  storeDiscountCents: number | null;
+  /** As três partes do frete somam `shippingCents`. */
+  buyerShippingCents: number | null;
+  sellerShippingCents: number | null;
+  storeShippingCents: number | null;
+  /** Tarifa da loja sobre a venda. Muitas lojas só a informam depois. */
+  feeCents: number | null;
+  feePaidBy: 'vendedor' | 'comprador' | null;
+  /** Juros que o comprador pagou por parcelar. Fora do `totalCents`. */
+  buyerInterestCents: number | null;
+  /** O que o comprador pagou: total, juros e a tarifa, se foi dele. */
+  buyerPaidCents: number | null;
+}
+/** Os valores do pedido que a loja pode não informar. A bateria do contrato confere um por um. */
+export const ORDER_AMOUNT_FIELDS = [
+  'shippingCents', 'discountCents', 'sellerDiscountCents', 'storeDiscountCents', 'buyerShippingCents', 'sellerShippingCents', 'storeShippingCents', 'feeCents', 'feePaidBy', 'buyerInterestCents', 'buyerPaidCents',
+] as const satisfies ReadonlyArray<keyof MarketplaceOrderAmounts | 'shippingCents' | 'discountCents'>;
+export type OrderAmountField = (typeof ORDER_AMOUNT_FIELDS)[number];
+
 export interface MarketplaceOrder {
   externalId: string;
   status: 'aberto' | 'concluido' | 'cancelado';
@@ -156,10 +183,12 @@ export interface MarketplaceOrder {
   /** ISO 4217. Fora de BRL, quem importa manda para atenção: não há conversão aqui. */
   currency: string;
   items: MarketplaceOrderItem[];
-  shippingCents: number;
-  discountCents: number;
-  /** O total informado PELA LOJA. Quem importa confere contra a soma. */
+  /** Frete e desconto inteiros, sem importar quem pagou; `null` = a loja não informou. */
+  shippingCents: number | null;
+  discountCents: number | null;
+  /** O total informado PELA LOJA: itens − desconto + frete pago pelo comprador. Quem importa confere contra a soma. */
   totalCents: number;
+  amounts: MarketplaceOrderAmounts;
   createdAt: Date;
   updatedAt: Date;
   paidAt: Date | null;

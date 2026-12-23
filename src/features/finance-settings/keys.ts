@@ -9,6 +9,9 @@ export const financeSettingsKeys = {
   settings: (companyId: string) => ["finance-settings", companyId, "settings"] as const,
   accounts: (companyId: string) => ["finance-settings", companyId, "accounts"] as const,
   dunning: (companyId: string) => ["finance-settings", companyId, "dunning-policy"] as const,
+  /** Filhas da régua: salvar a régua (o modelo do WhatsApp mora nela) refaz as duas. */
+  whatsappConsent: (companyId: string) => ["finance-settings", companyId, "dunning-policy", "whatsapp-consent"] as const,
+  manualCollection: (companyId: string) => ["finance-settings", companyId, "dunning-policy", "manual-collection"] as const,
   approvals: (companyId: string) => ["finance-settings", companyId, "approval-policies"] as const,
   legacy: (companyId: string) => ["finance-settings", companyId, "legacy-report"] as const,
   timezone: (companyId: string) => ["finance-settings", companyId, "timezone"] as const,

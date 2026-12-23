@@ -88,6 +88,12 @@ describe("DeliveriesList — o que aconteceu com cada envio (REQ-F6-020)", () =>
     expect(await screen.findByText("02/11/2026 08:00")).toBeInTheDocument();
   });
 
+  it("FIX-F6-W5: perdeu o acesso no meio (403) → a tela mostra o motivo do servidor, não 'algo deu errado do nosso lado'", async () => {
+    listDeliveries.mockRejectedValueOnce(new ApiError({ code: "forbidden", httpStatus: 403, message: "O seu perfil não vê relatórios. Peça acesso a quem administra a empresa." }));
+    mount();
+    expect(await screen.findByText("Não foi possível carregar as entregas")).toBeInTheDocument();
+    expect(screen.getByText("O seu perfil não vê relatórios. Peça acesso a quem administra a empresa.")).toBeInTheDocument();
+  });
   it("erro ao ler as entregas: mensagem com 'Tentar de novo', nunca lista vazia", async () => {
     listDeliveries.mockRejectedValueOnce(new ApiError({ code: "server", httpStatus: 500, message: "falhou" }));
     mount();

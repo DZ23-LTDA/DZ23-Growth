@@ -75,8 +75,13 @@ const orderSchema = z.object({
   envio: z.string(),
   moeda: z.string().regex(/^[A-Z]{3}$/u),
   itens: z.array(z.object({ anuncio: id.nullable(), variacao: id.nullable(), sku: text.nullable(), titulo: text, quantidade: z.union([z.string(), z.number()]), preco: z.unknown(), total: z.unknown() })).max(1_000),
-  frete: z.unknown(),
-  desconto: z.unknown(),
+  // Campo que a loja não mandou fica `undefined` e vira `null`, nunca zero.
+  frete: z.unknown().optional(),
+  desconto: z.unknown().optional(),
+  quem_pagou: z.object({
+    desconto_vendedor: z.unknown().optional(), desconto_loja: z.unknown().optional(), frete_comprador: z.unknown().optional(), frete_vendedor: z.unknown().optional(), frete_loja: z.unknown().optional(),
+    tarifa: z.unknown().optional(), tarifa_paga_por: z.enum(['vendedor', 'comprador']).nullish(), juros_comprador: z.unknown().optional(), total_pago: z.unknown().optional(),
+  }),
   total: z.unknown(),
   criado_em: instant,
   alterado_em: instant,
@@ -303,6 +308,11 @@ export class SimulatorMarketplaceProvider implements MarketplaceProvider {
     }
   }
 
+  /** O que a loja não informou é `null`; valor informado e ilegível é erro, não ausência. */
+  private said(value: unknown): number | null {
+    return value === undefined || value === null ? null : this.money(value);
+  }
+
   private quantity(value: string | number): number {
     try {
       return parseQuantityMachine(String(value));
@@ -312,7 +322,7 @@ export class SimulatorMarketplaceProvider implements MarketplaceProvider {
   }
 
   private order(raw: z.output<typeof orderSchema>, fiscal: boolean): MarketplaceOrder {
-    const { comprador: buyer } = raw;
+    const { comprador: buyer, quem_pagou: paid } = raw;
     return {
       externalId: raw.id,
       status: raw.situacao,
@@ -323,9 +333,14 @@ export class SimulatorMarketplaceProvider implements MarketplaceProvider {
         listingId: item.anuncio, variationId: item.variacao, sku: item.sku, title: item.titulo,
         qtyMilli: this.quantity(item.quantidade), unitPriceCents: this.money(item.preco), totalCents: this.money(item.total),
       })),
-      shippingCents: this.money(raw.frete),
-      discountCents: this.money(raw.desconto),
+      shippingCents: this.said(raw.frete),
+      discountCents: this.said(raw.desconto),
       totalCents: this.money(raw.total),
+      amounts: {
+        sellerDiscountCents: this.said(paid.desconto_vendedor), storeDiscountCents: this.said(paid.desconto_loja), buyerShippingCents: this.said(paid.frete_comprador),
+        sellerShippingCents: this.said(paid.frete_vendedor), storeShippingCents: this.said(paid.frete_loja), feeCents: this.said(paid.tarifa), feePaidBy: paid.tarifa_paga_por ?? null,
+        buyerInterestCents: this.said(paid.juros_comprador), buyerPaidCents: this.said(paid.total_pago),
+      },
       createdAt: raw.criado_em,
       updatedAt: raw.alterado_em,
       paidAt: raw.pago_em,

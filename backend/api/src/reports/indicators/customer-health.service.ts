@@ -164,7 +164,7 @@ export interface CustomerHealthResult {
 
 const CLOSED_TASK_STATUSES: ReadonlySet<string> = new Set(['done', 'closed', 'completed', 'concluida', 'concluída', 'concluido', 'concluído']);
 const lower = (value: unknown): string => (typeof value === 'string' ? value.trim().toLocaleLowerCase('pt-BR') : '');
-const isOpenConversation = (row: HealthConversationRecord): boolean => !/resolv|closed/u.test(lower(row.status));
+const isOpenConversation = (row: HealthConversationRecord): boolean => !/resolv|closed|fechad/u.test(lower(row.status));
 const searchable = (value: string): string => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR').trim();
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
@@ -211,7 +211,8 @@ function measure(facts: CustomerFacts, clock: { today: BusinessDate; nowMs: numb
   if (conversations.length > 0) {
     const open = conversations.filter(isOpenConversation);
     // Conversa sem prazo gravado não conta como atraso (a regra do Início): não se inventa um prazo.
-    const late = open.filter((row) => typeof row.slaDueAt === 'string' && Date.parse(row.slaDueAt) < nowMs).length;
+    // FIX-F6-W5: hora sem fuso escrito é a da empresa e só o dia vence quando ele acaba, como nas tarefas (nunca o fuso do servidor).
+    const late = open.filter((row) => isTaskOverdue(row.slaDueAt, clock)).length;
     atendimento = { value: clamp(85 - late * 30 - Math.max(0, open.length - 2) * 5), neutral: false, detail: plural(late, 'conversa fora do prazo', 'conversas fora do prazo') };
   }
 

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { useDocuments, useFinance, useTasks, useWhatsapp } from "@/services/hooks";
 import { useAccess } from "@/features/access/useAccess";
 import { addDays, startOfDayIso, timeBr, todayInAgenda } from "@/features/appointments/api";
@@ -98,6 +99,8 @@ export function OperationalOverview() {
     financeQuery.isLoading ||
     documentsQuery.isLoading;
 
+  // FUSO-TELAS: o resumo do financeiro usa o dia da EMPRESA (sem o fuso lido, "" e nenhuma janela de dias é contada).
+  const businessToday = useBusinessDay().today;
   const summary = useMemo(() => {
     const openTasks = tasks.filter(
       (item) => !["concluida", "concluída", "done", "closed"].includes(normalizedStatus(item)),
@@ -117,7 +120,7 @@ export function OperationalOverview() {
       .filter((item) => item.status !== "cancelado")
       .sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.id.localeCompare(b.id));
     // F3-FIX12: só contas a receber, em centavos inteiros; "A receber" pelo que falta pagar.
-    const financeSummary = summarizeInvoices(financeQuery.data ?? [], { days: null });
+    const financeSummary = summarizeInvoices(financeQuery.data ?? [], { days: null, today: businessToday });
     const received = centsToReais(financeSummary.paidRevenueCents);
     const pending = centsToReais(financeSummary.openReceivableCents);
     return {
@@ -129,7 +132,7 @@ export function OperationalOverview() {
       received,
       pending,
     };
-  }, [appointments, conversations, documents, finance, financeQuery.data, tasks]);
+  }, [appointments, businessToday, conversations, documents, finance, financeQuery.data, tasks]);
 
   const attention = [
     {

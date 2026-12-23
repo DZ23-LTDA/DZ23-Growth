@@ -12,7 +12,6 @@
  */
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
-import { hojeLocal } from "@/lib/date-br";
 
 import type { DreGroup } from "../../../backend/shared/src/finance";
 import { problemMessage, type LayoutProblem } from "./dre-layout";
@@ -141,20 +140,26 @@ function asList<T>(value: unknown): T[] {
  * ---------------------------------------------------------------------------------------------- */
 
 /**
- * O "hoje" da empresa vem do servidor (a data dos saldos, no fuso da empresa). Sem permissão de contas, sem contas ou
- * com o servidor fora do ar, vale o dia de Brasília do aparelho.
+ * O "hoje" da empresa vem do servidor (a data dos saldos, no fuso da empresa). Sem permissão de contas, sem contas ou com o
+ * servidor fora do ar, vale o dia da EMPRESA que a tela já leu do fuso dela (`fallbackDay`, de `useBusinessDay().todayNow`).
+ * Fuso ainda sem leitura (dia vazio): erro, nunca um dia de Brasília por chute.
  */
-export async function getCompanyToday(canReadBalances: boolean): Promise<string> {
-  if (!canReadBalances) return hojeLocal();
+export async function getCompanyToday(canReadBalances: boolean, fallbackDay: () => string): Promise<string> {
+  const fallback = (): string => {
+    const day = fallbackDay();
+    if (!day) throw new Error("O fuso horário da empresa não foi lido; não dá para saber o dia de hoje.");
+    return day;
+  };
+  if (!canReadBalances) return fallback();
   try {
     const data = unwrap<{ accounts?: Array<{ asOf?: unknown }> }>(await api.get("/api/finance/balances", { ...QUIET }));
     const asOf = data?.accounts?.[0]?.asOf;
-    return typeof asOf === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(asOf) ? asOf : hojeLocal();
+    if (typeof asOf === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(asOf)) return asOf;
   } catch {
-    return hojeLocal();
+    // sem saldos: vale o dia da empresa
   }
+  return fallback();
 }
-
 /* ------------------------------------------------------------------------------------------------
  * Fluxo de caixa
  * ---------------------------------------------------------------------------------------------- */

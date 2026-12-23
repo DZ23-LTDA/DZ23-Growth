@@ -11,7 +11,7 @@ import { TenantContext, type TenantContextValue } from "@/contexts/tenant-contex
 import { apiError, ok } from "@/test/parties";
 import type { Tenant } from "@/types/tenant";
 
-import type { ApprovalPolicy, DunningPolicy, FinanceCategory, FinanceCostCenter, FinanceSettings, LegacyReport } from "./api";
+import type { ApprovalPolicy, DunningPolicy, FinanceCategory, ManualCollection, WhatsappConsentSituation, FinanceCostCenter, FinanceSettings, LegacyReport } from "./api";
 
 export { apiError, ok };
 
@@ -56,6 +56,8 @@ export interface FakeSettingsServer {
   settings: FinanceSettings;
   accounts: Array<{ id: string; name: string; kind: string; active: boolean }>;
   dunning: DunningPolicy;
+  consent: WhatsappConsentSituation;
+  manual: ManualCollection;
   approvals: { policies: ApprovalPolicy[]; isDefault: boolean };
   legacy: LegacyReport;
   company: { businessTimezone?: string };
@@ -85,6 +87,8 @@ export function newFake(): FakeSettingsServer {
         { offsetDays: 5, channels: ["email", "whatsapp"], templateKey: "atraso_leve", attachCharge: true },
       ],
     },
+    consent: { mode: "exigida", deadline: null, daysLeft: null, customers: 0, withoutConsent: 0, template: null },
+    manual: { count: 0, items: [] },
     approvals: { policies: [{ minCents: 0, maxCents: 500_000, requiredApprovals: 1 }, { minCents: 500_001, maxCents: null, requiredApprovals: 2 }], isDefault: false },
     legacy: { notMigratedCount: 0, items: [], generatedAt: null },
     company: { businessTimezone: "America/Sao_Paulo" },
@@ -112,6 +116,8 @@ export function settingsRoutes(server: FakeSettingsServer): Record<"get" | "post
       if (path === "/api/finance/settings") return ok({ settings: server.settings });
       if (path === "/api/finance/bank-accounts") return ok({ items: server.accounts });
       if (path === "/api/finance/dunning-policy") return ok({ policy: server.dunning });
+      if (path === "/api/finance/dunning/whatsapp-consent") return ok(server.consent);
+      if (path === "/api/finance/dunning/manual-collection") return ok(server.manual);
       if (path === "/api/finance/approval-policies") return ok(server.approvals);
       if (path === "/api/legacy-migration-report") return ok(server.legacy);
       throw new Error(`chamada inesperada: GET ${path}`);

@@ -14,6 +14,7 @@
  *   reconsulta-tef        (D4)  a cada minuto: consulta na maquininha as cobranças pendentes ou incertas (só leitura)
  *   limpeza-fotos-os      (B3)  uma vez por dia de negócio a partir das 03:00: apaga arquivo de foto da OS sem anexo há 24 h
  *   reservas-expiradas    (B4)  a cada 5 min: expira as reservas vencidas (até 500 por empresa e rodada; libera o reservado)
+ *   limpeza-oauth         (F7-B3) uma vez por dia de negócio a partir das 03:00: apaga código vencido há 1 dia e token vencido ou revogado há 90
  *   expurgo-midia-os      (FIX-PEND-88) uma vez por dia de negócio a partir das 04:00: apaga traço e fotos da OS 5 anos depois do fechamento
  */
 import { AuditTrailService, DrizzleAuditTrailRepository, recordAuditMaybeInForeignTransaction } from '../audit-trail/index.js';
@@ -21,6 +22,7 @@ import { ConfigService } from '../config/config.service.js';
 import { PostgresInventoryReconciliationSource, createInventoryReconciliationJob } from '../inventory/ledger/index.js';
 import { expiryAlertsOperationsJob } from '../inventory/lots/expiry-alerts.job.js';
 import { createExpiredReservationsJob, postgresReservationExpiryRuntime } from '../inventory/reservations/index.js';
+import { oauthCleanupOperationsJob } from '../oauth-server/oauth-cleanup.job.js';
 import { tefRecheckOperationsJob } from '../pos/tef/tef-recheck.job.js';
 import { mediaRetentionOperationsJob } from '../service-orders/attachments/media-retention.job.js';
 import { orphanPhotosOperationsJob } from '../service-orders/attachments/orphan-photos.job.js';
@@ -50,7 +52,7 @@ export const inventoryReconciliationOperationsJob: OperationsJob = createInvento
 export const expiredReservationsOperationsJob: OperationsJob = createExpiredReservationsJob((ctx) => postgresReservationExpiryRuntime(ctx.database, () => ctx.now));
 
 export const OPERATIONS_JOBS: readonly OperationsJob[] = [
-  expiryAlertsOperationsJob, inventoryReconciliationOperationsJob, tefRecheckOperationsJob, orphanPhotosOperationsJob, expiredReservationsOperationsJob, mediaRetentionOperationsJob,
+  expiryAlertsOperationsJob, inventoryReconciliationOperationsJob, tefRecheckOperationsJob, orphanPhotosOperationsJob, expiredReservationsOperationsJob, mediaRetentionOperationsJob, oauthCleanupOperationsJob,
 ];
 
 /** Cartão de saúde "Rotinas automáticas de estoque, caixa e ordem de serviço" (junção em `integrations/health/index.ts`). */

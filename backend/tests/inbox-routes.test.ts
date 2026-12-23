@@ -2,6 +2,7 @@ import { SignJWT } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { buildTestApp as buildTestAppBase } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
+import { clienteEscreveuNoApp } from './helpers/cliente-escreveu.js';
 
 // F0-G (DEC-65): escrita no inbox e envio de WhatsApp exigem licença válida (sem ela: 402
 // BILLING_LICENSE_REQUIRED, coberto em inbox-license-dec65.test.ts). Estes contratos rodam com plano Business.
@@ -28,6 +29,7 @@ async function token(actorId = 'manager-1', role: 'manager' | 'viewer' = 'manage
 describe('canonical Inbox routes', () => {
   it('serves queue, conversation, CAS and idempotent note operations in the authenticated company', async () => {
     const context = await buildTestApp();
+    clienteEscreveuNoApp(context.app);
     try {
       const headers = { authorization: `Bearer ${await token()}` };
       const queue = await context.app.inject({
@@ -134,6 +136,7 @@ describe('canonical Inbox routes', () => {
 
   it('denies anonymous access, viewer mutations and cross-company claims', async () => {
     const context = await buildTestApp();
+    clienteEscreveuNoApp(context.app);
     try {
       expect(
         (await context.app.inject('/api/inbox/conversations?companyId=company-1')).statusCode,
@@ -166,6 +169,7 @@ describe('canonical Inbox routes', () => {
 
   it('declares an explicit permission policy for every canonical route', async () => {
     const context = await buildTestApp();
+    clienteEscreveuNoApp(context.app);
     try {
       const routes = context.app.routePolicyRegistry
         .list()
@@ -179,6 +183,7 @@ describe('canonical Inbox routes', () => {
 
   it('exposes honest channel health and deduplicates authenticated internal web chat ingestion', async () => {
     const context = await buildTestApp();
+    clienteEscreveuNoApp(context.app);
     try {
       const headers = { authorization: `Bearer ${await token()}` };
       const health = await context.app.inject({ method: 'GET', url: '/api/inbox/channels/health?companyId=company-1', headers });
@@ -222,6 +227,7 @@ describe('canonical Inbox routes', () => {
 
   it('persists a manually started recipient and dispatches through the canonical outbox', async () => {
     const context = await buildTestApp();
+    clienteEscreveuNoApp(context.app);
     try {
       const headers = { authorization: `Bearer ${await token()}` };
       const queue = (await context.app.inject({
@@ -283,6 +289,7 @@ describe('canonical Inbox routes', () => {
 
   it('refuses outbound Evolution messages before queueing when the tenant instance is disconnected', async () => {
     const context = await buildTestApp();
+    clienteEscreveuNoApp(context.app);
     try {
       const headers = { authorization: `Bearer ${await token()}` };
       const queue = (await context.app.inject({
@@ -316,6 +323,7 @@ describe('canonical Inbox routes', () => {
 
   it('manages teams, members, schedules, labels, macros and scoped audit records', async () => {
     const context = await buildTestApp();
+    clienteEscreveuNoApp(context.app);
     try {
       const headers = { authorization: `Bearer ${await token()}` };
       const company = '?companyId=company-1';

@@ -202,7 +202,7 @@ export function chargeVisibility(actorId: string, access: EffectiveAccess): Char
   };
 }
 
-function authorizer(actorId: string, access: EffectiveAccess): ChargeContext['authorize'] {
+export function authorizer(actorId: string, access: EffectiveAccess): ChargeContext['authorize'] {
   return (installment, action) => {
     if (access.isOwner !== true) {
       const centers = scopeList(access.scopes?.costCenterIds);
@@ -246,6 +246,13 @@ const servicesByApp = new WeakMap<FastifyInstance, ChargesService<unknown>>();
 export function chargesServiceFor(app: FastifyInstance, dependencies: PaymentsChargesPluginDependencies = {}): ChargesService<unknown> {
   const cached = servicesByApp.get(app);
   if (cached) return cached;
+  const service = new ChargesService<unknown>(chargesServiceOptions(app, dependencies));
+  servicesByApp.set(app, service);
+  return service;
+}
+
+/** F7-B2: as peças do serviço; a conversa usa as mesmas, com o vínculo gravado na transação da cobrança. */
+export function chargesServiceOptions(app: FastifyInstance, dependencies: PaymentsChargesPluginDependencies = {}): ConstructorParameters<typeof ChargesService<unknown>>[0] {
   const config = app.hasDecorator('config') ? app.config : undefined;
   const backend = dependencies.backend ?? (() => {
     const repository = new DrizzleChargesRepository(app.database);
@@ -259,9 +266,7 @@ export function chargesServiceFor(app: FastifyInstance, dependencies: PaymentsCh
   const tokenSecret = dependencies.tokenSecret ?? config?.get('JWT_SECRET');
   const publicBaseUrl = dependencies.publicBaseUrl ?? config?.get('APP_PUBLIC_URL');
   if (!tokenSecret || !publicBaseUrl) throw new Error('CHARGES_PUBLIC_CONFIG_REQUIRED');
-  const service = new ChargesService<unknown>({ backend, router, tokenSecret, publicBaseUrl, ...(dependencies.now ? { now: dependencies.now } : {}) });
-  servicesByApp.set(app, service);
-  return service;
+  return { backend, router, tokenSecret, publicBaseUrl, ...(dependencies.now ? { now: dependencies.now } : {}) };
 }
 
 export async function registerPaymentsChargesRoutes(app: FastifyInstance, dependencies: PaymentsChargesPluginDependencies = {}): Promise<void> {

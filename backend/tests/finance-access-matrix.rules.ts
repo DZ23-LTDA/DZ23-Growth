@@ -147,6 +147,12 @@ export const FINANCE_ACCESS_MATRIX: Readonly<Record<string, MatrixRow>> = Object
   'PUT /api/parties/:id/dunning-prefs': row(one('customers', 'edit'), ['own']),
   'GET /api/finance/dunning/messages': row(one('charges', 'view'), ALL_SCOPES),
   'POST /api/public/dunning/opt-out/:token': PUBLIC,
+  // f7-saida-mensagens (F7-B1)
+  'GET /api/finance/dunning/whatsapp-consent': row(one('finance_setup', 'view')),
+  'GET /api/finance/dunning/whatsapp-consent/alerts': row(one('finance_setup', 'view')), // F7-B7
+  'POST /api/finance/dunning/whatsapp-consent/activate': row(one('finance_setup', 'edit')),
+  'GET /api/finance/dunning/manual-collection': row(one('charges', 'view'), ALL_SCOPES),
+  'POST /api/finance/dunning/consents': row(one('customers', 'edit'), ['own']),
   // f3-saude-integracoes (F1)
   'GET /api/integrations/providers': row(one('settings', 'view')),
   'POST /api/integrations/providers/:id/check': row(one('settings', 'edit')),
@@ -191,7 +197,8 @@ export const READ_LIKE_WRITES: readonly string[] = ['POST /api/finance/charges/:
 export function inventoryF3Routes(): Map<string, { fragment: string; decision: (typeof ROUTE_ACCESS_FRAGMENTS)[number]['routes'][string] }> {
   const routes = new Map<string, { fragment: string; decision: (typeof ROUTE_ACCESS_FRAGMENTS)[number]['routes'][string] }>();
   for (const fragment of ROUTE_ACCESS_FRAGMENTS) {
-    if (!fragment.name.startsWith('f3-')) continue;
+    // F7-B1: a autorização na cobrança por WhatsApp é rota do financeiro, no fragmento da F7.
+    if (!fragment.name.startsWith('f3-') && fragment.name !== 'f7-saida-mensagens') continue;
     for (const [route, decision] of Object.entries(fragment.routes)) routes.set(route, { fragment: fragment.name, decision });
   }
   return routes;

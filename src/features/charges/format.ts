@@ -101,6 +101,7 @@ const SKIP_LABEL: Record<string, string> = {
   sem_contato: "sem contato cadastrado",
   canal_sem_provedor: "canal não conectado",
   whatsapp_sem_modelo_aprovado: "WhatsApp sem modelo aprovado",
+  whatsapp_sem_consentimento: "o cliente ainda não autorizou mensagens por WhatsApp",
   cobranca_pausada: "lembretes pausados",
   regua_desligada: "régua desligada",
 };

@@ -1,8 +1,12 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { fetchPinnedPublicUrl } from '../security/public-network-fetch.js';
+
+import { Agent, fetch as undiciFetch } from 'undici';
+
 import { isPublicIpAddress } from '../security/ip-address-policy.js';
+
+import type { LookupFunction } from 'node:net';
 
 export type DeveloperWebhookDeliveryResult = {
   ok: boolean;
@@ -18,41 +22,79 @@ export class DeveloperWebhookDeliveryError extends Error {
   }
 }
 
-export async function deliverDeveloperWebhook(input: {
+/** Regras de rede de uma tentativa. O padrão é o único do produto; a exceção para servidor local só existe injetada pelo teste. */
+export interface WebhookNetwork {
+  protocols: readonly string[];
+  isAllowed(address: string): boolean;
+  resolve(hostname: string): Promise<Array<{ address: string; family: number }>>;
+}
+
+const PUBLIC_NETWORK: WebhookNetwork = {
+  protocols: ['https:'],
+  // Mesma regra de rede das demais chamadas de saída (security/ip-address-policy.ts).
+  isAllowed: isPublicIpAddress,
+  resolve: (hostname) => lookup(hostname, { all: true, verbatim: true }),
+};
+
+export interface SignedWebhookMessage {
   url: string;
   secret: string;
   event: string;
-  payload: unknown;
+  eventId: string;
+  deliveryId: string;
+  /** O texto exato que é assinado e enviado. */
+  body: string;
   timeoutMs: number;
   fetcher?: typeof fetch;
-  resolveHost?: typeof lookup;
+  network?: WebhookNetwork;
   now?: () => Date;
-}): Promise<DeveloperWebhookDeliveryResult> {
+}
+
+/** `sha256=` + HMAC-SHA256 de `horário.corpo` com o segredo do destino. */
+export function signWebhookBody(secret: string, timestamp: string, body: string): string {
+  return `sha256=${createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex')}`;
+}
+
+/**
+ * F7-B5: uma tentativa. O endereço é resolvido e conferido AQUI, a cada chamada, e a conexão vai para o endereço conferido: não há segunda
+ * consulta de nome para o DNS mudar no meio, nem o endereço guardado por 15 minutos de `fetchPinnedPublicUrl`. O tempo limite cobre a
+ * consulta de nome, a conexão e a leitura da resposta. Redirecionamento não é seguido.
+ */
+export async function sendSignedWebhook(input: SignedWebhookMessage): Promise<DeveloperWebhookDeliveryResult> {
+  const network = input.network ?? PUBLIC_NETWORK;
   const url = new URL(input.url);
-  if (url.protocol !== 'https:') {
+  if (!network.protocols.includes(url.protocol) || url.username || url.password) {
     throw new DeveloperWebhookDeliveryError('DEVELOPER_WEBHOOK_URL_INVALID', 'Webhook delivery requires HTTPS.');
   }
-  await assertPublicDestination(url.hostname, input.resolveHost ?? lookup);
-  const body = JSON.stringify(input.payload);
   const timestamp = (input.now?.() ?? new Date()).toISOString();
-  const signature = createHmac('sha256', input.secret).update(`${timestamp}.${body}`).digest('hex');
   const startedAt = performance.now();
   const timeoutSignal = AbortSignal.timeout(input.timeoutMs);
+  let agent: Agent | undefined;
 
   try {
-    const response = await fetchPinnedPublicUrl(url, {
+    const address = await withSignal(checkedAddress(url.hostname, network), timeoutSignal);
+    const init = {
       method: 'POST',
-      redirect: 'manual',
+      redirect: 'manual' as const,
       signal: timeoutSignal,
       headers: {
         'content-type': 'application/json',
         'user-agent': 'DZ23-Webhook/1.0',
         'x-dz23-event': input.event,
+        'x-dz23-event-id': input.eventId,
+        'x-dz23-delivery-id': input.deliveryId,
         'x-dz23-timestamp': timestamp,
-        'x-dz23-signature': `sha256=${signature}`,
+        'x-dz23-signature': signWebhookBody(input.secret, timestamp, input.body),
       },
-      body,
-    }, input.fetcher ?? globalThis.fetch);
+      body: input.body,
+    };
+    let response: BoundedResponse;
+    if (input.fetcher) {
+      response = await input.fetcher(url, init);
+    } else {
+      agent = pinnedAgent(address);
+      response = await undiciFetch(url, { ...init, dispatcher: agent });
+    }
     const responseText = await readBoundedResponseText(response);
     return {
       ok: response.ok,
@@ -60,7 +102,8 @@ export async function deliverDeveloperWebhook(input: {
       durationMs: Math.max(Math.round(performance.now() - startedAt), 0),
       responseSnippet: sanitizeSnippet(responseText),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof DeveloperWebhookDeliveryError) throw error;
     return {
       ok: false,
       status: 0,
@@ -69,12 +112,87 @@ export async function deliverDeveloperWebhook(input: {
         ? 'delivery_timeout'
         : 'delivery_failed',
     };
+  } finally {
+    void agent?.destroy().catch(() => undefined);
   }
 }
 
+const nativeFetch = globalThis.fetch;
+
+/** O envio manual das rotas do portal (teste e disparo), pela mesma porta. */
+export async function deliverDeveloperWebhook(input: {
+  url: string;
+  secret: string;
+  event: string;
+  payload: unknown;
+  timeoutMs: number;
+  deliveryId?: string;
+  fetcher?: typeof fetch;
+  resolveHost?: typeof lookup;
+  now?: () => Date;
+}): Promise<DeveloperWebhookDeliveryResult> {
+  const { resolveHost } = input;
+  const fetcher = input.fetcher ?? (globalThis.fetch === nativeFetch ? undefined : globalThis.fetch);
+  const payloadId = (input.payload as { id?: unknown } | null)?.id;
+  const deliveryId = input.deliveryId ?? randomUUID();
+  return sendSignedWebhook({
+    url: input.url,
+    secret: input.secret,
+    event: input.event,
+    eventId: typeof payloadId === 'string' ? payloadId : deliveryId,
+    deliveryId,
+    body: JSON.stringify(input.payload),
+    timeoutMs: input.timeoutMs,
+    ...(fetcher ? { fetcher } : {}),
+    ...(input.now ? { now: input.now } : {}),
+    ...(resolveHost ? { network: { ...PUBLIC_NETWORK, resolve: (hostname: string) => resolveHost(hostname, { all: true, verbatim: true }) } } : {}),
+  });
+}
+
+type CheckedAddress = { address: string; family: number };
+
+async function checkedAddress(hostname: string, network: WebhookNetwork): Promise<CheckedAddress> {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '');
+  if (normalized === 'localhost' || normalized.endsWith('.localhost') || normalized === 'metadata.google.internal') {
+    throw blockedDestination();
+  }
+  const addresses = isIP(normalized)
+    ? [{ address: normalized, family: isIP(normalized) }]
+    : await network.resolve(normalized);
+  const selected = addresses.find(({ family }) => family === 4) ?? addresses[0];
+  if (!selected || addresses.some(({ address }) => !network.isAllowed(address))) {
+    throw blockedDestination();
+  }
+  return selected;
+}
+
+/** Conexão que só sabe ir ao endereço conferido; o nome continua valendo para o certificado e o cabeçalho Host. */
+function pinnedAgent(selected: CheckedAddress): Agent {
+  const pinned: LookupFunction = (_hostname, options, callback) => {
+    if (options.all) callback(null, [selected]);
+    else callback(null, selected.address, selected.family);
+  };
+  return new Agent({ connect: { lookup: pinned } });
+}
+
+function withSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new Error('delivery_timeout'));
+    if (signal.aborted) abort();
+    signal.addEventListener('abort', abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+interface BoundedResponse {
+  ok: boolean;
+  status: number;
+  headers: { get(name: string): string | null };
+  body: { cancel(): Promise<void>; getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array | undefined }>; cancel(): Promise<void>; releaseLock(): void } } | null;
+}
 const maxResponseBodyBytes = 8 * 1024;
 
-async function readBoundedResponseText(response: Response): Promise<string> {
+async function readBoundedResponseText(response: BoundedResponse): Promise<string> {
   const declaredLength = Number(response.headers.get('content-length') ?? 0);
   if (Number.isFinite(declaredLength) && declaredLength > maxResponseBodyBytes) {
     await response.body?.cancel().catch(() => undefined);
@@ -102,24 +220,6 @@ async function readBoundedResponseText(response: Response): Promise<string> {
   } finally {
     reader.releaseLock();
   }
-}
-
-async function assertPublicDestination(hostname: string, resolver: typeof lookup): Promise<void> {
-  const normalized = hostname.toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '');
-  if (normalized === 'localhost' || normalized.endsWith('.localhost') || normalized === 'metadata.google.internal') {
-    throw blockedDestination();
-  }
-  const addresses = isIP(normalized)
-    ? [{ address: normalized, family: isIP(normalized) }]
-    : await resolver(normalized, { all: true, verbatim: true });
-  if (addresses.length === 0 || addresses.some(({ address }) => isPrivateAddress(address))) {
-    throw blockedDestination();
-  }
-}
-
-// Mesma regra de rede das demais chamadas de saída (security/ip-address-policy.ts).
-function isPrivateAddress(address: string): boolean {
-  return !isPublicIpAddress(address);
 }
 
 function blockedDestination(): DeveloperWebhookDeliveryError {

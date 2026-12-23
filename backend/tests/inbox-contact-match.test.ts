@@ -69,6 +69,9 @@ describe('derivedIdentities', () => {
   it.each([
     ['meta_whatsapp', '+5511987654321', null, [phone()]],
     ['meta_whatsapp', B, null, [bsuid()]],
+    ['meta_whatsapp', '+55 (11) 98765-4321', null, [phone()]],
+    ['evolution', 'cadastro-manual', '55 11 98765.4321', [phone()]],
+    ['meta_whatsapp', 'pedido 12-34', null, []],
     ['meta_whatsapp', 'cadastro-manual', '+5511987654321', [phone()]],
     ['evolution', '5511987654321@s.whatsapp.net', null, [phone(), { kind: 'jid', value: '5511987654321@s.whatsapp.net' }]],
     ['evolution', '998877@lid', null, [{ kind: 'jid', value: '998877@lid' }]],

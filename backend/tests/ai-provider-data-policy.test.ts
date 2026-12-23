@@ -75,6 +75,8 @@ describe('segredo nunca vai', () => {
   });
 
   it('o erro não repete o segredo', () => {
+    // Sem isto, se o envio deixasse de ser recusado o teste passaria sem conferir nada.
+    expect.assertions(1);
     try { providerDataPolicy(input('senha: abacaxi99')); } catch (error) { expect(`${String(error)}${JSON.stringify(error)}`).not.toContain('abacaxi99'); }
   });
 });

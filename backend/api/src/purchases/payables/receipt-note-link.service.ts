@@ -232,7 +232,10 @@ export class ReceiptNoteLinkService<Tx = unknown> {
             ? `Recebimento ${receipt.id} confirmado e ligado à nota recebida ${note.accessKey} (a mercadoria entrou pelo recebimento; uma conta por compra)`
             : `Nota recebida ${note.accessKey} ligada ao recebimento ${receipt.id} (sem nova entrada no estoque; uma conta por compra)`,
           after: { receivedFiscalDocumentId: note.id, accessKey: note.accessKey, receiptId: receipt.id, payableDocumentId, createdPayable, confirmed,
-            receiptCostCents: receipt.totalCostCents, noteTotalCents: note.totalCents } }, receipts.backend.purchases.auditTransaction(tx));
+            receiptCostCents: receipt.totalCostCents, noteTotalCents: note.totalCents,
+            // FIX-CUSTO-2027: na nota de 2027 em diante, o valor devido (com CBS e IBS), para comparar com a conta que o recebimento já tinha.
+            ...(note.amountDue && note.amountDue.source !== 'vnf' ? { noteAmountDueCents: note.amountDue.cents, noteAmountDueSource: note.amountDue.source } : {}) } },
+        receipts.backend.purchases.auditTransaction(tx));
         return {
           receipt: toView({ ...receipt, receivedFiscalDocumentId: note.id, payableDocumentId: receipt.payableDocumentId ?? payableDocumentId, version, updatedBy: ctx.actorId }),
           receivedDocumentId: note.id, payableDocumentId, replayed: false, confirmed,

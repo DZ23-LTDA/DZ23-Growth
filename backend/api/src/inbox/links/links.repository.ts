@@ -200,10 +200,13 @@ async function setIdentity<Tx>(store: LinksStore<Tx>, tx: Tx, contact: ContactSt
   return true;
 }
 
+/** Como este telefone pode estar escrito no endereço do contato (o antigo pode ter máscara). */
+const addressesOf = (contact: ContactState, phone: string) => [phone, `+${phone}`, ...(channelPhone(contact.externalId) === phone ? [contact.externalId] : [])];
+
 async function takePhone<Tx>(store: LinksStore<Tx>, tx: Tx, contact: ContactState, phone: string, shown: string, at: Date): Promise<void> {
   const previous = phonesOf(contact).filter((value) => value !== phone);
   if (!await setIdentity(store, tx, contact, { kind: 'telefone', value: phone }, at)) return;
-  const old = previous.flatMap((value) => [value, `+${value}`]);
+  const old = previous.flatMap((value) => addressesOf(contact, value));
   const patch: ContactPatch = {
     ...(channelPhone(contact.phone) === phone ? {} : { phone: shown }),
     // A mensagem sai para `external_id`: sem isto a resposta iria ao número antigo.
@@ -221,7 +224,7 @@ async function releasePhone<Tx>(store: LinksStore<Tx>, tx: Tx, contact: ContactS
   await persistDerived(store, tx, contact, at);
   const released = contact.identities.filter((identity) => identity.kind === 'telefone' && identity.value === phone).map((identity) => identity.id!);
   for (const id of released) await store.retireIdentity(tx, contact, id, { at });
-  const addresses = [phone, `+${phone}`];
+  const addresses = addressesOf(contact, phone);
   const own = stableOf(contact)[0]!;
   const patch: ContactPatch = {
     ...(channelPhone(contact.phone) === phone ? { phone: null } : {}),

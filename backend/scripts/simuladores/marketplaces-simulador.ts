@@ -4,7 +4,8 @@
  *
  * Imita o que dá errado de verdade: aviso repetido, fora de ordem, atrasado, perdido, com assinatura inválida ou corpo que
  * mente; token vencido e renovação de uso único; limite atingido com (ou sem) o tempo de espera; resposta lenta; queda antes,
- * no meio e depois de aceitar; pedido que muda durante a leitura, alterado e cancelado depois de pago.
+ * no meio e depois de aceitar; pedido que muda durante a leitura, alterado e cancelado depois de pago; loja que não diz quem pagou o
+ * desconto, o frete ou a tarifa (`unsaid`).
  *
  * A língua padrão (`neutralDialect`) é NOSSA, não a das lojas. Para testar um adaptador real (C6, E5), passe em `dialects` um
  * tradutor dos caminhos e formatos daquela loja: o estado e as falhas são os mesmos. As diferenças entre lojas (dinheiro,
@@ -22,7 +23,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { MARKETPLACES_SIMULATOR_DEFAULT_PORT } from '../../api/src/marketplaces/marketplace-env.js';
-import { MARKETPLACE_IDS, type MarketplaceAccess, type MarketplaceId } from '../../api/src/marketplaces/marketplace.port.js';
+import {
+  MARKETPLACE_IDS, type MarketplaceAccess, type MarketplaceId, type MarketplaceOrder, type MarketplaceOrderAmounts, type OrderAmountField,
+} from '../../api/src/marketplaces/marketplace.port.js';
 import { MARKETPLACES_SIMULATOR_CREDENTIALS, simulatedTraits } from '../../api/src/marketplaces/providers/simulador/adapter.js';
 import { centsToDecimalString } from '../../shared/src/fiscal-math.js';
 
@@ -31,6 +34,8 @@ import { centsToDecimalString } from '../../shared/src/fiscal-math.js';
  * ---------------------------------------------------------------------------------------------- */
 
 export interface SimulatedOrderItem { listingId: string | null; variationId: string | null; sku: string | null; title: string; quantity: number; unitPriceCents: number }
+/** Quem pagou o quê. O que faltar aqui é deduzido: desconto do vendedor, frete do comprador, sem tarifa nem juros. */
+export type SimulatedOrderAmounts = { [K in keyof MarketplaceOrderAmounts]?: NonNullable<MarketplaceOrderAmounts[K]> };
 export interface SimulatedOrder {
   id: string;
   status: 'aberto' | 'concluido' | 'cancelado';
@@ -41,6 +46,9 @@ export interface SimulatedOrder {
   shippingCents: number;
   discountCents: number;
   totalCents: number;
+  amounts: SimulatedOrderAmounts;
+  /** O que a loja NÃO informa neste pedido: o campo não sai na resposta. */
+  unsaid: readonly OrderAmountField[];
   createdAt: Date;
   updatedAt: Date;
   paidAt: Date | null;
@@ -57,6 +65,8 @@ export interface SimulatedOrderInput {
   items?: Array<Partial<SimulatedOrderItem> & Pick<SimulatedOrderItem, 'title' | 'quantity' | 'unitPriceCents'>>;
   shippingCents?: number;
   discountCents?: number;
+  amounts?: SimulatedOrderAmounts;
+  unsaid?: readonly OrderAmountField[];
   currency?: string;
 }
 export interface SimulatedListing { id: string; variationId?: string | null; sku: string | null; gtin: string | null; title?: string; priceCents: number; quantity: number }
@@ -105,6 +115,8 @@ export interface SimulatorRenderContext {
   money(cents: number): unknown;
   /** Centavos em texto ("199.90"). */
   decimal(cents: number): string;
+  /** Os valores do pedido como esta loja os informa; `null` = não informa (o dialeto deixa o campo de fora, como a loja faria). */
+  amounts(order: SimulatedOrder): MarketplaceOrderAmounts & Pick<MarketplaceOrder, 'shippingCents' | 'discountCents'>;
   /** Só para o teste de resposta estragada: troca o total do pedido. */
   total(order: SimulatedOrder): unknown;
 }
@@ -128,15 +140,35 @@ function jsonBody(rawBody: Buffer): Record<string, unknown> {
 }
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
 
+const buyerShippingOf = (order: SimulatedOrder): number => order.amounts.buyerShippingCents ?? order.shippingCents - (order.amounts.sellerShippingCents ?? 0) - (order.amounts.storeShippingCents ?? 0);
+
+function amountsOf(order: SimulatedOrder): MarketplaceOrderAmounts & Pick<MarketplaceOrder, 'shippingCents' | 'discountCents'> {
+  const { amounts, discountCents, shippingCents } = order;
+  const storeDiscountCents = amounts.storeDiscountCents ?? (amounts.sellerDiscountCents === undefined ? 0 : discountCents - amounts.sellerDiscountCents);
+  const { feeCents = 0, feePaidBy = 'vendedor', buyerInterestCents = 0 } = amounts;
+  const all = {
+    shippingCents, discountCents, sellerDiscountCents: amounts.sellerDiscountCents ?? discountCents - storeDiscountCents, storeDiscountCents,
+    buyerShippingCents: buyerShippingOf(order), sellerShippingCents: amounts.sellerShippingCents ?? 0, storeShippingCents: amounts.storeShippingCents ?? 0, feeCents, feePaidBy, buyerInterestCents,
+    buyerPaidCents: amounts.buyerPaidCents ?? order.totalCents + buyerInterestCents + (feePaidBy === 'comprador' ? feeCents : 0),
+  };
+  return { ...all, ...Object.fromEntries(order.unsaid.map((field) => [field, null])) };
+}
+
 function renderOrder(order: SimulatedOrder, context: SimulatorRenderContext): unknown {
   const { address } = order.buyer;
+  const said = context.amounts(order);
+  const money = (cents: number | null) => (cents === null ? undefined : context.money(cents));
   return {
     id: order.id, situacao: order.status, pagamento: order.paymentStatus, envio: order.shippingStatus, moeda: order.currency,
     itens: order.items.map((item) => ({
       anuncio: item.listingId, variacao: item.variationId, sku: item.sku, titulo: item.title, quantidade: `${item.quantity}.00`,
       preco: context.money(item.unitPriceCents), total: context.money(item.unitPriceCents * item.quantity),
     })),
-    frete: context.money(order.shippingCents), desconto: context.money(order.discountCents), total: context.total(order),
+    frete: money(said.shippingCents), desconto: money(said.discountCents), total: context.total(order),
+    quem_pagou: {
+      desconto_vendedor: money(said.sellerDiscountCents), desconto_loja: money(said.storeDiscountCents), frete_comprador: money(said.buyerShippingCents), frete_vendedor: money(said.sellerShippingCents),
+      frete_loja: money(said.storeShippingCents), tarifa: money(said.feeCents), tarifa_paga_por: said.feePaidBy ?? undefined, juros_comprador: money(said.buyerInterestCents), total_pago: money(said.buyerPaidCents),
+    },
     criado_em: order.createdAt.toISOString(), alterado_em: order.updatedAt.toISOString(), pago_em: order.paidAt?.toISOString() ?? null, cancelado_em: order.cancelledAt?.toISOString() ?? null,
     comprador: {
       id: order.buyer.id, nome: order.buyer.name, documento: order.buyer.document, email: order.buyer.email, telefone: order.buyer.phone, nascimento: order.buyer.birthDate,
@@ -302,13 +334,14 @@ export class SimulatedStore {
   /* --- pedidos, anúncios e repasses --- */
 
   addOrder(input: SimulatedOrderInput = {}): SimulatedOrder {
+    if (input.items?.some((item) => !Number.isSafeInteger(item.quantity) || item.quantity < 1)) throw new Error('o simulador só vende em quantidade inteira');
     this.sequence += 1;
     const id = String(this.sequence);
     const at = this.now();
     const order: SimulatedOrder = {
       id, status: 'aberto', paymentStatus: 'pendente', shippingStatus: 'pendente', currency: input.currency ?? 'BRL',
       items: (input.items ?? [{ sku: 'SKU-SINTETICO', title: 'Produto SINTETICO', quantity: 1, unitPriceCents: 4_990 }]).map((item) => ({ listingId: null, variationId: null, sku: null, ...item })),
-      shippingCents: input.shippingCents ?? 1_500, discountCents: input.discountCents ?? 0, totalCents: 0,
+      shippingCents: input.shippingCents ?? 1_500, discountCents: input.discountCents ?? 0, totalCents: 0, amounts: input.amounts ?? {}, unsaid: input.unsaid ?? [],
       createdAt: at, updatedAt: at, paidAt: null, cancelledAt: null, tracking: null, revision: 0,
       buyer: {
         id: `comprador-${id}`, name: `Comprador ${id} SINTETICO`, document: '52998224725', email: `comprador${id}@sintetico.test`, phone: '+5511900000000', birthDate: '1990-01-31',
@@ -329,7 +362,7 @@ export class SimulatedStore {
     return this.touch(this.order(id), { paymentStatus: 'pago', paidAt: this.now() });
   }
 
-  change(id: string, change: Partial<Pick<SimulatedOrder, 'items' | 'shippingCents' | 'discountCents' | 'currency' | 'shippingStatus'>>): SimulatedOrder {
+  change(id: string, change: Partial<Pick<SimulatedOrder, 'items' | 'shippingCents' | 'discountCents' | 'amounts' | 'unsaid' | 'currency' | 'shippingStatus'>>): SimulatedOrder {
     return this.touch(this.order(id), change);
   }
 
@@ -495,13 +528,13 @@ export class SimulatedStore {
       const text = centsToDecimalString(cents);
       return this.traits.formato_do_dinheiro === 'texto_decimal' ? text : Number(text);
     };
-    return { store: this.id, money, decimal: centsToDecimalString, total: (order) => (this.corrupted ? this.corrupted.value : money(order.totalCents)) };
+    return { store: this.id, money, decimal: centsToDecimalString, amounts: amountsOf, total: (order) => (this.corrupted ? this.corrupted.value : money(order.totalCents)) };
   }
 
   private touch(order: SimulatedOrder, change: Partial<SimulatedOrder> = {}): SimulatedOrder {
     this.revision += 1;
     const next = { ...order, ...change, updatedAt: this.now(), revision: this.revision };
-    next.totalCents = next.items.reduce((sum, item) => sum + item.quantity * item.unitPriceCents, 0) + next.shippingCents - next.discountCents;
+    next.totalCents = next.items.reduce((sum, item) => sum + item.quantity * item.unitPriceCents, 0) + buyerShippingOf(next) - next.discountCents;
     this.orders.set(next.id, next);
     return next;
   }

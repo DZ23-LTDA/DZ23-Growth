@@ -33,7 +33,10 @@ import { PosSalesReportPanel } from "@/features/pos/PosSalesReportPanel";
 import { useAccess } from "@/features/access/useAccess";
 import { reservationsService } from "@/services/reservations.service";
 import { useReservationsStore } from "@/stores/reservationsStore";
-import { diasDepoisLocal, hojeLocal } from "@/lib/date-br";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { addDaysIso } from "@/features/sales/sales-form.schema";
+import { useBusinessDayField } from "@/hooks/useBusinessDay";
+import { inRange } from "./history-range";
 import { downloadCsv as downloadCsvFile } from "@/lib/csv";
 
 const fmt = (n: number) => `R$ ${n.toFixed(2)}`;
@@ -506,16 +509,6 @@ function ReturnsPanel({ sales }: { sales: Sale[] }) {
   );
 }
 
-function todayStr() {
-  return hojeLocal();
-}
-function inRange(iso: string, from: string, to: string) {
-  const t = new Date(iso).getTime();
-  const f = new Date(`${from}T00:00:00`).getTime();
-  const e = new Date(`${to}T23:59:59`).getTime();
-  return t >= f && t <= e;
-}
-
 /** F2-FIX5: CSV do PDV pelo mesmo util do sistema (; BOM e proteção contra fórmula). */
 function downloadCsv(name: string, rows: (string | number)[][]) {
   const [header = [], ...body] = rows;
@@ -528,9 +521,12 @@ function downloadCsv(name: string, rows: (string | number)[][]) {
 function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) {
   const reservationsById = useReservationsStore((s) => s.reservations);
   const reservations = useMemo(() => Object.values(reservationsById), [reservationsById]);
-  const today = todayStr();
-  const [from, setFrom] = useState(diasDepoisLocal(-7));
-  const [to, setTo] = useState(today);
+  // FUSO-TELAS: "até" segue o dia da empresa até a pessoa escolher; "de" é 7 dias antes dele.
+  const toField = useBusinessDayField();
+  const { day, value: to, set: setTo } = toField;
+  const [fromChosen, setFromChosen] = useState<string | null>(null);
+  const from = fromChosen ?? (day.today === "" ? "" : addDaysIso(day.today, -7));
+  const setFrom = setFromChosen;
   const [operator, setOperator] = useState("");
   const [saleId, setSaleId] = useState("");
   const [action, setAction] = useState<string>("all");
@@ -539,13 +535,13 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
 
   const filtered = useMemo(() => {
     return audit.filter((e) => {
-      if (!inRange(e.createdAt, from, to)) return false;
+      if (!inRange(e.createdAt, from, to, day.timeZone)) return false;
       if (operator && !e.operator.toLowerCase().includes(operator.toLowerCase())) return false;
       if (saleId && !(e.reference ?? "").includes(saleId)) return false;
       if (action !== "all" && e.action !== action) return false;
       return true;
     });
-  }, [audit, from, to, operator, saleId, action]);
+  }, [audit, from, to, day.timeZone, operator, saleId, action]);
 
   const exportCsv = () => {
     const rows: (string | number)[][] = [
@@ -584,6 +580,7 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
               </Select>
             </div>
           </div>
+          <BusinessDayNotice day={day} className="mt-2" />
         </CardContent>
       </Card>
 
@@ -668,7 +665,7 @@ function HistoryPanel({ sales, audit }: { sales: Sale[]; audit: AuditEntry[] }) 
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sales.filter((s) => inRange(s.createdAt, from, to)).map((s) => (
+              {sales.filter((s) => inRange(s.createdAt, from, to, day.timeZone)).map((s) => (
                 <TableRow key={s.id}>
                   <TableCell>{dt(s.createdAt)}</TableCell>
                   <TableCell className="font-mono text-xs">{s.id}</TableCell>

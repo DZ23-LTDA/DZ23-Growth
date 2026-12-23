@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { AppointmentService, InMemoryAppointmentRepository } from '../../api/src/appointments/index.js';
-import { InMemoryStockLedgerRepository, InventoryLedgerError, StockLedgerService, saoPauloToday } from '../../api/src/inventory/ledger/index.js';
+import { InMemoryStockLedgerRepository, InventoryLedgerError, StockLedgerService } from '../../api/src/inventory/ledger/index.js';
 import {
   SERVICE_ORDER_LABOR_OVERLAP_CONSTRAINT,
   SERVICE_ORDER_RESERVATION_OWNER,
@@ -19,6 +19,7 @@ import {
   inMemoryServiceOrderBackend,
 } from '../../api/src/service-orders/index.js';
 import { resolveUnitPrice } from '../../api/src/pricing/resolve-price.js';
+import { businessToday } from '../../shared/src/business-date.js';
 import { MemoryServiceOrderStorage, serviceOrderContext } from './service-order-sintetico.js';
 
 import type { Appointment } from '../../api/src/appointments/index.js';
@@ -173,7 +174,7 @@ export type ExecucaoMemoria = ReturnType<typeof createExecucaoMemoria>;
 export function createExecucaoMemoria(scope: InventoryScope, options: { start?: string } = {}) {
   const clock = { at: new Date(options.start ?? '2026-12-14T13:00:00.000Z'), now() { return new Date(this.at.getTime()); } };
   const ledgerRepository = new InMemoryStockLedgerRepository();
-  const today = () => saoPauloToday(() => clock.now());
+  const today = () => businessToday(clock.now());
   const ledger = new StockLedgerService<unknown>(ledgerRepository, { today });
   const reservations = new MemoryReservations(ledgerRepository);
   const appointmentsRepository = new InMemoryAppointmentRepository();

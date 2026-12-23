@@ -55,6 +55,7 @@ import {
   ALL_TENANTS_OUTBOX_SCOPE,
   FunctionOmnichannelOutboxLeaseStore,
   OMNICHANNEL_OUTBOX_MAX_ATTEMPTS,
+  OMNICHANNEL_OUTBOX_MAX_LANES,
   OmnichannelOutboxWorker,
 } from '../omnichannel/index.js';
 
@@ -79,6 +80,8 @@ export type OmnichannelWorkerSettings = {
   healthHost: string;
   intervalMs: number;
   batchSize: number;
+  /** F7-B1: envios ao mesmo tempo. Cada empresa ocupa no máximo uma faixa. */
+  lanes: number;
   leaseMs: number;
   once: boolean;
   apiInternalUrl: string | undefined;
@@ -123,6 +126,7 @@ const settingsSchema = z.object({
   OMNICHANNEL_WORKER_HEALTH_HOST: z.string().trim().min(1).default('127.0.0.1'),
   OMNICHANNEL_WORKER_INTERVAL_MS: integer(5_000, 100, 3_600_000),
   OMNICHANNEL_WORKER_BATCH_SIZE: integer(25, 1, 100),
+  OMNICHANNEL_WORKER_LANES: integer(3, 1, OMNICHANNEL_OUTBOX_MAX_LANES),
   OMNICHANNEL_WORKER_LEASE_MS: integer(30_000, 300, 600_000),
   OMNICHANNEL_API_INTERNAL_URL: z.string().trim().url().refine((value) => /^https?:\/\//u.test(value)).optional(),
   OMNICHANNEL_WORKER_SERVICE_TOKEN: z.string().trim().refine((value) => !isUnsafeInternalServiceToken(value)).optional(),
@@ -176,6 +180,7 @@ export function readOmnichannelWorkerSettings(source: NodeJS.ProcessEnv): Omnich
     healthHost: env.OMNICHANNEL_WORKER_HEALTH_HOST,
     intervalMs: env.OMNICHANNEL_WORKER_INTERVAL_MS,
     batchSize: env.OMNICHANNEL_WORKER_BATCH_SIZE,
+    lanes: env.OMNICHANNEL_WORKER_LANES,
     leaseMs: env.OMNICHANNEL_WORKER_LEASE_MS,
     once: env.OUTBOX_WORKER_ONCE,
     apiInternalUrl: env.OMNICHANNEL_OUTBOX_DISPATCH_MODE === 'api' ? undefined : env.OMNICHANNEL_API_INTERNAL_URL?.replace(/\/+$/u, ''),
@@ -293,6 +298,7 @@ export async function startOmnichannelOutboxWorker(deps: {
     workerId: `dz23-worker-omnichannel-${process.pid}`,
     leaseMs: settings.leaseMs,
     batchSize: settings.batchSize,
+    lanes: settings.lanes,
     maxAttempts: OMNICHANNEL_OUTBOX_MAX_ATTEMPTS,
     logger: { info: (data, message) => logger.info(data, message), warn: (data, message) => logger.warn(data, message) },
     now,

@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { businessDateOf, DEFAULT_BUSINESS_TIME_ZONE, isBusinessTimeZone } from '../../../../shared/src/business-date.js';
 import { centsOf, iso, queryRows, textOrNull } from '../purchase-db.js';
 
+import type { NoteAmountDue } from '../../../../shared/src/acquisition-reform.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { PurchaseScope } from '../purchases.types.js';
 import type { InMemoryReceivedDocuments } from '../xml-entry/received-document.reader.js';
@@ -32,8 +33,10 @@ export interface PayableNote {
   manifestationStatus: string;
   emitterCnpj: string;
   emitterName: string | null;
-  /** Total da nota (vNF) em centavos. */
+  /** Total da nota (vNF) em centavos. Na nota de 2027 em diante ele NÃO tem CBS nem IBS: a conta usa `amountDue`. */
   totalCents: number | null;
+  /** FIX-CUSTO-2027: o valor devido lido do XML na captura (`fiscal_received_documents.amount_due_*`); ausente ou null = não lido. */
+  amountDue?: NoteAmountDue | null;
   /** Data da emissão no fuso do estabelecimento (AAAA-MM-DD). */
   issuedOn: string | null;
   payableDocumentId: string | null;
@@ -96,6 +99,12 @@ function issuedOnOf(issuedAt: unknown, timeZone: unknown): string | null {
   return businessDateOf(instant, isBusinessTimeZone(timeZone) ? timeZone : DEFAULT_BUSINESS_TIME_ZONE);
 }
 
+/** FIX-CUSTO-2027: o valor devido gravado na captura do XML (`vnf` não tem valor próprio: vale o total da nota). */
+export function amountDueOf(source: unknown, cents: unknown): NoteAmountDue | null {
+  if (source === 'vnf') return { source: 'vnf', cents: null };
+  return source === 'vnftot' || source === 'calculado' ? { source, cents: centsOf(cents) } : null;
+}
+
 function lastPurchaseOf(row: Record<string, unknown>): LastPurchase | null {
   if (row.last_purchase_receipt_id === null || row.last_purchase_receipt_id === undefined) return null;
   return { costCents: centsOf(row.last_purchase_cost_cents), at: iso(row.last_purchase_at), receiptId: String(row.last_purchase_receipt_id) };
@@ -107,7 +116,8 @@ export class PostgresPayableNoteStore implements PayableNoteStore<DatabaseTransa
     if (!UUID.test(id) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return null;
     const rows = await queryRows(tx, sql`
       SELECT r.id::text AS id, r.access_key, r.model, r.environment, r.provider_status, r.manifestation_status, r.issuer_cnpj, r.issuer_name,
-             r.total_cents::text AS total_cents, r.issued_at, r.payable_document_id::text AS payable_document_id, e.time_zone
+             r.total_cents::text AS total_cents, r.issued_at, r.payable_document_id::text AS payable_document_id, e.time_zone,
+             r.amount_due_source, r.amount_due_cents::text AS amount_due_cents
         FROM public.fiscal_received_documents AS r
         LEFT JOIN public.company_establishments AS e ON e.tenant_id = r.tenant_key AND e.company_id = r.company_key AND e.id = r.establishment_id
        WHERE r.tenant_id = ${scope.tenantId}::uuid AND r.company_id = ${scope.companyId}::uuid AND r.id = ${id}::uuid
@@ -118,7 +128,7 @@ export class PostgresPayableNoteStore implements PayableNoteStore<DatabaseTransa
       id: String(row.id), accessKey: String(row.access_key), model: String(row.model), environment: String(row.environment), status: String(row.provider_status),
       manifestationStatus: String(row.manifestation_status), emitterCnpj: String(row.issuer_cnpj), emitterName: textOrNull(row.issuer_name),
       totalCents: row.total_cents === null || row.total_cents === undefined ? null : centsOf(row.total_cents), issuedOn: issuedOnOf(row.issued_at, row.time_zone),
-      payableDocumentId: textOrNull(row.payable_document_id),
+      payableDocumentId: textOrNull(row.payable_document_id), amountDue: amountDueOf(row.amount_due_source, row.amount_due_cents),
     };
   }
 

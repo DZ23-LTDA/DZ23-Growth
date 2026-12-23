@@ -498,6 +498,8 @@ describeWithDatabase('F5-C3: entrada por XML no PostgreSQL (duas conexões de dz
       }
       await admin.query("DELETE FROM public.purchase_xml_entries WHERE kind <> 'importacao_produtos'");
       await admin.query('DELETE FROM public.purchase_supplier_product_links');
+      // FIX-CUSTO-2027: os impostos da linha apontam para a linha do recebimento.
+      await admin.query('DELETE FROM public.purchase_receipt_line_reform_taxes');
       await admin.query("DELETE FROM public.purchase_receipt_divergences AS d USING public.purchase_receipts AS r WHERE d.receipt_id = r.id AND r.source = 'xml'");
       await admin.query("DELETE FROM public.purchase_receipt_lines AS l USING public.purchase_receipts AS r WHERE l.receipt_id = r.id AND r.source = 'xml'");
       await admin.query("DELETE FROM public.purchase_receipts WHERE source = 'xml'");

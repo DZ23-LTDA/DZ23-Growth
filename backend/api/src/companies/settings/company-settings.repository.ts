@@ -68,7 +68,10 @@ export class CompanySettingsRepository implements CompanySettingsRepositoryContr
   constructor(private readonly database: DatabaseService) {}
 
   async get(input: CompanySettingsLookup): Promise<CompanySettings | undefined> {
-    return this.scoped(input, (client, transaction) => this.findWithTimeZone(client, transaction, input));
+    // JUNCAO-W6: empresa que nunca gravou configurações não tem linha aqui, mas TEM fuso (mora em `companies`). Sem ele a tela não sabe
+    // que dia é hoje: não sugere a data da venda nem carrega o Início.
+    return this.scoped(input, async (client, transaction) => await this.findWithTimeZone(client, transaction, input)
+      ?? { tenantId: input.tenantId, companyId: input.companyId, businessTimezone: await readCompanyTimeZone(transaction, input) });
   }
 
   /** F3-FUSO: as configurações com o fuso de negócio (`public.companies.timezone`). */

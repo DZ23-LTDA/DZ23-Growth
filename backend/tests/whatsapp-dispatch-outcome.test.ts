@@ -14,13 +14,18 @@ vi.mock('../api/src/ai/sofia/channels/sofia-channel.adapters.js', async (importO
 
 const { buildTestApp } = await import('./helpers/app.js');
 const { cobrancaComPlanoPara } = await import('./helpers/entitlements.js');
+const { clienteEscreveuNoApp, evolutionJaExistia } = await import('./helpers/cliente-escreveu.js');
 const { classifyDispatchFailure } = await import('../api/src/omnichannel/index.js');
+const { WhatsAppChannelSelection } = await import('../api/src/omnichannel/channel-selection.js');
 const { whatsAppDispatchOutcome, whatsAppSendExceptionOutcome } = await import('../api/src/plugins/public-inbox.js');
 const { isWhatsAppSendNotStarted, sendWhatsAppForScope } = await import('../api/src/routes/whatsapp/whatsapp-outbound.handlers.js');
 
 const scope = { tenantId: 'tenant-d8d-wa', companyId: 'company-d8d-wa' };
 // F0-G (DEC-65): sem licença válida nada sai; estes testes do D8d partem de empresa com licença.
-const licensed = { billing: { licenses: { validateLicense: async () => ({ allowed: true }) } } };
+const licensed = { billing: { licenses: { validateLicense: async () => ({ allowed: true }) } },
+  // F7-B1: a instância Evolution já existia, e a empresa não conectou a Meta.
+  whatsappChannels: new WhatsAppChannelSelection({ evolutionPolicy: 'existentes', isExistingEvolution: async () => true, isMetaConnected: async () => false }),
+  integrationConnections: { resolveRuntimeCredentialSet: async () => undefined } };
 
 afterEach(() => { vi.restoreAllMocks(); adapterSend.mockReset(); });
 
@@ -74,6 +79,7 @@ describe('whatsAppSendExceptionOutcome (exceção de sendWhatsAppForScope)', () 
     const context = await buildTestApp({}, { billing: cobrancaComPlanoPara('business', [scope]) });
     try {
       await context.app.ready();
+      evolutionJaExistia(context.app);
       vi.spyOn(context.app.evolutionTenantInstances, 'observeState').mockResolvedValue({ exists: true, connected: true, state: 'open', instance: { instanceName: 'inst' } } as never);
       vi.spyOn(context.app.sofiaOrchestrator, 'resolveRouteForScope').mockResolvedValue(undefined as never);
       adapterSend.mockImplementation(() => { throw new Error('quebrou depois de chamar o provedor'); });
@@ -103,6 +109,8 @@ describe('whatsAppSendExceptionOutcome (exceção de sendWhatsAppForScope)', () 
     const context = await buildTestApp();
     try {
       await context.app.ready();
+      clienteEscreveuNoApp(context.app);
+      evolutionJaExistia(context.app);
       vi.spyOn(context.app.evolutionTenantInstances, 'observeState').mockResolvedValue({ exists: true, connected: true, state: 'open', instance: { instanceName: 'inst' } } as never);
       vi.spyOn(context.app.sofiaOrchestrator, 'resolveRouteForScope').mockResolvedValue(undefined as never);
       const app = context.app;

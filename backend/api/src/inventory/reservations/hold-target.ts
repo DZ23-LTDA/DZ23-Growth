@@ -43,7 +43,8 @@ export async function resolveHoldTargets<Tx>(
   tx: Tx,
   scope: InventoryScope,
   targets: readonly HoldTarget[],
-  options: { today: string; refuseExpired: boolean },
+  /** Dia de negócio da empresa: lote vencido nele é recusado. Sem ele (bloqueio): lote vencido também se bloqueia. */
+  options: { refuseExpiredOn?: string } = {},
 ): Promise<ResolvedHoldTarget[]> {
   const products = await repository.loadProducts(tx, scope, targets.map((target) => target.productId));
   const locations = await repository.loadLocations(tx, scope, targets.map((target) => target.locationId));
@@ -59,7 +60,7 @@ export async function resolveHoldTargets<Tx>(
       lot = lots.get(target.lotId) ?? null;
       if (!lot || lot.productId !== target.productId) throw new InventoryLedgerError('INVENTORY_LOT_NOT_FOUND', undefined, { lotId: target.lotId });
       if (!product.tracksLots) throw new InventoryLedgerError('INVENTORY_LOT_NOT_TRACKED', undefined, { productId: target.productId });
-      if (options.refuseExpired && isExpired(lot.expiresOn, options.today)) {
+      if (options.refuseExpiredOn !== undefined && isExpired(lot.expiresOn, options.refuseExpiredOn)) {
         throw new InventoryLedgerError('INVENTORY_LOT_EXPIRED', 'O lote está vencido e não pode ser reservado para venda nem ordem de serviço. Escolha outro lote.',
           { productId: target.productId, locationId: target.locationId, lotId: target.lotId });
       }

@@ -6,8 +6,8 @@
  *   - e-mail: conexão da EMPRESA (`resend`/`smtp` em `integration_connections`, credencial cifrada); no
  *     simulador, a API compatível com a Resend do `mensagens-simulador`;
  *   - SMS: provedor da PLATAFORMA (K1 recomendou a Zenvia; doc pública da API v2), `SMS_PROVIDER`;
- *   - WhatsApp: conexão `meta_whatsapp` da empresa, só com MODELO APROVADO (fora da janela de 24 h a Meta
- *     recusa texto livre). A Evolution (não oficial, sem modelos) não é usada pela régua.
+ *   - WhatsApp: sai pela fila única do atendimento (F7-B7), pela conexão `meta_whatsapp` da empresa, só com MODELO
+ *     APROVADO. A régua não tem canal próprio de WhatsApp. A Evolution (não oficial, sem modelos) não é usada.
  *
  * O erro do canal diz se a mensagem pode ter saído (`kind`):
  *   - `not_attempted`: nada chegou ao provedor (configuração, contato inválido, conexão recusada);
@@ -70,13 +70,14 @@ export const DUNNING_SKIP_REASONS = [
   'sem_contato',
   'canal_sem_provedor',
   'whatsapp_sem_modelo_aprovado',
+  'whatsapp_sem_consentimento',
   'cobranca_pausada',
   'regua_desligada',
 ] as const;
 export type DunningSkipReason = (typeof DUNNING_SKIP_REASONS)[number];
 
-/** O que o roteador de canais devolve: o canal pronto, ou o motivo de não mandar. */
-export type ChannelResolution = { channel: MessageChannel } | { skip: DunningSkipReason };
+/** O que o roteador de canais devolve: o canal pronto, a fila única do atendimento (WhatsApp, F7-B7) ou o motivo de não mandar. */
+export type ChannelResolution = { channel: MessageChannel } | { queue: true; provider: 'meta_whatsapp' } | { skip: DunningSkipReason };
 
 export interface DunningChannelResolver {
   resolve(scope: FinanceScope, channel: DunningChannel): Promise<ChannelResolution>;

@@ -11,6 +11,7 @@ import {
   OmnichannelOutboxWorker,
 } from '../api/src/omnichannel/index.js';
 import { readOmnichannelWorkerSettings, startOmnichannelOutboxWorker } from '../api/src/scheduler/omnichannel-outbox.runtime.js';
+import { clienteEscreveu, clienteEscreveuNoApp } from './helpers/cliente-escreveu.js';
 
 import type { ChannelOutboxLease, InMemoryOmnichannelRepository as Repo, OmnichannelOutboxLeaseStore } from '../api/src/omnichannel/index.js';
 
@@ -223,7 +224,7 @@ describe('item 3: pausa com backoff em erro de configuração (F0-D8d)', () => {
 async function inboxFixture() {
   const inbox = new InMemoryInboxRepository();
   inbox.queues.push({ ...scope, id: 'queue-d8d', name: 'QA', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
-  const repository = new InMemoryOmnichannelRepository(inbox);
+  const repository = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
   const service = new InboxService(inbox, () => new Date('2026-11-30T10:00:00Z'), repository);
   const conversation = await service.create({
     ...scope, actorId: 'qa', queueId: 'queue-d8d', customerName: 'Contato controlado', channel: 'web_chat',
@@ -296,6 +297,7 @@ describe('item 6: provedor não registrado não vira incerto (F0-D8d)', () => {
       await context.app.ready();
       const app = context.app;
       const repo = app.omnichannelDispatch.repository as Repo;
+      clienteEscreveuNoApp(app);
       const queue = await app.inbox.createQueue({ ...scope, actorId: 'qa', name: 'Fila d8d', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
       const conversation = await app.inbox.create({ ...scope, actorId: 'qa', queueId: queue.id, customerName: 'Contato', channel: 'web_chat', providerConversationId: 'd8d-prov@example.invalid', recipient: { externalId: 'd8d-prov@example.invalid' } });
       const message = await app.inbox.addMessage({ ...scope, actorId: 'qa', conversationId: conversation.id, body: 'sem provedor', direction: 'outbound', idempotencyKey: 'd8d-provider-000001' });
@@ -333,7 +335,7 @@ describe('item 8: correlated:false registrado no worker interno (F0-D8d)', () =>
     const sentinel = 'SENTINELA-CONTEUDO-7f3a9c';
     const inbox = new InMemoryInboxRepository();
     inbox.queues.push({ ...scope, id: 'queue-log', name: 'QA', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
-    const repository = new InMemoryOmnichannelRepository(inbox);
+    const repository = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
     const service = new InboxService(inbox, () => new Date('2026-11-30T10:00:00Z'), repository);
     const conversation = await service.create({
       ...scope, actorId: 'qa', queueId: 'queue-log', customerName: `Cliente ${sentinel}`, channel: 'web_chat',

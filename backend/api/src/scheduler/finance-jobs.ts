@@ -17,10 +17,11 @@ import { pixAutomaticoFinanceJob } from '../payments/mandates/mandate-charges.jo
 import { batchRecheckFinanceJob } from '../payments/batches/batch-recheck.job.js';
 import { ddaSyncFinanceJob } from '../banking/dda/dda-sync.job.js';
 import { reguaCobrancaFinanceJob } from '../dunning/dunning.job.js';
+import { dunningConsentDeadlineFinanceJob, dunningQueueFinanceJob } from '../dunning/whatsapp-queue.job.js';
 
 import type { FinanceJob } from './finance-worker.runtime.js';
 import { PRIVACY_JOBS } from './privacy-jobs.js';
 import { statementPdfExpiryFinanceJob } from '../banking/statements/statement-pdf-expiry.job.js';
 
 export const FINANCE_JOBS: readonly FinanceJob[] = [openFinanceSyncFinanceJob, recurrencesFinanceJob, chargeCancelRetryFinanceJob, pixAutomaticoFinanceJob,
-  batchRecheckFinanceJob, ddaSyncFinanceJob, reguaCobrancaFinanceJob, paymentRecheckFinanceJob, statementPdfExpiryFinanceJob, ...PRIVACY_JOBS];
+  batchRecheckFinanceJob, ddaSyncFinanceJob, reguaCobrancaFinanceJob, dunningQueueFinanceJob, dunningConsentDeadlineFinanceJob, paymentRecheckFinanceJob, statementPdfExpiryFinanceJob, ...PRIVACY_JOBS];

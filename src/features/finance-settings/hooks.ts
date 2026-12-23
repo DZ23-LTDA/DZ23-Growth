@@ -14,7 +14,9 @@ import {
   getApprovalPolicies,
   getDunningPolicy,
   getLegacyReport,
+  getManualCollection,
   getSettings,
+  getWhatsappConsent,
   listBankAccountOptions,
   listCategories,
   listCostCenters,
@@ -63,6 +65,16 @@ export function useAccountOptions(enabled: boolean) {
 export function useDunningPolicy() {
   const companyId = useFinanceSettingsCompanyId();
   return useQuery({ queryKey: financeSettingsKeys.dunning(companyId), queryFn: getDunningPolicy, placeholderData: keepWithinCompany(companyId) });
+}
+
+export function useWhatsappConsent() {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: financeSettingsKeys.whatsappConsent(companyId), queryFn: getWhatsappConsent, placeholderData: keepWithinCompany(companyId) });
+}
+
+export function useManualCollection(enabled: boolean) {
+  const companyId = useFinanceSettingsCompanyId();
+  return useQuery({ queryKey: financeSettingsKeys.manualCollection(companyId), queryFn: getManualCollection, enabled, placeholderData: keepWithinCompany(companyId) });
 }
 
 export function useApprovalPolicies() {

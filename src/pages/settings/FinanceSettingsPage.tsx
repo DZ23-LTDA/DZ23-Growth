@@ -10,6 +10,7 @@ import { CostCentersPanel } from "@/features/finance-settings/CostCentersPanel";
 import { DefaultsPanel } from "@/features/finance-settings/DefaultsPanel";
 import { DunningPolicyEditor } from "@/features/finance-settings/DunningPolicyEditor";
 import { LegacyFinanceReport } from "@/features/finance-settings/LegacyFinanceReport";
+import { WhatsappConsentPanel } from "@/features/finance-settings/WhatsappConsentPanel";
 import { usePageTitle } from "@/hooks/usePageTitle";
 
 const TABS = [
@@ -50,7 +51,7 @@ export function FinanceSettingsPage() {
           <TabsContent value="categorias" className="mt-4"><CategoriesTree /></TabsContent>
           <TabsContent value="centros" className="mt-4"><CostCentersPanel /></TabsContent>
           <TabsContent value="padroes" className="mt-4"><DefaultsPanel /></TabsContent>
-          <TabsContent value="regua" className="mt-4"><DunningPolicyEditor /></TabsContent>
+          <TabsContent value="regua" className="mt-4 space-y-4"><WhatsappConsentPanel /><DunningPolicyEditor /></TabsContent>
           <TabsContent value="alcadas" className="mt-4"><ApprovalPoliciesEditor /></TabsContent>
           {can("settings", "edit") ? <TabsContent value="antigo" className="mt-4"><LegacyFinanceReport /></TabsContent> : null}
         </Tabs>

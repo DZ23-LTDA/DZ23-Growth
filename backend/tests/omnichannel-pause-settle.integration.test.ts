@@ -5,6 +5,7 @@ import { describeWithIntegrationDatabase } from './helpers/integration-database.
 
 import { withAuditTriggersDisabled } from './helpers/audit-fixture-cleanup.js';
 import { buildTestApp } from './helpers/app.js';
+import { clienteEscreveuNoBanco } from './helpers/cliente-escreveu.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository, FunctionOmnichannelOutboxLeaseStore } from '../api/src/omnichannel/index.js';
 
@@ -45,6 +46,7 @@ describeWithDatabase('liquidação de leases outbound esgotados durante a pausa,
       ...scope, queueId: queue.id, customerName: 'Contato controlado', channel: 'web_chat',
       providerConversationId: `pause-${label}-${run}@example.invalid`, recipient: { externalId: `pause-${label}-${run}@example.invalid` },
     });
+    await clienteEscreveuNoBanco(migrator, scope, conversation.id); // F7-B1: sem mensagem do cliente a política recusa.
     return (await service.addMessage({ ...scope, conversationId: conversation.id, body: `conteudo-${label}`, direction: 'outbound', idempotencyKey: `pause-settle-${label}-${run}` })).id;
   }
 

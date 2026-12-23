@@ -59,6 +59,9 @@ const salesReport = {
 const getSalesReport = vi.hoisted(() => vi.fn());
 vi.mock("@/features/sales-reports/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/features/sales-reports/api")>()), getSalesReport }));
 
+// FUSO-TELAS: a seção "Vendas" sugere o período no dia da EMPRESA e lê o fuso dela; a empresa do teste está em Brasília (só o arranjo).
+vi.mock("@/services/company-settings.service", () => ({ CompanySettingsApiClient: { get: async () => ({ tenantId: "tenant-sintetico", companyId: "empresa-1", businessTimezone: "America/Sao_Paulo" }) } }));
+
 let allowed: AccessResource[] = [];
 let modules: Record<string, boolean> = {};
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));

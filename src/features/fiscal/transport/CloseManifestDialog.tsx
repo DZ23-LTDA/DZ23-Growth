@@ -1,9 +1,11 @@
 import { useState } from "react";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { Input } from "@/components/ui/input";
 import { FiscalCodeField } from "@/features/catalog/FiscalCodeField";
 import { FieldError, NativeSelect } from "@/features/catalog/fields";
+import { useBusinessDayField } from "@/hooks/useBusinessDay";
 
 import type { FiscalDocument } from "../api";
 import { dateBr } from "../format";
@@ -12,7 +14,7 @@ import { previewClose, type ClosePreview, type Manifest, type MdfeEventResult } 
 import { EventDialog } from "./EventDialog";
 import { outcomeText, useEventFlow } from "./event-flow";
 import { useCloseMdfe } from "./hooks";
-import { ibgeOf, todayBr, UFS } from "./labels";
+import { ibgeOf, UFS } from "./labels";
 
 export interface CloseManifestDialogProps {
   open: boolean;
@@ -30,7 +32,9 @@ export interface CloseManifestDialogProps {
 export function CloseManifestDialog({ open, onOpenChange, document, manifest }: CloseManifestDialogProps) {
   const [uf, setUf] = useState(manifest?.endUf ?? "");
   const [city, setCity] = useState(manifest?.unloading.at(-1)?.cityIbge ?? "");
-  const [closedOn, setClosedOn] = useState(todayBr());
+  // FUSO-TELAS: a data do encerramento nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa escolher a dela.
+  const closedField = useBusinessDayField();
+  const closedOn = closedField.value;
   const [errors, setErrors] = useState<{ uf?: string; city?: string; closedOn?: string }>({});
   const close = useCloseMdfe(document.id);
   const cityIbge = ibgeOf(city);
@@ -87,8 +91,9 @@ export function CloseManifestDialog({ open, onOpenChange, document, manifest }: 
         </div>
         <div className="space-y-1">
           <Field label="Data do encerramento">
-            <Input type="date" value={closedOn} onChange={(event) => setClosedOn(event.target.value)} aria-invalid={errors.closedOn ? true : undefined} />
+            <Input type="date" value={closedOn} onChange={(event) => closedField.set(event.target.value)} aria-invalid={errors.closedOn ? true : undefined} />
           </Field>
+          <BusinessDayNotice day={closedField.day} />
           <FieldError id="erro-data-encerramento" message={errors.closedOn} />
         </div>
         <div className="sm:col-span-2">

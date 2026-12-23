@@ -39,6 +39,11 @@ export type SofiaChannelOutboundMessage = {
    * equivalente. A garantia de envio único vem do estado incerto da fila.
    */
   idempotencyKey?: string;
+  /** F7-B1: modelo aprovado (só na Meta); `parameterNames` quando as variáveis são por nome. */
+  template?: { name: string; language: string; params: string[]; parameterNames: string[] | null };
+  /** F7-B1 (R-F7-01): `empresa` = só a conexão da empresa de `scope`; a credencial do ambiente nunca serve. */
+  credentials?: 'empresa';
+  scope?: { tenantId: string; companyId: string };
 };
 
 export type SofiaChannelDeliveryResult = {

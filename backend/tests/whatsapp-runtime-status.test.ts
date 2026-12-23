@@ -223,7 +223,7 @@ describe('WhatsApp runtime status API', () => {
     }
   });
 
-  it('rejects Meta Sofia activation from a tenant company context', async () => {
+  it('R-F7-01: activates Sofia on the company own Meta connection', async () => {
     const phoneNumberId = 'phone-company-activation';
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
@@ -253,11 +253,11 @@ describe('WhatsApp runtime status API', () => {
         headers: { authorization },
       });
 
-      expect(response.statusCode).toBe(403);
-      expect(response.json()).toMatchObject({ error: { code: 'META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT' } });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toMatchObject({ data: { phoneNumberId, active: true } });
       await expect(context.sofiaOrchestrator.resolveRouteForScope(
         'meta_whatsapp', phoneNumberId, 'tenant_1', 'company-1',
-      )).resolves.toBeUndefined();
+      )).resolves.toMatchObject({ tenantId: 'tenant_1', companyId: 'company-1', status: 'active' });
       expect(response.body).not.toContain('meta-activation-access-token');
       expect(response.body).not.toContain('meta-activation-app-secret');
     } finally {
@@ -265,7 +265,7 @@ describe('WhatsApp runtime status API', () => {
     }
   });
 
-  it('rejects Meta Sofia activation before inspecting tenant configuration', async () => {
+  it('R-F7-01: refuses Meta Sofia activation while the company has no Meta connection', async () => {
     const context = await buildTestApp();
     try {
       const response = await context.app.inject({
@@ -273,14 +273,14 @@ describe('WhatsApp runtime status API', () => {
         url: '/api/whatsapp/meta/activate',
         headers: { authorization: `Bearer ${await token({ sub: 'platform_owner-1', role: 'platform_owner', allowedRoles: ['platform_owner'], isPlatformActor: true })}` },
       });
-      expect(response.statusCode, response.body).toBe(403);
-      expect(response.json()).toMatchObject({ error: { code: 'META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT' } });
+      expect(response.statusCode, response.body).toBe(409);
+      expect(response.json()).toMatchObject({ error: { code: 'WHATSAPP_CONNECTION_REQUIRED' } });
     } finally {
       await context.close();
     }
   });
 
-  it('rejects deleting a tenant Meta connection', async () => {
+  it('R-F7-01: deletes the company own Meta connection and archives its Sofia route', async () => {
     const phoneNumberId = 'phone-company-delete';
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
@@ -303,10 +303,10 @@ describe('WhatsApp runtime status API', () => {
       const authorization = `Bearer ${await token({ sub: 'platform_owner-1', role: 'platform_owner', allowedRoles: ['platform_owner'], isPlatformActor: true })}`;
       const response = await context.app.inject({ method: 'DELETE', url: '/api/whatsapp/meta/connection', headers: { authorization } });
 
-      expect(response.statusCode, response.body).toBe(403);
-      expect(response.json()).toMatchObject({ error: { code: 'META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT' } });
-      await expect(context.app.integrationConnections.resolveRuntimeCredentialSet(scope, 'meta_whatsapp')).resolves.toBeDefined();
-      await expect(context.sofiaOrchestrator.resolveRouteForScope('meta_whatsapp', phoneNumberId, scope.tenantId, scope.companyId)).resolves.toBeDefined();
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toMatchObject({ data: { providerId: 'meta_whatsapp', deleted: true } });
+      await expect(context.app.integrationConnections.resolveRuntimeCredentialSet(scope, 'meta_whatsapp')).resolves.toBeUndefined();
+      await expect(context.sofiaOrchestrator.resolveRouteForScope('meta_whatsapp', phoneNumberId, scope.tenantId, scope.companyId)).resolves.toBeUndefined();
       expect(response.body).not.toContain('meta-delete-access-token');
     } finally {
       await context.close();

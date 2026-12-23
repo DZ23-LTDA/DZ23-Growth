@@ -1,5 +1,6 @@
 import { createHash, hkdfSync, randomUUID } from 'node:crypto';
 
+import { InboxError } from '../inbox/inbox.types.js';
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday, localTimeOf, zonedInstant } from '../../../shared/src/business-date.js';
 import { businessTimeZoneOf } from '../companies/business-time-zone.js';
@@ -28,6 +29,7 @@ import type {
   PartyDunningPrefs,
 } from './dunning.repository.js';
 import type { DunningTemplateKey, DunningTemplateVars } from './templates.js';
+import type { DunningWhatsappQueue } from './whatsapp-queue.js';
 
 /**
  * F3-E7: régua de cobrança por e-mail, SMS e WhatsApp.
@@ -56,6 +58,9 @@ import type { DunningTemplateKey, DunningTemplateVars } from './templates.js';
  * O provedor é chamado FORA da transação (tx1 reserva o despacho; tx2 grava o resultado). Despacho parado
  * em 'enviando' há 10 min (processo caiu) vira 'incerta'. O corpo enviado NÃO é guardado: só o SHA-256.
  * Trilha `dunning.*` na transação de cada mudança.
+ *
+ * F7-B7 (R-F7-47): o WhatsApp não tem provedor aqui. A reserva do dia e a mensagem na fila do atendimento são a mesma transação; o
+ * despacho fica 'enviando' enquanto espera (sem prazo de 10 min: quem sabe do resultado é a fila), e `settle` traz o resultado.
  *
  * F3-FIX5:
  *   - logo ANTES de chamar o provedor (depois da reserva e da montagem do texto), uma transação curta relê o
@@ -140,11 +145,11 @@ export function nextWindowStart(now: Date, window: DunningWindow, timeZone: stri
 }
 
 /** A abertura da janela no dia seguinte (ou no próximo dia permitido). */
-function nextDayWindowStart(now: Date, window: DunningWindow, timeZone: string): Date {
+export function nextDayWindowStart(now: Date, window: DunningWindow, timeZone: string): Date {
   return nextWindowStart(zonedInstant(addDays(localParts(now, timeZone).date, 1), 0, timeZone), window, timeZone);
 }
 
-function formatDateBr(date: string): string {
+export function formatDateBr(date: string): string {
   const [year, month, day] = date.split('-');
   return `${day}/${month}/${year}`;
 }
@@ -223,6 +228,10 @@ export interface DunningServiceDeps<Tx = unknown> {
   /** Raiz pública do app (APP_PUBLIC_URL). */
   publicBaseUrl: string;
   systemAudit: DunningSystemAudit;
+  /** F7-A3: a política de mensagens (consentimento, saída e modelo). `null` = pode; senão, o motivo de pular só o WhatsApp. */
+  whatsappPolicy: (tx: Tx, scope: FinanceScope, message: { partyId: string; phone: string; template: { name: string; language: string; params: readonly string[] } }) => Promise<DunningSkipReason | null>;
+  /** F7-B7: a fila única. Sem ela, o WhatsApp é pulado (as rotas não enviam). */
+  whatsappQueue?: DunningWhatsappQueue<Tx>;
   now?: () => Date;
   newId?: () => string;
   /** F3-FIX5: falha inesperada de um grupo vira aviso com código (sem telefone, e-mail, nome ou texto). */
@@ -247,7 +256,8 @@ export interface DunningMessageView {
   templateKey: DunningTemplateKey;
 }
 
-export type DunningSendReport = { sent: number; skipped: number; failed: number };
+/** `queued`: mensagens de WhatsApp postas na fila agora (ainda não enviadas). */
+export type DunningSendReport = { sent: number; queued: number; skipped: number; failed: number };
 
 function messageView(row: DunningMessageRecord): DunningMessageView {
   return {
@@ -266,7 +276,14 @@ const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').diges
  * Serviço
  * ---------------------------------------------------------------------------------------------- */
 
-type Outcome = { sent: number; skipped: number; failed: number };
+type Outcome = DunningSendReport;
+/** Recusa da fila ou da política (4xx). Falha interna não entra: sobe, e a mensagem fica como estava. */
+const queueRefusal = (error: unknown): string | null => (error instanceof InboxError && error.statusCode < 500 && /^[A-Z0-9_]{2,80}$/u.test(error.code) ? error.code : null);
+const QUEUE_SKIPS: Readonly<Record<string, DunningSkipReason>> = {
+  MESSAGING_OPTED_OUT: 'cliente_optou_por_nao_receber', MESSAGING_CONSENT_REQUIRED: 'whatsapp_sem_consentimento', MESSAGING_TEMPLATE_NOT_APPROVED: 'whatsapp_sem_modelo_aprovado',
+};
+/** Recusa que encerra a mensagem com motivo; as outras são falha. */
+export const queueSkipReason = (code: string): DunningSkipReason | null => (Object.hasOwn(QUEUE_SKIPS, code) ? QUEUE_SKIPS[code]! : null);
 
 export class DunningService<Tx = unknown> {
   private readonly clock: () => Date;
@@ -331,12 +348,13 @@ export class DunningService<Tx = unknown> {
   /* --- enviar --------------------------------------------------------------------------------- */
 
   async send(scope: FinanceScope, now: Date): Promise<DunningSendReport> {
-    const report: Outcome = { sent: 0, skipped: 0, failed: 0 };
+    const report: Outcome = { sent: 0, queued: 0, skipped: 0, failed: 0 };
     const nowIso = now.toISOString();
     const { policy, due, timeZone } = await this.tx(scope, async (tx) => {
       const current = await this.policyFor(tx, scope);
       const zone = await businessTimeZoneOf(this.repository, tx, scope);
       await this.expireStale(tx, scope, current, now, zone);
+      await this.deps.whatsappQueue?.settle(tx, scope, now);
       return { policy: current, due: await this.repository.dueMessages(tx, scope, nowIso, SEND_BATCH), timeZone: zone };
     });
     if (due.length === 0) return report;
@@ -364,6 +382,7 @@ export class DunningService<Tx = unknown> {
       try {
         const outcome = await this.dispatchGroup(scope, policy, messages, resolutions.get(messages[0]!.channel)!, now, timeZone);
         report.sent += outcome.sent;
+        report.queued += outcome.queued;
         report.skipped += outcome.skipped;
         report.failed += outcome.failed;
       } catch (error) {
@@ -405,12 +424,14 @@ export class DunningService<Tx = unknown> {
   /** Um cliente, um canal: confere tudo, reserva o dia, chama o provedor fora da transação e grava o resultado. */
   private async dispatchGroup(scope: FinanceScope, policy: DunningPolicyRecord, messages: DunningMessageRecord[], resolution: ChannelResolution, now: Date,
     timeZone: string): Promise<Outcome> {
-    const outcome: Outcome = { sent: 0, skipped: 0, failed: 0 };
+    let outcome: Outcome = { sent: 0, queued: 0, skipped: 0, failed: 0 };
+    let queueing: DunningMessageRecord[] = [];
     const partyId = messages[0]!.partyId;
     const channelKind = messages[0]!.channel;
     // F3-FUSO: o dia do despacho (um por cliente, canal e dia) é o dia da empresa.
     const today = businessToday(now, timeZone);
     const prepared = await this.tx(scope, async (tx) => {
+      queueing = [];
       const states = new Map((await this.repository.installmentStates(tx, scope, messages.map((row) => row.installmentId))).map((state) => [state.installmentId, state]));
       const cancelled: DunningMessageRecord[] = [];
       const paused: DunningMessageRecord[] = [];
@@ -436,13 +457,21 @@ export class DunningService<Tx = unknown> {
       if (contact.prefs?.optedOut) return skip('cliente_optou_por_nao_receber');
       if (contact.prefs?.channels && !contact.prefs.channels.includes(channelKind)) return skip('canal_nao_permitido');
       if ('skip' in resolution) return skip(resolution.skip);
+      const queue = 'queue' in resolution ? this.deps.whatsappQueue : undefined;
+      if ('queue' in resolution && !queue) return skip('canal_sem_provedor');
+      const provider = 'queue' in resolution ? resolution.provider : resolution.channel.provider;
       const to = channelKind === 'email' ? normalizeEmail(contact.email) : normalizeBrazilPhone(contact.phone);
       if (!to) return skip('sem_contato');
       if (channelKind === 'whatsapp' && !policy.whatsappTemplateName) return skip('whatsapp_sem_modelo_aprovado');
+      const content = await this.compose(tx, scope, policy, contact, channelKind, valid, today);
+      // F7-A3: antes de reservar o dia. Quem não pode receber por WhatsApp segue pelos outros canais do passo.
+      const refused = await this.whatsappRefusal(tx, scope, partyId, to, policy, content);
+      if (refused) return skip(refused);
 
       const dispatchId = this.newId();
+      const inboxMessageId = queue ? this.newId() : undefined;
       const reserved = await this.repository.reserveDispatch(tx, scope, { id: dispatchId, partyId, channel: channelKind, localDate: today,
-        provider: resolution.channel.provider, attemptedAt: now.toISOString(), createdBy: DUNNING_SYSTEM_ACTOR });
+        provider, attemptedAt: now.toISOString(), createdBy: DUNNING_SYSTEM_ACTOR, ...(inboxMessageId ? { inboxMessageId } : {}) });
       if (reserved === 'taken') {
         // Já houve mensagem (ou dúvida) hoje para este cliente neste canal: só amanhã.
         await this.repository.updateMessages(tx, scope, validMessages.map((row) => row.id), ['agendada', 'falhou'],
@@ -450,15 +479,28 @@ export class DunningService<Tx = unknown> {
         return null;
       }
       await this.repository.updateMessages(tx, scope, validMessages.map((row) => row.id), ['agendada', 'falhou'],
-        { status: 'agendada', dispatchId, provider: resolution.channel.provider, updatedBy: DUNNING_SYSTEM_ACTOR });
-      const content = await this.compose(tx, scope, policy, contact, channelKind, valid, today);
+        { status: 'agendada', dispatchId, provider, updatedBy: DUNNING_SYSTEM_ACTOR });
+      if (!('channel' in resolution)) {
+        queueing = validMessages;
+        await queue!.enqueue(tx, scope, { dispatchId, inboxMessageId: inboxMessageId!, partyId, partyName: contact.name, phone: to, body: content.body, at: now,
+          template: { name: content.templateName!, language: policy.whatsappTemplateLanguage, params: content.templateParams! } });
+        outcome.queued += validMessages.length;
+        return null;
+      }
       return { dispatchId, to, content, channel: resolution.channel, ids: validMessages.map((row) => row.id), installmentIds: valid.map((item) => item.state.installmentId),
         messages: validMessages };
+    }).catch(async (error: unknown) => {
+      const code = queueing.length > 0 ? queueRefusal(error) : null;
+      if (!code) throw error;
+      // A transação voltou inteira: o dia continua livre e nada ficou na conversa.
+      outcome = { sent: 0, queued: 0, skipped: 0, failed: 0 };
+      await this.tx(scope, (tx) => this.refusedByQueue(tx, scope, queueing, code, nextDayWindowStart(now, policy, timeZone), outcome));
+      return null;
     });
     if (!prepared) return outcome;
 
     // F3-FIX5: releitura logo antes do provedor (saída, canais do cliente, pausa e pagamento da parcela).
-    const blocked = await this.tx(scope, (tx) => this.recheckBeforeSend(tx, scope, prepared, channelKind, outcome));
+    const blocked = await this.tx(scope, (tx) => this.recheckBeforeSend(tx, scope, prepared, channelKind, outcome, policy));
     if (blocked) return outcome;
 
     let providerMessageId: string | null = null;
@@ -501,12 +543,25 @@ export class DunningService<Tx = unknown> {
     return outcome;
   }
 
+  /** F7-B7: a fila recusou antes de gravar. Com motivo da política → pulada; outro motivo → falhou, e tenta no dia seguinte. */
+  private async refusedByQueue(tx: Tx, scope: FinanceScope, messages: readonly DunningMessageRecord[], code: string, tomorrow: Date, outcome: Outcome): Promise<void> {
+    const reason = queueSkipReason(code);
+    if (reason) {
+      outcome.skipped += await this.markSkipped(tx, scope, messages, reason);
+      return;
+    }
+    outcome.failed += await this.repository.updateMessages(tx, scope, messages.map((row) => row.id), ['agendada', 'falhou'],
+      { status: 'falhou', errorCode: code, incrementAttempts: true, scheduledFor: tomorrow.toISOString(), updatedBy: DUNNING_SYSTEM_ACTOR });
+    await this.deps.systemAudit(scope, { action: 'dunning.message.failed', resource: 'fin_dunning_messages', recordId: messages[0]!.id, actorKind: 'system', actorId: DUNNING_SYSTEM_ACTOR,
+      summary: `Régua: a fila recusou o whatsapp (${code})`, after: { channel: 'whatsapp', errorCode: code, outcome: 'rejected', maxAttempts: DUNNING_MAX_ATTEMPTS } }, tx);
+  }
+
   /**
    * F3-FIX5: relê, na hora, o que pode ter mudado depois da reserva. Mudou algo → o despacho vira 'falhou' (o dia
    * não fica gasto), nada sai, e cada mensagem vai para o estado certo; devolve `true`.
    */
-  private async recheckBeforeSend(tx: Tx, scope: FinanceScope, prepared: { dispatchId: string; messages: DunningMessageRecord[] }, channel: DunningChannel,
-    outcome: Outcome): Promise<boolean> {
+  private async recheckBeforeSend(tx: Tx, scope: FinanceScope, prepared: { dispatchId: string; messages: DunningMessageRecord[]; to: string; content: { templateName?: string; templateParams?: string[] } }, channel: DunningChannel,
+    outcome: Outcome, policy: DunningPolicyRecord): Promise<boolean> {
     const partyId = prepared.messages[0]!.partyId;
     const contact = (await this.repository.partyContacts(tx, scope, [partyId]))[0];
     const states = new Map((await this.repository.installmentStates(tx, scope, prepared.messages.map((row) => row.installmentId))).map((state) => [state.installmentId, state]));
@@ -521,7 +576,8 @@ export class DunningService<Tx = unknown> {
     }
     const partyReason: DunningSkipReason | null = !contact ? 'sem_contato'
       : contact.prefs?.optedOut ? 'cliente_optou_por_nao_receber'
-        : contact.prefs?.channels && !contact.prefs.channels.includes(channel) ? 'canal_nao_permitido' : null;
+        : contact.prefs?.channels && !contact.prefs.channels.includes(channel) ? 'canal_nao_permitido'
+          : await this.whatsappRefusal(tx, scope, partyId, prepared.to, policy, prepared.content);
     if (!partyReason && cancelled.length === 0 && paused.length === 0) return false;
 
     await this.repository.finishDispatch(tx, scope, prepared.dispatchId, { status: 'falhou', errorCode: DUNNING_CANCELLED_BEFORE_SEND, updatedBy: DUNNING_SYSTEM_ACTOR });
@@ -540,6 +596,13 @@ export class DunningService<Tx = unknown> {
       after: { channel, dispatchId: prepared.dispatchId, reason: partyReason ?? (cancelled.length > 0 ? 'parcela_encerrada' : 'cobranca_pausada'),
         cancelled: cancelled.length, paused: paused.length } }, tx);
     return true;
+  }
+
+  /** F7-A3: só o WhatsApp manda modelo; nos outros canais não há o que perguntar. */
+  private async whatsappRefusal(tx: Tx, scope: FinanceScope, partyId: string, phone: string, policy: DunningPolicyRecord,
+    content: { templateName?: string; templateParams?: string[] }): Promise<DunningSkipReason | null> {
+    if (!content.templateName) return null;
+    return this.deps.whatsappPolicy(tx, scope, { partyId, phone, template: { name: content.templateName, language: policy.whatsappTemplateLanguage, params: content.templateParams ?? [] } });
   }
 
   /** Monta o texto do canal; grava o hash do token de saída (e-mail e SMS). Nada do texto sai daqui para log. */

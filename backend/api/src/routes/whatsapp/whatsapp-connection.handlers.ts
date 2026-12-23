@@ -3,6 +3,7 @@ import {
   EvolutionClientRequestError,
 } from '../../whatsapp/evolution-instance.client.js';
 import { successResponse } from '../../core/responses.js';
+import { channelError } from '../../omnichannel/channel-selection.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -29,6 +30,7 @@ export async function handleConnectEvolutionInstance(
   app: FastifyInstance,
 ): Promise<SuccessResponse<EvolutionConnectResult>> {
   const scope = await requireEvolutionScope(request, app);
+
   // D18/D6b: conectar um número novo ocupa a cota de números de WhatsApp. Hoje
   // a arquitetura tem uma instância Evolution por empresa; reconectar a mesma
   // instância não ocupa vaga nova.
@@ -41,6 +43,8 @@ export async function handleConnectEvolutionInstance(
       current: 0,
     });
   }
+  // F7-B1 (R-F7-38): só a instância que já existia reconecta; número novo entra pela Meta.
+  await app.whatsappChannels.assertEvolutionAllowed(scope);
   const result = await app.evolutionTenantInstances.connect(scope);
   logEvolutionLifecycle(request, scope, 'connect', result.instance.lifecycleStatus, result.state);
   return successResponse({
@@ -94,28 +98,68 @@ export async function handleActivateEvolutionInstance(
   return successResponse(result, request.id);
 }
 
+/** F7-B1 (R-F7-01): liga a Sofia no número da conexão da própria empresa. O número de suporte da DZ23 e o de outra empresa, não. */
 export async function handleActivateMetaSofia(
   request: FastifyRequest,
-  _app: FastifyInstance,
-): Promise<never> {
-  requireWhatsAppManagementScope(request);
-  throw new EvolutionRouteError(
-    'META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT',
-    'The official Meta WhatsApp number is managed exclusively by DZ23 Support.',
-    403,
-  );
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ phoneNumberId: string; active: true }>> {
+  const scope = requireWhatsAppManagementScope(request);
+  await app.billing.features.requireFeature({
+    tenantId: scope.tenantId,
+    companyId: scope.companyId,
+    featureKey: 'sofia.ai',
+    actorId: scope.actorId,
+    ...(request.actor?.role ? { actorRole: request.actor.role } : {}),
+    requestId: request.id,
+  });
+  const phoneNumberId = await connectedMetaNumber(app, scope);
+  if (!phoneNumberId) throw channelError('WHATSAPP_CONNECTION_REQUIRED');
+  await assertMetaNumberFree(app, scope, phoneNumberId);
+  await app.sofiaOrchestrator.saveManagedRoute(metaRoute(scope, phoneNumberId, 'active'));
+  logMetaLifecycle(request, scope, 'activate');
+  return successResponse({ phoneNumberId, active: true as const }, request.id);
 }
 
 export async function handleDeleteMetaConnection(
   request: FastifyRequest,
-  _app: FastifyInstance,
-): Promise<never> {
-  requireWhatsAppManagementScope(request);
-  throw new EvolutionRouteError(
-    'META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT',
-    'The official Meta WhatsApp number is managed exclusively by DZ23 Support.',
-    403,
-  );
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ providerId: 'meta_whatsapp'; deleted: true }>> {
+  const scope = requireWhatsAppManagementScope(request);
+  const phoneNumberId = await connectedMetaNumber(app, scope);
+  // A rota sai antes: sem credencial, uma rota ativa responderia por um número que a empresa já desligou.
+  if (phoneNumberId && await app.sofiaOrchestrator.resolveRouteForScope('meta_whatsapp', phoneNumberId, scope.tenantId, scope.companyId)) {
+    await app.sofiaOrchestrator.saveManagedRoute(metaRoute(scope, phoneNumberId, 'archived'));
+  }
+  await app.integrationConnections.disconnect(scope, 'meta_whatsapp');
+  logMetaLifecycle(request, scope, 'delete');
+  return successResponse({ providerId: 'meta_whatsapp' as const, deleted: true as const }, request.id);
+}
+
+async function connectedMetaNumber(app: FastifyInstance, scope: EvolutionTenantScope): Promise<string | undefined> {
+  return (await app.integrationConnections.resolveRuntimeCredentialSet(scope, 'meta_whatsapp'))?.credentials.phoneNumberId;
+}
+
+/** O número de suporte é da DZ23; o de outra empresa continua com ela. Vale ao salvar a credencial e ao ativar. */
+export async function assertMetaNumberFree(app: FastifyInstance, scope: { tenantId: string; companyId: string }, phoneNumberId: string): Promise<void> {
+  if (phoneNumberId === app.config.get('WHATSAPP_PHONE_NUMBER_ID')) {
+    throw new EvolutionRouteError('META_WHATSAPP_RESERVED_FOR_DZ23_SUPPORT', 'Este é o número de suporte da DZ23. Conecte o número da própria empresa.', 403);
+  }
+  const owner = await app.sofiaOrchestrator.resolveRoute('meta_whatsapp', phoneNumberId);
+  if (owner && (owner.tenantId !== scope.tenantId || owner.companyId !== scope.companyId)) {
+    throw new EvolutionRouteError('WHATSAPP_NUMBER_IN_USE', 'Este número já atende outra empresa no DZ23. Desligue-o lá antes de usar aqui.', 409);
+  }
+}
+
+function metaRoute(scope: EvolutionTenantScope, phoneNumberId: string, status: 'active' | 'archived') {
+  return {
+    provider: 'meta_whatsapp' as const, channelKey: phoneNumberId, displayName: 'WhatsApp oficial (Meta)', tenantId: scope.tenantId, companyId: scope.companyId,
+    // A mesma base de conhecimento da rota da Evolution: trocar de canal não faz a Sofia esquecer o que aprendeu.
+    project: 'dz23' as const, qdrantCollection: `dz23_${scope.tenantId}_${scope.companyId}`.replace(/[^a-zA-Z0-9_-]/gu, '_'), status,
+  };
+}
+
+function logMetaLifecycle(request: FastifyRequest, scope: EvolutionTenantScope, operation: 'activate' | 'delete'): void {
+  request.log.info({ event: 'meta_whatsapp_lifecycle', requestId: request.id, actorId: scope.actorId, tenantId: scope.tenantId, companyId: scope.companyId, operation });
 }
 
 export async function handleDeleteEvolutionInstance(

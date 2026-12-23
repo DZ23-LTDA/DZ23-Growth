@@ -202,6 +202,34 @@ export async function putDunningPolicy(policy: DunningPolicy): Promise<void> {
   await api.put("/api/finance/dunning-policy", policy, OPTIONS);
 }
 
+/** Autorização do cliente na cobrança por WhatsApp (F7). `deadline` e `daysLeft` só existem enquanto o prazo corre. */
+export interface WhatsappConsentSituation {
+  mode: "transicao" | "exigida";
+  deadline: string | null;
+  daysLeft: number | null;
+  customers: number;
+  withoutConsent: number;
+  template: { name: string; language: string; approved: boolean } | null;
+}
+
+/** Resposta sem a contagem é resposta quebrada, nunca "zero clientes". */
+export async function getWhatsappConsent(): Promise<WhatsappConsentSituation> {
+  const data = unwrap<WhatsappConsentSituation | undefined>(await api.get("/api/finance/dunning/whatsapp-consent", OPTIONS));
+  if (typeof data?.customers !== "number" || typeof data.withoutConsent !== "number") throw new Error("Resposta do servidor sem a contagem de clientes.");
+  return data;
+}
+
+export interface ManualCollection {
+  count: number;
+  items: Array<{ partyId: string; partyName: string; openCents: number; oldestDueDate: string }>;
+}
+
+export async function getManualCollection(): Promise<ManualCollection> {
+  const data = unwrap<ManualCollection | undefined>(await api.get("/api/finance/dunning/manual-collection", OPTIONS));
+  if (!Array.isArray(data?.items)) throw new Error("Resposta do servidor sem a lista de cobrar à mão.");
+  return data;
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Alçadas do pagamento em lote
  * ---------------------------------------------------------------------------------------------- */

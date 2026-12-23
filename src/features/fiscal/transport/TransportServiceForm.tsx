@@ -12,6 +12,10 @@ import { parseMoneyCents, parseQuantity } from "@/features/sales/sales-form.sche
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { normalizeFiscalCode } from "../../../../backend/shared/src/fiscal-codes";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
+
+import { dayForSave } from "../day";
 import { useFiscalEstablishments } from "../hooks";
 
 import {
@@ -26,7 +30,7 @@ import {
 } from "./api";
 import { useAuthorizedNfe, usePartyOptions, useSaveTransportService } from "./hooks";
 import {
-  CARGO_MEASURE, CARGO_UNIT_KG, KIND_LABEL, OS_SERVICE_LABEL, SERVICE_TYPE_LABEL, TAKER_LABEL, UFS, centsToInput, ibgeOf, invalidKeys, parseKeys, todayBr,
+  CARGO_MEASURE, CARGO_UNIT_KG, KIND_LABEL, OS_SERVICE_LABEL, SERVICE_TYPE_LABEL, TAKER_LABEL, UFS, centsToInput, ibgeOf, invalidKeys, parseKeys,
 } from "./labels";
 import { TransportProblemAlert } from "./shared";
 
@@ -67,12 +71,12 @@ interface Values {
 
 const partyOf = (service: TransportService, role: TransportPartyRole): string => service.parties.find((party) => party.role === role)?.partyId ?? "";
 
-function initialValues(service: TransportService | null | undefined, kind: TransportServiceKind): Values {
+function initialValues(service: TransportService | null | undefined, kind: TransportServiceKind, today: string): Values {
   if (!service) {
     return {
       establishmentId: "", kind, cfop: "", operationNature: "Prestação de serviço de transporte", serviceType: "normal", osService: "transporte_pessoas", serviceDescription: "",
       startUf: "", startCity: "", endUf: "", endCity: "", taker: "remetente", parties: {}, serviceValue: "", receivable: "", components: [], product: "", cargoValue: "", weight: "",
-      keys: "", deliveries: [{ recipientPartyId: "", value: "", keys: "" }], factDate: todayBr(),
+      keys: "", deliveries: [{ recipientPartyId: "", value: "", keys: "" }], factDate: today,
     ...(kind === "pessoas_valores" ? { taker: "outro" as const } : {}),
     };
   }
@@ -98,7 +102,10 @@ function initialValues(service: TransportService | null | undefined, kind: Trans
  * aparecem na prévia da emissão. A chave de idempotência é a mesma para o mesmo conteúdo (rede que caiu, clique duplo).
  */
 export function TransportServiceForm({ open, onOpenChange, service, defaultKind }: TransportServiceFormProps) {
-  const [values, setValues] = useState<Values>(() => initialValues(service, service?.kind ?? defaultKind));
+  // FUSO-TELAS: a data do fato nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa mudá-la (nunca em edição).
+  const day = useBusinessDay();
+  const [values, setValues] = useState<Values>(() => initialValues(service, service?.kind ?? defaultKind, day.today));
+  useSeedDays(day, setValues, ["factDate"], { enabled: !service });
   const [errors, setErrors] = useState<Errors>({});
   const [problem, setProblem] = useState<TransportErrorInfo | null>(null);
   const [keeper] = useState(() => createIdempotencyKeeper("prestacao-transporte"));
@@ -194,7 +201,7 @@ export function TransportServiceForm({ open, onOpenChange, service, defaultKind 
       cargo: isOs || quantity === null ? null : { valueCents: cargoValue ?? 0, predominantProduct: values.product.trim(), quantities: [{ unit: CARGO_UNIT_KG, type: CARGO_MEASURE, quantityDec: quantity }] },
       transportedKeys,
       ...(isSimplified ? { deliveries } : {}),
-      factDate: values.factDate,
+      factDate: service ? values.factDate : dayForSave(values.factDate, day),
     };
 
     busyRef.current = true;
@@ -439,6 +446,7 @@ export function TransportServiceForm({ open, onOpenChange, service, defaultKind 
             <Field label="Data do fato">
               <Input type="date" value={values.factDate} onChange={(event) => patch({ factDate: event.target.value })} />
             </Field>
+            {service ? null : <BusinessDayNotice day={day} />}
           </div>
 
           {problem ? <TransportProblemAlert info={problem} /> : null}

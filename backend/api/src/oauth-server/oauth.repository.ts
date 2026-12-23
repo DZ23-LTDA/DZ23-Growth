@@ -31,6 +31,8 @@ export interface OAuthGrantSummary {
 export interface OAuthFamily {
   readonly grant: OAuthGrantRecord;
   readonly client: OAuthClientRecord;
+  /** A pessoa da autorização ainda tem vínculo ativo com a conta e com a empresa? Lido na transação, na hora. */
+  personActive(): Promise<boolean>;
   code(codeHash: string): Promise<OAuthCodeRecord | undefined>;
   token(tokenHash: string): Promise<OAuthTokenRecord | undefined>;
   markCodeUsed(codeId: string, at: Date): Promise<void>;
@@ -48,8 +50,13 @@ export interface OAuthFamily {
 export interface OAuthRepository {
   findClient(scope: OAuthScope, clientId: string): Promise<OAuthClientRecord | undefined>;
   createClient(client: OAuthClientRecord, event: OAuthAuditEvent): Promise<void>;
-  /** Desativa e devolve as autorizações de pé, para o serviço derrubar uma a uma. `undefined` = não existe nesta empresa. */
-  disableClient(scope: OAuthScope, id: string, input: { at: Date; actorId: string; event: (client: OAuthClientRecord) => OAuthAuditEvent }): Promise<string[] | undefined>;
+  /**
+   * Desativa e derruba as autorizações de pé, tudo na mesma transação: se o processo cair no meio, nada mudou e a pessoa tenta
+   * de novo; nunca fica um aplicativo "desativado" com acesso valendo. `false` = não existe nesta empresa.
+   */
+  disableClient(scope: OAuthScope, id: string, input: {
+    at: Date; actorId: string; event: (client: OAuthClientRecord) => OAuthAuditEvent; revoke: (family: OAuthFamily) => Promise<void>;
+  }): Promise<boolean>;
   /** Grava o aplicativo (CIMD: cria ou atualiza), a autorização, o código e o evento. `false` = aplicativo desativado. */
   authorize(input: { client: OAuthClientRecord; grant: OAuthGrantRecord; code: OAuthCodeRecord; event: OAuthAuditEvent }): Promise<boolean>;
   findCode(codeHash: string): Promise<OAuthCodeRecord | undefined>;
@@ -86,14 +93,18 @@ export class PostgresOAuthRepository implements OAuthRepository {
     });
   }
 
-  disableClient(scope: OAuthScope, id: string, input: Parameters<OAuthRepository['disableClient']>[2]): Promise<string[] | undefined> {
+  disableClient(scope: OAuthScope, id: string, input: Parameters<OAuthRepository['disableClient']>[2]): Promise<boolean> {
     return this.database.withTenantScope(scope, async (tx) => {
       const row = await first(tx, sql`UPDATE public.oauth_clients SET disabled_at = COALESCE(disabled_at, ${iso(input.at)}::timestamptz), updated_at = ${iso(input.at)}, updated_by = ${input.actorId}
         WHERE ${inScope(scope)} AND id = ${id}::uuid RETURNING ${CLIENT}`);
-      if (!row) return undefined;
-      await insertEvent(tx, input.event(toClient(row)));
-      const grants = await rows(tx, sql`SELECT id::text AS id FROM public.oauth_grants WHERE ${inScope(scope)} AND client_ref = ${id}::uuid AND revoked_at IS NULL`);
-      return grants.map((grant) => String(grant.id));
+      if (!row) return false;
+      const client = toClient(row);
+      await insertEvent(tx, input.event(client));
+      // A linha do aplicativo já está travada: nenhuma autorização nova nasce. A troca ou renovação em andamento termina antes e cai aqui.
+      for (const grant of await rows(tx, sql`SELECT ${GRANT} FROM public.oauth_grants WHERE ${inScope(scope)} AND client_ref = ${id}::uuid AND revoked_at IS NULL ORDER BY id FOR UPDATE`)) {
+        await input.revoke(new PostgresFamily(tx, toGrant(grant), client));
+      }
+      return true;
     });
   }
 
@@ -161,6 +172,13 @@ class PostgresFamily implements OAuthFamily {
 
   private get tokens(): SQL {
     return sql`${inScope(this.grant)} AND family_id = ${this.grant.id}::uuid`;
+  }
+
+  /** A mesma regra do acesso: conta e empresa ativas. */
+  async personActive(): Promise<boolean> {
+    return (await first(this.tx, sql`SELECT 1 AS active FROM public.company_memberships AS company
+      JOIN public.tenant_memberships AS account ON account.tenant_id = company.tenant_id AND account.user_id = company.user_id AND account.status = 'active'
+      WHERE company.tenant_id = ${this.grant.tenantId} AND company.company_id = ${this.grant.companyId} AND company.user_id = ${this.grant.userId} AND company.status = 'active' LIMIT 1`)) !== undefined;
   }
 
   async code(codeHash: string): Promise<OAuthCodeRecord | undefined> {

@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { withAuditTriggersDisabled } from './helpers/audit-fixture-cleanup.js';
 import { buildTestApp } from './helpers/app.js';
+import { clienteEscreveuNoBanco } from './helpers/cliente-escreveu.js';
 import { DrizzleInboxRepository, InboxService } from '../api/src/inbox/index.js';
 import { DrizzleOmnichannelRepository } from '../api/src/omnichannel/index.js';
 
@@ -57,6 +58,8 @@ describeWithDatabase('PostgreSQL Inbox RLS and concurrency', () => {
       const conflictStatuses = conflicts.map((item) => item.status).sort();
       expect(conflictStatuses, conflicts.map((item) => item.status === 'rejected' ? String(item.reason) : 'fulfilled').join(' | ')).toEqual(['fulfilled', 'rejected']);
 
+      const customer = new Pool({ connectionString: migrationDatabaseUrl });
+      await clienteEscreveuNoBanco(customer, a, conversation.id).finally(() => customer.end()); // F7-B1
       const outbound = { ...a, conversationId: conversation.id, body: 'controlled outbound', direction: 'outbound' as const, idempotencyKey: `outbound-${randomUUID()}` };
       const outboundWrites = await Promise.all([service.addMessage(outbound), service.addMessage(outbound)]);
       expect(outboundWrites[1]!.id).toBe(outboundWrites[0]!.id);

@@ -13,6 +13,7 @@ import { addDays } from './manifestation-rules.js';
 import { RECEIVED_SUPPLIER_LIMIT } from './received.types.js';
 
 import type { SQL } from 'drizzle-orm';
+import type { NoteAmountDue } from '../../../../shared/src/acquisition-reform.js';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FiscalArchiveReceived, FiscalFileRow, FiscalReceivedArchivePort } from '../archive/archive.types.js';
 import type { FiscalReformTaxes } from '../issuance/fiscal-document.types.js';
@@ -50,6 +51,8 @@ export interface FiscalReceivedRepository<Tx = unknown> {
   markXmlDownloaded(tx: Tx, scope: ReceivedScope, id: string, at: string): Promise<void>;
   /** F4-SRV-TELAS (F): grava UMA vez o IBS/CBS lido do XML (`null` = lido, sem destaque); já lido não muda. */
   recordReformTaxes(tx: Tx, scope: ReceivedScope, id: string, taxes: FiscalReformTaxes | null, at: string): Promise<void>;
+  /** FIX-CUSTO-2027: grava UMA vez o valor devido lido do XML; já lido não muda (o gatilho do banco também recusa). */
+  recordAmountDue(tx: Tx, scope: ReceivedScope, id: string, due: NoteAmountDue): Promise<void>;
   /** F4-SRV-TELAS (F): soma por fornecedor no período, só de recebidas autorizadas com XML guardado. */
   supplierTotals(tx: Tx, scope: ReceivedScope, query: ReceivedSupplierTotalsQuery): Promise<ReceivedSupplierTotals>;
   /** Recebidos que o emissor já entrega completos e ainda sem XML guardado. */
@@ -103,13 +106,15 @@ type ReceivedDbRow = {
   issued_at: string | null; provider_status: string; payload_kind: string; manifestation_status: string; manifestation_deadline: string | null;
   xml_downloaded: boolean; payable_document_id: string | null; product_import_id: string | null; first_seen_at: string; last_seen_at: string; created_by: string;
   reform_ibs_cents: string | number | null; reform_cbs_cents: string | number | null; reform_read_at: string | null;
+  amount_due_source: string | null; amount_due_cents: string | number | null;
 };
 
 const RECEIVED_SELECT = sql`SELECT r.id::text AS id, r.tenant_id::text AS tenant_id, r.company_id::text AS company_id, r.establishment_id::text AS establishment_id,
   r.provider_id, r.environment, r.model, r.access_key, r.nsu, r.issuer_cnpj, r.issuer_name, r.recipient_cnpj, r.total_cents, ${iso('r.issued_at')} AS issued_at,
   r.provider_status, r.payload_kind, r.manifestation_status, r.manifestation_deadline::text AS manifestation_deadline, r.xml_downloaded,
   r.payable_document_id::text AS payable_document_id, p.id::text AS product_import_id, ${iso('r.first_seen_at')} AS first_seen_at,
-  ${iso('r.last_seen_at')} AS last_seen_at, r.created_by, r.reform_ibs_cents, r.reform_cbs_cents, ${iso('r.reform_read_at')} AS reform_read_at
+  ${iso('r.last_seen_at')} AS last_seen_at, r.created_by, r.reform_ibs_cents, r.reform_cbs_cents, ${iso('r.reform_read_at')} AS reform_read_at,
+  r.amount_due_source, r.amount_due_cents
   FROM public.fiscal_received_documents AS r
   LEFT JOIN public.fiscal_received_product_imports AS p ON p.tenant_id = r.tenant_key AND p.company_id = r.company_key AND p.access_key = r.access_key`;
 
@@ -134,7 +139,14 @@ function receivedFrom(row: ReceivedDbRow): ReceivedRow {
     reformReadAt: row.reform_read_at,
     reformRead: row.reform_ibs_cents === null || row.reform_cbs_cents === null ? null
       : { ibsCents: centsFromDb(row.reform_ibs_cents, 'recebidas.reform_ibs_cents'), cbsCents: centsFromDb(row.reform_cbs_cents, 'recebidas.reform_cbs_cents') },
+    amountDueRead: receivedAmountDueFrom(row.amount_due_source, row.amount_due_cents),
   };
+}
+
+/** FIX-CUSTO-2027: o valor devido gravado (`vnf` não tem valor próprio). */
+export function receivedAmountDueFrom(source: string | null, cents: string | number | null): NoteAmountDue | null {
+  if (source === 'vnf') return { source, cents: null };
+  return source === 'vnftot' || source === 'calculado' ? { source, cents: centsFromDb(cents, 'recebidas.amount_due_cents') } : null;
 }
 
 type CursorDbRow = {
@@ -278,6 +290,12 @@ export class PostgresFiscalReceivedRepository implements FiscalReceivedRepositor
     await this.rows(tx, sql`UPDATE public.fiscal_received_documents AS r SET reform_ibs_cents = ${taxes?.ibsCents ?? null},
         reform_cbs_cents = ${taxes?.cbsCents ?? null}, reform_read_at = ${at}::timestamptz, updated_at = ${at}::timestamptz
       WHERE ${receivedScope(scope)} AND r.id = ${id}::uuid AND r.reform_read_at IS NULL`);
+  }
+
+  async recordAmountDue(tx: DatabaseTransaction, scope: ReceivedScope, id: string, due: NoteAmountDue): Promise<void> {
+    if (!scoped(scope) || !UUID.test(id)) return;
+    await this.rows(tx, sql`UPDATE public.fiscal_received_documents AS r SET amount_due_source = ${due.source}, amount_due_cents = ${due.cents}
+      WHERE ${receivedScope(scope)} AND r.id = ${id}::uuid AND r.amount_due_source IS NULL`);
   }
 
   async supplierTotals(tx: DatabaseTransaction, scope: ReceivedScope, query: ReceivedSupplierTotalsQuery): Promise<ReceivedSupplierTotals> {
@@ -435,6 +453,6 @@ export function reformTaxesView(row: Pick<ReceivedRow, 'reformReadAt' | 'reformR
 
 /** O que a API mostra: sem o escopo nem o autor técnico; com o IBS/CBS lido do XML. */
 export function toReceivedView(row: ReceivedRow): ReceivedDocument {
-  const { tenantId: _tenant, companyId: _company, createdBy: _author, reformReadAt: _readAt, reformRead: _read, ...view } = row;
-  return { ...view, reformTaxes: reformTaxesView(row) };
+  const { tenantId: _tenant, companyId: _company, createdBy: _author, reformReadAt: _readAt, reformRead: _read, amountDueRead, ...view } = row;
+  return { ...view, reformTaxes: reformTaxesView(row), ...(amountDueRead && amountDueRead.source !== 'vnf' ? { amountDue: { ...amountDueRead } } : {}) };
 }

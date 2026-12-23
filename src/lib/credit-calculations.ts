@@ -1,4 +1,3 @@
-import { hojeLocal } from "./date-br";
 /**
  * Pure credit / loan calculation utilities. No I/O, no React.
  * All rates are decimal monthly (0.02 = 2% a.m.).
@@ -187,8 +186,9 @@ export function calculateRenegotiation(
   openInstallments: { value: number; daysLate: number }[],
   newRate: number,
   newTerms: number,
-  discountPct = 0,
-  firstDueDate = hojeLocal(),
+  discountPct: number,
+  /** 1º vencimento (AAAA-MM-DD): o dia da EMPRESA (`useBusinessDay`) ou o que a pessoa escolheu; nunca um padrão de Brasília. */
+  firstDueDate: string,
 ): AmortizationSchedule {
   const total = openInstallments.reduce((sum, p) => {
     const fees = calculateLateFees(p.value, p.daysLate);

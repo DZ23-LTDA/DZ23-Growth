@@ -3,8 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MESSAGES_SIMULATOR_CREDENTIALS, MessageChannelError, normalizeBrazilPhone, readDunningChannelsEnv } from '../api/src/dunning/channels/channel.port.js';
 import { ResendCompatibleEmailChannel } from '../api/src/dunning/channels/email.channel.js';
 import { dunningSmsHealthEntry, verifyZenviaStatusCallback, ZenviaSmsChannel } from '../api/src/dunning/channels/sms.channel.js';
-import { MetaWhatsAppTemplateChannel, verifyMetaStatusCallback } from '../api/src/dunning/channels/whatsapp.channel.js';
+import { verifyMetaStatusCallback } from '../api/src/dunning/channels/whatsapp.channel.js';
 import { createDunningChannelResolver } from '../api/src/dunning/dunning.job.js';
+import { MetaWhatsAppClient } from '../api/src/whatsapp/index.js';
 import { startMessagesSimulator, type MessagesSimulator } from '../scripts/simuladores/mensagens-simulador.js';
 
 /*
@@ -32,9 +33,12 @@ afterAll(async () => {
 const sms = (overrides: Partial<ConstructorParameters<typeof ZenviaSmsChannel>[0]> = {}) => new ZenviaSmsChannel({
   baseUrl: simulator.url, apiToken: MESSAGES_SIMULATOR_CREDENTIALS.smsApiToken, from: MESSAGES_SIMULATOR_CREDENTIALS.smsFrom, provider: 'simulador', ...overrides,
 });
-const whatsapp = (overrides: Partial<ConstructorParameters<typeof MetaWhatsAppTemplateChannel>[0]> = {}) => new MetaWhatsAppTemplateChannel({
+// F7-B7 (R-F7-47): a régua não tem canal próprio de WhatsApp. O contrato é o do cliente que a fila única usa.
+const whatsapp = () => new MetaWhatsAppClient({
   graphApiBaseUrl: simulator.url, accessToken: MESSAGES_SIMULATOR_CREDENTIALS.whatsappAccessToken, phoneNumberId: MESSAGES_SIMULATOR_CREDENTIALS.whatsappPhoneNumberId,
-  languageCode: 'pt_BR', provider: 'simulador', ...overrides,
+});
+const template = (name: string, params: string[] = []) => whatsapp().sendTemplateMessage({
+  to: '5511987654321', name, languageCode: 'pt_BR', ...(params.length > 0 ? { components: [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text })) }] } : {}),
 });
 
 describe('F3-E7: SMS (Zenvia v2) contra o simulador', () => {
@@ -80,7 +84,7 @@ describe('F3-E7: SMS (Zenvia v2) contra o simulador', () => {
 
 describe('F3-E7: WhatsApp (modelo aprovado, Meta Cloud API) contra o simulador', () => {
   it('envia o MODELO com os parâmetros do corpo e devolve o wamid', async () => {
-    const result = await whatsapp().send(SCOPE, { to: '5511987654321', body: 'texto para hash', templateName: 'cobranca_lembrete', templateParams: ['Maria', 'Padaria', 'R$ 10,00', '10/12/2026', '-'], idempotencyKey: KEY });
+    const result = await template('cobranca_lembrete', ['Maria', 'Padaria', 'R$ 10,00', '10/12/2026', '-']);
     const request = simulator.requests.at(-1)!;
     expect(request.path).toBe(`/v27.0/${MESSAGES_SIMULATOR_CREDENTIALS.whatsappPhoneNumberId}/messages`);
     expect(request.headers.authorization).toBe(`Bearer ${MESSAGES_SIMULATOR_CREDENTIALS.whatsappAccessToken}`);
@@ -90,11 +94,11 @@ describe('F3-E7: WhatsApp (modelo aprovado, Meta Cloud API) contra o simulador',
         { type: 'text', text: 'Maria' }, { type: 'text', text: 'Padaria' }, { type: 'text', text: 'R$ 10,00' }, { type: 'text', text: '10/12/2026' }, { type: 'text', text: '-' },
       ] }] },
     });
-    expect(result.providerMessageId).toMatch(/^wamid\./u);
+    expect(result.messageId).toMatch(/^wamid\./u);
   });
 
   it('retorno de entrega assinado (X-Hub-Signature-256): confere; corpo alterado ou segredo errado → recusado', async () => {
-    const { providerMessageId } = await whatsapp().send(SCOPE, { to: '5511987654321', body: 'x', templateName: 'cobranca_lembrete', templateParams: ['a'], idempotencyKey: KEY });
+    const { messageId: providerMessageId } = await template('cobranca_lembrete', ['a']);
     const callback = simulator.statusCallbacks.filter((item) => item.channel === 'whatsapp').at(-1)!;
     expect(callback.headers['x-hub-signature-256']).toMatch(/^sha256=[0-9a-f]{64}$/u);
     expect(verifyMetaStatusCallback(callback.body, callback.headers, MESSAGES_SIMULATOR_CREDENTIALS.whatsappAppSecret))
@@ -103,14 +107,10 @@ describe('F3-E7: WhatsApp (modelo aprovado, Meta Cloud API) contra o simulador',
     expect(() => verifyMetaStatusCallback(callback.body, callback.headers, 'outro-segredo-do-app-meta-000000001')).toThrow(/DUNNING_RECEIPT_INVALID/u);
   });
 
-  it('sem modelo → não tenta; modelo que a Meta não conhece → recusado; 500 → incerto', async () => {
-    await expect(whatsapp().send(SCOPE, { to: '5511987654321', body: 'x', idempotencyKey: KEY })).rejects.toMatchObject({ code: 'WHATSAPP_TEMPLATE_REQUIRED', kind: 'not_attempted' });
-    await expect(whatsapp().send(SCOPE, { to: '5511987654321', body: 'x', templateName: 'modelo_inexistente', templateParams: [], idempotencyKey: KEY }))
-      .rejects.toMatchObject({ code: 'WHATSAPP_PROVIDER_REJECTED', kind: 'rejected' });
+  it('modelo que a Meta não conhece → recusado (400); 500 → sem resposta certa, e a fila trata como incerto', async () => {
+    await expect(template('modelo_inexistente')).rejects.toMatchObject({ code: 'WHATSAPP_GRAPH_REQUEST_FAILED', statusCode: 400 });
     simulator.failNext(500);
-    await expect(whatsapp().send(SCOPE, { to: '5511987654321', body: 'x', templateName: 'cobranca_lembrete', templateParams: [], idempotencyKey: KEY }))
-      .rejects.toMatchObject({ kind: 'uncertain' });
-    await expect(whatsapp().healthCheck(SCOPE)).resolves.toMatchObject({ status: 'ok' });
+    await expect(template('cobranca_lembrete')).rejects.toMatchObject({ code: 'WHATSAPP_GRAPH_REQUEST_FAILED', statusCode: 502 });
   });
 });
 
@@ -158,7 +158,7 @@ describe('F3-E7: roteador de canais (ambiente + conexões da empresa)', () => {
     for (const channel of ['email', 'sms', 'whatsapp'] as const) await expect(resolver.resolve(SCOPE, channel)).resolves.toEqual({ skip: 'canal_sem_provedor' });
   });
 
-  it('conexões: resend antes de smtp; meta_whatsapp vira canal de modelo; credencial quebrada → pulado', async () => {
+  it('conexões: resend antes de smtp; meta_whatsapp vai para a fila única (R-F7-47); credencial quebrada → pulado', async () => {
     const asked: string[] = [];
     const connections = { resolveRuntimeCredentialSet: async (_scope: unknown, provider: string) => {
       asked.push(provider);
@@ -171,17 +171,18 @@ describe('F3-E7: roteador de canais (ambiente + conexões da empresa)', () => {
     expect('channel' in email && email.channel.provider).toBe('smtp');
     expect(asked.slice(0, 2)).toEqual(['resend', 'smtp']);
     const whatsapp = await resolver.resolve(SCOPE, 'whatsapp');
-    expect('channel' in whatsapp && whatsapp.channel.provider).toBe('meta_whatsapp');
+    expect(whatsapp).toEqual({ queue: true, provider: 'meta_whatsapp' });
     const broken = createDunningChannelResolver({ env: env(), connections: { resolveRuntimeCredentialSet: async () => ({ credentials: { accessToken: 'x' } }) } });
     await expect(broken.resolve(SCOPE, 'whatsapp')).resolves.toEqual({ skip: 'canal_sem_provedor' });
   });
 
-  it('modo simulador: os três canais apontam para o simulador local; Zenvia sem token → pulado (aguardando credencial)', async () => {
+  it('modo simulador: e-mail e SMS apontam para o simulador local, e o WhatsApp é pulado (a fila usaria a conexão de verdade, R-F7-47); Zenvia sem token → pulado (aguardando credencial)', async () => {
     const resolver = createDunningChannelResolver({ env: env({ SMS_PROVIDER: 'simulador', WHATSAPP_DUNNING_PROVIDER: 'simulador', DUNNING_EMAIL_PROVIDER: 'simulador', MESSAGES_SIMULATOR_URL: simulator.url }) });
-    for (const channel of ['email', 'sms', 'whatsapp'] as const) {
+    for (const channel of ['email', 'sms'] as const) {
       const resolution = await resolver.resolve(SCOPE, channel);
       expect('channel' in resolution && resolution.channel.provider, channel).toBe('simulador');
     }
+    await expect(resolver.resolve(SCOPE, 'whatsapp')).resolves.toEqual({ skip: 'canal_sem_provedor' });
     const zenvia = createDunningChannelResolver({ env: env({ SMS_PROVIDER: 'zenvia' }) });
     await expect(zenvia.resolve(SCOPE, 'sms')).resolves.toEqual({ skip: 'canal_sem_provedor' });
   });

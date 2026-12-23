@@ -7,6 +7,7 @@ import {
   InMemoryOmnichannelRepository,
   OmnichannelOutboxWorker,
 } from '../api/src/omnichannel/index.js';
+import { clienteEscreveu } from './helpers/cliente-escreveu.js';
 
 import type { ChannelOutboxLease, OmnichannelOutboxLeaseStore } from '../api/src/omnichannel/index.js';
 
@@ -130,7 +131,7 @@ describe('worker: liquidação de leases outbound esgotados durante a pausa (F0-
 async function outboundRow(label: string) {
   const inbox = new InMemoryInboxRepository();
   inbox.queues.push({ ...scope, id: 'queue-1', name: 'QA', routingMode: 'manual', maxConcurrentPerAgent: 5, timezone: 'UTC', active: true });
-  const repository = new InMemoryOmnichannelRepository(inbox);
+  const repository = clienteEscreveu(new InMemoryOmnichannelRepository(inbox));
   const service = new InboxService(inbox, () => new Date('2026-11-30T08:00:00Z'), repository);
   const conversation = await service.create({ ...scope, actorId: 'qa', queueId: 'queue-1', customerName: 'Contato', channel: 'web_chat', providerConversationId: `${label}@example.invalid`, recipient: { externalId: `${label}@example.invalid` } });
   const message = await service.addMessage({ ...scope, actorId: 'qa', conversationId: conversation.id, body: 'oi', direction: 'outbound', idempotencyKey: `pause-settle-${label}-0001` });

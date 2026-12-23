@@ -18,6 +18,7 @@ import { pixBcbHealthEntry } from './providers/pix-bcb.health.js';
 import { serasaHealthEntry } from './providers/serasa.health.js';
 import { stripeCardHealthEntry } from './providers/stripe-card.health.js';
 import { tefHealthEntry } from '../../pos/tef/tef.health.js';
+import { integrationsWorkerHealthEntry } from '../../scheduler/integrations-worker.runtime.js';
 import { operationsWorkerHealthEntry } from '../../scheduler/operations-jobs.js';
 import { reportsWorkerHealthEntry } from '../../scheduler/reports-jobs.js';
 
@@ -42,6 +43,8 @@ export const PROVIDER_HEALTH_FACTORIES: readonly ProviderHealthEntryFactory[] = 
   // F4-D5 (DEC-69): emissor fiscal principal e a reserva Focus (desligada por padrão).
   fiscalIssuerHealthEntry,
   focusReserveHealthEntry,
+  // F7-B5: rotinas do worker:integracoes (pedidos das lojas e limpeza das entregas de webhook).
+  integrationsWorkerHealthEntry,
   // F5-D4: maquininha (TEF) do caixa — "pronto, aguardando credencial" sem provedor (PEND-82); simulador só fora de produção.
   tefHealthEntry,
   // F5-B3: rotinas do worker de operações (alertas de validade, conferência do estoque, reconsulta da maquininha, limpeza de
