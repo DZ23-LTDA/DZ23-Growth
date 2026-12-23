@@ -211,8 +211,12 @@ describeWithDatabase('F7-B5: webhooks de saída no Postgres real', () => {
     const lowWater = async () => (await rows<{ at: string }>(A, 'SELECT low_water::text AS at FROM public.webhook_capture_state WHERE company_id = $1', [A.companyId]))[0]!.at;
     const elsewhere = new URL(appUrl!);
     elsewhere.pathname = '/postgres';
-    const [here, neighbour] = [new Client({ connectionString: appUrl }), new Client({ connectionString: elsewhere.href })];
-    await Promise.all([here.connect(), neighbour.connect()]);
+    const here = new Client({ connectionString: appUrl });
+    await here.connect();
+    // No CI a senha vem do PGPASSFILE, que vale por banco: a que abriu este serve para o vizinho.
+    if (here.password) elsewhere.password = here.password;
+    const neighbour = new Client({ connectionString: elsewhere.href });
+    await neighbour.connect().catch(async (error: unknown) => { await here.end(); throw error; });
     try {
       // As duas abertas antes da marca. A janela nasce um minuto atrás (a importação do destino): andar é passar daí.
       await Promise.all([here.query('BEGIN'), neighbour.query('BEGIN')]);
