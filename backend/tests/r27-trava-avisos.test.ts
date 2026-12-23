@@ -54,8 +54,10 @@ async function app(options: Record<string, unknown>) {
   };
 }
 
-/** Cada caso devolve os avisos da prévia, com o relógio da ROTA em `now` (o cálculo fica no mesmo instante nos dois casos). */
-const ROUTES: Record<string, (now: string) => Promise<string[]>> = {
+type Notice = { warnings: string[]; blocked?: true };
+
+/** Cada caso devolve a prévia (avisos e o sinal de que a trava vai recusar), com o relógio da ROTA em `now` (o cálculo fica no mesmo instante nos dois casos). */
+const ROUTES: Record<string, (now: string) => Promise<Notice>> = {
   'NF-e, NFC-e e NFS-e (/api/fiscal/preview)': async (now) => {
     const repository = catalogRepository();
     recordScenarioRules(repository, [{ id: 'empresa.icms.interna.sp.SINTETICO', sintetico: true, taxKind: 'icms', match: { ufOrigin: 'SP', ufDestination: 'SP' }, ratePpm: 180000 }], SCOPE);
@@ -65,7 +67,7 @@ const ROUTES: Record<string, (now: string) => Promise<string[]>> = {
     return (await post('/api/fiscal/preview', { establishmentId: MATRIZ, type: 'nfe', purpose: 'normal', factDate: '2026-12-10', draft: {
       operationRuleId: OPERATION_ID, recipient: { kind: 'pj', uf: 'SP', cityIbge: '3550308', icmsTaxpayer: '1', finalConsumer: false },
       items: [{ itemId: 'mesa', description: 'Mesa de madeira SINTETICO', ncm: '94036000', cest: null, origin: 0, nbs: null, lc116: null, cclasstrib: null, indOp: null,
-        quantity: '1', unitCents: 100000, selectiveTaxTrigger: false }] } })).preview.warnings;
+        quantity: '1', unitCents: 100000, selectiveTaxTrigger: false }] } })).preview;
   },
   'CT-e e CT-e OS (/tax-preview)': async (now) => {
     const seed = transportSeed();
@@ -75,20 +77,20 @@ const ROUTES: Record<string, (now: string) => Promise<string[]>> = {
       input: { establishment: { profile: profileFor(EST_A) } } }) };
     const post = await app({ fiscalTransport: { backend: transportBackend(seed), clock }, fiscalTransportPreview: { service, clock } });
     const created = await post('/api/fiscal/v2/transport-services', { idempotencyKey: 'chave-aviso-transporte-sintetica', ...cargaInput() });
-    return (await post(`/api/fiscal/v2/transport-services/${created.transportService.id}/tax-preview`)).preview.warnings;
+    return (await post(`/api/fiscal/v2/transport-services/${created.transportService.id}/tax-preview`)).preview;
   },
-  'NFCom': async (now) => (await (await app({ fiscalTelecom: { preview: utility('nfcom'), clock: { now: () => new Date(now) } } }))(
-    '/api/fiscal/v2/telecom/nfcom/preview', { contractId: ID, cycleId: ID, establishmentId: ID })).warnings,
-  'NFGas': async (now) => (await (await app({ fiscalGas: { preview: utility('nfgas'), clock: { now: () => new Date(now) } } }))(
-    '/api/fiscal/v2/gas/nfgas/preview', { contractId: ID, cycleId: ID, establishmentId: ID })).warnings,
+  'NFCom': async (now) => (await app({ fiscalTelecom: { preview: utility('nfcom'), clock: { now: () => new Date(now) } } }))(
+    '/api/fiscal/v2/telecom/nfcom/preview', { contractId: ID, cycleId: ID, establishmentId: ID }),
+  'NFGas': async (now) => (await app({ fiscalGas: { preview: utility('nfgas'), clock: { now: () => new Date(now) } } }))(
+    '/api/fiscal/v2/gas/nfgas/preview', { contractId: ID, cycleId: ID, establishmentId: ID }),
   'MDF-e': async (now) => {
     const harness = mdfeHarness();
     const fleet = await seedFleet(harness.manifests);
     const { manifest } = await harness.service.create(manifestCtx(), { ...cargaPropriaInput({ tractor: fleet.tractor.id, driver: fleet.driver1.id }), idempotencyKey: 'manifesto-aviso-SINTETICO' });
     const post = await app({ fiscalManifests: { backend: asCompanyOf(harness.manifests), documents: inMemoryFiscalIssuanceBackend(), clock: { now: () => new Date(now) } } });
-    return (await post(`/api/fiscal/v2/manifests/${manifest.id}/preview`)).warnings;
+    return post(`/api/fiscal/v2/manifests/${manifest.id}/preview`);
   },
-  'DC-e': async (now) => (await dce(now)).warnings,
+  'DC-e': dce,
 };
 
 const utility = (model: 'nfcom' | 'nfgas') => ({
@@ -107,7 +109,7 @@ function asCompanyOf<T extends object>(target: T): T {
   } });
 }
 
-async function dce(now: string): Promise<{ canEmit: boolean; warnings: string[] }> {
+async function dce(now: string): Promise<Notice & { canEmit: boolean }> {
   const harness = dceHarness({ scope: SCOPE });
   const post = await app({ fiscalDce: { backend: harness.backend, capabilities: staticDceRoleCapabilities(['marketplace', 'transportadora', 'proprio']), clock: { now: () => new Date(now) } } });
   const created = await post('/api/fiscal/v2/dce/declarations', { ...declarationInput() });
@@ -116,8 +118,12 @@ async function dce(now: string): Promise<{ canEmit: boolean; warnings: string[] 
 
 describe('R-27-25: a prévia avisa que a nota não vai sair', () => {
   it.each(Object.keys(ROUTES))('%s: operação de 2026 vista em janeiro avisa; vista em dezembro, não', async (name) => {
-    expect((await ROUTES[name]!(JANUARY)).filter((text) => LATE.test(text))).toHaveLength(1);
-    expect((await ROUTES[name]!(DECEMBER)).filter((text) => text.includes('não vai sair'))).toEqual([]);
+    const [january, december] = [await ROUTES[name]!(JANUARY), await ROUTES[name]!(DECEMBER)];
+    expect(january.warnings.filter((text) => LATE.test(text))).toHaveLength(1);
+    expect(december.warnings.filter((text) => text.includes('não vai sair'))).toEqual([]);
+    // FIX-R27-JAN: a tela usa este sinal para não oferecer o botão de emitir; sem trava, a resposta não muda.
+    expect(january.blocked).toBe(true);
+    expect(december).not.toHaveProperty('blocked');
   });
 
   it('DC-e travada não é oferecida para emitir', async () => {

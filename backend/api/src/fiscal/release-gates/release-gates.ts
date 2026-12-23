@@ -4,8 +4,9 @@
  * - Só o arquivo versionado `backend/data/liberacao-fiscal/reforma-2027.json` abre. Ele entra no programa por `import` (vai junto no
  *   `dist`): não há leitura de disco, de variável de ambiente nem do banco. Carregar regra ou alíquota no catálogo não muda nada aqui.
  * - Quem decide são duas datas, no fuso do estabelecimento: a do FATO, que a origem entrega, e a da EMISSÃO, que quem pergunta informa
- *   (R-27-25; aqui dentro não há relógio). As duas antes de `vigoraDesde`: sempre aberto. Operação anterior emitida a partir dela: travada
- *   até uma linha aceitar `emitida_depois_da_virada`. A data de início está no arquivo, não no código.
+ *   (R-27-25; aqui dentro não há relógio). As duas antes de `vigoraDesde`: sempre aberto. Operação anterior emitida a partir dela
+ *   (devolução, complementar ou nota tardia): só a linha própria dela em `liberacoesOperacaoAnterior`, até a validade (R-27-28, R-27-31);
+ *   linha de `liberacoes` nunca a abre. A data de início está no arquivo, não no código.
  * - Combinação que não está no arquivo, valor desconhecido, data fora do formato ou perfil incoerente: fechado.
  * - Devolução e complementar valem pela data da nota ORIGINAL (LC 214/2025, art. 12, § 7º, e art. 17: base e alíquota da operação
  *   original) e, como todo documento, pela data da emissão. Cancelar e corrigir não passam por aqui: são eventos de nota que já existe.
@@ -16,12 +17,22 @@ import { FISCAL_MODEL_INFO } from '../../../../shared/src/fiscal-document-models
 import { FISCAL_PURPOSES } from '../issuance/fiscal-document.types.js';
 import { DOCUMENT_KINDS, FISCAL_PROVIDER_IDS } from '../providers/fiscal-provider.port.js';
 import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
-import { GATE_CONDITIONS, GATE_PRICE_MODES, GATE_TAXPAYERS } from './release-gates.types.js';
+import { GATE_CONDITIONS, GATE_LATE_OPERATIONS, GATE_PRICE_MODES, GATE_TAXPAYERS } from './release-gates.types.js';
 
 import type { FiscalOriginSnapshot, FiscalPurpose } from '../issuance/fiscal-document.types.js';
 import type { FiscalProfileVersion } from '../profile/fiscal-profile.types.js';
 import type { DocumentKind } from '../providers/fiscal-provider.port.js';
-import type { GateAnswer, GateCondition, GateQuestion, GateRelease, GateScreening, GateTaxpayer, ReleaseGates } from './release-gates.types.js';
+import type {
+  GateAnswer,
+  GateCondition,
+  GateLateOperation,
+  GateLateRelease,
+  GateQuestion,
+  GateRelease,
+  GateScreening,
+  GateTaxpayer,
+  ReleaseGates,
+} from './release-gates.types.js';
 
 export const RELEASE_GATES_FORMAT = 'dz23-liberacao-fiscal/1';
 
@@ -42,7 +53,8 @@ function listOf<T extends string>(allowed: readonly T[], value: unknown, field: 
   return Object.freeze([...value]) as readonly T[];
 }
 
-const LATE = 'emitida_depois_da_virada' satisfies GateCondition;
+/** Motivo da recusa da operação de antes emitida depois (R-27-25). Não é condição que uma linha aceite: quem abre é a lista própria. */
+const LATE = 'emitida_depois_da_virada';
 
 /** No Simples da guia única e no MEI não há CBS/IBS por fora: o modo de preço não muda a nota. */
 const priceModeApplies = (taxpayer: GateTaxpayer) => taxpayer !== 'simples_guia_unica' && taxpayer !== 'mei';
@@ -71,10 +83,41 @@ function parseRelease(raw: unknown, at: string): GateRelease {
   });
 }
 
+const LATE_FIELDS: readonly string[] = ['operacao', 'contribuinte', 'modelo', 'emissores', 'condicoesAceitas', 'evidencia', 'liberadoEm', 'validaAte'];
+
+function parseLateRelease(raw: unknown, at: string, startsOn: string): GateLateRelease {
+  const line = record(raw);
+  if (!line) throw invalid(`${at} não é um objeto.`);
+  const unknown = Object.keys(line).filter((field) => !LATE_FIELDS.includes(field));
+  if (unknown.length > 0) throw invalid(`${at}: campo desconhecido (${unknown.join(', ')}).`);
+  const { operacao: operation, contribuinte: taxpayer, modelo: model, evidencia: evidence, liberadoEm: releasedOn, validaAte: validUntil } = line;
+  if (!isOneOf(GATE_LATE_OPERATIONS, operation)) throw invalid(`${at}: "operacao" é uma de ${GATE_LATE_OPERATIONS.join(', ')}.`);
+  if (!isOneOf(GATE_TAXPAYERS, taxpayer)) throw invalid(`${at}: contribuinte desconhecido.`);
+  if (!isOneOf(DOCUMENT_KINDS, model)) throw invalid(`${at}: modelo desconhecido.`);
+  if (operation !== 'nota_tardia' && model !== 'nfe') throw invalid(`${at}: modelo errado (devolução e complementar saem sempre em NF-e).`);
+  if (typeof evidence !== 'string' || evidence.trim() === '') throw invalid(`${at}: falta "evidencia" (onde está a prova).`);
+  if (!isCalendarDate(releasedOn)) throw invalid(`${at}: "liberadoEm" é a data da liberação (AAAA-MM-DD).`);
+  if (!isCalendarDate(validUntil) || validUntil < startsOn || validUntil < releasedOn) {
+    throw invalid(`${at}: "validaAte" é obrigatória: o último dia de emissão (AAAA-MM-DD), a partir de ${startsOn} e de "liberadoEm".`);
+  }
+  return Object.freeze({
+    operation, taxpayer, model, providers: listOf(FISCAL_PROVIDER_IDS, line.emissores, 'emissores', at),
+    acceptedConditions: line.condicoesAceitas === undefined ? [] : listOf(GATE_CONDITIONS, line.condicoesAceitas, 'condicoesAceitas', at),
+    evidence: evidence.trim(), releasedOn, validUntil,
+  });
+}
+
+/** Finalidade do documento → operação anterior. As demais finalidades não têm liberação possível. */
+const LATE_OPERATION: Readonly<Partial<Record<FiscalPurpose, GateLateOperation>>> = { devolucao: 'devolucao', complementar: 'complementar', normal: 'nota_tardia' };
+
+const FILE_FIELDS: readonly string[] = ['formato', 'observacao', 'vigoraDesde', 'modelos', 'liberacoes', 'liberacoesOperacaoAnterior'];
+
 /** Trava a partir do conteúdo do arquivo. Os testes passam um conteúdo em memória; a produção só usa `productionReleaseGates`. */
 export function createReleaseGates(content: unknown): ReleaseGates {
   const file = record(content);
   if (file?.formato !== RELEASE_GATES_FORMAT) throw invalid(`"formato" tem de ser ${RELEASE_GATES_FORMAT}.`);
+  const unknown = Object.keys(file).filter((field) => !FILE_FIELDS.includes(field));
+  if (unknown.length > 0) throw invalid(`campo desconhecido (${unknown.join(', ')}).`);
   if (!isCalendarDate(file.vigoraDesde)) throw invalid('"vigoraDesde" é a data do primeiro fato travado (AAAA-MM-DD).');
   const startsOn = file.vigoraDesde;
   const models = listOf(DOCUMENT_KINDS, file.modelos, 'modelos', 'arquivo');
@@ -82,31 +125,45 @@ export function createReleaseGates(content: unknown): ReleaseGates {
   const releases = file.liberacoes.map((line, index) => parseRelease(line, `liberacoes[${index}]`));
   const keys = releases.map((line) => `${line.taxpayer}|${line.model}|${line.priceMode}`);
   if (new Set(keys).size !== keys.length) throw invalid('há duas linhas para o mesmo contribuinte, modelo e modo de preço.');
+  const lateLines = file.liberacoesOperacaoAnterior ?? [];
+  if (!Array.isArray(lateLines)) throw invalid('"liberacoesOperacaoAnterior" é uma lista (ausente ou vazia = nada liberado).');
+  const lateReleases = lateLines.map((line, index) => parseLateRelease(line, `liberacoesOperacaoAnterior[${index}]`, startsOn));
+  const lateKeys = lateReleases.map((line) => `${line.operation}|${line.taxpayer}|${line.model}`);
+  if (new Set(lateKeys).size !== lateKeys.length) throw invalid('há duas linhas para a mesma operação anterior, contribuinte e modelo.');
 
   const before = (date: unknown) => isCalendarDate(date) && date < startsOn;
   const known = ({ factDate, issuedOn }: GateScreening) => isCalendarDate(factDate) && isCalendarDate(issuedOn);
   const freeByDate = ({ factDate, issuedOn }: GateScreening) => before(factDate) && before(issuedOn);
   /** Operação de antes, emitida depois (R-27-25). */
   const isLate = ({ factDate, issuedOn }: GateScreening) => before(factDate) && isCalendarDate(issuedOn) && issuedOn >= startsOn;
+  /** Linhas da operação anterior que servem à pergunta, vencidas ou não (contribuinte não informado = qualquer um). */
+  const lateLinesFor = (question: GateScreening) => lateReleases.filter((item) => item.operation === LATE_OPERATION[question.purpose] && item.model === question.model
+    && (question.taxpayer === undefined || item.taxpayer === question.taxpayer));
+  const closedLate = (question: Partial<GateQuestion> & GateScreening, lines: readonly GateLateRelease[]) =>
+    closed(startsOn, question, LATE, lines.map((item) => item.validUntil).filter((until) => until < question.issuedOn).sort().at(-1));
   return Object.freeze({
-    startsOn, models, releases: Object.freeze(releases),
+    startsOn, models, releases: Object.freeze(releases), lateReleases: Object.freeze(lateReleases),
     check(question: GateQuestion): GateAnswer {
       if (freeByDate(question)) return { open: true };
       const late = isLate(question);
-      // A operação de antes não tem modo de preço (ele só existe com CBS e IBS por fora): ali quem decide a linha é a condição aceita.
-      const line = known(question) ? releases.find((item) => item.taxpayer === question.taxpayer && item.model === question.model
-        && (late ? item.acceptedConditions.includes(LATE) : item.priceMode === null || item.priceMode === question.priceMode)
-        && item.purposes.includes(question.purpose) && item.providers.includes(question.provider)) : undefined;
-      if (!line) return closed(startsOn, question, late ? LATE : null);
+      const lateLine = late ? lateLinesFor(question).filter((item) => item.providers.includes(question.provider)) : [];
+      const line = late ? lateLine.find((item) => question.issuedOn <= item.validUntil)
+        : known(question) ? releases.find((item) => item.taxpayer === question.taxpayer && item.model === question.model
+          && (item.priceMode === null || item.priceMode === question.priceMode) && item.purposes.includes(question.purpose) && item.providers.includes(question.provider)) : undefined;
+      if (!line) return late ? closedLate(question, lateLine) : closed(startsOn, question, null);
+      // Contrato que atravessa a virada é dúvida de fato de depois; na operação anterior a data já é a de antes.
       const condition = question.conditions.find((item) => !line.acceptedConditions.includes(item) && !(late && item === 'contrato_atravessa_virada'));
       return condition === undefined ? { open: true } : closed(startsOn, question, condition);
     },
     screen(question: GateScreening): GateAnswer {
       if (freeByDate(question)) return { open: true };
-      const late = isLate(question);
+      if (isLate(question)) {
+        const lines = lateLinesFor(question);
+        return lines.some((item) => question.issuedOn <= item.validUntil) ? { open: true } : closedLate(question, lines);
+      }
       const possible = known(question) && releases.some((item) => item.model === question.model && item.purposes.includes(question.purpose)
-        && (question.taxpayer === undefined || item.taxpayer === question.taxpayer) && (!late || item.acceptedConditions.includes(LATE)));
-      return possible ? { open: true } : closed(startsOn, question, late ? LATE : null);
+        && (question.taxpayer === undefined || item.taxpayer === question.taxpayer));
+      return possible ? { open: true } : closed(startsOn, question, null);
     },
   });
 }
@@ -125,7 +182,7 @@ export const TAXPAYER_LABEL: Readonly<Record<GateTaxpayer, string>> = {
   imune_isenta: 'empresa imune ou isenta',
 };
 
-const CONDITION_REASON: Readonly<Record<Exclude<GateCondition, typeof LATE>, string>> = {
+const CONDITION_REASON: Readonly<Record<GateCondition, string>> = {
   ipi_ou_st_por_fora: 'a nota tem IPI ou ICMS de substituição tributária somado ao preço, e essa conta com a CBS e o IBS ainda não foi liberada',
   contrato_atravessa_virada: 'a cobrança do contrato venceu antes de os impostos novos valerem e o período do contrato é depois, e o contador ainda não confirmou qual data vale para o imposto',
   imposto_seletivo: 'a nota tem Imposto Seletivo, e essa conta ainda não foi liberada',
@@ -138,21 +195,32 @@ export function dayBefore(date: string): string {
   return day.toISOString().slice(0, 10);
 }
 
-function closed(startsOn: string, question: Partial<GateQuestion> & GateScreening, condition: GateCondition | null): GateAnswer {
+/** Por que a operação anterior não sai e o que fazer. Devolução e complementar esperam a liberação; a nota tardia tinha prazo (R-27-32). */
+function lateText(startsOn: string, { purpose }: GateScreening, who: string, expiredOn: string | undefined): { reason: string; nextStep: string } {
+  const other = 'Se não puder esperar, emita por outro sistema autorizado. A operação continua guardada aqui; tentar de novo agora não muda o resultado.';
+  const expired = expiredOn === undefined ? '' : `; a liberação para isso valeu até ${brDate(expiredOn)}`;
+  if (purpose === 'devolucao' || purpose === 'complementar') {
+    return { reason: `a ${purpose === 'devolucao' ? 'devolução' : 'nota complementar'} de nota anterior a ${brDate(startsOn)} ainda não foi liberada ${who}${expired}`,
+      nextStep: `Fale com o seu contador. ${other}` };
+  }
+  return { reason: `ainda não há confirmação oficial de como emitir, a partir de ${brDate(startsOn)}, a nota de uma operação anterior a esse dia${expired}`,
+    nextStep: `A nota desta operação tinha de sair até ${brDate(dayBefore(startsOn))}. Fale com o seu contador. ${other}` };
+}
+
+function closed(startsOn: string, question: Partial<GateQuestion> & GateScreening, condition: GateCondition | typeof LATE | null, expiredOn?: string): GateAnswer {
   const { factDate, issuedOn, model, purpose, taxpayer } = question;
   const label = isOneOf(DOCUMENT_KINDS, model) ? FISCAL_MODEL_INFO[model].label : 'documento fiscal';
   const what = purpose === 'devolucao' || purpose === 'complementar' ? 'da nota original' : 'da operação';
   const when = isCalendarDate(factDate) ? `a data ${what} é ${brDate(factDate)}` : `a data ${what} não está clara`;
   const who = taxpayer ? `para ${TAXPAYER_LABEL[taxpayer]}` : taxpayer === null ? 'para o regime tributário cadastrado neste estabelecimento' : 'para este tipo de documento';
-  const reason = condition === LATE
-    ? `ainda não há confirmação oficial de como emitir, a partir de ${brDate(startsOn)}, a nota de uma operação anterior a esse dia`
-    : condition ? CONDITION_REASON[condition] : `a emissão com os impostos novos (CBS e IBS), que valem desde ${brDate(startsOn)}, ainda não foi liberada ${who}`;
+  const late = condition === LATE ? lateText(startsOn, question, who, expiredOn) : null;
+  const reason = late ? late.reason
+    : condition && condition !== LATE ? CONDITION_REASON[condition] : `a emissão com os impostos novos (CBS e IBS), que valem desde ${brDate(startsOn)}, ainda não foi liberada ${who}`;
   return {
     open: false,
     gateId: ['r27', taxpayer ?? 'contribuinte', model, question.priceMode ?? 'modo', purpose, question.provider ?? 'emissor', ...(condition ? [condition] : [])].join(':'),
     message: `Este documento (${label}) não vai sair pelo DZ23: ${when}${condition === LATE ? `, a nota sairia em ${brDate(issuedOn)}` : ''}, e ${reason}. Nada foi enviado e nenhum número foi usado.`,
-    nextStep: condition === LATE
-      ? 'Fale com o seu contador. Se não puder esperar, emita por outro sistema autorizado. A operação continua guardada aqui; tentar de novo agora não muda o resultado.'
+    nextStep: late ? late.nextStep
       : `Emita por outro sistema autorizado e avise o seu contador.${isCalendarDate(issuedOn) && issuedOn < startsOn
         ? ` Documentos com data até ${brDate(dayBefore(startsOn))} continuam saindo por aqui.` : ''}`,
   };

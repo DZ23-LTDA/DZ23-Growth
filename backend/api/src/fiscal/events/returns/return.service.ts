@@ -21,6 +21,7 @@ import { idempotencyKeyHash, sha256Hex } from '../../issuance/reference.js';
 import { isProviderError } from '../../providers/index.js';
 import { gateFactDateOf, gateTaxpayerOf, productionReleaseGates, screenRelease } from '../../release-gates/index.js';
 import { canonicalJson } from '../../tax-engine/calculation.repository.js';
+import { ORIGINAL_NOTE_RULE_PREFIX } from '../../tax-engine/calculation.types.js';
 import { draftOfRequest } from './return-origin.js';
 import { assertOriginalDocument, loadReceivedOriginal } from './return-originals.js';
 import { assertReturnLines, assertWithinInvoiced, quantityUnits, resolveFinalityRule, returnBalance, formatUnits } from './return-rules.js';
@@ -43,6 +44,7 @@ import type {
   ReturnOriginalRef,
   ReturnRequestKind,
   ReturnRequestRow,
+  ReturnedLine,
 } from './return.types.js';
 
 export const FISCAL_RETURN_REQUEST_ID_INFO = 'dz23:fiscal-return-request:v1';
@@ -75,6 +77,8 @@ export interface ReturnRequestBaseView {
   preview: FiscalPreview;
   capability: FiscalCapabilityView;
   consequences: string[];
+  /** A trava da Reforma vai recusar (o motivo é o primeiro aviso); ausente = não trava. A tela não oferece a confirmação. */
+  blocked?: true;
 }
 
 export interface ReturnPreviewView extends ReturnRequestBaseView {
@@ -89,7 +93,7 @@ export interface ReturnPlan {
   original: ReturnOriginal;
   lines: ReturnLine[];
   complement: ComplementaryInput | null;
-  prior: ReturnLine[];
+  prior: ReturnedLine[];
   factDate: string;
   /** Hoje no fuso do estabelecimento: o dia em que a nota sairia (R-27-25). */
   issuedOn: string;
@@ -109,7 +113,7 @@ export class FiscalReturnCore {
     return loaded.original;
   }
 
-  async priorReturned(scope: FiscalScope, original: ReturnOriginal): Promise<ReturnLine[]> {
+  async priorReturned(scope: FiscalScope, original: ReturnOriginal): Promise<ReturnedLine[]> {
     return this.deps.backend.transaction(scope, (tx) => this.deps.backend.requests.liveReturnedLines(tx, scope, { documentId: original.documentId, receivedId: original.receivedId }, null));
   }
 
@@ -130,7 +134,8 @@ export class FiscalReturnCore {
   }
 
   async calculate(scope: FiscalScope, plan: ReturnPlan): Promise<FiscalPreview> {
-    const draft = draftOfRequest({ kind: plan.kind, original: plan.original, lines: plan.lines, complement: plan.complement, operationRuleId: plan.rule.id } as ReturnRequestRow, plan.prior);
+    const draft = draftOfRequest({ kind: plan.kind, original: plan.original, lines: plan.lines, complement: plan.complement, operationRuleId: plan.rule.id,
+      factDate: plan.factDate }, plan.prior);
     return this.deps.preview.preview(scope, { establishmentId: plan.original.establishmentId, model: 'nfe', purpose: plan.kind, factDate: plan.factDate, draft });
   }
 
@@ -165,7 +170,7 @@ export class FiscalReturnCore {
       previewHash: preview.previewHash, factDate: plan.factDate,
       original: { source: plan.original.source, documentId: plan.original.documentId, receivedId: plan.original.receivedId, accessKey: plan.original.accessKey,
         model: plan.original.model },
-      establishmentId: plan.original.establishmentId, operationRule: plan.rule, preview, capability, consequences,
+      establishmentId: plan.original.establishmentId, operationRule: plan.rule, preview, capability, consequences, ...(release.open ? {} : { blocked: true as const }),
     };
   }
 
@@ -264,6 +269,18 @@ export class FiscalReturnCore {
   }
 }
 
+const COPIED_LABELS: ReadonlyArray<[label: string, kinds: readonly string[]]> = [['a CBS e o IBS', ['cbs', 'ibs_uf', 'ibs_mun']], ['o ICMS', ['icms', 'icms_difal', 'fcp']],
+  ['o PIS e a COFINS', ['pis', 'cofins']]];
+
+/** Quando a nota copia impostos da original, a frase dos impostos diz quais. */
+export function taxConsequence(preview: FiscalPreview, recalculated: string): string {
+  const copied = new Set(preview.result.items.flatMap((item) => item.taxes.filter((line) => line.ruleId.startsWith(ORIGINAL_NOTE_RULE_PREFIX)).map((line) => line.taxKind as string)));
+  const labels = COPIED_LABELS.filter(([, kinds]) => kinds.some((kind) => copied.has(kind))).map(([label]) => label);
+  if (labels.length === 0) return recalculated;
+  const list = new Intl.ListFormat('pt-BR').format(labels);
+  return `${list.charAt(0).toUpperCase()}${list.slice(1)} ${labels.length === 1 && labels[0] === 'o ICMS' ? 'copia' : 'copiam'} a base e a alíquota da nota original; os demais impostos seguem as regras de hoje.`;
+}
+
 const RETURN_CONSEQUENCES = [
   'Sai uma NF-e de devolução referenciando a chave da nota original; a original continua autorizada.',
   'Os impostos são recalculados pelo DZ23 na data da devolução (IBS/CBS com as regras da data da nota original).',
@@ -291,9 +308,10 @@ export class FiscalReturnService extends FiscalReturnCore {
     const preview = await this.calculate(scope, plan);
     const capability = await this.capability(scope, plan.original.establishmentId, establishment.cityIbge, 'devolucao');
     const balance = returnBalance(plan.original, plan.prior);
+    const taxes = taxConsequence(preview, RETURN_CONSEQUENCES[1]!);
     const consequences = plan.original.source === 'recebida'
-      ? [RETURN_CONSEQUENCES[0]!, RETURN_CONSEQUENCES[1]!, 'Devolução de compra: o efeito no contas a pagar do fornecedor é conferido no financeiro.', RETURN_CONSEQUENCES[3]!]
-      : RETURN_CONSEQUENCES;
+      ? [RETURN_CONSEQUENCES[0]!, taxes, 'Devolução de compra: o efeito no contas a pagar do fornecedor é conferido no financeiro.', RETURN_CONSEQUENCES[3]!]
+      : RETURN_CONSEQUENCES.map((text, index) => (index === 1 ? taxes : text));
     return {
       ...this.baseView(plan, preview, capability, consequences),
       items: plan.lines.map((line) => {

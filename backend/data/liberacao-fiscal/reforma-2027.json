@@ -3,9 +3,20 @@
   "observacao": [
     "Trava da Reforma Tributária (R-27-01, R-27-05). Documento com data do fato a partir de vigoraDesde só sai se houver uma linha em liberacoes para o contribuinte, o modelo, o modo de preço, a finalidade e o emissor. O que não está aqui está travado.",
     "Só o coordenador muda este arquivo, num commit próprio, com a prova citada em evidencia. Não existe variável de ambiente, tela, permissão nem dado no banco que abra.",
-    "Formato de uma linha: { contribuinte, modelo, modoPreco (null no Simples da guia única e no MEI; inclui ou sem nos demais), finalidades: [], emissores: [], evidencia, liberadoEm (AAAA-MM-DD), condicoesAceitas (opcional) }."
+    "Formato de uma linha: { contribuinte, modelo, modoPreco (null no Simples da guia única e no MEI; inclui ou sem nos demais), finalidades: [], emissores: [], evidencia, liberadoEm (AAAA-MM-DD), condicoesAceitas (opcional) }.",
+    "Operação de antes de vigoraDesde com nota emitida depois (R-27-28, R-27-31) nunca abre por liberacoes: só por liberacoesOperacaoAnterior, uma linha por operação, contribuinte e modelo: { operacao (devolucao, complementar ou nota_tardia), contribuinte, modelo, emissores: [], evidencia, liberadoEm, validaAte (último dia de emissão, obrigatório), condicoesAceitas (opcional) }. Uma operação não abre a outra."
   ],
   "vigoraDesde": "2027-01-01",
   "modelos": ["nfe", "nfce", "nfse", "nfse_nacional", "cte", "cteos", "cte_simplificado", "mdfe", "dce", "nfcom", "nfgas"],
-  "liberacoes": []
+  "liberacoes": [],
+  "liberacoesOperacaoAnterior": [
+    {"operacao":"devolucao","contribuinte":"simples_guia_unica","modelo":"nfe","emissores":["open_notas_br"],"evidencia":"evidencias/R27/JAN/LIBERACAO-PROPOSTA.md, linha devolucao de simples_guia_unica, emissor 2ff4aa62 em simulacao","liberadoEm":"2026-12-22","validaAte":"2027-02-28"},
+    {"operacao":"devolucao","contribuinte":"simples_por_fora","modelo":"nfe","emissores":["open_notas_br"],"evidencia":"evidencias/R27/JAN/LIBERACAO-PROPOSTA.md, linha devolucao de simples_por_fora, emissor 2ff4aa62 em simulacao","liberadoEm":"2026-12-22","validaAte":"2027-02-28"},
+    {"operacao":"devolucao","contribuinte":"mei","modelo":"nfe","emissores":["open_notas_br"],"evidencia":"evidencias/R27/JAN/LIBERACAO-PROPOSTA.md, linha devolucao de mei, emissor 2ff4aa62 em simulacao","liberadoEm":"2026-12-22","validaAte":"2027-02-28"},
+    {"operacao":"devolucao","contribuinte":"lucro_presumido","modelo":"nfe","emissores":["open_notas_br"],"evidencia":"evidencias/R27/JAN/LIBERACAO-PROPOSTA.md, linha devolucao de lucro_presumido, emissor 2ff4aa62 em simulacao","liberadoEm":"2026-12-22","validaAte":"2027-02-28"},
+    {"operacao":"devolucao","contribuinte":"lucro_real","modelo":"nfe","emissores":["open_notas_br"],"evidencia":"evidencias/R27/JAN/LIBERACAO-PROPOSTA.md, linha devolucao de lucro_real, emissor 2ff4aa62 em simulacao","liberadoEm":"2026-12-22","validaAte":"2027-02-28"},
+    {"operacao":"complementar","contribuinte":"simples_guia_unica","modelo":"nfe","emissores":["open_notas_br"],"evidencia":"evidencias/R27/JAN/LIBERACAO-PROPOSTA.md, linha complementar de simples_guia_unica, emissor 2ff4aa62 em simulacao","liberadoEm":"2026-12-22","validaAte":"2027-02-28"},
+    {"operacao":"complementar","contribuinte":"simples_por_fora","modelo":"nfe","emissores":["open_notas_br"],"evidencia":"evidencias/R27/JAN/LIBERACAO-PROPOSTA.md, linha complementar de simples_por_fora, emissor 2ff4aa62 em simulacao","liberadoEm":"2026-12-22","validaAte":"2027-02-28"},
+    {"operacao":"complementar","contribuinte":"mei","modelo":"nfe","emissores":["open_notas_br"],"evidencia":"evidencias/R27/JAN/LIBERACAO-PROPOSTA.md, linha complementar de mei, emissor 2ff4aa62 em simulacao","liberadoEm":"2026-12-22","validaAte":"2027-02-28"}
+  ]
 }

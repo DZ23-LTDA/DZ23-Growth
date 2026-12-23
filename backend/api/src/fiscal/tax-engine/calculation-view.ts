@@ -10,6 +10,8 @@
 
 import { sql } from 'drizzle-orm';
 
+import { originalNoteSource } from './preview.service.js';
+
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { TaxCalculationSnapshot, TaxCalculationTaxLine } from './calculation.repository.js';
@@ -50,7 +52,7 @@ export interface FiscalCalculationView {
 const labelOf = (act: string, article: string | null) => `${act}${article ? `, ${article}` : ''}`;
 
 /** Fonte explicada pelo próprio id (regra de operação da C2 e linha da TIPI), igual à prévia. */
-function sourceFromId(ruleId: string, version: number): RuleSourceView | null {
+function sourceFromId(ruleId: string, version: number, taxKind?: string): RuleSourceView | null {
   if (ruleId.startsWith('operacao:')) {
     const act = `Regra de operação v${version} (configuração da empresa)`;
     return { kind: 'regra_operacao', status: 'configurada_empresa', act, article: null, url: null, documentSha256: null, validatedBy: null, label: act };
@@ -60,7 +62,7 @@ function sourceFromId(ruleId: string, version: number): RuleSourceView | null {
     const article = `NCM ${ncm ?? ''}, linha vigente desde ${validFrom ?? ''}`;
     return { kind: 'tabela_oficial', status: 'tabela_oficial', act: 'Tabela TIPI', article, url: null, documentSha256: null, validatedBy: null, label: labelOf('Tabela TIPI', article) };
   }
-  return null;
+  return originalNoteSource(ruleId, taxKind);
 }
 
 const unknownSource = (ruleId: string): RuleSourceView => ({
@@ -70,7 +72,7 @@ const unknownSource = (ruleId: string): RuleSourceView => ({
 export async function calculationView<Tx>(tx: Tx, scope: { tenantId: string; companyId: string }, snapshot: TaxCalculationSnapshot,
   sources: CalculationRuleSources<Tx>): Promise<FiscalCalculationView> {
   const found = await sources.sources(tx, scope, snapshot.rules.map((rule) => ({ id: rule.id, version: rule.version })));
-  const sourceOf = (id: string, version: number) => found.get(`${id}@${version}`) ?? sourceFromId(id, version) ?? unknownSource(id);
+  const sourceOf = (id: string, version: number, taxKind?: string) => found.get(`${id}@${version}`) ?? sourceFromId(id, version, taxKind) ?? unknownSource(id);
   const result = snapshot.result as TaxCalculationSnapshot['result'] & { warnings?: unknown; model?: unknown };
   return {
     id: snapshot.id,
@@ -83,7 +85,7 @@ export async function calculationView<Tx>(tx: Tx, scope: { tenantId: string; com
       itemId: item.itemId,
       description: typeof item.description === 'string' && item.description.trim() !== '' ? item.description : null,
       cfop: typeof item.cfop === 'string' ? item.cfop : null,
-      taxes: item.taxes.map(({ ruleId, ruleVersion, ...line }) => ({ ...line, rule: `${ruleId}@v${ruleVersion}`, source: sourceOf(ruleId, ruleVersion) })),
+      taxes: item.taxes.map(({ ruleId, ruleVersion, ...line }) => ({ ...line, rule: `${ruleId}@v${ruleVersion}`, source: sourceOf(ruleId, ruleVersion, line.taxKind) })),
     })),
     totals: structuredClone(result.totals),
     rules: snapshot.rules.map((rule) => ({ id: rule.id, version: rule.version, source: sourceOf(rule.id, rule.version) })),

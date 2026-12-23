@@ -49,6 +49,8 @@ export interface ReturnPreviewTotals {
 
 interface PreviewBase {
   previewHash: string;
+  /** A trava da Reforma vai recusar esta nota (o motivo está nos avisos): a tela não oferece a confirmação. Ausente = não trava. */
+  blocked?: true;
   factDate: string;
   original: { source: "emitida" | "recebida"; documentId: string | null; accessKey: string; model: string };
   operationRule: { id: string; name: string; version: number };

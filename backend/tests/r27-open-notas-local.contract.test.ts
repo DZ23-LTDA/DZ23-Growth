@@ -35,175 +35,168 @@ const prova = await import(pathToFileURL(fileURLToPath(new URL('../scripts/prova
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /** Rodada de 22/12/2026 no commit abaixo. Mudou para melhor: troque aqui, com a evidência. Mudou para pior: não libere. */
-const COMMIT_DA_LINHA_DE_BASE = '042ca7c5b5a0163ff3375caefebd090afdc12857';
-const OPENAPI_DA_LINHA_DE_BASE = '288d71d9c58f27d5a4369a242442d4a2a39a4f6b70d612988893fb4df1516b1d';
+const COMMIT_DA_LINHA_DE_BASE = '2ff4aa62efaac96bce752ceeb1bc73d903cd1a0f';
+const OPENAPI_DA_LINHA_DE_BASE = 'dc496913aa96fb7559434cfca00d37ee33772be54a80091881c6a7abd18245a6';
 const LINHA_DE_BASE: Readonly<Record<string, readonly string[]>> = {
   // Aceitos.
   aceito: [
-    '0.2026-12-31.nfce.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2026-12-31.nfce.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
-    '0.2026-12-31.nfce.simples.so-CST.com-a-ponte-e-sem-totais-zerados', '0.2026-12-31.nfe.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
-    '0.2026-12-31.nfe.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2026-12-31.nfe.simples.so-CST.com-a-ponte-e-sem-totais-zerados',
-    '0.2027-01-04.nfce.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-01-04.nfce.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
-    '0.2027-01-04.nfce.simples.so-CST.com-a-ponte-e-sem-totais-zerados', '0.2027-01-04.nfe.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
-    '0.2027-01-04.nfe.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-01-04.nfe.simples.so-CST.com-a-ponte-e-sem-totais-zerados',
-    '0.2027-04-27.nfce.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-04-27.nfce.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
-    '0.2027-04-27.nfe.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-04-27.nfe.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
-    '1.2026-12-31.nfce.mei.com-IBSCBS', '1.2026-12-31.nfce.mei.sem-IBSCBS', '1.2026-12-31.nfce.mei.sem-IBSCBS.vItem-e-vNFTot',
-    '1.2026-12-31.nfce.mei.sem-PIS-COFINS', '1.2026-12-31.nfce.simples.gIBSCBS-cheio-sem-opcao', '1.2026-12-31.nfce.simples.gTribSN',
-    '1.2026-12-31.nfce.simples.gTribSN.vItem-e-vNFTot', '1.2026-12-31.nfce.simples.sem-IBSCBS', '1.2026-12-31.nfce.simples.sem-PIS-COFINS',
-    '1.2026-12-31.nfce.simples.so-CST', '1.2026-12-31.nfce.simples.so-CST.vItem-e-vNFTot', '1.2026-12-31.nfe.mei.com-IBSCBS',
-    '1.2026-12-31.nfe.mei.sem-IBSCBS', '1.2026-12-31.nfe.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2026-12-31.nfe.simples.gIBSCBS-cheio-sem-opcao',
-    '1.2026-12-31.nfe.simples.gTribSN', '1.2026-12-31.nfe.simples.gTribSN.vItem-e-vNFTot', '1.2026-12-31.nfe.simples.sem-IBSCBS',
-    '1.2026-12-31.nfe.simples.so-CST', '1.2026-12-31.nfe.simples.so-CST.vItem-e-vNFTot', '1.2027-01-04.nfce.mei.com-IBSCBS',
-    '1.2027-01-04.nfce.mei.sem-IBSCBS', '1.2027-01-04.nfce.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2027-01-04.nfce.mei.sem-PIS-COFINS',
-    '1.2027-01-04.nfce.simples.gIBSCBS-cheio-sem-opcao', '1.2027-01-04.nfce.simples.gTribSN', '1.2027-01-04.nfce.simples.gTribSN.vItem-e-vNFTot',
-    '1.2027-01-04.nfce.simples.sem-IBSCBS', '1.2027-01-04.nfce.simples.sem-PIS-COFINS', '1.2027-01-04.nfce.simples.so-CST',
-    '1.2027-01-04.nfce.simples.so-CST.vItem-e-vNFTot', '1.2027-01-04.nfe.mei.com-IBSCBS', '1.2027-01-04.nfe.mei.sem-IBSCBS',
-    '1.2027-01-04.nfe.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2027-01-04.nfe.simples.gIBSCBS-cheio-sem-opcao', '1.2027-01-04.nfe.simples.gTribSN',
-    '1.2027-01-04.nfe.simples.gTribSN.vItem-e-vNFTot', '1.2027-01-04.nfe.simples.sem-IBSCBS', '1.2027-01-04.nfe.simples.so-CST',
-    '1.2027-01-04.nfe.simples.so-CST.vItem-e-vNFTot', '1.2027-04-27.nfce.mei.com-IBSCBS', '1.2027-04-27.nfce.mei.sem-IBSCBS',
-    '1.2027-04-27.nfce.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2027-04-27.nfce.mei.sem-PIS-COFINS', '1.2027-04-27.nfce.simples.gTribSN.vItem-e-vNFTot',
-    '1.2027-04-27.nfce.simples.sem-IBSCBS', '1.2027-04-27.nfce.simples.sem-PIS-COFINS', '1.2027-04-27.nfce.simples.so-CST.vItem-e-vNFTot',
-    '1.2027-04-27.nfe.mei.com-IBSCBS', '1.2027-04-27.nfe.mei.sem-IBSCBS', '1.2027-04-27.nfe.mei.sem-IBSCBS.vItem-e-vNFTot',
-    '1.2027-04-27.nfe.simples.gTribSN.vItem-e-vNFTot', '1.2027-04-27.nfe.simples.sem-IBSCBS', '1.2027-04-27.nfe.simples.so-CST.vItem-e-vNFTot',
-    '2.2026-12-31.nfe.A26.dhEmi-em-UTC-ainda-31-12', '2.2026-12-31.nfe.A26.sem-vItem', '2.2026-12-31.nfe.A26.vItem-sem-tributo',
-    '2.2027-01-04.nfe.E1.sem-vItem.com-PIS-COFINS-08', '2.2027-01-04.nfe.E1.vItem-errado-sem-tributo', '2.2027-01-04.nfe.E2.CBS-aliquota-9',
-    '2.2027-01-04.nfe.E4.vCBS-393-na-tolerancia.sem-vItem', '2.2027-01-04.nfe.E4.vCBS-394-fora-da-tolerancia',
-    '2.2027-04-27.nfe.E1.vItem-errado-sem-tributo', '3.2027-01-04.PR.so-o-ICMS.sem-vItem', '3.2027-01-04.PR104.so-o-ICMS.sem-vItem',
-    '3.2027-01-04.SP.so-o-ICMS.sem-vItem', '4.2026-12-31.nfse.1000.00', '4.2026-12-31.nfse.81.83', '4.2026-12-31.nfse.909.30',
-    '4.2027-01-04.nfse.1000.00', '4.2027-01-04.nfse.81.83', '4.2027-01-04.nfse.909.30', '4.2027-04-27.nfse.1000.00', '4.2027-04-27.nfse.81.83',
-    '4.2027-04-27.nfse.909.30', '5.2026-12-31.dce.pessoa-fisica', '5.2026-12-31.mdfe', '5.2027-01-04.dce.pessoa-fisica', '5.2027-01-04.mdfe',
+    '0.2026-12-31.cancelamento.como-sai-do-DZ23', '0.2026-12-31.nfce.mei.sem-IBSCBS.com-a-ponte',
+    '0.2026-12-31.nfce.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2026-12-31.nfce.mei.sem-IBSCBS.como-sai-do-DZ23',
+    '0.2026-12-31.nfce.simples.sem-IBSCBS.com-a-ponte', '0.2026-12-31.nfce.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
+    '0.2026-12-31.nfce.simples.sem-IBSCBS.como-sai-do-DZ23', '0.2026-12-31.nfce.simples.so-CST.com-a-ponte',
+    '0.2026-12-31.nfce.simples.so-CST.com-a-ponte-e-sem-totais-zerados', '0.2026-12-31.nfce.simples.so-CST.como-sai-do-DZ23',
+    '0.2026-12-31.nfe.mei.sem-IBSCBS.com-a-ponte', '0.2026-12-31.nfe.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
+    '0.2026-12-31.nfe.mei.sem-IBSCBS.como-sai-do-DZ23', '0.2026-12-31.nfe.simples.sem-IBSCBS.com-a-ponte',
+    '0.2026-12-31.nfe.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2026-12-31.nfe.simples.sem-IBSCBS.como-sai-do-DZ23',
+    '0.2026-12-31.nfe.simples.so-CST.com-a-ponte', '0.2026-12-31.nfe.simples.so-CST.com-a-ponte-e-sem-totais-zerados',
+    '0.2026-12-31.nfe.simples.so-CST.como-sai-do-DZ23', '0.2027-01-04.nfce.mei.sem-IBSCBS.com-a-ponte',
+    '0.2027-01-04.nfce.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-01-04.nfce.mei.sem-IBSCBS.como-sai-do-DZ23',
+    '0.2027-01-04.nfce.simples.sem-IBSCBS.com-a-ponte', '0.2027-01-04.nfce.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
+    '0.2027-01-04.nfce.simples.sem-IBSCBS.como-sai-do-DZ23', '0.2027-01-04.nfce.simples.so-CST.com-a-ponte',
+    '0.2027-01-04.nfce.simples.so-CST.com-a-ponte-e-sem-totais-zerados', '0.2027-01-04.nfce.simples.so-CST.como-sai-do-DZ23',
+    '0.2027-01-04.nfe.mei.sem-IBSCBS.com-a-ponte', '0.2027-01-04.nfe.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
+    '0.2027-01-04.nfe.mei.sem-IBSCBS.como-sai-do-DZ23', '0.2027-01-04.nfe.simples.sem-IBSCBS.com-a-ponte',
+    '0.2027-01-04.nfe.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-01-04.nfe.simples.sem-IBSCBS.como-sai-do-DZ23',
+    '0.2027-01-04.nfe.simples.so-CST.com-a-ponte', '0.2027-01-04.nfe.simples.so-CST.com-a-ponte-e-sem-totais-zerados',
+    '0.2027-01-04.nfe.simples.so-CST.como-sai-do-DZ23', '0.2027-04-27.nfce.mei.sem-IBSCBS.com-a-ponte',
+    '0.2027-04-27.nfce.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-04-27.nfce.mei.sem-IBSCBS.como-sai-do-DZ23',
+    '0.2027-04-27.nfce.simples.sem-IBSCBS.com-a-ponte', '0.2027-04-27.nfce.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
+    '0.2027-04-27.nfce.simples.sem-IBSCBS.como-sai-do-DZ23', '0.2027-04-27.nfe.mei.sem-IBSCBS.com-a-ponte',
+    '0.2027-04-27.nfe.mei.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados', '0.2027-04-27.nfe.mei.sem-IBSCBS.como-sai-do-DZ23',
+    '0.2027-04-27.nfe.simples.sem-IBSCBS.com-a-ponte', '0.2027-04-27.nfe.simples.sem-IBSCBS.com-a-ponte-e-sem-totais-zerados',
+    '0.2027-04-27.nfe.simples.sem-IBSCBS.como-sai-do-DZ23', '1.2026-12-31.nfce.mei.com-IBSCBS', '1.2026-12-31.nfce.mei.sem-IBSCBS',
+    '1.2026-12-31.nfce.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2026-12-31.nfce.mei.sem-PIS-COFINS', '1.2026-12-31.nfce.simples.cAtivSN',
+    '1.2026-12-31.nfce.simples.cAtivSN.gTribSN', '1.2026-12-31.nfce.simples.completo-pela-NT', '1.2026-12-31.nfce.simples.gIBSCBS-cheio-sem-opcao',
+    '1.2026-12-31.nfce.simples.gTribSN', '1.2026-12-31.nfce.simples.gTribSN.vItem-e-vNFTot', '1.2026-12-31.nfce.simples.sem-IBSCBS',
+    '1.2026-12-31.nfce.simples.sem-PIS-COFINS', '1.2026-12-31.nfce.simples.so-CST', '1.2026-12-31.nfce.simples.so-CST.total-zerado-do-DZ23',
+    '1.2026-12-31.nfce.simples.so-CST.vItem-e-vNFTot', '1.2026-12-31.nfe.mei.com-IBSCBS', '1.2026-12-31.nfe.mei.sem-IBSCBS',
+    '1.2026-12-31.nfe.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2026-12-31.nfe.simples.cAtivSN', '1.2026-12-31.nfe.simples.cAtivSN.gTribSN',
+    '1.2026-12-31.nfe.simples.completo-pela-NT', '1.2026-12-31.nfe.simples.gIBSCBS-cheio-sem-opcao', '1.2026-12-31.nfe.simples.gTribSN',
+    '1.2026-12-31.nfe.simples.gTribSN.vItem-e-vNFTot', '1.2026-12-31.nfe.simples.sem-IBSCBS', '1.2026-12-31.nfe.simples.so-CST',
+    '1.2026-12-31.nfe.simples.so-CST.total-zerado-do-DZ23', '1.2026-12-31.nfe.simples.so-CST.vItem-e-vNFTot', '1.2027-01-04.nfce.mei.sem-IBSCBS',
+    '1.2027-01-04.nfce.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2027-01-04.nfce.mei.sem-PIS-COFINS', '1.2027-01-04.nfce.simples.cAtivSN',
+    '1.2027-01-04.nfce.simples.cAtivSN.gTribSN', '1.2027-01-04.nfce.simples.completo-pela-NT', '1.2027-01-04.nfce.simples.gTribSN',
+    '1.2027-01-04.nfce.simples.gTribSN.vItem-e-vNFTot', '1.2027-01-04.nfce.simples.por-fora.tpRegimeIBSCBS-1', '1.2027-01-04.nfce.simples.sem-IBSCBS',
+    '1.2027-01-04.nfce.simples.sem-PIS-COFINS', '1.2027-01-04.nfce.simples.so-CST', '1.2027-01-04.nfce.simples.so-CST.total-zerado-do-DZ23',
+    '1.2027-01-04.nfce.simples.so-CST.vItem-e-vNFTot', '1.2027-01-04.nfe.mei.sem-IBSCBS', '1.2027-01-04.nfe.mei.sem-IBSCBS.vItem-e-vNFTot',
+    '1.2027-01-04.nfe.mei.sem-PIS-COFINS', '1.2027-01-04.nfe.simples.cAtivSN', '1.2027-01-04.nfe.simples.cAtivSN.gTribSN',
+    '1.2027-01-04.nfe.simples.completo-pela-NT', '1.2027-01-04.nfe.simples.gTribSN', '1.2027-01-04.nfe.simples.gTribSN.vItem-e-vNFTot',
+    '1.2027-01-04.nfe.simples.por-fora.tpRegimeIBSCBS-1', '1.2027-01-04.nfe.simples.sem-IBSCBS', '1.2027-01-04.nfe.simples.sem-PIS-COFINS',
+    '1.2027-01-04.nfe.simples.so-CST', '1.2027-01-04.nfe.simples.so-CST.total-zerado-do-DZ23', '1.2027-01-04.nfe.simples.so-CST.vItem-e-vNFTot',
+    '1.2027-04-27.nfce.mei.sem-IBSCBS', '1.2027-04-27.nfce.mei.sem-IBSCBS.vItem-e-vNFTot', '1.2027-04-27.nfce.mei.sem-PIS-COFINS',
+    '1.2027-04-27.nfce.simples.completo-pela-NT', '1.2027-04-27.nfce.simples.gTribSN.vItem-e-vNFTot',
+    '1.2027-04-27.nfce.simples.por-fora.tpRegimeIBSCBS-1', '1.2027-04-27.nfce.simples.sem-IBSCBS', '1.2027-04-27.nfce.simples.sem-PIS-COFINS',
+    '1.2027-04-27.nfce.simples.so-CST.vItem-e-vNFTot', '1.2027-04-27.nfe.mei.sem-IBSCBS', '1.2027-04-27.nfe.mei.sem-IBSCBS.vItem-e-vNFTot',
+    '1.2027-04-27.nfe.mei.sem-PIS-COFINS', '1.2027-04-27.nfe.simples.completo-pela-NT', '1.2027-04-27.nfe.simples.gTribSN.vItem-e-vNFTot',
+    '1.2027-04-27.nfe.simples.por-fora.tpRegimeIBSCBS-1', '1.2027-04-27.nfe.simples.sem-IBSCBS', '1.2027-04-27.nfe.simples.sem-PIS-COFINS',
+    '1.2027-04-27.nfe.simples.so-CST.vItem-e-vNFTot', '2.2026-12-31.nfe.A26.dhEmi-em-UTC-ainda-31-12', '2.2026-12-31.nfe.A26.sem-vItem',
+    '2.2026-12-31.nfe.A26.vItem-sem-tributo', '2.2027-01-04.nfce.E2.certo.com-PIS-COFINS-08', '2.2027-01-04.nfce.E2.certo.sem-PIS-COFINS',
+    '2.2027-01-04.nfce.cupom.troco-certo', '2.2027-01-04.nfe.E1.certo.com-PIS-COFINS-08', '2.2027-01-04.nfe.E1.certo.sem-PIS-COFINS',
+    '2.2027-01-04.nfe.E1.certo.sem-pagamento.com-PIS-COFINS-08', '2.2027-01-04.nfe.E1.sem-vItem.com-PIS-COFINS-08',
+    '2.2027-01-04.nfe.E1.sem-vItem.sem-PIS-COFINS', '2.2027-01-04.nfe.E1.so-PIS-sem-COFINS', '2.2027-01-04.nfe.E2.certo.com-PIS-COFINS-08',
+    '2.2027-01-04.nfe.E2.certo.sem-PIS-COFINS', '2.2027-01-04.nfe.E3.certo.com-PIS-COFINS-08', '2.2027-01-04.nfe.E3.certo.sem-PIS-COFINS',
+    '2.2027-01-04.nfe.E4.certo.com-PIS-COFINS-08', '2.2027-01-04.nfe.E4.certo.sem-PIS-COFINS', '2.2027-01-04.nfe.E4.vCBS-393-na-tolerancia.sem-vItem',
+    '2.2027-04-27.nfce.E2.certo.com-PIS-COFINS-08', '2.2027-04-27.nfce.E2.certo.sem-PIS-COFINS', '2.2027-04-27.nfce.cupom.troco-certo',
+    '2.2027-04-27.nfe.E1.certo.com-PIS-COFINS-08', '2.2027-04-27.nfe.E1.certo.sem-PIS-COFINS',
+    '2.2027-04-27.nfe.E1.certo.sem-pagamento.com-PIS-COFINS-08', '2.2027-04-27.nfe.E2.certo.com-PIS-COFINS-08',
+    '2.2027-04-27.nfe.E2.certo.sem-PIS-COFINS', '2.2027-04-27.nfe.E3.certo.com-PIS-COFINS-08', '2.2027-04-27.nfe.E3.certo.sem-PIS-COFINS',
+    '2.2027-04-27.nfe.E4.certo.com-PIS-COFINS-08', '2.2027-04-27.nfe.E4.certo.sem-PIS-COFINS', '3.2027-01-04.PR104.certo',
+    '3.2027-01-04.PR104.so-o-ICMS.sem-vItem', '3.2027-01-04.SP.certo', '3.2027-01-04.SP.so-o-ICMS.sem-vItem', '3.2027-04-27.PR104.certo',
+    '3.2027-04-27.SP.certo', '4.2026-12-31.nfse.1000.00', '4.2026-12-31.nfse.81.83', '4.2026-12-31.nfse.909.30', '4.2027-01-04.nfse.1000.00',
+    '4.2027-01-04.nfse.81.83', '4.2027-01-04.nfse.909.30', '4.2027-04-27.nfse.1000.00', '4.2027-04-27.nfse.81.83', '4.2027-04-27.nfse.909.30',
+    '5.2026-12-31.dce.pessoa-fisica', '5.2026-12-31.mdfe', '5.2027-01-04.dce.pessoa-fisica', '5.2027-01-04.mdfe',
     '5.2027-04-27.dce.mei-para-consumidor', '5.2027-04-27.dce.pessoa-fisica', '5.2027-04-27.mdfe', '6.2026-12-31.base.cancelar-fora-do-prazo',
     '6.2026-12-31.base.cancelar-no-prazo', '6.2026-12-31.base.cupom', '6.2026-12-31.base.mei', '6.2026-12-31.base.real', '6.2026-12-31.base.simples',
     '6.2027-01-01.cancelar-NFCe-de-2026.14h-depois', '6.2027-01-01.cancelar-NFe-de-2026.14h-depois', '6.2027-01-04.base.real2027',
     '6.2027-01-04.base.simples2027', '6.2027-01-04.carta-de-correcao-de-2026', '6.2027-01-04.devolucao.de-2026.mei.sem-IBSCBS',
-    '6.2027-01-04.devolucao.de-2026.real.sem-IBSCBS.com-PIS-COFINS-08', '6.2027-01-04.devolucao.de-2026.simples.sem-IBSCBS',
-    '6.2027-01-04.devolucao.de-2027.real.espelho-2-de-3.sem-vItem', '6.2027-01-04.devolucao.de-2027.simples.espelho-so-CST',
-    '6.2027-04-27.carta-de-correcao-de-2026', '6.2027-04-27.devolucao.de-2026.mei.sem-IBSCBS',
-    '6.2027-04-27.devolucao.de-2026.real.sem-IBSCBS.com-PIS-COFINS-08', '6.2027-04-27.devolucao.de-2026.simples.sem-IBSCBS',
+    '6.2027-01-04.devolucao.de-2026.real.sem-IBSCBS.com-PIS-COFINS-08', '6.2027-01-04.devolucao.de-2026.real.sem-IBSCBS.sem-PIS-COFINS',
+    '6.2027-01-04.devolucao.de-2026.simples.sem-IBSCBS', '6.2027-01-04.devolucao.de-2027.real.espelho-1-de-3.com-PIS-COFINS-08',
+    '6.2027-01-04.devolucao.de-2027.real.espelho-1-de-3.sem-PIS-COFINS', '6.2027-01-04.devolucao.de-2027.real.espelho-2-de-3.com-PIS-COFINS-08',
+    '6.2027-01-04.devolucao.de-2027.real.espelho-2-de-3.sem-PIS-COFINS', '6.2027-01-04.devolucao.de-2027.real.espelho-2-de-3.sem-vItem',
+    '6.2027-01-04.devolucao.de-2027.simples.espelho-so-CST', '6.2027-04-27.carta-de-correcao-de-2026',
+    '6.2027-04-27.devolucao.de-2026.mei.sem-IBSCBS', '6.2027-04-27.devolucao.de-2026.real.sem-IBSCBS.com-PIS-COFINS-08',
+    '6.2027-04-27.devolucao.de-2026.real.sem-IBSCBS.sem-PIS-COFINS', '6.2027-04-27.devolucao.de-2026.simples.sem-IBSCBS',
+    '6.2027-04-27.devolucao.de-2027.real.espelho-1-de-3.com-PIS-COFINS-08', '6.2027-04-27.devolucao.de-2027.real.espelho-1-de-3.sem-PIS-COFINS',
+    '6.2027-04-27.devolucao.de-2027.real.espelho-2-de-3.com-PIS-COFINS-08', '6.2027-04-27.devolucao.de-2027.real.espelho-2-de-3.sem-PIS-COFINS',
     '6.2027-04-27.devolucao.de-2027.simples.espelho-so-CST',
-  ],
-  "formato recusado (19 campos)": [
-    '0.2026-12-31.nfce.mei.sem-IBSCBS.como-sai-do-DZ23', '0.2026-12-31.nfce.simples.sem-IBSCBS.como-sai-do-DZ23',
-    '0.2026-12-31.nfce.simples.so-CST.como-sai-do-DZ23', '0.2026-12-31.nfe.mei.sem-IBSCBS.como-sai-do-DZ23',
-    '0.2026-12-31.nfe.simples.sem-IBSCBS.como-sai-do-DZ23', '0.2026-12-31.nfe.simples.so-CST.como-sai-do-DZ23',
-    '0.2027-01-04.nfce.mei.sem-IBSCBS.como-sai-do-DZ23', '0.2027-01-04.nfce.simples.sem-IBSCBS.como-sai-do-DZ23',
-    '0.2027-01-04.nfce.simples.so-CST.como-sai-do-DZ23', '0.2027-01-04.nfe.mei.sem-IBSCBS.como-sai-do-DZ23',
-    '0.2027-01-04.nfe.simples.sem-IBSCBS.como-sai-do-DZ23', '0.2027-01-04.nfe.simples.so-CST.como-sai-do-DZ23',
-    '0.2027-04-27.nfce.mei.sem-IBSCBS.como-sai-do-DZ23', '0.2027-04-27.nfce.simples.sem-IBSCBS.como-sai-do-DZ23',
-    '0.2027-04-27.nfce.simples.so-CST.como-sai-do-DZ23', '0.2027-04-27.nfe.mei.sem-IBSCBS.como-sai-do-DZ23',
-    '0.2027-04-27.nfe.simples.sem-IBSCBS.como-sai-do-DZ23', '0.2027-04-27.nfe.simples.so-CST.como-sai-do-DZ23',
-  ],
-  "http_422[extra_forbidden:itens.0.cAtivSN]": [
-    '1.2026-12-31.nfce.simples.cAtivSN', '1.2026-12-31.nfce.simples.cAtivSN.gTribSN', '1.2026-12-31.nfce.simples.completo-pela-NT',
-    '1.2026-12-31.nfe.simples.cAtivSN', '1.2026-12-31.nfe.simples.cAtivSN.gTribSN', '1.2026-12-31.nfe.simples.completo-pela-NT',
-    '1.2027-01-04.nfce.simples.cAtivSN', '1.2027-01-04.nfce.simples.cAtivSN.gTribSN', '1.2027-01-04.nfce.simples.completo-pela-NT',
-    '1.2027-01-04.nfe.simples.cAtivSN', '1.2027-01-04.nfe.simples.cAtivSN.gTribSN', '1.2027-01-04.nfe.simples.completo-pela-NT',
-    '1.2027-04-27.nfce.simples.cAtivSN', '1.2027-04-27.nfce.simples.cAtivSN.gTribSN', '1.2027-04-27.nfce.simples.completo-pela-NT',
-    '1.2027-04-27.nfe.simples.cAtivSN', '1.2027-04-27.nfe.simples.cAtivSN.gTribSN', '1.2027-04-27.nfe.simples.completo-pela-NT',
-  ],
-  "REGRA_LEIAUTE[COFINS(748), PIS(745), pag/vTroco(866)]": [
-    '2.2027-01-04.nfe.E1.certo.sem-PIS-COFINS', '2.2027-01-04.nfe.E2.certo.sem-PIS-COFINS', '2.2027-01-04.nfe.E3.certo.sem-PIS-COFINS',
-    '2.2027-01-04.nfe.E4.certo.sem-PIS-COFINS', '2.2027-04-27.nfe.E1.certo.sem-PIS-COFINS', '2.2027-04-27.nfe.E2.certo.sem-PIS-COFINS',
-    '2.2027-04-27.nfe.E3.certo.sem-PIS-COFINS', '2.2027-04-27.nfe.E4.certo.sem-PIS-COFINS', '3.2027-01-04.PR.certo', '3.2027-01-04.PR104.certo',
-    '3.2027-01-04.SP.certo', '3.2027-04-27.PR.certo', '3.2027-04-27.PR104.certo', '3.2027-04-27.SP.certo',
-  ],
-  "REGRA_LEIAUTE[COFINS(748), PIS(745)]": [
-    '1.2026-12-31.nfe.mei.sem-PIS-COFINS', '1.2026-12-31.nfe.simples.sem-PIS-COFINS', '1.2027-01-04.nfe.mei.sem-PIS-COFINS',
-    '1.2027-01-04.nfe.simples.sem-PIS-COFINS', '1.2027-04-27.nfe.mei.sem-PIS-COFINS', '1.2027-04-27.nfe.simples.sem-PIS-COFINS',
-    '2.2026-12-31.nfe.A26.sem-PIS-COFINS', '2.2027-01-04.nfe.E1.sem-vItem.sem-PIS-COFINS',
-    '6.2027-01-04.devolucao.de-2026.real.sem-IBSCBS.sem-PIS-COFINS', '6.2027-01-04.devolucao.de-2027.real.espelho-1-de-3.sem-PIS-COFINS',
-    '6.2027-01-04.devolucao.de-2027.real.espelho-2-de-3.sem-PIS-COFINS', '6.2027-04-27.devolucao.de-2026.real.sem-IBSCBS.sem-PIS-COFINS',
-    '6.2027-04-27.devolucao.de-2027.real.espelho-1-de-3.sem-PIS-COFINS', '6.2027-04-27.devolucao.de-2027.real.espelho-2-de-3.sem-PIS-COFINS',
-  ],
-  "REGRA_LEIAUTE[pag/vTroco(866)]": [
-    '2.2027-01-04.nfce.E2.certo.com-PIS-COFINS-08', '2.2027-01-04.nfce.E2.certo.sem-PIS-COFINS', '2.2027-01-04.nfce.cupom.sem-troco',
-    '2.2027-01-04.nfe.E1.certo.com-PIS-COFINS-08', '2.2027-01-04.nfe.E2.certo.com-PIS-COFINS-08', '2.2027-01-04.nfe.E3.certo.com-PIS-COFINS-08',
-    '2.2027-01-04.nfe.E4.certo.com-PIS-COFINS-08', '2.2027-04-27.nfce.E2.certo.com-PIS-COFINS-08', '2.2027-04-27.nfce.E2.certo.sem-PIS-COFINS',
-    '2.2027-04-27.nfce.cupom.sem-troco', '2.2027-04-27.nfe.E1.certo.com-PIS-COFINS-08', '2.2027-04-27.nfe.E2.certo.com-PIS-COFINS-08',
-    '2.2027-04-27.nfe.E3.certo.com-PIS-COFINS-08', '2.2027-04-27.nfe.E4.certo.com-PIS-COFINS-08',
-  ],
-  "TOTAL_DIVERGENTE[vFCPUFDest, vICMSUFDest, vICMSUFRemet]": [
-    '0.2026-12-31.nfce.mei.sem-IBSCBS.com-a-ponte', '0.2026-12-31.nfce.simples.sem-IBSCBS.com-a-ponte', '0.2026-12-31.nfe.mei.sem-IBSCBS.com-a-ponte',
-    '0.2026-12-31.nfe.simples.sem-IBSCBS.com-a-ponte', '0.2027-01-04.nfce.mei.sem-IBSCBS.com-a-ponte',
-    '0.2027-01-04.nfce.simples.sem-IBSCBS.com-a-ponte', '0.2027-01-04.nfe.mei.sem-IBSCBS.com-a-ponte',
-    '0.2027-01-04.nfe.simples.sem-IBSCBS.com-a-ponte', '0.2027-04-27.nfce.mei.sem-IBSCBS.com-a-ponte',
-    '0.2027-04-27.nfce.simples.sem-IBSCBS.com-a-ponte', '0.2027-04-27.nfe.mei.sem-IBSCBS.com-a-ponte',
-    '0.2027-04-27.nfe.simples.sem-IBSCBS.com-a-ponte',
-  ],
-  "REGRA_LEIAUTE[total/vNFTot(1004), vItem(1137)]": [
-    '1.2027-04-27.nfce.simples.gIBSCBS-cheio-sem-opcao', '1.2027-04-27.nfe.simples.gIBSCBS-cheio-sem-opcao',
-    '2.2027-04-27.nfe.E1.sem-vItem.com-PIS-COFINS-08', '2.2027-04-27.nfe.E1.vNF-com-tributo', '2.2027-04-27.nfe.E2.CBS-aliquota-9',
-    '2.2027-04-27.nfe.E4.vCBS-393-na-tolerancia.sem-vItem', '2.2027-04-27.nfe.E4.vCBS-394-fora-da-tolerancia', '3.2027-04-27.PR.so-o-ICMS.sem-vItem',
-    '3.2027-04-27.PR104.so-o-ICMS.sem-vItem', '3.2027-04-27.SP.so-o-ICMS.sem-vItem', '6.2027-04-27.devolucao.de-2027.real.espelho-2-de-3.sem-vItem',
-  ],
-  "TOTAL_DIVERGENTE[vItem(1105)]": [
-    '2.2026-12-31.nfe.A26.vItem-com-tributo', '2.2027-01-04.nfce.E1.pagamento-menor', '2.2027-01-04.nfce.cupom.troco-sobre-vNF',
-    '2.2027-01-04.nfe.E1.certo.sem-pagamento.com-PIS-COFINS-08', '2.2027-04-27.nfce.E1.pagamento-menor', '2.2027-04-27.nfce.cupom.troco-sobre-vNF',
-    '2.2027-04-27.nfe.E1.certo.sem-pagamento.com-PIS-COFINS-08', '6.2027-01-04.devolucao.de-2027.real.espelho-1-de-3.com-PIS-COFINS-08',
-    '6.2027-01-04.devolucao.de-2027.real.espelho-2-de-3.com-PIS-COFINS-08', '6.2027-04-27.devolucao.de-2027.real.espelho-1-de-3.com-PIS-COFINS-08',
-    '6.2027-04-27.devolucao.de-2027.real.espelho-2-de-3.com-PIS-COFINS-08',
   ],
   "REGRA_LEIAUTE[total/vNFTot(1004)]": [
     '0.2027-04-27.nfce.simples.so-CST.com-a-ponte', '0.2027-04-27.nfce.simples.so-CST.com-a-ponte-e-sem-totais-zerados',
-    '0.2027-04-27.nfe.simples.so-CST.com-a-ponte', '0.2027-04-27.nfe.simples.so-CST.com-a-ponte-e-sem-totais-zerados',
-    '1.2027-04-27.nfce.simples.gTribSN', '1.2027-04-27.nfce.simples.so-CST', '1.2027-04-27.nfce.simples.so-CST.total-zerado-do-DZ23',
-    '1.2027-04-27.nfe.simples.gTribSN', '1.2027-04-27.nfe.simples.so-CST', '1.2027-04-27.nfe.simples.so-CST.total-zerado-do-DZ23',
+    '0.2027-04-27.nfce.simples.so-CST.como-sai-do-DZ23', '0.2027-04-27.nfe.simples.so-CST.com-a-ponte',
+    '0.2027-04-27.nfe.simples.so-CST.com-a-ponte-e-sem-totais-zerados', '0.2027-04-27.nfe.simples.so-CST.como-sai-do-DZ23',
+    '1.2027-04-27.nfce.simples.cAtivSN', '1.2027-04-27.nfce.simples.cAtivSN.gTribSN', '1.2027-04-27.nfce.simples.gTribSN',
+    '1.2027-04-27.nfce.simples.so-CST', '1.2027-04-27.nfce.simples.so-CST.total-zerado-do-DZ23', '1.2027-04-27.nfe.simples.cAtivSN',
+    '1.2027-04-27.nfe.simples.cAtivSN.gTribSN', '1.2027-04-27.nfe.simples.gTribSN', '1.2027-04-27.nfe.simples.so-CST',
+    '1.2027-04-27.nfe.simples.so-CST.total-zerado-do-DZ23',
   ],
-  "http_422[extra_forbidden:emitente.tpRegimeIBSCBS, extra_forbidden:itens.0.cAtivSN]": [
-    '1.2026-12-31.nfce.simples.por-fora.tpRegimeIBSCBS-1', '1.2026-12-31.nfe.simples.por-fora.tpRegimeIBSCBS-1',
-    '1.2027-01-04.nfce.simples.por-fora.tpRegimeIBSCBS-1', '1.2027-01-04.nfe.simples.por-fora.tpRegimeIBSCBS-1',
-    '1.2027-04-27.nfce.simples.por-fora.tpRegimeIBSCBS-1', '1.2027-04-27.nfe.simples.por-fora.tpRegimeIBSCBS-1',
+  "REGRA_LEIAUTE[total/vNFTot(1004), vItem(1137)]": [
+    '2.2027-04-27.nfe.E1.sem-vItem.com-PIS-COFINS-08', '2.2027-04-27.nfe.E1.sem-vItem.sem-PIS-COFINS', '2.2027-04-27.nfe.E1.so-PIS-sem-COFINS',
+    '2.2027-04-27.nfe.E1.vNF-com-tributo', '2.2027-04-27.nfe.E4.vCBS-393-na-tolerancia.sem-vItem', '2.2027-04-27.nfe.E4.vCBS-394-fora-da-tolerancia',
+    '3.2027-04-27.PR104.so-o-ICMS.sem-vItem', '3.2027-04-27.SP.so-o-ICMS.sem-vItem', '6.2027-04-27.devolucao.de-2027.real.espelho-2-de-3.sem-vItem',
   ],
-  "TOTAL_DIVERGENTE[IBSCBSTot/gCBS/vCBS, IBSCBSTot/gCBS/vDevTrib, IBSCBSTot/gCBS/vDif, IBSCBSTot/gIBS/gIBSMun/vDevTrib, IBSCBSTot/gIBS/gIBSMun/vDif, IBSCBSTot/gIBS/gIBSMun/vIBSMun, IBSCBSTot/gIBS/gIBSUF/vDevTrib, IBSCBSTot/gIBS/gIBSUF/vDif, IBSCBSTot/gIBS/gIBSUF/vIBSUF, IBSCBSTot/gIBS/vIBS, vFCPUFDest, vICMSUFDest, vICMSUFRemet]": [
-    '0.2026-12-31.nfce.simples.so-CST.com-a-ponte', '0.2026-12-31.nfe.simples.so-CST.com-a-ponte', '0.2027-01-04.nfce.simples.so-CST.com-a-ponte',
-    '0.2027-01-04.nfe.simples.so-CST.com-a-ponte',
+  "REGRA_LEIAUTE[IBSCBS]": [
+    '1.2027-01-04.nfce.mei.com-IBSCBS', '1.2027-01-04.nfe.mei.com-IBSCBS', '1.2027-04-27.nfce.mei.com-IBSCBS', '1.2027-04-27.nfe.mei.com-IBSCBS',
   ],
-  "TOTAL_DIVERGENTE[IBSCBSTot/gCBS/vCBS, IBSCBSTot/gCBS/vDevTrib, IBSCBSTot/gCBS/vDif, IBSCBSTot/gIBS/gIBSMun/vDevTrib, IBSCBSTot/gIBS/gIBSMun/vDif, IBSCBSTot/gIBS/gIBSMun/vIBSMun, IBSCBSTot/gIBS/gIBSUF/vDevTrib, IBSCBSTot/gIBS/gIBSUF/vDif, IBSCBSTot/gIBS/gIBSUF/vIBSUF, IBSCBSTot/gIBS/vIBS]": [
-    '1.2026-12-31.nfce.simples.so-CST.total-zerado-do-DZ23', '1.2026-12-31.nfe.simples.so-CST.total-zerado-do-DZ23',
-    '1.2027-01-04.nfce.simples.so-CST.total-zerado-do-DZ23', '1.2027-01-04.nfe.simples.so-CST.total-zerado-do-DZ23',
+  "REGRA_LEIAUTE[IBSCBS/gIBSCBS/gCBS/pCBS(1037)]": [
+    '2.2027-01-04.nfe.E2.CBS-aliquota-9', '3.2027-01-04.PR.certo', '3.2027-01-04.PR.so-o-ICMS.sem-vItem', '3.2027-04-27.PR.certo',
+  ],
+  "REGRA_LEIAUTE[pag/vTroco(866)]": [
+    '1.2026-12-31.nfce.simples.por-fora.tpRegimeIBSCBS-1', '1.2026-12-31.nfe.simples.por-fora.tpRegimeIBSCBS-1', '2.2027-01-04.nfce.cupom.sem-troco',
+    '2.2027-04-27.nfce.cupom.sem-troco',
+  ],
+  "REGRA_LEIAUTE[COFINS(748), PIS(745)]": [
+    '1.2026-12-31.nfe.mei.sem-PIS-COFINS', '1.2026-12-31.nfe.simples.sem-PIS-COFINS', '2.2026-12-31.nfe.A26.sem-PIS-COFINS',
+  ],
+  "TOTAL_DIVERGENTE[vItem(1105)]": [
+    '2.2026-12-31.nfe.A26.vItem-com-tributo', '2.2027-01-04.nfe.E1.vItem-errado-sem-tributo', '2.2027-04-27.nfe.E1.vItem-errado-sem-tributo',
   ],
   "EVENTO_FORA_DO_PRAZO": [
     '6.2027-01-04.cancelar-NFe-de-2026.fora-do-prazo', '6.2027-04-27.cancelar-NFe-de-2026.fora-do-prazo',
   ],
-  "PEDIDO_INVALIDO": [
-    '0.2026-12-31.cancelamento.como-sai-do-DZ23', '0.2026-12-31.carta-de-correcao.como-sai-do-DZ23',
-  ],
   "REGRA_LEIAUTE[emit.condicao(812)]": [
     '5.2026-12-31.dce.mei-para-consumidor', '5.2027-01-04.dce.mei-para-consumidor',
   ],
-  "REGRA_LEIAUTE[pag/vTroco(869)]": [
-    '2.2027-01-04.nfce.cupom.troco-certo', '2.2027-04-27.nfce.cupom.troco-certo',
+  "REGRA_LEIAUTE[IBSCBS/gIBSCBS, total/vNFTot(1004), vItem(1137)]": [
+    '1.2027-04-27.nfce.simples.gIBSCBS-cheio-sem-opcao', '1.2027-04-27.nfe.simples.gIBSCBS-cheio-sem-opcao',
   ],
-  "TOTAL_DIVERGENTE[vItem(1105), vNFTot]": [
+  "REGRA_LEIAUTE[IBSCBS/gIBSCBS]": [
+    '1.2027-01-04.nfce.simples.gIBSCBS-cheio-sem-opcao', '1.2027-01-04.nfe.simples.gIBSCBS-cheio-sem-opcao',
+  ],
+  "REGRA_LEIAUTE[IBSCBS/gIBSCBS/gCBS/pCBS(1037), total/vNFTot(1004), vItem(1137)]": [
+    '2.2027-04-27.nfe.E2.CBS-aliquota-9', '3.2027-04-27.PR.so-o-ICMS.sem-vItem',
+  ],
+  "REGRA_LEIAUTE[pag/detPag/vPag(865)]": [
+    '2.2027-01-04.nfce.E1.pagamento-menor', '2.2027-04-27.nfce.E1.pagamento-menor',
+  ],
+  "REGRA_LEIAUTE[pag/vTroco(869)]": [
+    '2.2027-01-04.nfce.cupom.troco-sobre-vNF', '2.2027-04-27.nfce.cupom.troco-sobre-vNF',
+  ],
+  "TOTAL_DIVERGENTE[vNFTot]": [
     '2.2027-01-04.nfe.E1.vNFTot-errado', '2.2027-04-27.nfe.E1.vNFTot-errado',
   ],
-  "REGRA_LEIAUTE[COFINS(748), PIS(745), total/vNFTot(1004), vItem(1137)]": [
-    '2.2027-04-27.nfe.E1.sem-vItem.sem-PIS-COFINS',
+  "estado 10 modelos com motor": [
+    '0.2026-12-31.capacidades.como-sai-do-DZ23',
   ],
-  "REGRA_LEIAUTE[COFINS(748), total/vNFTot(1004), vItem(1137)]": [
-    '2.2027-04-27.nfe.E1.so-PIS-sem-COFINS',
+  "estado ok: Simulador do open_notas_br (contrato v2) respondendo — sem valor fiscal.": [
+    '0.2026-12-31.saude.como-sai-do-DZ23',
   ],
-  "REGRA_LEIAUTE[COFINS(748)]": [
-    '2.2027-01-04.nfe.E1.so-PIS-sem-COFINS',
+  "EVENTO_NAO_PERMITIDO_NO_ESTADO": [
+    '0.2026-12-31.carta-de-correcao.como-sai-do-DZ23',
+  ],
+  "FISCAL_PROVIDER_REJECTED: O pedido ao emissor fiscal está fora do formato do contrato. Nada foi enviado. documento.det[1].prod.NCM: NCM do produto obrigatório no contrato do emissor (2 ou 8 dígitos).": [
+    '0.2026-12-31.dce.como-sai-do-DZ23',
+  ],
+  "FISCAL_PROVIDER_REJECTED: O pedido ao emissor fiscal está fora do formato do contrato. Nada foi enviado. O que fazer: emita esta nota no site do Emissor Nacional da NFS-e. Se a empresa tem conta na Focus NFe, o suporte do DZ23 pode ligá-la para a NFS-e. Motivo: documento.valores.trib.tribFed: o emis": [
+    '0.2026-12-31.nfse_nacional.como-sai-do-DZ23',
+  ],
+  "REGRA_LEIAUTE[?(523)]": [
+    '0.2026-12-31.mdfe.como-sai-do-DZ23',
   ],
   "TOTAL_DIVERGENTE[vNF]": [
     '2.2027-01-04.nfe.E1.vNF-com-tributo',
   ],
-  "estado 0 modelos com motor": [
-    '0.2026-12-31.capacidades.como-sai-do-DZ23',
-  ],
-  "estado degradado: O open_notas_br respondeu outra versão de contrato (esperado: 2).": [
-    '0.2026-12-31.saude.como-sai-do-DZ23',
-  ],
-  "formato recusado (15 campos)": [
-    '0.2026-12-31.dce.como-sai-do-DZ23',
-  ],
-  "formato recusado (22 campos)": [
-    '0.2026-12-31.mdfe.como-sai-do-DZ23',
-  ],
-  "http_422[extra_forbidden:dhEmi, extra_forbidden:documento, extra_forbidden:emitente, missing:descricao, missing:valor]": [
-    '0.2026-12-31.nfse_nacional.como-sai-do-DZ23',
+  "TRIBUTO_INCONSISTENTE[IBSCBS/gIBSCBS/gCBS/vCBS(1069)]": [
+    '2.2027-01-04.nfe.E4.vCBS-394-fora-da-tolerancia',
   ],
 };
 const ESPERADO = new Map(Object.entries(LINHA_DE_BASE).flatMap(([resultado, ids]) => ids.map((id) => [id, resultado] as const)));
@@ -321,7 +314,7 @@ describe('R27-A4: linha de base do emissor', () => {
       expect(de(data, 'simples.sem-IBSCBS')).toBe('aceito');
       expect(de(data, 'mei.sem-IBSCBS')).toBe('aceito');
       expect(de(data, 'simples.so-CST.vItem-e-vNFTot')).toBe('aceito');
-      expect(de(data, 'simples.completo-pela-NT')).toContain('cAtivSN');
+      expect(de(data, 'simples.completo-pela-NT')).toBe('aceito'); // cAtivSN e gTribSN, aceitos desde o 2ff4aa62
     }
     expect(de('2027-01-04', 'simples.so-CST')).toBe('aceito');
     expect(de('2027-04-27', 'simples.so-CST')).toContain('1004');

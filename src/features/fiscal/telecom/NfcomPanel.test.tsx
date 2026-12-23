@@ -112,6 +112,15 @@ describe("NfcomPanel — NFCom do ciclo do contrato (F4-M8b)", () => {
     expect(within(dialog).queryByText("Autorizada")).toBeNull();
   });
 
+  it("R-27-25: NFCom que a trava vai recusar mostra o aviso e não oferece a confirmação", async () => {
+    const notice = "Este documento (NFCom) não vai sair pelo DZ23: a data da operação é 31/12/2026, a nota sairia em 04/01/2027. Fale com o seu contador.";
+    fake.preview = { ...fake.preview, blocked: true, warnings: [notice] };
+    renderFiscal(<NfcomPanel />);
+    const dialog = await openPreview();
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Confirmar e emitir" })).toBeDisabled();
+  });
+
   it("só afirma autorizada quando a resposta traz a nota autorizada", async () => {
     fake.afterIssue = (type, originId) => makeDoc({ id: NFCOM_DOC_ID, type: type as "nfcom", status: "autorizada", number: "31", origin: { kind: "contrato_ciclo", id: originId } });
     renderFiscal(<NfcomPanel />);

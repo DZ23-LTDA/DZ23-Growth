@@ -15,6 +15,7 @@ import { multiplyQuantity } from '../../../../../shared/src/money.js';
 import { buildOriginDraft, originPayloadOf } from '../../origins/origin-composer.js';
 import { originIdentificationParts } from '../../origins/origin-identification.js';
 import { FiscalOriginError, isSalesOriginKind } from '../../origins/index.js';
+import { REFORM_TAX_KINDS, reformOfSnapshot, taxesOfSnapshot } from './return-mirror.js';
 import { receivedOriginalFromXml } from './received-return-xml.js';
 import { FiscalReturnError, RETURNABLE_MODELS } from './return.types.js';
 
@@ -83,10 +84,19 @@ export function emittedReturnOriginals(deps: {
       }
       const calculation = await deps.calculations.get(tx, scope, row.calculationId);
       const invoiced = new Map((calculation?.result.items ?? []).map((item) => [item.itemId, item.grossCents]));
+      const calculated = new Map((calculation?.result.items ?? []).map((item) => [item.itemId, item]));
+      // R27-JAN: a classificação de CBS e IBS é a do item ou, sem ela, a da regra de operação da venda (a mesma escolha do motor).
+      const reform = [...calculated.values()].some((item) => item.taxes.some((line) => (REFORM_TAX_KINDS as readonly string[]).includes(line.taxKind)));
+      const saleRule = reform && draft.items.some((item) => item.cclasstrib === null)
+        ? (await deps.drafts.operationRules(scope, row.factDate, tx)).find((rule) => rule.id === draft.operationRuleId) : undefined;
+      const reformOf = (item: (typeof draft.items)[number]) => {
+        const source = calculated.get(item.itemId);
+        return source ? reformOfSnapshot(source, item.discountCents, item.cclasstrib ?? saleRule?.ibsCbs.cclasstrib ?? null) : null;
+      };
       const items = draft.items.map((item) => ({
         itemId: item.itemId, description: item.description, ncm: item.ncm, cest: item.cest, origin: item.origin, nbs: item.nbs, lc116: item.lc116,
         cclasstrib: item.cclasstrib, indOp: item.indOp, quantity: item.quantity, unitCents: item.unitCents, discountCents: item.discountCents,
-        grossCents: multiplyQuantity(item.unitCents, item.quantity),
+        grossCents: multiplyQuantity(item.unitCents, item.quantity), ibsCbs: reformOf(item), taxes: taxesOfSnapshot(calculated.get(item.itemId) ?? { taxes: [] }),
       }));
       const same = calculation !== null && invoiced.size === items.length && items.every((item) => invoiced.get(item.itemId) === item.grossCents);
       if (!same) throw new FiscalReturnError('FISCAL_RETURN_ORIGINAL_CHANGED', undefined, { documentId: row.id });

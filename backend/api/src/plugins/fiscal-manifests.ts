@@ -8,7 +8,7 @@ import { successResponse } from '../core/responses.js';
 import { fiscalReferenceMunicipalityNames } from '../fiscal/dce/index.js';
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
 import { notConnectedFiscalProviders, postgresFiscalIssuanceBackend } from '../fiscal/issuance/index.js';
-import { releaseNotices } from '../fiscal/issuance/issue-day.js';
+import { blockedBy, releaseNotices } from '../fiscal/issuance/issue-day.js';
 import {
   MANIFEST_CARGO_TYPES,
   MANIFEST_CARGO_UNITS,
@@ -331,7 +331,7 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
     const preview = await previewMdfeIssue(backend, ctx, idOf(request), emitter ? { emitter } : {});
     // R-27-25: `taxpayer: null` como na emissão, que não tem perfil no MDF-e.
     const warnings = await releaseNotice(session.scope, { establishmentId: preview.establishmentId, model: 'mdfe', purpose: 'normal', factDate: preview.factDate, taxpayer: null });
-    return successResponse({ ...preview, warnings }, request.id);
+    return successResponse({ ...preview, warnings, ...blockedBy(warnings) }, request.id);
   });
 
   app.get('/api/fiscal/v2/documents/:id/mdfe', { schema: schemas.status, preValidation: accessFirst('view') }, async (request) => {

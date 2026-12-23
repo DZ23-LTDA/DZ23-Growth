@@ -523,6 +523,8 @@ def validar(entrada, saida, oficial):
             r["oficial"] = passa(Path(oficial) / "nfe_v4.00.xsd", nfe)
             if ".simples." in c["id"]:
                 for prod in nfe.iter(ns + "prod"):
+                    if prod.find(ns + "cAtivSN") is not None:
+                        continue  # O emissor ja escreveu o campo: nao repetir.
                     campo = etree.Element(ns + "cAtivSN")
                     campo.text = "01"
                     depois = [f for f in prod if etree.QName(f).localname in ("DI", "detExport", "xPed", "nItemPed", "nFCI", "rastro")]
@@ -570,6 +572,15 @@ export function conferirEndereco(url) {
 }
 
 // ------------------------------------------------------------------------------------------------ execução
+
+/** O emissor aceita 120 emissões por minuto e responde 429 antes de olhar a nota: espera e repete, para a cota não virar "recusa". */
+async function semEstourarACota(pedir) {
+  for (let vez = 1; ; vez += 1) {
+    const r = await pedir();
+    if (r.status !== 429 || vez === 3) return r;
+    await esperar((Number(r.headers.get('retry-after')) || 60) * 1000 + 500);
+  }
+}
 
 function rodar(comando, argumentos, opcoes = {}) {
   const r = spawnSync(comando, argumentos, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opcoes });
@@ -633,7 +644,7 @@ class Prova {
 
   subirBancos() {
     const senha = randomBytes(12).toString('hex');
-    const nome = `r27-a4-${randomBytes(3).toString('hex')}`;
+    const nome = `${this.o.nome}-${randomBytes(3).toString('hex')}`;
     const docker = (...a) => rodar('docker', a);
     const criar = (sufixo, ...a) => { this.contêineres.push(`${nome}-${sufixo}`); docker('run', '-d', '--rm', '--name', `${nome}-${sufixo}`, ...a); };
     criar('pg', '--tmpfs', '/var/lib/postgresql/data', '-e', 'POSTGRES_USER=a4', '-e', `POSTGRES_PASSWORD=${senha}`, '-e', 'POSTGRES_DB=a4', '-p', '127.0.0.1::5432', 'postgres:16-alpine');
@@ -695,10 +706,10 @@ class Prova {
 
   async http(metodo, rota, corpo, cabecalhos = {}) {
     const formulario = corpo instanceof FormData;
-    const r = await fetch(`${this.url}${rota}`, {
+    const r = await semEstourarACota(() => fetch(`${this.url}${rota}`, {
       method: metodo, headers: { ...(this.chaveApi ? { 'X-API-Key': this.chaveApi } : {}), ...(corpo && !formulario ? { 'content-type': 'application/json' } : {}), ...cabecalhos },
       body: corpo ? (formulario ? corpo : JSON.stringify(corpo)) : undefined, redirect: 'error',
-    });
+    }));
     const texto = await r.text();
     let json = null;
     try { json = JSON.parse(texto); } catch { /* XML ou texto */ }
@@ -824,12 +835,14 @@ class Prova {
     const ts = (relativo) => tsImport(pathToFileURL(path.join(RAIZ_DZ23, 'backend', relativo)).href, import.meta.url);
     const { dz23Documento } = await ts('tests/fixtures/dz23-documento-fiscal.ts');
     const { OpenNotasV2Adapter } = await ts('api/src/fiscal/providers/open-notas/index.ts');
+    const { toOpenNotasV2 } = await ts('api/src/fiscal/providers/open-notas/v2/envelope.mapper.ts');
+    const { translateDz23ToOpenNotasV2 } = await ts('api/src/fiscal/providers/open-notas/v2/translate/index.ts');
     let troca = null;
     const adaptador = new OpenNotasV2Adapter({
       mode: 'simulador', baseUrl: this.url, timeoutMs: 60_000,
       fetch: async (url, init) => {
         conferirEndereco(String(url));
-        const r = await fetch(url, init);
+        const r = await semEstourarACota(() => fetch(url, init));
         const texto = await r.clone().text();
         let json = null;
         try { json = JSON.parse(texto); } catch { /* sem JSON */ }
@@ -863,8 +876,10 @@ class Prova {
       const r = await medir(() => adaptador.issue(ctx, { type: modelo, reference: referencia(), document: doc }));
       const base = { grupo: '0-corpo-do-dz23', modelo, fonte: 'contrato v2 do emissor (openapi.json)', pedido: 'ONB-R27-13' };
       this.guardar({ id: `${id}.como-sai-do-DZ23`, ...base, corpo: r.corpo, norma: 'mesmo-formato' }, r, { dz23_viu: r.visto });
+      // Desde a B0 o adaptador já manda o corpo do emissor; a ponte continua partindo do envelope interno, como na rodada da A4.
+      const envelope = toOpenNotasV2(translateDz23ToOpenNotasV2(doc, modelo), modelo, { reference: referencia(), replaces: null, environment: 'simulacao' });
       for (const [sufixo, limpar] of [['com-a-ponte', false], ['com-a-ponte-e-sem-totais-zerados', true]]) {
-        const corpo = { ...traduzirParaOEmissor(r.corpo, { limpar }), referencia: referencia() };
+        const corpo = { ...traduzirParaOEmissor(envelope, { limpar }), referencia: referencia() };
         await this.emitir({ id: `${id}.${sufixo}`, ...base, corpo, norma });
       }
     }
@@ -1001,8 +1016,8 @@ class Prova {
 }
 
 export function lerArgumentos(argv) {
-  const o = { manter: false, commit: 'origin/main', python: process.platform === 'win32' ? ['py', '-3.12'] : ['python3.12'] };
-  const nomes = { '--emissor': 'emissor', '--commit': 'commit', '--pasta': 'pasta', '--saida': 'saida', '--xsd-oficial': 'xsdOficial' };
+  const o = { manter: false, commit: 'origin/main', nome: 'r27-a4', python: process.platform === 'win32' ? ['py', '-3.12'] : ['python3.12'] };
+  const nomes = { '--emissor': 'emissor', '--commit': 'commit', '--pasta': 'pasta', '--saida': 'saida', '--nome': 'nome', '--xsd-oficial': 'xsdOficial' };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--manter') { o.manter = true; continue; }
     const campo = nomes[argv[i]];
@@ -1011,6 +1026,7 @@ export function lerArgumentos(argv) {
   }
   for (const campo of ['emissor', 'pasta', 'saida']) if (!o[campo]) throw new Error(`Falta --${campo}. Veja README-open-notas-local.md.`);
   if (!/^[A-Za-z0-9][\w./-]*$/u.test(o.commit)) throw new Error('Commit inválido.');
+  if (!/^[a-z0-9][a-z0-9_-]{2,40}$/u.test(o.nome)) throw new Error('Nome de contêiner inválido.');
   o.saida = path.resolve(o.saida);
   if (o.xsdOficial) o.xsdOficial = path.resolve(o.xsdOficial);
   o.pasta = conferirPasta(o.pasta, o.emissor);

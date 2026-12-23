@@ -62,7 +62,7 @@ import { CENQ_PATTERN, cenqCstConflict } from '../../../../../shared/src/ipi-cen
 import { BACEN_BRAZIL, NFE_FOREIGN_ID_PATTERN, isBacenCountryCode } from '../../../../../shared/src/pais-bacen.js';
 
 export interface NfeIcmsView {
-  group: 'ICMS00' | 'ICMS10' | 'ICMS20' | 'ICMS40' | 'ICMS60' | 'ICMS70' | 'ICMSSN101' | 'ICMSSN102' | 'ICMSSN201' | 'ICMSSN202' | 'ICMSSN500';
+  group: 'ICMS00' | 'ICMS10' | 'ICMS20' | 'ICMS40' | 'ICMS60' | 'ICMS70' | 'ICMSSN101' | 'ICMSSN102' | 'ICMSSN201' | 'ICMSSN202' | 'ICMSSN500' | 'ICMSSN900';
   orig: string;
   /** CST (regime normal) ou CSOSN (Simples), conforme o grupo. */
   code: string;
@@ -344,6 +344,9 @@ function icmsView(doc: Dz23FiscalDocument, item: Dz23Item, index: number): { icm
     } else if (code === '500') {
       retainedStGuard(doc, field, 'CSOSN 500');
       icms = { group: 'ICMSSN500', orig, code };
+    } else if (code === '900' && doc.estabelecimento.crt === '4' && doc.finalidade === 'devolucao') {
+      // R27-JAN: devolução do MEI (NT 2024.001 v1.20, N12a-90); só orig e CSOSN são obrigatórios no grupo (MOC 7.0 Anexo I, N10h).
+      icms = { group: 'ICMSSN900', orig, code };
     } else {
       return unsupported(field, `CSOSN ${code} ainda não vai no documento do DZ23 (só 101, 102, 103, 201, 202, 203, 300, 400 e 500). Fale com o contador.`);
     }

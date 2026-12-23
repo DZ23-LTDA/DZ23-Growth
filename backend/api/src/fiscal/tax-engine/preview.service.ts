@@ -22,7 +22,7 @@ import { z } from 'zod';
 
 import { canonicalJson } from './calculation.repository.js';
 import { calculateTaxes } from './calculate.js';
-import { TaxCalculationError } from './calculation.types.js';
+import { ORIGINAL_NOTE_RULE_PREFIX, TaxCalculationError } from './calculation.types.js';
 import { createReformItemTaxes } from './reform-extension.js';
 import { isCalendarDate } from '../tax-rules/tax-rule.model.js';
 import { TaxRuleError } from '../tax-rules/tax-rule.types.js';
@@ -35,6 +35,8 @@ import type {
   BoundTaxRuleResolve,
   FiscalCodeLookup,
   ItemTaxLine,
+  OriginalIbsCbs,
+  OriginalTaxes,
   TaxCalculationInput,
   TaxCalculationResult,
   TaxDocumentType,
@@ -67,6 +69,24 @@ const CENTS = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const IBGE = z.string().regex(/^\d{7}$/u, 'Município IBGE com 7 dígitos.');
 const code = (digits: number, label: string) => z.string().regex(new RegExp(`^\\d{${digits}}$`, 'u'), `${label} com ${digits} dígitos.`).nullable();
 
+const DRAFT_ITEM = z.object({
+  itemId: z.string().trim().min(1).max(60),
+  description: z.string().trim().min(1).max(120),
+  ncm: code(8, 'NCM'),
+  cest: code(7, 'CEST'),
+  origin: z.number().int().min(0).max(8).nullable(),
+  nbs: code(9, 'NBS'),
+  lc116: code(4, 'Item da LC 116'),
+  cclasstrib: code(6, 'cClassTrib'),
+  indOp: code(6, 'indOp'),
+  quantity: z.string().regex(/^\d{1,9}(\.\d{1,4})?$/u, 'Quantidade em texto decimal de até 4 casas.'),
+  unitCents: CENTS,
+  discountCents: CENTS.default(0),
+  /** A operação é fato gerador do Imposto Seletivo para o item (primeiro fornecimento, extração…)? Revenda: false. */
+  selectiveTaxTrigger: z.boolean(),
+}).strict();
+
+/** Formato público (tela, venda e emissão manual). Não aceita CBS e IBS prontos: quem os copia da original é só o servidor. */
 export const fiscalCalculationDraftSchema = z.object({
   operationRuleId: UUID,
   recipient: z.object({
@@ -86,25 +106,34 @@ export const fiscalCalculationDraftSchema = z.object({
   }).strict().default({ freightCents: 0, insuranceCents: 0, otherCents: 0, discountCents: 0 }),
   /** Devolução/complementar: data do fato da nota original (IBS/CBS usam as regras dela). */
   originalFactDate: DATE.nullable().optional(),
-  items: z.array(z.object({
-    itemId: z.string().trim().min(1).max(60),
-    description: z.string().trim().min(1).max(120),
-    ncm: code(8, 'NCM'),
-    cest: code(7, 'CEST'),
-    origin: z.number().int().min(0).max(8).nullable(),
-    nbs: code(9, 'NBS'),
-    lc116: code(4, 'Item da LC 116'),
-    cclasstrib: code(6, 'cClassTrib'),
-    indOp: code(6, 'indOp'),
-    quantity: z.string().regex(/^\d{1,9}(\.\d{1,4})?$/u, 'Quantidade em texto decimal de até 4 casas.'),
-    unitCents: CENTS,
-    discountCents: CENTS.default(0),
-    /** A operação é fato gerador do Imposto Seletivo para o item (primeiro fornecimento, extração…)? Revenda: false. */
-    selectiveTaxTrigger: z.boolean(),
-  }).strict()).min(1).max(990),
+  items: z.array(DRAFT_ITEM).min(1).max(990),
 }).strict();
 
 export type FiscalCalculationDraft = z.infer<typeof fiscalCalculationDraftSchema>;
+
+const PPM = z.number().int().min(0).max(1_000_000);
+
+/** R27-JAN: o formato público mais a parte da nota original. Só a devolução e a complementar montadas pelo servidor passam por aqui. */
+export const returnCalculationDraftSchema = fiscalCalculationDraftSchema.extend({
+  items: z.array(DRAFT_ITEM.extend({
+    originalIbsCbs: z.object({
+      accessKey: z.string().regex(/^[0-9A-Z]{44}$/u, 'Chave de acesso com 44 posições.'),
+      baseCents: CENTS,
+      lines: z.array(z.object({ taxKind: z.enum(['cbs', 'ibs_uf', 'ibs_mun']), ratePpm: PPM, nominalRatePpm: PPM.optional(), rateReductionPpm: PPM.optional(), amountCents: CENTS,
+        informative: z.boolean() }).strict()).max(3),
+    }).strict().nullable().optional(),
+    originalTaxes: z.object({
+      accessKey: z.string().regex(/^[0-9A-Z]{44}$/u, 'Chave de acesso com 44 posições.'),
+      pisCofins: z.boolean(),
+      lines: z.array(z.object({ taxKind: z.enum(['icms', 'icms_difal', 'fcp', 'pis', 'cofins']), baseCents: CENTS, ratePpm: PPM, amountCents: CENTS, informative: z.boolean(),
+        detail: z.object({ baseReductionPpm: PPM.optional(), interstateRatePpm: PPM.optional() }).strict().optional() }).strict()).max(5),
+    }).strict().nullable().optional(),
+  })).min(1).max(990),
+});
+
+export type ReturnCalculationDraft = z.infer<typeof returnCalculationDraftSchema>;
+/** Finalidades que copiam CBS e IBS da nota original. */
+export const copiesOriginalNote = (purpose: OperationRule['purpose']): boolean => purpose === 'devolucao' || purpose === 'complementar';
 
 export interface FiscalPreviewRequest {
   establishmentId: string;
@@ -112,7 +141,7 @@ export interface FiscalPreviewRequest {
   purpose: OperationRule['purpose'];
   /** Data do fato gerador (AAAA-MM-DD, no fuso do estabelecimento). */
   factDate: string;
-  draft: FiscalCalculationDraft;
+  draft: ReturnCalculationDraft;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -261,7 +290,7 @@ export function pendingWarnings(result: Pick<TaxCalculationResult, 'items'>, rul
 
 export interface RuleSourceView {
   /** De onde veio a decisão. */
-  kind: 'catalogo' | 'empresa' | 'regra_operacao' | 'tabela_oficial' | 'desconhecida';
+  kind: 'catalogo' | 'empresa' | 'regra_operacao' | 'tabela_oficial' | 'nota_original' | 'desconhecida';
   status: TaxRuleSourceStatus | 'tabela_oficial' | 'desconhecida';
   act: string;
   article: string | null;
@@ -294,6 +323,22 @@ export interface FiscalPreview {
 }
 
 const labelOf = (act: string, article: string | null) => `${act}${article ? `, ${article}` : ''}`;
+
+const ORIGINAL_NOTE_BASIS = {
+  reforma: 'base e alíquotas copiadas (LC 214, arts. 12, § 7º, e 17)',
+  icms: 'base e alíquota copiadas (Convênio ICMS 54/00 e regulamento do ICMS do estado)',
+  pis_cofins: 'base e alíquota copiadas (Lei 10.833, art. 3º, § 18)',
+} as const;
+const basisOf = (taxKind: string): keyof typeof ORIGINAL_NOTE_BASIS =>
+  (['icms', 'icms_difal', 'fcp'].includes(taxKind) ? 'icms' : ['pis', 'cofins'].includes(taxKind) ? 'pis_cofins' : 'reforma');
+
+/** R27-JAN: impostos copiados da nota original, com a chave dela e a norma do imposto da linha. Sem `taxKind` (a lista de regras da nota): só a chave. */
+export function originalNoteSource(ruleId: string, taxKind?: string): RuleSourceView | null {
+  if (!ruleId.startsWith(ORIGINAL_NOTE_RULE_PREFIX)) return null;
+  const act = `Nota original ${ruleId.slice(ORIGINAL_NOTE_RULE_PREFIX.length)}`;
+  const article = taxKind === undefined ? 'base e alíquotas copiadas dela' : ORIGINAL_NOTE_BASIS[basisOf(taxKind)];
+  return { kind: 'nota_original', status: 'oficial', act, article, url: null, documentSha256: null, validatedBy: null, label: labelOf(act, article) };
+}
 
 function sourceOfRule(rule: TaxRule): RuleSourceView {
   const company = rule.scope.kind === 'empresa' || rule.scope.kind === 'estabelecimento';
@@ -340,12 +385,12 @@ export class FiscalPreviewService {
     if (!(OPERATION_PURPOSES as readonly string[]).includes(request.purpose)) {
       throw new FiscalPreviewError('TAX_CALCULATION_INPUT_INVALID', 'Finalidade inválida: normal, devolucao, complementar, ajuste ou remessa.');
     }
-    const parsed = fiscalCalculationDraftSchema.safeParse(request.draft);
+    const parsed = (copiesOriginalNote(request.purpose) ? returnCalculationDraftSchema : fiscalCalculationDraftSchema).safeParse(request.draft);
     if (!parsed.success) {
       throw new FiscalPreviewError('TAX_CALCULATION_INPUT_INVALID', 'Dados fiscais da operação fora do formato: confira destinatário, itens e valores.',
         { issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })) });
     }
-    const draft = parsed.data;
+    const draft: ReturnCalculationDraft = parsed.data;
     const establishmentId = request.establishmentId.toLowerCase();
 
     const establishment = await this.deps.context.establishment(scope, establishmentId);
@@ -376,7 +421,9 @@ export class FiscalPreviewService {
         ...(draft.header.serviceCityIbge !== undefined ? { serviceCityIbge: draft.header.serviceCityIbge } : {}),
         ...(draft.header.withholding ? { withholding: draft.header.withholding } : {}),
       },
-      items: draft.items.map(({ selectiveTaxTrigger: _trigger, ...item }) => item),
+      items: draft.items.map(({ selectiveTaxTrigger: _trigger, originalIbsCbs, originalTaxes, ...item }) => ({
+        ...item, ...(originalIbsCbs === undefined ? {} : { originalIbsCbs: originalIbsCbs as OriginalIbsCbs | null }),
+        ...(originalTaxes === undefined ? {} : { originalTaxes: originalTaxes as OriginalTaxes | null }) })),
     };
     const triggers = Object.fromEntries(draft.items.map((item) => [item.itemId, item.selectiveTaxTrigger]));
     const originalFactDate = draft.originalFactDate ?? null;
@@ -409,7 +456,7 @@ export class FiscalPreviewService {
     if (combination.length > 0) throw refused(combination);
 
     const operationRef = `operacao:${operation.id}`;
-    const sourceOf = (ruleId: string, version: number): RuleSourceView => {
+    const sourceOf = (ruleId: string, version: number, taxKind?: string): RuleSourceView => {
       const rule = seen.get(`${ruleId}@${version}`);
       if (rule) return sourceOfRule(rule);
       if (ruleId === operationRef) {
@@ -424,6 +471,8 @@ export class FiscalPreviewService {
         return { kind: 'tabela_oficial', status: 'tabela_oficial', act: table.source, article, url: null, documentSha256: null, validatedBy: null,
           label: labelOf(table.source, article) };
       }
+      const original = originalNoteSource(ruleId, taxKind);
+      if (original) return original;
       return { kind: 'desconhecida', status: 'desconhecida', act: ruleId, article: null, url: null, documentSha256: null, validatedBy: null, label: ruleId };
     };
 
@@ -431,7 +480,7 @@ export class FiscalPreviewService {
     const items = result.items.map((item) => ({
       itemId: item.itemId,
       cfop: item.cfop,
-      taxes: item.taxes.map((line) => ({ ...line, rule: `${line.ruleId}@v${line.ruleVersion}`, source: sourceOf(line.ruleId, line.ruleVersion) })),
+      taxes: item.taxes.map((line) => ({ ...line, rule: `${line.ruleId}@v${line.ruleVersion}`, source: sourceOf(line.ruleId, line.ruleVersion, line.taxKind) })),
       warnings: [...item.warnings],
     }));
     return {

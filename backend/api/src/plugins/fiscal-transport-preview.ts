@@ -5,7 +5,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { PostgresFiscalReferenceRepository } from '../fiscal-reference/fiscal-reference.repository.js';
-import { releaseNotices } from '../fiscal/issuance/issue-day.js';
+import { blockedBy, releaseNotices } from '../fiscal/issuance/issue-day.js';
 import { gateTaxpayerOf } from '../fiscal/release-gates/index.js';
 import { fiscalCodeLookupFromRepository } from '../fiscal/tax-engine/engine-ports.js';
 import { FISCAL_PREVIEW_ERROR_CODES, fiscalPreviewErrorStatus } from '../fiscal/tax-engine/preview.service.js';
@@ -173,6 +173,6 @@ export async function registerFiscalTransportPreviewRoutes(app: FastifyInstance,
     const preview = await service.preview(session.scope, origin.payload as unknown as CteOriginPayload);
     const notices = await releaseNotice(session.scope, { establishmentId: preview.establishmentId, model: preview.model, purpose: 'normal', factDate: preview.factDate,
       taxpayer: gateTaxpayerOf(preview.input.establishment.profile) });
-    return successResponse({ preview: { ...view(preview), warnings: [...notices, ...preview.warnings] } }, request.id);
+    return successResponse({ preview: { ...view(preview), warnings: [...notices, ...preview.warnings], ...blockedBy(notices) } }, request.id);
   });
 }

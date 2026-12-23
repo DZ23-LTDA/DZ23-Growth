@@ -81,7 +81,8 @@ export function nfeSpec(model: Extract<DocumentKind, 'nfe' | 'nfce'>): ModelSpec
       { group: 'imposto.IPI.IPITrib', base: ['vBC_cents'], rate: 'pIPI_ppm', value: 'vIPI_cents' },
       { group: 'imposto.PIS.*', base: ['vBC_cents'], rate: 'pPIS_ppm', value: 'vPIS_cents' },
       { group: 'imposto.COFINS.*', base: ['vBC_cents'], rate: 'pCOFINS_ppm', value: 'vCOFINS_cents' },
-      ...ibsCbsArithmetic('imposto.IBSCBS.gIBSCBS'),
+      // R27-JAN: a parcial que acerta a soma com a original pode ficar a R$ 0,01 da conta; a NT 2025.002 v1.61 aceita (1041, 1052 e 1069, obs. 1).
+      ...ibsCbsArithmetic('imposto.IBSCBS.gIBSCBS').map((rule) => ({ ...rule, returnToleranceCents: 1 })),
     ],
   };
 }

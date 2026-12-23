@@ -72,3 +72,6 @@ export function releaseNotices(database: ScopedDatabase, clock: { now(): Date })
     return answer.open ? [] : [`${answer.message} ${answer.nextStep}`];
   };
 }
+
+/** O sinal que a prévia leva junto com o aviso da trava, para a tela não oferecer a confirmação; sem aviso, nada muda na resposta. */
+export const blockedBy = (notices: readonly string[]): { blocked?: true } => (notices.length > 0 ? { blocked: true } : {});

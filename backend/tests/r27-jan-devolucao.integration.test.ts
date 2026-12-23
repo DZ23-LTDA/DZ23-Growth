@@ -1,0 +1,171 @@
+import { randomUUID } from 'node:crypto';
+
+import { Client } from 'pg';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+
+import { ConfigService } from '../api/src/config/config.service.js';
+import { DatabaseService } from '../api/src/database/index.js';
+import { postgresFiscalReturnBackend } from '../api/src/fiscal/events/returns/index.js';
+import { postgresFiscalIssuanceBackend } from '../api/src/fiscal/issuance/index.js';
+import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
+import { validEnv } from './helpers/env.js';
+import { JANUARY, januaryHarness, reformOf } from './helpers/fiscal-january-harness.js';
+import { MATRIZ } from './helpers/fiscal-cenarios.js';
+import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+
+/*
+ * R27-JAN no Postgres real (banco descartável dz23_r27jan*): o que as devoluções vivas já copiaram da original é lido do cálculo gravado
+ * (`fiscal_return_requests` × `fiscal_documents` × `fiscal_tax_calculations`), sob RLS e com a trava por original. A venda e os cadastros
+ * são em memória; prévia, cálculo, emissão, devolução e cancelamento são os de produção. A trava é aberta só neste teste. SINTETICO.
+ */
+vi.mock('../data/liberacao-fiscal/reforma-2027.json', async (original) => {
+  const real = (await original<{ default: Record<string, unknown> }>()).default;
+  return { default: { ...real, liberacoesOperacaoAnterior: ['devolucao', 'complementar'].map((operacao) => ({ operacao, contribuinte: 'lucro_presumido', modelo: 'nfe',
+    emissores: ['open_notas_br'], evidencia: 'SO NESTE TESTE', liberadoEm: '2026-12-22', validaAte: '2027-02-28' })) } };
+});
+
+const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
+const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
+const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
+
+describeWithDatabase('R27-JAN: devolução e complementar de janeiro no PostgreSQL', () => {
+  const admin = new Client({ connectionString: migrationUrl });
+  const scope = { tenantId: randomUUID(), companyId: randomUUID() };
+  const stranger = { tenantId: scope.tenantId, companyId: randomUUID() };
+  let database: DatabaseService;
+
+  const harness = () => januaryHarness(scope, { storage: { documents: postgresFiscalIssuanceBackend(database), returns: postgresFiscalReturnBackend(database),
+    calculations: new PostgresTaxCalculationRepository() } });
+
+  beforeAll(async () => {
+    await admin.connect();
+    database = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000' })));
+    await admin.query("INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino SINTETICO R27-JAN', 'active')", [scope.tenantId, `tenant-r27jan-${scope.tenantId}`]);
+    for (const companyId of [scope.companyId, stranger.companyId]) {
+      await admin.query("INSERT INTO companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa SINTETICO R27-JAN', 'active')", [companyId, scope.tenantId, `company-r27jan-${companyId}`]);
+    }
+    await admin.query(`INSERT INTO company_establishments (id, tenant_id, company_id, is_head_office, name, cnpj, time_zone, created_by)
+      VALUES ($1, $2, $3, true, 'Matriz SINTETICO', '12345678000195', 'America/Sao_Paulo', 'teste:r27-jan')`, [MATRIZ, scope.tenantId, scope.companyId]);
+  });
+
+  afterAll(async () => {
+    const tables = ['accounting_events', 'fiscal_return_requests', 'fiscal_document_events', 'fiscal_documents', 'fiscal_tax_calculations', 'fiscal_audit_events'];
+    await admin.query('BEGIN').catch(() => undefined);
+    try {
+      for (const table of tables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const table of tables) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [scope.tenantId]);
+      for (const table of tables) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch {
+      await admin.query('ROLLBACK').catch(() => undefined);
+    }
+    for (const table of ['company_establishments', 'companies']) await admin.query(`DELETE FROM ${table} WHERE tenant_id = $1`, [scope.tenantId]).catch(() => undefined);
+    await admin.query('DELETE FROM tenants WHERE id = $1', [scope.tenantId]).catch(() => undefined);
+    await database?.shutdown();
+    await admin.end();
+  });
+
+  const sum = (parts: Array<ReturnType<typeof reformOf>>) => parts[0]!.map((line, index) => ({ taxKind: line.taxKind, baseCents: parts.reduce((total, part) => total + part[index]!.baseCents, 0),
+    amountCents: parts.reduce((total, part) => total + part[index]!.amountCents, 0) }));
+  const totals = (taxes: ReturnType<typeof reformOf>) => taxes.map(({ taxKind, baseCents, amountCents }) => ({ taxKind, baseCents, amountCents }));
+
+  it('três parciais, com a do meio cancelada e refeita, somam exatamente a original; o banco devolve o que cada uma copiou', async () => {
+    const h = await harness();
+    const { document, items, taxes } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '7', unitPriceCents: 33_333 }], freightCents: 1_001 });
+    const itemId = items[0]!;
+    h.at(JANUARY);
+    const first = await h.giveBack(document.id, [{ itemId, quantity: '2' }]);
+    const second = await h.giveBack(document.id, [{ itemId, quantity: '3' }]);
+    await h.cancel(second.document.id);
+    const third = await h.giveBack(document.id, [{ itemId, quantity: '1' }]);
+    const last = await h.giveBack(document.id, [{ itemId, quantity: '4' }]);
+    const live = [first, third, last].map((entry) => reformOf(entry.taxes[itemId]!));
+    expect(sum(live)).toEqual(totals(reformOf(taxes[itemId]!)));
+
+    const original = { documentId: document.id, receivedId: null };
+    const read = await h.returnsBackend.transaction(scope, (tx) => h.returnsBackend.requests.liveReturnedLines(tx, scope, original, null));
+    expect(read.map((line) => [line.quantity, line.mirrored?.baseCents]).sort()).toEqual([['1', live[1]![0]!.baseCents], ['2', live[0]![0]!.baseCents], ['4', live[2]![0]!.baseCents]].sort());
+    // Outra empresa não vê nada da original (RLS).
+    await expect(h.returnsBackend.transaction(stranger, (tx) => h.returnsBackend.requests.liveReturnedLines(tx, stranger, original, null))).resolves.toEqual([]);
+  });
+
+  it('parcial de dezembro refaz a conta e não é lida como cópia; a de janeiro leva o resto da base da original', async () => {
+    const h = await harness();
+    const { document, items, taxes } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '5', unitPriceCents: 100_000 }] });
+    const itemId = items[0]!;
+    await h.giveBack(document.id, [{ itemId, quantity: '1' }]);
+    const read = await h.returnsBackend.transaction(scope, (tx) => h.returnsBackend.requests.liveReturnedLines(tx, scope, { documentId: document.id, receivedId: null }, null));
+    // CBS e IBS não foram copiados (mirrored); o ICMS foi, também em 2026 (R-27-34).
+    expect(read).toEqual([{ itemId, quantity: '1', mirroredTaxes: [{ taxKind: 'icms', baseCents: 100_000 }] }]);
+    h.at(JANUARY);
+    const rest = await h.giveBack(document.id, [{ itemId, quantity: '4' }]);
+    const base = reformOf(taxes[itemId]!)[0]!.baseCents;
+    expect(reformOf(rest.taxes[itemId]!)[0]!.baseCents).toBe(base - Math.round(base / 5));
+  });
+
+  it('duas parciais ao mesmo tempo: a trava por original deixa passar só o que cabe, e a soma continua igual à original', async () => {
+    const h = await harness();
+    const { document, items, taxes } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '3', unitPriceCents: 33_333 }] });
+    const lines = [{ itemId: items[0]!, quantity: '1' }];
+    h.at(JANUARY);
+    const seen = await h.returns.preview(h.actor(), h.refOf(document.id), { lines });
+    const attempts = await Promise.allSettled([1, 2].map(() => h.returns.issue(h.actor(), h.refOf(document.id), { lines, previewHash: seen.previewHash, idempotencyKey: h.key() })));
+    const passed = attempts.flatMap((entry) => (entry.status === 'fulfilled' ? [entry.value.document.id] : []));
+    expect(passed.length).toBeGreaterThanOrEqual(1);
+    const parts = await Promise.all(passed.map(async (id) => reformOf((await h.taxesOf(id))[items[0]!]!)));
+    const rest = await h.giveBack(document.id, [{ itemId: items[0]!, quantity: String(3 - passed.length) }]);
+    expect(sum([...parts, reformOf(rest.taxes[items[0]!]!)])).toEqual(totals(reformOf(taxes[items[0]!]!)));
+  });
+
+  // FIX-R27-JAN: saldo e situação da original com duas conexões.
+  it('duas conexões devolvendo 2 de 3 ao mesmo tempo: sai uma, a outra recusa sem falar com o emissor, e o saldo nunca passa do faturado', async () => {
+    const h = await harness();
+    for (const when of ['2026-12-28T12:00:00.000Z', JANUARY]) {
+      h.at('2026-12-20T12:00:00.000Z');
+      const { document, items } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '3', unitPriceCents: 33_333 }] });
+      const lines = [{ itemId: items[0]!, quantity: '2' }];
+      h.at(when);
+      const seen = await h.returns.preview(h.actor(), h.refOf(document.id), { lines });
+      const sent = h.provider.issued.length;
+      const attempts = await Promise.allSettled([1, 2].map(() => h.returns.issue(h.actor(), h.refOf(document.id), { lines, previewHash: seen.previewHash, idempotencyKey: h.key() })));
+      expect(attempts.filter((entry) => entry.status === 'fulfilled')).toHaveLength(1);
+      expect(attempts.flatMap((entry) => (entry.status === 'rejected' ? [(entry.reason as { code: string }).code] : []))[0]).toMatch(/^(FISCAL_RETURN_EXCEEDS_ORIGINAL|FISCAL_PREVIEW_STALE)$/u);
+      expect(h.provider.issued.length - sent).toBe(1);
+      expect((await h.returns.related(h.actor(), document.id)).balance).toEqual([expect.objectContaining({ returned: '2', available: '1' })]);
+    }
+  });
+
+  it('original cancelada depois de o pedido ser gravado: a emissão recusa', async () => {
+    const h = await harness();
+    const { document, items } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '3', unitPriceCents: 33_333 }] });
+    const issue = h.issuance.issue.bind(h.issuance);
+    h.issuance.issue = async (...args) => {
+      h.issuance.issue = issue;
+      await h.cancel(document.id);
+      return issue(...args);
+    };
+    const sent = h.provider.issued.length;
+    await expect(h.giveBack(document.id, [{ itemId: items[0]!, quantity: '1' }])).rejects.toMatchObject({ code: 'FISCAL_RETURN_NOT_AUTHORIZED' });
+    expect(h.provider.issued).toHaveLength(sent);
+  });
+
+  it('enquanto a devolução é reservada, o cancelamento da original espera; outra empresa não a enxerga', async () => {
+    const h = await harness();
+    const { document } = await h.invoiced({ items: [{ itemId: h.mesa.id, quantity: '3', unitPriceCents: 33_333 }] });
+    const original = { documentId: document.id, receivedId: null };
+    const { requests } = h.returnsBackend;
+    let cancelled = false;
+    const cancelling = await h.returnsBackend.transaction(scope, async (tx) => {
+      expect(await requests.originalStatus(tx, scope, original)).toBe('autorizada');
+      const pending = h.cancel(document.id).then(() => { cancelled = true; });
+      await new Promise((resolve) => { setTimeout(resolve, 400); });
+      expect(cancelled).toBe(false);
+      return { pending };
+    });
+    await cancelling.pending;
+    expect(await h.returnsBackend.transaction(scope, (tx) => requests.originalStatus(tx, scope, original))).toBe('cancelada');
+    expect(await h.returnsBackend.transaction(stranger, (tx) => requests.originalStatus(tx, stranger, original))).toBeNull();
+    // Nota recebida: o papel do aplicativo pode prender a linha (sem erro de permissão).
+    expect(await h.returnsBackend.transaction(scope, (tx) => requests.originalStatus(tx, scope, { documentId: null, receivedId: randomUUID() }))).toBeNull();
+  });
+});

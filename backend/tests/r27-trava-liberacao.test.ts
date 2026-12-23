@@ -26,7 +26,8 @@ import type { GateAnswer, GateQuestion } from '../api/src/fiscal/release-gates/i
 
 /*
  * R27-A1 (R-27-01, R-27-05; REQ-R27-004 e 005): o arquivo de liberação e as respostas da trava, sem serviço e sem banco. O arquivo
- * entregue não libera nada. Para provar que uma linha abre só o que diz, os testes usam um arquivo EM MEMÓRIA. Dados SINTETICOS.
+ * entregue não libera nenhuma operação de 2027; as linhas da operação anterior (R-27-35) são conferidas uma a uma em r27-jan-trava. Para provar que
+ * uma linha abre só o que diz, e o que a trava responde sem linha nenhuma, os testes usam um arquivo EM MEMÓRIA. Dados SINTETICOS.
  */
 const BACKEND = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FILE = join(BACKEND, 'data', 'liberacao-fiscal', 'reforma-2027.json');
@@ -37,6 +38,12 @@ const LINE = {
   evidencia: 'evidencias/R27/SINTETICO', liberadoEm: '2026-12-30',
 };
 const withLines = (...lines: unknown[]) => createReleaseGates({ ...delivered(), liberacoes: lines });
+/** R27-JAN: a linha própria da nota tardia (operação de 2026 emitida em 2027). */
+const LATE_LINE = { operacao: 'nota_tardia', contribuinte: 'simples_guia_unica', modelo: 'nfe', emissores: ['open_notas_br'], evidencia: 'evidencias/R27/SINTETICO',
+  liberadoEm: '2026-12-30', validaAte: '2027-02-28' };
+const withLate = (...lines: unknown[]) => createReleaseGates({ ...delivered(), liberacoes: [LINE], liberacoesOperacaoAnterior: lines });
+/** O arquivo entregue sem nenhuma linha: o que a trava responde quando nada foi liberado. */
+const noLines = createReleaseGates({ ...delivered(), liberacoes: [], liberacoesOperacaoAnterior: [] });
 const question = (overrides: Partial<GateQuestion> = {}): GateQuestion => ({
   factDate: '2027-01-01', issuedOn: '2026-12-22', taxpayer: 'simples_guia_unica', model: 'nfe', priceMode: null, purpose: 'normal', provider: 'open_notas_br', conditions: [], ...overrides,
 });
@@ -61,7 +68,7 @@ function* everyCombination(factDate: string, issuedOn: string = factDate): Gener
 const COMBINATIONS = 8 * 11 * 3 * 4 * 2;
 
 describe('R27-A1: o arquivo entregue', () => {
-  it('vale desde 01/01/2027 e não libera nada', () => {
+  it('vale desde 01/01/2027 e não libera nenhuma operação de 2027', () => {
     expect(delivered().vigoraDesde).toBe('2027-01-01');
     expect(delivered().liberacoes).toEqual([]);
     expect(productionReleaseGates).toMatchObject({ startsOn: '2027-01-01', releases: [] });
@@ -94,15 +101,15 @@ describe('R27-A1: matriz inteira', () => {
   });
 
   // FIX-R27-W1 (R-27-25): a trava olha a data do fato E a da emissão.
-  it.each(['2027-01-01', '2027-01-04', '2028-06-30'])('fato de 2026 emitido em %s: tudo fechado, com o motivo deste caso e o que fazer', (issuedOn) => {
-    const answers = [...everyCombination('2026-12-31', issuedOn)].map(releaseGate).map(closed);
+  it.each(['2027-01-01', '2027-01-04', '2028-06-30'])('fato de 2026 emitido em %s, sem linha: tudo fechado, com o motivo deste caso e o que fazer', (issuedOn) => {
+    const answers = [...everyCombination('2026-12-31', issuedOn)].map((asked) => noLines.check(asked)).map(closed);
     expect(answers).toHaveLength(COMBINATIONS);
     expect(answers.every((answer) => answer.gateId.endsWith(':emitida_depois_da_virada'))).toBe(true);
     expect(answers.every((answer) => answer.message.includes('31/12/2026') && answer.message.includes(issuedOn.split('-').reverse().join('/')))).toBe(true);
     expect(answers.every((answer) => answer.nextStep.includes('contador') && answer.nextStep.includes('outro sistema'))).toBe(true);
     for (const { model, purpose, taxpayer } of everyCombination('2026-12-31', issuedOn)) {
-      expect(productionReleaseGates.screen({ factDate: '2026-12-31', issuedOn, model, purpose }).open).toBe(false);
-      expect(productionReleaseGates.screen({ factDate: '2026-12-31', issuedOn, model, purpose, taxpayer }).open).toBe(false);
+      expect(noLines.screen({ factDate: '2026-12-31', issuedOn, model, purpose }).open).toBe(false);
+      expect(noLines.screen({ factDate: '2026-12-31', issuedOn, model, purpose, taxpayer }).open).toBe(false);
     }
   });
 
@@ -171,17 +178,17 @@ describe('R27-A1: uma linha abre só o que ela diz', () => {
     expect(gates.screen({ ...day, model: 'nfce' }).open).toBe(false);
   });
 
-  it('operação de 2026 emitida em 2027: só a linha que aceita este caso abre, e só para a combinação dela', () => {
+  it('operação de 2026 emitida em 2027: só a linha própria deste caso abre, e só para a combinação dela', () => {
     const late = { factDate: '2026-12-31', issuedOn: '2027-01-04' };
     const plain = withLines(LINE);
     expect(closed(plain.check(question(late))).gateId.endsWith(':emitida_depois_da_virada')).toBe(true);
     expect(plain.screen(question(late)).open).toBe(false);
-    const accepting = withLines({ ...LINE, condicoesAceitas: ['emitida_depois_da_virada'] });
+    const accepting = withLate(LATE_LINE);
     expect(accepting.screen(question(late)).open).toBe(true);
     expect([...everyCombination(late.factDate, late.issuedOn)].filter((asked) => accepting.check(asked).open)
       .map(({ taxpayer, model, purpose, provider }) => [taxpayer, model, purpose, provider])).toEqual(Array(3).fill(['simples_guia_unica', 'nfe', 'normal', 'open_notas_br']));
     // A venda de 2026 não tem modo de preço: ele não decide a linha. As outras condições continuam valendo.
-    const real = withLines({ ...LINE, contribuinte: 'lucro_real', modoPreco: 'inclui', condicoesAceitas: ['emitida_depois_da_virada'] });
+    const real = withLate({ ...LATE_LINE, contribuinte: 'lucro_real' });
     expect(real.check(question({ ...late, taxpayer: 'lucro_real' })).open).toBe(true);
     expect(closed(real.check(question({ ...late, taxpayer: 'lucro_real', conditions: ['ipi_ou_st_por_fora'] }))).gateId.endsWith(':ipi_ou_st_por_fora')).toBe(true);
     // Parcela que vence em 2026 de um período de 2026 não "atravessa" nada.
@@ -321,8 +328,8 @@ describe('R27-A1: o texto que a pessoa lê', () => {
     const answer = closed(releaseGate(question({ factDate: '2026-12-31', issuedOn: '2027-01-04' })));
     expect(answer.message).toBe('Este documento (NF-e) não vai sair pelo DZ23: a data da operação é 31/12/2026, a nota sairia em 04/01/2027, e ainda não há confirmação oficial de como '
       + 'emitir, a partir de 01/01/2027, a nota de uma operação anterior a esse dia. Nada foi enviado e nenhum número foi usado.');
-    expect(answer.nextStep).toBe('Fale com o seu contador. Se não puder esperar, emita por outro sistema autorizado. A operação continua guardada aqui; tentar de novo agora não muda o resultado.');
-    expect(closed(releaseGate(question({ factDate: '2026-12-10', issuedOn: '2027-01-04', purpose: 'devolucao' }))).message).toContain('a data da nota original é 10/12/2026');
+    expect(answer.nextStep).toBe('A nota desta operação tinha de sair até 31/12/2026. Fale com o seu contador. Se não puder esperar, emita por outro sistema autorizado. A operação continua guardada aqui; tentar de novo agora não muda o resultado.');
+    expect(closed(noLines.check(question({ factDate: '2026-12-10', issuedOn: '2027-01-04', purpose: 'devolucao' }))).message).toContain('a data da nota original é 10/12/2026');
   });
 
   it('depois da virada, não promete que documento de 2026 continua saindo', () => {

@@ -61,6 +61,8 @@ function icmsGroup(item: NfeItemView): Json {
       return { ICMSSN102: { orig: icms.orig, CSOSN: icms.code } };
     case 'ICMSSN500':
       return { ICMSSN500: { orig: icms.orig, CSOSN: icms.code } };
+    case 'ICMSSN900':
+      return { ICMSSN900: { orig: icms.orig, CSOSN: icms.code } };
     case 'ICMS10':
       return { ICMS10: { orig: icms.orig, CST: icms.code, modBC: '3', vBC_cents: icms.baseCents, pICMS_ppm: icms.ratePpm, vICMS_cents: icms.valueCents, ...fcp,
         ...stGroup(icms) } };

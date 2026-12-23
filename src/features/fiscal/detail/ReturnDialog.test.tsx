@@ -96,6 +96,22 @@ describe("ReturnDialog — devolução (F4-E4)", () => {
     expect(within(dialog).getByRole("button", { name: "Confirmar devolução" })).toBeDisabled();
   });
 
+  it("R-27-25: devolução que a trava vai recusar mostra o aviso e não oferece a confirmação", async () => {
+    const notice = "Este documento (NF-e) não vai sair pelo DZ23: a data da nota original é 31/12/2026, a nota sairia em 04/01/2027. Fale com o seu contador.";
+    const post = mockedApi.post.getMockImplementation()!;
+    mockedApi.post.mockImplementation(async (...args: Parameters<typeof post>) => {
+      const answer = await post(...args) as { data: { preview: { blocked?: true; preview: { warnings: string[] } } } };
+      if (String(args[0]).endsWith("/returns/preview")) Object.assign(answer.data.preview, { blocked: true, preview: { ...answer.data.preview.preview, warnings: [notice] } });
+      return answer;
+    });
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Devolver itens da nota" });
+    await user.type(await within(dialog).findByLabelText("Quantidade a devolver de Mesa SINTETICA"), "1");
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Confirmar devolução" })).toBeDisabled();
+  });
+
   it("prévia velha na confirmação → pede para ver a prévia de novo; tentar de novo usa a MESMA chave", async () => {
     detail.forced.set(`POST /api/fiscal/v2/documents/${detail.detail.id}/returns`, () => { throw apiError(409, "FISCAL_PREVIEW_STALE", "A operação mudou depois da prévia dos impostos."); });
     const user = userEvent.setup();

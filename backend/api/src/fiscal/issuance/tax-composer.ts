@@ -16,7 +16,7 @@ import { FISCAL_MODEL_INFO } from '../../../../shared/src/fiscal-document-models
 import { DZ23_FISCAL_DOCUMENT_FORMAT } from '../providers/translation/dz23-document.js';
 import { TAX_KINDS } from '../tax-rules/tax-rule.types.js';
 import { taxCalculationId, taxInputSha256 } from '../tax-engine/calculation.repository.js';
-import { FiscalPreviewError, fiscalCalculationDraftSchema, isPreviewDocumentModel } from '../tax-engine/preview.service.js';
+import { FiscalPreviewError, fiscalCalculationDraftSchema, isPreviewDocumentModel, returnCalculationDraftSchema } from '../tax-engine/preview.service.js';
 import { FiscalIssuanceError } from './fiscal-document.types.js';
 
 import type { ItemTaxLineDetail } from '../tax-engine/calculation.types.js';
@@ -102,7 +102,10 @@ export function providerDocumentOf(preview: FiscalPreview, origin: FiscalOriginS
       descontoCents: input.header.discountCents, municipioIssIbge: input.header.serviceCityIbge ?? null },
     itens: result.items.map((item) => {
       const source = input.items.find((entry) => entry.itemId === item.itemId)!;
-      const classification = source.cclasstrib ?? operation.ibsCbs.cclasstrib ?? null;
+      // R27-JAN: o MEI não informa IBSCBS (NT 2026.005) e original sem CBS e IBS não tem o que copiar (NT 2025.002, UB12-10, exceção 1).
+      const original = source.originalIbsCbs;
+      const withoutGroup = original !== undefined && (input.emitter.profile.crt === '4' || original?.lines.length === 0);
+      const classification = withoutGroup ? null : source.cclasstrib ?? operation.ibsCbs.cclasstrib ?? null;
       return {
         itemId: item.itemId, descricao: source.description, ncm: source.ncm, cest: source.cest, origem: source.origin, nbs: source.nbs,
         lc116: source.lc116, cclasstrib: source.cclasstrib, indOp: source.indOp, quantidade: source.quantity, valorUnitarioCents: source.unitCents,
@@ -149,7 +152,9 @@ export function createTaxFiscalDocumentComposer(preview: Pick<FiscalPreviewServi
           + 'regra de operação, destinatário (UF, município, contribuinte) e, por item, NCM ou serviço da LC 116. Abra a prévia, complete e emita de novo.',
           { origin: { kind: input.origin.kind, id: input.origin.id } });
       }
-      const parsed = fiscalCalculationDraftSchema.safeParse(raw);
+      // Só a devolução e a complementar, que o servidor monta, trazem CBS e IBS da nota original; de outra origem o campo é recusado.
+      const fromOriginal = input.origin.kind === 'devolucao' || input.origin.kind === 'complementar';
+      const parsed = (fromOriginal ? returnCalculationDraftSchema : fiscalCalculationDraftSchema).safeParse(raw);
       if (!parsed.success) {
         throw new FiscalPreviewError('TAX_CALCULATION_INPUT_INVALID', 'Os dados fiscais da operação de origem estão fora do formato. Abra a prévia de novo.',
           { issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })) });

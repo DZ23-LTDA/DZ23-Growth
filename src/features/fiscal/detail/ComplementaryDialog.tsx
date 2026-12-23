@@ -117,7 +117,7 @@ function ComplementaryBody({ document, recipientName, establishmentName, onClose
   }
 
   const current = preview.data && !preview.isError && JSON.stringify(debounced) === JSON.stringify(input) ? preview.data : null;
-  const canConfirm = current !== null && current.capability.available && !issue.isPending && !preview.isFetching;
+  const canConfirm = current !== null && current.capability.available && current.blocked !== true && !issue.isPending && !preview.isFetching;
   const notIncrease = cents !== null && cents <= 0;
   const amountWrong = amount.trim() !== "" && cents === null;
   const previewProblem = preview.isError ? detailErrorInfo(preview.error) : null;

@@ -82,6 +82,8 @@ export interface OriginPreviewResult {
   issuer: OriginIssuerView | null;
   factDate: string;
   previewHash: string;
+  /** A trava da Reforma vai recusar (o motivo é o primeiro aviso); ausente = não trava. A tela não oferece a confirmação. */
+  blocked?: true;
   recipient: { partyId: string | null; name: string | null; identified: boolean };
   installments: OriginFiscalPayload['installments'];
   serviceCompetenceDate: string | null;
@@ -170,6 +172,7 @@ export class OriginFiscalService<Tx = unknown> {
       issuer,
       factDate: snapshot.factDate,
       previewHash: preview.previewHash,
+      ...(release.open ? {} : { blocked: true as const }),
       recipient: { partyId: payload.recipient?.partyId ?? null, name: payload.recipient?.name ?? null, identified: payload.recipient !== null },
       installments: payload.installments,
       serviceCompetenceDate: payload.serviceCompetenceDate,

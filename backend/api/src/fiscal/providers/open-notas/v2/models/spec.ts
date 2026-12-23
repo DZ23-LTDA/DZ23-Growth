@@ -26,7 +26,9 @@ export interface CountRule { total: string; path: string; source: string }
  * Conferência aritmética num grupo do item (`group`, com curinga): `value` = NBR 5891(`base` × `rate`). `base` é a
  * primeira das opções presente. `skipIf`: se um destes caminhos existir no grupo, não confere (diferimento/redução).
  */
-export interface ArithmeticRule { group: string; base: readonly string[]; rate: string; value: string; skipIf?: readonly string[] }
+export interface ArithmeticRule { group: string; base: readonly string[]; rate: string; value: string; skipIf?: readonly string[];
+  /** R27-JAN: centavos de diferença aceitos quando a nota é devolução (finNFe 4); ausente = conta exata. */
+  returnToleranceCents?: number }
 /** Campo obrigatório (caminho no documento) e, opcionalmente, o valor exigido pela fonte. */
 export interface RequiredRule { path: string; equals?: string; source?: string }
 
@@ -187,6 +189,7 @@ export function totalProblems(documento: Record<string, unknown>, spec: ModelSpe
 /** Problemas aritméticos (valor ≠ NBR 5891(base × ppm)), com o número do item (1, 2, ...). */
 export function arithmeticProblems(documento: Record<string, unknown>, spec: ModelSpec): OpenNotasV2ErrorDetail[] {
   const out: OpenNotasV2ErrorDetail[] = [];
+  const isReturn = collect(documento, 'ide.finNFe').includes('4');
   itemsOf(documento, spec).forEach((item, index) => {
     for (const rule of spec.arithmetic) {
       const prefix = rule.group.split('.');
@@ -198,7 +201,8 @@ export function arithmeticProblems(documento: Record<string, unknown>, spec: Mod
         if (value === undefined || rate === undefined || base === undefined) continue;
         if (rate < 0 || rate > PPM || base < 0) continue; // fora da faixa: o esquema já recusa
         const expected = taxOf(base, rate);
-        if (value !== expected) out.push({ item: index + 1, tag: `${path}.${rule.value}`, esperado: expected, recebido: value });
+        const tolerance = isReturn ? rule.returnToleranceCents ?? 0 : 0;
+        if (Math.abs(value - expected) > tolerance) out.push({ item: index + 1, tag: `${path}.${rule.value}`, esperado: expected, recebido: value });
       }
     }
   });

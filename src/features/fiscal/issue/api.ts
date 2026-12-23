@@ -92,6 +92,8 @@ export interface OriginPreview {
   issuer?: IssueIssuer | null;
   factDate: string;
   previewHash: string;
+  /** A trava da Reforma vai recusar esta nota (o motivo está nos avisos): a tela não oferece a confirmação. Ausente = não trava. */
+  blocked?: true;
   recipient: { partyId: string | null; name: string | null; identified: boolean };
   installments: Array<{ number: number; dueDate: string; amountCents: number }>;
   serviceCompetenceDate: string | null;

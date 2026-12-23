@@ -23,6 +23,11 @@ import type { CalculationLog, RuleRef } from './rule-lookup.js';
 
 export const PIS_COFINS_TAXED_CSTS: readonly string[] = ['01', '02'];
 export const PIS_COFINS_UNTAXED_CSTS: readonly string[] = ['04', '05', '06', '07', '08', '09'];
+/** R27-JAN: outras operações (49 saída, 98 entrada). Só na devolução e na complementar de depois da extinção, sempre sem valor. */
+export const PIS_COFINS_OTHER_CSTS: readonly string[] = ['49', '98'];
+/** LC 214, art. 542: o PIS e a COFINS são extintos. CST com valor não tem mais alíquota. */
+export const PIS_COFINS_ENDED = 'o PIS e a COFINS acabaram e não têm mais alíquota nesta data (LC 214, art. 542). O contador troca, na regra de operação, o CST do PIS/COFINS '
+  + 'por um sem valor: 08, 49 ou 98.';
 
 /** O perfil destaca PIS/COFINS na nota? (Simples recolhe no DAS.) */
 export function pisCofinsHighlighted(profile: Pick<FiscalProfileVersion, 'pisCofinsRegime' | 'crt'>): boolean {
@@ -38,13 +43,14 @@ export function pisCofinsAmount(baseCents: number, ratePpm: number): number {
 
 /** Alíquota de PIS ou COFINS do item pela regra vigente na data do fato. */
 export async function resolvePisCofinsRate(resolve: BoundTaxRuleResolve, query: { itemId: string; taxKind: 'pis' | 'cofins'; factDate: string;
-  knownAt: Date; ufOrigin: string; match: TaxRuleMatch; profile: Pick<FiscalProfileVersion, 'regime' | 'pisCofinsRegime'> }, log: CalculationLog):
+  knownAt: Date; ufOrigin: string; match: TaxRuleMatch; profile: Pick<FiscalProfileVersion, 'regime' | 'pisCofinsRegime'> }, log: CalculationLog,
+  options: { notFound?: string } = {}):
   Promise<{ ratePpm: number; ref: RuleRef } | null> {
   const label = query.taxKind === 'pis' ? 'PIS' : 'COFINS';
   const rule = await lookupRule(resolve, {
     taxKind: query.taxKind, factDate: query.factDate, knownAt: query.knownAt, match: { ...query.match, regime: query.profile.regime },
     jurisdiction: { uf: query.ufOrigin },
-  }, log, { itemId: query.itemId });
+  }, log, { itemId: query.itemId, ...options });
   if (!rule) return null;
   if (rule.scope.kind === 'nacional' && NATIONAL_PAIRING[query.profile.regime] !== query.profile.pisCofinsRegime) {
     return log.gap('TAX_RULE_NOT_APPLICABLE', query.itemId, query.taxKind,

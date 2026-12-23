@@ -6,18 +6,29 @@
 
 import { sql } from 'drizzle-orm';
 
+import { mirroredPartsOf, mirroredTaxesOf } from './return-mirror.js';
 import { LIVE_FISCAL_STATUSES, isLiveFiscalStatus } from '../../issuance/state-machine.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../../database/index.js';
 import type { InMemoryFiscalIssuanceBackend } from '../../issuance/in-memory-fiscal-document.repository.js';
 import type { FiscalScope } from '../../issuance/fiscal-document.types.js';
-import type { FiscalReturnBackend, ReturnLine, ReturnRequestRepository, ReturnRequestRow } from './return.types.js';
+import type { TaxCalculationRepository, TaxCalculationTaxLine } from '../../tax-engine/calculation.repository.js';
+import type { FiscalReturnBackend, ReturnLine, ReturnRequestRepository, ReturnRequestRow, ReturnedLine } from './return.types.js';
 
 type OriginalRef = { documentId: string | null; receivedId: string | null };
 const sameOriginal = (row: ReturnRequestRow, original: OriginalRef) =>
   (original.documentId !== null && row.originalDocumentId === original.documentId) || (original.receivedId !== null && row.originalReceivedId === original.receivedId);
 const sameScope = (row: FiscalScope, scope: FiscalScope) => row.tenantId === scope.tenantId && row.companyId === scope.companyId;
+/** As linhas do pedido com o que a nota viva dele copiou da original (R27-JAN); nota que não copiou fica só com a quantidade. */
+function returnedLines(lines: ReturnLine[], items: ReadonlyArray<{ itemId: string; taxes: TaxCalculationTaxLine[] }>): ReturnedLine[] {
+  const parts = mirroredPartsOf(items);
+  return lines.map((line) => {
+    const mirrored = parts.get(line.itemId);
+    const mirroredTaxes = mirroredTaxesOf(items.find((item) => item.itemId === line.itemId)?.taxes ?? []);
+    return { itemId: line.itemId, quantity: line.quantity, ...(mirrored ? { mirrored } : {}), ...(mirroredTaxes.length > 0 ? { mirroredTaxes } : {}) };
+  });
+}
 const clone = <T>(value: T): T => structuredClone(value);
 
 /* ------------------------------------------------------------------------------------------------
@@ -26,8 +37,8 @@ const clone = <T>(value: T): T => structuredClone(value);
 
 export type InMemoryFiscalReturnBackend = FiscalReturnBackend<unknown> & { readonly memory: { requests(): ReturnRequestRow[] } };
 
-/** `documents` = o mesmo armazenamento da emissão (o saldo conta as notas vivas de cada pedido). */
-export function inMemoryFiscalReturnBackend(documents: InMemoryFiscalIssuanceBackend): InMemoryFiscalReturnBackend {
+/** `documents` e `calculations` = os mesmos armazenamentos da emissão (o saldo conta as notas vivas e o que elas copiaram da original). */
+export function inMemoryFiscalReturnBackend(documents: InMemoryFiscalIssuanceBackend, calculations?: Pick<TaxCalculationRepository<unknown>, 'get'>): InMemoryFiscalReturnBackend {
   let rows = new Map<string, ReturnRequestRow>();
   const documentsOf = (scope: FiscalScope, request: ReturnRequestRow) => documents.memory.documents()
     .filter((doc) => doc.tenantId === scope.tenantId && doc.companyId === scope.companyId && doc.origin.kind === request.kind && doc.origin.id === request.id);
@@ -45,14 +56,22 @@ export function inMemoryFiscalReturnBackend(documents: InMemoryFiscalIssuanceBac
       rows.set(row.id, clone(row));
       return true;
     },
+    async originalStatus(_tx, scope, original) {
+      // A nota recebida não está neste armazenamento: a fonte dela já conferiu a situação na leitura.
+      if (original.documentId === null) return 'autorizada';
+      return documents.memory.documents().find((doc) => sameScope(doc, scope) && doc.id === original.documentId)?.status ?? null;
+    },
     async lockOriginal() {
       // Em memória não há concorrência entre transações.
     },
     async liveReturnedLines(_tx, scope, original, exceptRequestId) {
-      return [...rows.values()]
-        .filter((row) => sameScope(row, scope) && row.kind === 'devolucao' && sameOriginal(row, original) && row.id !== exceptRequestId
-          && documentsOf(scope, row).some((doc) => isLiveFiscalStatus(doc.status)))
-        .flatMap((row) => clone(row.lines));
+      const out: ReturnedLine[] = [];
+      for (const row of rows.values()) {
+        if (!sameScope(row, scope) || row.kind !== 'devolucao' || !sameOriginal(row, original) || row.id === exceptRequestId) continue;
+        const live = documentsOf(scope, row).find((doc) => isLiveFiscalStatus(doc.status));
+        if (live) out.push(...returnedLines(row.lines, (await calculations?.get(undefined, scope, live.calculationId))?.result.items ?? []));
+      }
+      return out;
     },
     async listForOriginal(_tx, scope, original) {
       return [...rows.values()]
@@ -87,6 +106,7 @@ type DbRow = {
   original_document_id: string | null; original_received_id: string | null; original_access_key: string; establishment_id: string; fact_date: string;
   operation_rule_id: string; owner_user_id: string; original: ReturnRequestRow['original']; lines: ReturnLine[]; complement: ReturnRequestRow['complement'];
   idempotency_key_hash: string; request_hash: string; created_by: string; created_at: string; latest_document_id?: string | null;
+  items?: Array<{ itemId: string; taxes: TaxCalculationTaxLine[] }> | null;
 };
 
 const SELECT = sql`SELECT r.id::text AS id, r.tenant_id::text AS tenant_id, r.company_id::text AS company_id, r.kind, r.source,
@@ -141,19 +161,29 @@ export class PostgresReturnRequestRepository implements ReturnRequestRepository<
     return result.rows.length > 0;
   }
 
+  async originalStatus(tx: DatabaseTransaction, scope: FiscalScope, original: OriginalRef): Promise<string | null> {
+    const result = await (tx as unknown as Executor).execute(original.documentId !== null
+      ? sql`SELECT d.canonical_status AS status FROM public.fiscal_documents AS d
+          WHERE d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid AND d.id = ${original.documentId}::uuid FOR SHARE`
+      : sql`SELECT r.provider_status AS status FROM public.fiscal_received_documents AS r
+          WHERE r.tenant_id = ${scope.tenantId}::uuid AND r.company_id = ${scope.companyId}::uuid AND r.id = ${original.receivedId}::uuid FOR SHARE`);
+    return (result.rows as Array<{ status: string }>)[0]?.status ?? null;
+  }
+
   async lockOriginal(tx: DatabaseTransaction, scope: FiscalScope, original: OriginalRef): Promise<void> {
     const key = `dz23:fiscal-return:${scope.tenantId}:${scope.companyId}:${original.documentId ?? original.receivedId ?? ''}`;
     await (tx as unknown as Executor).execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`);
   }
 
-  async liveReturnedLines(tx: DatabaseTransaction, scope: FiscalScope, original: OriginalRef, exceptRequestId: string | null): Promise<ReturnLine[]> {
-    const rows = await this.rows(tx, sql`SELECT r.lines FROM public.fiscal_return_requests AS r
+  async liveReturnedLines(tx: DatabaseTransaction, scope: FiscalScope, original: OriginalRef, exceptRequestId: string | null): Promise<ReturnedLine[]> {
+    const rows = await this.rows(tx, sql`SELECT r.lines, live.items FROM public.fiscal_return_requests AS r
+      CROSS JOIN LATERAL (SELECT c.result -> 'items' AS items FROM public.fiscal_documents AS d
+          LEFT JOIN public.fiscal_tax_calculations AS c ON c.id = d.calculation_id AND c.tenant_id = d.tenant_id::text AND c.company_id = d.company_id::text
+         WHERE d.tenant_id = r.tenant_id AND d.company_id = r.company_id AND d.model_version = 2 AND d.origin_kind = 'devolucao'
+           AND d.origin_id = r.id::text AND d.canonical_status = ANY (${liveStatuses}) ORDER BY d.attempt DESC LIMIT 1) AS live
       WHERE ${scopeWhere(scope)} AND r.kind = 'devolucao' AND ${originalWhere(original)}
-        AND (${exceptRequestId}::uuid IS NULL OR r.id <> ${exceptRequestId}::uuid)
-        AND EXISTS (SELECT 1 FROM public.fiscal_documents AS d
-                     WHERE d.tenant_id = r.tenant_id AND d.company_id = r.company_id AND d.model_version = 2 AND d.origin_kind = 'devolucao'
-                       AND d.origin_id = r.id::text AND d.canonical_status = ANY (${liveStatuses}))`);
-    return rows.flatMap((row) => row.lines);
+        AND (${exceptRequestId}::uuid IS NULL OR r.id <> ${exceptRequestId}::uuid)`);
+    return rows.flatMap((row) => returnedLines(row.lines, row.items ?? []));
   }
 
   async listForOriginal(tx: DatabaseTransaction, scope: FiscalScope, original: OriginalRef): Promise<Array<ReturnRequestRow & { latestDocumentId: string | null }>> {

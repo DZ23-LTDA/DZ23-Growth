@@ -1,0 +1,164 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`R27-JAN: nada muda em 2026 > devolução e complementar pedidas até 31/12/2026: mesmo cálculo e mesmo código de conferência de antes > devolução de 31/12/2026 1`] = `
+{
+  "engineVersion": "fiscal-engine:v1",
+  "items": [
+    {
+      "allocated": {
+        "discountCents": 0,
+        "freightCents": 0,
+        "insuranceCents": 0,
+        "otherCents": 0,
+      },
+      "cfop": "1202",
+      "description": "Mesa SINTETICO",
+      "grossCents": 500000,
+      "itemId": "item-1",
+      "taxes": [
+        {
+          "amountCents": 90000,
+          "baseCents": 500000,
+          "cst": "00",
+          "informative": false,
+          "ratePpm": 180000,
+          "ruleId": "nota-original:CHAVE",
+          "ruleVersion": 1,
+          "taxKind": "icms",
+          "withheld": false,
+        },
+        {
+          "amountCents": 3690,
+          "baseCents": 410000,
+          "cst": "000",
+          "informative": true,
+          "ratePpm": 9000,
+          "ruleId": "nacional.cbs.ano-teste-2026",
+          "ruleVersion": 1,
+          "taxKind": "cbs",
+          "withheld": false,
+        },
+        {
+          "amountCents": 410,
+          "baseCents": 410000,
+          "cst": "000",
+          "informative": true,
+          "ratePpm": 1000,
+          "ruleId": "nacional.ibs-uf.ano-teste-2026",
+          "ruleVersion": 1,
+          "taxKind": "ibs_uf",
+          "withheld": false,
+        },
+        {
+          "amountCents": 0,
+          "baseCents": 410000,
+          "cst": "000",
+          "informative": true,
+          "ratePpm": 0,
+          "ruleId": "nacional.ibs-mun.ano-teste-2026",
+          "ruleVersion": 1,
+          "taxKind": "ibs_mun",
+          "withheld": false,
+        },
+      ],
+      "warnings": [],
+    },
+  ],
+  "roundingRule": "nbr5891-half-even-v1",
+  "rules": [
+    {
+      "id": "nacional.cbs.ano-teste-2026",
+      "version": 1,
+    },
+    {
+      "id": "nacional.ibs-mun.ano-teste-2026",
+      "version": 1,
+    },
+    {
+      "id": "nacional.ibs-uf.ano-teste-2026",
+      "version": 1,
+    },
+    {
+      "id": "nota-original:CHAVE",
+      "version": 1,
+    },
+  ],
+  "totals": {
+    "cbs": {
+      "amountCents": 3690,
+      "baseCents": 410000,
+    },
+    "cofins": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "cofins_retido": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "csll": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "documentCents": 500000,
+    "expectedNetCents": 500000,
+    "fcp": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "ibs_mun": {
+      "amountCents": 0,
+      "baseCents": 410000,
+    },
+    "ibs_uf": {
+      "amountCents": 410,
+      "baseCents": 410000,
+    },
+    "icms": {
+      "amountCents": 90000,
+      "baseCents": 500000,
+    },
+    "icms_difal": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "icms_st": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "inss": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "ipi": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "irrf": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "is": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "iss": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "pis": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "pis_retido": {
+      "amountCents": 0,
+      "baseCents": 0,
+    },
+    "productsCents": 500000,
+    "withheldCents": 0,
+  },
+  "warnings": [
+    "Devolução: o ICMS repete a base e a alíquota da nota original. Confira o CFOP e o CST e, se houver, o IPI e o ICMS-ST, que seguem a regra de hoje.",
+  ],
+}
+`;

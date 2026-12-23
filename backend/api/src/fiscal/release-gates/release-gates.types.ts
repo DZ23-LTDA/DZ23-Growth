@@ -15,12 +15,16 @@ export type GateTaxpayer = (typeof GATE_TAXPAYERS)[number];
 export const GATE_PRICE_MODES = ['inclui', 'sem'] as const;
 export type GatePriceMode = (typeof GATE_PRICE_MODES)[number];
 
-/**
- * Situações que travam mesmo com a combinação liberada, salvo se a linha disser que aceita. `emitida_depois_da_virada` (R-27-25) é a
- * operação de antes da data de início emitida a partir dela: quem a reconhece é a própria trava, pelas duas datas.
- */
-export const GATE_CONDITIONS = ['ipi_ou_st_por_fora', 'contrato_atravessa_virada', 'imposto_seletivo', 'emitida_depois_da_virada'] as const;
+/** Situações que travam mesmo com a combinação liberada, salvo se a linha disser que aceita. */
+export const GATE_CONDITIONS = ['ipi_ou_st_por_fora', 'contrato_atravessa_virada', 'imposto_seletivo'] as const;
 export type GateCondition = (typeof GATE_CONDITIONS)[number];
+
+/**
+ * R27-JAN (R-27-28, R-27-31): operação de antes da data de início com documento emitido a partir dela. Cada uma tem liberação própria, em
+ * `liberacoesOperacaoAnterior`: liberar uma não abre as outras nem os fatos novos, e linha de `liberacoes` não abre nenhuma delas.
+ */
+export const GATE_LATE_OPERATIONS = ['devolucao', 'complementar', 'nota_tardia'] as const;
+export type GateLateOperation = (typeof GATE_LATE_OPERATIONS)[number];
 
 export interface GateQuestion {
   /** Data do FATO (AAAA-MM-DD, no fuso do estabelecimento). Na devolução e na complementar, a da nota original. Nunca o relógio. */
@@ -54,11 +58,25 @@ export interface GateRelease {
   releasedOn: string;
 }
 
+/** Uma linha de `liberacoesOperacaoAnterior`, conferida na carga. Sem modo de preço: a operação de antes não tem CBS e IBS por fora. */
+export interface GateLateRelease {
+  operation: GateLateOperation;
+  taxpayer: GateTaxpayer;
+  model: DocumentKind;
+  providers: readonly FiscalProviderId[];
+  acceptedConditions: readonly GateCondition[];
+  evidence: string;
+  releasedOn: string;
+  /** Último dia de emissão que a linha abre. */
+  validUntil: string;
+}
+
 export interface ReleaseGates {
   /** Primeiro dia (data do fato ou da emissão) em que a trava vale. */
   readonly startsOn: string;
   readonly models: readonly DocumentKind[];
   readonly releases: readonly GateRelease[];
+  readonly lateReleases: readonly GateLateRelease[];
   /** Resposta final, com tudo o que decide. */
   check(question: GateQuestion): GateAnswer;
   /** Recusa cedo: fechada = nenhuma resposta às perguntas que faltam abriria. Aberta não autoriza nada; quem autoriza é `check`. */

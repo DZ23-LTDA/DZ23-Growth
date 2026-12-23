@@ -6,7 +6,7 @@ import { requireAccess, requireCompanyWideAccess } from '../access-control/requi
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
 import { FiscalIssuanceError } from '../fiscal/issuance/fiscal-document.types.js';
-import { releaseNotices } from '../fiscal/issuance/issue-day.js';
+import { blockedBy, releaseNotices } from '../fiscal/issuance/issue-day.js';
 import { gateTaxpayerOfCalculation } from '../fiscal/release-gates/index.js';
 import {
   NFCOM_SERVICE_TYPES,
@@ -210,7 +210,7 @@ export async function utilityPreviewWithNotice(releaseNotice: ReleaseNotice, sco
   const view = utilityPreviewView(origin, composition);
   const notices = await releaseNotice(scope, { establishmentId: composition.calculation.establishmentId, model: composition.model, purpose: 'normal', factDate: composition.factDate,
     taxpayer: gateTaxpayerOfCalculation(composition.calculation.input) });
-  return { ...view, warnings: [...notices, ...view.warnings] };
+  return { ...view, warnings: [...notices, ...view.warnings], ...blockedBy(notices) };
 }
 
 function withoutUndefined<T extends Record<string, unknown>>(value: T): T {

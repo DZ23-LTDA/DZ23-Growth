@@ -49,6 +49,8 @@ async function addressOf(view: NfeAddressView, ctx: FocusTranslationContext, fie
 
 function itemOf(item: NfeItemView): FocusNfeItemInput {
   const icms = item.icms;
+  // R27-JAN: a tabela da Focus não tem CRT 4 (o MEI vai como 1); a devolução do MEI com CSOSN 900 não foi provada ali.
+  if (icms.group === 'ICMSSN900') unsupported(`itens[${item.number - 1}].impostos.icms`, 'Devolução do MEI com CSOSN 900 não sai pela Focus. Emita pelo open_notas_br.');
   const out: FocusNfeItemInput = {
     number: item.number, productCode: item.code, description: item.description, ncm: item.ncm, cfop: item.cfop, unit: item.unit, quantity: item.quantityDec,
     unitPriceCents: item.unitCents, grossCents: item.grossCents,

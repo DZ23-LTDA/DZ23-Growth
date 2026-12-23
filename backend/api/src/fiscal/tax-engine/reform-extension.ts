@@ -15,9 +15,19 @@
 
 import { calculateIbsCbs, IBS_CBS_BASE_EXCLUDED_TAX_KINDS, ibsCbsRuleQueries, rulesDateOf } from './ibs-cbs.js';
 import { calculateSelectiveTax, selectiveTaxRuleQuery } from './selective-tax.js';
+import { ORIGINAL_NOTE_RULE_PREFIX } from './calculation.types.js';
 
 import type { BaseExcludedTaxKind, IbsCbsItemInput, ReferenceEntry, ReformContext, ReformGap, ReformGapCode, ReformTaxLine } from './ibs-cbs.js';
-import type { FiscalCodeLookup, ExtraItemTaxesResult, ItemTaxContext, ItemTaxLine, TaxEngineDependencies, TaxGap, TaxGapCode } from './calculation.types.js';
+import type {
+  ExtraItemTaxesResult,
+  FiscalCodeLookup,
+  ItemTaxContext,
+  ItemTaxLine,
+  OriginalIbsCbs,
+  TaxEngineDependencies,
+  TaxGap,
+  TaxGapCode,
+} from './calculation.types.js';
 import type { ResolveOutcome, TaxRuleQuery } from '../tax-rules/tax-rule.types.js';
 
 export interface ReformExtensionOptions {
@@ -77,6 +87,20 @@ async function lookupEntry(codes: FiscalCodeLookup, type: 'cclasstrib' | 'cst_ib
   return null;
 }
 
+/** R27-JAN: as linhas de CBS e IBS como vieram da nota original (base, alíquota e valor da parte), com o CST da classificação dela. */
+function copiedLines(original: OriginalIbsCbs, cst: string): Pick<ExtraItemTaxesResult, 'lines' | 'rules'> {
+  const rule = { id: `${ORIGINAL_NOTE_RULE_PREFIX}${original.accessKey}`, version: 1 };
+  return {
+    rules: [rule],
+    lines: original.lines.map((line) => ({
+      taxKind: line.taxKind, cst, baseCents: original.baseCents, ratePpm: line.ratePpm, amountCents: line.amountCents, ruleId: rule.id, ruleVersion: rule.version,
+      informative: line.informative, withheld: false,
+      ...(line.nominalRatePpm !== undefined && line.rateReductionPpm !== undefined
+        ? { detail: { nominalRatePpm: line.nominalRatePpm, rateReductionPpm: line.rateReductionPpm } } : {}),
+    })),
+  };
+}
+
 /** Cria a extensão para `TaxEngineDependencies.extraItemTaxes`. */
 export function createReformItemTaxes(options: ReformExtensionOptions): ExtraItemTaxes {
   if (!options || typeof options.selectiveTaxTrigger !== 'function') {
@@ -122,6 +146,29 @@ export function createReformItemTaxes(options: ReformExtensionOptions): ExtraIte
     }
     if (gaps.length > 0) return { lines: [], rules: [], gaps, warnings };
 
+    // R27-JAN: devolução e complementar copiam da original. Quem paga pelo Simples ou é MEI não destaca CBS e IBS: segue como sempre.
+    const original = item.originalIbsCbs;
+    const { ibsCbsRegime, crt } = input.emitter.profile;
+    const copies = original !== undefined && ibsCbsRegime !== 'simples' && crt !== '4';
+    if (copies && original !== null) {
+      if (original.lines.length === 0) return { lines: [], rules: [], gaps, warnings };
+      // Nota de compra do ano-teste devolvida por quem optou pelo Simples por fora: com valores, a nota teria de declarar a opção
+      // (tpRegimeIBSCBS, NT 2026.005, 2.1), e o DZ23 ainda não manda esse campo. Sem ele a nota se contradiz: recusa.
+      if (ibsCbsRegime === 'simples_hibrido' && original.lines.every((line) => line.informative)) {
+        gaps.push({ code: 'TAX_SETUP_MISSING', itemId: item.itemId, taxKind: null, message: `Item ${item.itemId}: a nota original tem CBS e IBS destacados, e o DZ23 ainda não informa na nota que a `
+          + 'empresa do Simples paga esses impostos por fora da guia única. Nada foi enviado. Fale com o seu contador; se não puder esperar, emita por outro sistema autorizado.' });
+        return { lines: [], rules: [], gaps, warnings };
+      }
+      if (!classification) {
+        gaps.push({ code: 'TAX_SETUP_MISSING', itemId: item.itemId, taxKind: null, message: `Item ${item.itemId}: a nota original não diz a classificação de CBS e IBS (cClassTrib). Fale com o contador.` });
+        return { lines: [], rules: [], gaps, warnings };
+      }
+      return { ...copiedLines(original, classification.cst.code), gaps, warnings };
+    }
+    if (original && !copies && original.lines.length > 0) {
+      warnings.push(`Item ${item.itemId}: a nota original tem CBS e IBS destacados, e esta empresa não destaca (Simples na guia única ou MEI): a nota sai sem esses valores. Confira com o contador.`);
+    }
+
     const common = { valueCents: context.netCents, freightCents: context.allocated.freightCents, insuranceCents: context.allocated.insuranceCents,
       otherCents: context.allocated.otherCents, discountCents: 0, excludedTaxesCents: excluded };
     const isItem = { itemId: item.itemId, ncm: item.ncm, nbs: item.nbs, cfop: context.cfop, selectiveTaxTrigger: options.selectiveTaxTrigger(context), ...common };
@@ -159,6 +206,10 @@ export function createReformItemTaxes(options: ReformExtensionOptions): ExtraIte
       warnings.push(...ibsCbs.result.items[0]!.notes.filter((note) => note.includes('provisória')).map((note) => `Item ${item.itemId}: ${note}`));
     } else {
       gaps.push(...ibsCbs.gaps.map((gap) => toGap(gap, item.itemId)));
+    }
+    if (copies && gaps.length === 0 && lines.some((line) => line.taxKind === 'cbs' || line.taxKind === 'ibs_uf' || line.taxKind === 'ibs_mun')) {
+      gaps.push({ code: 'TAX_SETUP_MISSING', itemId: item.itemId, taxKind: null, message: `Item ${item.itemId}: a nota original não traz a base e a alíquota de CBS e IBS deste item, `
+        + 'e esta nota tem de copiar as dela (LC 214, art. 12, § 7º). O DZ23 não inventa a base: nada foi enviado. Fale com o seu contador; se não puder esperar, emita por outro sistema autorizado.' });
     }
     return { lines, rules: [...rules.values()], gaps, warnings };
   };

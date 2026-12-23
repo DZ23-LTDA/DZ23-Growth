@@ -22,14 +22,16 @@ import { allocateHeader, itemGrossCents } from './allocation.js';
 import {
   FISCAL_ENGINE_VERSION,
   FISCAL_ROUNDING_RULE,
+  ORIGINAL_NOTE_RULE_PREFIX,
   TaxCalculationError,
 } from './calculation.types.js';
 import { difalAmount, difalApplies, difalReductionUnsupported, resolveDifalRule, resolveFcpRule } from './difal.js';
-import { CSOSN_BEHAVIOR, ICMS_CST_BEHAVIOR, ICMS_MONOPHASE_CSTS, icmsBaseCents, icmsOwn, ipiIntegratesIcmsBase, resolveIcmsRate } from './icms.js';
+import { CSOSN_BEHAVIOR, ICMS_CST_BEHAVIOR, ICMS_MONOPHASE_CSTS, MEI_RETURN_CFOPS, icmsBaseCents, icmsOwn, ipiIntegratesIcmsBase, resolveIcmsRate } from './icms.js';
 import { icmsSt, resolveIcmsStRule } from './icms-st.js';
+import { originalIcmsConflict } from './original-taxes.js';
 import { IPI_TAXED_CSTS, IPI_UNTAXED_CSTS, ipiAmount, resolveIpiRate } from './ipi.js';
 import { issAmount, resolveIssRate } from './iss.js';
-import { PIS_COFINS_TAXED_CSTS, PIS_COFINS_UNTAXED_CSTS, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from './pis-cofins.js';
+import { PIS_COFINS_ENDED, PIS_COFINS_OTHER_CSTS, PIS_COFINS_TAXED_CSTS, PIS_COFINS_UNTAXED_CSTS, pisCofinsAmount, pisCofinsHighlighted, resolvePisCofinsRate } from './pis-cofins.js';
 import { CalculationLog, checkCode, itemLabel, line } from './rule-lookup.js';
 import { computeWithholdings } from './withholdings.js';
 
@@ -38,6 +40,7 @@ import type { OperationRule } from '../profile/fiscal-profile.types.js';
 import type { TaxKind, TaxRuleMatch } from '../tax-rules/tax-rule.types.js';
 import type {
   ItemTaxLine,
+  OriginalTaxLine,
   TaxCalculationInput,
   TaxCalculationItemResult,
   TaxCalculationResult,
@@ -120,6 +123,8 @@ function operationDocument(type: OperationRule['documentType']): TaxDocumentType
   return null;
 }
 
+const ST_BEFORE_WARNING = 'ICMS cobrado anteriormente por substituição tributária: sem ICMS nesta nota (informe os dados da ST retida, se o contador pedir).';
+
 const validOn = (record: { validFrom: string; validTo: string | null }, factDate: string) =>
   record.validFrom <= factDate && (record.validTo === null || factDate < record.validTo);
 
@@ -180,7 +185,11 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
   if (!validOn(operation, factDate)) log.gap('TAX_SETUP_MISSING', null, null, `A regra de operação "${operation.name}" não vale na data do fato. Use a versão vigente.`);
   if (!validOn(profile, factDate)) log.gap('TAX_SETUP_MISSING', null, null, 'O perfil fiscal informado não vale na data do fato. Recarregue o perfil da data.');
   if (log.gaps.length > 0) throw new TaxCalculationError('TAX_CALCULATION_GAPS', log.gaps);
-  if (input.purpose === 'devolucao') log.warnings.push('Devolução: confira que alíquotas e CST são os da nota original (o cálculo usa as regras vigentes na data do fato).');
+  if (input.purpose === 'devolucao') {
+    log.warnings.push(input.items.some((item) => item.originalTaxes)
+      ? 'Devolução: o ICMS repete a base e a alíquota da nota original. Confira o CFOP e o CST e, se houver, o IPI e o ICMS-ST, que seguem a regra de hoje.'
+      : 'Devolução: confira que alíquotas e CST são os da nota original (o cálculo usa as regras vigentes na data do fato).');
+  }
 
   // --- CFOP (NF-e/NFC-e) -----------------------------------------------------------------------------------------
   let cfop: string | null = null;
@@ -207,7 +216,9 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
     if (simples) {
       const csosn = operation.icms.csosn;
       if (!csosn) log.gap('TAX_SETUP_MISSING', null, 'icms', `A regra de operação "${operation.name}" não diz o CSOSN (Simples Nacional). O contador completa a regra.`);
-      else if (!CSOSN_BEHAVIOR[csosn]) log.gap('TAX_CALCULATION_UNSUPPORTED', null, 'icms', `O DZ23 ainda não calcula o CSOSN ${csosn}. Fale com o contador.`);
+      else if (csosn === '900' && profile.crt === '4' && input.purpose === 'devolucao' && cfop !== null && MEI_RETURN_CFOPS.includes(cfop)) {
+        if (await checkCode(codes, 'csosn', csosn, factDate, log, null, 'icms')) icmsMode = { kind: 'simples', csosn, behavior: 'sem_icms' };
+      } else if (!CSOSN_BEHAVIOR[csosn]) log.gap('TAX_CALCULATION_UNSUPPORTED', null, 'icms', `O DZ23 ainda não calcula o CSOSN ${csosn}. Fale com o contador.`);
       else if (await checkCode(codes, 'csosn', csosn, factDate, log, null, 'icms')) icmsMode = { kind: 'simples', csosn, behavior: CSOSN_BEHAVIOR[csosn]! };
     } else {
       const cst = operation.icms.cst;
@@ -245,13 +256,19 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
     if (conflict) log.gap('TAX_SETUP_MISSING', null, 'ipi', `${conflict} Ajuste a regra de operação "${operation.name}".`);
     else if (await checkCode(codes, 'cenq', ipiCEnq, factDate, log, null, 'ipi')) ipiLegalFramework = ipiCEnq;
   }
+  // R27-JAN: devolução e complementar que copiam da original são de depois da extinção do PIS e da COFINS.
+  const copiesOriginal = input.items.some((item) => item.originalIbsCbs !== undefined);
   let pisCofinsCst: string | null = null;
   if (pisCofinsHighlighted(profile)) {
     const cst = operation.pisCofins.cst;
     if (!cst) log.gap('TAX_SETUP_MISSING', null, 'pis', `A regra de operação "${operation.name}" não diz o CST do PIS/COFINS. O contador completa a regra.`);
-    else if (!PIS_COFINS_TAXED_CSTS.includes(cst) && !PIS_COFINS_UNTAXED_CSTS.includes(cst)) {
+    else if (!PIS_COFINS_TAXED_CSTS.includes(cst) && !PIS_COFINS_UNTAXED_CSTS.includes(cst) && !(copiesOriginal && PIS_COFINS_OTHER_CSTS.includes(cst))) {
       log.gap('TAX_CALCULATION_UNSUPPORTED', null, 'pis', `O DZ23 ainda não calcula o CST ${cst} do PIS/COFINS (só 01, 02 e 04 a 09).`);
     } else if (await checkCode(codes, 'cst_pis_cofins', cst, factDate, log, null, 'pis')) pisCofinsCst = cst;
+  }
+
+  if (copiesOriginal && input.purpose === 'devolucao' && pisCofinsHighlighted(profile)) {
+    log.warnings.push('O PIS e a COFINS da nota original não voltam nesta nota: eles acabaram. O crédito da devolução (LC 214, art. 379) é apurado pelo contador, fora da nota.');
   }
 
   // --- Valores e rateio ------------------------------------------------------------------------------------------
@@ -288,6 +305,12 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
     const warnings: string[] = [];
     const id = item.itemId;
     const extras = allocated.freightCents + allocated.insuranceCents + allocated.otherCents;
+    const original = item.originalTaxes;
+    const copied = (taxKind: OriginalTaxLine['taxKind']) => original?.lines.find((entry) => entry.taxKind === taxKind);
+    const copy = (entry: OriginalTaxLine | undefined, cst: string | null) => {
+      if (entry) lines.push(line(entry.taxKind, log.use({ id: `${ORIGINAL_NOTE_RULE_PREFIX}${original!.accessKey}`, version: 1 }), { cst, baseCents: entry.baseCents,
+        ratePpm: entry.ratePpm, amountCents: entry.amountCents, informative: entry.informative, ...(entry.detail ? { detail: { ...entry.detail } } : {}) }));
+    };
 
     // Códigos do item na data do fato.
     if (goods) {
@@ -335,7 +358,25 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
         let reducedBase = false;
         let difalOk = false;
 
-        if (icmsMode.kind === 'normal' && ['tributada', 'tributada_st', 'reduzida', 'reduzida_st'].includes(behavior)) {
+        if (original !== undefined) {
+          const code = icmsMode.kind === 'normal' ? icmsMode.cst : icmsMode.csosn;
+          const conflict = originalIcmsConflict(original, behavior, code, id);
+          if (conflict.gap) log.gap('TAX_SETUP_MISSING', id, 'icms', conflict.gap);
+          if (conflict.warning) warnings.push(conflict.warning);
+          if (behavior === 'st_anterior') warnings.push(ST_BEFORE_WARNING);
+          const highlights = ['tributada', 'tributada_st', 'reduzida', 'reduzida_st'].includes(behavior);
+          if (!conflict.gap && (highlights || behavior === 'credito' || behavior === 'credito_st')) copy(copied('icms'), code);
+          if (highlights) {
+            ownIcmsCents = copied('icms')?.amountCents ?? null;
+            if (!copied('icms_difal')) copy(copied('fcp'), null);
+          } else if (withSt) {
+            const rate = await ownRateOnce(false);
+            if (rate) {
+              log.use(rate.ref);
+              ownIcmsCents = taxOf(base0, rate.ratePpm);
+            }
+          }
+        } else if (icmsMode.kind === 'normal' && ['tributada', 'tributada_st', 'reduzida', 'reduzida_st'].includes(behavior)) {
           const rate = await ownRateOnce(true);
           if (rate) {
             log.use(rate.ref);
@@ -375,7 +416,7 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
             }
           }
         } else if (behavior === 'st_anterior') {
-          warnings.push('ICMS cobrado anteriormente por substituição tributária: sem ICMS nesta nota (informe os dados da ST retida, se o contador pedir).');
+          warnings.push(ST_BEFORE_WARNING);
         }
 
         if (withSt && ownIcmsCents !== null) {
@@ -395,6 +436,10 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
           }
         }
 
+        if (copied('icms_difal') && !['sem_icms', 'st_anterior'].includes(behavior)) {
+          copy(copied('icms_difal'), null);
+          copy(copied('fcp'), null);
+        }
         if (difalOk && difalApplies({ ufOrigin, ufDestination, icmsTaxpayer: recipient.icmsTaxpayer, finalConsumer: recipient.finalConsumer })) {
           if (reducedBase) {
             log.gap('TAX_CALCULATION_UNSUPPORTED', id, 'icms_difal', difalReductionUnsupported(id));
@@ -432,10 +477,17 @@ export async function calculateTaxes(input: TaxCalculationInput, dependencies: T
     }
 
     // PIS e COFINS
-    if (pisCofinsCst !== null && PIS_COFINS_TAXED_CSTS.includes(pisCofinsCst)) {
+    if (pisCofinsCst !== null && PIS_COFINS_TAXED_CSTS.includes(pisCofinsCst) && original?.pisCofins && !copiesOriginal) {
+      for (const taxKind of ['pis', 'cofins'] as const) {
+        copy(copied(taxKind), pisCofinsCst);
+        if (!copied(taxKind)) {
+          log.gap('TAX_SETUP_MISSING', id, taxKind, `${itemLabel(id)}: a nota original não destacou ${taxKind === 'pis' ? 'PIS' : 'COFINS'}, e a regra de devolução usa o CST ${pisCofinsCst}, que destaca. Escolha uma regra de devolução com CST sem destaque (o contador valida).`);
+        }
+      }
+    } else if (pisCofinsCst !== null && PIS_COFINS_TAXED_CSTS.includes(pisCofinsCst)) {
       const base = netCents + extras;
       for (const taxKind of ['pis', 'cofins'] as const) {
-        const rate = await resolvePisCofinsRate(resolve, { itemId: id, taxKind, factDate, knownAt, ufOrigin, match, profile }, log);
+        const rate = await resolvePisCofinsRate(resolve, { itemId: id, taxKind, factDate, knownAt, ufOrigin, match, profile }, log, copiesOriginal ? { notFound: PIS_COFINS_ENDED } : {});
         if (rate) lines.push(line(taxKind, log.use(rate.ref), { cst: pisCofinsCst, baseCents: base, ratePpm: rate.ratePpm, amountCents: pisCofinsAmount(base, rate.ratePpm) }));
       }
     }

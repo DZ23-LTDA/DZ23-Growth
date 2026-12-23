@@ -20,7 +20,7 @@ import {
   postgresDceBackend,
 } from '../fiscal/dce/index.js';
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
-import { releaseNotices } from '../fiscal/issuance/issue-day.js';
+import { blockedBy, releaseNotices } from '../fiscal/issuance/issue-day.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
@@ -278,6 +278,6 @@ export async function registerFiscalDceRoutes(app: FastifyInstance, dependencies
     const preview = await service.preview(await contextOf(request, session, 'create'), id);
     // R-27-25: a DC-e só é oferecida quando pode sair; travada, a prévia diz por quê. `taxpayer: null` como na emissão (DC-e não tem perfil).
     const warnings = await releaseNotice(session.scope, { establishmentId: preview.establishmentId, model: 'dce', purpose: 'normal', factDate: preview.factDate, taxpayer: null });
-    return successResponse({ preview: { ...preview, canEmit: preview.canEmit && warnings.length === 0, warnings } }, request.id);
+    return successResponse({ preview: { ...preview, canEmit: preview.canEmit && warnings.length === 0, warnings, ...blockedBy(warnings) } }, request.id);
   });
 }

@@ -187,6 +187,7 @@ describe("ManifestsList — manifestos e MDF-e (F4-M8a)", () => {
     await user().click(await within(await manifestItem()).findByRole("button", { name: "Emitir MDF-e" }));
     const dialog = await screen.findByRole("dialog", { name: /Emitir MDF-e/u });
     expect(within(await within(dialog).findByRole("list", { name: "Avisos" })).getByText(notice)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Confirmar e emitir" })).toBeDisabled();
   });
 
   it("FIX-O9 (27): enquanto o MDF-e do manifesto não foi lido, nem Editar nem Emitir aparecem", async () => {

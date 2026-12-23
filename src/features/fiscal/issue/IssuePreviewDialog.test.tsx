@@ -380,6 +380,17 @@ describe("IssuePreviewDialog — selos, ambiente e emissor (F4-I3)", () => {
     expect(await within(dialog).findByText(/está desligado neste servidor/u)).toBeInTheDocument();
   });
 
+  it("R-27-25: nota que a trava vai recusar mostra o aviso e não oferece a confirmação", async () => {
+    const notice = "Este documento (NF-e) não vai sair pelo DZ23: a data da operação é 31/12/2026, a nota sairia em 04/01/2027. Fale com o seu contador.";
+    const open = makePreview();
+    server = newIssueServer({ preview: { ...open, blocked: true, preview: { ...open.preview, warnings: [notice] } } });
+    routeApi(mockedApi, issueRoutes(server));
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: /Emitir NF-e/u });
+    expect(await within(dialog).findByText(notice)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Confirmar e emitir" })).toBeDisabled();
+  });
+
   it("emissor em simulação mostra o selo 'Simulação — sem valor fiscal'", async () => {
     server = newIssueServer({ preview: makePreview({ environment: "simulacao", issuer: { id: "open_notas_br", label: "Emissor fiscal (open_notas_br)", environment: "simulacao", simulated: true, available: true, message: null } }) });
     routeApi(mockedApi, issueRoutes(server));

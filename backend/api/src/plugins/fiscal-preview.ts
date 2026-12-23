@@ -4,7 +4,7 @@ import { requireAccess, requireCompanyWideAccess } from '../access-control/requi
 import { successResponse } from '../core/responses.js';
 import { EstablishmentError, EstablishmentService, postgresEstablishmentBackend } from '../establishments/index.js';
 import { PostgresFiscalReferenceRepository } from '../fiscal-reference/fiscal-reference.repository.js';
-import { releaseNotices } from '../fiscal/issuance/issue-day.js';
+import { blockedBy, releaseNotices } from '../fiscal/issuance/issue-day.js';
 import { FiscalProfileService, OPERATION_PURPOSES, postgresFiscalProfileBackend } from '../fiscal/profile/index.js';
 import { gateTaxpayerOf } from '../fiscal/release-gates/index.js';
 import { fiscalCodeLookupFromRepository } from '../fiscal/tax-engine/engine-ports.js';
@@ -194,7 +194,7 @@ export async function registerFiscalPreviewRoutes(app: FastifyInstance, dependen
     const notices = await releaseNotice(scope, { establishmentId: preview.establishmentId, model: preview.model, purpose: preview.purpose === 'remessa' ? 'normal' : preview.purpose,
       factDate: body.purpose === 'devolucao' || body.purpose === 'complementar' ? body.draft.originalFactDate ?? preview.factDate : preview.factDate,
       taxpayer: gateTaxpayerOf(preview.input.emitter.profile) });
-    return successResponse({ preview: view({ ...preview, warnings: [...notices, ...preview.warnings] }) }, request.id);
+    return successResponse({ preview: { ...view({ ...preview, warnings: [...notices, ...preview.warnings] }), ...blockedBy(notices) } }, request.id);
   });
 
   app.post('/api/fiscal/simulation', { schema: schemas.simulation, preValidation: accessFirst('fiscal_setup', 'view') }, async (request) => {

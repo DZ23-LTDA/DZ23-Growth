@@ -295,7 +295,7 @@ export function transportRoutes(fake: TransportFake): ApiRoutes {
       if (/\/manifests\/[^/]+\/preview$/u.test(path)) {
         const manifest = fake.manifests.find((item) => item.id === idAfter(path, "manifests"));
         return ok({
-          type: "mdfe", origin: { kind: "manifesto", id: manifest?.id ?? "" }, establishmentId: manifest?.establishmentId ?? ESTAB_MATRIZ, previewHash: MDFE_PREVIEW_HASH, warnings: fake.manifestWarnings,
+          type: "mdfe", origin: { kind: "manifesto", id: manifest?.id ?? "" }, establishmentId: manifest?.establishmentId ?? ESTAB_MATRIZ, previewHash: MDFE_PREVIEW_HASH, warnings: fake.manifestWarnings, ...(fake.manifestWarnings.length > 0 ? { blocked: true } : {}),
           summary: {
             manifestId: manifest?.id, rowVersion: 1, emitterType: manifest?.emitterType, laterLoading: false, startUf: "GO", endUf: "SP", route: ["MG"],
             loadingCities: [{ cityIbge: "5208707", name: "Goiânia" }], unloading: [{ cityIbge: "3550308", name: "São Paulo", ctes: 0, nfes: 1 }],

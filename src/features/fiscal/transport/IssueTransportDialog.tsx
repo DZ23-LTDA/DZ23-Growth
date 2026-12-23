@@ -145,7 +145,7 @@ function PreviewBody({ target, nonce, issued, onClose, onRefresh, onIssued }: Bo
       </div>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>Voltar</Button>
-        <Button type="button" disabled={issue.isPending} aria-busy={issue.isPending} onClick={() => void confirm(data)}>
+        <Button type="button" disabled={issue.isPending || data.blocked === true} aria-busy={issue.isPending} onClick={() => void confirm(data)}>
           {issue.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
           Confirmar e emitir
         </Button>

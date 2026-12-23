@@ -119,7 +119,7 @@ function ReturnForm({ document, recipientName, establishmentName, balance, quant
   }, [problem]);
 
   const current = preview.data && !preview.isError && JSON.stringify(debounced) === JSON.stringify(lines) && !invalid ? preview.data : null;
-  const canConfirm = current !== null && current.capability.available && !issue.isPending && !preview.isFetching;
+  const canConfirm = current !== null && current.capability.available && current.blocked !== true && !issue.isPending && !preview.isFetching;
 
   const confirm = async (data: ReturnPreview) => {
     if (busyRef.current) return;

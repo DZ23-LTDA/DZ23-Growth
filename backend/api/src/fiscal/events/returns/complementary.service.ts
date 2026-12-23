@@ -9,7 +9,7 @@
  * Só NF-e autorizada do DZ23 com finalidade normal (NFC-e não tem complementar).
  */
 
-import { FiscalReturnCore } from './return.service.js';
+import { FiscalReturnCore, taxConsequence } from './return.service.js';
 import { FiscalReturnError } from './return.types.js';
 
 import type { FiscalActorContext } from '../../issuance/fiscal-document.types.js';
@@ -59,7 +59,7 @@ export class FiscalComplementaryService extends FiscalReturnCore {
     const preview = await this.calculate(scope, plan);
     const capability = await this.capability(scope, plan.original.establishmentId, establishment.cityIbge, 'complementar');
     const item = plan.original.items.find((entry) => entry.itemId === input.itemId)!;
-    return { ...this.baseView(plan, preview, capability, CONSEQUENCES), item: { itemId: item.itemId, description: item.description, amountCents: input.amountCents } };
+    return { ...this.baseView(plan, preview, capability, CONSEQUENCES.map((text, index) => (index === 1 ? taxConsequence(preview, text) : text))), item: { itemId: item.itemId, description: item.description, amountCents: input.amountCents } };
   }
 
   async issue(ctx: FiscalActorContext, documentId: string, input: ComplementaryInput & { operationRuleId?: string | null | undefined; previewHash: string; idempotencyKey: string }):

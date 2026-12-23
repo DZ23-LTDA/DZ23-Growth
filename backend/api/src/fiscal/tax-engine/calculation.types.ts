@@ -57,7 +57,51 @@ export interface TaxCalculationItemInput {
   unitCents: number;
   /** Desconto incondicional do item. */
   discountCents: number;
+  /**
+   * R27-JAN: devolução e complementar emitidas a partir da virada (só o servidor preenche). Objeto = a parte da nota original que esta nota
+   * leva; `null` = a original não traz base e alíquota (o cálculo recusa em vez de inventar); ausente = conta normal.
+   */
+  originalIbsCbs?: OriginalIbsCbs | null;
+  /**
+   * FIX-R27-JAN: devolução, em qualquer data (só o servidor preenche). `null` = a original tem ICMS que não dá para copiar; ausente = conta
+   * normal (outras finalidades e pedidos gravados antes desta versão).
+   */
+  originalTaxes?: OriginalTaxes | null;
 }
+
+/** ICMS (próprio, diferencial e fundo de pobreza) e, na devolução de venda, PIS e COFINS da nota original. Regras em `original-taxes.ts`. */
+export interface OriginalTaxes {
+  accessKey: string;
+  /** As linhas também dizem PIS e COFINS da original (nota emitida pelo DZ23). Sem isto, eles seguem a regra de hoje. */
+  pisCofins: boolean;
+  lines: OriginalTaxLine[];
+}
+
+export interface OriginalTaxLine {
+  taxKind: 'icms' | 'icms_difal' | 'fcp' | 'pis' | 'cofins';
+  baseCents: number;
+  ratePpm: number;
+  amountCents: number;
+  informative: boolean;
+  detail?: { baseReductionPpm?: number; interstateRatePpm?: number };
+}
+
+/** CBS e IBS copiados da nota original (LC 214/2025, arts. 12, § 7º, e 17; NT 2026.005, item 2.4). `lines` vazia: a original não tem. */
+export interface OriginalIbsCbs {
+  accessKey: string;
+  baseCents: number;
+  lines: Array<{
+    taxKind: 'cbs' | 'ibs_uf' | 'ibs_mun';
+    ratePpm: number;
+    nominalRatePpm?: number;
+    rateReductionPpm?: number;
+    amountCents: number;
+    informative: boolean;
+  }>;
+}
+
+/** Id de "regra" das linhas copiadas: `nota-original:<chave>`, versão 1. */
+export const ORIGINAL_NOTE_RULE_PREFIX = 'nota-original:';
 
 export interface TaxCalculationInput {
   documentType: TaxDocumentType;

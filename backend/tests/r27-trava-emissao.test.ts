@@ -343,6 +343,7 @@ describe('R27-A1: venda, contrato, PDV e OS, com a CBS de 10,4 % carregada', () 
     const seen = await env.service.preview(env.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe' });
     expect(seen.preview.warnings[0]).toContain('a data da operação é 31/12/2026, a nota sairia em 15/01/2027');
     expect(seen.preview.warnings[0]).toContain('Fale com o seu contador');
+    expect(seen.blocked).toBe(true);
     expectBlockedLate(await failure(env.service.issue(env.actor(), { kind: 'venda', id: sale.id }, { type: 'nfe', previewHash: seen.previewHash, idempotencyKey: key() })));
     await expectNothingLeft(env);
     // A mesma venda em dezembro: nenhum aviso da trava.
@@ -351,6 +352,7 @@ describe('R27-A1: venda, contrato, PDV e OS, com a CBS de 10,4 % carregada', () 
     const same = await december.saleOn('2026-12-31', december.mesa.id, { ruleId: NFE_RULE });
     const clean = await december.service.preview(december.actor(), { kind: 'venda', id: same.id }, { type: 'nfe' });
     expect(clean.preview.warnings.filter((line) => line.includes('não vai sair pelo DZ23'))).toEqual([]);
+    expect(clean).not.toHaveProperty('blocked');
   });
 
   it('erro passageiro na prévia de 2027 não vira "travado": sobe como ele é, para a pessoa tentar de novo', async () => {
@@ -627,18 +629,36 @@ describe('R27-A1: nota de 2026 em janeiro de 2027', () => {
     return { h, invoiced, returns: new FiscalReturnService(deps), complementary: new FiscalComplementaryService(deps) };
   }
 
-  it('devolução e complementar de nota de 2026 pedidas em janeiro: a prévia avisa, a emissão trava e nenhum pedido fica gravado (R-27-25)', async () => {
+  it('devolução e complementar de nota de 2026 de empresa do Simples pedidas em janeiro saem, sem aviso de trava (R-27-35)', async () => {
     const { h, invoiced, returns, complementary } = await returns2027();
+    h.provider.issueScript = (_reference, type) => authorizedOutcome(type, 2);
+    const ref = { source: 'emitida' as const, documentId: invoiced.document.id };
+    const lines = [{ itemId: invoiced.items[0]!, quantity: '2' }];
+    const seen = await returns.preview(h.actor(), ref, { lines });
+    const returned = await returns.issue(h.actor(), ref, { lines, previewHash: seen.previewHash, idempotencyKey: key() });
+    expect(returned.document).toMatchObject({ status: 'autorizada', purpose: 'devolucao', factDate: '2027-01-15' });
+    h.provider.issueScript = (_reference, type) => authorizedOutcome(type, 3);
+    const complement = { kind: 'valor' as const, itemId: invoiced.items[0]!, amountCents: 5_000, reason: 'Faltou parte do preço SINTETICO' };
+    const extra = await complementary.preview(h.actor(), invoiced.document.id, complement);
+    expect((await complementary.issue(h.actor(), invoiced.document.id, { ...complement, previewHash: extra.previewHash, idempotencyKey: key() })).document)
+      .toMatchObject({ status: 'autorizada', purpose: 'complementar', factDate: '2027-01-15' });
+    expect([seen.blocked, extra.blocked]).toEqual([undefined, undefined]);
+    expect([...seen.preview.warnings, ...extra.preview.warnings].filter((text) => text.includes('não vai sair pelo DZ23'))).toEqual([]);
+  });
+
+  it('devolução e complementar de nota de 2026 pedidas depois da validade da liberação: a prévia avisa, a emissão trava e nenhum pedido fica gravado (R-27-25)', async () => {
+    const { h, invoiced, returns, complementary } = await returns2027({ now: '2027-03-01T12:00:00.000Z' });
     const sent = h.provider.issued.length;
     const ref = { source: 'emitida' as const, documentId: invoiced.document.id };
     const lines = [{ itemId: invoiced.items[0]!, quantity: '2' }];
     const seen = await returns.preview(h.actor(), ref, { lines });
     expect(seen.preview.warnings[0]).toContain('a data da nota original é');
-    expect(seen.preview.warnings[0]).toContain('a nota sairia em 15/01/2027');
+    expect(seen.preview.warnings[0]).toContain('a nota sairia em 01/03/2027');
     expectBlockedLate(await failure(returns.issue(h.actor(), ref, { lines, previewHash: seen.previewHash, idempotencyKey: key() })));
     const complement = { kind: 'valor' as const, itemId: invoiced.items[0]!, amountCents: 5_000, reason: 'Faltou parte do preço SINTETICO' };
     const extra = await complementary.preview(h.actor(), invoiced.document.id, complement);
-    expect(extra.preview.warnings[0]).toContain('a nota sairia em 15/01/2027');
+    expect(extra.preview.warnings[0]).toContain('a nota sairia em 01/03/2027');
+    expect([seen.blocked, extra.blocked]).toEqual([true, true]);
     expectBlockedLate(await failure(complementary.issue(h.actor(), invoiced.document.id, { ...complement, previewHash: extra.previewHash, idempotencyKey: key() })));
     expect(h.provider.issued).toHaveLength(sent);
     expect((await returns.related(h.actor(), invoiced.document.id)).items).toEqual([]);
@@ -730,11 +750,12 @@ describe('R27-A1: quem decide são a data do fato e a da emissão', () => {
 
   it('só uma linha do arquivo que aceite este caso abre; nenhuma outra liberação serve', async () => {
     const file = JSON.parse(readFileSync(join(BACKEND, 'data', 'liberacao-fiscal', 'reforma-2027.json'), 'utf8')) as Record<string, unknown>;
-    const gates = (accepted?: string[]) => createReleaseGates({ ...file, liberacoes: [{ contribuinte: 'lucro_presumido', modelo: 'nfe', modoPreco: 'inclui', finalidades: ['normal'],
-      emissores: ['open_notas_br'], evidencia: 'SINTETICO de teste', liberadoEm: '2026-12-30', ...(accepted ? { condicoesAceitas: accepted } : {}) }] });
+    const common = { contribuinte: 'lucro_presumido', modelo: 'nfe', emissores: ['open_notas_br'], evidencia: 'SINTETICO de teste', liberadoEm: '2026-12-30' };
+    const gates = (...operations: string[]) => createReleaseGates({ ...file, liberacoes: [{ ...common, modoPreco: 'inclui', finalidades: ['normal'] }],
+      liberacoesOperacaoAnterior: operations.map((operacao) => ({ ...common, operacao, validaAte: '2027-02-28' })) });
     const profile = { regime: 'lucro_presumido', crt: '3', ibsCbsRegime: 'regular' } as const;
-    expectBlockedLate(await failure(anyModel({ factDate: '2026-12-31', gates: gates(), profile }).issue('nfe')));
-    expect((await anyModel({ factDate: '2026-12-31', gates: gates(['emitida_depois_da_virada']), profile }).issue('nfe')).document.status).toBe('autorizada');
+    expectBlockedLate(await failure(anyModel({ factDate: '2026-12-31', gates: gates('devolucao', 'complementar'), profile }).issue('nfe')));
+    expect((await anyModel({ factDate: '2026-12-31', gates: gates('nota_tardia'), profile }).issue('nfe')).document.status).toBe('autorizada');
   });
 });
 

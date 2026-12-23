@@ -20,6 +20,8 @@ node scripts/provas/open-notas-local.mjs `
 ```
 
 Leva poucos minutos. `--manter` deixa a pasta no lugar, para a próxima rodada não reinstalar nada. Sem ele, tudo é apagado no fim.
+`--nome <prefixo>` troca o começo do nome dos contêineres (padrão `r27-a4`), para duas rodadas não se confundirem na mesma máquina.
+O emissor aceita 120 emissões por minuto; o script espera e repete quando ele responde 429, porque cota não é recusa da nota.
 
 ## Garantias
 

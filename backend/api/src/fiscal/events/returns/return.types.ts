@@ -12,6 +12,7 @@
  * - Quantidade em texto decimal de até 4 casas; dinheiro em centavos inteiros.
  */
 
+import type { OriginalTaxes, OriginalTaxLine } from '../../tax-engine/calculation.types.js';
 import type { FiscalCalculationDraft } from '../../tax-engine/preview.service.js';
 import type { FiscalDocumentV2, FiscalScope } from '../../issuance/fiscal-document.types.js';
 import type { Dz23Identification } from '../../providers/translation/dz23-document.js';
@@ -48,7 +49,41 @@ export interface ReturnOriginalItem {
   discountCents: number;
   /** Valor bruto faturado (preço × quantidade, NBR 5891). */
   grossCents: number;
+  /**
+   * R27-JAN: CBS e IBS do item na original. `null` = a original não traz base e alíquota que se possa copiar; ausente = pedido gravado
+   * antes desta versão (tratado como `null`).
+   */
+  ibsCbs?: OriginalReform | null;
+  /** FIX-R27-JAN: ICMS (e, na nota emitida, PIS e COFINS) do item na original. `null` = não dá para copiar; ausente = pedido de antes desta versão. */
+  taxes?: Omit<OriginalTaxes, 'accessKey'> | null;
 }
+
+/** CBS e IBS de um item da original. `lines` vazia = a original legitimamente não tem (fornecedor do Simples ou MEI). */
+export interface OriginalReform {
+  cclasstrib: string | null;
+  baseCents: number;
+  /** Valor da operação do item (com descontos, frete, seguro e outras): a proporção da complementar. `null` na nota recebida. */
+  valueCents: number | null;
+  lines: Array<{
+    taxKind: 'cbs' | 'ibs_uf' | 'ibs_mun';
+    /** Alíquota efetiva. */
+    ratePpm: number;
+    nominalRatePpm?: number;
+    rateReductionPpm?: number;
+    amountCents: number;
+    /** Ausente na nota recebida: o XML não diz (decidido pela data da original). */
+    informative?: boolean;
+  }>;
+}
+
+/** O que uma devolução viva já levou da original, lido do cálculo gravado dela. */
+export interface MirroredPart {
+  baseCents: number;
+  amounts: Record<'cbs' | 'ibs_uf' | 'ibs_mun', number>;
+}
+
+/** Base de ICMS, PIS e COFINS que uma devolução viva já levou da original, por imposto. */
+export type MirroredTaxes = Array<Pick<OriginalTaxLine, 'taxKind' | 'baseCents'>>;
 
 export interface ReturnOriginal {
   source: ReturnSource;
@@ -85,6 +120,12 @@ export type ReturnIdentity = Pick<Dz23Identification, 'destinatario' | 'itens' |
 export interface ReturnLine {
   itemId: string;
   quantity: string;
+}
+
+/** Linha de devolução já emitida; `mirrored` e `mirroredTaxes` só quando ela copiou CBS e IBS ou os demais da original. Nunca vão para o pedido. */
+export interface ReturnedLine extends ReturnLine {
+  mirrored?: MirroredPart;
+  mirroredTaxes?: MirroredTaxes;
 }
 
 /** Complemento pedido (só aumenta: `amountCents > 0`). */
@@ -125,6 +166,8 @@ export type ReturnOriginalRef = { source: 'emitida'; documentId: string } | { so
  * ---------------------------------------------------------------------------------------------- */
 
 export interface ReturnRequestRepository<Tx = unknown> {
+  /** Situação da original AGORA, presa até o fim da transação: ela não é cancelada enquanto a nota nova é reservada. `null` = não achada. */
+  originalStatus(tx: Tx, scope: FiscalScope, original: { documentId: string | null; receivedId: string | null }): Promise<string | null>;
   findById(tx: Tx, scope: FiscalScope, id: string): Promise<ReturnRequestRow | null>;
   findByKey(tx: Tx, scope: FiscalScope, keyHash: string): Promise<ReturnRequestRow | null>;
   /** `false` = a chave já existe (quem chama relê). */
@@ -134,7 +177,7 @@ export interface ReturnRequestRepository<Tx = unknown> {
   /**
    * Linhas das DEVOLUÇÕES da mesma original que têm nota viva (o que já consome o saldo), menos o pedido `exceptRequestId`.
    */
-  liveReturnedLines(tx: Tx, scope: FiscalScope, original: { documentId: string | null; receivedId: string | null }, exceptRequestId: string | null): Promise<ReturnLine[]>;
+  liveReturnedLines(tx: Tx, scope: FiscalScope, original: { documentId: string | null; receivedId: string | null }, exceptRequestId: string | null): Promise<ReturnedLine[]>;
   /** Pedidos (devolução e complementar) da original, com o id da nota mais recente de cada um. */
   listForOriginal(tx: Tx, scope: FiscalScope, original: { documentId: string | null; receivedId: string | null }): Promise<Array<ReturnRequestRow & { latestDocumentId: string | null }>>;
 }
