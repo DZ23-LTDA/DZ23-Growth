@@ -30,6 +30,7 @@ import { useKnowledgeBase } from "@/services/hooks";
 import type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
 
 import { personLabel, tagLabel } from "./inbox-labels";
+import { useInboxAssignees } from "./useInboxAssignees";
 
 interface Props { thread: InboxThread }
 
@@ -117,6 +118,29 @@ function MessageMedia({ message }: { message: InboxThread["messages"][number] })
   return null;
 }
 
+/** FIX-F7-W2B: só existe com o menu aberto; quem decide quem pode receber é o servidor. */
+function TransferItems({ thread, disabled, onTransfer }: { thread: InboxThread; disabled: boolean; onTransfer: (person: { id: string; name: string }) => void }) {
+  const currentUserId = useAuthStore((s) => s.user?.id);
+  const { data, isPending, isError, refetch } = useInboxAssignees(thread.id);
+  if (isPending) return <DropdownMenuItem disabled>Carregando pessoas…</DropdownMenuItem>;
+  if (isError) {
+    return (
+      <DropdownMenuItem onSelect={(event) => { event.preventDefault(); void refetch(); }}>
+        Não foi possível carregar as pessoas. Tentar de novo
+      </DropdownMenuItem>
+    );
+  }
+  const others = (data ?? []).filter((person) => person.id !== currentUserId && person.id !== thread.assignee);
+  if (others.length === 0) return <DropdownMenuItem disabled>Ninguém mais pode atender esta conversa agora.</DropdownMenuItem>;
+  return (
+    <div className="max-h-60 overflow-y-auto">
+      {others.map((person) => (
+        <DropdownMenuItem key={person.id} disabled={disabled} onClick={() => onTransfer(person)}>{person.name}</DropdownMenuItem>
+      ))}
+    </div>
+  );
+}
+
 export function ConversationPanel({ thread }: Props) {
   const latestMessageRef = useRef<HTMLDivElement>(null);
   const send = useInboxStore((s) => s.sendMessage);
@@ -131,9 +155,11 @@ export function ConversationPanel({ thread }: Props) {
   const addTag = useInboxStore((s) => s.addTag);
   const removeTag = useInboxStore((s) => s.removeTag);
   const macros = useInboxStore((s) => s.macros);
-  const members = useTeamStore((s) => s.members);
+  const loadThreads = useInboxStore((s) => s.loadThreads);
   const currentUserId = useAuthStore((s) => s.user?.id);
-  const { members: people } = useAuditActorNames(runtime.USE_REST_API);
+  const localTeam = useTeamStore((s) => s.members);
+  const { members } = useAuditActorNames(runtime.USE_REST_API);
+  const people = runtime.USE_REST_API ? members : localTeam;
   const person = (value: string | null) => personLabel(value, { people, currentUserId });
   const { data: kbArticlesData = [] } = useKnowledgeBase();
   const kbArticles = kbArticlesData as KnowledgeArticle[];
@@ -161,7 +187,10 @@ export function ConversationPanel({ thread }: Props) {
       if (successMessage) toast.success(successMessage);
       return true;
     } catch (error) {
-      toast.error(ApiError.from(error).message || "Não foi possível salvar a alteração da conversa.");
+      const failure = ApiError.from(error);
+      toast.error(failure.message || "Não foi possível salvar a alteração da conversa.");
+      // Alguém mexeu antes: mostra como a conversa ficou.
+      if (failure.httpStatus === 409) void loadThreads({ silent: true });
       return false;
     } finally {
       setOperationPending(false);
@@ -253,8 +282,8 @@ export function ConversationPanel({ thread }: Props) {
           <Button
             size="sm"
             variant="outline"
-            disabled={operationPending}
-            onClick={() => void persistAction(() => take(thread.id, "Você"), "Você assumiu a conversa")}
+            disabled={operationPending || !currentUserId}
+            onClick={() => { if (currentUserId) void persistAction(() => take(thread.id, currentUserId), "Você assumiu a conversa"); }}
           >
             <UserPlus className="mr-1 h-3.5 w-3.5" /> Assumir
           </Button>
@@ -264,15 +293,7 @@ export function ConversationPanel({ thread }: Props) {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
               <DropdownMenuLabel>Transferir para</DropdownMenuLabel>
-              {members.filter((m) => m.status === "Ativo").map((m) => (
-                <DropdownMenuItem
-                  key={m.id}
-                  disabled={operationPending}
-                  onClick={() => void persistAction(() => transfer(thread.id, m.name), `Transferido para ${m.name}`)}
-                >
-                  {m.name} <span className="ml-auto text-xs text-muted-foreground">{m.role}</span>
-                </DropdownMenuItem>
-              ))}
+              <TransferItems thread={thread} disabled={operationPending} onTransfer={(person) => void persistAction(() => transfer(thread.id, person), `Transferido para ${person.name}`)} />
               <DropdownMenuSeparator />
               {thread.status === "Resolvida" ? (
                 <DropdownMenuItem disabled={operationPending} onClick={() => void persistAction(() => reopen(thread.id), "Conversa reaberta")}>

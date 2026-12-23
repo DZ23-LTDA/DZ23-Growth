@@ -91,7 +91,7 @@ const INDICADORES: Funcao[] = [
   { cartao: "PDV / Vendas", grupo: "indicador", antigo: "Canceladas", destinos: [d(CAIXA, "Cancelamentos")] },
   { cartao: "Atendimentos (Inbox)", grupo: "indicador", antigo: "Total", destinos: [d(INBOX, "quality.volume")] },
   { cartao: "Atendimentos (Inbox)", grupo: "indicador", antigo: "Pendentes", destinos: [d(RESUMO, '"Atendimentos pendentes"')] },
-  { cartao: "Atendimentos (Inbox)", grupo: "indicador", antigo: "SLA estourado", destinos: [d(INBOX, "violações de SLA")] },
+  { cartao: "Atendimentos (Inbox)", grupo: "indicador", antigo: "SLA estourado", destinos: [d(INBOX, "{quality.slaBreaches}</strong> respostas fora do prazo")] },
   { cartao: "Atendimentos (Inbox)", grupo: "indicador", antigo: "Resolvidas", destinos: [d(INBOX, "resolvidas de")] },
 ];
 
@@ -125,7 +125,7 @@ const COLUNAS: Funcao[] = [
   { cartao: "Atendimentos (Inbox)", grupo: "coluna", antigo: "Canal", destinos: [d(CONVERSAS, "t.channel")] },
   { cartao: "Atendimentos (Inbox)", grupo: "coluna", antigo: "Prioridade", destinos: [d(CONVERSA, "Prioridade: {thread.priority}")] },
   { cartao: "Atendimentos (Inbox)", grupo: "coluna", antigo: "Status", destinos: [d(CONVERSAS, "t.status")] },
-  { cartao: "Atendimentos (Inbox)", grupo: "coluna", antigo: "Responsável", destinos: [d(CONVERSA, "Responsável: {thread.assignee")] },
+  { cartao: "Atendimentos (Inbox)", grupo: "coluna", antigo: "Responsável", destinos: [d(CONVERSA, "Responsável: {person(thread.assignee)}")] },
 ];
 
 /** Exportações e impressão. CSV de produtos e de vendas do caixa existem nas telas de origem; os da biblioteca vêm do servidor. */

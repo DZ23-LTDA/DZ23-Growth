@@ -258633,6 +258633,97 @@
         }
       }
     },
+    "/api/inbox/v2/conversations/{id}/assignees": {
+      "get": {
+        "summary": "Quem pode receber a conversa",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Só id e nome de quem trabalha na empresa e pode atender esta conversa agora. Conversa de outra empresa → 404 igual ao da inexistente.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/inbox/v2/conversations/{id}/contact/confirm": {
       "post": {
         "summary": "Confirma o cadastro sugerido",

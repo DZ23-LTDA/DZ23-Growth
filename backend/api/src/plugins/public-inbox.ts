@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DrizzleInboxRepository, InboxError, InboxService, InMemoryInboxRepository } from '../inbox/index.js';
+import { CompanyInboxPeople, DrizzleInboxRepository, InboxError, InboxService, InMemoryInboxRepository, readActivePeople } from '../inbox/index.js';
 import { CallbackChannelProvider, createOmnichannelOutboxProcessor, DrizzleOmnichannelRepository, InboxIntelligenceService, InboxQualityService, InMemoryOmnichannelRepository, OMNICHANNEL_OUTBOX_DISPATCH_ROUTE, OMNICHANNEL_WORKER_SERVICE_NAME, OmnichannelError, OmnichannelOutboundDispatcher, OmnichannelOutboxWorker, OmnichannelService } from '../omnichannel/index.js';
 import { postgresExistingEvolution, readEvolutionPolicy, WhatsAppChannelSelection } from '../omnichannel/channel-selection.js';
 import { deliveryLabel, outboundReason } from '../omnichannel/provider-reasons.js';
@@ -208,7 +208,9 @@ export async function registerPublicInboxRoutes(
       ? new InMemoryOmnichannelRepository(inboxRepository as InMemoryInboxRepository)
       // F7-B7: a cobrança espera na mesma fila; logo antes de enviar, a parcela é conferida de novo.
       : new DrizzleOmnichannelRepository(app.database, undefined, dunningOutboundPolicy(new DrizzleDunningRepository(app.database)));
-  app.decorate('inbox', new InboxService(inboxRepository, undefined, omnichannelRepository));
+  // FIX-F7-W2B: o responsável é uma pessoa da empresa que pode atender, conferida no servidor.
+  const people = config.get('NODE_ENV') === 'test' ? undefined : new CompanyInboxPeople((scope) => readActivePeople(app.database, scope), app.access);
+  app.decorate('inbox', new InboxService(inboxRepository, undefined, omnichannelRepository, people));
   app.decorate('omnichannel', new OmnichannelService(omnichannelRepository));
   const existingEvolution = postgresExistingEvolution(app.database);
   app.decorate('whatsappChannels', new WhatsAppChannelSelection({

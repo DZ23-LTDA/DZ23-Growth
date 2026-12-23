@@ -68,6 +68,22 @@ describe('sincronização', () => {
     expect(await t.service.list(B)).toEqual([]);
   });
 
+  // FIX-F7-W2B: o relógio parado põe as duas leituras no mesmo milissegundo, sem sorte.
+  it('no mesmo milissegundo vale a leitura que começou depois, termine quando terminar', async () => {
+    const t = setup();
+    const paused = new TemplatesService({ repository: t.repository, transaction: (scope, work) => t.repository.transaction(scope, work) }, { fetchAll: async () => [remote({ status: 'PAUSED' })] });
+    const slow = new TemplatesService({ repository: t.repository, transaction: (scope, work) => t.repository.transaction(scope, work) },
+      { fetchAll: async () => { await paused.sync(A); return [remote(), remote({ id: '902', name: 'sumiu_antes' })]; } });
+    await slow.sync(A);
+    expect((await t.service.list(A)).map((row) => [row.name, row.status])).toEqual([['cobranca_vencida', 'PAUSED']]);
+    // A leitura nova que termina por último também não se perde.
+    await t.service.sync(A);
+    expect((await t.service.list(A)).map((row) => row.status)).toEqual(['APPROVED']);
+    await paused.sync(A);
+    expect((await t.service.list(A)).map((row) => row.status)).toEqual(['PAUSED']);
+    expect((await t.service.list(A))[0]!.syncedAt).toEqual(new Date('2027-01-04T12:00:00Z'));
+  });
+
   it('falha na Meta não muda nada', async () => {
     const t = setup();
     await t.service.sync(A);

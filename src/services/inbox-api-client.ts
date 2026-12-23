@@ -56,6 +56,8 @@ export type InboxMemberConfig = {
   capacity: number;
   availability: "online" | "busy" | "offline";
 };
+/** FIX-F7-W2B: pessoa da empresa, só com id e nome. */
+export type InboxPerson = { id: string; name: string };
 export type InboxBusinessHourConfig = {
   id: string;
   queueId: string;
@@ -195,6 +197,10 @@ export const InboxApiClient = {
         options,
       )
     ).data.map(thread);
+  },
+  /** Quem pode receber a conversa agora. */
+  async listAssignees(conversationId: string): Promise<InboxPerson[]> {
+    return (await api.get<Envelope<InboxPerson[]>>(`/api/inbox/v2/conversations/${encodeURIComponent(conversationId)}/assignees${companyQuery()}`, options)).data;
   },
   async listQueues() {
     return (

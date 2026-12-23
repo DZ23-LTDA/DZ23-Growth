@@ -18,5 +18,6 @@ export class DrizzleMessagingPolicyRepository extends DrizzleMessagingConsentRep
 
   readonly findTemplate: MessagingTemplatesRepository<DatabaseTransaction>['findTemplate'] = (...args) => this.catalog.findTemplate(...args);
   readonly listTemplates: MessagingTemplatesRepository<DatabaseTransaction>['listTemplates'] = (...args) => this.catalog.listTemplates(...args);
+  readonly snapshotMark: MessagingTemplatesRepository<DatabaseTransaction>['snapshotMark'] = (...args) => this.catalog.snapshotMark(...args);
   readonly replaceTemplates: MessagingTemplatesRepository<DatabaseTransaction>['replaceTemplates'] = (...args) => this.catalog.replaceTemplates(...args);
 }

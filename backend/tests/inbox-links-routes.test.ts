@@ -113,7 +113,7 @@ describe('F7-B2: rotas da conversa ao negócio', () => {
   it('o fragmento cobre exatamente as rotas registradas', async () => {
     const { app } = await montar();
     const routes = Object.keys(inboxLinksRouteAccess.routes);
-    expect(routes).toHaveLength(14);
+    expect(routes).toHaveLength(15);
     for (const route of routes) {
       const [method, url] = route.split(' ') as [HttpMethod, string];
       expect(app.hasRoute({ method, url }), route).toBe(true);

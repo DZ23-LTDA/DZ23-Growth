@@ -23,6 +23,10 @@ const accessState = vi.hoisted(() => ({ allowed: new Set<string>(["inbox:view", 
 vi.mock("@/features/audit/useAuditActorNames", () => ({
   useAuditActorNames: () => ({ members: [{ id: "8a1f0000-0000-4000-8000-000000000002", name: "Carla Dias" }] }),
 }));
+// FIX-F7-W2B: quem pode receber a conversa vem de GET /api/inbox/v2/conversations/:id/assignees.
+vi.mock("./useInboxAssignees", () => ({
+  useInboxAssignees: () => ({ data: [], isPending: false, isError: false, refetch: vi.fn() }),
+}));
 
 vi.mock("@/features/access/useAccess", () => ({
   useAccess: () => ({

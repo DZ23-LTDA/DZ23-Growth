@@ -22,6 +22,7 @@ vi.mock("@/lib/tenantStorage", () => ({
 
 import { useInboxStore, type InboxThread } from "./inboxStore";
 import { InboxApiClient } from "@/services/inbox-api-client";
+import { useAuthStore } from "./authStore";
 
 const thread: InboxThread = {
   id: "thread-1",
@@ -52,14 +53,39 @@ describe("Inbox store backend persistence", () => {
       confirm = () => resolve(candidate);
     }));
 
-    const pending = useInboxStore.getState().take(thread.id, "Você");
+    const pending = useInboxStore.getState().take(thread.id, "pessoa-1");
     expect(useInboxStore.getState().threads[0]).toMatchObject({ assignee: null, status: "Aberta" });
 
     await vi.waitFor(() => expect(confirm).toBeTypeOf("function"));
     confirm?.(thread);
     await pending;
 
-    expect(useInboxStore.getState().threads[0]).toMatchObject({ assignee: "Você", status: "Em atendimento" });
+    expect(useInboxStore.getState().threads[0]).toMatchObject({ assignee: "pessoa-1", status: "Em atendimento" });
+  });
+
+  it("FIX-F7-W2B: transferir manda o id e escreve o nome no aviso da conversa", async () => {
+    updateThread.mockImplementationOnce(async (candidate: InboxThread) => candidate);
+    await useInboxStore.getState().transfer(thread.id, { id: "pessoa-2", name: "Carla Dias" });
+    expect(updateThread).toHaveBeenCalledWith(expect.objectContaining({ assignee: "pessoa-2", status: "Em atendimento" }));
+    expect(useInboxStore.getState().threads[0]?.messages.at(-1)?.body).toBe("Atendimento transferido para Carla Dias.");
+  });
+
+  it("FIX-F7-W2B: abrir uma conversa já lida não grava nada (gravar mudaria a versão e recusaria o Assumir do colega)", async () => {
+    useInboxStore.setState({ threads: [{ ...thread, unread: false, unreadCount: 0 }] });
+    useInboxStore.getState().setActive(thread.id);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(updateThread).not.toHaveBeenCalled();
+    updateThread.mockImplementationOnce(async (candidate: InboxThread) => candidate);
+    useInboxStore.setState({ threads: [{ ...thread, unread: true, unreadCount: 2 }] });
+    useInboxStore.getState().setActive(thread.id);
+    await vi.waitFor(() => expect(useInboxStore.getState().threads[0]).toMatchObject({ unread: false, unreadCount: 0 }));
+  });
+
+  it("FIX-F7-W2B: a nota nova leva o id de quem escreveu", async () => {
+    updateThread.mockImplementationOnce(async (candidate: InboxThread) => candidate);
+    useAuthStore.setState({ user: { id: "pessoa-1", name: "Ana SINTETICO" } as ReturnType<typeof useAuthStore.getState>["user"] });
+    await useInboxStore.getState().addNote(thread.id, "Ligar amanhã");
+    expect(useInboxStore.getState().threads[0]?.notes[0]).toMatchObject({ author: "pessoa-1", body: "Ligar amanhã" });
   });
 
   it("propagates a backend failure and keeps the confirmed local state unchanged", async () => {

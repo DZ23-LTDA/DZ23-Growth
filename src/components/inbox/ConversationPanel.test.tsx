@@ -2,12 +2,20 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConversationPanel } from "./ConversationPanel";
+import { ApiError } from "@/lib/api";
+import { useAuthStore } from "@/stores/authStore";
 import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastError: vi.fn() }));
-// PONTOS-W2: os nomes vêm da lista de pessoas da empresa no servidor (GET /api/users).
+// FIX-F7-W2B: nomes (GET /api/users) e destinos (GET .../assignees) vêm do servidor, não da lista guardada no navegador.
+const ME = "8a1f0000-0000-4000-8000-000000000003";
+const CARLA = { id: "8a1f0000-0000-4000-8000-000000000002", name: "Carla Dias" };
+const { assignees } = vi.hoisted(() => ({ assignees: { current: {} as { data?: Array<{ id: string; name: string }>; isPending?: boolean; isError?: boolean; refetch?: () => void } } }));
 vi.mock("@/features/audit/useAuditActorNames", () => ({
   useAuditActorNames: () => ({ members: [{ id: "8a1f0000-0000-4000-8000-000000000002", name: "Carla Dias" }] }),
+}));
+vi.mock("./useInboxAssignees", () => ({
+  useInboxAssignees: () => ({ isPending: false, isError: false, refetch: vi.fn(), ...assignees.current }),
 }));
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: toastSuccess, error: toastError }) }));
@@ -39,6 +47,8 @@ describe("ConversationPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     scrollIntoView.mockReset();
+    assignees.current = { data: [CARLA, { id: ME, name: "Ana SINTETICO" }] };
+    useAuthStore.setState({ user: { id: ME, name: "Ana SINTETICO" } as ReturnType<typeof useAuthStore.getState>["user"] });
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       configurable: true,
       value: scrollIntoView,
@@ -291,6 +301,54 @@ describe("ConversationPanel", () => {
     expect(screen.getByText("Prazo vencido")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remover etiqueta vip" })).toBeInTheDocument();
     expect(container).not.toHaveTextContent(/8a1f0000|provider:/u);
+  });
+
+  it("FIX-F7-W2B: Assumir manda o id da pessoa da sessão, nunca o texto \"Você\"", async () => {
+    const take = vi.fn().mockResolvedValue(undefined);
+    useInboxStore.setState({ take });
+    render(<ConversationPanel thread={thread} />);
+    fireEvent.click(screen.getByRole("button", { name: "Assumir" }));
+    await waitFor(() => expect(take).toHaveBeenCalledWith(thread.id, ME));
+  });
+
+  it("FIX-F7-W2B: a dona do id lê \"Você\"; registro antigo com o texto \"Você\" vira texto neutro", () => {
+    const { container, rerender } = render(<ConversationPanel thread={{ ...thread, assignee: ME }} />);
+    expect(container).toHaveTextContent("Responsável: Você");
+    rerender(<ConversationPanel thread={{ ...thread, assignee: "Você" }} />);
+    expect(container).toHaveTextContent("Responsável: Pessoa da equipe");
+  });
+
+  const openMenu = () => fireEvent.keyDown(screen.getByRole("button", { name: "Mais opções da conversa" }), { key: "Enter" });
+
+  it("FIX-F7-W2B: Transferir para lista as pessoas do servidor, sem a própria pessoa, e manda o id", async () => {
+    const transfer = vi.fn().mockResolvedValue(undefined);
+    useInboxStore.setState({ transfer });
+    render(<ConversationPanel thread={thread} />);
+    openMenu();
+    expect(screen.queryByRole("menuitem", { name: /Ana SINTETICO/u })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Carla Dias" }));
+    await waitFor(() => expect(transfer).toHaveBeenCalledWith(thread.id, CARLA));
+    expect(toastSuccess).toHaveBeenCalledWith("Transferido para Carla Dias");
+  });
+
+  it.each([
+    ["carregando", { data: undefined, isPending: true }, "Carregando pessoas…"],
+    ["vazio", { data: [{ id: ME, name: "Ana SINTETICO" }] }, "Ninguém mais pode atender esta conversa agora."],
+    ["erro", { data: undefined, isError: true }, "Não foi possível carregar as pessoas. Tentar de novo"],
+  ])("FIX-F7-W2B: Transferir para, %s", async (_name, state, text) => {
+    assignees.current = state;
+    render(<ConversationPanel thread={thread} />);
+    openMenu();
+    expect(await screen.findByText(text)).toBeInTheDocument();
+  });
+
+  it("FIX-F7-W2B: quem perde a disputa vê o aviso e a conversa é lida de novo", async () => {
+    const loadThreads = vi.fn().mockResolvedValue(undefined);
+    useInboxStore.setState({ loadThreads, take: vi.fn().mockRejectedValue(new ApiError({ code: "conflict", httpStatus: 409, message: "Outra pessoa mudou esta conversa agora." })) });
+    render(<ConversationPanel thread={thread} />);
+    fireEvent.click(screen.getByRole("button", { name: "Assumir" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Outra pessoa mudou esta conversa agora."));
+    expect(loadThreads).toHaveBeenCalledWith({ silent: true });
   });
 
   it("PONTOS-W2: responsável que está na equipe aparece pelo nome", () => {

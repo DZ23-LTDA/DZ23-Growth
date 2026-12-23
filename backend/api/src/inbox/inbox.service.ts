@@ -17,6 +17,7 @@ import type {
 import { addBusinessMinutes } from './inbox-sla.js';
 import { plainChannelAddress } from './links/contact-match.js';
 import type { OutboundMessageEnqueuer } from '../omnichannel/omnichannel.repository.js';
+import type { InboxPeople, InboxPerson } from './inbox-people.js';
 
 type ActorInput = InboxScope & { actorId: string };
 type Schedule = {
@@ -47,6 +48,8 @@ export class InboxService {
     private readonly repository: InboxRepository,
     private readonly now: () => Date = () => new Date(),
     private readonly outbound?: OutboundMessageEnqueuer,
+    /** Sem ela (teste de unidade), só vale o cadastro da fila. */
+    private readonly people?: InboxPeople,
   ) {}
 
   async list(scope: InboxScope) {
@@ -68,7 +71,7 @@ export class InboxService {
   async findConversation(scope: InboxScope, id: string) {
     validateScope(scope);
     const conversation = await this.repository.findConversation(scope, id);
-    if (!conversation) throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversation was not found.', 404);
+    if (!conversation) throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversa não encontrada.', 404);
     return conversation;
   }
 
@@ -474,6 +477,8 @@ export class InboxService {
     if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1)
       throw new InboxError('INBOX_VERSION_INVALID', 'A positive expectedVersion is required.', 400);
     const current = await this.requireConversation(input, input.id);
+    // Quem perdeu a disputa precisa saber que a conversa mudou, não que está sem vaga.
+    if (current.version !== input.expectedVersion) throw versionConflict();
     const patch: InboxConversationPatch = { updatedAt: this.now() };
     if (input.status) {
       patch.status = input.status;
@@ -482,8 +487,9 @@ export class InboxService {
     if (input.priority) patch.priority = input.priority;
     if (input.unreadCount !== undefined) patch.unreadCount = input.unreadCount;
     if (input.assigneeActorId !== undefined) {
-      if (input.assigneeActorId)
-        await this.assertCapacity(input, current.queueId, input.assigneeActorId);
+      // Só confere quem ENTRA: conversa antiga, com responsável que saiu, continua podendo ser resolvida.
+      if (input.assigneeActorId && input.assigneeActorId !== current.assigneeActorId)
+        await this.assertCanReceive(input, current.queueId, input.assigneeActorId);
       patch.assigneeActorId = input.assigneeActorId;
       if (input.assigneeActorId && !input.status) patch.status = 'assigned';
     }
@@ -502,12 +508,7 @@ export class InboxService {
         },
       },
     });
-    if (!updated)
-      throw new InboxError(
-        'INBOX_VERSION_CONFLICT',
-        'Conversation changed; reload before retrying.',
-        409,
-      );
+    if (!updated) throw versionConflict();
     return updated;
   }
 
@@ -665,9 +666,11 @@ export class InboxService {
   }
 
   private async chooseAssignee(scope: InboxScope, queueId: string, queueCapacity: number) {
-    const members = (await this.repository.listMembers(scope, queueId)).filter(
+    const online = (await this.repository.listMembers(scope, queueId)).filter(
       (member) => member.availability === 'online',
     );
+    const known = this.people && new Set((await this.people.attendants(scope, online.map((member) => member.actorId))).map((person) => person.id));
+    const members = known ? online.filter((member) => known.has(member.actorId)) : online;
     const loads = await Promise.all(
       members.map(async (member) => ({
         member,
@@ -679,27 +682,46 @@ export class InboxService {
       .sort((a, b) => a.load - b.load || a.member.actorId.localeCompare(b.member.actorId))[0]
       ?.member.actorId;
   }
-  private async assertCapacity(scope: InboxScope, queueId: string, actorId: string) {
+  /** FIX-F7-W2B: quem pode receber uma conversa desta fila agora, menos quem já está no limite (isso só se sabe na hora de gravar). */
+  async listAssignees(scope: InboxScope, queueId: string): Promise<InboxPerson[]> {
+    validateScope(scope);
+    if (!this.people) return [];
+    const [people, members] = await Promise.all([this.people.attendants(scope), this.repository.listMembers(scope, queueId)]);
+    const known = new Set(people.map((person) => person.id));
+    const staff = members.filter((member) => known.has(member.actorId));
+    if (staff.length === 0) return people;
+    const present = new Set(staff.filter((member) => member.availability !== 'offline').map((member) => member.actorId));
+    return people.filter((person) => present.has(person.id));
+  }
+
+  /**
+   * Fila com pessoas cadastradas: só elas, presentes, no limite de cada uma. Fila sem nenhuma: qualquer pessoa da empresa que possa
+   * atender, no limite da fila. Cadastro com nome digitado não é pessoa. Quem não é da empresa, não existe, saiu ou não tem acesso
+   * recebe a MESMA recusa.
+   */
+  private async assertCanReceive(scope: InboxScope, queueId: string, actorId: string) {
     const queue = await this.repository.findQueue(scope, queueId);
-    const member = (await this.repository.listMembers(scope, queueId)).find(
-      (item) => item.actorId === actorId && item.availability !== 'offline',
-    );
-    if (!queue || !member)
-      throw new InboxError(
-        'INBOX_ASSIGNEE_UNAVAILABLE',
-        'Assignee is not available in this queue.',
-        409,
-      );
+    let members = await this.repository.listMembers(scope, queueId);
+    if (this.people) {
+      const known = new Set((await this.people.attendants(scope, [actorId, ...members.map((member) => member.actorId)])).map((person) => person.id));
+      if (!known.has(actorId))
+        throw new InboxError('INBOX_ASSIGNEE_UNAVAILABLE', 'Esta pessoa não pode atender esta conversa.', 409);
+      members = members.filter((member) => known.has(member.actorId));
+    }
+    const member = members.find((item) => item.actorId === actorId && item.availability !== 'offline');
+    const openQueue = this.people !== undefined && members.length === 0;
+    if (!queue || (!member && !openQueue))
+      throw new InboxError('INBOX_ASSIGNEE_UNAVAILABLE', 'Esta pessoa não atende nesta fila ou está ausente.', 409);
     if (
       (await this.repository.activeAssignments(scope, actorId)) >=
-      Math.min(queue.maxConcurrentPerAgent, member.capacity)
+      Math.min(queue.maxConcurrentPerAgent, member?.capacity ?? queue.maxConcurrentPerAgent)
     )
-      throw new InboxError('INBOX_ASSIGNEE_AT_CAPACITY', 'Assignee reached capacity.', 409);
+      throw new InboxError('INBOX_ASSIGNEE_AT_CAPACITY', 'Esta pessoa já está com o máximo de conversas abertas.', 409);
   }
   private async requireConversation(scope: InboxScope, id: string) {
     const value = await this.repository.findConversation(scope, id);
     if (!value)
-      throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversation was not found.', 404);
+      throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversa não encontrada.', 404);
     return value;
   }
   private async requireQueue(scope: InboxScope, id: string) {
@@ -713,6 +735,9 @@ export class InboxService {
 }
 
 const templateKey = (template: InboxMessage['template']) => (template ? [template.name, template.language, template.params] : null);
+
+const versionConflict = () =>
+  new InboxError('INBOX_VERSION_CONFLICT', 'Outra pessoa mudou esta conversa agora. Veja como ela ficou e tente de novo.', 409);
 
 function validateScope(scope: InboxScope) {
   if (!scope.tenantId.trim() || !scope.companyId.trim())

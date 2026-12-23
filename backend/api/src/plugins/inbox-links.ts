@@ -11,6 +11,7 @@
  *   POST /api/inbox/v2/conversations/:id/actions/quote|sale    inbox: view + sales: create
  *   POST /api/inbox/v2/conversations/:id/actions/charge        inbox: view + charges: create
  *   POST /api/inbox/v2/conversations/:id/actions/invoice-preview|invoice   inbox: view + fiscal: create
+ *   GET  /api/inbox/v2/conversations/:id/assignees                 quem pode receber a conversa agora   inbox: view
  *   GET  /api/inbox/queues/:id/response-time                inbox: view
  *   PUT  /api/inbox/queues/:id/response-time                { minutes } ou { minutes: null }      settings: edit
  *
@@ -215,6 +216,16 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
     const id = idOf(request);
     const ctx = await contexts(request, 'view');
     return successResponse(await services().panel.panel(ctx, { charges: chargeVisibility(ctx.links.actorId, ctx.links.access), invoicesOwnOnly: ctx.fiscal.ownOnly }, id), request.id);
+  });
+
+  app.get('/api/inbox/v2/conversations/:id/assignees', { preValidation: guard(['inbox', 'view']), schema: docs('Quem pode receber a conversa',
+    'Só id e nome de quem trabalha na empresa e pode atender esta conversa agora. Conversa de outra empresa → 404 igual ao da inexistente.') }, async (request) => {
+    const { scope, actorId } = sessionOf(request, 'workspace:data:read');
+    const conversation = await app.inbox.findConversation(scope, idOf(request));
+    const record = conversation.assigneeActorId ? { ownerId: conversation.assigneeActorId } : {};
+    if (!decideAccess(actorId, await app.access.forRequest(request), { resource: 'inbox', action: 'view', record }).allowed)
+      throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversa não encontrada.', 404);
+    return successResponse(await app.inbox.listAssignees(scope, conversation.queueId), request.id);
   });
 
   for (const [path, summary] of [['confirm', 'Confirma o cadastro sugerido'], ['link', 'Liga o contato a um cadastro']] as const) {

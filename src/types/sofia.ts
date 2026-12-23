@@ -117,6 +117,8 @@ export interface WaConversation {
   lastMessageAt: string;
   unreadCount: number;
   assignedTo: WaAssignee;
+  /** Responsável como o servidor guarda (id da pessoa). */
+  assigneeActorId?: string | null;
   messages: WaMessage[];
 }
 

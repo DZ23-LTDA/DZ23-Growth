@@ -46,6 +46,8 @@ describe("palavras das conversas e da Sofia", () => {
     expect(personLabel(people[0]!.id, { currentUserId: people[0]!.id })).toBe("Você");
     expect(personLabel("8a1f0000-0000-4000-8000-000000000002", { people })).toBe("Pessoa da equipe");
     expect(personLabel("user_abc")).toBe("Pessoa da equipe");
+    // FIX-F7-W2B: versão antiga gravava a palavra "Você"; para quem lê, seria outra pessoa.
+    expect(personLabel("Você", { currentUserId: people[0]!.id })).toBe("Pessoa da equipe");
     expect(personLabel("Bruno Lima")).toBe("Bruno Lima");
     expect(personLabel("system")).toBe("Sistema");
   });

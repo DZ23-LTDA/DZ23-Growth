@@ -3,7 +3,7 @@ import { META_GRAPH_VERSION } from '../whatsapp/graph-version.js';
 import { MessagingError } from './policy.js';
 
 import type { IntegrationCredentialSet } from '../integration-connections/index.js';
-import type { MessagingConsentRepository, MessagingScope } from './consent.repository.js';
+import type { MessagingScope } from './consent.repository.js';
 import type { MessagingBackend } from './consent.service.js';
 import type { MessagingCategory } from './policy.js';
 import type { MessagingTemplate, MessagingTemplatesRepository, RemoteTemplate } from './templates.repository.js';
@@ -98,7 +98,7 @@ export class MetaTemplateCatalog implements TemplateCatalogPort {
 }
 
 export type TemplateSyncResult = { total: number; approved: number; removed: number };
-type TemplatesBackend<Tx> = MessagingBackend<Tx, MessagingTemplatesRepository<Tx> & Pick<MessagingConsentRepository<Tx>, 'now'>>;
+type TemplatesBackend<Tx> = MessagingBackend<Tx, MessagingTemplatesRepository<Tx>>;
 
 export class TemplatesService<Tx> {
   constructor(private readonly backend: TemplatesBackend<Tx>, private readonly catalog: TemplateCatalogPort) {}
@@ -107,12 +107,12 @@ export class TemplatesService<Tx> {
     return this.backend.transaction(scope, (tx) => this.backend.repository.listTemplates(tx, scope));
   }
 
-  /** `onSaved` grava a trilha na mesma transação. A hora do retrato é a de ANTES da leitura: a leitura mais nova ganha. */
+  /** `onSaved` grava a trilha na mesma transação. A marca do retrato é a de ANTES da leitura: vale a que começou por último. */
   async sync(scope: MessagingScope, onSaved?: (tx: Tx, result: TemplateSyncResult) => Promise<void>): Promise<TemplateSyncResult> {
-    const syncedAt = await this.backend.transaction(scope, (tx) => this.backend.repository.now(tx));
+    const mark = await this.backend.transaction(scope, (tx) => this.backend.repository.snapshotMark(tx));
     const templates = await this.catalog.fetchAll(scope);
     return this.backend.transaction(scope, async (tx) => {
-      const removed = await this.backend.repository.replaceTemplates(tx, scope, templates, syncedAt);
+      const removed = await this.backend.repository.replaceTemplates(tx, scope, templates, mark);
       const result = { total: templates.length, approved: templates.filter((row) => row.status === 'APPROVED').length, removed };
       await onSaved?.(tx, result);
       return result;

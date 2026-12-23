@@ -18,6 +18,11 @@ export type RemoteTemplate = {
   status: string;
 };
 export type MessagingTemplate = RemoteTemplate & { id: string; syncedAt: Date };
+/**
+ * FIX-F7-W2B: quando a leitura dos modelos COMEÇOU, em UTC e com microssegundo (`2027-01-04T12:00:00.123456Z`). É texto de propósito: o
+ * `Date` do JavaScript corta em milissegundo, e duas leituras do mesmo milissegundo ficavam sem ordem.
+ */
+export type SnapshotMark = string;
 
 /** Situação nossa: o modelo não veio mais na lista da Meta. */
 export const TEMPLATE_REMOVED = 'REMOVIDO';
@@ -25,8 +30,10 @@ export const TEMPLATE_REMOVED = 'REMOVIDO';
 export interface MessagingTemplatesRepository<Tx> {
   findTemplate(tx: Tx, scope: MessagingScope, name: string, language: string): Promise<MessagingTemplate | null>;
   listTemplates(tx: Tx, scope: MessagingScope): Promise<MessagingTemplate[]>;
-  /** Grava o retrato lido em `syncedAt`; retrato mais velho que o gravado não muda nada. Devolve quantos passaram a removidos. */
-  replaceTemplates(tx: Tx, scope: MessagingScope, templates: readonly RemoteTemplate[], syncedAt: Date): Promise<number>;
+  /** Pedir ANTES de ler a Meta. */
+  snapshotMark(tx: Tx): Promise<SnapshotMark>;
+  /** Grava o retrato que começou em `mark`; retrato mais velho que o gravado não muda nada. Devolve quantos passaram a removidos. */
+  replaceTemplates(tx: Tx, scope: MessagingScope, templates: readonly RemoteTemplate[], mark: SnapshotMark): Promise<number>;
 }
 
 type Row = { id: string; name: string; language: string; category: MessagingCategory; body_text: string; variables: string[]; supported: boolean; status: string; meta_template_id: string; synced_at: Date | string };
@@ -47,9 +54,15 @@ export class DrizzleMessagingTemplatesRepository implements MessagingTemplatesRe
     return ((await tx.execute(sql`SELECT ${COLUMNS} FROM public.messaging_templates AS t WHERE ${inScope(scope)} ORDER BY t.name, t.language`)).rows as Row[]).map(view);
   }
 
-  async replaceTemplates(tx: DatabaseTransaction, scope: MessagingScope, templates: readonly RemoteTemplate[], syncedAt: Date): Promise<number> {
+  async snapshotMark(tx: DatabaseTransaction): Promise<SnapshotMark> {
+    return String((await tx.execute(sql`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS mark`)).rows[0]!.mark);
+  }
+
+  async replaceTemplates(tx: DatabaseTransaction, scope: MessagingScope, templates: readonly RemoteTemplate[], mark: SnapshotMark): Promise<number> {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`messaging-templates:${scope.tenantId}:${scope.companyId}`}, 0))`);
-    const at = sql`${syncedAt.toISOString()}::timestamptz`;
+    const at = sql`${mark}::timestamptz`;
+    // Já há retrato mais novo: este, inteiro, não vale. Sem isto, um modelo que a leitura nova já não trouxe entraria como aprovado.
+    if ((await tx.execute(sql`SELECT 1 FROM public.messaging_templates AS t WHERE ${inScope(scope)} AND t.synced_at > ${at} LIMIT 1`)).rows.length > 0) return 0;
     const removed = await tx.execute(sql`
       UPDATE public.messaging_templates AS t SET status = ${TEMPLATE_REMOVED}, synced_at = ${at}
        WHERE ${inScope(scope)} AND t.synced_at <= ${at} AND t.status <> ${TEMPLATE_REMOVED}

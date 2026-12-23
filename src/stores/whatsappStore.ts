@@ -5,6 +5,7 @@ import { registerTenantStore, tenantStorage } from "@/lib/tenantStorage";
 import { InboxApiClient } from "@/services/inbox-api-client";
 import { consolidateWhatsAppThreads } from "@/lib/whatsappIdentity";
 import { normalizeUnreadCount } from "@/stores/inboxUnread";
+import { useAuthStore } from "@/stores/authStore";
 import type { InboxThread, InboxMessage } from "@/stores/inboxStore";
 import type {
   WaAssignee,
@@ -121,6 +122,7 @@ function threadToConversation(thread: InboxThread): WaConversation {
     lastMessageAt: lastMessage?.at ?? thread.updatedAt,
     unreadCount: normalizeUnreadCount(thread.unreadCount, thread.unread),
     assignedTo: thread.assignee === "Sofia" ? "sofia" : thread.assignee ? "me" : null,
+    assigneeActorId: thread.assignee,
     messages: thread.messages.map(toWaMessage),
   };
 }
@@ -134,7 +136,7 @@ function conversationToThread(conversation: WaConversation): InboxThread {
     channel: "WhatsApp",
     priority: "Média",
     status: conversation.assignedTo ? "Em atendimento" : "Aberta",
-    assignee: conversation.assignedTo === "sofia" ? "Sofia" : conversation.assignedTo === "me" ? "Você" : null,
+    assignee: conversation.assignedTo === "sofia" ? "Sofia" : conversation.assignedTo === "me" ? conversation.assigneeActorId ?? useAuthStore.getState().user?.id ?? null : null,
     tags: [
       ...(conversation.phoneNumber ? [`wa:${conversation.phoneNumber}`] : []),
       ...(conversation.provider ? [`provider:${conversation.provider}`] : []),

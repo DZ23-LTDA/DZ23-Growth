@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { Client } from 'pg';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { withAuditTriggersDisabled } from './helpers/audit-fixture-cleanup.js';
 import { validEnv } from './helpers/env.js';
@@ -311,6 +311,75 @@ describeWithDatabase('F7-A3: política de mensagens no Postgres real', () => {
     expect(await can(B, { contactId: one.contactId })).toBe('MESSAGING_TEMPLATE_NOT_APPROVED');
     expect(await service([]).sync(B)).toEqual({ total: 0, approved: 0, removed: 1 });
     expect((await service([]).list(B)).map((row) => row.status)).toEqual(['REMOVIDO']);
+  });
+
+  // FIX-F7-W2B. Fica nesta suíte porque ela derruba e recria as tabelas: em arquivo separado, as duas brigariam pela trava.
+  describe('modelos: duas leituras no mesmo milissegundo', () => {
+    const D: Scope = { tenantId, companyId: randomUUID() };
+    type Backend = ConstructorParameters<typeof TemplatesService<DatabaseTransaction>>[0];
+    const service = (source: Backend['repository'], templates: RemoteTemplate[], before: () => Promise<unknown> = async () => undefined) => new TemplatesService<DatabaseTransaction>(
+      { repository: source, transaction: (scope, work) => within(scope, work) }, { fetchAll: async () => { await before(); return templates; } });
+    const status = async () => (await service(repository, []).list(D)).map((row) => `${row.name}:${row.status}`);
+    const clean = () => rows(D, 'DELETE FROM public.messaging_templates WHERE company_id = $1', D.companyId);
+    beforeEach(clean);
+    afterAll(clean);
+
+    /** Todas as leituras começam em 12:00:00.123; só a ordem dentro do milissegundo as separa. Não depende de sorte. */
+    const sameMillisecond = (): Backend['repository'] => {
+      let started = 0;
+      return Object.assign(Object.create(repository) as DrizzleMessagingPolicyRepository, {
+        now: async () => new Date('2027-01-04T12:00:00.123Z'),
+        snapshotMark: async () => `2027-01-04T12:00:00.123${String((started += 1)).padStart(3, '0')}Z`,
+      });
+    };
+
+    it('a que começou antes e termina depois não volta o modelo pausado para aprovado', async () => {
+      const tie = sameMillisecond();
+      await service(tie, [remote()], () => service(tie, [remote({ status: 'PAUSED' })]).sync(D)).sync(D);
+      expect(await status()).toEqual(['cobranca_vencida:PAUSED']);
+    });
+
+    it('a nova que termina por último é gravada, e não se perde', async () => {
+      const tie = sameMillisecond();
+      await service(tie, [remote()]).sync(D);
+      await service(tie, [remote({ status: 'PAUSED' })]).sync(D);
+      expect(await status()).toEqual(['cobranca_vencida:PAUSED']);
+    });
+
+    it('a velha não ressuscita modelo removido, não remove modelo novo nem inclui o que a nova já não trouxe', async () => {
+      const tie = sameMillisecond();
+      await service(tie, [remote()]).sync(D);
+      await service(tie, [remote(), remote({ name: 'sumiu_antes' })], () => service(tie, [remote({ name: 'novo_modelo' })]).sync(D)).sync(D);
+      expect(await status()).toEqual(['cobranca_vencida:REMOVIDO', 'novo_modelo:APPROVED']);
+    });
+
+    it('a marca do banco tem microssegundo, cresce a cada leitura e volta igual da tabela', async () => {
+      const marks: string[] = [];
+      for (let index = 0; index < 50; index += 1) marks.push(await within(D, (tx) => repository.snapshotMark(tx)));
+      expect(marks.every((mark) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(mark))).toBe(true);
+      expect(marks.some((mark) => !mark.endsWith('000Z'))).toBe(true);
+      expect(marks.every((mark, index) => index === 0 || mark > marks[index - 1]!)).toBe(true);
+      await within(D, (tx) => repository.replaceTemplates(tx, D, [remote()], marks[0]!));
+      expect(await rows(D, `SELECT to_char(synced_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS mark FROM public.messaging_templates WHERE company_id = $1`, D.companyId)).toEqual([{ mark: marks[0] }]);
+    });
+
+    it('200 repetições com o relógio do banco: a pausa nunca é desfeita nem a leitura nova se perde', async () => {
+      const wrong: number[] = [];
+      let ties = 0;
+      for (let round = 0; round < 200; round += 1) {
+        // As duas marcas saem do relógio do banco uma logo após a outra: a maioria cai no mesmo milissegundo.
+        const marks = await within(D, async (tx) => [await repository.snapshotMark(tx), await repository.snapshotMark(tx)]);
+        if (marks[0]!.slice(0, 23) === marks[1]!.slice(0, 23)) ties += 1;
+        const issued = [...marks];
+        const real = Object.assign(Object.create(repository) as DrizzleMessagingPolicyRepository, { snapshotMark: async () => issued.shift()! });
+        await service(real, [remote()], () => service(real, [remote({ status: 'PAUSED' })]).sync(D)).sync(D);
+        if ((await status())[0] !== 'cobranca_vencida:PAUSED') wrong.push(round);
+        await service(repository, [remote()]).sync(D);
+        if ((await status())[0] !== 'cobranca_vencida:APPROVED') wrong.push(round);
+      }
+      console.info(`200 repetições: ${wrong.length} erradas; ${ties} pares caíram no mesmo milissegundo`);
+      expect(wrong).toEqual([]);
+    });
   });
 
   it('empresa B e outro inquilino não leem nem gravam; evento não muda nem apaga; situação não volta atrás', async () => {

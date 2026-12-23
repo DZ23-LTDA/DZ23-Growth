@@ -83,5 +83,7 @@ export function personLabel(
   if (!value) return empty;
   if (value === currentUserId) return "Você";
   if (value === "system") return "Sistema";
+  // FIX-F7-W2B: versão antiga gravava a palavra "Você" no servidor; não dá para saber quem era.
+  if (value === "Você") return "Pessoa da equipe";
   return people.find((person) => person.id === value)?.name ?? (looksLikeId(value) ? "Pessoa da equipe" : value);
 }

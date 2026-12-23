@@ -38,6 +38,15 @@ describe("whatsappStore backend routing", () => {
     vi.mocked(InboxApiClient.updateThread).mockResolvedValue(null);
   });
 
+  it("FIX-F7-W2B: marcar como lida devolve o responsável que veio do servidor, nunca o texto \"Você\"", async () => {
+    const base = { customer: "Maria", channel: "WhatsApp" as const, priority: "Média" as const, status: "Em atendimento" as const, tags: ["wa:5561999999999", "provider:evolution"], unread: true, unreadCount: 2,
+      slaDueAt: "2026-07-15T12:00:00.000Z", createdAt: "2026-07-15T10:00:00.000Z", updatedAt: "2026-07-15T10:00:00.000Z", messages: [], notes: [] };
+    vi.mocked(InboxApiClient.listThreads).mockResolvedValueOnce([{ ...base, id: "t-1", assignee: "8a1f0000-0000-4000-8000-000000000002" }]);
+    await useWhatsappStore.getState().loadConversations();
+    useWhatsappStore.getState().markConversationRead("t-1");
+    expect(InboxApiClient.updateThread).toHaveBeenCalledWith(expect.objectContaining({ assignee: "8a1f0000-0000-4000-8000-000000000002" }));
+  });
+
   it("queues a WhatsApp reply through the canonical persisted Inbox contract", async () => {
     vi.mocked(InboxApiClient.listThreads).mockResolvedValueOnce([
       {

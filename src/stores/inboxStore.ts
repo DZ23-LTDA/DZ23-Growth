@@ -91,9 +91,10 @@ interface State {
   /** F0-D8c: reenvio explícito de uma mensagem com envio incerto (cria uma nova mensagem). */
   resendMessage: (id: string, messageId: string) => Promise<InboxMessage["deliveryStatus"] | false>;
   addNote: (id: string, body: string, author?: string) => Promise<void>;
-  assign: (id: string, agent: string | null) => Promise<void>;
-  take: (id: string, agent: string) => Promise<void>;
-  transfer: (id: string, agent: string) => Promise<void>;
+  /** O responsável é sempre o id da pessoa; a tela mostra o nome. */
+  assign: (id: string, agentId: string | null) => Promise<void>;
+  take: (id: string, agentId: string) => Promise<void>;
+  transfer: (id: string, agent: { id: string; name: string }) => Promise<void>;
   close: (id: string) => Promise<void>;
   resolve: (id: string) => Promise<void>;
   reopen: (id: string) => Promise<void>;
@@ -215,7 +216,9 @@ export const useInboxStore = create<State>()(
       },
       setActive: (id) => {
         set({ activeId: id });
-        if (id) {
+        // Conversa já lida não grava: subir a versão à toa recusaria o Assumir de um colega.
+        const opened = useInboxStore.getState().threads.find((thread) => thread.id === id);
+        if (id && opened && (opened.unread || (opened.unreadCount ?? 0) > 0)) {
           void mutateThread(set, id, (thread) => ({ ...thread, unread: false, unreadCount: 0 }))
             .catch(() => set({ error: "Não foi possível marcar a conversa como lida." }));
         }
@@ -290,7 +293,7 @@ export const useInboxStore = create<State>()(
           return false;
         }
       },
-      addNote: async (id, body, author = "Você") => {
+      addNote: async (id, body, author = useAuthStore.getState().user?.id ?? "Equipe") => {
         const text = body.trim();
         if (!text) return;
         if (runtime.USE_REST_API) await InboxApiClient.addMessage(id, text, "internal", `ui-note-${uid()}-${Date.now()}`);
@@ -299,18 +302,18 @@ export const useInboxStore = create<State>()(
           notes: [{ id: uid(), author, body: text, at: new Date().toISOString() }, ...thread.notes],
         }));
       },
-      assign: (id, agent) =>
-        mutateThread(set, id, (thread) => ({ ...thread, assignee: agent })),
-      take: (id, agent) =>
-        mutateThread(set, id, (thread) => ({ ...thread, assignee: agent, status: "Em atendimento" })),
+      assign: (id, agentId) =>
+        mutateThread(set, id, (thread) => ({ ...thread, assignee: agentId })),
+      take: (id, agentId) =>
+        mutateThread(set, id, (thread) => ({ ...thread, assignee: agentId, status: "Em atendimento" })),
       transfer: (id, agent) =>
         mutateThread(set, id, (thread) => ({
           ...thread,
-          assignee: agent,
+          assignee: agent.id,
           status: "Em atendimento",
           messages: [
             ...thread.messages,
-            { id: uid(), author: "system", body: `Atendimento transferido para ${agent}.`, at: new Date().toISOString() },
+            { id: uid(), author: "system", body: `Atendimento transferido para ${agent.name}.`, at: new Date().toISOString() },
           ],
         })),
       close: (id) =>

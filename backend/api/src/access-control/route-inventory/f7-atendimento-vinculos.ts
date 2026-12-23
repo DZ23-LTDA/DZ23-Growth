@@ -24,6 +24,7 @@ export const inboxLinksRouteAccess: RouteAccessFragment = {
     'POST /api/inbox/v2/conversations/:id/actions/charge': deny([['inbox', 'view'], ['charges', 'create']], `${ONE_RECORD} Só parcela do cadastro ligado; escopo de centro e conta do serviço de cobranças.`),
     'POST /api/inbox/v2/conversations/:id/actions/invoice-preview': deny([['inbox', 'view'], ['fiscal', 'create']], 'Só venda do cadastro ligado; não grava nada.'),
     'POST /api/inbox/v2/conversations/:id/actions/invoice': deny([['inbox', 'view'], ['fiscal', 'create']], `${ONE_RECORD} Só venda do cadastro ligado e com a prévia conferida.`),
+    'GET /api/inbox/v2/conversations/:id/assignees': deny([['inbox', 'view']], 'Só id e nome de quem trabalha na empresa. Conversa de outra empresa ou invisível → 404 igual ao da inexistente.'),
     'GET /api/inbox/queues/:id/response-time': deny([['inbox', 'view']]),
     'PUT /api/inbox/queues/:id/response-time': deny([['settings', 'edit']]),
   },

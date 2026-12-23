@@ -4,7 +4,7 @@ import { TEMPLATE_REMOVED } from './templates.repository.js';
 
 import type { ConsentEvent, ConsentState, ConsentSubject, InboundMessageRow, MessagingConsentRepository, MessagingScope, NewConsentEvent, RawIdentity } from './consent.repository.js';
 import type { MessagingChannel } from './policy.js';
-import type { MessagingTemplate, MessagingTemplatesRepository, RemoteTemplate } from './templates.repository.js';
+import type { MessagingTemplate, MessagingTemplatesRepository, RemoteTemplate, SnapshotMark } from './templates.repository.js';
 
 export type MemoryContact = MessagingScope & { id: string; channel: MessagingChannel; externalId: string; phone: string | null; partyId: string | null; mergedIntoId: string | null; assignees: string[] };
 export type MemoryMessagingTx = { readonly memory: true };
@@ -17,11 +17,13 @@ export class InMemoryMessagingPolicyRepository implements MessagingConsentReposi
   readonly identities: Array<MessagingScope & RawIdentity & { contactId: string; replaced: boolean }> = [];
   readonly parties: Array<MessagingScope & { id: string; phone: string | null; ownerId: string; active: boolean; dunningOptedOut: boolean; dunningChannels: string[] | null }> = [];
   readonly messages: Array<MessagingScope & { id: string; contactId: string; channel: MessagingChannel; direction: string; kind: string; body: string; createdAt: Date }> = [];
-  readonly templates: Array<MessagingScope & MessagingTemplate> = [];
+  /** `mark`: o microssegundo que a coluna do banco guarda e `syncedAt` corta. */
+  readonly templates: Array<MessagingScope & MessagingTemplate & { mark?: SnapshotMark }> = [];
   readonly events: Array<MessagingScope & ConsentEvent & { idempotencyKey: string }> = [];
   clock: () => Date = () => new Date();
   private readonly current = new Map<string, ConsentState>();
   private queue: Promise<unknown> = Promise.resolve();
+  private lastMark = { millisecond: '', sequence: 0 };
 
   /** Uma de cada vez, como a trava do banco. */
   transaction<T>(_scope: MessagingScope, work: (tx: MemoryMessagingTx) => Promise<T>): Promise<T> {
@@ -139,17 +141,28 @@ export class InMemoryMessagingPolicyRepository implements MessagingConsentReposi
     return this.templates.filter(same(scope)).sort((left, right) => left.name.localeCompare(right.name) || left.language.localeCompare(right.language));
   }
 
-  async replaceTemplates(_tx: MemoryMessagingTx, scope: MessagingScope, templates: readonly RemoteTemplate[], syncedAt: Date): Promise<number> {
+  /** O relógio dos testes só tem milissegundo: a ordem de chegada ocupa o lugar do microssegundo. */
+  async snapshotMark(): Promise<SnapshotMark> {
+    const millisecond = this.clock().toISOString().slice(0, -1);
+    this.lastMark = { millisecond, sequence: this.lastMark.millisecond === millisecond ? this.lastMark.sequence + 1 : 0 };
+    if (this.lastMark.sequence > 999) throw new Error('MEMORY_CLOCK_STOPPED');
+    return `${millisecond}${String(this.lastMark.sequence).padStart(3, '0')}Z`;
+  }
+
+  async replaceTemplates(_tx: MemoryMessagingTx, scope: MessagingScope, templates: readonly RemoteTemplate[], mark: SnapshotMark): Promise<number> {
+    const markOf = (row: MessagingTemplate & { mark?: SnapshotMark }) => row.mark ?? `${row.syncedAt.toISOString().slice(0, -1)}000Z`;
+    if (this.templates.filter(same(scope)).some((row) => markOf(row) > mark)) return 0;
+    const saved = { mark, syncedAt: new Date(mark) };
     let removed = 0;
     for (const row of this.templates.filter(same(scope))) {
-      if (row.syncedAt > syncedAt || row.status === TEMPLATE_REMOVED || templates.some((item) => item.name === row.name && item.language === row.language)) continue;
-      Object.assign(row, { status: TEMPLATE_REMOVED, syncedAt });
+      if (row.status === TEMPLATE_REMOVED || templates.some((item) => item.name === row.name && item.language === row.language)) continue;
+      Object.assign(row, { status: TEMPLATE_REMOVED, ...saved });
       removed += 1;
     }
     for (const item of templates) {
       const known = this.templates.filter(same(scope)).find((row) => row.name === item.name && row.language === item.language);
-      if (!known) this.templates.push({ ...scope, ...item, id: `${item.metaTemplateId}-${scope.companyId}`, syncedAt });
-      else if (known.syncedAt <= syncedAt) Object.assign(known, item, { syncedAt });
+      if (!known) this.templates.push({ ...scope, ...item, id: `${item.metaTemplateId}-${scope.companyId}`, ...saved });
+      else Object.assign(known, item, saved);
     }
     return removed;
   }

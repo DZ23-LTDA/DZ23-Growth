@@ -55,6 +55,11 @@ describe("InboxApiClient canonical contract", () => {
     await expect(InboxApiClient.chooseOpportunity("c-1", null)).resolves.toBeNull();
     expect(api.put).toHaveBeenLastCalledWith("/api/inbox/v2/conversations/c-1/chosen-opportunity?companyId=company-1", { opportunityId: null }, { retry: false, skipGlobalErrorHandler: true });
   });
+  it("lists who can receive one conversation (FIX-F7-W2B)", async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: [{ id: "u-1", name: "Ana" }] });
+    await expect(InboxApiClient.listAssignees("c/1")).resolves.toEqual([{ id: "u-1", name: "Ana" }]);
+    expect(api.get).toHaveBeenLastCalledWith("/api/inbox/v2/conversations/c%2F1/assignees?companyId=company-1", { retry: false, skipGlobalErrorHandler: true });
+  });
   it("a conversation without a deadline is never late; one with a deadline keeps it (F7-A2, J-4)", async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...canonical, firstResponseDueAt: undefined }, { ...canonical, firstResponseDueAt: undefined, resolutionDueAt: "2026-07-02T10:00:00.000Z" }, canonical] });
     const [semPrazo, resolucao, resposta] = await InboxApiClient.listThreads();
