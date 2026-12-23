@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { businessDateOf, businessToday } from '../../../shared/src/business-date.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
-import { ConsentService, DrizzleMessagingPolicyRepository, MessagingError, MessagingPolicyService, dunningWhatsappPolicy } from '../messaging-policy/index.js';
+import { ConsentService, DrizzleMessagingPolicyRepository, MessagingError, MessagingPolicyService, dunningWhatsappPolicy, dunningWhatsappPolicyMany } from '../messaging-policy/index.js';
 import { normalizeBrazilPhone } from './channels/channel.port.js';
 
 import type { SQL } from 'drizzle-orm';
@@ -114,8 +114,8 @@ export type DunningConsentContext = {
 };
 
 export class DunningConsentService {
-  private readonly policy = dunningWhatsappPolicy(new MessagingPolicyService(new DrizzleMessagingPolicyRepository()));
   private readonly repository = new DrizzleMessagingPolicyRepository();
+  private readonly policyMany = dunningWhatsappPolicyMany(this.repository);
   private readonly consents: ConsentService<DatabaseTransaction>;
 
   constructor(private readonly transaction: <T>(scope: FinanceScope, work: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>, private readonly now: () => Date = () => new Date()) {
@@ -143,8 +143,8 @@ export class DunningConsentService {
   }
 
   /**
-   * Quem deixaria de receber. A resposta de cada cliente vem da mesma decisão que a régua usa. Quem não tem nenhum registro de
-   * autorização nem contato ligado não pode ter permissão: esses são contados de uma vez, sem abrir um por um.
+   * Quem deixaria de receber. A resposta de cada cliente vem da mesma decisão que a régua usa, lida em lote: o número de consultas não
+   * cresce com o número de clientes. Quem não tem nenhum registro de autorização nem contato ligado não pode ter permissão.
    */
   private async count(tx: DatabaseTransaction, scope: FinanceScope): Promise<{ customers: number; withoutConsent: number }> {
     const rows = (await tx.execute(sql`
@@ -160,13 +160,12 @@ export class DunningConsentService {
          AND EXISTS (SELECT 1 FROM public.fin_documents AS d JOIN public.fin_installments AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
            WHERE d.tenant_id = p.tenant_id AND d.company_id = p.company_id AND d.party_id = p.id AND d.direction = 'receber' AND d.status = 'ativo'
              AND i.status IN ('aberta', 'parcial') AND NOT i.dunning_paused)`)).rows as Array<{ id: string; phone: string | null; known: boolean }>;
+    const reachable = rows.flatMap((row) => { const phone = normalizeBrazilPhone(row.phone); return phone ? [{ partyId: row.id, phone, known: row.known }] : []; });
+    const answers = await this.policyMany(tx, scope, reachable.filter((row) => row.known));
     let customers = 0;
     let withoutConsent = 0;
-    for (const row of rows) {
-      const phone = normalizeBrazilPhone(row.phone);
-      if (!phone) continue;
-      // O modelo não importa aqui: a decisão olha a autorização antes dele.
-      const reason = row.known ? await this.policy(tx, scope, { partyId: row.id, phone, template: { name: '-', language: 'pt_BR', params: [] } }) : 'whatsapp_sem_consentimento';
+    for (const { partyId } of reachable) {
+      const reason = answers.has(partyId) ? answers.get(partyId) : 'whatsapp_sem_consentimento';
       if (reason === 'cliente_optou_por_nao_receber') continue;
       customers += 1;
       if (reason === 'whatsapp_sem_consentimento') withoutConsent += 1;

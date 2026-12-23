@@ -7,6 +7,7 @@ import { successResponse } from '../core/responses.js';
 import { ConsentService, DrizzleMessagingPolicyRepository, MANUAL_ORIGINS, MessagingError, MetaTemplateCatalog, TemplatesService } from '../messaging-policy/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentBody } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -66,7 +67,7 @@ const RECORD = 'Corpo { action: concedido | revogado, purpose: utilidade | marke
 const schemas = {
   view: { ...base, params, summary: 'Consentimento de mensagens da pessoa', description: VIEW, response: { 200: ok('Consentimento'), 401: E401, 403: E403, 404: E404 } },
   record: {
-    ...base, params, summary: 'Registra ou revoga o consentimento de mensagens', description: RECORD,
+    ...base, params, summary: 'Registra ou revoga o consentimento de mensagens', description: RECORD, ...documentBody(recordBody),
     response: {
       200: ok('Repetição da mesma chave: { event, replayed: true, status }'), 201: ok('{ event, replayed: false, status }'), 400: E400, 401: E401, 403: E403, 404: E404,
       409: errorEnvelope(409, ['MESSAGING_CONSENT_KEY_REUSED'], 'Chave usada em outro registro'),

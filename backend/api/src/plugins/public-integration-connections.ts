@@ -12,9 +12,10 @@ import {
   IntegrationProviderRegistry,
   integrationProviderIds,
 } from '../integration-connections/index.js';
-import { assertMetaNumberFree } from '../routes/whatsapp/whatsapp-connection.handlers.js';
+import { archiveMetaRoute, assertMetaNumberFree, metaNumberToClaim } from '../routes/whatsapp/whatsapp-connection.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { openNotasConnectionOptionsFrom } from '../fiscal/providers/runtime.js';
+import { inMemoryWhatsAppNumbers } from '../whatsapp/whatsapp-number-claims.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FiscalProviderRegistryEnv } from '../fiscal/providers/registry.js';
@@ -107,7 +108,7 @@ export async function registerPublicIntegrationConnectionRoutes(
 ): Promise<void> {
   const isTest = config.get('NODE_ENV') === 'test';
   const repository = isTest
-    ? new InMemoryIntegrationConnectionRepository()
+    ? new InMemoryIntegrationConnectionRepository(inMemoryWhatsAppNumbers(app.database))
     : new DrizzleIntegrationConnectionRepository(app.database);
   const audit = isTest
     ? new LogIntegrationAuditRecorder(app)
@@ -123,6 +124,7 @@ export async function registerPublicIntegrationConnectionRoutes(
     providers: new IntegrationProviderRegistry({
       openNotas: openNotasConnectionOptionsFrom({ env: config.env as unknown as FiscalProviderRegistryEnv, database: app.database }),
     }),
+    whatsAppNumberOf: (scope, result) => metaNumberToClaim(app, scope, result.phoneNumber),
     onPhase: (event) => app.log.info({
       event: 'integration_connection_phase',
       ...event,
@@ -252,6 +254,7 @@ export async function registerPublicIntegrationConnectionRoutes(
   app.delete('/api/integration-connections/:providerId', mutationOptions(config, disconnectSchema), async (request) => {
     const scope = requireIntegrationScope(request, true);
     const { providerId } = providerParamsSchema.parse(request.params);
+    if (providerId === 'meta_whatsapp') await archiveMetaRoute(app, scope);
     await app.integrationConnections.disconnect(scope, providerId);
     return successResponse({ providerId, disconnected: true }, request.id);
   });

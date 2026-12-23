@@ -17,6 +17,7 @@ export const inboxLinksRouteAccess: RouteAccessFragment = {
     'POST /api/inbox/v2/conversations/:id/contact/confirm': deny([['inbox', 'view'], ['inbox', 'edit']], NEEDS_PARTY),
     'POST /api/inbox/v2/conversations/:id/contact/link': deny([['inbox', 'view'], ['inbox', 'edit']], NEEDS_PARTY),
     'POST /api/inbox/v2/conversations/:id/contact/refuse': deny([['inbox', 'view'], ['inbox', 'edit']], NEEDS_PARTY),
+    'PUT /api/inbox/v2/conversations/:id/chosen-opportunity': deny([['inbox', 'view'], ['inbox', 'edit'], ['sales', 'view']], 'Oportunidade invisível → 404. Troca só o que quem pede pode ver.'),
     'POST /api/inbox/v2/conversations/:id/actions/opportunity': deny([['inbox', 'view'], ['sales', 'create']], 'Um registro por chave, gravado junto com o vínculo. Pode nascer sem cadastro.'),
     'POST /api/inbox/v2/conversations/:id/actions/quote': deny([['inbox', 'view'], ['sales', 'create']], ONE_RECORD),
     'POST /api/inbox/v2/conversations/:id/actions/sale': deny([['inbox', 'view'], ['sales', 'create']], ONE_RECORD),

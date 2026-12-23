@@ -3,7 +3,7 @@ import { api } from "@/lib/api";
 import { useAuthStore } from "@/stores/authStore";
 import { InboxApiClient } from "./inbox-api-client";
 
-vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }));
+vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn() } }));
 const canonical = { id: "11111111-1111-4111-8111-111111111111", customerName: "Maria", channel: "meta_whatsapp", priority: "high", status: "open", version: 3, unreadCount: 4, firstResponseDueAt: "2026-07-01T11:00:00.000Z", createdAt: "2026-07-01T10:00:00.000Z", updatedAt: "2026-07-01T10:10:00.000Z", recipient: { externalId: "+5561999999999", phone: "+5561999999999", displayName: "Maria" }, messages: [{ id: "m1", direction: "inbound", kind: "text", body: "Oi", deliveryStatus: "delivered", createdAt: "2026-07-01T10:00:00.000Z" }] } as const;
 
 describe("InboxApiClient canonical contract", () => {
@@ -44,6 +44,16 @@ describe("InboxApiClient canonical contract", () => {
     expect(api.post).toHaveBeenLastCalledWith("/api/inbox/v2/conversations/c-1/contact/confirm?companyId=company-1", { partyId: "p-1" }, { retry: false, skipGlobalErrorHandler: true });
     await InboxApiClient.refuseContact("c-1");
     expect(api.post).toHaveBeenLastCalledWith("/api/inbox/v2/conversations/c-1/contact/refuse?companyId=company-1", {}, { retry: false, skipGlobalErrorHandler: true });
+  });
+  it("reads and saves the chosen opportunity of a conversation on the server (PONTOS-W2)", async () => {
+    const opportunities = { restricted: false, items: [{ id: "o-1", title: "Plano", valueCents: 100, status: "aberta", stageId: "s-1", linked: true }] };
+    vi.mocked(api.get).mockResolvedValueOnce({ data: { contact: null, canEditContact: true, opportunities, canChooseOpportunity: true, sales: { restricted: true } } });
+    await expect(InboxApiClient.contactPanel("c-1")).resolves.toEqual({ contact: null, canEditContact: true, opportunities, canChooseOpportunity: true });
+    vi.mocked(api.put).mockResolvedValueOnce({ data: { opportunityId: "o-1" } }).mockResolvedValueOnce({ data: { opportunityId: null } });
+    await expect(InboxApiClient.chooseOpportunity("c/1", "o-1")).resolves.toBe("o-1");
+    expect(api.put).toHaveBeenLastCalledWith("/api/inbox/v2/conversations/c%2F1/chosen-opportunity?companyId=company-1", { opportunityId: "o-1" }, { retry: false, skipGlobalErrorHandler: true });
+    await expect(InboxApiClient.chooseOpportunity("c-1", null)).resolves.toBeNull();
+    expect(api.put).toHaveBeenLastCalledWith("/api/inbox/v2/conversations/c-1/chosen-opportunity?companyId=company-1", { opportunityId: null }, { retry: false, skipGlobalErrorHandler: true });
   });
   it("a conversation without a deadline is never late; one with a deadline keeps it (F7-A2, J-4)", async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...canonical, firstResponseDueAt: undefined }, { ...canonical, firstResponseDueAt: undefined, resolutionDueAt: "2026-07-02T10:00:00.000Z" }, canonical] });

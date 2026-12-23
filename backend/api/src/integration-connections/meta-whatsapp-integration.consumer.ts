@@ -39,12 +39,15 @@ export async function validateMetaWhatsAppCredentials(
       const status = !phoneResponse.ok ? phoneResponse.status : numbersResponse.status;
       throw providerRejected(status);
     }
-    const phone = await phoneResponse.json() as { id?: unknown; verified_name?: unknown };
+    const phone = await phoneResponse.json() as { id?: unknown; verified_name?: unknown; display_phone_number?: unknown };
     const numbers = await numbersResponse.json() as { data?: Array<{ id?: unknown }> };
     if (phone.id !== credentials.phoneNumberId || !numbers.data?.some((item) => item.id === credentials.phoneNumberId)) {
       throw new IntegrationConnectionError('META_WHATSAPP_PHONE_SCOPE_MISMATCH', 'The phone number does not belong to the supplied WhatsApp Business Account.', 400);
     }
-    return { accountLabel: typeof phone.verified_name === 'string' ? phone.verified_name : credentials.phoneNumberId };
+    return {
+      accountLabel: typeof phone.verified_name === 'string' ? phone.verified_name : credentials.phoneNumberId,
+      ...(typeof phone.display_phone_number === 'string' ? { phoneNumber: phone.display_phone_number } : {}),
+    };
   } catch (error) {
     if (error instanceof IntegrationConnectionError) throw error;
     throw new IntegrationConnectionError(

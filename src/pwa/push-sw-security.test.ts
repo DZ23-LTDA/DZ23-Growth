@@ -45,7 +45,7 @@ describe("push service worker navigation policy", () => {
 
   it("preserves an application path, query and hash", async () => {
     const openWindow = vi.fn(async () => undefined);
-    await click(loadNotificationClickHandler(openWindow), "/dashboard/atendimento?ticket=1#latest");
-    expect(openWindow).toHaveBeenCalledWith("/dashboard/atendimento?ticket=1#latest");
+    await click(loadNotificationClickHandler(openWindow), "/dashboard/mensagens?ticket=1#latest");
+    expect(openWindow).toHaveBeenCalledWith("/dashboard/mensagens?ticket=1#latest");
   });
 });

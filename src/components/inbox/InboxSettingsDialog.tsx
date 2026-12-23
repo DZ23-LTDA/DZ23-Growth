@@ -34,6 +34,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAccess } from "@/features/access/useAccess";
+import { runtime } from "@/config/runtime";
+import { useAuditActorNames } from "@/features/audit/useAuditActorNames";
+import { useAuthStore } from "@/stores/authStore";
+
+import { auditActionLabel, availabilityLabel, personLabel } from "./inbox-labels";
 
 type State = {
   queues: InboxQueueConfig[];
@@ -65,6 +70,8 @@ export function InboxSettingsDialog() {
   const canConfigure = can("settings", "edit"),
     canCreateTools = can("inbox", "create"),
     canDeleteTools = can("inbox", "delete");
+  const { members: people } = useAuditActorNames(runtime.USE_REST_API);
+  const currentUserId = useAuthStore((s) => s.user?.id);
   const [open, setOpen] = useState(false),
     [data, setData] = useState<State>(empty),
     [queueId, setQueueId] = useState("");
@@ -144,16 +151,16 @@ export function InboxSettingsDialog() {
       <DialogTrigger asChild>
         <Button variant="outline">
           <Settings2 className="mr-2 h-4 w-4" />
-          {canConfigure ? "Configurar atendimento" : "Etiquetas e macros"}
+          {canConfigure ? "Configurar atendimento" : "Etiquetas e respostas rápidas"}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[92dvh] max-w-5xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{canConfigure ? "Administração do atendimento" : "Etiquetas e macros"}</DialogTitle>
+          <DialogTitle>{canConfigure ? "Administração do atendimento" : "Etiquetas e respostas rápidas"}</DialogTitle>
           <DialogDescription>
             {canConfigure
-              ? "Filas, equipes, capacidade, disponibilidade, horários, feriados, etiquetas, macros e auditoria."
-              : "Etiquetas e macros do atendimento e auditoria. Filas, equipes, horários e feriados são configurados por quem administra a empresa."}
+              ? "Filas, equipes, capacidade, disponibilidade, horários, feriados, etiquetas, respostas rápidas e histórico de alterações."
+              : "Etiquetas, respostas rápidas do atendimento e histórico de alterações. Filas, equipes, horários e feriados são configurados por quem administra a empresa."}
           </DialogDescription>
         </DialogHeader>
         {loading ? (
@@ -253,7 +260,7 @@ export function InboxSettingsDialog() {
                     void mutate(() => InboxApiClient.createMacro({ title: name, body: detail }))
                   }
                 >
-                  Macro
+                  Resposta rápida
                 </Button>
                 </>
                 )}
@@ -342,7 +349,7 @@ export function InboxSettingsDialog() {
                 title="Membros / disponibilidade"
                 rows={data.members.map((x) => ({
                   id: x.id,
-                  text: `${x.actorId} · ${x.availability} · capacidade ${x.capacity}`,
+                  text: `${personLabel(x.actorId, { people, currentUserId })} · ${availabilityLabel(x.availability)} · capacidade ${x.capacity}`,
                   kind: "members" as Kind,
                 }))}
                 mutate={mutate}
@@ -365,7 +372,7 @@ export function InboxSettingsDialog() {
                 canRemove={canDeleteTools}
               />
               <Resources
-                title="Macros"
+                title="Respostas rápidas"
                 rows={data.macros.map((x) => ({
                   id: x.id,
                   text: `${x.title} · ${x.active ? "ativa" : "inativa"}`,
@@ -376,12 +383,12 @@ export function InboxSettingsDialog() {
               />
             </div>
             <section className="rounded-lg border p-4">
-              <h3 className="font-medium">Auditoria recente</h3>
+              <h3 className="font-medium">Alterações recentes</h3>
               {data.audit.length ? (
                 <ul className="mt-2 max-h-40 overflow-auto text-xs">
                   {data.audit.map((x) => (
                     <li key={x.id}>
-                      {new Date(x.createdAt).toLocaleString("pt-BR")} · {x.actorId} · {x.action}
+                      {new Date(x.createdAt).toLocaleString("pt-BR")} · {personLabel(x.actorId, { people, currentUserId })} · {auditActionLabel(x.action)}
                     </li>
                   ))}
                 </ul>
@@ -463,7 +470,7 @@ function Confirm({ label, run }: { label: string; run: () => void | Promise<void
         <AlertDialogHeader>
           <AlertDialogTitle>Confirmar remoção?</AlertDialogTitle>
           <AlertDialogDescription>
-            A ação é auditada; filas e equipes são desativadas para preservar histórico.
+            A remoção fica no histórico; filas e equipes são desativadas para preservar histórico.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

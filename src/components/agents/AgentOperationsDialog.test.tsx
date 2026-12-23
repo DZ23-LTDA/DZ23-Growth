@@ -69,13 +69,16 @@ describe("AgentOperationsDialog", () => {
     accessOptions.current = { denyActions: [["settings", "edit"], ["sofia", "approve"]] };
     try {
       api.toolsForAgent.mockResolvedValue([]);
-      api.operations.mockResolvedValue([{ id: "op-1", agentId: agent.id, toolName: "tasks.create", status: "pending_approval", approvalClass: "human_required", explanation: "Criar tarefa", createdAt: new Date().toISOString() }]);
+      api.operations.mockResolvedValue([{ id: "op-1", agentId: agent.id, toolName: "tasks.create", status: "pending_approval", requestedBy: "8a1f0000-0000-4000-8000-000000000001", approvalClass: "human_required", explanation: "Criar tarefa", createdAt: new Date().toISOString() }]);
       api.limits.mockResolvedValue({ tenant: { executionsPerHour: 80, costUnitsPerHour: 70, concurrentTools: 4 }, agent: { agentId: agent.id, executionsPerHour: 20, costUnitsPerHour: 15, concurrentTools: 2 } });
       render(<AgentOperationsDialog agent={agent} onClose={vi.fn()} />);
       expect(await screen.findByDisplayValue("80")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Salvar limites de agente" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Desligar tudo" })).toBeDisabled();
       expect(await screen.findByRole("button", { name: "Aprovar" })).toBeDisabled();
+      // PONTOS-W2: situação e pessoa em palavras.
+      expect(screen.getByText("Aguardando aprovação")).toBeInTheDocument();
+      expect(screen.getByText(/Solicitada por Pessoa da equipe/u)).toBeInTheDocument();
     } finally {
       accessOptions.current = {};
     }

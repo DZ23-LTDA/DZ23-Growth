@@ -89,7 +89,7 @@ export interface ModuleInterest {
  * F1-A1 (D18, DEC-63): este catálogo **não decide mais visibilidade**. O menu e as rotas
  * do app de empresa nascem do registro único (`src/app/modules/registry.ts`) e só a
  * permissão esconde uma tela; módulo "inativo" ou `pricing: "premium"` não escondem nada.
- * O `route` daqui é só informativo; quem resolve endereço é o registro.
+ * O `route` daqui é o destino do cartão do módulo; `src/app/enderecos-das-telas.test.ts` confere que a tela existe.
  */
 export const MODULES: BusinessModule[] = [
   // CORE
@@ -98,7 +98,7 @@ export const MODULES: BusinessModule[] = [
   { id: "products", name: "Produtos", description: "Catálogo de produtos e serviços.", longDescription: "Gerencie produtos, serviços, SKUs, preços e categorias.", category: "core", pricing: "included", status: "active", icon: Package, route: "/products", isCore: true, features: ["SKU", "Preço de venda e custo", "Categorias"] },
   { id: "tasks", name: "Tarefas", description: "Acompanhamento de atividades do time.", longDescription: "Crie tarefas com prioridade, responsáveis e prazos. Vincule a clientes e oportunidades.", category: "core", pricing: "included", status: "active", icon: ListChecks, route: "/dashboard/tarefas", isCore: true, features: ["Prioridade", "Prazo", "Vínculo com CRM"] },
   { id: "whatsapp", name: "WhatsApp", description: "Conexão e atendimento via WhatsApp.", longDescription: "Conecte um número, organize a fila e responda em equipe ou com a Sofia.", category: "core", pricing: "included", status: "active", icon: MessageCircle, route: "/whatsapp", isCore: true, features: ["QR Code", "Fila de atendimento", "Respostas rápidas"] },
-  { id: "inbox", name: "Inbox / Atendimento", description: "Caixa de entrada omnichannel da equipe.", longDescription: "Centralize conversas, responsáveis, contexto do cliente, notas internas e transferência entre Sofia e atendimento humano.", category: "core", pricing: "included", status: "active", icon: Inbox, route: "/dashboard/atendimento", isCore: true, features: ["Conversas unificadas", "Responsáveis e SLA", "Contexto do cliente"] },
+  { id: "inbox", name: "Atendimento", description: "Conversas da equipe num só lugar.", longDescription: "Centralize conversas, responsáveis, contexto do cliente, notas internas e transferência entre Sofia e atendimento humano.", category: "core", pricing: "included", status: "active", icon: Inbox, route: "/dashboard/mensagens", isCore: true, features: ["Conversas unificadas", "Responsáveis e prazo de resposta", "Contexto do cliente"] },
   { id: "finance", name: "Financeiro", description: "Faturas, receitas e despesas.", longDescription: "Controle de faturas, recebíveis, despesas e fluxo de caixa.", category: "core", pricing: "included", status: "active", icon: CreditCard, route: "/finance", isCore: true, features: ["Faturas", "Recebíveis", "Fluxo de caixa"] },
   { id: "automations", name: "Automações", description: "Fluxos automáticos por gatilhos.", longDescription: "Crie regras simples que disparam ações ao acontecer eventos no sistema.", category: "core", pricing: "included", status: "active", icon: Workflow, isCore: true, marketplaceVisible: false, features: ["Gatilhos", "Ações", "Logs"] },
   { id: "settings", name: "Configurações", description: "Preferências da plataforma.", longDescription: "Empresa, equipe, papéis, segurança, faturamento e personalização.", category: "core", pricing: "included", status: "active", icon: Settings, route: "/settings", isCore: true, features: ["Empresa", "Equipe", "Segurança"] },

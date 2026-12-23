@@ -19,12 +19,17 @@ import {
   Popover, PopoverTrigger, PopoverContent,
 } from "@/components/ui/popover";
 import { useInboxStore, type InboxThread, type InboxPriority } from "@/stores/inboxStore";
+import { runtime } from "@/config/runtime";
+import { useAuditActorNames } from "@/features/audit/useAuditActorNames";
+import { useAuthStore } from "@/stores/authStore";
 import { useTeamStore } from "@/stores/teamStore";
 import { BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ApiError } from "@/lib/api";
 import { useKnowledgeBase } from "@/services/hooks";
 import type { KnowledgeArticle } from "@/stores/knowledgeBaseStore";
+
+import { personLabel, tagLabel } from "./inbox-labels";
 
 interface Props { thread: InboxThread }
 
@@ -34,11 +39,11 @@ function fmtTime(iso: string) {
 
 function deliveryLabel(status: InboxThread["messages"][number]["deliveryStatus"]): string {
   return status === "accepted"
-    ? "Aceita pelo provedor"
+    ? "Aceita pelo WhatsApp"
     : status === "queued"
     ? "Na fila"
     : status === "sent"
-      ? "Aceita pelo provedor"
+      ? "Aceita pelo WhatsApp"
       : status === "delivered"
         ? "Entregue"
         : status === "read"
@@ -127,6 +132,9 @@ export function ConversationPanel({ thread }: Props) {
   const removeTag = useInboxStore((s) => s.removeTag);
   const macros = useInboxStore((s) => s.macros);
   const members = useTeamStore((s) => s.members);
+  const currentUserId = useAuthStore((s) => s.user?.id);
+  const { members: people } = useAuditActorNames(runtime.USE_REST_API);
+  const person = (value: string | null) => personLabel(value, { people, currentUserId });
   const { data: kbArticlesData = [] } = useKnowledgeBase();
   const kbArticles = kbArticlesData as KnowledgeArticle[];
   const publishedKb = kbArticles.filter((a) => a.status === "Publicado");
@@ -171,7 +179,7 @@ export function ConversationPanel({ thread }: Props) {
     const text = reply.trim();
     if (!text || sending) return;
     if (thread.channel !== "WhatsApp") {
-      toast.error(`${thread.channel} ainda não possui envio conectado ao provedor.`);
+      toast.error(`${thread.channel} ainda não envia mensagens por aqui.`);
       return;
     }
     setSending(true);
@@ -179,7 +187,7 @@ export function ConversationPanel({ thread }: Props) {
     setSending(false);
     if (sent && sent !== "failed") {
       setReply("");
-      toast.success(sent === "queued" || sent === "accepted" ? "Mensagem enfileirada para envio" : sent === "sent" ? "Mensagem aceita pelo WhatsApp" : sent === "delivered" ? "Mensagem entregue" : "Mensagem lida pelo cliente", {
+      toast.success(sent === "queued" || sent === "accepted" ? "Mensagem na fila para envio" : sent === "sent" ? "Mensagem aceita pelo WhatsApp" : sent === "delivered" ? "Mensagem entregue" : "Mensagem lida pelo cliente", {
         description: sent === "queued" || sent === "accepted" || sent === "sent" ? "A entrega ainda precisa ser confirmada pelo WhatsApp." : undefined,
       });
       return;
@@ -227,10 +235,10 @@ export function ConversationPanel({ thread }: Props) {
             <p className="truncate text-lg font-semibold">{thread.customer}</p>
             <Badge variant="outline">{thread.channel}</Badge>
             <Badge variant="secondary">{thread.status}</Badge>
-            {overdue && <Badge variant="destructive">SLA atrasado</Badge>}
+            {overdue && <Badge variant="destructive">Prazo vencido</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Responsável: {thread.assignee ?? "Não atribuído"} · Prioridade: {thread.priority}
+            Responsável: {person(thread.assignee)} · Prioridade: {thread.priority}
           </p>
         </div>
         <div className="flex items-center gap-1.5">
@@ -290,8 +298,8 @@ export function ConversationPanel({ thread }: Props) {
         )}
         {thread.tags.map((t) => (
           <Badge key={t} variant="secondary" className="gap-1 pr-1">
-            #{t}
-            <button type="button" disabled={operationPending} aria-label={`Remover etiqueta ${t}`} onClick={() => void persistAction(() => removeTag(thread.id, t))} className="rounded-full p-0.5 hover:bg-muted disabled:opacity-50">
+            {tagLabel(t)}
+            <button type="button" disabled={operationPending} aria-label={`Remover etiqueta ${tagLabel(t).replace(/^#/u, "")}`} onClick={() => void persistAction(() => removeTag(thread.id, t))} className="rounded-full p-0.5 hover:bg-muted disabled:opacity-50">
               <X className="h-3 w-3" />
             </button>
           </Badge>
@@ -481,7 +489,7 @@ export function ConversationPanel({ thread }: Props) {
                 <PopoverContent className="w-72 p-0" align="start">
                   <div className="max-h-64 overflow-auto p-1">
                     {macros.length === 0 ? (
-                      <p className="p-3 text-xs text-muted-foreground">Sem macros. Cadastre no painel de contexto.</p>
+                      <p className="p-3 text-xs text-muted-foreground">Nenhuma resposta rápida. Cadastre em Contexto do cliente.</p>
                     ) : macros.map((m) => (
                       <button
                         key={m.id}
@@ -546,7 +554,7 @@ export function ConversationPanel({ thread }: Props) {
               <ol className="space-y-2">
                 {thread.notes.map((n) => (
                   <li key={n.id} className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm">
-                    <p className="text-xs text-amber-700">{n.author} · {fmtTime(n.at)}</p>
+                    <p className="text-xs text-amber-700">{person(n.author)} · {fmtTime(n.at)}</p>
                     <p className="mt-1 text-amber-900">{n.body}</p>
                   </li>
                 ))}

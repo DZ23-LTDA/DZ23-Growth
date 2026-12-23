@@ -29,6 +29,7 @@ import { marketplaceRuntimeFromConfig } from '../marketplaces/orders/order-sync.
 import { ORDER_STATES } from '../marketplaces/orders/orders.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentBody } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -55,7 +56,7 @@ const storeBody = z.object({
 const reference = z.string().trim().min(1).max(200).nullable().default(null);
 const linkBody = z.object({ listingId: reference, variationId: reference, sku: reference, itemId: uuid, variantId: uuid.nullable().default(null) }).strict();
 
-const docs = (summary: string, description: string) => ({ tags: ['Lojas'], security: [{ bearerAuth: [] }], summary, description });
+const docs = (summary: string, description: string, body?: z.ZodType) => ({ tags: ['Lojas'], security: [{ bearerAuth: [] }], summary, description, ...(body ? documentBody(body) : {}) });
 const write = { rateLimit: { max: 60, timeWindow: '1 minute' } };
 
 function sessionOf(request: FastifyRequest, action: AccessAction): { scope: MarketplaceScope; actorId: string } {
@@ -111,13 +112,13 @@ export async function registerMarketplaceOrderRoutes(app: FastifyInstance, depen
     return reply.code(202).send(successResponse({ queued: true }, request.id));
   });
 
-  app.post('/api/marketplaces/orders/:id/resolve', { preValidation: guard('sales', 'edit'), config: write, schema: docs('Marca como resolvido', 'Corpo { note }. Sai de "precisa de atenção" e só volta se o pedido mudar. Não mexe em venda nem estoque.') }, async (request) => {
+  app.post('/api/marketplaces/orders/:id/resolve', { preValidation: guard('sales', 'edit'), config: write, schema: docs('Marca como resolvido', 'Corpo { note }. Sai de "precisa de atenção" e só volta se o pedido mudar. Não mexe em venda nem estoque.', resolveBody) }, async (request) => {
     const { scope, actorId } = sessionOf(request, 'edit');
     await services().intake.resolve(scope, id(request), resolveBody.parse(request.body), actorId);
     return successResponse({ resolved: true }, request.id);
   });
 
-  app.post('/api/marketplaces/orders/:id/payers', { preValidation: guard('sales', 'edit'), config: write, schema: docs('Informa quem pagou', 'Quando a loja não diz quem pagou o desconto, o frete ou a tarifa. Corpo em centavos: { discount: { sellerCents, storeCents }, shipping: { buyerCents, sellerCents, storeCents }, fee: { paidBy } }, só com o que falta. O pedido volta à fila.') }, async (request, reply) => {
+  app.post('/api/marketplaces/orders/:id/payers', { preValidation: guard('sales', 'edit'), config: write, schema: docs('Informa quem pagou', 'Quando a loja não diz quem pagou o desconto, o frete ou a tarifa. Corpo em centavos: { discount: { sellerCents, storeCents }, shipping: { buyerCents, sellerCents, storeCents }, fee: { paidBy } }, só com o que falta. O pedido volta à fila.', payersBody) }, async (request, reply) => {
     const { scope, actorId } = sessionOf(request, 'edit');
     const { discount, shipping, fee } = payersBody.parse(request.body);
     await services().intake.informPayers(scope, id(request), { ...(discount ? { discount } : {}), ...(shipping ? { shipping } : {}), ...(fee ? { fee } : {}) }, actorId);
@@ -127,7 +128,7 @@ export async function registerMarketplaceOrderRoutes(app: FastifyInstance, depen
   app.get('/api/marketplaces/stores', { preValidation: guard('sales', 'view'), schema: docs('Lojas ligadas', 'Situação, depósito e o endereço do aviso de cada loja. Nunca devolve a credencial.') }, async (request) =>
     successResponse({ stores: (await services().intake.stores(sessionOf(request, 'view').scope)).map(storeView) }, request.id));
 
-  app.put('/api/marketplaces/stores', { preValidation: guard('settings', 'edit'), config: write, schema: docs('Configura a loja', 'Corpo { marketplace, displayName, locationId, payoutTermDays, salespersonId }. A loja precisa estar conectada em Integrações.') }, async (request) => {
+  app.put('/api/marketplaces/stores', { preValidation: guard('settings', 'edit'), config: write, schema: docs('Configura a loja', 'Corpo { marketplace, displayName, locationId, payoutTermDays, salespersonId }. A loja precisa estar conectada em Integrações.', storeBody) }, async (request) => {
     const { scope, actorId } = sessionOf(request, 'edit');
     const body = storeBody.parse(request.body);
     const connection = await services().connections.identity(scope, body.marketplace);
@@ -148,7 +149,7 @@ export async function registerMarketplaceOrderRoutes(app: FastifyInstance, depen
   app.get('/api/marketplaces/stores/:id/items', { preValidation: guard('products', 'view'), schema: docs('Anúncios ligados', 'Anúncio e variação (ou SKU) e o produto do catálogo.') }, async (request) =>
     successResponse({ items: await services().mappings.list(sessionOf(request, 'view').scope, id(request)) }, request.id));
 
-  app.put('/api/marketplaces/stores/:id/items', { preValidation: guard('products', 'edit'), config: write, schema: docs('Liga um anúncio a um produto', 'Corpo { listingId, variationId, sku, itemId, variantId }. Os pedidos parados por este item voltam à fila.') }, async (request) => {
+  app.put('/api/marketplaces/stores/:id/items', { preValidation: guard('products', 'edit'), config: write, schema: docs('Liga um anúncio a um produto', 'Corpo { listingId, variationId, sku, itemId, variantId }. Os pedidos parados por este item voltam à fila.', linkBody) }, async (request) => {
     const { scope, actorId } = sessionOf(request, 'edit');
     return successResponse({ item: await services().mappings.link(scope, id(request), linkBody.parse(request.body), actorId) }, request.id);
   });

@@ -49,6 +49,7 @@ const TEXTS: Readonly<Record<string, readonly [string, string]>> = {
   WHATSAPP_RATE_LIMITED: ['O WhatsApp pediu para esperar antes de novos envios.', 'O DZ23 tenta de novo sozinho; não precisa reenviar.'],
   WHATSAPP_PROVIDER_REJECTED: ['O WhatsApp recusou esta mensagem.', 'Confira o número e o conteúdo e envie de novo.'],
   WHATSAPP_EVOLUTION_NOT_ALLOWED: ['Esta empresa não pode usar a conexão não oficial do WhatsApp.', 'Conecte o número oficial da empresa pela Meta em Configurações, Integrações.'],
+  WHATSAPP_NUMBER_IN_USE: ['O número desta conexão já está ligado em outro lugar do DZ23, e só um pode enviar.', 'Confira o WhatsApp em Configurações, Integrações, e deixe só uma conexão com este número.'],
   EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED: ['O WhatsApp da empresa está desconectado.', 'Reconecte o WhatsApp em Configurações e envie de novo.'],
   BILLING_LICENSE_REQUIRED: ['O plano da empresa não está ativo, e os envios ficam parados.', 'Regularize o plano em Configurações, Assinatura.'],
   OMNICHANNEL_DISPATCH_UNCERTAIN: ['Não dá para saber se esta mensagem chegou: a resposta do WhatsApp se perdeu.', 'Não mande de novo ainda: confira com a pessoa ou no celular da empresa se ela chegou.'],

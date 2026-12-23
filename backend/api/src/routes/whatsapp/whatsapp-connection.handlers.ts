@@ -5,6 +5,8 @@ import {
 import { successResponse } from '../../core/responses.js';
 import { channelError } from '../../omnichannel/channel-selection.js';
 import { requireAuthentication, requirePermission } from '../../security/index.js';
+import { IntegrationConnectionError } from '../../integration-connections/integration-connection.errors.js';
+import { whatsAppNumberInUse, whatsAppNumberKey } from '../../whatsapp/whatsapp-number-claims.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { SuccessResponse } from '../../core/responses.js';
@@ -115,6 +117,8 @@ export async function handleActivateMetaSofia(
   const phoneNumberId = await connectedMetaNumber(app, scope);
   if (!phoneNumberId) throw channelError('WHATSAPP_CONNECTION_REQUIRED');
   await assertMetaNumberFree(app, scope, phoneNumberId);
+  // Conexão feita antes da PONTOS-W2: o teste lê o telefone na Meta e reserva o número antes de ligar a resposta automática.
+  if (!await app.integrationConnections.hasWhatsAppNumber(scope)) await app.integrationConnections.test(scope, 'meta_whatsapp');
   await app.sofiaOrchestrator.saveManagedRoute(metaRoute(scope, phoneNumberId, 'active'));
   logMetaLifecycle(request, scope, 'activate');
   return successResponse({ phoneNumberId, active: true as const }, request.id);
@@ -125,14 +129,33 @@ export async function handleDeleteMetaConnection(
   app: FastifyInstance,
 ): Promise<SuccessResponse<{ providerId: 'meta_whatsapp'; deleted: true }>> {
   const scope = requireWhatsAppManagementScope(request);
-  const phoneNumberId = await connectedMetaNumber(app, scope);
-  // A rota sai antes: sem credencial, uma rota ativa responderia por um número que a empresa já desligou.
-  if (phoneNumberId && await app.sofiaOrchestrator.resolveRouteForScope('meta_whatsapp', phoneNumberId, scope.tenantId, scope.companyId)) {
-    await app.sofiaOrchestrator.saveManagedRoute(metaRoute(scope, phoneNumberId, 'archived'));
-  }
+  await archiveMetaRoute(app, scope);
   await app.integrationConnections.disconnect(scope, 'meta_whatsapp');
   logMetaLifecycle(request, scope, 'delete');
   return successResponse({ providerId: 'meta_whatsapp' as const, deleted: true as const }, request.id);
+}
+
+/** A rota sai antes da conexão: sem credencial, uma rota ativa responderia por um número que a empresa já desligou. */
+export async function archiveMetaRoute(app: FastifyInstance, scope: EvolutionTenantScope): Promise<void> {
+  const phoneNumberId = await connectedMetaNumber(app, scope);
+  if (phoneNumberId && await app.sofiaOrchestrator.resolveRouteForScope('meta_whatsapp', phoneNumberId, scope.tenantId, scope.companyId)) {
+    await app.sofiaOrchestrator.saveManagedRoute(metaRoute(scope, phoneNumberId, 'archived'));
+  }
+}
+
+/** Erro 5xx cujo texto foi escrito para a pessoa ler. */
+const shown = (error: IntegrationConnectionError) => Object.assign(error, { expose: true });
+
+/** PONTOS-W2 (B25): o telefone que a Meta informou, já conferido contra a Evolution. Não deu para conferir → não conecta. */
+export async function metaNumberToClaim(app: FastifyInstance, scope: EvolutionTenantScope, phone: string | undefined): Promise<string> {
+  if (!phone || !whatsAppNumberKey(phone)) {
+    throw shown(new IntegrationConnectionError('META_WHATSAPP_NUMBER_UNKNOWN', 'A Meta não informou o telefone deste número. Confira o número no painel da Meta e tente de novo.', 502));
+  }
+  const holder = await app.evolutionTenantInstances.openInstanceWith(scope, phone).catch(() => {
+    throw shown(new IntegrationConnectionError('WHATSAPP_NUMBER_CHECK_UNAVAILABLE', 'Não deu para conferir se este número já está ligado em outra conexão. Tente de novo em instantes.', 503));
+  });
+  if (holder) throw whatsAppNumberInUse('meta_whatsapp', holder === 'propria');
+  return phone;
 }
 
 async function connectedMetaNumber(app: FastifyInstance, scope: EvolutionTenantScope): Promise<string | undefined> {

@@ -79,6 +79,11 @@ function classifySentiment(text: string): InboxIntelligenceDecision['sentiment']
 }
 function domainsFor(intent: InboxIntelligenceDecision['intent']) { return intent === 'unknown' || intent === 'human_handoff' ? [] : [intent]; }
 function summarize(text: string) { return text.length <= 240 ? text : `${text.slice(0, 237)}...`; }
+/** O texto vai para o cliente: diz o assunto em palavras, nunca o código. */
+const SUBJECT: Partial<Record<InboxIntelligenceDecision['intent'], string>> = {
+  support: 'o seu problema', sales: 'o seu orçamento', finance: 'o seu pagamento', fiscal: 'a sua nota fiscal', operations: 'o seu pedido',
+};
 function suggestion(intent: InboxIntelligenceDecision['intent']) {
-  return intent === 'unknown' ? 'Pode detalhar um pouco mais o que você precisa?' : `Posso consultar os dados autorizados de ${intent} e preparar uma orientação para revisão.`;
+  const subject = SUBJECT[intent];
+  return subject ? `Vou conferir ${subject} e já volto com a resposta.` : 'Pode detalhar um pouco mais o que você precisa?';
 }

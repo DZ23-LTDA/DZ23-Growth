@@ -156,8 +156,8 @@ export function InboxPage() {
         {quality && quality.volume > 0 && (
           <div className="grid gap-2 rounded-md border bg-card p-3 text-sm sm:grid-cols-3" aria-label="Qualidade do atendimento">
             <span><strong>{quality.resolved}</strong> resolvidas de {quality.volume}</span>
-            <span><strong>{quality.slaBreaches}</strong> violações de SLA</span>
-            <span>CSAT <strong>{quality.csatAverage ?? "sem respostas"}</strong> · NPS <strong>{quality.nps ?? "sem respostas"}</strong></span>
+            <span><strong>{quality.slaBreaches}</strong> respostas fora do prazo</span>
+            <span>Nota dos clientes <strong>{quality.csatAverage ?? "sem respostas"}</strong> · Indicação <strong>{quality.nps ?? "sem respostas"}</strong></span>
           </div>
         )}
         <InboxConsole initialLoad={false} />

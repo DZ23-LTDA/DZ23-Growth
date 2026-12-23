@@ -18,6 +18,15 @@ describe('Sofia canonical Inbox intelligence', () => {
       .resolves.toMatchObject({ contextStatus: 'unavailable', contextReferences: [], action: 'suggest' });
   });
 
+  it('a resposta sugerida, que a pessoa manda ao cliente, não leva o código do assunto (PONTOS-W2)', async () => {
+    const service = new InboxIntelligenceService({ search: async () => [] }, { record: async () => undefined });
+    const replies = await Promise.all(['Qual o prazo de entrega?', 'Quero pagar com boleto', 'Preciso da nota fiscal', 'Quero comprar', 'Tive um erro']
+      .map(async (text) => await service.analyze({ scope, conversationId: 'conversation-1', actorId: 'sofia', text })));
+    expect(replies.map((reply) => reply.intent)).toEqual(['operations', 'finance', 'fiscal', 'sales', 'support']);
+    expect(new Set(replies.map((reply) => reply.suggestedReply)).size).toBe(5);
+    for (const reply of replies) expect(reply.suggestedReply).not.toMatch(/\b(operations|finance|sales|support)\b/u);
+  });
+
   it('requires approval for sensitive actions and never performs them', async () => {
     const service = new InboxIntelligenceService({ search: async () => [] }, { record: async () => undefined });
     await expect(service.analyze({ scope, conversationId: 'conversation-1', actorId: 'sofia', text: 'Cancele a nota fiscal agora' }))

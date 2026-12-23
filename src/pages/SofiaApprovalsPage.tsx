@@ -19,21 +19,13 @@ import { useAccess } from "@/features/access/useAccess";
 import { friendlyMessage } from "@/lib/http/errorMapper";
 import { agentExecutionService, type AgentToolOperation } from "@/services/agent-execution.service";
 import { useAgents } from "@/services/hooks";
+import { agentErrorLabel, operationRiskLabel, operationStatusLabel, toolLabel } from "@/components/agents/agent-labels";
+import { personLabel } from "@/components/inbox/inbox-labels";
+import { useAuthStore } from "@/stores/authStore";
 import type { Agent } from "@/types/entities";
 
 type OperationAction = "approve" | "cancel" | "resume";
 type Filter = "pending" | "active" | "completed" | "all";
-
-const statusLabel: Record<AgentToolOperation["status"], string> = {
-  pending_approval: "Aguardando aprovação",
-  approved: "Aprovada",
-  running: "Em execução",
-  completed: "Concluída",
-  failed: "Falhou",
-  denied: "Negada",
-  expired: "Expirada",
-  cancelled: "Cancelada",
-};
 
 const statusIcon = {
   pending_approval: Clock3,
@@ -45,8 +37,6 @@ const statusIcon = {
   expired: Clock3,
   cancelled: Ban,
 } satisfies Record<AgentToolOperation["status"], typeof Clock3>;
-
-const riskLabel = { low: "Baixo", medium: "Médio", high: "Alto", critical: "Crítico" } as const;
 
 function belongsToFilter(operation: AgentToolOperation, filter: Filter) {
   if (filter === "pending") return operation.status === "pending_approval";
@@ -69,6 +59,7 @@ export function SofiaApprovalsPage() {
   // F1-FIX14: aprovar, cancelar e retomar exigem sofia.approve no servidor (e o recurso da ferramenta).
   const canDecide = can("sofia", "approve");
   const activeAgents = useMemo(() => (agentsQuery.data ?? []).filter((agent) => agent.active), [agentsQuery.data]);
+  const agentName = (id: string) => (agentsQuery.data ?? []).find((agent) => agent.id === id)?.name ?? "Agente removido";
   const selectedAgent = activeAgents.find((agent) => agent.id === selectedAgentId) ?? activeAgents[0] ?? null;
 
   const operationsQuery = useQuery({
@@ -137,7 +128,7 @@ export function SofiaApprovalsPage() {
       <section className="grid gap-3 sm:grid-cols-3">
         <MetricCard title="Aguardando" value={pendingCount} hint="exigem decisão humana" />
         <MetricCard title="Em andamento" value={runningCount} hint="aprovadas ou executando" />
-        <MetricCard title="Precisam de atenção" value={failedCount} hint="falhas com diagnóstico" />
+        <MetricCard title="Precisam de atenção" value={failedCount} hint="ações que falharam" />
       </section>
 
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -153,7 +144,7 @@ export function SofiaApprovalsPage() {
           <SelectTrigger className="w-full lg:w-72"><SelectValue placeholder="Todos os agentes" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">Todos os agentes</SelectItem>
-            {agentIds.map((agentId) => <SelectItem key={agentId} value={agentId}>Agente {agentId.slice(0, 8)}</SelectItem>)}
+            {agentIds.map((agentId) => <SelectItem key={agentId} value={agentId}>{agentName(agentId)}</SelectItem>)}
           </SelectContent>
         </Select>
       </div>
@@ -162,7 +153,7 @@ export function SofiaApprovalsPage() {
         <EmptyState icon={ShieldCheck} title={filter === "pending" ? "Nenhuma aprovação pendente" : "Nenhuma operação neste filtro"} description="As ações solicitadas pela Sofia aparecerão aqui com contexto e trilha de auditoria." />
       ) : (
         <section className="grid gap-4 xl:grid-cols-2">
-          {filtered.map((operation) => <OperationCard key={operation.id} operation={operation} busy={actionMutation.isPending} canDecide={canDecide} onAction={(action) => setDecision({ operation, action })} />)}
+          {filtered.map((operation) => <OperationCard key={operation.id} operation={operation} agentName={agentName(operation.agentId)} busy={actionMutation.isPending} canDecide={canDecide} onAction={(action) => setDecision({ operation, action })} />)}
         </section>
       )}
       </ScreenBody>
@@ -187,8 +178,9 @@ function MetricCard({ title, value, hint }: { title: string; value: number; hint
   return <Card><CardContent className="p-4"><p className="text-sm text-muted-foreground">{title}</p><p className="mt-1 text-2xl font-semibold">{value}</p><p className="text-xs text-muted-foreground">{hint}</p></CardContent></Card>;
 }
 
-function OperationCard({ operation, busy, canDecide, onAction }: { operation: AgentToolOperation; busy: boolean; canDecide: boolean; onAction(action: OperationAction): void }) {
-  const Icon = statusIcon[operation.status];
+function OperationCard({ operation, agentName, busy, canDecide, onAction }: { operation: AgentToolOperation; agentName: string; busy: boolean; canDecide: boolean; onAction(action: OperationAction): void }) {
+  const currentUserId = useAuthStore((state) => state.user?.id);
+  const Icon = statusIcon[operation.status] ?? Clock3;
   const expiresAt = operation.expiresAt ? new Date(operation.expiresAt) : null;
   const expiresSoon = expiresAt ? expiresAt.getTime() - Date.now() < 5 * 60_000 : false;
   return (
@@ -196,20 +188,20 @@ function OperationCard({ operation, busy, canDecide, onAction }: { operation: Ag
       <CardHeader className="space-y-3 pb-3">
         <div className="flex items-start justify-between gap-3">
           <CardTitle className="text-base leading-snug">{operation.toolTitle ?? operation.explanation}</CardTitle>
-          <Badge variant={operation.status === "failed" ? "destructive" : operation.status === "completed" ? "default" : "secondary"}><Icon className="mr-1 h-3 w-3" />{statusLabel[operation.status]}</Badge>
+          <Badge variant={operation.status === "failed" ? "destructive" : operation.status === "completed" ? "default" : "secondary"}><Icon className="mr-1 h-3 w-3" />{operationStatusLabel(operation.status)}</Badge>
         </div>
         <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-          <span>Ferramenta: {operation.toolName}</span><span>·</span><span>Risco: {riskLabel[operation.riskLevel ?? "medium"]}</span><span>·</span><span>Custo: {operation.costUnits} unidade(s)</span><span>·</span><span>{new Date(operation.createdAt).toLocaleString("pt-BR")}</span>
+          <span>Ferramenta: {toolLabel(operation.toolName)}</span><span>·</span><span>Risco: {operationRiskLabel(operation.riskLevel ?? "medium")}</span><span>·</span><span>Custo: {operation.costUnits} unidade(s)</span><span>·</span><span>{new Date(operation.createdAt).toLocaleString("pt-BR")}</span>
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        <div className="space-y-1 rounded-md border p-3 text-sm"><p className="font-medium">Ação solicitada</p><p>{operation.explanation}</p><p className="text-xs text-muted-foreground"><span className="font-medium text-foreground">Impacto:</span> {operation.impact ?? "Alteração restrita à empresa autenticada."}</p><p className="text-xs text-muted-foreground">{operation.reversible ? "Pode ser revertida operacionalmente." : "Não possui reversão automática."}{operation.externalEffect ? " Afeta terceiros ou um provedor externo." : " Não comunica terceiros nesta etapa."}</p></div>
+        <div className="space-y-1 rounded-md border p-3 text-sm"><p className="font-medium">Ação solicitada</p><p>{operation.explanation}</p><p className="text-xs text-muted-foreground"><span className="font-medium text-foreground">Impacto:</span> {operation.impact ?? "Alteração restrita à empresa autenticada."}</p><p className="text-xs text-muted-foreground">{operation.reversible ? "Pode ser desfeita." : "Não pode ser desfeita automaticamente."}{operation.externalEffect ? " Afeta outras pessoas ou outro sistema." : " Não comunica terceiros nesta etapa."}</p></div>
         <dl className="grid gap-2 rounded-md bg-muted/50 p-3 text-xs sm:grid-cols-2">
-          <div><dt className="text-muted-foreground">Solicitada por</dt><dd className="font-medium">{operation.requestedBy}</dd></div>
-          <div><dt className="text-muted-foreground">Agente</dt><dd className="font-medium">{operation.agentId.slice(0, 8)}</dd></div>
-          {operation.approvedBy && <div><dt className="text-muted-foreground">Aprovada por</dt><dd className="font-medium">{operation.approvedBy}</dd></div>}
+          <div><dt className="text-muted-foreground">Solicitada por</dt><dd className="font-medium">{personLabel(operation.requestedBy, { currentUserId })}</dd></div>
+          <div><dt className="text-muted-foreground">Agente</dt><dd className="font-medium">{agentName}</dd></div>
+          {operation.approvedBy && <div><dt className="text-muted-foreground">Aprovada por</dt><dd className="font-medium">{personLabel(operation.approvedBy, { currentUserId })}</dd></div>}
           {expiresAt && <div><dt className="text-muted-foreground">Expira em</dt><dd className={expiresSoon ? "font-medium text-destructive" : "font-medium"}>{expiresAt.toLocaleString("pt-BR")}</dd></div>}
-          {operation.errorCode && <div className="sm:col-span-2"><dt className="text-muted-foreground">Diagnóstico</dt><dd className="font-mono text-destructive">{operation.errorCode}</dd></div>}
+          {operation.errorCode && <div className="sm:col-span-2"><dt className="text-muted-foreground">O que aconteceu</dt><dd className="text-destructive">{agentErrorLabel(operation.errorCode)}</dd></div>}
         </dl>
         <div className="flex flex-wrap justify-end gap-2">
           {operation.status === "pending_approval" && <Button disabled={busy || !canDecide} onClick={() => onAction("approve")}><CheckCircle2 className="mr-2 h-4 w-4" />Revisar e aprovar</Button>}

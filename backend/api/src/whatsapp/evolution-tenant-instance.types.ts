@@ -29,7 +29,11 @@ export type EvolutionTenantInstanceRepository = {
   listActive(platformActorId: string): Promise<EvolutionTenantInstance[]>;
   save(instance: EvolutionTenantInstance): Promise<EvolutionTenantInstance>;
   softDelete(scope: EvolutionTenantScope): Promise<void>;
+  /** Desativar a rota também libera o número (PONTOS-W2). */
   ensureRoute(instance: EvolutionTenantInstance, active: boolean): Promise<void>;
+  /** Já ligado em outro caminho ou empresa → WHATSAPP_NUMBER_IN_USE. */
+  claimNumber(scope: EvolutionTenantScope, phone: string): Promise<void>;
+  hasNumber(scope: EvolutionTenantScope): Promise<boolean>;
 };
 
 export type EvolutionInstanceGateway = {

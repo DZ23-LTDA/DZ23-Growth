@@ -1,8 +1,13 @@
 import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
+
+import type typescript from 'typescript';
+
+const ts = createRequire(import.meta.url)('typescript') as typeof typescript;
 
 /*
  * F7-B1 (R-F7-05 e 14): NENHUMA mensagem sai do DZ23 por outro caminho. Este vigia lê todo o código da API e reprova qualquer lugar
@@ -34,18 +39,48 @@ const EXITS: Readonly<Record<string, Exit>> = {
   'agent-executions/builtin-agent-tools.ts': { kind: 'pendente', owner: 'C5', why: 'whatsapp.send_text (R-F7-14)' },
 };
 
-const SENDERS: ReadonlyArray<[string, RegExp]> = [
-  ['cliente da Meta', /new\s+MetaWhatsAppClient\s*\(/u],
-  ['envio pelo cliente da Meta', /\.\s*send(?:Text|Template|Audio|Image|Document)Message\s*\(/u],
-  ['endereço de envio da Meta', /\}\/messages[`'"]|\+\s*[`'"]\/messages[`'"]/u],
-  ['Evolution', /\/message\/send\w+/u],
-  ['adaptador de canal', /(?<!function\s)createSofiaChannelAdapter\s*\(|new\s+\w*ChannelAdapter\s*\(/u],
-  ['envio de WhatsApp', /(?<!function\s)sendWhatsAppForScope\s*\(/u],
-  ['canal da cobrança', /new\s+(?:MetaWhatsAppTemplateChannel|ZenviaSmsChannel|ResendCompatibleEmailChannel)\s*\(/u],
-  ['Resend', /api\.resend\.com\/emails|[`'"]\/emails[`'"]|\}\/emails`/u],
-  ['SMTP', /createTransport\s*\(|\.sendMail\s*\(/u],
-  ['e-mail da conexão', /\.\s*send(?:Resend|Smtp)Email\s*\(/u],
-  ['aviso no aparelho', /webpush\.sendNotification\s*\(/u],
+/**
+ * O que o código faz, lido pelo compilador do TypeScript (PONTOS-W2): nome de cada chamada e de cada `new`, e cada pedaço de texto.
+ * Comentário não entra; texto que só fala de uma chamada não é chamada. Nome trocado no `import` volta ao original.
+ */
+type Facts = { calls: string[]; news: string[]; texts: string[]; names: string[] };
+function read(source: string): Facts {
+  const facts: Facts = { calls: [], news: [], texts: [], names: [] };
+  const renamed = new Map<string, string>();
+  const nameOf = (target: typescript.Expression): string | undefined => {
+    if (ts.isIdentifier(target)) return renamed.get(target.text) ?? target.text;
+    if (ts.isPropertyAccessExpression(target)) return `.${target.name.text}`;
+    if (ts.isElementAccessExpression(target) && ts.isStringLiteralLike(target.argumentExpression)) return `.${target.argumentExpression.text}`;
+    if (ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target) || ts.isAsExpression(target)) return nameOf(target.expression);
+    return undefined;
+  };
+  const visit = (node: typescript.Node): void => {
+    if (ts.isImportSpecifier(node) && node.propertyName) renamed.set(node.name.text, node.propertyName.text);
+    if (ts.isCallExpression(node)) facts.calls.push(nameOf(node.expression) ?? '');
+    if (ts.isNewExpression(node)) facts.news.push((nameOf(node.expression) ?? '').replace(/^\./u, ''));
+    if (ts.isIdentifier(node)) facts.names.push(node.text);
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) facts.texts.push(node.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile('x.ts', source, ts.ScriptTarget.Latest, false));
+  return facts;
+}
+
+const calls = (pattern: RegExp) => (facts: Facts) => facts.calls.some((name) => pattern.test(name));
+const news = (pattern: RegExp) => (facts: Facts) => facts.news.some((name) => pattern.test(name));
+const texts = (pattern: RegExp) => (facts: Facts) => facts.texts.some((text) => pattern.test(text));
+const SENDERS: ReadonlyArray<[string, (facts: Facts) => boolean]> = [
+  ['cliente da Meta', news(/^MetaWhatsAppClient$/u)],
+  ['envio pelo cliente da Meta', calls(/^\.send(?:Text|Template|Audio|Image|Document)Message$/u)],
+  ['endereço de envio da Meta', texts(/^\/messages$/u)],
+  ['Evolution', texts(/\/message\/send\w+/u)],
+  ['adaptador de canal', (facts) => calls(/^\.?createSofiaChannelAdapter$/u)(facts) || news(/^\w*ChannelAdapter$/u)(facts)],
+  ['envio de WhatsApp', calls(/^\.?sendWhatsAppForScope$/u)],
+  ['canal da cobrança', news(/^(?:MetaWhatsAppTemplateChannel|ZenviaSmsChannel|ResendCompatibleEmailChannel)$/u)],
+  ['Resend', texts(/api\.resend\.com\/emails|^\/emails$/u)],
+  ['SMTP', calls(/^\.?createTransport$|^\.sendMail$/u)],
+  ['e-mail da conexão', calls(/^\.send(?:Resend|Smtp)Email$/u)],
+  ['aviso no aparelho', calls(/^\.?sendNotification$/u)],
 ];
 /** Só constroem ou conferem, nunca enviam. */
 const NOT_SENDERS: Readonly<Record<string, string>> = {
@@ -56,8 +91,7 @@ const NOT_SENDERS: Readonly<Record<string, string>> = {
 const root = fileURLToPath(new URL('../api/src/', import.meta.url));
 const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
   .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join('/'));
-const withoutComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/(^|[^:])\/\/.*$/gmu, '$1');
-const sendersIn = (source: string) => SENDERS.filter(([, pattern]) => pattern.test(withoutComments(source))).map(([name]) => name);
+const sendersIn = (source: string) => { const facts = read(source); return SENDERS.filter(([, found]) => found(facts)).map(([name]) => name); };
 const code = (path: string) => readFileSync(join(root, path), 'utf8');
 
 describe('F7-B1: vigia da saída única', () => {
@@ -75,7 +109,7 @@ describe('F7-B1: vigia da saída única', () => {
   });
 
   it('o caminho antigo da Sofia continua sem uso', () => {
-    const used = files.filter((path) => path !== 'whatsapp/meta-whatsapp.pipeline.ts' && /new\s+(?:MetaWhatsAppInboundPipeline|SofiaNativePipelineService)\s*\(/u.test(withoutComments(code(path))));
+    const used = files.filter((path) => path !== 'whatsapp/meta-whatsapp.pipeline.ts' && read(code(path)).news.some((name) => /^(?:MetaWhatsAppInboundPipeline|SofiaNativePipelineService)$/u.test(name)));
     expect(used).toEqual([]);
   });
 
@@ -86,9 +120,31 @@ describe('F7-B1: vigia da saída única', () => {
   });
 
   it('R-F7-47: nada na cobrança fala com a Meta; a política da fila reconfere a parcela', () => {
-    expect(files.filter((path) => path.startsWith('dunning/') && /MetaWhatsApp(?:Client|TemplateChannel)/u.test(withoutComments(code(path))))).toEqual([]);
+    expect(files.filter((path) => path.startsWith('dunning/') && read(code(path)).names.some((name) => /MetaWhatsApp(?:Client|TemplateChannel)/u.test(name)))).toEqual([]);
     expect(code('plugins/public-inbox.ts')).toContain('dunningOutboundPolicy(');
     expect(code('dunning/whatsapp-queue.ts')).toContain('dunningOutboundPolicy(deps.repository, deps.now)');
+  });
+
+  // PONTOS-W2 (H21): o vigia lia por expressão regular e cortava a linha no primeiro "//", mesmo dentro de um texto.
+  it.each([
+    ['"//" dentro de um texto, antes da chamada na mesma linha', "const nota = 'veja // aqui'; await sendWhatsAppForScope(app, x);", 'envio de WhatsApp'],
+    ['"//" dentro de um modelo de texto', 'const nota = `a // b${x}`; new MetaWhatsAppClient({});', 'cliente da Meta'],
+    ['"/*" num texto e "*/" em outro', "const a = 'src/**'; createSofiaChannelAdapter(p, c); const b = '*/x';", 'adaptador de canal'],
+    ['endereço sem protocolo, montado depois de "//"', "const base = '//evolution'; fetch(`//${host}/message/sendText/${i}`);", 'Evolution'],
+    ['importado com outro nome', "import { sendWhatsAppForScope as avisar } from './x.js'; await avisar(app, x);", 'envio de WhatsApp'],
+    ['chamada por colchete', "await client['sendTextMessage']({ to });", 'envio pelo cliente da Meta'],
+  ])('pega a chamada escondida: %s', (_caso, source, name) => {
+    expect(sendersIn(source)).toContain(name);
+  });
+
+  it('a mesma chamada escondida num arquivo de verdade, fora do inventário, reprova', () => {
+    const path = 'inbox/inbox.service.ts';
+    expect(sendersIn(code(path))).toEqual([]);
+    expect(sendersIn(`${code(path)}\nconst _nota = 'veja // aqui'; void sendWhatsAppForScope(app, x);\n`)).toEqual(['envio de WhatsApp']);
+  });
+
+  it('texto e comentário que só falam da chamada não contam', () => {
+    expect(sendersIn("const ajuda = 'use sendWhatsAppForScope(app, x)'; /* new MetaWhatsAppClient({}) */ // webpush.sendNotification(a)")).toEqual([]);
   });
 
   it.each([

@@ -1,5 +1,8 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
+import { EvolutionClientConfigurationError } from './evolution-instance.client.js';
+import { whatsAppNumberKey } from './whatsapp-number-claims.js';
+
 import type {
   EvolutionInstanceGateway,
   EvolutionTenantInstance,
@@ -82,7 +85,51 @@ export class EvolutionTenantInstanceService {
   }
 
   async state(scope: EvolutionTenantScope) {
-    return this.observeState(scope);
+    const observed = await this.observeState(scope);
+    if (observed.connected) await this.confirmNumber(scope);
+    return observed;
+  }
+
+  /**
+   * PONTOS-W2: reserva o telefone da instância aberta para esta empresa e este caminho. Reservado, é só uma leitura no banco. Já ligado
+   * em outro caminho ou empresa: erro, e a resposta automática desta instância fica desligada. Se a Evolution não disser o telefone
+   * agora, a instância segue como estava e a próxima chamada tenta de novo.
+   */
+  async confirmNumber(scope: EvolutionTenantScope): Promise<void> {
+    const instance = await this.repository.find(scope);
+    if (!instance || await this.repository.hasNumber(scope)) return;
+    const phone = await this.instancePhone(instance.instanceName).catch(() => undefined);
+    if (phone) await this.claimOrDisable(scope, instance.id, async (repository) => repository.claimNumber(scope, phone));
+  }
+
+  /** Quem está com este telefone aberto na Evolution agora, tenha reservado ou não. Evolution não configurada: ninguém. */
+  async openInstanceWith(scope: EvolutionTenantScope, phone: string): Promise<'propria' | 'outra' | undefined> {
+    const wanted = whatsAppNumberKey(phone);
+    const open = await this.gateway.listInstances().catch((error: unknown) => {
+      if (error instanceof EvolutionClientConfigurationError) return [];
+      throw error;
+    });
+    const found = open.filter((item) => item.state === 'open' && wanted !== null && whatsAppNumberKey(item.ownerPhoneNumber) === wanted);
+    if (found.length === 0) return undefined;
+    const own = await this.resolveOwnedInstanceName(scope);
+    return found.some((item) => item.instanceName === own) ? 'propria' : 'outra';
+  }
+
+  private async instancePhone(instanceName: string): Promise<string | undefined> {
+    const phone = (await this.gateway.listInstances()).find((item) => item.instanceName === instanceName)?.ownerPhoneNumber;
+    return whatsAppNumberKey(phone) ? phone : undefined;
+  }
+
+  private async claimOrDisable<T>(scope: EvolutionTenantScope, instanceId: string, claim: (repository: EvolutionTenantInstanceRepository, current: EvolutionTenantInstance) => Promise<T>): Promise<T> {
+    try {
+      return await this.withScopeLock(scope, async (repository) => claim(repository, await requireClaim(repository, scope, instanceId)));
+    } catch (error) {
+      if ((error as { code?: unknown }).code === 'WHATSAPP_NUMBER_IN_USE') {
+        // A transação da reserva se desfez; esta outra desliga a rota que já existia.
+        await this.withScopeLock(scope, async (repository) => repository.ensureRoute(await requireClaim(repository, scope, instanceId), false));
+      }
+      throw error;
+    }
   }
 
   async resolveOwnedInstanceName(scope: EvolutionTenantScope): Promise<string | undefined> {
@@ -156,12 +203,16 @@ export class EvolutionTenantInstanceService {
     const instance = await this.repository.find(scope);
     if (!instance) throw new EvolutionTenantInstanceError('EVOLUTION_INSTANCE_NOT_FOUND', 404);
     const state = await this.gateway.getConnectionState(instance.instanceName);
-    return this.withScopeLock(scope, async (repository) => {
-      const current = await requireClaim(repository, scope, instance.id);
+    const phone = state === 'open' ? await this.instancePhone(instance.instanceName) : undefined;
+    return this.claimOrDisable(scope, instance.id, async (repository, current) => {
       if (state !== 'open') {
         await repository.ensureRoute(current, false);
         throw new EvolutionTenantInstanceError('EVOLUTION_INSTANCE_NOT_CONNECTED', 409);
       }
+      if (!phone) {
+        throw new EvolutionTenantInstanceError('EVOLUTION_NUMBER_UNKNOWN', 409, 'Não deu para confirmar qual número está ligado. Espere um instante e tente de novo.');
+      }
+      await repository.claimNumber(scope, phone);
       const saved = await repository.save({ ...current, connectionState: state, updatedAt: new Date().toISOString() });
       await repository.ensureRoute(saved, true);
       return { instanceName: saved.instanceName, active: true as const };
@@ -305,8 +356,8 @@ function newInstance(scope: EvolutionTenantScope, namespaceSecret?: string, nonc
 }
 
 export class EvolutionTenantInstanceError extends Error {
-  constructor(readonly code: string, readonly statusCode: number) {
-    super(code);
+  constructor(readonly code: string, readonly statusCode: number, message = code) {
+    super(message);
     this.name = 'EvolutionTenantInstanceError';
   }
 }

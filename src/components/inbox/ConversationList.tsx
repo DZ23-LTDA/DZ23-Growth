@@ -8,6 +8,8 @@ import { cn } from "@/lib/utils";
 import type { InboxThread } from "@/stores/inboxStore";
 import { useServiceSettingsStore } from "@/stores/serviceSettingsStore";
 
+import { tagLabel } from "./inbox-labels";
+
 const PRIORITY_RANK: Record<string, number> = { Alta: 0, "Média": 1, Baixa: 2 };
 
 function latestActivityFirst(a: InboxThread, b: InboxThread) {
@@ -33,8 +35,8 @@ function formatRel(iso: string) {
 function slaBadge(iso: string, status: string) {
   if (status === "Resolvida") return null;
   const diff = new Date(iso).getTime() - Date.now();
-  if (diff < 0) return <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">SLA atrasado</Badge>;
-  if (diff < 60 * 60_000) return <Badge className="h-5 bg-amber-500 px-1.5 text-[10px] text-white hover:bg-amber-500">SLA &lt; 1h</Badge>;
+  if (diff < 0) return <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">Prazo vencido</Badge>;
+  if (diff < 60 * 60_000) return <Badge className="h-5 bg-amber-500 px-1.5 text-[10px] text-white hover:bg-amber-500">Vence em menos de 1 h</Badge>;
   return null;
 }
 
@@ -86,7 +88,7 @@ export function ConversationList({ threads, activeId, onSelect }: Props) {
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Buscar por cliente, tag ou mensagem"
+            placeholder="Buscar por cliente, etiqueta ou mensagem"
             className="h-8 pl-8 text-sm"
           />
         </div>
@@ -100,9 +102,9 @@ export function ConversationList({ threads, activeId, onSelect }: Props) {
             </SelectContent>
           </Select>
           <Select value={status} onValueChange={setStatus}>
-            <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Status" /></SelectTrigger>
+            <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Situação" /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">Todos os status</SelectItem>
+              <SelectItem value="all">Todas as situações</SelectItem>
               <SelectItem value="Aberta">Aberta</SelectItem>
               <SelectItem value="Aguardando">Aguardando</SelectItem>
               <SelectItem value="Em atendimento">Em atendimento</SelectItem>
@@ -159,7 +161,7 @@ export function ConversationList({ threads, activeId, onSelect }: Props) {
                   <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">{t.status}</Badge>
                   {showSlaBadges && slaBadge(t.slaDueAt, t.status)}
                   {t.tags.slice(0, 2).map((tag) => (
-                    <Badge key={tag} variant="outline" className="h-5 px-1.5 text-[10px]">#{tag}</Badge>
+                    <Badge key={tag} variant="outline" className="h-5 px-1.5 text-[10px]">{tagLabel(tag)}</Badge>
                   ))}
                 </div>
               </button>

@@ -195,7 +195,7 @@ describe('WhatsApp runtime status API', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.includes('/phone_numbers')) return Response.json({ data: [{ id: phoneNumberId }] });
-      if (url.includes(`/${phoneNumberId}?fields=id,verified_name`)) return Response.json({ id: phoneNumberId, verified_name: 'Company A' });
+      if (url.includes(`/${phoneNumberId}?fields=id,verified_name`)) return Response.json({ id: phoneNumberId, verified_name: 'Company A', display_phone_number: '+55 11 98765-4321' });
       if (url.includes(`/${phoneNumberId}?fields=`)) return Response.json({ status: 'CONNECTED', code_verification_status: 'VERIFIED', quality_rating: 'GREEN' });
       return new Response('{}', { status: 404 });
     }));
@@ -229,7 +229,7 @@ describe('WhatsApp runtime status API', () => {
       const url = String(input);
       if (url.includes('/phone_numbers')) return Response.json({ data: [{ id: phoneNumberId }] });
       if (url.includes(`/${phoneNumberId}?fields=id,verified_name`)) {
-        return Response.json({ id: phoneNumberId, verified_name: 'Company Activation' });
+        return Response.json({ id: phoneNumberId, verified_name: 'Company Activation', display_phone_number: '+55 11 98765-4321' });
       }
       return new Response('{}', { status: 404 });
     }));
@@ -285,7 +285,7 @@ describe('WhatsApp runtime status API', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.includes('/phone_numbers')) return Response.json({ data: [{ id: phoneNumberId }] });
-      if (url.includes(`/${phoneNumberId}?fields=id,verified_name`)) return Response.json({ id: phoneNumberId, verified_name: 'Company Delete' });
+      if (url.includes(`/${phoneNumberId}?fields=id,verified_name`)) return Response.json({ id: phoneNumberId, verified_name: 'Company Delete', display_phone_number: '+55 11 98765-4321' });
       return new Response('{}', { status: 404 });
     }));
     const context = await buildTestApp({ API_PUBLIC_URL: 'https://api.dz23.com.br' });

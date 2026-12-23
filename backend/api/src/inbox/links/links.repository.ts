@@ -62,7 +62,8 @@ export interface LinksStore<Tx = unknown> extends PartyPhoneFinder<Tx> {
   reviewRecorded(tx: Tx, scope: InboxScope, contactId: string, otherContactId: string): Promise<boolean>;
   audit(tx: Tx, event: InboxAuditEvent): Promise<void>;
   events(tx: Tx, scope: InboxScope, conversationId: string, actions: readonly string[], limit: number): Promise<InboxAuditEvent[]>;
-  conversation(tx: Tx, scope: InboxScope, id: string): Promise<LinkedConversation | undefined>;
+  /** `lock`: segura a conversa até o fim da transação (duas pessoas escolhendo ao mesmo tempo). */
+  conversation(tx: Tx, scope: InboxScope, id: string, options?: { lock?: boolean }): Promise<LinkedConversation | undefined>;
   party(tx: Tx, scope: InboxScope, id: string): Promise<LinkedParty | undefined>;
   target(tx: Tx, scope: InboxScope, kind: ConversationTargetKind, id: string): Promise<ConversationTarget | undefined>;
   links(tx: Tx, scope: InboxScope, conversationId: string): Promise<ConversationLink[]>;
@@ -390,9 +391,10 @@ export class PostgresLinksStore implements LinksStore<DatabaseTransaction> {
     }));
   }
 
-  async conversation(tx: DatabaseTransaction, scope: InboxScope, id: string) {
+  async conversation(tx: DatabaseTransaction, scope: InboxScope, id: string, options: { lock?: boolean } = {}) {
     if (!UUID.test(id)) return undefined;
-    const row = (await rowsOf(tx, sql`SELECT id::text AS id, contact_id::text AS contact_id, assignee_actor_id FROM public.inbox_conversations WHERE ${inScope(scope)} AND id = ${id}::uuid`))[0];
+    const row = (await rowsOf(tx, sql`SELECT id::text AS id, contact_id::text AS contact_id, assignee_actor_id FROM public.inbox_conversations
+      WHERE ${inScope(scope)} AND id = ${id}::uuid${options.lock ? sql` FOR UPDATE` : sql``}`))[0];
     return row ? { id: String(row.id), contactId: text(row.contact_id), assigneeActorId: text(row.assignee_actor_id) } : undefined;
   }
 

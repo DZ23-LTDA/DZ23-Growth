@@ -1,3 +1,5 @@
+import { InMemoryWhatsAppNumbers } from "../whatsapp/whatsapp-number-claims.js";
+
 import type { IntegrationConnectionRepository } from "./integration-connection.repository.js";
 import type {
   IntegrationConnectionRecord,
@@ -24,6 +26,8 @@ export class InMemoryIntegrationConnectionRepository
 {
   private readonly records = new Map<string, IntegrationConnectionRecord>();
 
+  constructor(private readonly numbers = new InMemoryWhatsAppNumbers()) {}
+
   async findById(id: string): Promise<IntegrationConnectionRecord | null> {
     const record = [...this.records.values()].find((candidate) => candidate.id === id);
     return record ? clone(record) : null;
@@ -48,16 +52,22 @@ export class InMemoryIntegrationConnectionRepository
       .map(clone);
   }
 
-  async upsert(record: IntegrationConnectionRecord): Promise<IntegrationConnectionRecord> {
+  async upsert(record: IntegrationConnectionRecord, claim?: { whatsappNumber: string }): Promise<IntegrationConnectionRecord> {
+    if (claim) this.numbers.claim(record, "meta_whatsapp", claim.whatsappNumber);
     const stored = clone(record);
     this.records.set(key(record, record.providerId), stored);
     return clone(stored);
+  }
+
+  async hasWhatsAppNumber(scope: IntegrationScope): Promise<boolean> {
+    return this.numbers.has(scope, "meta_whatsapp");
   }
 
   async delete(
     scope: IntegrationScope,
     providerId: IntegrationProviderId,
   ): Promise<boolean> {
+    if (providerId === "meta_whatsapp") this.numbers.release(scope, "meta_whatsapp");
     return this.records.delete(key(scope, providerId));
   }
 }

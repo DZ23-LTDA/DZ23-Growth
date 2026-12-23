@@ -17,6 +17,7 @@ import { EvolutionInstanceClient } from '../whatsapp/evolution-instance.client.j
 import { DrizzleEvolutionTenantInstanceRepository } from '../whatsapp/evolution-tenant-instance.repository.js';
 import { EvolutionTenantInstanceService } from '../whatsapp/evolution-tenant-instance.service.js';
 import { InMemoryEvolutionTenantInstanceRepository } from '../whatsapp/in-memory-evolution-tenant-instance.repository.js';
+import { inMemoryWhatsAppNumbers } from '../whatsapp/whatsapp-number-claims.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -32,7 +33,7 @@ export async function registerPublicWhatsAppRoutes(app: FastifyInstance, config:
   const evolutionApiKey = config.get('EVOLUTION_API_KEY');
   const instanceNamespaceSecret = evolutionApiKey ?? webhookSecret;
   const repository = config.get('NODE_ENV') === 'test'
-    ? new InMemoryEvolutionTenantInstanceRepository()
+    ? new InMemoryEvolutionTenantInstanceRepository(inMemoryWhatsAppNumbers(app.database))
     : new DrizzleEvolutionTenantInstanceRepository(app.database);
   app.decorate('evolutionTenantInstances', new EvolutionTenantInstanceService(
     repository,

@@ -39,6 +39,8 @@ export type CustomerPanel = {
   timeline: Pick<ConversationTimeline, 'links' | 'events'>;
   /** Pode confirmar, recusar ou trocar o cadastro do contato. */
   canEditContact: boolean;
+  /** Pode escolher, trocar ou tirar a oportunidade desta conversa. */
+  canChooseOpportunity: boolean;
   actions: Record<ActionName, PanelAction>;
 };
 
@@ -91,6 +93,7 @@ export class CustomerPanelService<Tx> {
       return [action, { allowed: true, key: actionKey(keySecret, scope, conversation.id, action, allLinks) }];
     })) as Record<ActionName, PanelAction>;
     const record = conversation.assigneeActorId ? { ownerId: conversation.assigneeActorId } : {};
+    const canEditConversation = decideAccess(who.actorId, who.access, { resource: 'inbox', action: 'edit', record }).allowed;
     return {
       conversationId: conversation.id,
       contact: contactView,
@@ -100,7 +103,8 @@ export class CustomerPanelService<Tx> {
       chargeable: await this.chargeable(who, reach.charges, partyId),
       invoices: await this.invoices(ctx, reach.invoicesOwnOnly, listed, linkedIds('nota')),
       timeline: { links: timeline.links, events: hidden ? timeline.events.filter((event) => !event.action.startsWith('contact.')) : timeline.events },
-      canEditContact: contact !== undefined && !hidden && seesParties(who) && decideAccess(who.actorId, who.access, { resource: 'inbox', action: 'edit', record }).allowed,
+      canEditContact: contact !== undefined && !hidden && seesParties(who) && canEditConversation,
+      canChooseOpportunity: can(who, 'sales', 'view') && canEditConversation,
       actions,
     };
   }

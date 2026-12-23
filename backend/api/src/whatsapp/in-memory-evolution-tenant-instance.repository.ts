@@ -1,3 +1,5 @@
+import { InMemoryWhatsAppNumbers } from './whatsapp-number-claims.js';
+
 import type {
   EvolutionTenantInstance,
   EvolutionTenantInstanceRepository,
@@ -7,6 +9,8 @@ import type {
 export class InMemoryEvolutionTenantInstanceRepository implements EvolutionTenantInstanceRepository {
   readonly instances: EvolutionTenantInstance[] = [];
   readonly routes = new Map<string, { instance: EvolutionTenantInstance; active: boolean }>();
+
+  constructor(private readonly numbers = new InMemoryWhatsAppNumbers()) {}
 
   async find(scope: EvolutionTenantScope): Promise<EvolutionTenantInstance | undefined> {
     return this.instances.find((item) => (
@@ -37,5 +41,14 @@ export class InMemoryEvolutionTenantInstanceRepository implements EvolutionTenan
 
   async ensureRoute(instance: EvolutionTenantInstance, active: boolean): Promise<void> {
     this.routes.set(instance.instanceName, { instance, active });
+    if (!active) this.numbers.release(instance, 'evolution');
+  }
+
+  async claimNumber(scope: EvolutionTenantScope, phone: string): Promise<void> {
+    this.numbers.claim(scope, 'evolution', phone);
+  }
+
+  async hasNumber(scope: EvolutionTenantScope): Promise<boolean> {
+    return this.numbers.has(scope, 'evolution');
   }
 }

@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { errorResponse, successResponse } from '../core/responses.js';
 import { marketplaceRuntimeFromConfig } from '../marketplaces/orders/order-sync.job.js';
 import { MarketplaceError } from '../marketplaces/marketplace.port.js';
+import { documentBody } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { MarketplaceNotificationSignal, MarketplaceProvider } from '../marketplaces/marketplace.port.js';
@@ -37,6 +38,8 @@ const schema = {
   tags: ['webhooks'], summary: 'Aviso de pedido de uma loja (Mercado Livre, Nuvemshop, Shopify e outras)',
   description: 'Público. Só diz qual pedido consultar; valor e situação vêm da consulta autenticada. Assinatura inválida → 401 sem gravar. Loja desconhecida → 404.',
   params: { type: 'object', properties: { storeId: { type: 'string', description: 'Identificador da loja no DZ23' } } },
+  // O formato é o de cada loja: a assinatura é conferida sobre os bytes recebidos.
+  ...documentBody(z.looseObject({}).describe('O aviso como a loja manda (até 256 KB). A assinatura é conferida sobre os bytes recebidos.')),
 } as const;
 
 function defaults(app: FastifyInstance): MarketplaceWebhookDependencies {

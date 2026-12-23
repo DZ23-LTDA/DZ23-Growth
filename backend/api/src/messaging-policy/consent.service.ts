@@ -4,7 +4,7 @@ import { MessagingError, decideSend, serviceWindow } from './policy.js';
 import { isOptOutMessage } from './opt-out-words.js';
 import { assertTemplateParams } from './templates.service.js';
 
-import type { ConsentAction, ConsentEvent, ConsentOrigin, ConsentState, ConsentSubject, MessagingConsentRepository, MessagingScope, RecordedPurpose } from './consent.repository.js';
+import type { ConsentAction, ConsentEvent, ConsentKeys, ConsentOrigin, ConsentState, ConsentSubject, DunningTarget, MessagingConsentBatchRepository, MessagingConsentRepository, MessagingScope, RecordedPurpose } from './consent.repository.js';
 import type { ConsentPurpose, ConsentSnapshot, MessagingCategory, MessagingChannel, SendDecision, SendInitiative, SendKind } from './policy.js';
 import type { MessagingTemplatesRepository } from './templates.repository.js';
 
@@ -46,7 +46,7 @@ const EVENTS_LIMIT = 100;
  *   2. chave ligada à pessoa revogada → bloqueia, salvo se a própria pessoa consentiu DEPOIS;
  *   3. permissão só das chaves que podem conceder.
  */
-export function consentStatus(subject: ConsentSubject, states: readonly ConsentState[], purpose: ConsentPurpose): ConsentSnapshot {
+export function consentStatus(subject: ConsentKeys, states: readonly ConsentState[], purpose: ConsentPurpose): ConsentSnapshot {
   const latest = new Map<string, ConsentState>();
   for (const state of states) {
     if (state.purpose !== 'todas' && state.purpose !== purpose) continue;
@@ -188,6 +188,12 @@ export class MessagingPolicyService<Tx> {
 export type DunningWhatsappSkip = 'cliente_optou_por_nao_receber' | 'whatsapp_sem_consentimento' | 'whatsapp_sem_modelo_aprovado' | 'sem_contato';
 export type DunningWhatsappMessage = { partyId: string; phone: string; template: { name: string; language: string; params: readonly string[] } };
 
+function dunningSkip(decision: SendDecision): DunningWhatsappSkip | null {
+  if (decision.allowed) return null;
+  if (decision.code === 'MESSAGING_OPTED_OUT') return 'cliente_optou_por_nao_receber';
+  return decision.code === 'MESSAGING_CONSENT_REQUIRED' ? 'whatsapp_sem_consentimento' : 'whatsapp_sem_modelo_aprovado';
+}
+
 /** A mesma decisão, na língua da régua de cobrança. `null` = pode enviar. Falha do banco sobe: a régua não envia e tenta depois. */
 export function dunningWhatsappPolicy<Tx>(policy: MessagingPolicyService<Tx>) {
   return async (tx: Tx, scope: MessagingScope, message: DunningWhatsappMessage): Promise<DunningWhatsappSkip | null> => {
@@ -195,13 +201,42 @@ export function dunningWhatsappPolicy<Tx>(policy: MessagingPolicyService<Tx>) {
       const decision = await policy.canSend(tx, scope, {
         to: { partyId: message.partyId, phone: message.phone }, channel: 'meta_whatsapp', kind: 'modelo', initiative: 'empresa', category: 'utilidade', template: message.template,
       });
-      if (decision.allowed) return null;
-      if (decision.code === 'MESSAGING_OPTED_OUT') return 'cliente_optou_por_nao_receber';
-      return decision.code === 'MESSAGING_CONSENT_REQUIRED' ? 'whatsapp_sem_consentimento' : 'whatsapp_sem_modelo_aprovado';
+      return dunningSkip(decision);
     } catch (error) {
       if (error instanceof MessagingError && error.code === 'MESSAGING_TEMPLATE_PARAMS_INVALID') return 'whatsapp_sem_modelo_aprovado';
       if (error instanceof MessagingError && error.code === 'MESSAGING_CONTACT_NOT_FOUND') return 'sem_contato';
       throw error;
     }
+  };
+}
+
+/** Clientes por lote: limita o tamanho de cada consulta e da memória, sem voltar a uma consulta por cliente. */
+const DUNNING_BATCH = 1_000;
+
+/**
+ * PONTOS-W2: a resposta da régua para muitos clientes de uma vez, para CONTAR, nunca para enviar. A pessoa, as chaves e a decisão são as
+ * mesmas de um cliente só; muda a leitura, que é agrupada. O modelo não é conferido: quem tem autorização volta como
+ * `whatsapp_sem_modelo_aprovado`, igual a perguntar com um modelo que não existe.
+ */
+export function dunningWhatsappPolicyMany<Tx>(repository: MessagingConsentBatchRepository<Tx>) {
+  return async (tx: Tx, scope: MessagingScope, targets: readonly DunningTarget[]): Promise<Map<string, DunningWhatsappSkip | null>> => {
+    const answers = new Map<string, DunningWhatsappSkip | null>();
+    if (targets.length === 0) return answers;
+    const optedOut = await repository.dunningOptOuts(tx, scope);
+    for (let start = 0; start < targets.length; start += DUNNING_BATCH) {
+      const subjects = await repository.partySubjects(tx, scope, targets.slice(start, start + DUNNING_BATCH));
+      const hashes = new Set([...subjects.values()].flatMap((subject) => [...subject.own, ...subject.related]));
+      const states = new Map<string, ConsentState[]>();
+      for (const state of await repository.states(tx, scope, [...hashes])) states.set(state.subjectHash, [...(states.get(state.subjectHash) ?? []), state]);
+      for (const [partyId, subject] of subjects) {
+        const own = [...subject.own, ...subject.related].flatMap((hash) => states.get(hash) ?? []);
+        answers.set(partyId, dunningSkip(decideSend({
+          // Modelo iniciado pela empresa não depende da janela de 24 horas: a hora e a última mensagem não entram na resposta.
+          now: new Date(0), lastInboundAt: null, channel: 'meta_whatsapp', kind: 'modelo', initiative: 'empresa', category: 'utilidade', template: null,
+          consent: { utilidade: consentStatus(subject, own, 'utilidade'), marketing: consentStatus(subject, own, 'marketing') }, dunningOptOut: optedOut(subject),
+        })));
+      }
+    }
+    return answers;
   };
 }

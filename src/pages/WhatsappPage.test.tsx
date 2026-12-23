@@ -10,6 +10,7 @@ const activateEvolutionSofia = vi.fn();
 const activateMetaSofia = vi.fn();
 const setPreferredChannel = vi.fn();
 const connectEvolution = vi.fn();
+const getEvolutionConnectionState = vi.fn();
 const deleteMetaConnection = vi.fn();
 const deleteEvolutionInstance = vi.fn();
 
@@ -51,7 +52,7 @@ vi.mock("@/services/whatsapp-runtime-api-client", () => ({
     setChannelPreference: (...args: unknown[]) => setChannelPreference(...args),
     activateEvolutionSofia: (...args: unknown[]) => activateEvolutionSofia(...args),
     activateMetaSofia: (...args: unknown[]) => activateMetaSofia(...args),
-    getEvolutionConnectionState: vi.fn(),
+    getEvolutionConnectionState: (...args: unknown[]) => getEvolutionConnectionState(...args),
     connectEvolution: (...args: unknown[]) => connectEvolution(...args),
     disconnectEvolution: vi.fn(),
     deleteMetaConnection: (...args: unknown[]) => deleteMetaConnection(...args),
@@ -61,6 +62,7 @@ vi.mock("@/services/whatsapp-runtime-api-client", () => ({
 
 vi.mock("@/services/whatsapp", () => ({ sendTestMessage: vi.fn() }));
 import { sendTestMessage } from "@/services/whatsapp";
+import { ApiError } from "@/lib/api";
 import { WhatsappPage } from "./WhatsappPage";
 
 function runtimeStatus(evolutionRouteActive = false) {
@@ -114,7 +116,7 @@ describe("WhatsappPage backend-backed controls", () => {
     vi.mocked(sendTestMessage).mockResolvedValue({ ok: tone === "success", provider: "meta_whatsapp", status: "queued", reasonCode: "CODIGO_INTERNO", at: "", notice: { tone, text } });
     const user = userEvent.setup();
     render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
-    await screen.findByText(/linha pareada/i);
+    await screen.findByText(/· número \+/u);
     await user.click(document.querySelector<HTMLElement>('[aria-haspopup="menu"]')!);
     await user.click(await screen.findByRole("menuitem", { name: "Enviar teste" }));
     const dialog = await screen.findByRole("dialog", { name: "Enviar mensagem de teste" });
@@ -125,11 +127,22 @@ describe("WhatsappPage backend-backed controls", () => {
     expect(screen.queryByText(/CODIGO_INTERNO/)).not.toBeInTheDocument();
   });
 
+  it("PONTOS-W2: o número lido no QR Code já está em outra conexão: a janela diz, em vez de esperar para sempre", async () => {
+    getChannelPreference.mockResolvedValue({ provider: "evolution", options: [{ provider: "evolution", connected: false, label: "Evolution API" }] });
+    getStatus.mockResolvedValue({ ...runtimeStatus(false), evolution: { ...runtimeStatus(false).evolution, connection: { state: "close", connected: false, checked: true } } });
+    getEvolutionConnectionState.mockRejectedValue(new ApiError({ code: "conflict", message: "Este número já está ligado em outra conexão do DZ23. Desligue-o lá antes de usar aqui.", httpStatus: 409, details: { serverCode: "WHATSAPP_NUMBER_IN_USE" } }));
+    const user = userEvent.setup();
+    render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
+    await user.click(await screen.findByRole("button", { name: "Conectar por QR Code" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(/já está ligado em outra conexão do DZ23/u, undefined, { timeout: 6_000 })).toBeInTheDocument();
+  }, 10_000);
+
   it("fechar o teste pelo Cancelar não deixa o resultado velho para a próxima vez (FIX-F7-W2)", async () => {
     vi.mocked(sendTestMessage).mockResolvedValue({ ok: false, provider: "meta_whatsapp", status: "failed", at: "", notice: { tone: "error", text: "Resultado antigo SINTETICO" } } as Awaited<ReturnType<typeof sendTestMessage>>);
     const user = userEvent.setup();
     render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
-    await screen.findByText(/linha pareada/i);
+    await screen.findByText(/· número \+/u);
     const open = async () => {
       await user.click(document.querySelector<HTMLElement>('[aria-haspopup="menu"]')!);
       await user.click(await screen.findByRole("menuitem", { name: "Enviar teste" }));
@@ -149,7 +162,7 @@ describe("WhatsappPage backend-backed controls", () => {
   it("shows the real Evolution destination number returned by the provider", async () => {
     render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
 
-    expect(await screen.findByText(/linha pareada \+595975805599/i)).toBeVisible();
+    expect(await screen.findByText(/· número \+595975805599/i)).toBeVisible();
   });
 
   it("keeps channel setup here and sends the operator to the unified Atendimento inbox", async () => {
@@ -167,7 +180,7 @@ describe("WhatsappPage backend-backed controls", () => {
     render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
 
     await waitFor(() => expect(getChannelPreference).toHaveBeenCalled());
-    const evolution = screen.getByRole("radio", { name: /Evolution API \(QR Code\)/ });
+    const evolution = screen.getByRole("radio", { name: /WhatsApp por QR Code/ });
     await user.click(evolution);
 
     await waitFor(() => expect(setChannelPreference).toHaveBeenCalledWith("evolution"));
@@ -191,7 +204,7 @@ describe("WhatsappPage backend-backed controls", () => {
     render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
 
     const connect = await screen.findByRole("button", { name: "Conectar e gerar QR Code" });
-    expect(screen.getAllByText("Evolution API (QR Code)").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("WhatsApp por QR Code").length).toBeGreaterThan(0);
     await user.click(connect);
 
     await waitFor(() => expect(connectEvolution).toHaveBeenCalledTimes(1));
@@ -204,7 +217,7 @@ describe("WhatsappPage backend-backed controls", () => {
     render(<MemoryRouter><WhatsappPage /></MemoryRouter>);
 
     await user.click(await screen.findByRole("button", { name: "Trocar WhatsApp" }));
-    expect(screen.getByRole("heading", { name: "Trocar o WhatsApp da Evolution?" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Trocar o WhatsApp conectado por QR Code?" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Remover e gerar novo QR Code" }));
 
     await waitFor(() => expect(deleteEvolutionInstance).toHaveBeenCalledTimes(1));
@@ -325,7 +338,7 @@ describe("WhatsappPage backend-backed controls", () => {
 
     expect(await screen.findByRole("button", { name: "Selecionado" })).toBeDisabled();
     expect(screen.getByRole("radio", { name: /WhatsApp oficial \(Meta\)/ })).toBeEnabled();
-    expect(screen.getByText(/codigo de registro expirado \(envio conectado\)/i)).toBeVisible();
+    expect(screen.getByText(/verificação vencida \(o envio continua\)/u)).toBeVisible();
     expect(screen.getAllByText("WhatsApp oficial (Meta)").length).toBeGreaterThan(0);
   });
 });

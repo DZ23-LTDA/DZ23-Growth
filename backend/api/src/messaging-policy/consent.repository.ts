@@ -77,6 +77,17 @@ export interface MessagingConsentRepository<Tx> {
   message(tx: Tx, scope: MessagingScope, messageId: string): Promise<InboundMessageRow | null>;
 }
 
+/** As chaves de uma pessoa: é só disto que a situação da autorização sai. */
+export type ConsentKeys = Pick<ConsentSubject, 'own' | 'related' | 'grants'>;
+export type DunningTarget = { partyId: string; phone: string };
+/** Muitos clientes de uma vez (PONTOS-W2): a mesma leitura de `partySubject`, com um número fixo de consultas por lote. */
+export interface MessagingConsentBatchRepository<Tx> {
+  partySubjects(tx: Tx, scope: MessagingScope, targets: readonly DunningTarget[]): Promise<Map<string, ConsentKeys & Pick<ConsentSubject, 'partyId' | 'phones'>>>;
+  states(tx: Tx, scope: MessagingScope, hashes: readonly string[]): Promise<ConsentState[]>;
+  /** Quem saiu da régua, lido uma vez: responde por qualquer pessoa da empresa como `dunningOptOut`. */
+  dunningOptOuts(tx: Tx, scope: MessagingScope): Promise<(subject: Pick<ConsentSubject, 'partyId' | 'phones'>) => boolean>;
+}
+
 /* ------------------------------------------------------------------------------------------------
  * Chaves da pessoa
  * ---------------------------------------------------------------------------------------------- */
@@ -139,6 +150,14 @@ export function buildSubject(scope: MessagingScope, raw: RawSubject): ConsentSub
 }
 
 const unique = <T>(values: T[]): T[] => [...new Set(values)];
+function groupBy<T>(values: readonly T[], keyOf: (value: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const value of values) {
+    const group = groups.get(keyOf(value));
+    if (group) group.push(value); else groups.set(keyOf(value), [value]);
+  }
+  return groups;
+}
 
 /** As formas em que o mesmo telefone pode estar gravado. */
 export function storedPhoneForms(phone: string): string[] {
@@ -169,7 +188,7 @@ function toEvent(row: EventRow): ConsentEvent {
 /** Milissegundo do Postgres: o JavaScript não guarda microssegundo, e o limite de 24 h é comparado aqui. */
 const CLOCK = sql`date_trunc('milliseconds', clock_timestamp())`;
 
-export class DrizzleMessagingConsentRepository implements MessagingConsentRepository<DatabaseTransaction> {
+export class DrizzleMessagingConsentRepository implements MessagingConsentRepository<DatabaseTransaction>, MessagingConsentBatchRepository<DatabaseTransaction> {
   async now(tx: DatabaseTransaction): Promise<Date> {
     return date((await tx.execute(sql`SELECT ${CLOCK} AS at`)).rows[0]!.at as Date | string);
   }
@@ -251,6 +270,66 @@ export class DrizzleMessagingConsentRepository implements MessagingConsentReposi
        LIMIT ${MAX_SUBJECT_CONTACTS + 1}`)).rows as Array<{ id: string; party_id: string | null }>;
   }
 
+  /**
+   * As chaves de muitos clientes, com cinco consultas para o lote inteiro. Quem monta as chaves é o mesmo `buildSubject` de um cliente
+   * só. Quem atende e o dono do cadastro ficam de fora: não entram na decisão.
+   */
+  async partySubjects(tx: DatabaseTransaction, scope: MessagingScope, targets: readonly DunningTarget[]): Promise<Map<string, ConsentSubject>> {
+    const people = targets.map((target) => ({ partyId: target.partyId, phone: partyPhone(target.phone) }));
+    const phones = unique(people.map((person) => person.phone).filter((phone) => phone !== null));
+    const forms = phones.flatMap((phone) => storedPhoneForms(phone).map((form) => ({ phone, form })));
+    const holders = groupBy(await this.phoneHolders(tx, scope, forms), (row) => row.phone);
+    const linked = groupBy((await tx.execute(sql`
+      SELECT c.id, c.party_id FROM public.inbox_contacts AS c WHERE ${inScope(scope, 'c')} AND c.merged_into_id IS NULL
+         AND c.party_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(people.map((person) => person.partyId))}::jsonb)::uuid)`)).rows as Array<{ id: string; party_id: string }>, (row) => row.party_id);
+    const families = groupBy(await this.families(tx, scope, unique([...holders.values(), ...linked.values()].flat().map((row) => row.id))), (row) => row.root);
+    const siblingIds = unique([...linked.values()].flat().flatMap((row) => (families.get(row.id) ?? []).map((member) => member.id)));
+    const identities = groupBy(siblingIds.length > 0 ? (await tx.execute(sql`
+      SELECT i.contact_id, i.kind, i.value FROM public.inbox_contact_identities AS i WHERE ${inScope(scope, 'i')} AND i.replaced_at IS NULL
+         AND i.contact_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(siblingIds)}::jsonb)::uuid)`)).rows as Array<RawIdentity & { contact_id: string }> : [], (row) => row.contact_id);
+
+    return new Map(people.map((person) => {
+      const holding = person.phone ? holders.get(person.phone) ?? [] : [];
+      const membersOf = (rows: ReadonlyArray<{ id: string }>) => rows.flatMap((row) => families.get(row.id) ?? []);
+      const family = membersOf(holding.filter((row) => row.party_id === person.partyId));
+      const mine = new Set(family.map((row) => row.id));
+      const siblings = membersOf((linked.get(person.partyId) ?? []).filter((row) => !mine.has(row.id)));
+      return [person.partyId, buildSubject(scope, {
+        contactId: null, partyId: person.partyId, contactIds: [...mine], livingIds: family.filter((row) => row.merged_into_id === null).map((row) => row.id),
+        identities: person.phone ? [{ kind: 'telefone', value: person.phone }] : [], holders: membersOf(holding.filter((row) => !mine.has(row.id))).map((row) => row.id), assignees: [], ownerId: null,
+        siblings: {
+          contactIds: siblings.map((row) => row.id),
+          identities: [...siblings.flatMap((row) => identities.get(row.id) ?? []),
+            ...siblings.filter((row) => row.merged_into_id === null).flatMap((row) => derivedIdentities(row.channel, row.external_id, row.phone))],
+        },
+      })];
+    }));
+  }
+
+  /** Os contatos vivos que têm cada telefone, em qualquer das formas gravadas: a mesma regra de `holders`. */
+  private async phoneHolders(tx: DatabaseTransaction, scope: MessagingScope, forms: ReadonlyArray<{ phone: string; form: string }>): Promise<Array<{ phone: string; id: string; party_id: string | null }>> {
+    if (forms.length === 0) return [];
+    const addresses = forms.flatMap((row) => [row, { phone: row.phone, form: `+${row.form}` }]);
+    return (await tx.execute(sql`
+      SELECT f.phone, c.id, c.party_id FROM jsonb_to_recordset(${JSON.stringify(forms)}::jsonb) AS f(phone text, form text)
+        JOIN public.inbox_contact_identities AS i ON ${inScope(scope, 'i')} AND i.replaced_at IS NULL AND i.kind = 'telefone' AND i.value = f.form
+        JOIN public.inbox_contacts AS c ON ${inScope(scope, 'c')} AND c.id = i.contact_id AND c.merged_into_id IS NULL
+      UNION
+      SELECT f.phone, c.id, c.party_id FROM jsonb_to_recordset(${JSON.stringify(addresses)}::jsonb) AS f(phone text, form text)
+        JOIN public.inbox_contacts AS c ON ${inScope(scope, 'c')} AND c.merged_into_id IS NULL AND c.channel <> 'web_chat' AND c.external_id = f.form`)).rows as Array<{ phone: string; id: string; party_id: string | null }>;
+  }
+
+  /** Como `family`, dizendo de quem é cada contato. */
+  private async families(tx: DatabaseTransaction, scope: MessagingScope, roots: string[]): Promise<Array<ContactRow & { root: string }>> {
+    if (roots.length === 0) return [];
+    return (await tx.execute(sql`
+      WITH RECURSIVE tree AS (
+        SELECT c.id AS root, c.id, 1 AS depth FROM public.inbox_contacts AS c WHERE ${inScope(scope, 'c')} AND c.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(roots)}::jsonb)::uuid)
+        UNION
+        SELECT tree.root, c.id, tree.depth + 1 FROM tree JOIN public.inbox_contacts AS c ON ${inScope(scope, 'c')} AND c.merged_into_id = tree.id WHERE tree.depth < 20
+      ) SELECT DISTINCT tree.root, c.id, c.channel, c.external_id, c.phone, c.party_id, c.merged_into_id FROM tree JOIN public.inbox_contacts AS c ON ${inScope(scope, 'c')} AND c.id = tree.id`)).rows as Array<ContactRow & { root: string }>;
+  }
+
   async lock(tx: DatabaseTransaction, scope: MessagingScope, hashes: readonly string[]): Promise<void> {
     for (const hash of [...new Set(hashes)].sort()) {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`messaging-consent:${scope.tenantId}:${scope.companyId}:${hash}`}, 0))`);
@@ -318,6 +397,18 @@ export class DrizzleMessagingConsentRepository implements MessagingConsentReposi
            SELECT 1 FROM unnest(ARRAY[p.mobile, p.phone] || ARRAY(SELECT c.phone FROM public.party_contacts AS c WHERE c.tenant_id = p.tenant_id AND c.company_id = p.company_id
              AND c.party_id = p.id AND c.deleted_at IS NULL)) AS known(phone) WHERE right(regexp_replace(known.phone, '[^0-9]', '', 'g'), 8) IN ${list(tails)}))`)).rows as Array<{ id: string; phones: string[] }>;
     return rows.some((row) => row.id === subject.partyId || row.phones.some((phone) => subject.phones.includes(partyPhone(phone) ?? '')));
+  }
+
+  async dunningOptOuts(tx: DatabaseTransaction, scope: MessagingScope): Promise<(subject: Pick<ConsentSubject, 'partyId' | 'phones'>) => boolean> {
+    const rows = (await tx.execute(sql`
+      SELECT p.id, ARRAY_REMOVE(ARRAY[p.mobile, p.phone] || ARRAY(SELECT c.phone FROM public.party_contacts AS c WHERE c.tenant_id = p.tenant_id AND c.company_id = p.company_id
+               AND c.party_id = p.id AND c.deleted_at IS NULL), NULL) AS phones
+        FROM public.fin_party_dunning_prefs AS pr
+        JOIN public.parties AS p ON p.tenant_id = pr.tenant_id AND p.company_id = pr.company_id AND p.id = pr.party_id
+       WHERE ${inScope(scope, 'pr')} AND (pr.opted_out OR (pr.channels IS NOT NULL AND NOT ('whatsapp' = ANY (pr.channels))))`)).rows as Array<{ id: string; phones: string[] }>;
+    const people = new Set(rows.map((row) => row.id));
+    const phones = new Set(rows.flatMap((row) => row.phones.map(partyPhone)));
+    return (subject) => (subject.partyId !== null && people.has(subject.partyId)) || subject.phones.some((phone) => phones.has(phone));
   }
 
   async message(tx: DatabaseTransaction, scope: MessagingScope, messageId: string): Promise<InboundMessageRow | null> {

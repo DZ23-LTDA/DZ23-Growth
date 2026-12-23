@@ -247,6 +247,8 @@ async function resolveCompanyChannel(app: FastifyInstance, scope: WhatsAppRouteS
   // process-wide setting and could point at another tenant's instance or the DZ23 test account.
   const owned = await app.evolutionTenantInstances.observeState(scope).catch(() => undefined);
   if (!owned?.connected) return undefined;
+  // PONTOS-W2: instância cujo número já é da Meta ou de outra empresa não envia.
+  await app.evolutionTenantInstances.confirmNumber(scope);
   if (requestedKey && requestedKey !== owned.instance.instanceName) {
     throw new WhatsAppRouteError('WHATSAPP_EVOLUTION_CHANNEL_FORBIDDEN', 'Evolution channel is outside the authenticated company.', 403);
   }

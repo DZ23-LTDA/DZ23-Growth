@@ -181,8 +181,9 @@ function validateOperationContracts(
 
       if ('requestBody' in operation) {
         const requestBody = asRecord(operation.requestBody);
-        const mediaSchema = asRecord(asRecord(asRecord(requestBody.content)['application/json']).schema);
-        if (Object.keys(mediaSchema).length === 0) {
+        // Formulário (OAuth) também é corpo: o que não pode é tipo de conteúdo sem schema.
+        const media = Object.values(asRecord(requestBody.content));
+        if (media.length === 0 || media.some((item) => Object.keys(asRecord(asRecord(item).schema)).length === 0)) {
           issues.push(`OPENAPI_OPERATION_REQUEST_SCHEMA_MISSING:${method.toUpperCase()}:${path}`);
         }
       }

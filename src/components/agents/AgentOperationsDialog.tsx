@@ -13,9 +13,12 @@ import { listOpportunityOptions, type OpportunityOption } from "@/features/crm/l
 import { automationRulesService, type AutomationRule } from "@/services/automation-rules.service";
 import { useTenant } from "@/hooks/useTenant";
 import { useAccess } from "@/features/access/useAccess";
+import { personLabel } from "@/components/inbox/inbox-labels";
+import { useAuthStore } from "@/stores/authStore";
 import type { Agent } from "@/types/entities";
 
 import { createAgentToolIdempotencyKey } from "./agent-idempotency";
+import { automationStatusLabel, operationStatusLabel } from "./agent-labels";
 
 type Props = { agent: Agent | null; onClose(): void };
 
@@ -30,6 +33,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
   // F2-I4: oportunidades do funil novo, só para quem vê vendas.
   const canSales = can("sales", "view");
   const { tenant } = useTenant();
+  const currentUserId = useAuthStore((state) => state.user?.id);
   const [tools, setTools] = useState<AgentToolDefinition[]>([]);
   const [operations, setOperations] = useState<AgentToolOperation[]>([]);
   const [selected, setSelected] = useState("tasks.create");
@@ -166,7 +170,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
             <div><Label htmlFor="agent-draft-content">Conteúdo</Label><Textarea id="agent-draft-content" className="min-h-32" value={draftContent} maxLength={100000} onChange={(event) => setDraftContent(event.target.value)} /></div>
             <p className="text-xs text-muted-foreground">O resultado será um rascunho interno; envio e assinatura permanecem em etapas separadas.</p>
           </> : <>
-            <div><Label>Automação instalada</Label><Select value={automationId} onValueChange={setAutomationId}><SelectTrigger><SelectValue placeholder="Selecione uma automação" /></SelectTrigger><SelectContent>{automationOptions.map((automation) => <SelectItem key={automation.id} value={automation.id}>{automation.name} · {automation.status}</SelectItem>)}</SelectContent></Select></div>
+            <div><Label>Automação instalada</Label><Select value={automationId} onValueChange={setAutomationId}><SelectTrigger><SelectValue placeholder="Selecione uma automação" /></SelectTrigger><SelectContent>{automationOptions.map((automation) => <SelectItem key={automation.id} value={automation.id}>{automation.name} · {automationStatusLabel(automation.status)}</SelectItem>)}</SelectContent></Select></div>
             <div className="flex gap-2"><Button type="button" size="sm" variant={automationEnabled ? "default" : "outline"} onClick={() => setAutomationEnabled(true)}>Ativar</Button><Button type="button" size="sm" variant={!automationEnabled ? "destructive" : "outline"} onClick={() => setAutomationEnabled(false)}>Pausar</Button></div>
             <div><Label htmlFor="agent-automation-reason">Motivo</Label><Input id="agent-automation-reason" value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} /></div>
           </>}
@@ -178,8 +182,8 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
           <div className="flex items-center justify-between"><h3 className="font-medium">Aprovações e histórico</h3><Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>Atualizar</Button></div>
           {agentOperations.length === 0 ? <p className="text-sm text-muted-foreground">Nenhuma execução registrada.</p> : agentOperations.map((operation) => (
             <div key={operation.id} className="space-y-2 rounded border p-3">
-              <div className="flex justify-between gap-3"><p className="text-sm font-medium">{operation.explanation}</p><span className="text-xs uppercase text-muted-foreground">{operation.status.replace("_", " ")}</span></div>
-              <p className="text-xs text-muted-foreground">Solicitada por {operation.requestedBy} em {new Date(operation.createdAt).toLocaleString("pt-BR")}{operation.approvedBy ? ` · aprovada por ${operation.approvedBy}` : ""}</p>
+              <div className="flex justify-between gap-3"><p className="text-sm font-medium">{operation.explanation}</p><span className="shrink-0 text-xs text-muted-foreground">{operationStatusLabel(operation.status)}</span></div>
+              <p className="text-xs text-muted-foreground">Solicitada por {personLabel(operation.requestedBy, { currentUserId })} em {new Date(operation.createdAt).toLocaleString("pt-BR")}{operation.approvedBy ? ` · aprovada por ${personLabel(operation.approvedBy, { currentUserId })}` : ""}</p>
               <div className="flex gap-2">
                 {operation.status === "pending_approval" && <Button size="sm" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "approve"), "Ação aprovada e processada.")}>Aprovar</Button>}
                 {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button size="sm" variant="outline" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "cancel"), "Execução cancelada.")}>Cancelar</Button>}
@@ -190,7 +194,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
         </section>
 
         <section className="flex items-center justify-between gap-4 rounded-md border border-destructive/30 p-4">
-          <div><h3 className="font-medium">Kill switch da empresa</h3><p className="text-xs text-muted-foreground">Interrompe imediatamente todas as ferramentas em andamento, sem deploy ou reinício.</p></div>
+          <div><h3 className="font-medium">Parada geral da Sofia</h3><p className="text-xs text-muted-foreground">Interrompe imediatamente todas as ferramentas em andamento nesta empresa.</p></div>
           <div className="flex gap-2"><Button size="sm" variant="destructive" disabled={busy || !canConfigure} onClick={() => void act(() => agentExecutionService.setKillSwitch(true, "Interrupção manual pela interface operacional"), "Execuções interrompidas.")}>Desligar tudo</Button><Button size="sm" variant="outline" disabled={busy || !canConfigure} onClick={() => void act(() => agentExecutionService.setKillSwitch(false, "Reativação manual pela interface operacional"), "Execuções reativadas.")}>Reativar</Button></div>
         </section>
 

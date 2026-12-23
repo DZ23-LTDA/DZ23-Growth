@@ -324,6 +324,43 @@ describe('vínculos da conversa', () => {
     await expect(link(service, own, conversation.id, sale)).resolves.toMatchObject({ kind: 'venda' });
   });
 
+  it('PONTOS-W2: escolher a oportunidade troca a anterior; repetir não grava de novo; tirar guarda a linha e a trilha', async () => {
+    const { store, service, opened, target } = setup();
+    const { conversation } = await opened();
+    const [first, second, sale] = [target('oportunidade'), target('oportunidade'), target('venda')];
+    await service.linkConversation(ctx(), { conversationId: conversation.id, kind: 'venda', targetId: sale.id, idempotencyKey: 'venda-da-conversa' });
+    const active = () => store.storedLinks.filter((link) => !link.unlinkedAt).map((link) => link.targetId);
+    const choose = (opportunityId: string | null, who = ctx()) => service.chooseOpportunity(who, { conversationId: conversation.id, opportunityId });
+    expect(await choose(first.id)).toEqual({ opportunityId: first.id });
+    expect(await choose(first.id, ctx({ actorId: 'u2' }))).toEqual({ opportunityId: first.id });
+    expect(active()).toEqual([sale.id, first.id]);
+    await choose(second.id);
+    expect(active()).toEqual([sale.id, second.id]);
+    expect(await choose(null)).toEqual({ opportunityId: null });
+    await choose(null);
+    expect(active()).toEqual([sale.id]);
+    // Escolher de novo uma que já foi tirada abre outro vínculo.
+    await choose(first.id);
+    expect(active()).toEqual([sale.id, first.id]);
+    expect(store.trail.filter((row) => row.metadata.kind === 'oportunidade').map((row) => row.action)).toEqual(
+      ['conversation.link_created', 'conversation.link_removed', 'conversation.link_created', 'conversation.link_removed', 'conversation.link_created']);
+  });
+
+  it('PONTOS-W2: oportunidade de colega ou de outra empresa → 404 e nada muda; a de colega já ligada não é tirada nem anunciada', async () => {
+    const { store, service, opened, target } = setup();
+    const { conversation } = await opened();
+    const [mine, colleague, foreign] = [target('oportunidade'), target('oportunidade', { ownerId: 'u2' }), target('oportunidade', { ...B })];
+    const own = ctx({ access: access([['inbox', ['view', 'edit']], ['sales', ['view'], true]]) });
+    await service.chooseOpportunity(ctx(), { conversationId: conversation.id, opportunityId: colleague.id });
+    for (const opportunityId of [colleague.id, foreign.id, conversation.id]) {
+      await expect(service.chooseOpportunity(own, { conversationId: conversation.id, opportunityId })).rejects.toMatchObject({ code: 'INBOX_LINK_TARGET_NOT_FOUND', statusCode: 404 });
+    }
+    await service.chooseOpportunity(own, { conversationId: conversation.id, opportunityId: mine.id });
+    expect(store.storedLinks.filter((link) => !link.unlinkedAt).map((link) => link.targetId)).toEqual([colleague.id, mine.id]);
+    const readOnly = ctx({ access: access([['inbox', ['view']], ['sales', ['view']]]) });
+    await expect(service.chooseOpportunity(readOnly, { conversationId: conversation.id, opportunityId: null })).rejects.toMatchObject({ code: 'ACCESS_ACTION_DENIED' });
+  });
+
   it('chave de idempotência inválida → 400', async () => {
     const { service, target, opened } = setup();
     const { conversation } = await opened();

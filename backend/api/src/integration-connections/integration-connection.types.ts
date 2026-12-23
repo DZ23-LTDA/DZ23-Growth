@@ -170,6 +170,8 @@ export interface IntegrationCredentialSetValidationContext {
 
 export interface IntegrationValidationResult {
   accountLabel?: string;
+  /** Meta: o telefone que ela diz ser do phoneNumberId. */
+  phoneNumber?: string;
 }
 
 export type IntegrationValidator = (

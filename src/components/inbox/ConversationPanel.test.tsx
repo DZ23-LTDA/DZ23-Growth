@@ -5,6 +5,11 @@ import { ConversationPanel } from "./ConversationPanel";
 import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastError: vi.fn() }));
+// PONTOS-W2: os nomes vêm da lista de pessoas da empresa no servidor (GET /api/users).
+vi.mock("@/features/audit/useAuditActorNames", () => ({
+  useAuditActorNames: () => ({ members: [{ id: "8a1f0000-0000-4000-8000-000000000002", name: "Carla Dias" }] }),
+}));
+
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: toastSuccess, error: toastError }) }));
 
 vi.mock("@/services/hooks", () => ({ useKnowledgeBase: () => ({ data: [] }) }));
@@ -275,5 +280,21 @@ describe("ConversationPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reenviar mensagem de envio incerto" }));
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("Não foi possível reenviar a mensagem."));
     expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("PONTOS-W2: responsável, autor da nota e etiqueta do sistema aparecem em palavras", () => {
+    const id = "8a1f0000-0000-4000-8000-000000000001";
+    const { container } = render(<ConversationPanel thread={{ ...thread, assignee: id, tags: ["provider:meta_whatsapp", "vip"], slaDueAt: "2020-01-01T00:00:00.000Z" }} />);
+    expect(container).toHaveTextContent("Responsável: Pessoa da equipe");
+    expect(screen.getByText("WhatsApp oficial")).toBeInTheDocument();
+    expect(screen.getByText("#vip")).toBeInTheDocument();
+    expect(screen.getByText("Prazo vencido")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remover etiqueta vip" })).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/8a1f0000|provider:/u);
+  });
+
+  it("PONTOS-W2: responsável que está na equipe aparece pelo nome", () => {
+    const { container } = render(<ConversationPanel thread={{ ...thread, assignee: "8a1f0000-0000-4000-8000-000000000002" }} />);
+    expect(container).toHaveTextContent("Responsável: Carla Dias");
   });
 });

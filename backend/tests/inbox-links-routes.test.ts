@@ -113,7 +113,7 @@ describe('F7-B2: rotas da conversa ao negócio', () => {
   it('o fragmento cobre exatamente as rotas registradas', async () => {
     const { app } = await montar();
     const routes = Object.keys(inboxLinksRouteAccess.routes);
-    expect(routes).toHaveLength(13);
+    expect(routes).toHaveLength(14);
     for (const route of routes) {
       const [method, url] = route.split(' ') as [HttpMethod, string];
       expect(app.hasRoute({ method, url }), route).toBe(true);
@@ -158,7 +158,7 @@ describe('F7-B2: rotas da conversa ao negócio', () => {
   it('conversa de outra empresa → 404 igual ao da inexistente, em toda rota dela', async () => {
     const t = await montar();
     const bodies: Record<string, unknown> = { opportunity: { title: 'X' }, quote: { items: t.items }, sale: { items: t.items }, charge: { installmentId: PARCELA, kind: 'pix' },
-      'invoice-preview': { saleId: CONTACT, type: 'nfe' }, invoice: { saleId: CONTACT, type: 'nfe', previewHash: 'a'.repeat(64) }, confirm: { partyId: t.h.cliente.id }, link: { partyId: t.h.cliente.id } };
+      'invoice-preview': { saleId: CONTACT, type: 'nfe' }, invoice: { saleId: CONTACT, type: 'nfe', previewHash: 'a'.repeat(64) }, confirm: { partyId: t.h.cliente.id }, link: { partyId: t.h.cliente.id }, 'chosen-opportunity': { opportunityId: null } };
     for (const route of Object.keys(inboxLinksRouteAccess.routes).filter((item) => item.includes('conversations/:id'))) {
       const [method, path] = route.split(' ') as [HttpMethod, string];
       const answers = await Promise.all([FOREIGN, CONTACT].map(async (id) => {
@@ -215,6 +215,27 @@ describe('F7-B2: rotas da conversa ao negócio', () => {
     const off = await t.send('atendente-1', 'POST', `${BASE}/${CONVERSATION}/contact/refuse`);
     expect([off.statusCode, data(off).contact.partyLinkStatus]).toEqual([200, 'recusado']);
     expect((await t.panel()).actions.sale).toEqual({ allowed: false, reason: 'confirmar_cadastro' });
+  });
+
+  it('PONTOS-W2: a oportunidade escolhida fica no servidor e o colega a vê no painel; tirar vale para os dois', async () => {
+    const t = await montar();
+    const url = `${BASE}/${CONVERSATION}/chosen-opportunity`;
+    const [first, second] = [data(await t.act('opportunity', { title: 'Plano anual SINTETICO' })).record.id, data(await t.act('opportunity', { title: 'Plano mensal SINTETICO' })).record.id];
+    const shown = async (actor: AccessTestMember) => (await t.panel(actor)).opportunities.items.filter((item: { linked: boolean }) => item.linked).map((item: { id: string }) => item.id);
+    const chosen = await t.send('dono-1', 'PUT', url, { opportunityId: first });
+    expect([chosen.statusCode, data(chosen)]).toEqual([200, { opportunityId: first }]);
+    for (const actor of ['dono-1', 'admin-1'] as const) expect(await shown(actor), actor).toEqual([first]);
+    expect((await t.panel()).canChooseOpportunity).toBe(true);
+    expect((await t.send('admin-1', 'PUT', url, { opportunityId: second })).statusCode).toBe(200);
+    expect(await shown('dono-1')).toEqual([second]);
+    expect((await t.send('dono-1', 'PUT', url, { opportunityId: null })).statusCode).toBe(200);
+    expect(await shown('admin-1')).toEqual([]);
+    for (const body of [{}, { opportunityId: 'x' }, { opportunityId: first, partyId: first }]) expect((await t.send('dono-1', 'PUT', url, body)).statusCode).toBe(400);
+  });
+
+  it('PONTOS-W2: quem só lê o atendimento vê a oportunidade e o painel diz que não pode trocar', async () => {
+    const t = await montar(only(['inbox', ['view']], ['sales', ['view']]));
+    expect((await t.panel('leitura-1')).canChooseOpportunity).toBe(false);
   });
 
   it('quem não vê o cadastro ligado não o desliga', async () => {

@@ -64,6 +64,7 @@ describe('EvolutionTenantInstanceService', () => {
     expect(gateway.webhooks).toHaveLength(1);
 
     gateway.state = 'open';
+    gateway.instances = [{ instanceName: repository.instances[0]!.instanceName, state: 'open', ownerPhoneNumber: '+5511987654321' }];
     const state = await service.state(target);
     expect(state.connected).toBe(true);
     expect(repository.routes.at(-1)).toMatchObject({ active: false, tenantId: target.tenantId, companyId: target.companyId });
@@ -188,6 +189,7 @@ describe('EvolutionTenantInstanceService', () => {
 
     await service.connect(target);
     gateway.state = 'open';
+    gateway.instances = [{ instanceName: repository.instances[0]!.instanceName, state: 'open', ownerPhoneNumber: '+5511987654321' }];
     await service.activate(target);
     await service.disconnect(target);
   });
@@ -252,7 +254,12 @@ class FakeRepository implements EvolutionTenantInstanceRepository {
       active,
       channelKey: instance.instanceName,
     });
+    if (!active) this.numbers.delete(instance.companyId);
   }
+
+  readonly numbers = new Map<string, string>();
+  async claimNumber(target: EvolutionTenantScope, phone: string) { this.numbers.set(target.companyId, phone); }
+  async hasNumber(target: EvolutionTenantScope) { return this.numbers.has(target.companyId); }
 }
 
 class NameCollisionRepository extends FakeRepository {
@@ -320,6 +327,7 @@ class FakeGateway implements EvolutionInstanceGateway {
   }
 
   async listInstances() {
+    this.assertOutsideLock?.();
     this.listInstancesCalls += 1;
     return this.instances.map((item) => ({ ...item }));
   }

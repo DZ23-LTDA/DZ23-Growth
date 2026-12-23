@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 
 import { integrationConnectionAuditEvents, integrationConnections } from './integration-connection.schema.js';
+import { claimWhatsAppNumber, hasWhatsAppNumber, releaseWhatsAppNumber } from '../whatsapp/whatsapp-number-claims.js';
 
 import type { DatabaseService } from '../database/index.js';
 import type { IntegrationConnectionRepository } from './integration-connection.repository.js';
@@ -41,40 +42,50 @@ export class DrizzleIntegrationConnectionRepository implements IntegrationConnec
     return rows.map(fromRow);
   }
 
-  async upsert(record: IntegrationConnectionRecord): Promise<IntegrationConnectionRecord> {
-    const rows = await this.database.withTenantScope({ tenantId: record.tenantId, companyId: record.companyId }, (tx) => tx.insert(integrationConnections).values({
-      id: record.id,
-      tenantId: record.tenantId,
-      companyId: record.companyId,
-      providerId: record.providerId,
-      credentialEnvelope: record.credential,
-      baseUrl: record.baseUrl ?? null,
-      status: record.status,
-      lastTestedAt: record.lastTestedAt,
-      lastErrorCode: record.lastErrorCode ?? null,
-      createdAt: record.createdAt,
-      updatedAt: record.updatedAt,
-    }).onConflictDoUpdate({
-      target: [integrationConnections.tenantId, integrationConnections.companyId, integrationConnections.providerId],
-      set: {
+  async upsert(record: IntegrationConnectionRecord, claim?: { whatsappNumber: string }): Promise<IntegrationConnectionRecord> {
+    const rows = await this.database.withTenantScope({ tenantId: record.tenantId, companyId: record.companyId }, async (tx) => {
+      if (claim) await claimWhatsAppNumber(tx, record, 'meta_whatsapp', claim.whatsappNumber);
+      return tx.insert(integrationConnections).values({
+        id: record.id,
+        tenantId: record.tenantId,
+        companyId: record.companyId,
+        providerId: record.providerId,
         credentialEnvelope: record.credential,
         baseUrl: record.baseUrl ?? null,
         status: record.status,
         lastTestedAt: record.lastTestedAt,
         lastErrorCode: record.lastErrorCode ?? null,
+        createdAt: record.createdAt,
         updatedAt: record.updatedAt,
-      },
-    }).returning());
+      }).onConflictDoUpdate({
+        target: [integrationConnections.tenantId, integrationConnections.companyId, integrationConnections.providerId],
+        set: {
+          credentialEnvelope: record.credential,
+          baseUrl: record.baseUrl ?? null,
+          status: record.status,
+          lastTestedAt: record.lastTestedAt,
+          lastErrorCode: record.lastErrorCode ?? null,
+          updatedAt: record.updatedAt,
+        },
+      }).returning();
+    });
     if (!rows[0]) throw new Error('INTEGRATION_CONNECTION_WRITE_FAILED');
     return fromRow(rows[0]);
   }
 
+  async hasWhatsAppNumber(scope: IntegrationScope): Promise<boolean> {
+    return this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, (tx) => hasWhatsAppNumber(tx, scope, 'meta_whatsapp'));
+  }
+
   async delete(scope: IntegrationScope, providerId: IntegrationProviderId): Promise<boolean> {
-    const rows = await this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, (tx) => tx.delete(integrationConnections).where(and(
-      eq(integrationConnections.tenantId, scope.tenantId),
-      eq(integrationConnections.companyId, scope.companyId),
-      eq(integrationConnections.providerId, providerId),
-    )).returning({ id: integrationConnections.id }));
+    const rows = await this.database.withTenantScope({ tenantId: scope.tenantId, companyId: scope.companyId }, async (tx) => {
+      if (providerId === 'meta_whatsapp') await releaseWhatsAppNumber(tx, scope, 'meta_whatsapp');
+      return tx.delete(integrationConnections).where(and(
+        eq(integrationConnections.tenantId, scope.tenantId),
+        eq(integrationConnections.companyId, scope.companyId),
+        eq(integrationConnections.providerId, providerId),
+      )).returning({ id: integrationConnections.id });
+    });
     return rows.length > 0;
   }
 }

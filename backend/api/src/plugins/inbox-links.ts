@@ -6,6 +6,7 @@
  *   POST /api/inbox/v2/conversations/:id/contact/confirm       { partyId } uma das sugestões        inbox: edit + customers ou suppliers: view
  *   POST /api/inbox/v2/conversations/:id/contact/link          { partyId } qualquer cadastro visível   idem
  *   POST /api/inbox/v2/conversations/:id/contact/refuse        recusa a sugestão ou desliga o cadastro   idem
+ *   PUT  /api/inbox/v2/conversations/:id/chosen-opportunity    { opportunityId } ou { opportunityId: null }   inbox: edit + sales: view
  *   POST /api/inbox/v2/conversations/:id/actions/opportunity   inbox: view + sales: create
  *   POST /api/inbox/v2/conversations/:id/actions/quote|sale    inbox: view + sales: create
  *   POST /api/inbox/v2/conversations/:id/actions/charge        inbox: view + charges: create
@@ -42,6 +43,7 @@ import { salesCostVisible, salesDocumentForViewer } from '../sales/sales-cost-vi
 import { SalesService, postgresSalesLookups, postgresSalesStore, salesDocumentNotFound } from '../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentBody } from './openapi-request-body.js';
 import { chargeVisibility } from './payments-charges.js';
 import { createSalesFiscalService } from './sales-fiscal.js';
 
@@ -84,6 +86,7 @@ const listQuery = z.object({
   queueId: uuid.optional(), priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(), assignee: z.string().trim().min(1).max(200).optional(),
 }).strict();
 const partyBody = z.object({ partyId: uuid }).strict();
+const chosenOpportunityBody = z.object({ opportunityId: uuid.nullable() }).strict();
 const emptyBody = z.object({}).strict().nullish();
 // O servidor põe o cliente (o cadastro ligado), o tipo e a chave: mandar um deles é erro, não é ignorado.
 const saleBody = createSalesDocumentBodySchema.omit({ kind: true, idempotencyKey: true, partyId: true });
@@ -93,7 +96,7 @@ const previewBody = z.object({ saleId: uuid, type: z.enum(['nfe', 'nfce', 'nfse'
 const invoiceBody = previewBody.extend({ previewHash: z.string().regex(/^[0-9a-f]{64}$/u, 'previewHash: 64 caracteres hexadecimais da prévia.') }).strict();
 const responseTimeBody = z.object({ minutes: z.number().int().min(1).max(10_080).nullable() }).strict();
 
-const docs = (summary: string, description: string) => ({ tags: ['Atendimento'], security: [{ bearerAuth: [] }], summary, description });
+const docs = (summary: string, description: string, body?: z.ZodType) => ({ tags: ['Atendimento'], security: [{ bearerAuth: [] }], summary, description, ...(body ? documentBody(body) : {}) });
 const write = { rateLimit: { max: 60, timeWindow: '1 minute' } };
 
 type Session = { scope: InboxScope; actorId: string };
@@ -124,6 +127,7 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
     const keySecret = app.config.get('JWT_SECRET');
     const links = new LinksService(store, now);
     return {
+      links,
       actions: new ConversationActionsService<unknown>({
         store, keySecret, ...now, sales, crm, charges: chargeOptions, installmentParty: dependencies.installmentParty ?? installmentPartyOf(app),
         fiscal: { backend: fiscal.parts.backend, serviceFor: (backend) => createSalesFiscalService(app, { ...fiscal.parts, backend }) },
@@ -136,11 +140,12 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
     };
   }
 
-  const guard = (target: [AccessResource, AccessAction], options: { parties?: boolean; license?: boolean } = {}) => async (request: FastifyRequest): Promise<void> => {
+  const guard = (target: [AccessResource, AccessAction], options: { parties?: boolean; license?: boolean; also?: [AccessResource, AccessAction] } = {}) => async (request: FastifyRequest): Promise<void> => {
     const writing = target[1] !== 'view';
     const { scope } = sessionOf(request, writing ? 'workspace:data:write' : 'workspace:data:read');
     if (target[0] !== 'settings') await requireAccess(request, { resource: 'inbox', action: 'view' });
     await requireAccess(request, { resource: target[0], action: target[1] });
+    if (options.also) await requireAccess(request, { resource: options.also[0], action: options.also[1] });
     if (options.parties) await requireAnyAccess(request, [{ resource: 'customers', action: 'view' }, { resource: 'suppliers', action: 'view' }]);
     if (writing && options.license !== false) await requireValidLicense(app.billing.licenses, scope);
   };
@@ -213,7 +218,7 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
   });
 
   for (const [path, summary] of [['confirm', 'Confirma o cadastro sugerido'], ['link', 'Liga o contato a um cadastro']] as const) {
-    app.post(`/api/inbox/v2/conversations/:id/contact/${path}`, { preValidation: guard(['inbox', 'edit'], { parties: true }), config: write, schema: docs(summary, 'Corpo { partyId }. Negócio já feito não muda de cliente.') }, async (request) => {
+    app.post(`/api/inbox/v2/conversations/:id/contact/${path}`, { preValidation: guard(['inbox', 'edit'], { parties: true }), config: write, schema: docs(summary, 'Corpo { partyId }. Negócio já feito não muda de cliente.', partyBody) }, async (request) => {
       const ctx = await linkContext(request, sessionOf(request, 'workspace:data:write'));
       return successResponse({ contact: await services().actions.setContact(ctx, idOf(request), path, partyBody.parse(request.body).partyId) }, request.id);
     });
@@ -226,10 +231,16 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
     return successResponse({ contact: await services().actions.refuseContact(ctx, idOf(request)) }, request.id);
   });
 
+  app.put('/api/inbox/v2/conversations/:id/chosen-opportunity', { preValidation: guard(['inbox', 'edit'], { also: ['sales', 'view'] }), config: write, schema: docs('Escolhe a oportunidade da conversa',
+    'Corpo { opportunityId }: uma oportunidade que já existe, ou null para tirar. É uma por conversa: escolher troca. O colega vê no painel.', chosenOpportunityBody) }, async (request) => {
+    const ctx = await linkContext(request, sessionOf(request, 'workspace:data:write'));
+    return successResponse(await services().links.chooseOpportunity(ctx, { conversationId: idOf(request), ...chosenOpportunityBody.parse(request.body) }), request.id);
+  });
+
   const action = <B extends object, R>(path: string, resource: AccessResource, summary: string, description: string, body: z.ZodType<B>,
     run: (ctx: ActionContexts, input: ActionInput<Exact<B>>) => Promise<ActionResult<R>>, view: (result: R, ctx: ActionContexts) => unknown) => {
     app.post(`/api/inbox/v2/conversations/:id/actions/${path}`, { preValidation: guard([resource, 'create']), config: write, schema: docs(summary,
-      `${description} Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).`) },
+      `${description} Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).`, body) },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const conversationId = idOf(request);
       const key = actionKeyHeader.parse(request.headers['idempotency-key']);
@@ -253,7 +264,7 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
     (ctx, input) => services().actions.invoice(ctx, input), (result) => result);
 
   app.post('/api/inbox/v2/conversations/:id/actions/invoice-preview', { preValidation: guard(['fiscal', 'create'], { license: false }), config: write, schema: docs('Prévia da nota da venda',
-    'Corpo { saleId, type, establishmentId? }. A mesma prévia da venda; nada é gravado.') }, async (request) => {
+    'Corpo { saleId, type, establishmentId? }. A mesma prévia da venda; nada é gravado.', previewBody) }, async (request) => {
     const conversationId = idOf(request);
     const body = exact(previewBody.parse(request.body));
     return successResponse(await services().actions.invoicePreview(await contexts(request, 'create'), { conversationId, body }), request.id);
@@ -266,7 +277,7 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
     return successResponse(found, request.id);
   });
   app.put('/api/inbox/queues/:id/response-time', { preValidation: guard(['settings', 'edit']), config: write, schema: docs('Define o tempo de primeira resposta da fila',
-    'Corpo { minutes } de 1 a 10080, ou { minutes: null } para não ter prazo. Vale para as conversas que começarem ou reabrirem depois.') }, async (request) => {
+    'Corpo { minutes } de 1 a 10080, ou { minutes: null } para não ter prazo. Vale para as conversas que começarem ou reabrirem depois.', responseTimeBody) }, async (request) => {
     const { scope, actorId } = sessionOf(request, 'workspace:data:write');
     const saved = await services().conversations.setResponseTime(scope, idOf(request), responseTimeBody.parse(request.body).minutes, actorId);
     if (!saved) throw queueNotFound();

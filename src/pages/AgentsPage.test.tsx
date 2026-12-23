@@ -48,7 +48,7 @@ describe("AgentsPage real execution", () => {
     await user.click(screen.getByRole("button", { name: "Executar teste real" }));
 
     expect(await screen.findByText("Posso ajudar com sua necessidade.")).toBeInTheDocument();
-    expect(screen.getByText(/Provider: ollama · llama3.2/i)).toBeInTheDocument();
+    expect(screen.getByText(/Inteligência usada: Ollama · llama3.2/u)).toBeInTheDocument();
     expect(agentExecutionService.test).toHaveBeenCalledWith(activeAgent.id, "Quero entender o plano");
     expect(update).not.toHaveBeenCalled();
   });

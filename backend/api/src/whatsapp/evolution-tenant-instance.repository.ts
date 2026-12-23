@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { channelRouting } from '../ai/sofia/orchestrator/sofia-orchestrator.schema.js';
 import { evolutionTenantInstances } from './evolution-tenant-instance.schema.js';
+import { claimWhatsAppNumber, hasWhatsAppNumber, releaseWhatsAppNumber } from './whatsapp-number-claims.js';
 
 import type { DatabaseService } from '../database/index.js';
 import type { DatabaseClient } from '../database/connection/client.js';
@@ -112,29 +113,40 @@ export class DrizzleEvolutionTenantInstanceRepository implements EvolutionTenant
 
   async ensureRoute(instance: EvolutionTenantInstance, active: boolean): Promise<void> {
     const now = new Date();
-    await this.scoped(instance, (client) => client.insert(channelRouting).values({
-      provider: 'evolution',
-      channelKey: instance.instanceName,
-      displayName: 'WhatsApp Evolution',
-      tenantId: instance.tenantId,
-      companyId: instance.companyId,
-      project: 'dz23',
-      qdrantCollection: collectionName(instance),
-      autoReplyEnabled: active,
-      status: active ? 'active' : 'inactive',
-      updatedAt: now,
-    }).onConflictDoUpdate({
-      target: [channelRouting.provider, channelRouting.channelKey],
-      targetWhere: isNull(channelRouting.deletedAt),
-      set: {
+    await this.scoped(instance, async (client) => {
+      if (!active) await releaseWhatsAppNumber(client, instance, 'evolution');
+      await client.insert(channelRouting).values({
+        provider: 'evolution',
+        channelKey: instance.instanceName,
+        displayName: 'WhatsApp Evolution',
         tenantId: instance.tenantId,
         companyId: instance.companyId,
+        project: 'dz23',
+        qdrantCollection: collectionName(instance),
         autoReplyEnabled: active,
         status: active ? 'active' : 'inactive',
         updatedAt: now,
-        deletedAt: null,
-      },
-    }));
+      }).onConflictDoUpdate({
+        target: [channelRouting.provider, channelRouting.channelKey],
+        targetWhere: isNull(channelRouting.deletedAt),
+        set: {
+          tenantId: instance.tenantId,
+          companyId: instance.companyId,
+          autoReplyEnabled: active,
+          status: active ? 'active' : 'inactive',
+          updatedAt: now,
+          deletedAt: null,
+        },
+      });
+    });
+  }
+
+  async claimNumber(scope: EvolutionTenantScope, phone: string): Promise<void> {
+    await this.scoped(scope, (client) => claimWhatsAppNumber(client, scope, 'evolution', phone));
+  }
+
+  async hasNumber(scope: EvolutionTenantScope): Promise<boolean> {
+    return this.scoped(scope, (client) => hasWhatsAppNumber(client, scope, 'evolution'));
   }
 
   // Dentro de withScopeLock a transação já tem o escopo; fora dela, abre uma com o escopo.

@@ -1,4 +1,5 @@
 import { documentedErrorResponses, hasAccessErrorContract } from './openapi-access-responses.js';
+import { withDocumentedBody } from './openapi-request-body.js';
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 
@@ -42,7 +43,7 @@ export function enrichOpenApiRouteSchema(
   url: string,
   method: string | string[],
 ): OpenApiRouteSchema {
-  const source = schema ?? {};
+  const source: OpenApiRouteSchema = withDocumentedBody(schema ?? {});
   const normalizedMethods = (Array.isArray(method) ? method : [method])
     .map((item) => item.toUpperCase())
     .filter((item) => HTTP_METHODS.has(item));

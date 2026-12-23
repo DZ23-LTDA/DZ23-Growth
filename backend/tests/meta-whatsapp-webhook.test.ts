@@ -115,7 +115,7 @@ describe('Meta WhatsApp Cloud API webhook', () => {
     const phoneNumberId = 'phone-company-a';
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => String(input).includes('/phone_numbers')
       ? Response.json({ data: [{ id: phoneNumberId }] })
-      : Response.json({ id: phoneNumberId, verified_name: 'Company A' })));
+      : Response.json({ id: phoneNumberId, verified_name: 'Company A', display_phone_number: '+55 11 98765-4321' })));
     const { app, close } = await buildTestApp();
     const credentials = {
       accessToken: 'meta-company-a-access-token', phoneNumberId, wabaId: 'waba-company-a',
@@ -407,7 +407,7 @@ describe('Meta WhatsApp Cloud API webhook', () => {
     const phoneNumberId = 'phone-company-a';
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => String(input).includes('/phone_numbers')
       ? Response.json({ data: [{ id: phoneNumberId }] })
-      : Response.json({ id: phoneNumberId, verified_name: 'Company A' })));
+      : Response.json({ id: phoneNumberId, verified_name: 'Company A', display_phone_number: '+55 11 98765-4321' })));
     const { app, close } = await buildTestApp({ WHATSAPP_APP_SECRET: '' });
     const credentials = {
       accessToken: 'meta-company-a-access-token', phoneNumberId, wabaId: 'waba-company-a',

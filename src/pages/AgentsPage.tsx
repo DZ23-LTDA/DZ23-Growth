@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
+import { providerLabel } from "@/components/agents/agent-labels";
 import { AgentOperationsDialog } from "@/components/agents/AgentOperationsDialog";
 
 const TYPES: AgentType[] = ["Atendimento", "Vendas", "Financeiro", "Agenda", "Suporte", "Marketing"];
@@ -94,14 +95,14 @@ export function AgentsPage() {
         onEdit={(i) => { setEditing(i); setOpen(true); }}
         onDelete={(i) => remove(i.id)}
         extraActions={(i) => (<div className="flex gap-1">
-          <Button size="sm" variant="ghost" disabled={!backendRequired || !i.active} title={!backendRequired ? "As ferramentas exigem o backend DZ23 em modo API." : !i.active ? "Ative o agente antes de operar." : "Configurar ferramentas, aprovações e histórico"} onClick={() => setOperatingAgent(i)}>Operações</Button>
+          <Button size="sm" variant="ghost" disabled={!backendRequired || !i.active} title={!backendRequired ? "As ferramentas funcionam só com o sistema ligado ao servidor." : !i.active ? "Ative o agente antes de operar." : "Configurar ferramentas, aprovações e histórico"} onClick={() => setOperatingAgent(i)}>Operações</Button>
           <Button
             size="sm"
             variant="ghost"
             disabled={!backendRequired || !i.active}
             title={!backendRequired
-              ? "A execução real exige o backend DZ23 em modo API."
-              : !i.active ? "Ative o agente antes de testar." : "Executar teste real e auditado"}
+              ? "O teste funciona só com o sistema ligado ao servidor."
+              : !i.active ? "Ative o agente antes de testar." : "Executar teste real"}
             onClick={() => openTest(i)}
           >Testar</Button>
         </div>)}
@@ -110,8 +111,8 @@ export function AgentsPage() {
           { key: "t", header: "Tipo", render: (i) => i.type },
           { key: "a", header: "Autonomia", render: (i) => i.autonomy },
           { key: "c", header: "Canais", render: (i) => i.channels.join(", ") || "—" },
-          { key: "l", header: "Logs", render: (i) => i.logs.length },
-          { key: "s", header: "Status", render: (i) => <StatusPill tone={i.active ? "green" : "gray"}>{i.active ? "Ativo" : "Inativo"}</StatusPill> },
+          { key: "l", header: "Registros", render: (i) => i.logs.length },
+          { key: "s", header: "Situação", render: (i) => <StatusPill tone={i.active ? "green" : "gray"}>{i.active ? "Ativo" : "Inativo"}</StatusPill> },
         ]}
       />
       <EntityFormDialog
@@ -142,7 +143,7 @@ export function AgentsPage() {
           <DialogHeader>
             <DialogTitle>Testar {testingAgent?.name}</DialogTitle>
             <DialogDescription>
-              Envia uma mensagem ao provider de IA configurado para esta empresa. O teste é auditado e não executa ferramentas nem altera dados.
+              Envia uma mensagem à inteligência configurada para esta empresa. O teste fica no histórico, não executa ferramentas e não altera dados.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
@@ -160,7 +161,7 @@ export function AgentsPage() {
           {testResult && (
             <div className="rounded-md border bg-muted/40 p-3" role="status">
               <p className="mb-1 text-xs font-medium text-muted-foreground">
-                Provider: {testResult.provider}{testResult.model ? ` · ${testResult.model}` : ""}
+                Inteligência usada: {providerLabel(testResult.provider)}{testResult.model ? ` · ${testResult.model}` : ""}
               </p>
               <p className="whitespace-pre-wrap text-sm">{testResult.response}</p>
             </div>

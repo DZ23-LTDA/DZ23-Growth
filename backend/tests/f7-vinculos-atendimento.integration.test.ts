@@ -259,6 +259,21 @@ describeWithDatabase('F7-A1: vínculos do atendimento no Postgres real', () => {
     expect((await service.timelineFor(own, conversationId)).links.map((row) => row.kind).sort()).toEqual(['cobranca', 'nota', 'oportunidade', 'orcamento', 'pedido', 'venda']);
   });
 
+  it('PONTOS-W2: dez pessoas escolhendo oportunidades diferentes ao mesmo tempo: fica uma só, e a empresa B não a vê', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const { conversationId } = await opened(A);
+      const options = await Promise.all(Array.from({ length: 10 }, () => opportunity(A, 'u1')));
+      await Promise.all(options.map((opportunityId, index) => service.chooseOpportunity(ctx({ actorId: `u${index}` }), { conversationId, opportunityId })));
+      const active = await rows(A, 'SELECT target_id::text AS id FROM public.inbox_conversation_links WHERE conversation_id = $1 AND unlinked_at IS NULL', conversationId);
+      expect(active).toHaveLength(1);
+      expect((await service.timelineFor(ctx({ actorId: 'colega' }), conversationId)).links.map((link) => link.targetId)).toEqual([active[0]!.id]);
+      await expect(service.chooseOpportunity(ctx({ scope: B }), { conversationId, opportunityId: null })).rejects.toMatchObject({ statusCode: 404 });
+      await expect(service.chooseOpportunity(ctx(), { conversationId, opportunityId: await opportunity(B, 'u1') })).rejects.toMatchObject({ code: 'INBOX_LINK_TARGET_NOT_FOUND' });
+      const trail = await rows(A, `SELECT action, count(*)::int AS n FROM public.inbox_audit_events WHERE conversation_id = $1 AND action LIKE 'conversation.link_%' GROUP BY action ORDER BY action`, conversationId);
+      expect(trail).toEqual([{ action: 'conversation.link_created', n: 10 }, { action: 'conversation.link_removed', n: 9 }]);
+    }
+  });
+
   it('unidade: venda do caixa só para quem é da unidade; o dono vê; lista vazia = só sem unidade', async () => {
     const { conversationId } = await opened(A);
     const [mine, other] = [randomUUID(), randomUUID()];

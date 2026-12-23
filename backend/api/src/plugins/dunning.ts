@@ -15,6 +15,7 @@ import { MANUAL_ORIGINS } from '../messaging-policy/index.js';
 import { PublicQuoteRateLimiter } from '../sales/quote-share.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentBody } from './openapi-request-body.js';
 import { chargeVisibility } from './payments-charges.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -165,13 +166,13 @@ const schemas = {
   consentAlerts: { tags, security, summary: 'Aviso do sino: o prazo da autorização na cobrança por WhatsApp está acabando',
     description: 'No máximo um item, o do marco atual (15, 7 ou 1 dia). O id é o mesmo enquanto o marco vale. Exige configurações do financeiro: ver.', response: { 200: ok('{ items: [{ id, deadline, daysLeft, withoutConsent }] }'), 401: E401, 403: E403 } },
   consentActivate: { tags, security, summary: 'Passa a exigir autorização registrada na cobrança por WhatsApp (não volta atrás)',
-    description: 'Corpo { withoutConsent }: a contagem que a pessoa viu; se mudou, 409 com a nova. Exige configurações do financeiro: editar.',
+    description: 'Corpo { withoutConsent }: a contagem que a pessoa viu; se mudou, 409 com a nova. Exige configurações do financeiro: editar.', ...documentBody(activateBody),
     response: { 200: ok('{ mode, activatedAt, deadline, daysLeft, customers, withoutConsent, template, warning }'), 400: E400, 401: E401, 403: E403,
       409: errorEnvelope(409, ['DUNNING_CONSENT_COUNT_CHANGED', 'DUNNING_CONSENT_ALREADY_REQUIRED', 'DUNNING_CONSENT_TEMPLATE_NOT_APPROVED'], 'Contagem mudou, já estava ligada ou o modelo não está aprovado'), 503: E503 } },
   manualCollection: { tags, security, summary: '"Cobrar à mão": clientes sem autorização que nenhum outro canal alcança',
     description: 'Até 1000 parcelas em aberto, agrupadas por cliente, só as visíveis ao perfil. count alimenta o sino. Exige cobranças: ver.', response: { 200: ok('{ count, items }'), 401: E401, 403: E403 } },
   consents: { tags, security, summary: 'Registra em lote autorizações que os clientes já deram',
-    description: `Corpo { partyIds (1 a 200), origin (${MANUAL_ORIGINS.join(' | ')}), noticeText (o texto mostrado, com o nome da empresa), occurredAt? }. Idempotency-Key obrigatória. Cada cliente vira um evento com origem e autor. Quem pediu para sair não volta por aqui. Exige clientes: editar.`,
+    description: `Corpo { partyIds (1 a 200), origin (${MANUAL_ORIGINS.join(' | ')}), noticeText (o texto mostrado, com o nome da empresa), occurredAt? }. Idempotency-Key obrigatória. Cada cliente vira um evento com origem e autor. Quem pediu para sair não volta por aqui. Exige clientes: editar.`, ...documentBody(consentsBody),
     response: { 200: ok('{ registered, results: [{ partyId, status, code? }] }'), 400: E400, 401: E401, 403: E403, 503: E503 } },
   optOut: {
     tags: ['public'], summary: '"Não quero mais receber" pelo link da mensagem (sem login)',

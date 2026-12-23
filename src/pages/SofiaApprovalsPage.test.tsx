@@ -58,6 +58,24 @@ describe("SofiaApprovalsPage", () => {
     expect(await screen.findByText("Preparando com Sofia Vendas")).toBeInTheDocument();
   });
 
+  it("PONTOS-W2: ferramenta, agente, pessoa e falha aparecem em palavras; código novo não aparece cru", async () => {
+    vi.mocked(agentExecutionService.operations).mockResolvedValue([
+      { ...pending, toolName: "whatsapp.send_text", requestedBy: "8a1f0000-0000-4000-8000-000000000001" },
+      { ...pending, id: "op-2", agentId: "33333333-3333-4333-8333-333333333333", toolName: "ferramenta.nova", status: "failed", errorCode: "CODIGO_NOVO" },
+      { ...pending, id: "op-3", status: "situacao_nova" as AgentToolOperation["status"] },
+    ]);
+    const { container } = renderPage();
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Todas" }), { button: 0 });
+    expect(await screen.findByText("Ferramenta: Enviar mensagem pelo WhatsApp")).toBeInTheDocument();
+    expect(screen.getAllByText("Ferramenta: Ação da Sofia").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Sofia Vendas").length).toBeGreaterThan(0);
+    expect(screen.getByText("Agente removido")).toBeInTheDocument();
+    expect(screen.getByText("Pessoa da equipe")).toBeInTheDocument();
+    expect(screen.getByText("Situação não informada")).toBeInTheDocument();
+    expect(screen.getByText("A ação não foi concluída. Confira os dados e tente de novo.")).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(/send_text|ferramenta\.nova|CODIGO_NOVO|situacao_nova|8a1f0000|33333333/u);
+  });
+
   it("fails closed when the approval feed cannot be loaded", async () => {
     vi.mocked(agentExecutionService.operations).mockRejectedValueOnce(new Error("offline"));
     renderPage();

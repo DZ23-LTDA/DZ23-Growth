@@ -30,6 +30,7 @@ import { createTenantContext } from '../tenant/index.js';
 import { requireHumanSession } from './delegated-auth.js';
 import { logHandledRequestError } from './error-handler.js';
 import { requireOAuthAdmin } from './oauth-clients.js';
+import { documentBody } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -65,6 +66,14 @@ const consentBody = z.object({
   params: z.record(z.string().max(60), z.string().max(4096)),
   requestHash: z.string().max(128), formToken: z.string().max(128), companyId: z.string().max(200), decision: z.enum(['permitir', 'recusar']), scopes: z.array(z.string().max(60)).max(50),
 }).strict();
+// Só para a documentação: quem confere o formulário é a classe `Form` (parâmetro repetido, vazio e desconhecido seguem o OAuth 2.1).
+const field = z.string().optional();
+const tokenForm = z.object({
+  grant_type: z.enum(['authorization_code', 'refresh_token']), client_id: field.describe('Aqui ou no Authorization: Basic, nunca nos dois.'), client_secret: field, resource: field,
+  code: field.describe('Obrigatório com authorization_code.'), code_verifier: field.describe('Obrigatório com authorization_code (PKCE S256).'), redirect_uri: field,
+  refresh_token: field.describe('Obrigatório com refresh_token.'), scope: field,
+});
+const revokeForm = z.object({ token: z.string(), client_id: field, client_secret: field });
 const grantsQuery = z.object({ todos: z.enum(['true', 'false']).optional() });
 
 const docs = (summary: string, description: string, session = false) => ({ tags: ['OAuth'], summary, description, ...(session ? { security: [{ bearerAuth: [] }] } : { security: [] }) });
@@ -141,8 +150,8 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
       assertAllowedAuthOrigin(request, config);
     },
     config: perPerson(10),
-    schema: docs('Permitir ou recusar o aplicativo', 'Corpo { params, requestHash, formToken, companyId, decision: permitir | recusar, scopes }. Permitir exige ter entrado no DZ23 há no máximo 15 minutos. Devolve { redirectTo }: '
-      + 'navegue até lá na hora e não guarde.', true),
+    schema: { ...docs('Permitir ou recusar o aplicativo', 'Corpo { params, requestHash, formToken, companyId, decision: permitir | recusar, scopes }. Permitir exige ter entrado no DZ23 há no máximo 15 minutos. Devolve { redirectTo }: '
+      + 'navegue até lá na hora e não guarde.', true), ...documentBody(consentBody) },
   }, async (request, reply) => {
     secretResponse(reply);
     const person = await personOf(request);
@@ -181,7 +190,7 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
     scoped.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: FORM_LIMIT }, (_request, body, done) => done(null, parseForm(String(body))));
     scoped.setErrorHandler(async (error, request, reply) => sendOAuthError(error, request, reply));
 
-    scoped.post('/oauth/token', { config: { authentication: 'custom', ...minute(120) }, schema: { ...docs('Troca o código ou renova o acesso', 'Formulário. grant_type authorization_code (code, code_verifier) ou refresh_token. Erros no formato do OAuth 2.1.'), consumes: ['application/x-www-form-urlencoded'] } }, async (request, reply) => {
+    scoped.post('/oauth/token', { config: { authentication: 'custom', ...minute(120) }, schema: { ...docs('Troca o código ou renova o acesso', 'Formulário. grant_type authorization_code (code, code_verifier) ou refresh_token. Erros no formato do OAuth 2.1.'), ...documentBody(tokenForm), consumes: ['application/x-www-form-urlencoded'] } }, async (request, reply) => {
       secretResponse(reply);
       const form = new Form(request.body);
       const grantType = form.required('grant_type');
@@ -191,7 +200,7 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
       return service.refresh({ ...common, refreshToken: form.required('refresh_token'), scope: form.optional('scope') });
     });
 
-    scoped.post('/oauth/revoke', { config: { authentication: 'custom', ...minute(60) }, schema: { ...docs('Revoga um token', 'RFC 7009. Token desconhecido também responde 200.'), consumes: ['application/x-www-form-urlencoded'] } }, async (request, reply) => {
+    scoped.post('/oauth/revoke', { config: { authentication: 'custom', ...minute(60) }, schema: { ...docs('Revoga um token', 'RFC 7009. Token desconhecido também responde 200.'), ...documentBody(revokeForm), consumes: ['application/x-www-form-urlencoded'] } }, async (request, reply) => {
       secretResponse(reply);
       const form = new Form(request.body);
       await service.revoke({ ...clientCredentials(request, form), token: form.required('token'), requestId: safeRequestId(request) });

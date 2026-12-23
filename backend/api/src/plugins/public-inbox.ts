@@ -623,7 +623,7 @@ export async function registerPublicInboxRoutes(
     const scope = await readable(request);
     const { conversations } = await visibleConversations(request, scope);
     const audits = await app.inbox.listAudit(scope, { limit: 500 });
-    return successResponse(new InboxQualityService().report(qualitySamples(conversations, audits)), request.id);
+    return successResponse(new InboxQualityService().report(qualitySamples(conversations, audits, new Date())), request.id);
   });
   app.post('/api/inbox/conversations/:id/surveys', mutation, async (request) => {
     const actor = requireAuthentication(request);
@@ -982,9 +982,11 @@ function registerPolicies(app: FastifyInstance) {
     app.routePolicyRegistry.register(policy(method, path, 'workspace:data:write'));
 }
 
-function qualitySamples(
+/** `now`: lido uma vez na rota, igual para todas as conversas da resposta. */
+export function qualitySamples(
   conversations: Awaited<ReturnType<InboxService['list']>>,
   audits: Awaited<ReturnType<InboxService['listAudit']>>,
+  now: Date,
 ): InboxQualitySample[] {
   return conversations.map((conversation) => {
     const events = audits.filter((event) => event.conversationId === conversation.id);
@@ -993,7 +995,7 @@ function qualitySamples(
       ? { kind: surveyEvent.metadata.kind as 'csat' | 'nps', score: surveyEvent.metadata.score, submittedAt: surveyEvent.createdAt }
       : undefined;
     const resolutionEvent = events.find((event) => event.action === 'conversation.updated' && event.metadata.toStatus === 'resolved');
-    const late = (due: Date | undefined, done: Date | undefined) => Boolean(due && (done ?? new Date()) > due);
+    const late = (due: Date | undefined, done: Date | undefined) => Boolean(due && (done ?? now) > due);
     const slaBreached = late(conversation.firstResponseDueAt, conversation.firstRespondedAt) || late(conversation.resolutionDueAt, conversation.resolvedAt);
     return {
       channel: conversation.channel, queueId: conversation.queueId,

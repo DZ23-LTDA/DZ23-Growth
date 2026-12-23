@@ -93,7 +93,7 @@ export function WhatsappPage() {
       : "Sem canal configurado";
   const activeChannelLabel = backendMode
     ? activeBackendChannel?.label ?? unavailableChannelLabel
-    : (number ?? "Sem numero");
+    : (number ?? "Sem número");
   const routeStatusLabel = backendMode
     ? runtimeStatus?.sofia.inboundCanReply
       ? "Respostas automáticas ativas"
@@ -159,14 +159,17 @@ export function WhatsappPage() {
       try {
         const state = await WhatsAppRuntimeApiClient.getEvolutionConnectionState();
         if (state.connected) {
-          toast.success("WhatsApp conectado via Evolution");
+          toast.success("WhatsApp conectado pelo QR Code");
           setModal(null);
           setEvoQrCode(null);
           setEvoPairingCode(null);
           void refreshRuntimeStatus({ silent: true });
         }
-      } catch {
-        // Silent: keep polling, the manual "Recarregar QR" button surfaces errors.
+      } catch (error) {
+        // PONTOS-W2: o número lido já está em outra conexão. Esperar não resolve: diz o que fazer.
+        const apiError = ApiError.from(error);
+        if (apiError.details?.serverCode === "WHATSAPP_NUMBER_IN_USE") setEvoError(apiError.message);
+        // O resto fica em silêncio: a consulta continua, e "Recarregar QR" mostra o erro.
       }
     }, 4000);
 
@@ -184,13 +187,13 @@ export function WhatsappPage() {
       setEvoPairingCode(normalizeEvolutionPairingCode(result.pairingCode));
 
       if (result.state === "open") {
-        toast.success("WhatsApp já está conectado via Evolution");
+        toast.success("WhatsApp já está conectado pelo QR Code");
         setModal(null);
         void refreshRuntimeStatus({ silent: true });
       }
     } catch (error) {
       const apiError = ApiError.from(error);
-      setEvoError(apiError.message || "Não foi possível gerar o QR Code da Evolution.");
+      setEvoError(apiError.message || "Não foi possível gerar o QR Code.");
     } finally {
       setEvoConnecting(false);
     }
@@ -203,7 +206,7 @@ export function WhatsappPage() {
       void refreshRuntimeStatus();
     } catch (error) {
       const apiError = ApiError.from(error);
-      toast.error(apiError.message || "Não foi possível desconectar a instância Evolution.");
+      toast.error(apiError.message || "Não foi possível desconectar o WhatsApp.");
     }
   }
 
@@ -218,7 +221,7 @@ export function WhatsappPage() {
       await startEvolutionConnect();
     } catch (error) {
       const apiError = ApiError.from(error);
-      toast.error(apiError.message || "Não foi possível trocar a conexão Evolution.");
+      toast.error(apiError.message || "Não foi possível trocar o WhatsApp.");
     } finally {
       setEvolutionReplacing(false);
     }
@@ -342,9 +345,9 @@ export function WhatsappPage() {
       <Dialog open={evolutionReplaceOpen} onOpenChange={(open) => { if (!evolutionReplacing) setEvolutionReplaceOpen(open); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Trocar o WhatsApp da Evolution?</DialogTitle>
+            <DialogTitle>Trocar o WhatsApp conectado por QR Code?</DialogTitle>
             <DialogDescription>
-              A instância atual será removida da Evolution e deixará de receber mensagens. Em seguida, o DZ23 criará uma nova instância e abrirá um novo QR Code para você conectar outro WhatsApp.
+              O WhatsApp conectado hoje será desligado e deixará de receber mensagens. Em seguida, o DZ23 abrirá um novo QR Code para você conectar outro WhatsApp.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -361,7 +364,7 @@ export function WhatsappPage() {
           <DialogHeader>
             <DialogTitle>Excluir conexão do WhatsApp oficial?</DialogTitle>
             <DialogDescription>
-              As credenciais desta empresa serão removidas e a rota automática da Sofia será desativada. O número não será excluído da conta Meta.
+              A ligação desta empresa com a Meta será removida e a Sofia deixará de responder neste número. O número não será excluído da conta Meta.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -486,7 +489,7 @@ export function WhatsappPage() {
                   disabled={backendMode && !runtimeStatus?.evolution.connection.connected}
                   title={
                     backendMode && !runtimeStatus?.evolution.connection.connected
-                      ? "A instância Evolution não está conectada."
+                      ? "O WhatsApp por QR Code não está conectado."
                       : undefined
                   }
                   onClick={() => {
@@ -581,7 +584,7 @@ export function WhatsappPage() {
               ) : evoQrCode ? (
                 <img
                   src={evoQrCode}
-                  alt="QR Code de conexão do WhatsApp (Evolution API)"
+                  alt="QR Code de conexão do WhatsApp"
                   className="h-56 w-56 rounded-md border bg-white p-3"
                 />
               ) : (
@@ -600,7 +603,7 @@ export function WhatsappPage() {
             </div>
           ) : (
             <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              A conexão exige o backend para solicitar um QR Code real ao provedor. Ative o modo API para continuar.
+              O QR Code só aparece com o sistema ligado ao servidor.
             </div>
           )}
 
@@ -688,7 +691,7 @@ function SofiaWhatsAppControl({
       <div className="mt-3 space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
         <div>
           <p className="font-medium">A Sofia ainda não responde neste número</p>
-          <p className="mt-1 text-xs">Ative somente depois de confirmar que a Evolution API (QR Code) está conectada.</p>
+          <p className="mt-1 text-xs">Ative somente depois de confirmar que o WhatsApp por QR Code está conectado.</p>
         </div>
         <Button type="button" size="sm" disabled={activating} onClick={onActivate}>
           {activating ? "Ativando Sofia…" : "Ativar respostas da Sofia"}
@@ -739,7 +742,7 @@ function BackendRuntimePanel({
         <div>
           <p className="text-sm font-medium">Situação dos números</p>
           <p className="text-xs text-muted-foreground">
-            Estes estados são confirmados pelo servidor da empresa; a tela não presume sucesso.
+            Situação confirmada agora pelo sistema.
           </p>
         </div>
         <Button variant="outline" size="sm" className="gap-2" disabled={loading} onClick={onRefresh}>
@@ -754,7 +757,7 @@ function BackendRuntimePanel({
         <RuntimeBadge
           label="WhatsApp oficial (Meta)"
           value={status?.meta.status ?? "not_configured"}
-          detail={status ? formatMetaPhoneDetail(status.meta.phone) : "Estado ainda nao consultado"}
+          detail={status ? formatMetaPhoneDetail(status.meta.phone) : "Situação ainda não consultada"}
           connected={isMetaPhoneOperational(status)}
           action={status?.meta.configured || status?.meta.outboundConfigured ? (
             <div className="mt-3 flex flex-wrap gap-2">
@@ -790,14 +793,14 @@ function BackendRuntimePanel({
           )}
         />
         <RuntimeBadge
-          label="Evolution API (QR Code)"
+          label="WhatsApp por QR Code"
           value={status?.evolution.status ?? "not_configured"}
           detail={
             status
               ? status.evolution.connection.connectedPhoneNumber
-                ? `WhatsApp ${formatEvolutionState(status.evolution.connection.state)} · linha pareada ${status.evolution.connection.connectedPhoneNumber}`
+                ? `WhatsApp ${formatEvolutionState(status.evolution.connection.state)} · número ${status.evolution.connection.connectedPhoneNumber}`
                 : `WhatsApp ${formatEvolutionState(status.evolution.connection.state)}`
-              : "Estado ainda nao consultado"
+              : "Situação ainda não consultada"
           }
           connected={status?.evolution.connection.connected}
           action={status ? (
@@ -853,7 +856,7 @@ function RuntimeBadge({
     <div className="rounded-md border p-3">
       <p className="text-xs text-muted-foreground">{label}</p>
       <Badge variant="outline" className={cn("mt-2", tone)}>
-        {value === "configured" ? "Configurado" : value === "partial" ? "Parcial" : "Nao configurado"}
+        {value === "configured" ? "Configurado" : value === "partial" ? "Parcial" : "Não configurado"}
       </Badge>
       {detail ? (
         <p className={cn("mt-2 text-xs", connected === false ? "text-amber-700" : "text-muted-foreground")}>
@@ -884,7 +887,7 @@ function buildChannelOptions(
       description: "Número oficial verificado na Meta, indicado para operação contínua.",
       available: metaAvailable,
       unavailableReason: !metaAvailable && status?.meta.phone.codeVerificationStatus === "EXPIRED"
-        ? "A verificacao do numero expirou na Meta. Registre o numero novamente antes de seleciona-lo."
+        ? "A verificação do número venceu na Meta. Registre o número de novo antes de selecioná-lo."
         : metaServer?.reasonCode
         ? channelReasonMessage(metaServer.reasonCode)
         : status
@@ -893,8 +896,8 @@ function buildChannelOptions(
     },
     {
       provider: "evolution",
-      label: "Evolution API (QR Code)",
-      description: "Número pareado pelo celular através da Evolution API para enviar e receber mensagens.",
+      label: "WhatsApp por QR Code",
+      description: "Número do celular ligado pela leitura do QR Code, para enviar e receber mensagens.",
       available: evolutionAvailable,
       unavailableReason: evolutionServer?.reasonCode
         ? channelReasonMessage(evolutionServer.reasonCode)
@@ -907,13 +910,13 @@ function buildChannelOptions(
 
 function channelReasonMessage(reasonCode?: string): string {
   if (reasonCode === "META_WHATSAPP_VERIFICATION_EXPIRED") {
-    return "A verificacao do numero expirou na Meta. Registre o numero novamente antes de seleciona-lo.";
+    return "A verificação do número venceu na Meta. Registre o número de novo antes de selecioná-lo.";
   }
   if (reasonCode === "META_WHATSAPP_NOT_VERIFIED") {
-    return "Conclua a verificacao do numero no WhatsApp Manager antes de seleciona-lo.";
+    return "Conclua a verificação do número no WhatsApp Manager antes de selecioná-lo.";
   }
   if (reasonCode === "META_WHATSAPP_STATUS_UNAVAILABLE") {
-    return "Não foi possível confirmar o estado do numero na Meta. Atualize e tente novamente.";
+    return "Não foi possível confirmar a situação do número na Meta. Atualize e tente novamente.";
   }
   if (reasonCode === "META_WHATSAPP_NOT_CONNECTED") {
     return "Conclua ou atualize as credenciais do WhatsApp oficial antes de selecioná-lo.";
@@ -941,30 +944,40 @@ function isMetaPhoneOperational(status: WhatsAppRuntimeStatus | null): boolean |
 }
 
 function formatMetaPhoneDetail(phone: WhatsAppRuntimeStatus["meta"]["phone"]): string {
-  if (!phone.checked) return "Estado do numero ainda nao consultado";
-  if (phone.errorCode) return `Consulta do numero falhou: ${phone.errorCode}`;
+  if (!phone.checked) return "Situação do número ainda não consultada";
+  if (phone.errorCode) return "Não foi possível consultar o número na Meta. Confira a conexão e atualize.";
 
-  const status = phone.status ? formatMetaPhoneStatus(phone.status) : "estado desconhecido";
+  const status = phone.status ? formatMetaPhoneStatus(phone.status) : "em situação não informada";
   const verification = phone.codeVerificationStatus
-    ? ` · verificacao ${formatMetaVerificationStatus(phone.codeVerificationStatus)}`
+    ? ` · verificação ${formatMetaVerificationStatus(phone.codeVerificationStatus)}`
     : "";
-  const tier = phone.messagingLimitTier ? ` · limite ${phone.messagingLimitTier}` : "";
+  const tier = formatMetaLimit(phone.messagingLimitTier);
 
-  return `Numero ${status}${verification}${tier}`;
+  return `Número ${status}${verification}${tier}`;
 }
 
 function formatMetaPhoneStatus(status: string): string {
   if (status === "CONNECTED") return "conectado";
   if (status === "DISCONNECTED") return "desconectado";
-  if (status === "FLAGGED") return "com restricao";
-  return status.toLowerCase();
+  if (status === "FLAGGED" || status === "RESTRICTED") return "com restrição";
+  if (status === "BANNED") return "bloqueado pela Meta";
+  if (status === "PENDING") return "aguardando a Meta";
+  return "em situação não informada";
+}
+
+/** A Meta manda TIER_250, TIER_1K, TIER_UNLIMITED: vira frase; valor novo não aparece. */
+function formatMetaLimit(tier: string | undefined): string {
+  if (tier === "TIER_UNLIMITED") return " · sem limite de clientes por dia";
+  const match = /^TIER_(\d+)(K?)$/u.exec(tier ?? "");
+  return match ? ` · até ${(Number(match[1]) * (match[2] ? 1_000 : 1)).toLocaleString("pt-BR")} clientes por dia` : "";
 }
 
 function formatMetaVerificationStatus(status: string): string {
-  if (status === "EXPIRED") return "codigo de registro expirado (envio conectado)";
+  if (status === "EXPIRED") return "vencida (o envio continua)";
   if (status === "VERIFIED") return "verificada";
   if (status === "PENDING") return "pendente";
-  return status.toLowerCase();
+  if (status === "NOT_VERIFIED") return "não concluída";
+  return "não informada";
 }
 
 function NewNumberModal({ open, onClose, onConnect }: { open: boolean; onClose: () => void; onConnect: () => void }) {
@@ -973,11 +986,11 @@ function NewNumberModal({ open, onClose, onConnect }: { open: boolean; onClose: 
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Conectar número do WhatsApp</DialogTitle>
-          <DialogDescription>Use o QR Code para conectar ou reconectar o número configurado neste workspace.</DialogDescription>
+          <DialogDescription>Use o QR Code para conectar ou reconectar o número configurado nesta empresa.</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
-          <Button onClick={() => { onClose(); onConnect(); }}>Conectar via QR</Button>
+          <Button onClick={() => { onClose(); onConnect(); }}>Conectar por QR Code</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

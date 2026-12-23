@@ -82,7 +82,13 @@ export type InboxContact = { restricted: true } | {
   party: { partyId: string; name: string | null; state: "ativo" | "arquivado" | "anonimizado" | "excluido" } | null;
   suggestions: Array<{ partyId: string; name: string; documentMasked: string | null; match: "exato" | "nono_digito" }>;
 };
-export type InboxContactPanel = { contact: InboxContact | null; canEditContact: boolean };
+/** PONTOS-W2: a oportunidade escolhida na conversa é a que vem com `linked: true`. */
+export type InboxOpportunity = { id: string; title: string; valueCents: number; status: string; stageId: string; expectedCloseDate?: string; linked: boolean };
+export type InboxContactPanel = {
+  contact: InboxContact | null; canEditContact: boolean;
+  opportunities: { restricted: true } | { restricted: false; items: InboxOpportunity[] };
+  canChooseOpportunity: boolean;
+};
 const contactPath = (conversationId: string, action: string) => `/api/inbox/v2/conversations/${encodeURIComponent(conversationId)}/${action}${companyQuery()}`;
 const companyQuery = () => {
   const companyId = useAuthStore.getState().selectedCompanyId;
@@ -168,8 +174,12 @@ const thread = (value: CanonicalConversation): InboxThread => ({
 
 export const InboxApiClient = {
   async contactPanel(conversationId: string): Promise<InboxContactPanel> {
-    const { contact, canEditContact } = (await api.get<Envelope<InboxContactPanel>>(contactPath(conversationId, "panel"), options)).data;
-    return { contact, canEditContact };
+    const { contact, canEditContact, opportunities, canChooseOpportunity } = (await api.get<Envelope<InboxContactPanel>>(contactPath(conversationId, "panel"), options)).data;
+    return { contact, canEditContact, opportunities, canChooseOpportunity };
+  },
+  /** PONTOS-W2: a conversa tem uma oportunidade escolhida, guardada no servidor; `null` tira a escolha. */
+  async chooseOpportunity(conversationId: string, opportunityId: string | null): Promise<string | null> {
+    return (await api.put<Envelope<{ opportunityId: string | null }>>(contactPath(conversationId, "chosen-opportunity"), { opportunityId }, options)).data.opportunityId;
   },
   /** `confirm` aceita uma das sugestões; `link` liga qualquer cadastro que a pessoa pode ver. */
   async setContact(conversationId: string, action: "confirm" | "link", partyId: string): Promise<InboxContact> {

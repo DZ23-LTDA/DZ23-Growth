@@ -2028,6 +2028,61 @@
           "OAuth"
         ],
         "description": "Corpo { params, requestHash, formToken, companyId, decision: permitir | recusar, scopes }. Permitir exige ter entrado no DZ23 há no máximo 15 minutos. Devolve { redirectTo }: navegue até lá na hora e não guarde.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "params": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "maxLength": 4096
+                    }
+                  },
+                  "requestHash": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "formToken": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "companyId": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "permitir",
+                      "recusar"
+                    ]
+                  },
+                  "scopes": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 60
+                    }
+                  }
+                },
+                "required": [
+                  "params",
+                  "requestHash",
+                  "formToken",
+                  "companyId",
+                  "decision",
+                  "scopes"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -2125,6 +2180,56 @@
           "OAuth"
         ],
         "description": "Formulário. grant_type authorization_code (code, code_verifier) ou refresh_token. Erros no formato do OAuth 2.1.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "grant_type": {
+                    "type": "string",
+                    "enum": [
+                      "authorization_code",
+                      "refresh_token"
+                    ]
+                  },
+                  "client_id": {
+                    "description": "Aqui ou no Authorization: Basic, nunca nos dois.",
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string"
+                  },
+                  "resource": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "description": "Obrigatório com authorization_code.",
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "description": "Obrigatório com authorization_code (PKCE S256).",
+                    "type": "string"
+                  },
+                  "redirect_uri": {
+                    "type": "string"
+                  },
+                  "refresh_token": {
+                    "description": "Obrigatório com refresh_token.",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "grant_type"
+                ]
+              }
+            }
+          }
+        },
         "security": [],
         "responses": {
           "200": {
@@ -2150,6 +2255,30 @@
           "OAuth"
         ],
         "description": "RFC 7009. Token desconhecido também responde 200.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "token"
+                ]
+              }
+            }
+          }
+        },
         "security": [],
         "responses": {
           "200": {
@@ -2202,6 +2331,41 @@
           "OAuth"
         ],
         "description": "Corpo { name, redirectUris (https, ou http no próprio computador), confidential }. Com confidential, a resposta traz clientSecret, mostrado só desta vez.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "redirectUris": {
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 2048
+                    }
+                  },
+                  "confidential": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "redirectUris",
+                  "confidential"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -44549,6 +44713,27 @@
           "Lojas"
         ],
         "description": "Corpo { note }. Sai de \"precisa de atenção\" e só volta se o pedido mudar. Não mexe em venda nem estoque.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "note"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -44640,6 +44825,81 @@
           "Lojas"
         ],
         "description": "Quando a loja não diz quem pagou o desconto, o frete ou a tarifa. Corpo em centavos: { discount: { sellerCents, storeCents }, shipping: { buyerCents, sellerCents, storeCents }, fee: { paidBy } }, só com o que falta. O pedido volta à fila.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "discount": {
+                    "type": "object",
+                    "properties": {
+                      "sellerCents": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 99999999999
+                      },
+                      "storeCents": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 99999999999
+                      }
+                    },
+                    "required": [
+                      "sellerCents",
+                      "storeCents"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "shipping": {
+                    "type": "object",
+                    "properties": {
+                      "buyerCents": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 99999999999
+                      },
+                      "sellerCents": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 99999999999
+                      },
+                      "storeCents": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 99999999999
+                      }
+                    },
+                    "required": [
+                      "buyerCents",
+                      "sellerCents",
+                      "storeCents"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "fee": {
+                    "type": "object",
+                    "properties": {
+                      "paidBy": {
+                        "type": "string",
+                        "enum": [
+                          "vendedor",
+                          "comprador"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "paidBy"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -44810,6 +45070,60 @@
           "Lojas"
         ],
         "description": "Corpo { marketplace, displayName, locationId, payoutTermDays, salespersonId }. A loja precisa estar conectada em Integrações.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "marketplace": {
+                    "type": "string",
+                    "enum": [
+                      "mercado_livre",
+                      "shopee",
+                      "nuvemshop",
+                      "tray",
+                      "shopify",
+                      "loja_integrada",
+                      "hotmart"
+                    ]
+                  },
+                  "displayName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "locationId": {
+                    "nullable": true,
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "payoutTermDays": {
+                    "default": 30,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 365
+                  },
+                  "salespersonId": {
+                    "default": null,
+                    "nullable": true,
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "marketplace",
+                  "displayName",
+                  "locationId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -45162,6 +45476,55 @@
           "Lojas"
         ],
         "description": "Corpo { listingId, variationId, sku, itemId, variantId }. Os pedidos parados por este item voltam à fila.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "listingId": {
+                    "default": null,
+                    "nullable": true,
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "variationId": {
+                    "default": null,
+                    "nullable": true,
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "sku": {
+                    "default": null,
+                    "nullable": true,
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "itemId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "variantId": {
+                    "default": null,
+                    "nullable": true,
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "itemId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -87077,6 +87440,20 @@
           "webhooks"
         ],
         "description": "Público. Só diz qual pedido consultar; valor e situação vêm da consulta autenticada. Assinatura inválida → 401 sem gravar. Loja desconhecida → 404.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {},
+                "description": "O aviso como a loja manda (até 256 KB). A assinatura é conferida sobre os bytes recebidos."
+              }
+            }
+          },
+          "description": "O aviso como a loja manda (até 256 KB). A assinatura é conferida sobre os bytes recebidos."
+        },
         "parameters": [
           {
             "schema": {
@@ -110498,6 +110875,27 @@
           "finance"
         ],
         "description": "Corpo { withoutConsent }: a contagem que a pessoa viu; se mudou, 409 com a nova. Exige configurações do financeiro: editar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "withoutConsent": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "withoutConsent"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -110974,6 +111372,55 @@
           "finance"
         ],
         "description": "Corpo { partyIds (1 a 200), origin (mensagem | presencial | telefone | formulario | email | outro), noticeText (o texto mostrado, com o nome da empresa), occurredAt? }. Idempotency-Key obrigatória. Cada cliente vira um evento com origem e autor. Quem pediu para sair não volta por aqui. Exige clientes: editar.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "partyIds": {
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "origin": {
+                    "type": "string",
+                    "enum": [
+                      "mensagem",
+                      "presencial",
+                      "telefone",
+                      "formulario",
+                      "email",
+                      "outro"
+                    ]
+                  },
+                  "noticeText": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  "occurredAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  }
+                },
+                "required": [
+                  "partyIds",
+                  "origin",
+                  "noticeText"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -181867,6 +182314,61 @@
           "Mensagens"
         ],
         "description": "Corpo { action: concedido | revogado, purpose: utilidade | marketing | todas, origin: mensagem | presencial | telefone | formulario | email | outro, noticeText (o texto mostrado à pessoa; obrigatório para conceder), evidenceMessageId?, occurredAt? }. Para revogar basta { action: \"revogado\" }. Idempotency-Key opcional (8 a 200 caracteres). Nada é apagado: cada registro vira um evento.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "concedido",
+                      "revogado"
+                    ]
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "enum": [
+                      "utilidade",
+                      "marketing",
+                      "todas"
+                    ]
+                  },
+                  "origin": {
+                    "type": "string",
+                    "enum": [
+                      "mensagem",
+                      "presencial",
+                      "telefone",
+                      "formulario",
+                      "email",
+                      "outro"
+                    ]
+                  },
+                  "noticeText": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  "evidenceMessageId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "occurredAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {
@@ -182483,6 +182985,61 @@
           "Mensagens"
         ],
         "description": "Corpo { action: concedido | revogado, purpose: utilidade | marketing | todas, origin: mensagem | presencial | telefone | formulario | email | outro, noticeText (o texto mostrado à pessoa; obrigatório para conceder), evidenceMessageId?, occurredAt? }. Para revogar basta { action: \"revogado\" }. Idempotency-Key opcional (8 a 200 caracteres). Nada é apagado: cada registro vira um evento.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "concedido",
+                      "revogado"
+                    ]
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "enum": [
+                      "utilidade",
+                      "marketing",
+                      "todas"
+                    ]
+                  },
+                  "origin": {
+                    "type": "string",
+                    "enum": [
+                      "mensagem",
+                      "presencial",
+                      "telefone",
+                      "formulario",
+                      "email",
+                      "outro"
+                    ]
+                  },
+                  "noticeText": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  "evidenceMessageId": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "occurredAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  }
+                },
+                "required": [
+                  "action"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "schema": {
@@ -258083,6 +258640,27 @@
           "Atendimento"
         ],
         "description": "Corpo { partyId }. Negócio já feito não muda de cliente.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "partyId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "partyId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -258174,6 +258752,27 @@
           "Atendimento"
         ],
         "description": "Corpo { partyId }. Negócio já feito não muda de cliente.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "partyId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "partyId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -258349,6 +258948,119 @@
         }
       }
     },
+    "/api/inbox/v2/conversations/{id}/chosen-opportunity": {
+      "put": {
+        "summary": "Escolhe a oportunidade da conversa",
+        "tags": [
+          "Atendimento"
+        ],
+        "description": "Corpo { opportunityId }: uma oportunidade que já existe, ou null para tirar. É uma por conversa: escolher troca. O colega vê no painel.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "opportunityId": {
+                    "nullable": true,
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "opportunityId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "403": {
+            "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O perfil de acesso do usuário na empresa da sessão não permite esta ação neste recurso: sem a ação, só registros seus ou fora do escopo de conta/centro de custo (HTTP 403, código ACCESS_ACTION_DENIED | ACCESS_OWN_ONLY | ACCESS_SCOPE_DENIED).",
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "ACCESS_SCOPE_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/inbox/v2/conversations/{id}/actions/opportunity": {
       "post": {
         "summary": "Cria a oportunidade",
@@ -258356,6 +259068,63 @@
           "Atendimento"
         ],
         "description": "O corpo da oportunidade do funil, sem cliente. Pode nascer antes de confirmar o cadastro. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "pipelineId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "stageId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "contactName": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "valueCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 99999999999999
+                  },
+                  "expectedCloseDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "salespersonId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "notes": {
+                    "type": "string",
+                    "maxLength": 5000
+                  },
+                  "lostReason": {
+                    "type": "string",
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -258447,6 +259216,210 @@
           "Atendimento"
         ],
         "description": "O corpo do orçamento, sem cliente: vale o cadastro ligado à conversa. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "salespersonId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "priceListId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "issueDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "validUntil": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "deliveryDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "financeCategoryId": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "costCenterId": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "bankAccountId": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "items": {
+                    "minItems": 1,
+                    "maxItems": 1000,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "itemId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "variantId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "description": {
+                          "type": "string",
+                          "maxLength": 500
+                        },
+                        "quantity": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 20
+                        },
+                        "unitPriceCents": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 99999999999999
+                        },
+                        "discountCents": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 99999999999999
+                        }
+                      },
+                      "required": [
+                        "itemId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "discount": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "valor",
+                          "percentual"
+                        ]
+                      },
+                      "value": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 99999999999999
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "freightCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 99999999999999
+                  },
+                  "otherCostsCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 99999999999999
+                  },
+                  "installments": {
+                    "maxItems": 120,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "number": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 120
+                        },
+                        "dueDate": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                        },
+                        "amountCents": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 99999999999999
+                        },
+                        "method": {
+                          "type": "string",
+                          "enum": [
+                            "boleto",
+                            "pix",
+                            "cartao_credito",
+                            "cartao_debito",
+                            "dinheiro",
+                            "transferencia",
+                            "a_combinar",
+                            "outro",
+                            "pix_automatico"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "number",
+                        "dueDate",
+                        "amountCents",
+                        "method"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "notes": {
+                    "type": "string",
+                    "maxLength": 5000
+                  },
+                  "internalNotes": {
+                    "type": "string",
+                    "maxLength": 5000
+                  },
+                  "fiscalNotes": {
+                    "type": "string",
+                    "maxLength": 5000
+                  },
+                  "fiscalOperationNature": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "fiscalOperationRuleId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "opportunityId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "contractId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "overrideCreditLimit": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "items"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -258538,6 +259511,210 @@
           "Atendimento"
         ],
         "description": "O corpo da venda, sem cliente: vale o cadastro ligado à conversa. Contato só sugerido → 409 INBOX_ACTION_NEEDS_CONTACT. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "salespersonId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "priceListId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "issueDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "validUntil": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "deliveryDate": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "financeCategoryId": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "costCenterId": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "bankAccountId": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "items": {
+                    "minItems": 1,
+                    "maxItems": 1000,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "itemId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "variantId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "description": {
+                          "type": "string",
+                          "maxLength": 500
+                        },
+                        "quantity": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 20
+                        },
+                        "unitPriceCents": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 99999999999999
+                        },
+                        "discountCents": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 99999999999999
+                        }
+                      },
+                      "required": [
+                        "itemId",
+                        "quantity"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "discount": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "valor",
+                          "percentual"
+                        ]
+                      },
+                      "value": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 99999999999999
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "freightCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 99999999999999
+                  },
+                  "otherCostsCents": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 99999999999999
+                  },
+                  "installments": {
+                    "maxItems": 120,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "number": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 120
+                        },
+                        "dueDate": {
+                          "type": "string",
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                        },
+                        "amountCents": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 99999999999999
+                        },
+                        "method": {
+                          "type": "string",
+                          "enum": [
+                            "boleto",
+                            "pix",
+                            "cartao_credito",
+                            "cartao_debito",
+                            "dinheiro",
+                            "transferencia",
+                            "a_combinar",
+                            "outro",
+                            "pix_automatico"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "number",
+                        "dueDate",
+                        "amountCents",
+                        "method"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "notes": {
+                    "type": "string",
+                    "maxLength": 5000
+                  },
+                  "internalNotes": {
+                    "type": "string",
+                    "maxLength": 5000
+                  },
+                  "fiscalNotes": {
+                    "type": "string",
+                    "maxLength": 5000
+                  },
+                  "fiscalOperationNature": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "fiscalOperationRuleId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "opportunityId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "contractId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "overrideCreditLimit": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "items"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -258629,6 +259806,42 @@
           "Atendimento"
         ],
         "description": "Corpo { installmentId, kind, maxInstallments? }. Só parcela do cadastro ligado. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "installmentId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "boleto_pix",
+                      "pix",
+                      "cartao_link",
+                      "pix_automatico"
+                    ]
+                  },
+                  "maxInstallments": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "installmentId",
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -258720,6 +259933,47 @@
           "Atendimento"
         ],
         "description": "Corpo { saleId, type, previewHash, establishmentId? }, com o previewHash da prévia. Só venda do cadastro ligado. Cabeçalho Idempotency-Key: a chave deste botão no painel. O registro e o vínculo com a conversa são gravados juntos; repetir a chave devolve o mesmo registro (200).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "saleId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "nfe",
+                      "nfce",
+                      "nfse",
+                      "nfse_nacional"
+                    ]
+                  },
+                  "establishmentId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "saleId",
+                  "type",
+                  "previewHash"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -258811,6 +260065,42 @@
           "Atendimento"
         ],
         "description": "Corpo { saleId, type, establishmentId? }. A mesma prévia da venda; nada é gravado.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "saleId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "nfe",
+                      "nfce",
+                      "nfse",
+                      "nfse_nacional"
+                    ]
+                  },
+                  "establishmentId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "saleId",
+                  "type"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []
@@ -258991,6 +260281,28 @@
           "Atendimento"
         ],
         "description": "Corpo { minutes } de 1 a 10080, ou { minutes: null } para não ter prazo. Vale para as conversas que começarem ou reabrirem depois.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "minutes": {
+                    "nullable": true,
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10080
+                  }
+                },
+                "required": [
+                  "minutes"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearerAuth": []

@@ -1,40 +1,34 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
-import { Bot, Briefcase, ExternalLink, Plus, Trash2 } from "lucide-react";
+import { Bot, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { TaskFormDialog } from "@/components/forms/TaskFormDialog";
 import { ConversationContactSection } from "@/components/inbox/ConversationContactSection";
+import { ConversationOpportunitySection } from "@/components/inbox/ConversationOpportunitySection";
 import { SofiaSuggestionsPanel } from "@/components/inbox/SofiaSuggestionsPanel";
 import { useConversationContact } from "@/components/inbox/useConversationContact";
 import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
-import { ApiError } from "@/lib/api";
 import { useAccess } from "@/features/access/useAccess";
 import { usePartyClients } from "@/features/parties/lookups";
 import { useOpportunityOptions } from "@/features/crm/lookups";
-import { RECORD_PARAM } from "@/features/search/useRecordFromUrl";
-
-const brl = (cents: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
-const recordHref = (path: string, id: string) => `${path}?${new URLSearchParams({ [RECORD_PARAM]: id }).toString()}`;
 
 interface Props { thread: InboxThread }
 
 export function CustomerContextPanel({ thread }: Props) {
   // F2-I4: cliente e oportunidade vêm de pessoas (`/api/parties`) e do funil (`/api/crm`), só
-  // para quem pode vê-los. O cadastro ligado vem do servidor (R-F7-55).
+  // para quem pode vê-los. O cadastro ligado (R-F7-55) e a oportunidade escolhida vêm do servidor.
   const { can } = useAccess();
   const canCustomers = can("customers", "view");
   const canSales = can("sales", "view");
   const { data: clients = [] } = usePartyClients("customer", { enabled: canCustomers });
   const { data: allDeals = [] } = useOpportunityOptions({ enabled: canSales });
-  const linkDeal = useInboxStore((s) => s.linkDeal);
   const macros = useInboxStore((s) => s.macros);
   const addMacro = useInboxStore((s) => s.addMacro);
   const removeMacro = useInboxStore((s) => s.removeMacro);
@@ -43,23 +37,9 @@ export function CustomerContextPanel({ thread }: Props) {
   const [macroOpen, setMacroOpen] = useState(false);
   const [mTitle, setMTitle] = useState("");
   const [mBody, setMBody] = useState("");
-  const [linkSaving, setLinkSaving] = useState(false);
-
-  const persistLink = async (action: () => Promise<void>) => {
-    if (linkSaving) return;
-    setLinkSaving(true);
-    try {
-      await action();
-    } catch (error) {
-      toast.error(ApiError.from(error).message || "Não foi possível salvar o vínculo da conversa.");
-    } finally {
-      setLinkSaving(false);
-    }
-  };
-
   const contact = useConversationContact(thread.id);
-  const linkedThread = useMemo(() => ({ ...thread, clientId: contact.partyId }), [thread, contact.partyId]);
-  const linkedDeal = allDeals.find((d) => d.id === thread.dealId);
+  const dealId = contact.opportunity?.id;
+  const linkedThread = useMemo(() => ({ ...thread, clientId: contact.partyId, dealId }), [thread, contact.partyId, dealId]);
 
   return (
     <aside className="sofia-surface flex h-full min-h-0 flex-col overflow-hidden rounded-lg">
@@ -73,35 +53,7 @@ export function CustomerContextPanel({ thread }: Props) {
           <ConversationContactSection conversationId={thread.id} clients={clients} state={contact} />
 
           {/* Deal link */}
-          <section>
-            <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Briefcase className="h-3.5 w-3.5" /> Oportunidade
-            </p>
-            <Select
-              disabled={linkSaving}
-              value={thread.dealId ?? "none"}
-              onValueChange={(v) => void persistLink(() => linkDeal(thread.id, v === "none" ? undefined : v))}
-            >
-              <SelectTrigger className="h-8 text-xs" aria-label="Oportunidade vinculada"><SelectValue placeholder="Vincular oportunidade" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">— Não vinculado —</SelectItem>
-                {allDeals.map((d) => (
-                  <SelectItem key={d.id} value={d.id}>
-                    {d.title} — {brl(d.valueCents)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {linkedDeal && (
-              <div className="mt-2 rounded-md border border-border p-2 text-xs">
-                <p className="font-medium">{linkedDeal.title}</p>
-                <p className="text-muted-foreground">{brl(linkedDeal.valueCents)} · {linkedDeal.stageName} · {Math.round(linkedDeal.probabilityBp / 100)}%</p>
-                <Link to={recordHref("/dashboard/funil", linkedDeal.id)} className="mt-1 inline-flex items-center gap-1 text-primary hover:underline">
-                  Abrir no funil <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </Link>
-              </div>
-            )}
-          </section>
+          <ConversationOpportunitySection conversationId={thread.id} deals={allDeals} state={contact} />
 
           {/* Sofia suggestions */}
           <section>
@@ -149,7 +101,7 @@ export function CustomerContextPanel({ thread }: Props) {
                       onClick={() => {
                         addMacro({ title: mTitle.trim(), body: mBody.trim() });
                         setMTitle(""); setMBody(""); setMacroOpen(false);
-                        toast.success("Macro criada");
+                        toast.success("Resposta rápida criada");
                       }}
                     >Salvar</Button>
                   </DialogFooter>
@@ -168,7 +120,7 @@ export function CustomerContextPanel({ thread }: Props) {
                     </div>
                     <button
                       type="button"
-                      onClick={() => { removeMacro(m.id); toast("Macro removida"); }}
+                      onClick={() => { removeMacro(m.id); toast("Resposta rápida removida"); }}
                       className="text-muted-foreground hover:text-destructive"
                       aria-label={`Remover ${m.title}`}
                     >
@@ -182,7 +134,7 @@ export function CustomerContextPanel({ thread }: Props) {
         </div>
       </ScrollArea>
 
-      <TaskFormDialog open={taskOpen} onOpenChange={setTaskOpen} defaultClientId={contact.partyId} defaultDealId={thread.dealId} />
+      <TaskFormDialog open={taskOpen} onOpenChange={setTaskOpen} defaultClientId={contact.partyId} defaultDealId={dealId} />
     </aside>
   );
 }

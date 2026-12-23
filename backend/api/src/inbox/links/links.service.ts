@@ -155,6 +155,39 @@ export class LinksService<Tx> {
     return linkView(created);
   }
 
+  /**
+   * PONTOS-W2: a oportunidade desta conversa, escolhida entre as que já existem. É uma só: escolher troca, `null` tira. O vínculo
+   * antigo fica guardado e na trilha. A que quem pede não pode ver não é tirada nem anunciada.
+   */
+  chooseOpportunity(ctx: LinkContext, input: { conversationId: string; opportunityId: string | null }): Promise<{ opportunityId: string | null }> {
+    return this.run(ctx, async (tx) => {
+      const conversation = await this.openConversation(tx, ctx, input.conversationId, 'edit', { lock: true });
+      const visible = async (id: string) => {
+        const target = await this.store.target(tx, ctx.scope, 'oportunidade', id);
+        return target && targetVisible(ctx, target) ? target.id : undefined;
+      };
+      const chosen = input.opportunityId === null ? null : await visible(input.opportunityId);
+      if (chosen === undefined) throw new InboxError('INBOX_LINK_TARGET_NOT_FOUND', 'Registro não encontrado.', 404);
+      const active = (await this.store.links(tx, ctx.scope, conversation.id)).filter((link) => link.kind === 'oportunidade' && !link.unlinkedAt);
+      const now = this.now();
+      for (const link of active) {
+        if (link.targetId === chosen || !await visible(link.targetId)) continue;
+        if (await this.store.closeLink(tx, ctx.scope, link.id, { at: now, actorId: ctx.actorId })) {
+          await this.audit(tx, ctx, conversation.id, 'conversation.link_removed', { linkId: link.id, kind: link.kind, targetId: link.targetId }, now);
+        }
+      }
+      if (chosen !== null && !active.some((link) => link.targetId === chosen)) {
+        const id = randomUUID();
+        const created = await this.store.insertLink(tx, ctx.scope, {
+          id, conversationId: conversation.id, kind: 'oportunidade', targetId: chosen, idempotencyKey: `escolha:${id}`, createdAt: now, createdBy: ctx.actorId, unlinkedAt: null, unlinkedBy: null,
+        });
+        if (!created) throw new InboxError('INBOX_LINK_CONFLICT', 'O vínculo mudou ao mesmo tempo. Tente de novo.', 409);
+        await this.audit(tx, ctx, conversation.id, 'conversation.link_created', { linkId: id, kind: 'oportunidade', targetId: chosen }, now);
+      }
+      return { opportunityId: chosen };
+    });
+  }
+
   unlinkConversation(ctx: LinkContext, input: { conversationId: string; linkId: string }): Promise<void> {
     return this.run(ctx, async (tx) => {
       const conversation = await this.openConversation(tx, ctx, input.conversationId, 'edit');
@@ -201,12 +234,12 @@ export class LinksService<Tx> {
   }
 
   /** Sem a ação em conversas → 403, antes de ler. Conversa que a pessoa não vê → o mesmo 404 da inexistente. */
-  private async openConversation(tx: Tx, ctx: LinkContext, id: string, action: 'view' | 'edit'): Promise<LinkedConversation> {
+  private async openConversation(tx: Tx, ctx: LinkContext, id: string, action: 'view' | 'edit', options: { lock?: boolean } = {}): Promise<LinkedConversation> {
     const decide = (wanted: 'view' | 'edit', record?: { ownerId?: string }) => decideAccess(ctx.actorId, ctx.access, { resource: 'inbox', action: wanted, ...(record ? { record } : {}) });
     const deny = (code: 'ACCESS_ACTION_DENIED' | 'ACCESS_OWN_ONLY' | 'ACCESS_SCOPE_DENIED') => new AccessDeniedError(code, accessDeniedMessage(code, { resource: 'inbox', action }));
     const general = decide(action);
     if (!general.allowed) throw deny(general.code);
-    const conversation = await this.store.conversation(tx, ctx.scope, id);
+    const conversation = await this.store.conversation(tx, ctx.scope, id, options);
     const record = conversation?.assigneeActorId ? { ownerId: conversation.assigneeActorId } : {};
     if (!conversation || !decide('view', record).allowed) throw new InboxError('INBOX_CONVERSATION_NOT_FOUND', 'Conversa não encontrada.', 404);
     const exact = decide(action, record);

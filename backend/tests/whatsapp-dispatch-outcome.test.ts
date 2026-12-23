@@ -57,7 +57,7 @@ describe('whatsAppSendExceptionOutcome (exceção de sendWhatsAppForScope)', () 
     const forbidden = await sendWhatsAppForScope(licensed as never, { ...scope, actorId: 'a', requestId: 'r', to: '5511999999999', text: 'x', provider: 'meta_whatsapp' }).catch((error: unknown) => error);
     expect(isWhatsAppSendNotStarted(forbidden)).toBe(true);
     expect(whatsAppSendExceptionOutcome(forbidden)).toBe('rejected');
-    const broken = { ...licensed, evolutionTenantInstances: { observeState: async () => ({ exists: true, connected: true, state: 'open', instance: { instanceName: 'inst' } }) },
+    const broken = { ...licensed, evolutionTenantInstances: { confirmNumber: async () => {}, observeState: async () => ({ exists: true, connected: true, state: 'open', instance: { instanceName: 'inst' } }) },
       sofiaOrchestrator: { resolveRouteForScope: async () => { throw new Error('db down'); } } };
     const failure = await sendWhatsAppForScope(broken as never, { ...scope, actorId: 'a', requestId: 'r', to: '5511999999999', text: 'x', provider: 'evolution' }).catch((error: unknown) => error);
     expect(isWhatsAppSendNotStarted(failure)).toBe(true);
@@ -67,7 +67,7 @@ describe('whatsAppSendExceptionOutcome (exceção de sendWhatsAppForScope)', () 
 
   it('exceção depois de adapter.send começar NUNCA é not_attempted', async () => {
     adapterSend.mockImplementation(() => { throw new Error('quebrou depois de chamar o provedor'); });
-    const connected = { ...licensed, evolutionTenantInstances: { observeState: async () => ({ exists: true, connected: true, state: 'open', instance: { instanceName: 'inst' } }) },
+    const connected = { ...licensed, evolutionTenantInstances: { confirmNumber: async () => {}, observeState: async () => ({ exists: true, connected: true, state: 'open', instance: { instanceName: 'inst' } }) },
       sofiaOrchestrator: { resolveRouteForScope: async () => undefined }, config: {}, integrationConnections: {} };
     const error = await sendWhatsAppForScope(connected as never, { ...scope, actorId: 'a', requestId: 'r', to: '5511999999999', text: 'x', provider: 'evolution' }).catch((value: unknown) => value);
     expect(adapterSend).toHaveBeenCalledTimes(1);
@@ -95,7 +95,7 @@ describe('whatsAppSendExceptionOutcome (exceção de sendWhatsAppForScope)', () 
 
   it('DEC-65: sem licença, nenhum WhatsApp sai; o erro é 402 marcado como "não começou" (recusa, nunca incerto)', async () => {
     const unlicensed = { billing: { licenses: { validateLicense: async () => ({ allowed: false }) } },
-      evolutionTenantInstances: { observeState: async () => ({ exists: true, connected: true, state: 'open', instance: { instanceName: 'inst' } }) },
+      evolutionTenantInstances: { confirmNumber: async () => {}, observeState: async () => ({ exists: true, connected: true, state: 'open', instance: { instanceName: 'inst' } }) },
       sofiaOrchestrator: { resolveRouteForScope: async () => undefined }, config: {}, integrationConnections: {} };
     const error = await sendWhatsAppForScope(unlicensed as never, { ...scope, actorId: 'a', requestId: 'r', to: '5511999999999', text: 'x', provider: 'evolution' }).catch((value: unknown) => value);
     expect(error).toMatchObject({ code: 'BILLING_LICENSE_REQUIRED', statusCode: 402 });

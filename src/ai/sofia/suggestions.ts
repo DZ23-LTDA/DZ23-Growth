@@ -105,11 +105,11 @@ export function buildSofiaSuggestions(ctx: SuggestionContext): SofiaSuggestions 
     if (stale) risk = { level: "médio", reason: "Oportunidade sem movimento há mais de 7 dias." };
     else if (probability < 30) risk = { level: "médio", reason: `Probabilidade baixa (${probability}%).` };
   } else if (thread && thread.status !== "Resolvida" && new Date(thread.slaDueAt).getTime() < Date.now()) {
-    risk = { level: "alto", reason: "SLA da conversa está atrasado." };
+    risk = { level: "alto", reason: "O prazo de resposta desta conversa já passou." };
   }
 
   // Próxima ação
-  let nextAction = "Responder ao cliente com material da KB.";
+  let nextAction = "Responder ao cliente com a base de conhecimento.";
   if (risk.level === "alto") nextAction = "Priorizar contato imediato — há risco comercial alto.";
   else if (deal && deal.probabilityBp >= 6000) nextAction = "Enviar proposta comercial para fechar oportunidade.";
   else if (!client) nextAction = "Vincular contato para enriquecer o contexto.";
@@ -121,7 +121,7 @@ export function buildSofiaSuggestions(ctx: SuggestionContext): SofiaSuggestions 
     (t) => client && t.title.toLowerCase().includes((client.name.split(" ")[0] ?? "").toLowerCase()),
   );
   const recommendedTask: SofiaSuggestions["recommendedTask"] = alreadyPlanned
-    ? { title: `Follow-up com ${client?.name ?? thread?.customer ?? "cliente"} (revisão)`, priority: "Média" }
+    ? { title: `Novo contato com ${client?.name ?? thread?.customer ?? "cliente"} (revisão)`, priority: "Média" }
     : {
         title: `Retornar contato com ${client?.name ?? thread?.customer ?? "cliente"}`,
         priority: risk.level === "alto" ? "Alta" : "Média",

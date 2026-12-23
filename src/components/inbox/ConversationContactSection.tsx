@@ -28,7 +28,7 @@ export function ConversationContactSection({ conversationId, clients, state }: {
   const queryClient = useQueryClient();
   const change = useMutation({
     mutationFn: (input: Change): Promise<InboxContact> => (input.action === "refuse" ? InboxApiClient.refuseContact(conversationId) : InboxApiClient.setContact(conversationId, input.action, input.partyId)),
-    onSuccess: (contact) => queryClient.setQueryData<InboxContactPanel>(queryKey, (current) => ({ canEditContact: current?.canEditContact ?? true, contact })),
+    onSuccess: (contact) => queryClient.setQueryData<InboxContactPanel>(queryKey, (current) => current && { ...current, contact }),
     onError: (error) => {
       toast.error(ApiError.from(error).message || "Não foi possível salvar o contato da conversa.");
       void queryClient.invalidateQueries({ queryKey });

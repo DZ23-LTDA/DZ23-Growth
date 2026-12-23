@@ -33,7 +33,10 @@ describe('Evolution tenant instance repository', () => {
   it('uses the active-row predicate when upserting a channel route, inside the tenant scope', async () => {
     let conflict: Record<string, unknown> | undefined;
     const scopes: Array<Record<string, string>> = [];
+    let released = 0;
     const client = {
+      // PONTOS-W2: desativar a rota libera o número na mesma transação.
+      execute: async () => { released += 1; return { rows: [] }; },
       insert: () => ({
         values: () => ({
           onConflictDoUpdate: (value: Record<string, unknown>) => {
@@ -55,6 +58,7 @@ describe('Evolution tenant instance repository', () => {
     await repository.ensureRoute(instance(), false);
 
     expect(conflict).toMatchObject({ target: expect.any(Array), targetWhere: expect.anything() });
+    expect(released).toBe(1);
     expect(scopes).toEqual([{ tenantId: instance().tenantId, companyId: instance().companyId }]);
   });
 

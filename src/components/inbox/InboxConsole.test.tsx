@@ -19,6 +19,11 @@ const state = vi.hoisted(() => ({
 const authState = vi.hoisted(() => ({ loading: false, isAuthenticated: true }));
 const accessState = vi.hoisted(() => ({ allowed: new Set<string>(["inbox:view", "inbox:create"]) }));
 
+// PONTOS-W2: os nomes vêm da lista de pessoas da empresa no servidor (GET /api/users).
+vi.mock("@/features/audit/useAuditActorNames", () => ({
+  useAuditActorNames: () => ({ members: [{ id: "8a1f0000-0000-4000-8000-000000000002", name: "Carla Dias" }] }),
+}));
+
 vi.mock("@/features/access/useAccess", () => ({
   useAccess: () => ({
     can: (resource: string, action = "view") => accessState.allowed.has(`${resource}:${action}`),
@@ -90,13 +95,13 @@ describe("InboxConsole", () => {
     accessState.allowed = new Set(["inbox:view"]);
     const { unmount } = render(<MemoryRouter><InboxConsole /></MemoryRouter>);
     expect(screen.queryByRole("button", { name: "Configurar atendimento" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Etiquetas e macros" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Etiquetas e respostas rápidas" })).not.toBeInTheDocument();
     unmount();
 
     accessState.allowed = new Set(["inbox:view", "inbox:create"]);
     const second = render(<MemoryRouter><InboxConsole /></MemoryRouter>);
     expect(screen.queryByRole("button", { name: "Configurar atendimento" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Etiquetas e macros" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Etiquetas e respostas rápidas" })).toBeVisible();
     second.unmount();
 
     accessState.allowed = new Set(["inbox:view", "settings:edit"]);

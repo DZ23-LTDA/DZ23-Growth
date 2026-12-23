@@ -16,6 +16,8 @@ import type { KnowledgeArticle } from "@/types/entities";
 import type { Task } from "@/types/sofia";
 import { InboxApiClient } from "@/services/inbox-api-client";
 
+import { intentLabel, sentimentLabel, urgencyLabel } from "./inbox-labels";
+
 interface Props {
   thread?: InboxThread;
   dealId?: string;
@@ -74,18 +76,18 @@ export function SofiaSuggestionsPanel({ thread, dealId, onUseReply }: Props) {
         </Badge>
       </div>
 
-      {intelligence.isLoading && <p className="text-xs text-muted-foreground">Analisando a conversa no escopo desta empresa…</p>}
+      {intelligence.isLoading && <p className="text-xs text-muted-foreground">Analisando a conversa…</p>}
       {intelligence.data && (
         <section className="space-y-2 rounded bg-muted/50 p-2 text-xs">
           <div className="flex flex-wrap gap-1">
-            <Badge variant="outline">{intelligence.data.intent}</Badge>
-            <Badge variant={intelligence.data.urgency === "critical" ? "destructive" : "secondary"}>{intelligence.data.urgency}</Badge>
-            <Badge variant="outline">{intelligence.data.sentiment}</Badge>
+            <Badge variant="outline">{intentLabel(intelligence.data.intent)}</Badge>
+            <Badge variant={intelligence.data.urgency === "critical" ? "destructive" : "secondary"}>{urgencyLabel(intelligence.data.urgency)}</Badge>
+            <Badge variant="outline">{sentimentLabel(intelligence.data.sentiment)}</Badge>
           </div>
           <p>{intelligence.data.summary}</p>
-          {intelligence.data.contextStatus === "unavailable" && <p className="text-amber-700">Contexto operacional indisponível; sugestão sem dados adicionais.</p>}
-          {intelligence.data.approvalRequired && <p className="font-medium text-amber-700">Ação sensível: exige aprovação humana.</p>}
-          {onUseReply && <Button size="sm" variant="outline" className="h-7 w-full text-xs" onClick={() => onUseReply(intelligence.data!.suggestedReply)}><Wand2 className="mr-1 h-3 w-3" /> Usar sugestão auditada</Button>}
+          {intelligence.data.contextStatus === "unavailable" && <p className="text-amber-700">Não foi possível ler os dados da empresa agora. A sugestão usou só a conversa.</p>}
+          {intelligence.data.approvalRequired && <p className="font-medium text-amber-700">Ação delicada: uma pessoa precisa aprovar.</p>}
+          {onUseReply && <Button size="sm" variant="outline" className="h-7 w-full text-xs" onClick={() => onUseReply(intelligence.data!.suggestedReply)}><Wand2 className="mr-1 h-3 w-3" /> Usar esta sugestão</Button>}
         </section>
       )}
 

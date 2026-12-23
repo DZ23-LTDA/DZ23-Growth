@@ -19,6 +19,7 @@ import type {
   IntegrationRuntimeCredential,
   IntegrationRuntimeCredentialSet,
   IntegrationScope,
+  IntegrationValidationResult,
 } from "./integration-connection.types.js";
 import {
   normalizeIntegrationCredentialSet,
@@ -34,6 +35,8 @@ export interface IntegrationConnectionServiceOptions {
   audit: IntegrationAuditRecorder;
   now?: () => Date;
   onPhase?: (event: IntegrationConnectionPhaseEvent) => void;
+  /** PONTOS-W2: depois de validar na Meta e antes de gravar, confere o número e devolve o que reservar. Roda sem transação aberta. */
+  whatsAppNumberOf?: (scope: IntegrationScope, result: IntegrationValidationResult) => Promise<string>;
 }
 
 export interface IntegrationConnectionPhaseEvent {
@@ -201,13 +204,13 @@ export class IntegrationConnectionService {
     const existing = await this.options.repository.find(context, providerId);
     const id = existing?.id ?? randomUUID();
     try {
-      await definition.validateCredentialSet({
+      const claim = await this.numberClaim(context, providerId, await definition.validateCredentialSet({
         providerId,
         credentials,
         ...(baseUrl ? { baseUrl } : {}),
         signal: new AbortController().signal,
         scope: { tenantId: context.tenantId, companyId: context.companyId },
-      });
+      }));
       const timestamp = this.now();
       const record = await this.options.repository.upsert({
         id,
@@ -224,7 +227,7 @@ export class IntegrationConnectionService {
         lastTestedAt: timestamp,
         createdAt: existing?.createdAt ?? timestamp,
         updatedAt: timestamp,
-      });
+      }, claim);
       await this.audit(context, providerId, "save", "success", id);
       return view(record);
     } catch (error) {
@@ -239,6 +242,16 @@ export class IntegrationConnectionService {
       );
       throw normalized;
     }
+  }
+
+  private async numberClaim(scope: IntegrationScope, providerId: IntegrationProviderId, result: IntegrationValidationResult): Promise<{ whatsappNumber: string } | undefined> {
+    if (providerId !== "meta_whatsapp" || !this.options.whatsAppNumberOf) return undefined;
+    return { whatsappNumber: await this.options.whatsAppNumberOf(scope, result) };
+  }
+
+  /** O número da conexão da Meta já está reservado para esta empresa? Conexão de antes da PONTOS-W2 reserva ao ser testada. */
+  hasWhatsAppNumber(scope: IntegrationScope): Promise<boolean> {
+    return this.options.repository.hasWhatsAppNumber(scope);
   }
 
   async savePendingCredentialSet(context: IntegrationActorContext, providerId: IntegrationProviderId, input: IntegrationCredentialSetInput): Promise<IntegrationConnectionView> {
@@ -273,6 +286,7 @@ export class IntegrationConnectionService {
     providerId: IntegrationProviderId,
   ): Promise<IntegrationConnectionView> {
     const record = await this.requiredRecord(context, providerId);
+    let claim: { whatsappNumber: string } | undefined;
     try {
       const encryptionContext = {
         ...context,
@@ -293,13 +307,13 @@ export class IntegrationConnectionService {
           definition.credentialFields,
           definition.optionalCredentialFields,
         );
-        await definition.validateCredentialSet({
+        claim = await this.numberClaim(context, providerId, await definition.validateCredentialSet({
           providerId,
           credentials,
           ...(record.baseUrl ? { baseUrl: record.baseUrl } : {}),
           signal: new AbortController().signal,
           scope: { tenantId: context.tenantId, companyId: context.companyId },
-        });
+        }));
       } else {
         const apiKey = this.options.crypto.decrypt(record.credential, encryptionContext);
         await definition.validate({
@@ -316,7 +330,7 @@ export class IntegrationConnectionService {
         status: "connected",
         lastTestedAt: this.now(),
         updatedAt: this.now(),
-      });
+      }, claim);
       await this.audit(context, providerId, "test", "success", record.id);
       return view(updated);
     } catch (error) {

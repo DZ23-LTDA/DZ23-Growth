@@ -57,6 +57,8 @@ const KIND_META: Record<SuggestionKind, { label: string; tone: string }> = {
   "stale-client": { label: "Cliente parado", tone: "bg-slate-100 text-slate-700" },
 };
 
+const CAPABILITY_LABEL = { llm: "Conversa", rag: "Consulta aos dados", stt: "Ouvir áudio", tts: "Falar com voz", vision: "Ver imagens", document: "Ler documentos" } as const;
+
 const NO_APPOINTMENTS: never[] = [];
 
 export function SofiaAiPage() {
@@ -176,7 +178,7 @@ export function SofiaAiPage() {
   };
 
   const handleWhatsApp = (s: Suggestion) => {
-    toast.info("Abra a conversa no módulo WhatsApp para enviar pelo provedor configurado.");
+    toast.info("Abra a conversa no WhatsApp da empresa para enviar a mensagem.");
     if (s.kind === "unconfirmed-appointment") navigate("/dashboard/agenda");
     else navigate("/whatsapp");
   };
@@ -226,14 +228,14 @@ export function SofiaAiPage() {
             <div className="rounded-lg bg-primary/10 p-2 text-primary"><BrainCircuit className="h-5 w-5" /></div>
             <div>
               <p className="font-semibold">Cerebrosofia</p>
-              <p className="text-sm text-muted-foreground">Cérebro nativo da Sofia com LLM, memória empresarial e RAG isolado por empresa.</p>
+              <p className="text-sm text-muted-foreground">O que a Sofia usa para conversar e consultar os dados da sua empresa. Cada empresa só vê os seus.</p>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
             {(["llm", "rag", "stt", "tts", "vision", "document"] as const).map((id) => {
               const capability = brainQuery.data?.runtime?.capabilities?.find((item) => item.id === id);
               const operational = capability?.status === "operational" || capability?.status === "configured";
-              return <Badge key={id} variant={operational ? "default" : "secondary"}>{id.toUpperCase()} · {operational ? "ativo" : "indisponível"}</Badge>;
+              return <Badge key={id} variant={operational ? "default" : "secondary"}>{CAPABILITY_LABEL[id]} · {operational ? "ativo" : "indisponível"}</Badge>;
             })}
           </div>
         </CardContent>
@@ -243,14 +245,14 @@ export function SofiaAiPage() {
         <SofiaControlCard
           icon={BrainCircuit}
           title="Inteligência"
-          description="Use Ollama local como cérebro principal e provedores externos apenas quando configurados."
-          action="Configurar provedores"
+          description="Escolha qual inteligência a Sofia usa para responder."
+          action="Configurar inteligência"
           onClick={() => navigate("/dashboard/configuracoes/integracoes")}
         />
         <SofiaControlCard
           icon={Mic2}
           title="Voz e áudio"
-          description="Configure transcrição e voz com as credenciais da empresa."
+          description="Configure para a Sofia ouvir áudios e falar com voz."
           action="Configurar voz"
           onClick={() => navigate("/dashboard/configuracoes/integracoes")}
         />
@@ -264,7 +266,7 @@ export function SofiaAiPage() {
         <SofiaControlCard
           icon={Plug}
           title="Canais"
-          description="Conecte WhatsApp Meta, Evolution e outros canais da empresa."
+          description="Conecte o WhatsApp oficial, o WhatsApp por QR Code e outros canais da empresa."
           action="Configurar canais"
           onClick={() => navigate("/dashboard/whatsapp")}
         />
