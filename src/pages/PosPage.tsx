@@ -25,6 +25,7 @@ import { CardReconciliationPanel } from "@/features/card-reconciliation/CardReco
 import { ModuleOffGate } from "@/features/modules/ModuleOffGate";
 import { AcceptDivergenceDialog } from "@/features/pos/AcceptDivergenceDialog";
 import { posErrorInfo, type Shift, type ShiftDetail } from "@/features/pos/api";
+import { startAutoSync, type AutoSync } from "@/features/pos/auto-sync";
 import type { CartLine } from "@/features/pos/CartPanel";
 import { CashMovementDialog } from "@/features/pos/CashMovementDialog";
 import { ClosingDialog } from "@/features/pos/ClosingDialog";
@@ -130,7 +131,7 @@ interface Incoming {
 
 const EMPTY_INCOMING: Incoming = { key: 0, lines: [], discountText: "", details: {}, origin: null, notice: null };
 const SHIFT_NOT_SAVED = "Este aparelho não conseguiu guardar o turno: a venda sem internet não vai funcionar nele.";
-const QUEUE_NOT_SENT = "A internet voltou, mas a fila deste aparelho não foi enviada agora: use \"Enviar agora\" em Pendências.";
+const QUEUE_NOT_SENT = "A fila deste aparelho não foi enviada agora. O sistema tenta de novo sozinho; se preferir, use \"Enviar agora\" em Pendências.";
 
 function legacyDiscountText(discount: number): string {
   return discount > 0 ? formatBRL(discount).replace(/[^\d,]/gu, "") : "";
@@ -182,6 +183,8 @@ function PosWorkspace() {
   const [notice, setNotice] = useState<string | null>(null);
   const [incoming, setIncoming] = useState<Incoming>(EMPTY_INCOMING);
   const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
+  /** Aviso próprio da fila: guardar o turno não pode apagá-lo, nem ele apagar o aviso do turno. */
+  const [queueNotSent, setQueueNotSent] = useState(false);
   /** O turno que já está guardado no aparelho: o sinal lê de lá, então só sai depois. */
   const [storedShiftId, setStoredShiftId] = useState<string | null>(null);
   const [deviceRefusal, setDeviceRefusal] = useState<string | null>(null);
@@ -227,17 +230,29 @@ function PosWorkspace() {
     void posService.offline.rememberReceiptHeader(receiptTerminalId).catch(() => null);
   }, [receiptTerminalId, offline]);
 
-  // Ao reconectar, a fila do aparelho é enviada (uma por vez, em ordem de soldAt — D6).
+  // A fila do aparelho sobe sozinha (uma por vez, em ordem de soldAt — D6): ao abrir o caixa, ao reconectar e de novo na hora marcada
+  // quando a rede cai no meio (J2-D16: antes só subia se esta página estivesse aberta na volta da internet).
+  const autoSync = useRef<AutoSync | null>(null);
+  useEffect(() => {
+    const sync = startAutoSync({
+      onRound: (round) => {
+        setQueueNotSent(false);
+        if (round.stopped === null || round.synced > 0) void client.invalidateQueries({ queryKey: posKeys.all(companyId) });
+      },
+      onFailure: () => setQueueNotSent(true),
+    });
+    autoSync.current = sync;
+    return () => sync.stop();
+  }, [client, companyId]);
   const wasOffline = useRef(offline);
   useEffect(() => {
-    if (wasOffline.current && !offline) {
-      void posService.syncOffline().then(
-        () => client.invalidateQueries({ queryKey: posKeys.all(companyId) }),
-        () => setDeviceNotice(QUEUE_NOT_SENT),
-      );
-    }
+    if (wasOffline.current && !offline) autoSync.current?.wake();
     wasOffline.current = offline;
-  }, [offline, client, companyId]);
+  }, [offline]);
+  const waitingSales = summary?.pending ?? 0;
+  useEffect(() => {
+    if (waitingSales > 0) autoSync.current?.wake();
+  }, [waitingSales]);
 
   const runShiftAction = (action: "iniciar" | "cancelar") => {
     if (!shift) return;
@@ -299,6 +314,7 @@ function PosWorkspace() {
       {notice ? <p role="alert" className="text-sm text-destructive">{notice}</p> : null}
       {deviceRefusal ? <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{`Este aparelho não vende sem internet: ${deviceRefusal}`}</p> : null}
       {deviceNotice ? <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{deviceNotice}</p> : null}
+      {queueNotSent && waitingSales > 0 ? <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{QUEUE_NOT_SENT}</p> : null}
 
       <Tabs value={activeTab} onValueChange={setTab}>
         <TabsList aria-label="Abas do caixa" className="flex h-auto flex-wrap justify-start gap-1">

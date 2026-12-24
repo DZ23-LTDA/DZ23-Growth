@@ -87,9 +87,10 @@ const adjustmentParams = {
 export const listAdjustmentsRouteSchema = {
   tags, security,
   summary: 'Lista os reajustes do contrato (proposto, aplicado, recusado, adiado)',
-  description: 'Exige contracts.view; "só os seus": contrato de outro dono responde 404. Cada reajuste: competência, modo, índice, acumulado (6 casas), valor antes e depois (centavos), aviso e decisão.',
+  description: 'Exige contracts.view; "só os seus": contrato de outro dono responde 404. Cada reajuste: competência, modo, índice, acumulado (6 casas), valor antes e depois (centavos), aviso e decisão. No adiado, deferReason diz o motivo: '
+    + 'aviso_curto (o aviso saiu com menos de 15 dias) ou indice_nao_publicado (o índice do período ainda não saiu); ausente quando não dá para saber.',
   params,
-  response: { 200: ok('{ items: [{ id, competence, mode, index?, accumulatedPercent?, beforeCents, afterCents?, status, notifiedAt?, decidedBy?, decidedAt?, note? }] }'), 401: E401, 403: E403, 404: E404 },
+  response: { 200: ok('{ items: [{ id, competence, mode, index?, accumulatedPercent?, beforeCents, afterCents?, status, notifiedAt?, decidedBy?, decidedAt?, deferReason?, note? }] }'), 401: E401, 403: E403, 404: E404 },
 } as const;
 
 export const rejectAdjustmentRouteSchema = {

@@ -56717,7 +56717,7 @@
         "tags": [
           "sales"
         ],
-        "description": "Exige contracts.view; \"só os seus\": contrato de outro dono responde 404. Cada reajuste: competência, modo, índice, acumulado (6 casas), valor antes e depois (centavos), aviso e decisão.",
+        "description": "Exige contracts.view; \"só os seus\": contrato de outro dono responde 404. Cada reajuste: competência, modo, índice, acumulado (6 casas), valor antes e depois (centavos), aviso e decisão. No adiado, deferReason diz o motivo: aviso_curto (o aviso saiu com menos de 15 dias) ou indice_nao_publicado (o índice do período ainda não saiu); ausente quando não dá para saber.",
         "parameters": [
           {
             "schema": {
@@ -56736,11 +56736,11 @@
         ],
         "responses": {
           "200": {
-            "description": "{ items: [{ id, competence, mode, index?, accumulatedPercent?, beforeCents, afterCents?, status, notifiedAt?, decidedBy?, decidedAt?, note? }] }",
+            "description": "{ items: [{ id, competence, mode, index?, accumulatedPercent?, beforeCents, afterCents?, status, notifiedAt?, decidedBy?, decidedAt?, deferReason?, note? }] }",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "{ items: [{ id, competence, mode, index?, accumulatedPercent?, beforeCents, afterCents?, status, notifiedAt?, decidedBy?, decidedAt?, note? }] }",
+                  "description": "{ items: [{ id, competence, mode, index?, accumulatedPercent?, beforeCents, afterCents?, status, notifiedAt?, decidedBy?, decidedAt?, deferReason?, note? }] }",
                   "type": "object",
                   "additionalProperties": true
                 }

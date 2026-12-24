@@ -7,6 +7,7 @@ import { formatBRL } from '../../../shared/src/money.js';
 import { adjustmentDue, billingDates, competenceOf } from '../../../shared/src/recurrence.js';
 import { addDays } from '../sales/sales-totals.js';
 import { PostgresSchedulerLeaseStore, SchedulerLeaseCoordinator } from '../scheduling/scheduler-lease.js';
+import { LATE_NOTICE_NOTE, NO_NOTICE_NOTE, missingIndexNote } from './adjustment-defer-reason.js';
 import {
   ADJUSTMENT_NOTICE_DAYS,
   RECURRING_BILLING_ACTOR,
@@ -520,7 +521,7 @@ export class RecurringBillingJob<Tx = unknown> {
           if (current?.status === 'proposto') {
             if (noticeTooLate(current, timing, dueDate, day.timeZone)) {
               deferred = await store.repository.updateAdjustment(tx, scope, current.id, {
-                status: 'adiado', note: 'Aviso dado com menos de 15 dias da geração: reajuste adiado para a competência seguinte',
+                status: 'adiado', note: LATE_NOTICE_NOTE,
               }, RECURRING_BILLING_ACTOR);
             } else {
               const repriced = repriceContract(contract, current.accumulatedPercent!);
@@ -685,17 +686,16 @@ export class RecurringBillingJob<Tx = unknown> {
   /** "Reajuste adiado: índice de <mês> ainda não publicado" ou "sem o aviso de 15 dias". */
   private async deferReason(scope: ContractsScope, contract: RecurringContract, competence: string): Promise<string> {
     const adjustment = contract.adjustment;
-    const late = 'Reajuste adiado: não houve o aviso de 15 dias antes da geração desta cobrança.';
-    if (!adjustment || adjustment.mode === 'percentual_fixo') return late;
+    if (!adjustment || adjustment.mode === 'percentual_fixo') return NO_NOTICE_NOTE;
     try {
       const accumulated = await this.options.indexRates(scope).accumulated12m(adjustment.index, adjustmentIndexWindow(competence).ending);
       if ('missing' in accumulated) {
         const month = accumulated.missing[0] ?? adjustmentIndexWindow(competence).ending;
-        return `Reajuste adiado: índice de ${monthLabel(month)} ainda não publicado.`;
+        return missingIndexNote(monthLabel(month));
       }
-      return late;
+      return NO_NOTICE_NOTE;
     } catch {
-      return `Reajuste adiado: índice de ${monthLabel(adjustmentIndexWindow(competence).ending)} ainda não publicado.`;
+      return missingIndexNote(monthLabel(adjustmentIndexWindow(competence).ending));
     }
   }
 

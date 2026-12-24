@@ -1,0 +1,209 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import {
+  F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, REPORTS, api, closePeople, dbNumber, expectTotal, newCompany, openPerson, openReport, openRoute, plain, reaisOf, reconciles, record,
+  rowWith, runReportsWorker, seed, setServerClock, shot, totalCard,
+} from "./helpers/f6-aceite";
+
+/**
+ * F6-J2, passos 1 e 5 — "Cada total reconcilia" e "Nenhum indicador inventado".
+ *
+ * Cada número da tela é comparado com uma conta feita AQUI, por SQL nas tabelas de origem (nunca com outro relatório), e as contas são
+ * comparadas com o valor do plano (seção 5), escrito à mão. "Tela = banco" sozinho aceitaria os dois errados do mesmo jeito.
+ */
+test.skip(!F6_ENABLED, F6_SKIP_REASON);
+test.beforeAll(async ({ browser }) => { const page = await browser.newPage(); await setServerClock(page, PLAN_NOW); await page.close(); });
+
+const DEC = ["2026-12-01", "2026-12-21"];
+type LibraryResult = { totals: Record<string, number | null>; reconciliation: Array<{ reportCents: number; sourceCents: number; differenceCents: number }> };
+/** A tela só diz "sem diferença"; os centavos da conferência vêm da mesma resposta que ela desenhou. */
+async function openAndCapture(page: Page, key: string, title: string): Promise<LibraryResult> {
+  const waiting = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/reports/library/${key}` && response.ok());
+  await openReport(page, key, title);
+  return ((await (await waiting).json()) as { data: { report: LibraryResult } }).data.report;
+}
+const differences = (result: LibraryResult) => result.reconciliation.map((line) => line.differenceCents);
+
+test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, page: probe }, info) => {
+  const company = await newCompany(probe, "f6-total", info);
+  const ids = await seed(probe, company, "principal");
+  const db = (query: string, params: unknown[] = []) => dbNumber(probe, company, query, params);
+  const dono = await openPerson(browser, info, company, "dono");
+  const { page } = dono;
+  const numbers: Record<string, unknown> = {};
+
+  await test.step("Compras: R$ 400,00 líquidos", async () => {
+    const received = await db("SELECT sum(total_cost_cents)::text AS n FROM public.purchase_receipts WHERE status = 'confirmado' AND (confirmed_at AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN $1 AND $2", DEC);
+    const returned = await db("SELECT sum(value_cents)::text AS n FROM public.purchase_returns WHERE status = 'confirmada' AND (confirmed_at AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN $1 AND $2", DEC);
+    const open = await db("SELECT sum(round((qty - received_qty) * unit_price_cents))::text AS n FROM public.purchase_order_lines");
+    expect({ received, returned, open }).toEqual({ received: 50_000, returned: 10_000, open: 50_000 });
+    const result = await openAndCapture(page, "compras", "Compras");
+    await expectTotal(page, "Entradas de mercadoria", reaisOf(received));
+    await expectTotal(page, "Devoluções de compra", reaisOf(returned));
+    await expectTotal(page, "Entradas de mercadoria líquidas de devoluções", reaisOf(received - returned));
+    await expectTotal(page, "Pedidos de compra em aberto", reaisOf(open));
+    await expectTotal(page, "Valor dos pedidos de compra", reaisOf(100_000));
+    await reconciles(page);
+    expect(differences(result).every((value) => value === 0)).toBe(true);
+    numbers.compras = { received, returned, open, conferencia: result.reconciliation };
+    await shot(dono, info, "compras", true);
+  });
+
+  await test.step("CMV: R$ 33,00", async () => {
+    const out = await db("SELECT (-sum(value_cents))::text AS n FROM public.inventory_stock_movements WHERE movement_type IN ('sale_output', 'pos_sale', 'service_order_consume') AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN $1 AND $2", DEC);
+    const back = await db("SELECT sum(value_cents)::text AS n FROM public.inventory_stock_movements WHERE movement_type = 'sale_reversal' AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN $1 AND $2", DEC);
+    expect({ out, back }).toEqual({ out: 8_800, back: 5_500 });
+    const result = await openAndCapture(page, "cmv", "CMV — custo das mercadorias vendidas");
+    await expectTotal(page, "CMV", reaisOf(out - back));
+    await reconciles(page);
+    expect(differences(result).every((value) => value === 0)).toBe(true);
+    numbers.cmv = { out, back, conferencia: result.reconciliation };
+    await shot(dono, info, "cmv");
+  });
+
+  await test.step("Vendas por canal: R$ 620,00, caixa R$ 120,00, comparação +55,00 % e a ficha da métrica", async () => {
+    const direct = "SELECT round(sum(total) * 100)::bigint::text AS n FROM public.sales_documents WHERE kind = 'venda' AND status = 'confirmada' AND origin <> 'pdv' AND issue_date BETWEEN $1 AND $2";
+    const sales = await db(direct, DEC);
+    const pos = await db("SELECT sum(total_cents)::text AS n FROM public.pos_sales WHERE status = 'concluida' AND business_date BETWEEN $1 AND $2", DEC);
+    const before = await db(direct, ["2026-11-10", "2026-11-30"]);
+    expect({ sales, pos, before }).toEqual({ sales: 50_000, pos: 12_000, before: 40_000 });
+    const result = await openAndCapture(page, "vendas", "Vendas por canal");
+    await expectTotal(page, "Faturamento", reaisOf(sales + pos));
+    await expectTotal(page, "Quantidade de vendas", "2");
+    await expectTotal(page, "Ticket médio", reaisOf(31_000));
+    await expect(rowWith(page, "Vendas por canal", "PDV (caixa)")).toContainText(/R\$\s120,00/u);
+    await reconciles(page);
+    expect(differences(result).every((value) => value === 0)).toBe(true);
+    await page.getByLabel("Comparar com").selectOption({ label: "Período anterior" });
+    await expect(page.getByTestId("relatorio-meta")).toContainText("comparado com 10/11/2026 a 30/11/2026");
+    await expect(totalCard(page, "Faturamento").getByLabel(/Subiu \+55,00\s?% em relação ao período comparado/u)).toBeVisible();
+    await shot(dono, info, "vendas-comparadas", true);
+    await page.getByRole("button", { name: "Sobre esta métrica: Faturamento", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "Sobre esta métrica" });
+    for (const heading of ["De onde vem", "Como é calculada", "Período", "Atualização", "Limitações"]) await expect(sheet.getByText(heading, { exact: true })).toBeVisible();
+    await shot(dono, info, "sobre-esta-metrica");
+    await page.keyboard.press("Escape");
+    numbers.vendas = { sales, pos, before, conferencia: result.reconciliation };
+  });
+
+  await test.step("Estoque: 17 unidades e R$ 187,00 do produto P; total igual ao razão", async () => {
+    const units = await db("SELECT round(sum(quantity) * 1000)::bigint::text AS n FROM public.inventory_stock_movements WHERE product_id = $1", [ids.produtoP]);
+    const value = await db("SELECT sum(value_cents)::text AS n FROM public.inventory_stock_movements WHERE product_id = $1", [ids.produtoP]);
+    const total = await db("SELECT sum(value_cents)::text AS n FROM public.inventory_stock_movements");
+    // P 18700 + Q 5000 + insumo comprado 40000: o plano só fala do produto P.
+    expect({ units, value, total }).toEqual({ units: 17_000, value: 18_700, total: 63_700 });
+    const result = await openAndCapture(page, "estoque", "Posição de estoque");
+    const row = rowWith(page, "Posição de estoque", "Produto P SINTETICO");
+    await expect(row).toContainText(/(?<!\d)17(?![\d.,])/u);
+    await expect(row).toContainText(/R\$\s187,00/u);
+    await expectTotal(page, "Valor do estoque", reaisOf(total));
+    await reconciles(page);
+    expect(differences(result).every((difference) => difference === 0)).toBe(true);
+    numbers.estoque = { units, value, total, conferencia: result.reconciliation };
+    await shot(dono, info, "estoque");
+  });
+
+  await test.step("Contratos: R$ 713,33 de receita recorrente", async () => {
+    // Mensal 330,00 + trimestral 900,00 ÷ 3 + anual 1.000,00 ÷ 12 (8333), cada contrato arredondado sozinho; o encerrado em 30/11 não conta.
+    const recurring = await db(`SELECT sum(round(i.quantity * i.unit_price * 100 / CASE c.billing_frequency WHEN 'mensal' THEN 1 WHEN 'trimestral' THEN 3 WHEN 'anual' THEN 12 END))::text AS n
+      FROM public.sales_contracts c JOIN public.sales_contract_items i ON i.contract_id = c.id WHERE c.status = 'ativo'`);
+    expect(recurring).toBe(71_333);
+    await openAndCapture(page, "contratos", "Contratos recorrentes");
+    await expectTotal(page, "Receita recorrente mensal dos contratos", reaisOf(recurring));
+    await expectTotal(page, "Contratos ativos", "3");
+    numbers.contratos = { recurring };
+    await shot(dono, info, "contratos");
+  });
+
+  await test.step("Indicadores: margem 94,68 %, inadimplência 15,00 %, PMR 31 e PMP 30 dias", async () => {
+    const weighted = (direction: string) => `SELECT round(sum(s.principal_cents * (s.paid_on - d.competence_date))::numeric / sum(s.principal_cents))::text AS n
+      FROM public.fin_settlements s JOIN public.fin_installments i ON i.id = s.installment_id JOIN public.fin_documents d ON d.id = i.document_id
+      WHERE d.direction = '${direction}' AND s.kind = 'baixa' AND s.paid_on BETWEEN $1 AND $2 AND s.paid_on >= d.competence_date AND NOT EXISTS (SELECT 1 FROM public.fin_settlements r WHERE r.reversal_of = s.id)`;
+    const [pmr, pmp] = [await db(weighted("receber"), DEC), await db(weighted("pagar"), DEC)];
+    const due = await db("SELECT sum(i.amount_cents)::text AS n FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE d.direction = 'receber' AND i.status <> 'cancelada' AND i.due_date BETWEEN $1 AND $2", DEC);
+    const late = await db("SELECT sum(i.amount_cents)::text AS n FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE d.direction = 'receber' AND i.status NOT IN ('cancelada', 'paga') AND i.due_date BETWEEN $1 AND '2026-12-20'", [DEC[0]]);
+    // (62000 − 3300) ÷ 62000 = 94,677… → 94,68 %.
+    expect({ pmr, pmp, due, late, margin: Math.round(((62_000 - 3_300) * 10_000) / 62_000) }).toEqual({ pmr: 31, pmp: 30, due: 100_000, late: 15_000, margin: 9_468 });
+    const result = await openAndCapture(page, "indicadores", "Indicadores");
+    const text = (await page.locator("main").innerText()).replace(/\s+/gu, " ");
+    numbers.indicadores = { pmr, pmp, due, late, totais: result.totals, conferencia: result.reconciliation };
+    for (const expected of [/94,68 ?%/u, /15,00 ?%/u, /31 dias/u, /30 dias/u]) expect.soft(text).toMatch(expected);
+    await reconciles(page);
+    expect(differences(result).every((value) => value === 0)).toBe(true);
+    await shot(dono, info, "indicadores", true);
+  });
+
+  await test.step("DRE e fluxo: os números da tela do Financeiro na mesma sessão", async () => {
+    // Novembro pela competência: 30000 + 70000 + 15000 + 5000 de receita e 20000 de despesa.
+    const revenue = await db("SELECT sum(total_cents)::text AS n FROM public.fin_documents WHERE direction = 'receber' AND competence_date BETWEEN '2026-11-01' AND '2026-11-30'");
+    const expense = await db("SELECT sum(total_cents)::text AS n FROM public.fin_documents WHERE direction = 'pagar' AND competence_date BETWEEN '2026-11-01' AND '2026-11-30'");
+    expect({ revenue, expense }).toEqual({ revenue: 120_000, expense: 20_000 });
+    const dre = (await api<{ report: LibraryResult }>(page, "GET", "/api/reports/library/dre_gerencial?preset=mes_anterior")).data.report;
+    const flow = (await api<{ report: LibraryResult }>(page, "GET", "/api/reports/library/fluxo_caixa?preset=mes_atual")).data.report;
+    await page.goto(`${REPORTS}?aba=biblioteca`);
+    await page.getByRole("button", { name: /^Abrir .*DRE/u }).or(page.getByRole("link", { name: /^Abrir .*DRE/u })).first().click();
+    await expect(page).toHaveURL(/fluxo-e-dre\?aba=dre/u);
+    await expect(page.locator("main")).toContainText(reaisOf(revenue).replace(/\s/gu, "\u00a0"));
+    await expect(page.locator("main")).toContainText(reaisOf(revenue - expense).replace(/\s/gu, "\u00a0"));
+    expect(dre.totals).toMatchObject({ dre_receita_bruta: revenue, dre_resultado: revenue - expense });
+    await shot(dono, info, "dre-financeiro");
+    numbers.dre = { revenue, expense, biblioteca: dre.totals, conferencia: dre.reconciliation, tela: (await plain(page.locator("main"))).slice(0, 2_500) };
+    expect(differences(dre).every((value) => value === 0)).toBe(true);
+    // Baixas líquidas de estorno, com multa (14,00) e juros (2,57) da parcela paga em atraso: 1.080,00 + 16,57 = 1.096,57.
+    const cash = (direction: string) => db(`SELECT sum(CASE s.kind WHEN 'baixa' THEN s.total_cents ELSE -s.total_cents END)::text AS n FROM public.fin_settlements s
+      JOIN public.fin_installments i ON i.id = s.installment_id JOIN public.fin_documents d ON d.id = i.document_id WHERE d.direction = '${direction}' AND s.paid_on BETWEEN $1 AND $2`, DEC);
+    const [moneyIn, moneyOut] = [await cash("receber"), await cash("pagar")];
+    expect({ moneyIn, moneyOut }).toEqual({ moneyIn: 109_657, moneyOut: 40_000 });
+    expect(flow.totals).toMatchObject({ fluxo_entradas_realizadas: moneyIn, fluxo_saidas_realizadas: moneyOut, saldo_contas: moneyIn - moneyOut });
+    await openRoute(page, "/dashboard/fluxo-e-dre?aba=fluxo");
+    for (const value of [moneyIn, moneyOut, moneyIn - moneyOut]) await expect(page.locator("main")).toContainText(reaisOf(value).replace(/\s/gu, "\u00a0"));
+    await shot(dono, info, "fluxo-financeiro");
+    numbers.fluxo = { biblioteca: flow.totals, conferencia: flow.reconciliation, tela: (await plain(page.locator("main"))).slice(0, 2_500) };
+    expect(differences(flow).every((value) => value === 0)).toBe(true);
+  });
+
+  await test.step("passo 5: conversão do funil 66,67 % no resumo e a conferência diária sem divergência", async () => {
+    const [won, lost] = [await db("SELECT count(*)::text AS n FROM public.crm_opportunities WHERE status = 'ganha'"), await db("SELECT count(*)::text AS n FROM public.crm_opportunities WHERE status = 'perdida'")];
+    expect({ won, lost }).toEqual({ won: 2, lost: 1 });
+    await openRoute(page, REPORTS);
+    await expect(page.getByRole("group", { name: "Conversão", exact: true })).toContainText(/66,67\s?%/u);
+    await shot(dono, info, "resumo", true);
+    const run = await runReportsWorker(page, company, "conferencia-relatorios", PLAN_NOW);
+    const trail = await api<{ items: Array<{ action: string; summary: string }> }>(page, "GET", "/api/audit?resource=report_reconciliation");
+    numbers.conferencia = { ticks: run.ticks, trilha: trail.data };
+    record(info, "biblioteca", numbers);
+    expect(await db("SELECT count(*)::text AS n FROM public.audit_trail WHERE action = 'reports.reconciliation.ok'")).toBe(1);
+    expect(await db("SELECT count(*)::text AS n FROM public.audit_trail WHERE action IN ('reports.reconciliation.divergent', 'reports.reconciliation.incomplete')")).toBe(0);
+  });
+  await closePeople([dono], info, company);
+});
+
+test("passo 1: faturado dos contratos bate com a cobrança e o título", async ({ browser, page: probe }, info) => {
+  const company = await newCompany(probe, "f6-contr", info);
+  await seed(probe, company, "contratos");
+  const dono = await openPerson(browser, info, company, "dono");
+  const billed = await dbNumber(probe, company, "SELECT round(sum(amount) * 100)::bigint::text AS n FROM public.sales_contract_billings WHERE competence = '2026-12' AND status = 'gerada'");
+  const titles = await dbNumber(probe, company, "SELECT sum(total_cents)::text AS n FROM public.fin_documents WHERE origin = 'contrato' AND competence_date BETWEEN '2026-12-01' AND '2026-12-31'");
+  expect({ billed, titles }).toEqual({ billed: 33_000, titles: 33_000 });
+  const result = await openAndCapture(dono.page, "contratos", "Contratos recorrentes");
+  await expectTotal(dono.page, "Faturado dos contratos na competência", reaisOf(billed));
+  await reconciles(dono.page);
+  expect(differences(result).every((value) => value === 0)).toBe(true);
+  await shot(dono, info, "contratos-faturado");
+  await closePeople([dono], info, company);
+});
+
+test("passo 5: saúde do cliente é estimativa, com a conta à vista e as limitações", async ({ browser, page: probe }, info) => {
+  const company = await newCompany(probe, "f6-saude", info);
+  await seed(probe, company, "saude");
+  const dono = await openPerson(browser, info, company, "dono");
+  await openRoute(dono.page, "/dashboard/saude-negocio");
+  const main = dono.page.locator("main");
+  // Ávila (100×30 + 65×30 + 85×20 + 70×20) ÷ 100 = 80,5 → 80; Bruna sem dado 50; Caio (50×30 + 55×30 + 50×20 + 85×20) ÷ 100 = 58,5 → 58.
+  for (const [name, score] of [["Ávila", 80], ["Bruna", 50], ["Caio", 58]] as const) await expect(main.getByRole("progressbar", { name: `Pontuação estimada de ${name} SINTETICO: ${score} de 100` })).toBeVisible();
+  expect(await main.getByText("Estimativa", { exact: true }).count()).toBeGreaterThanOrEqual(3);
+  const limits = main.getByRole("region", { name: "Limitações desta estimativa" });
+  expect(await limits.getByRole("listitem").count()).toBeGreaterThan(0);
+  await shot(dono, info, "saude-do-cliente", true);
+  await closePeople([dono], info, company);
+});

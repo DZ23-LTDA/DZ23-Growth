@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { isBusinessBranch } from '../../../shared/src/business-branch.js';
+import { posConsumerPartyId } from '../pos/pos-sales.bridge.js';
 
 import type { DatabaseService } from '../database/index.js';
 import type { MissionId } from '../../../shared/src/onboarding-missions.js';
@@ -60,6 +61,9 @@ type FactsRow = {
  * tabelas tem demonstração; cada fato é um EXISTS sobre índice da empresa.
  * F6-J1: visão de relatório = qualquer visão salva da empresa que não foi apagada (`report_saved_views.archived_at`); aqui sai só o
  * sim ou não, nunca o nome nem de quem é a visão.
+ * J2-D17: o que o sistema cria sozinho não conta. Conta do banco = conta ativa que não é caixa (`kind <> 'caixa'`): toda empresa
+ * nasce com a "Caixa da empresa" dos padrões do financeiro, e dinheiro em caixa não é conta de banco. Contato = não vale o
+ * "Consumidor final", que o PDV cria na primeira venda sem cliente (id fixo por empresa, `posConsumerPartyId`).
  */
 export class PostgresMissionsRepository implements MissionsRepository {
   constructor(private readonly database: DatabaseService) {}
@@ -88,7 +92,7 @@ export class PostgresMissionsRepository implements MissionsRepository {
                AND i.expires_at > now() AND i.consumed_at IS NULL AND i.revoked_at IS NULL)) AS pending_invite,
           EXISTS (SELECT 1 FROM public.parties p
             WHERE p.tenant_id = ${tenantId} AND p.company_id = ${companyId} AND p.deleted_at IS NULL
-              AND NOT p.is_demo AND 'customer' = ANY(p.roles)) AS has_contact,
+              AND NOT p.is_demo AND 'customer' = ANY(p.roles) AND p.id <> ${posConsumerPartyId({ tenantId, companyId })}::uuid) AS has_contact,
           EXISTS (SELECT 1 FROM public.catalog_items i
             WHERE i.tenant_id = ${tenantId} AND i.company_id = ${companyId} AND i.deleted_at IS NULL
               AND NOT i.is_demo AND i.type <> 'servico') AS has_product,
@@ -119,7 +123,7 @@ export class PostgresMissionsRepository implements MissionsRepository {
              WHERE c.tenant_id::text = ${tenantId} AND c.company_id::text = ${companyId}
                AND c.provider_id = 'meta_whatsapp' AND c.status = 'connected')) AS has_whatsapp,
           EXISTS (SELECT 1 FROM public.fin_bank_accounts a
-            WHERE a.tenant_id = ${tenantId} AND a.company_id = ${companyId} AND a.active) AS has_bank_account,
+            WHERE a.tenant_id = ${tenantId} AND a.company_id = ${companyId} AND a.active AND a.kind <> 'caixa') AS has_bank_account,
           EXISTS (SELECT 1 FROM public.fin_statement_imports s
             WHERE s.tenant_id = ${tenantId} AND s.company_id = ${companyId}) AS has_statement_import,
           EXISTS (SELECT 1 FROM public.fin_reconciliations r

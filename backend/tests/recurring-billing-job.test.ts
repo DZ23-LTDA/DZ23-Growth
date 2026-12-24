@@ -294,6 +294,48 @@ describe('F2-D4: gerador de cobranças recorrentes', () => {
     expect(sales.sales.map((sale) => sale.amountCents)).toEqual([100_000, 110_000]);
   });
 
+  describe('J2-D18: a lista de reajustes diz o motivo do adiamento num campo próprio (não só no texto livre)', () => {
+    const reasons = async (adjustments: ReturnType<typeof setup>['adjustments'], id: string) =>
+      (await adjustments.list(context(), id)).map((record) => [record.status, record.deferReason]);
+
+    it('índice ainda não publicado', async () => {
+      const { store, job, adjustments } = setup();
+      const created = await contract(store, anniversary({ mode: 'indice', index: 'igpm', month: 1 }));
+      await job.run({ now: at('2028-01-10') });
+      expect(await reasons(adjustments, created.id)).toEqual([['adiado', 'indice_nao_publicado']]);
+    });
+
+    it('sem aviso nenhum a tempo: percentual fixo e índice já publicado', async () => {
+      const { store, job, adjustments } = setup({ index: new FakeIndexRates(() => ({ percent: '4.000000', months: [] })) });
+      const fixed = await contract(store, anniversary({ mode: 'percentual_fixo', percentBp: 1000, month: 1 }));
+      const indexed = await contract(store, anniversary({ mode: 'indice', index: 'ipca', month: 1 }));
+      await job.run({ now: at('2028-01-10') });
+      expect(await reasons(adjustments, fixed.id)).toEqual([['adiado', 'aviso_curto']]);
+      expect(await reasons(adjustments, indexed.id)).toEqual([['adiado', 'aviso_curto']]);
+    });
+
+    it('proposta avisada com menos de 15 dias (o caso da J2)', async () => {
+      const { store, job, adjustments, sales } = setup({ index: new FakeIndexRates(() => ({ percent: '4.832100', months: [] })) });
+      const created = await contract(store, anniversary({ mode: 'indice', index: 'ipca', month: 1 }));
+      await job.run({ now: at('2028-01-02') });
+      expect(await reasons(adjustments, created.id)).toEqual([['proposto', undefined]]);
+      await job.run({ now: at('2028-01-10') });
+      expect(sales.sales.map((sale) => sale.amountCents)).toEqual([100_000]);
+      const [record] = await adjustments.list(context(), created.id);
+      expect(record).toMatchObject({ status: 'adiado', deferReason: 'aviso_curto', accumulatedPercent: '4.832100', note: 'Aviso dado com menos de 15 dias da geração: reajuste adiado para a competência seguinte' });
+    });
+
+    it('adiado sem motivo conhecido (texto antigo): o campo não vem, em vez de chutar', async () => {
+      const { store, adjustments } = setup();
+      const created = await contract(store, anniversary({ mode: 'indice', index: 'ipca', month: 1 }));
+      await store.transaction(scope, (tx) => store.repository.insertAdjustmentOnce(tx, scope, {
+        contractId: created.id, competence: '2028-01', mode: 'indice', index: 'ipca', beforeCents: 100_000, status: 'adiado', note: 'Reajuste adiado para a competência seguinte',
+      }, OWNER));
+      const [record] = await adjustments.list(context(), created.id);
+      expect(record).not.toHaveProperty('deferReason');
+    });
+  });
+
   it('falha ao criar a venda desfaz a linha de cobrança (nenhuma competência fantasma) e avisa uma vez', async () => {
     const { store, sales, job, notices, runs } = setup();
     const created = await contract(store);

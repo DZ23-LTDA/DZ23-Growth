@@ -26,9 +26,9 @@ import {
 } from "@/features/pos/offline/device";
 import { readDeviceReceipt, recordDevicePrint, saveReceiptHeader, sendDevicePrints, type DeviceReceipt } from "@/features/pos/offline/device-receipt";
 import type { ReceiptHeader, ReceiptPaper } from "@/features/pos/api";
-import { getPosDb, type PosDb } from "@/features/pos/offline/idb";
+import { getPosDb, scopeKeyOf, type PosDb } from "@/features/pos/offline/idb";
 import { createOfflineQueue, OfflineBlockedError, type QueuedSale, type QueuedSaleInput } from "@/features/pos/offline/offline-queue";
-import { runSync, type SyncOutcome, type SyncSubmitResult } from "@/features/pos/offline/sync-runner";
+import { retryDelayMs, runSync, type SyncOutcome, type SyncSubmitResult } from "@/features/pos/offline/sync-runner";
 import type {
   CashMovement,
   CashMovementType,
@@ -74,6 +74,12 @@ function sessionScope(): { tenantId: string; companyId: string } {
 }
 
 const SYNC_TIMEOUT_MS = 8_000;
+/**
+ * J2-D16: a fila sobe sozinha, então o erro dela não passa pelo aviso geral (que cobre a tela inteira num 5xx e pararia o caixa a cada
+ * nova tentativa): quem chamou recebe onde parou, e a venda continua na fila.
+ */
+const QUIET = { skipGlobalErrorHandler: true } as const;
+type QuietOptions = { skipGlobalErrorHandler?: true };
 let failedRounds = 0;
 
 async function offlineQueue() {
@@ -82,6 +88,8 @@ async function offlineQueue() {
 
 /** Envio de uma venda da fila (tempo esgotado em 8 s; sem reenvio automático do cliente HTTP: quem tenta de novo é o executor). */
 async function submitQueued(sale: QueuedSale): Promise<SyncSubmitResult> {
+  // J2-D16: trocou de empresa no meio da rodada. A venda é da empresa anterior e não sai com a sessão da nova: a rodada para e ela fica na fila.
+  if (scopeKeyOf(sessionScope()) !== sale.scopeKey) throw new ApiError({ code: "forbidden", message: "A empresa da sessão mudou durante o envio." });
   const body = {
     deviceId: sale.deviceId, clientSaleId: sale.clientSaleId, terminalId: sale.terminalId, shiftId: sale.shiftId,
     ...(sale.clientId ? { clientId: sale.clientId } : {}), ...(sale.vendor ? { vendor: sale.vendor } : {}),
@@ -91,7 +99,7 @@ async function submitQueued(sale: QueuedSale): Promise<SyncSubmitResult> {
   };
   try {
     const response = unwrap<{ result: SyncSubmitResult }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(sale.deviceId)}/sales`, body, {
-      timeoutMs: SYNC_TIMEOUT_MS, retry: false,
+      timeoutMs: SYNC_TIMEOUT_MS, retry: false, ...QUIET,
     }));
     connection.markUp();
     return response.result;
@@ -179,7 +187,7 @@ const offline = {
     return { ...count, limits, foreign, offline: isOffline(), shiftId: shift?.shiftId ?? null };
   },
   /** Heartbeat (a cada 60 s, ao reconectar e ao fim da rodada): pendências e a venda mais antiga para a guarda do fechamento. */
-  async heartbeat(): Promise<{ offlineSalesEnabled: boolean } | null> {
+  async heartbeat(options: QuietOptions = {}): Promise<{ offlineSalesEnabled: boolean } | null> {
     const db = await getPosDb();
     const scope = sessionScope();
     const shift = await readShiftContext(db, scope);
@@ -194,7 +202,7 @@ const offline = {
     // ligou a venda offline (PEND-81: nasce desligada); nas outras nada é registrado e a venda sem internet segue recusada.
     if (await readRegisteredTerminal(db, scope) !== shift.terminalId) {
       const sellsOffline = await companySellsOffline();
-      if (sellsOffline) await offline.registerDevice();
+      if (sellsOffline) await offline.registerDevice(options);
       else {
         if (sellsOffline === false) {
           await saveOfflineEnabled(db, scope, false);
@@ -206,18 +214,18 @@ const offline = {
     const oldestSoldAt = [oldestUnsent, local.oldestSoldAt].filter((value): value is string => value !== null).sort()[0] ?? null;
     const response = unwrap<{ offlineSalesEnabled: boolean }>(await api.post(`/api/pos/v2/devices/${encodeURIComponent(deviceId)}/heartbeat`, {
       terminalId: shift.terminalId, pendingCount: pending + local.count, oldestSoldAt,
-    }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false }));
+    }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false, ...options }));
     connection.markUp();
     await saveOfflineEnabled(db, scope, response.offlineSalesEnabled === true);
     return response;
   },
   /** Registra o aparelho no terminal do turno guardado (idempotente; só com a venda offline ligada). */
-  async registerDevice(): Promise<void> {
+  async registerDevice(options: QuietOptions = {}): Promise<void> {
     const db = await getPosDb();
     const scope = sessionScope();
     const shift = await readShiftContext(db, scope);
     if (!shift) return;
-    await api.post("/api/pos/v2/devices", { deviceId: await ensureDeviceId(db), terminalId: shift.terminalId }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false });
+    await api.post("/api/pos/v2/devices", { deviceId: await ensureDeviceId(db), terminalId: shift.terminalId }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false, ...options });
     await saveRegisteredTerminal(db, scope, shift.terminalId);
     connection.markUp();
   },
@@ -241,6 +249,41 @@ const offline = {
   },
 };
 
+type SyncRound = SyncOutcome & { synced: number; at: string };
+
+/** J2-D16: uma sincronização por vez nesta aba; quem chama no meio recebe o resultado da que já corre (entre abas: `navigator.locks`). */
+let syncing: { scope: string; round: Promise<SyncRound> } | null = null;
+
+/** Uma rodada inteira: registra o aparelho, envia a fila, manda as vias impressas e o heartbeat. */
+async function sendQueue(): Promise<SyncRound> {
+  const queue = await offlineQueue();
+  await queue.purgeAccepted();
+  const stoppedBy = (error: unknown): SyncOutcome["stopped"] => {
+    const failure = ApiError.from(error, { code: "network" });
+    if (failure.code === "unauthorized") return "sessao";
+    if (failure.code === "forbidden") return "permissao";
+    if (failure.isTransient) connection.markDown();
+    return failure.isTransient ? "rede" : null;
+  };
+  try {
+    await offline.registerDevice(QUIET);
+  } catch (error) {
+    const stopped = stoppedBy(error);
+    // Venda offline desligada ou terminal trocado: a rodada segue (o servidor recusa e GUARDA cada venda com o motivo).
+    if (stopped) {
+      const retryInMs = stopped === "rede" ? retryDelayMs(failedRounds) : null;
+      failedRounds = stopped === "rede" ? failedRounds + 1 : failedRounds;
+      return { accepted: 0, pending: 0, rejected: 0, stopped, retryInMs, synced: 0, at: new Date().toISOString() };
+    }
+  }
+  const outcome = await runSync(queue, { submit: submitQueued }, { attempt: failedRounds });
+  failedRounds = outcome.stopped === "rede" ? failedRounds + 1 : 0;
+  await sendDevicePrints(await getPosDb(), await queue.list(), (saleId, print) => api.post(`/api/pos/v2/sales/${encodeURIComponent(saleId)}/receipt/prints`,
+    { printId: print.printId, paper: print.paper, printedAt: print.at }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false, skipGlobalErrorHandler: true }));
+  if (outcome.stopped === null) await offline.heartbeat(QUIET).catch(() => null);
+  return { ...outcome, synced: outcome.accepted + outcome.pending + outcome.rejected, at: new Date().toISOString() };
+}
+
 export const posService = {
   /** Vendas do caminho antigo, só leitura (reais convertidos pelo servidor a partir dos centavos; aba Avançado e relatórios). */
   async getSales() {
@@ -250,33 +293,20 @@ export const posService = {
    * F5-D6: envia a fila do IndexedDB pelo executor (uma por vez, em ordem de `soldAt`; negócio marca e segue; rede para com
    * espera crescente; 401/403 param a rodada) e manda o heartbeat no fim. Nunca lança por rede: o resultado diz onde parou.
    */
-  async syncOffline(): Promise<SyncOutcome & { synced: number; at: string }> {
-    const queue = await offlineQueue();
-    await queue.resetSending();
-    await queue.purgeAccepted();
-    const stoppedBy = (error: unknown): SyncOutcome["stopped"] => {
-      const failure = ApiError.from(error, { code: "network" });
-      if (failure.code === "unauthorized") return "sessao";
-      if (failure.code === "forbidden") return "permissao";
-      if (failure.isTransient) connection.markDown();
-      return failure.isTransient ? "rede" : null;
-    };
+  async syncOffline(): Promise<SyncRound> {
+    const scope = scopeKeyOf(sessionScope());
+    if (syncing?.scope === scope) return syncing.round;
+    const previous = syncing?.round;
+    const round = (async () => {
+      await previous?.catch(() => null);
+      return sendQueue();
+    })();
+    syncing = { scope, round };
     try {
-      await offline.registerDevice();
-    } catch (error) {
-      const stopped = stoppedBy(error);
-      // Venda offline desligada ou terminal trocado: a rodada segue (o servidor recusa e GUARDA cada venda com o motivo).
-      if (stopped) {
-        failedRounds = stopped === "rede" ? failedRounds + 1 : failedRounds;
-        return { accepted: 0, pending: 0, rejected: 0, stopped, retryInMs: null, synced: 0, at: new Date().toISOString() };
-      }
+      return await round;
+    } finally {
+      if (syncing?.round === round) syncing = null;
     }
-    const outcome = await runSync(queue, { submit: submitQueued }, { attempt: failedRounds });
-    failedRounds = outcome.stopped === "rede" ? failedRounds + 1 : 0;
-    await sendDevicePrints(await getPosDb(), await queue.list(), (saleId, print) => api.post(`/api/pos/v2/sales/${encodeURIComponent(saleId)}/receipt/prints`,
-      { printId: print.printId, paper: print.paper, printedAt: print.at }, { timeoutMs: SYNC_TIMEOUT_MS, retry: false, skipGlobalErrorHandler: true }));
-    if (outcome.stopped === null) await offline.heartbeat().catch(() => null);
-    return { ...outcome, synced: outcome.accepted + outcome.pending + outcome.rejected, at: new Date().toISOString() };
   },
   offline,
 };

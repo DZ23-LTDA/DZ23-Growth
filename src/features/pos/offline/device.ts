@@ -90,18 +90,28 @@ export async function logoutCleanup(db: PosDb): Promise<{ unsent: number; warnin
 /** Estado da conexão do PDV (detectado; sem interruptor manual). */
 export const connection = (() => {
   let down = false;
+  const listeners = new Set<() => void>();
+  const isOffline = (): boolean => down || (globalThis.navigator as Navigator | undefined)?.onLine === false;
+  /** Quem escuta só é avisado quando o estado muda de verdade. */
+  const set = (next: boolean): void => {
+    const before = isOffline();
+    down = next;
+    if (isOffline() !== before) for (const listener of listeners) listener();
+  };
   return {
-    isOffline(): boolean {
-      const online = (globalThis.navigator as Navigator | undefined)?.onLine;
-      return down || online === false;
-    },
+    isOffline,
     /** Um envio falhou por rede ou tempo esgotado. */
     markDown(): void {
-      down = true;
+      set(true);
     },
     /** O heartbeat (ou um envio) respondeu. */
     markUp(): void {
-      down = false;
+      set(false);
+    },
+    /** J2-D16: a tela escuta aqui; antes, a queda vista pelo envio da fila não avisava ninguém. */
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
     reset(): void {
       down = false;

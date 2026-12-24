@@ -5,6 +5,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import { useAuthStore } from "@/stores/authStore";
 import { closePosDb, getPosDb } from "@/features/pos/offline/idb";
 import { connection, saveOfflineEnabled } from "@/features/pos/offline/device";
+import { createOfflineQueue } from "@/features/pos/offline/offline-queue";
 import { posService } from "./pos.service";
 
 vi.mock("@/lib/api", () => ({
@@ -227,6 +228,77 @@ describe("posService: fila offline do caixa (D6) e leitura das vendas antigas", 
     await expect(posService.syncOffline()).resolves.toMatchObject({ synced: 0, stopped: "rede" });
     expect(connection.isOffline()).toBe(true);
     expect(await posService.offline.summary()).toMatchObject({ pending: 1, offline: true });
+  });
+
+  describe("J2-D16: uma sincronização por vez e nova tentativa também quando o registro do aparelho cai", () => {
+    const accepted = { data: { result: { state: "aceita", saleId: "sale-server-1", offlineSaleId: "off-1" } } };
+    const submits = () => vi.mocked(api.post).mock.calls.filter(([url]) => String(url).endsWith("/sales"));
+
+    it("duas chamadas ao mesmo tempo (tela aberta + Enviar agora) fazem UMA rodada: cada venda sai uma vez só", async () => {
+      await prepareOfflineCashier();
+      await posService.offline.enqueue(queuedSale());
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      vi.mocked(api.post).mockImplementation(async (url: string) => {
+        if (url === "/api/pos/v2/devices") return { data: {} };
+        if (url.endsWith("/heartbeat")) return { data: { offlineSalesEnabled: true } };
+        await held;
+        return accepted;
+      });
+      const first = posService.syncOffline();
+      await vi.waitFor(() => expect(submits()).toHaveLength(1));
+      const second = posService.syncOffline();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect((await posService.offline.list())[0]).toMatchObject({ state: "enviando" });
+      release();
+      const outcomes = await Promise.all([first, second]);
+      expect(outcomes.map((outcome) => outcome.accepted)).toEqual([1, 1]);
+      expect(submits()).toHaveLength(1);
+      // Terminada a rodada, a próxima chamada começa outra.
+      await posService.offline.enqueue(queuedSale());
+      await posService.syncOffline();
+      expect(submits()).toHaveLength(2);
+    });
+
+    it("venda presa em \"enviando\" (página fechada no meio do envio) volta para a fila e sobe", async () => {
+      await prepareOfflineCashier();
+      const sale = await posService.offline.enqueue(queuedSale());
+      await createOfflineQueue(await getPosDb(), sessionScope).mark(sale.clientSaleId, "enviando");
+      vi.mocked(api.post).mockImplementation(async (url: string) => (url.endsWith("/sales") ? accepted : { data: { offlineSalesEnabled: true } }));
+      await expect(posService.syncOffline()).resolves.toMatchObject({ accepted: 1, stopped: null });
+      expect(await posService.offline.summary()).toMatchObject({ pending: 0 });
+    });
+
+    it("rede caída já no registro do aparelho: diz em quanto tempo tentar de novo", async () => {
+      await prepareOfflineCashier();
+      await posService.offline.enqueue(queuedSale());
+      vi.mocked(api.post).mockRejectedValue(new ApiError({ code: "network", message: "Sem rede" }));
+      const outcome = await posService.syncOffline();
+      expect(outcome.stopped).toBe("rede");
+      expect([5_000, 15_000, 60_000, 300_000]).toContain(outcome.retryInMs);
+    });
+
+    it("a rodada automática não cobre o caixa com o aviso geral de erro do servidor", async () => {
+      await prepareOfflineCashier();
+      await posService.offline.enqueue(queuedSale());
+      vi.mocked(api.post).mockImplementation(async (url: string) => (url.endsWith("/sales") ? accepted : { data: { offlineSalesEnabled: true } }));
+      await posService.syncOffline();
+      expect(vi.mocked(api.post).mock.calls).toHaveLength(3);
+      for (const [, , options] of vi.mocked(api.post).mock.calls) expect(options).toMatchObject({ skipGlobalErrorHandler: true });
+    });
+
+    it("a empresa foi trocada no meio da rodada: a venda da empresa anterior não sai com a sessão da nova", async () => {
+      await prepareOfflineCashier();
+      await posService.offline.enqueue(queuedSale());
+      vi.mocked(api.post).mockImplementation(async (url: string) => {
+        if (url === "/api/pos/v2/devices") useAuthStore.setState({ selectedCompanyId: "empresa-b" });
+        return url.endsWith("/sales") ? accepted : { data: { offlineSalesEnabled: true } };
+      });
+      await expect(posService.syncOffline()).resolves.toMatchObject({ accepted: 0, rejected: 0, stopped: "permissao" });
+      expect(submits()).toHaveLength(0);
+      useAuthStore.setState({ selectedCompanyId: sessionScope.companyId });
+      expect((await posService.offline.list())[0]).toMatchObject({ state: "na_fila" });
+    });
   });
 
   describe("FUSO-3 (item 1 do console da JUNCAO-W6): o sinal só sai de aparelho registrado", () => {

@@ -27,6 +27,8 @@ let server: FakeSalesServer;
 
 const PROPOSTO = { id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice" as const, index: "ipca" as const, accumulatedPercent: "4.832100", beforeCents: 25000, afterCents: 26208, status: "proposto" as const, version: "2026-12-26T15:00:00.000001Z" };
 
+const AVISO_CURTO = "O aviso do reajuste saiu com menos de 15 dias. O reajuste fica para a próxima cobrança; esta segue com o valor atual.";
+
 function renderList(openId: string | null = null) {
   const onOpen = vi.fn();
   const onClose = vi.fn();
@@ -93,7 +95,7 @@ describe("ContractsList (F2-G5)", () => {
       return panel;
     }
     /** O servidor muda enquanto a tela está aberta e só aceita a versão nova. */
-    function mudarNoServidor(code: string, record: Partial<typeof PROPOSTO> | { status: "aplicado" | "recusado" | "adiado" }, amountCents: number) {
+    function mudarNoServidor(code: string, record: Partial<typeof PROPOSTO> | { status: "aplicado" | "recusado" | "adiado"; deferReason?: "aviso_curto" | "indice_nao_publicado" }, amountCents: number) {
       server.contracts = [makeContract({ version: NOVO.version, amountCents })];
       server.adjustments["contrato-1"] = [{ ...PROPOSTO, version: NOVO.adjustmentVersion, ...record }];
       const guard = (body: unknown) => {
@@ -174,7 +176,7 @@ describe("ContractsList (F2-G5)", () => {
       const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
       await user.click(await within(panel).findByRole("button", { name: "Editar percentual" }));
       await preencher(user, within(panel).getByLabelText("Novo percentual (%)"), "3,5");
-      mudarNoServidor("CONTRACT_ADJUSTMENT_NOT_PENDING", { status: "adiado" }, 25000);
+      mudarNoServidor("CONTRACT_ADJUSTMENT_NOT_PENDING", { status: "adiado", deferReason: "indice_nao_publicado" }, 25000);
       if (como === "ao salvar") await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
       else await view.client.invalidateQueries();
       const alerta = await within(panel).findByRole("alert");
@@ -187,6 +189,30 @@ describe("ContractsList (F2-G5)", () => {
       await user.click(within(panel).getByRole("button", { name: "Entendi" }));
       expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
       expect(within(panel).getByText("Reajuste de janeiro de 2027 adiado")).toBeInTheDocument();
+    });
+
+    it("J2-D18: adiado porque o aviso saiu com menos de 15 dias — os dois lugares dizem isso, não que falta o índice", async () => {
+      const user = userEvent.setup();
+      const panel = await digitar(user);
+      mudarNoServidor("CONTRACT_ADJUSTMENT_NOT_PENDING", { status: "adiado", deferReason: "aviso_curto" }, 25000);
+      await user.click(within(panel).getByRole("button", { name: "Salvar percentual" }));
+      const alerta = await within(panel).findByRole("alert");
+      await waitFor(() => expect(alerta).toHaveTextContent(/já foi adiado/u));
+      expect(alerta).toHaveTextContent(AVISO_CURTO);
+      expect(alerta).not.toHaveTextContent(/índice/u);
+      expect(alerta).toHaveTextContent(/Você digitou 3,5\s?%.*não foi gravado/u);
+      await user.click(within(panel).getByRole("button", { name: "Entendi" }));
+      expect(within(panel).getByText("Reajuste de janeiro de 2027 adiado")).toBeInTheDocument();
+      expect(within(panel).getByText(AVISO_CURTO)).toBeInTheDocument();
+      expect(within(panel).queryByText(/O índice do período/u)).not.toBeInTheDocument();
+    });
+
+    it("J2-D18: sem o motivo na resposta, a tela não inventa um", async () => {
+      server.adjustments["contrato-1"] = [{ ...PROPOSTO, status: "adiado" }];
+      renderList("contrato-1");
+      const panel = await screen.findByRole("dialog", { name: "Contrato nº 5" });
+      expect(await within(panel).findByText("O reajuste fica para a próxima cobrança; esta segue com o valor atual.")).toBeInTheDocument();
+      expect(within(panel).queryByText(/índice do período|15 dias/u)).not.toBeInTheDocument();
     });
 
     it("recusar manda as versões da tela; se já foi aplicado, avisa em vez de sumir", async () => {

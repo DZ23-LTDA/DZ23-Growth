@@ -6,11 +6,13 @@ import { MoneyError, applyPercentDecimal, formatBRL } from '../../../shared/src/
 import { lastMonths } from '../integrations/index-rates/index-rate.port.js';
 import { SalesError } from '../sales/sales.errors.js';
 import { addDays } from '../sales/sales-totals.js';
+import { adjustmentDeferReason } from './adjustment-defer-reason.js';
 import { isUuid } from './contracts-validation.js';
 import { ContractApiError, assertVersion, contractAmountCents, contractNotFound, requireVersions } from './contracts.service.js';
 import { RECURRING_BILLING_ACTOR } from './contracts.types.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
+import type { AdjustmentDeferReason } from './adjustment-defer-reason.js';
 import type { ContractsScope } from './contracts.repository.js';
 import type { ContractVersion, ContractsContext, ContractsStore } from './contracts.service.js';
 import type {
@@ -280,9 +282,13 @@ export class ContractAdjustmentService<Tx = unknown> {
     this.now = options.now ?? (() => new Date());
   }
 
-  async list(context: ContractsContext, contractId: string): Promise<ContractAdjustmentRecord[]> {
+  /** Cada reajuste do contrato; o adiado leva o motivo (`deferReason`) quando dá para saber. */
+  async list(context: ContractsContext, contractId: string): Promise<Array<ContractAdjustmentRecord & { deferReason?: AdjustmentDeferReason }>> {
     const contract = await this.contract(context, contractId, 'view');
-    return this.store.repository.listAdjustments(context.scope, contract.id);
+    return (await this.store.repository.listAdjustments(context.scope, contract.id)).map((record) => {
+      const deferReason = adjustmentDeferReason(record);
+      return deferReason === undefined ? record : { ...record, deferReason };
+    });
   }
 
   reject(context: ContractsContext, contractId: string, adjustmentId: string, versions: AdjustmentVersions = {}): Promise<ContractAdjustmentRecord> {

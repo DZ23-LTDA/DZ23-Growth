@@ -6,6 +6,9 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { provisionCompanyAccessPresets } from '../api/src/access-control/access.repository.js';
+import { provisionFinanceDefaults } from '../api/src/finance/setup/setup.repository.js';
+import { posConsumerPartyId } from '../api/src/pos/pos-sales.bridge.js';
 import { PostgresMissionsRepository } from '../api/src/onboarding-missions/missions.repository.js';
 import { OwnerMissionsService } from './helpers/owner-missions.js';
 import { validEnv } from './helpers/env.js';
@@ -592,5 +595,39 @@ describeWithDatabase('missões de primeiro uso no banco real com RLS (F1-F2)', (
     expect(await f3Status(companyG)).toEqual({ conta_bancaria: 'a_fazer', extrato_importado: 'a_fazer', primeiras_conciliadas: 'a_fazer', primeira_cobranca: 'a_fazer' });
     // Este serviço está na fase escolhida pela suíte: nenhuma das quatro aparece, mesmo com os fatos.
     expect((await service.list(scope(companyF))).missions.map((mission) => mission.id)).toEqual(expect.not.arrayContaining([...F3_IDS]));
+  }, 60_000);
+
+  /* J2-D17: a empresa nova nasce com os padrões do financeiro (a "Caixa da empresa" entre eles). Isso é do sistema, não da pessoa. */
+  it('J2-D17: a empresa criada com os padrões do financeiro e do acesso não nasce com missão feita; a conta do banco cadastrada conta', async () => {
+    const f6 = new OwnerMissionsService({ repository: new PostgresMissionsRepository(database), phase: 'F6' });
+    const companyN = randomUUID();
+    await fixtures.query(`INSERT INTO public.companies (id, tenant_id, slug, name, status) VALUES ($1, $2, $3, 'Empresa nova', 'active')`, [companyN, tenantId, `d17-${run}`]);
+    await settings(companyN, { branch: 'misto', confirmed: true });
+    // As mesmas duas chamadas do cadastro da empresa (provisioning.repository.ts).
+    await database.withTenantScope({ tenantId, companyId: companyN }, async (transaction) => {
+      await provisionFinanceDefaults(transaction, { tenantId, companyId: companyN });
+      await provisionCompanyAccessPresets(transaction, { tenantId, companyId: companyN });
+    });
+    const accounts = async () => (await withScope(companyN, (client) => client.query(`SELECT name, kind, active FROM public.fin_bank_accounts WHERE tenant_id = $1 AND company_id = $2 ORDER BY name`, [tenantId, companyN]))).rows;
+    expect(await accounts()).toEqual([{ name: 'Caixa da empresa', kind: 'caixa', active: true }]);
+
+    const fresh = await f6.list(scope(companyN));
+    expect(statusOf(fresh, 'conta_bancaria')).toBe('a_fazer');
+    expect(fresh.missions.filter((mission) => mission.status === 'feita').map((mission) => mission.id)).toEqual([]);
+
+    // "Consumidor final": o PDV cria sozinho na primeira venda sem cliente. Não é contato cadastrado pela pessoa.
+    await fixtures.query(`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, name, owner_id, created_by, updated_by)
+      VALUES ($1, $2, $3, 'pf', ARRAY['customer'], 'Consumidor final', 'sistema:pdv', 'sistema:pdv', 'sistema:pdv')`, [posConsumerPartyId({ tenantId, companyId: companyN }), tenantId, companyN]);
+    expect(statusOf(await f6.list(scope(companyN)), 'primeiro_cliente')).toBe('a_fazer');
+    await party(companyN, 'Cliente SINTETICO');
+    expect(statusOf(await f6.list(scope(companyN)), 'primeiro_cliente')).toBe('feita');
+
+    // Outro caixinha da pessoa também não é conta do banco; a conta corrente é.
+    const add = (name: string, kind: string) => fixtures.query(`INSERT INTO public.fin_bank_accounts (id, tenant_id, company_id, name, kind, opening_date, active, created_by)
+      VALUES ($1, $2, $3, $4, $5, '2026-01-01', true, $6)`, [randomUUID(), tenantId, companyN, name, kind, owner]);
+    await add('Caixinha da loja', 'caixa');
+    expect(statusOf(await f6.list(scope(companyN)), 'conta_bancaria')).toBe('a_fazer');
+    await add('Banco SINTETICO', 'corrente');
+    expect(statusOf(await f6.list(scope(companyN)), 'conta_bancaria')).toBe('feita');
   }, 60_000);
 });

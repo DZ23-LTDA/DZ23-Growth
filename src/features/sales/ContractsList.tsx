@@ -265,6 +265,16 @@ const STALE_CODES = new Set(["CONTRACT_CHANGED", "CONTRACT_ADJUSTMENT_NOT_PENDIN
 const changeText = (record: ContractAdjustmentRecord) =>
   `${brl(record.beforeCents)} → ${record.afterCents !== undefined ? brl(record.afterCents) : "—"} (${percentText(record.accumulatedPercent)})`;
 
+/** J2-D18: por que foi adiado, pelo motivo que o servidor manda. Sem o motivo, diz só o que acontece, sem inventar um. */
+const DEFER_NEXT = "O reajuste fica para a próxima cobrança; esta segue com o valor atual.";
+function deferText(record: ContractAdjustmentRecord, place: "cartao" | "aviso"): string {
+  if (record.deferReason === "aviso_curto") return `O aviso do reajuste saiu com menos de 15 dias. ${DEFER_NEXT}`;
+  if (record.deferReason !== "indice_nao_publicado") return DEFER_NEXT;
+  return place === "cartao"
+    ? "O índice do período ainda não saiu. A cobrança segue com o valor atual até ele sair; nada é aplicado como zero."
+    : "O índice do período ainda não saiu; o reajuste espera ele sair.";
+}
+
 function AdjustmentCard({ contract, record, canEdit, onHold }: {
   contract: ContractDetail;
   record: ContractAdjustmentRecord;
@@ -350,7 +360,7 @@ function AdjustmentCard({ contract, record, canEdit, onHold }: {
     return (
       <div className="rounded-md border border-warning/40 bg-warning/10 p-3">
         <p className="font-medium">Reajuste de {competenceLabel(record.competence)} adiado</p>
-        <p>O índice do período ainda não saiu. A cobrança segue com o valor atual até ele sair; nada é aplicado como zero.</p>
+        <p>{deferText(record, "cartao")}</p>
       </div>
     );
   }
@@ -361,7 +371,7 @@ function AdjustmentCard({ contract, record, canEdit, onHold }: {
     return (
       <div role="alert" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3">
         <p className="font-medium">O reajuste de {competenceLabel(record.competence)} já foi {record.status}</p>
-        {record.status === "adiado" ? <p>O índice do período ainda não saiu; o reajuste espera ele sair.</p> : null}
+        {record.status === "adiado" ? <p>{deferText(record, "aviso")}</p> : null}
         <p className="tabular-nums">Agora cada cobrança vale {brl(contract.amountCents)}.</p>
         {percent.trim() ? <p>Você digitou {percent.trim()} %: não foi gravado.</p> : null}
         <Button type="button" size="sm" variant="outline" onClick={close}>Entendi</Button>

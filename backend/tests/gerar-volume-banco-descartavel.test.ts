@@ -8,7 +8,7 @@ import type { Client } from 'pg';
  * FIX-AUD-W8: o gerador de volume desliga gatilhos e grava centenas de milhares de linhas. Ele só pode rodar em banco de teste
  * reconhecido pelo NOME (`dz23_test` do CI ou `dz23_f6_<tarefa>`), nesta máquina, pela linha de comando ou chamado por um teste.
  */
-const url = (database: string, host = '127.0.0.1:55433') => `postgresql://dz23_migrator:SINTETICO@${host}/${database}`;
+const url = (database: string, host = '127.0.0.1:55433') => `postgresql://dz23_migrator:placeholder@${host}/${database}`;
 
 /** Conexão falsa: responde o nome do banco, guarda o que foi pedido e para no BEGIN. */
 function connection(database: string | undefined, host: string | undefined = '127.0.0.1') {

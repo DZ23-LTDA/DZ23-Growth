@@ -316,6 +316,8 @@ export interface ContractAdjustmentRecord {
   beforeCents: number;
   afterCents?: number;
   status: "proposto" | "aplicado" | "recusado" | "adiado";
+  /** Por que foi adiado (só no `adiado`); ausente quando o servidor não sabe dizer. */
+  deferReason?: "aviso_curto" | "indice_nao_publicado";
   note?: string;
   version: string;
 }
