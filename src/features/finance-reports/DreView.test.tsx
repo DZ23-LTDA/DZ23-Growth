@@ -69,9 +69,9 @@ describe("DRE gerencial — o que o dono vê", () => {
     const table = await grid();
     expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Linha", "nov/2026", "dez/2026", "Total", "% da receita"]);
     const lucro = await rowOf(/Lucro líquido/);
-    expect(within(lucro).getAllByRole("cell").map((c) => c.textContent)).toEqual(["R$ 0,00", "R$ 858,27", "R$ 858,27", "71,5%"]);
+    expect(within(lucro).getAllByRole("cell").map((c) => c.textContent)).toEqual(["R$ 0,00", "R$ 858,27", "R$ 858,27", "71,52%"]);
     const despesas = await rowOf(/Despesas operacionais/);
-    expect(within(despesas).getAllByRole("cell").map((c) => c.textContent)).toEqual(["R$ 0,00", "-R$ 350,00", "-R$ 350,00", "-29,2%"]);
+    expect(within(despesas).getAllByRole("cell").map((c) => c.textContent)).toEqual(["R$ 0,00", "-R$ 350,00", "-R$ 350,00", "-29,17%"]);
     // linha sem % (investimentos) mostra traço
     const invest = await rowOf(/Investimentos/);
     expect(within(invest).getAllByRole("cell").at(-1)!.textContent).toBe("—");
@@ -187,8 +187,8 @@ describe("DRE gerencial — estados, CSV, acessibilidade e celular", () => {
     await userEvent.click(screen.getByRole("button", { name: "Exportar CSV" }));
     const text = await new Promise<string>((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.readAsText(created[0]!); });
     expect(text).toContain("Linha;nov/2026;dez/2026;Total;% da receita");
-    expect(text).toContain("'= Lucro líquido;0,00;858,27;858,27;71,5%");
-    expect(text).toContain("(−) Despesas operacionais;0,00;-350,00;-350,00;-29,2%");
+    expect(text).toContain("'= Lucro líquido;0,00;858,27;858,27;71,52%");
+    expect(text).toContain("(−) Despesas operacionais;0,00;-350,00;-350,00;-29,17%");
   });
 
   it("sem violações de acessibilidade (axe)", async () => {

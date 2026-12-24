@@ -2,10 +2,12 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import { ratioBp } from '../../../../shared/src/report-compare.js';
 import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
+import { postgresOperationalRawReader } from './operational-raw.reader.js';
 
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
 import type { AnyLibraryReport } from '../engine/index.js';
+import type { OperationalRawBlock } from './operational-raw.reader.js';
 
 /*
  * F6-H1 (REQ-F6-034, REQ-F6-035): os totais da biblioteca recalculados da FONTE BRUTA, com SQL próprio. SÓ LÊ, no `tx`
@@ -30,6 +32,8 @@ export interface RawTotalsQuery {
   timeZone: string;
   /** "Hoje" da empresa. */
   today: BusinessDate;
+  /** Instante da rodada (ISO), o corte de tarefa e de atendimento atrasados. */
+  now: string;
   from: BusinessDate;
   to: BusinessDate;
 }
@@ -64,6 +68,8 @@ export interface ReportCheck {
   notReconciled: Readonly<Record<string, string>>;
   /** Linhas do bloco de conferência do próprio relatório que não valem como divergência, com o motivo. */
   ignoredLines?: ReadonlyArray<{ label: RegExp; reason: string }>;
+  /** O relatório não tem `totals`: quem o confere é o bloco dele, refeito da fonte bruta. Bloco vazio = não conferido (falha). */
+  requiresBlock?: true;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -104,6 +110,11 @@ const onDays = (column: string, query: RawTotalsQuery): SQL => sql`${sql.raw(col
 
 const cents = (total: string, label: string, source: string): CheckedTotal => ({ total, unit: 'centavos', label, source });
 const count = (total: string, label: string, source: string): CheckedTotal => ({ total, unit: 'quantidade', label, source });
+
+/** Listas operacionais: a rotina lê a empresa inteira, como o dono. */
+const EVERY_TITLE = Object.freeze({ costCenterIds: 'all', bankAccountIds: 'all' } as const);
+const operational = (block: OperationalRawBlock) => (tx: DatabaseTransaction, query: RawTotalsQuery): Promise<RawTotals> =>
+  postgresOperationalRawReader(tx, block, { ...query, ownerId: null, businessUnitIds: null, titles: { receber: EVERY_TITLE, pagar: EVERY_TITLE } });
 
 /* ------------------------------------------------------------------------------------------------
  * Leituras brutas
@@ -348,7 +359,10 @@ async function stockMovements(tx: DatabaseTransaction, query: RawTotalsQuery): P
   };
 }
 
-/** Dias médios ponderados das baixas do período que não foram estornadas; adiantamento (pago antes da emissão) fica fora. */
+/**
+ * Dias médios ponderados das baixas do período que não foram estornadas; adiantamento (pago antes da emissão) fica fora.
+ * R-F6-84 (b): sem as baixas sem dinheiro, aqui pela ORIGEM da baixa (o relatório olha a conta): devolução e retenção.
+ */
 async function averageDays(tx: DatabaseTransaction, query: RawTotalsQuery, direction: 'receber' | 'pagar'): Promise<number | null> {
   const row = await one(tx, sql`
     SELECT COALESCE(SUM(s.principal_cents * (s.paid_on - d.competence_date)), 0)::text AS weighted, COALESCE(SUM(s.principal_cents), 0)::text AS total
@@ -356,7 +370,8 @@ async function averageDays(tx: DatabaseTransaction, query: RawTotalsQuery, direc
       JOIN public.fin_installments AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
       JOIN public.fin_settlements AS s ON s.tenant_id = i.tenant_id AND s.company_id = i.company_id AND s.installment_id = i.id AND s.kind = 'baixa'
       LEFT JOIN public.fin_settlements AS undone ON undone.tenant_id = s.tenant_id AND undone.company_id = s.company_id AND undone.reversal_of = s.id
-     WHERE ${mine('d', query)} AND d.direction = ${direction} AND undone.id IS NULL AND ${onDays('s.paid_on', query)} AND s.paid_on >= d.competence_date`);
+     WHERE ${mine('d', query)} AND d.direction = ${direction} AND undone.id IS NULL AND s.source NOT IN ('retencao', 'devolucao')
+       AND ${onDays('s.paid_on', query)} AND s.paid_on >= d.competence_date`);
   return ratio(big(row.weighted), big(row.total));
 }
 
@@ -397,7 +412,10 @@ const FINANCE = 'razão financeiro';
 const SALES = 'vendas confirmadas de Vendas, sem as espelhadas do caixa';
 const POS = 'vendas do caixa não canceladas, pelo dia da empresa';
 const RETURNS = 'notas de devolução de venda';
-const SETTLED = 'baixas não estornadas × emissão do título';
+const SETTLED = 'baixas com dinheiro e não estornadas × emissão do título';
+const TASKS = 'registros de tarefas, com a regra refeita no banco';
+const ITEMS = 'cadastro de produtos e serviços, por tipo e situação';
+const TALKS = 'conversas do atendimento, por situação e prazo';
 
 export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]>([
   {
@@ -533,17 +551,53 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
       contratos_receita_recorrente_mensal: 'Valor calculado do contrato vigente, sem lançamento em nenhuma tabela: não há fonte para comparar (igual ao relatório de contratos).',
     },
   },
+  {
+    reportKey: 'tarefas',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('tarefas'),
+      totals: [
+        count('operacional_tarefas_total', 'Total de tarefas', TASKS), count('operacional_tarefas_abertas', 'Tarefas abertas', TASKS),
+        count('operacional_tarefas_concluidas', 'Tarefas concluídas', TASKS), count('operacional_tarefas_atrasadas', 'Tarefas atrasadas', TASKS),
+        count('operacional_tarefas_alta_prioridade', 'Alta prioridade', TASKS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'catalogo_itens',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('produtos'),
+      totals: [
+        count('operacional_catalogo_itens', 'Itens no catálogo', ITEMS), count('operacional_produtos_ativos', 'Produtos e serviços ativos', ITEMS),
+        count('operacional_catalogo_produtos', 'Produtos', ITEMS), count('operacional_catalogo_servicos', 'Serviços', ITEMS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    reportKey: 'atendimentos',
+    variants: [{
+      name: 'padrao', query: {}, read: operational('conversas'),
+      totals: [
+        count('operacional_conversas_total', 'Total de atendimentos', TALKS), count('operacional_conversas_pendentes', 'Atendimentos pendentes', TALKS),
+        count('operacional_conversas_atrasadas', 'SLA estourado', TALKS), count('operacional_conversas_resolvidas', 'Atendimentos resolvidos', TALKS),
+      ],
+    }],
+    notReconciled: {},
+  },
+  {
+    // Cada linha do resumo já é um total: a comparação vem no bloco do relatório, refeito da fonte bruta na mesma execução.
+    reportKey: 'resumo_operacional',
+    variants: [{ name: 'padrao', query: {}, totals: [], read: async () => ({}) }],
+    notReconciled: {},
+    requiresBlock: true,
+  },
 ]);
 
-const LIST_REASON = 'Lista de cadastro ou de atendimento, sem dinheiro somado: os totais são os do resumo operacional, provados iguais em f6-listas-operacionais.';
 /** Relatórios da biblioteca SEM conferência bruta, com o motivo escrito. */
 export const REPORTS_NOT_RECONCILED: Readonly<Record<string, string>> = Object.freeze({
-  resumo_operacional: 'Escreve em linhas o resumo operacional: cada número já é conferido na fonte dele (financeiro no fluxo e na DRE, caixa em vendas).',
   contas_do_periodo: 'Traz a própria conferência a cada execução (baixas do período + contas criadas no período), por outro caminho de SQL.',
   oportunidades: 'Traz a própria conferência a cada execução (valor aberto da lista × resumo). Oportunidade não tem lançamento em outra tabela.',
-  tarefas: LIST_REASON,
-  catalogo_itens: LIST_REASON,
-  atendimentos: LIST_REASON,
   vendas_do_caixa: 'Traz a própria conferência a cada execução; as vendas do caixa já são conferidas na fonte bruta no relatório de vendas.',
 });
 

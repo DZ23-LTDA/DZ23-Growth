@@ -98,11 +98,11 @@ describe('F6-B3 — compilador: tudo parametrizado', () => {
     expect(placeholders(text)).toBe(params.length);
     expect(compiled.columns).toEqual([
       { key: 'produto', label: 'Produto', kind: 'texto' },
-      { key: 'faturamento_liquido', label: 'Faturamento líquido', kind: 'centavos', metricKey: 'faturamento' },
+      { key: 'faturamento_liquido', label: 'Faturamento após descontos', kind: 'centavos', metricKey: 'vendas_itens_faturamento' },
     ]);
     expect(compiled.period).toEqual({ from: '2026-12-01', to: '2026-12-21' });
-    expect(compiled.metrics).toEqual(['faturamento']);
-    expect(compiled.metricBases).toEqual({ faturamento: 'emissao' });
+    expect(compiled.metrics).toEqual(['vendas_itens_faturamento']);
+    expect(compiled.metricBases).toEqual({ vendas_itens_faturamento: 'emissao' });
     expect(text).toMatch(/GROUP BY/u);
     expect(text).toMatch(/LIMIT \$\d+ OFFSET \$\d+$/u);
   });

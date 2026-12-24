@@ -146,6 +146,11 @@ export interface Dataset {
   limitations: readonly string[];
   /** O escopo de quem vê cortou dados (só os seus, unidade, centro de custo, conta)? → `partial: true`. */
   partial(scope: DatasetScope): boolean;
+  /**
+   * Contagem cega (R-F6-86): condição "há contagem ativa que esconde dados de quem vê?"; `null` = quem vê não tem corte. Verdadeira →
+   * o resultado sai `partial` + `blindCount`. Não pode depender de filtro, período nem produto: o sinal diria qual está em contagem.
+   */
+  blindCount?(scope: DatasetScope): SQL | null;
   /** Guarda extra do conjunto sobre a seleção (lança `ReportBuilderError`). */
   guard?(selection: DatasetSelection, scope: DatasetScope): void;
 }

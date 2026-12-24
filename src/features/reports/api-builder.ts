@@ -301,8 +301,8 @@ export async function archiveView(id: string): Promise<SavedView> {
 }
 
 /** Abre a visão com o acesso de QUEM ABRE (a visão leva a configuração, nunca a permissão). */
-export async function runView(id: string, page = 1): Promise<{ view: SavedView; report: ReportResult }> {
-  const data = unwrap(await api.get(`${viewPath(id)}/run`, { query: pageQuery(page), ...QUIET }));
+export async function runView(id: string, page = 1, cursor?: string): Promise<{ view: SavedView; report: ReportResult }> {
+  const data = unwrap(await api.get(`${viewPath(id)}/run`, { query: { ...pageQuery(page), ...(cursor === undefined ? {} : { cursor }) }, ...QUIET }));
   return { view: fieldOf(data, "view", isSavedView, "visão salva"), report: reportOf(data) };
 }
 
@@ -489,10 +489,10 @@ export function useViews(enabled = true) {
   return useQuery({ queryKey: builderKeys.views(companyId), queryFn: listViews, retry: false, enabled, select: (data) => data.items });
 }
 
-export function useViewRun(id: string | null, page: number) {
+export function useViewRun(id: string | null, page: number, cursor?: string) {
   const companyId = useReportsCompanyId();
   return useQuery({
-    queryKey: builderKeys.viewRun(companyId, id ?? "", page), queryFn: () => runView(id ?? "", page), enabled: id !== null, retry: false,
+    queryKey: [...builderKeys.viewRun(companyId, id ?? "", page), cursor ?? null], queryFn: () => runView(id ?? "", page, cursor), enabled: id !== null, retry: false,
     placeholderData: (previous) => previous,
   });
 }

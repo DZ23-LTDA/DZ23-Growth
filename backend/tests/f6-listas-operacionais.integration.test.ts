@@ -15,7 +15,7 @@ import { ReportExportService } from '../api/src/reports/export/export.service.js
 import { InMemoryReportExportBackend } from '../api/src/reports/export/in-memory-export.repository.js';
 import { postgresOperationalSummaryReader } from '../api/src/reports/indicators/operational-summary.reader.js';
 import { OPERATIONAL_BLOCKS, summarizeOperational } from '../api/src/reports/indicators/operational-summary.service.js';
-import { operationalLists } from '../api/src/reports/library/operational-lists.report.js';
+import { createOperationalLists, operationalLists } from '../api/src/reports/library/operational-lists.report.js';
 import { operationalSummaryReport } from '../api/src/reports/library/operational-summary.report.js';
 import { businessDateIn } from '../shared/src/report-period.js';
 import { validEnv } from './helpers/env.js';
@@ -229,10 +229,83 @@ describeWithDatabase('FIX-L1: listas operacionais e "todo o período" no Postgre
       expect(await total('vendas_do_caixa')).toBe(blocks.caixa!.salesCount);
       expect((await run(A, 'vendas_do_caixa', access, { units })).totals.totalCents).toBe(blocks.caixa!.salesCents);
       expect((await run(A, 'oportunidades', access, { units })).totals).toMatchObject({ operacional_funil_aberto: blocks.crm!.openValueCents, operacional_conversao_crm_bp: blocks.crm!.conversionBp });
-      for (const key of ['contas_do_periodo', 'oportunidades', 'vendas_do_caixa']) {
-        for (const line of (await run(A, key, access, { units })).reconciliation) expect(line.differenceCents, key).toBe(0);
+      for (const key of ['contas_do_periodo', 'oportunidades', 'vendas_do_caixa', 'tarefas', 'catalogo_itens', 'atendimentos', 'resumo_operacional']) {
+        const lines = (await run(A, key, access, { units })).reconciliation;
+        // F6-FECHO-REQ: todo relatório traz o bloco, e a fonte bruta dá o mesmo número com o recorte de cada pessoa.
+        expect(lines.length, key).toBeGreaterThan(0);
+        for (const line of lines) expect(line.differenceCents, `${key}: ${line.label}`).toBe(0);
       }
     }
+  });
+
+  it('F6-FECHO-REQ: os números da fonte são os esperados (não só iguais entre si), por pessoa', async () => {
+    const line = async (label: string, access = OWNER, units: string[] = []) => (await run(A, 'resumo_operacional', access, { units })).reconciliation.find((item) => item.label === label);
+    expect(await line('Financeiro: Recebido')).toMatchObject({ reportCents: 30_000, sourceCents: 30_000 });
+    expect(await line('Financeiro: A receber em aberto')).toMatchObject({ reportCents: 22_000, sourceCents: 22_000 });
+    expect(await line('Financeiro: Faturas no período')).toMatchObject({ sourceCents: 4, unit: 'quantidade' });
+    expect(await line('Funil de vendas: Valor do funil aberto')).toMatchObject({ sourceCents: 150_050 });
+    expect(await line('Caixa (PDV): Vendas do caixa')).toMatchObject({ sourceCents: 20_000 });
+    expect(await line('Caixa (PDV): Vendas do caixa', MEMBER)).toMatchObject({ sourceCents: 12_000 });
+    expect(await line('Tarefas: Tarefas atrasadas')).toMatchObject({ sourceCents: 1, unit: 'quantidade' });
+    expect(await line('Tarefas: Total de tarefas', OWN)).toMatchObject({ reportCents: 1, sourceCents: 1 });
+    expect(await line('Financeiro: A receber em aberto', OWN)).toMatchObject({ reportCents: 0, sourceCents: 0 });
+    // Conta e centro restritos: o recorte da fonte é o do relatório.
+    for (const scopes of [{ bankAccountIds: [randomUUID()], costCenterIds: 'all' }, { bankAccountIds: 'all', costCenterIds: [randomUUID()] }] as Array<EffectiveAccess['scopes']>) {
+      const lines = (await run(A, 'resumo_operacional', profile([['finance_receivables', false], ['finance_payables', false]], false, scopes))).reconciliation;
+      expect(lines).toHaveLength(4);
+      for (const item of lines) expect(item.differenceCents, item.label).toBe(0);
+    }
+  });
+
+  it('F6-FECHO-REQ: tarefa com situação, prioridade ou prazo escrito de qualquer jeito dá o mesmo número no relatório e na fonte, e nunca derruba a consulta', async () => {
+    const [D] = (await createTenantWithCompanies(admin, 'f6fecho', 1)).scopes as [Scope];
+    const past = back(1);
+    const local = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000 - 3 * 3_600_000).toISOString().slice(0, 19);
+    const dues: unknown[] = [past, ` ${past} `, TODAY, '', '   ', null, 20_200_101, { dia: past }, 'amanhã', '2026-02-30', '0000-01-01', '0050-01-01', '2020-13-01', '2020-02-30T10:00', '2020-01-01T24:00',
+      '2020-01-01T10:60', '2020-01-01 10:00', '2020-01-01t10:00:59.1234567z', '2020-01-01T10:00Z:', '2020-01-01T10:00+99:99', '2020-01-01T10:00+0300', '2020-01-01T10:00-03', 'infinity', 'now',
+      local(-2), local(2), `${local(-2)}-03:00`, `${local(2)}-03:00`, `${new Date(NOW.getTime() - 1).toISOString()}`, NOW.toISOString(), `${new Date(NOW.getTime() + 1).toISOString()}`, `\u00a0${past}\t`];
+    for (const dueAt of dues) await task(D, { status: 'Pendente', dueAt });
+    for (const extra of [{ dueAt: '', dueDate: past }, { dueAt: 5, deadline: past }, { dueAt: 'texto', dueDate: past }]) await task(D, extra);
+    for (const status of ['CONCLUÍDA', ' concluido ', 'Done', 'closed', 'completed', 'concluídas', 'reaberta', 7, null]) await task(D, { status, dueAt: past });
+    for (const priority of ['ALTA', ' high ', 'Urgent', 'altíssima', 1, null]) await task(D, { priority });
+    await task(D, { __demo: 'true' });
+    await task(D, { ownerId: 'u-outro' });
+    await task(D, { ownerId: 12 });
+    for (const access of [OWNER, MEMBER, OWN]) {
+      const lines = (await run(D, 'tarefas', access)).reconciliation;
+      expect(lines.map((line) => [line.label, line.differenceCents])).toEqual(['Total de tarefas', 'Tarefas abertas', 'Tarefas concluídas', 'Tarefas atrasadas', 'Alta prioridade', 'Linhas da lista de tarefas'].map((label) => [label, 0]));
+      expect(lines[3]!.sourceCents).toBeGreaterThan(8);
+      expect(lines[4]!.sourceCents).toBe(3);
+      expect(lines[2]!.sourceCents).toBe(5);
+    }
+  });
+
+  it('F6-FECHO-REQ: dado adulterado de propósito aparece: pago gravado na parcela sem baixa → a diferença exata, em centavos', async () => {
+    const tamper = async (paidCents: number, status: string) => {
+      await admin.query('BEGIN');
+      await adminCompanyScope(admin, A);
+      await admin.query('ALTER TABLE public.fin_installments DISABLE TRIGGER USER');
+      const changed = await admin.query(`UPDATE public.fin_installments AS i SET paid_cents = $3, status = $4 FROM public.fin_documents AS d
+        WHERE d.id = i.document_id AND i.tenant_id = $1 AND i.company_id = $2 AND d.description = 'Vencido SINTETICO'`, [A.tenantId, A.companyId, paidCents, status]);
+      await admin.query('ALTER TABLE public.fin_installments ENABLE TRIGGER USER');
+      await admin.query('COMMIT');
+      expect(changed.rowCount).toBe(1);
+    };
+    await tamper(2_500, 'parcial');
+    try {
+      const wrong = (await run(A, 'resumo_operacional')).reconciliation.filter((line) => line.differenceCents !== 0);
+      expect(wrong).toContainEqual(expect.objectContaining({ label: 'Financeiro: A receber em aberto', reportCents: 19_500, sourceCents: 22_000, differenceCents: -2_500 }));
+      expect(wrong.map((line) => line.label).every((label) => /aberto|Vencido/u.test(label))).toBe(true);
+    } finally {
+      await tamper(0, 'aberta');
+    }
+    expect((await run(A, 'resumo_operacional')).reconciliation.every((line) => line.differenceCents === 0)).toBe(true);
+  });
+
+  it('F6-FECHO-REQ: relatório que conta errado é acusado pela fonte de verdade', async () => {
+    const wrong = createOperationalLists({ summaryReader: { ...postgresOperationalSummaryReader, conversations: async () => ({ totalCount: 9, pendingCount: 3, overdueCount: 1, resolvedCount: 1 }) } })[4];
+    const result = await runReport(wrong, scopeOf(A, OWNER), LAST_30, { executor: postgresReportReadExecutor(database), now: () => NOW, metricLookup: lookup });
+    expect(result.reconciliation.filter((line) => line.differenceCents !== 0)).toEqual([expect.objectContaining({ label: 'Total de atendimentos', reportCents: 9, sourceCents: 4, differenceCents: 5 })]);
   });
 
   it('contas: a visibilidade é a da lista de títulos (centro de custo restrito sem rateio visível → nada; "só os seus" → só as da Ana)', async () => {
@@ -313,6 +386,90 @@ describeWithDatabase('FIX-L1: listas operacionais e "todo o período" no Postgre
     expect(await since(profile([['finance_receivables', false]], false, { bankAccountIds: 'all', costCenterIds: [randomUUID()] }))).toBe(TODAY);
   });
 
+  it('F6-FECHO-REQ: cursor por chave nas seis listas: empates, linha que entra no meio do caminho, e recusa em outra empresa, relatório ou filtro', async () => {
+    const [E, F] = (await createTenantWithCompanies(admin, 'f6cursor', 2)).scopes as [Scope, Scope];
+    const service = new FinanceLedgerService(postgresFinanceLedgerDeps({ audit: async () => undefined }));
+    await database.withTenantScope(E, (tx) => provisionFinanceDefaults(tx, E));
+    const client = await party(E);
+    const title = (due: string) => database.withTenantScope(E, (tx) => service.createDocument(tx, ledgerActor, E, {
+      direction: 'receber', partyId: client, description: 'Cursor SINTETICO', competenceDate: due, origin: 'manual', ownerId: ACTOR,
+      allocations: [{ categoryId: defaultCategoryId(E, 'servicos'), amountCents: 1_000 }], installments: [{ dueDate: due, amountCents: 1_000 }], idempotencyKey: `l1-${randomUUID()}`,
+    }));
+    const opportunity = await board(E);
+    const queue = await insert(E, 'inbox_queues', { name: 'Fila SINTETICO' });
+    // Instantes com microssegundos: três iguais e dois a 1 µs de distância (em milissegundos seriam todos iguais).
+    const instants = ['123456', '123456', '123456', '123457', '123455'].map((micro) => `${back(1)}T12:00:00.${micro}Z`);
+    const later = `${back(1)}T13:00:00Z`;
+    const conversation = (at: string) => insert(E, 'inbox_conversations', { queue_id: queue, channel: 'web_chat', customer_name: 'Contato SINTETICO', status: 'open', updated_at: at });
+    const item = (name: string) => createCatalogProduct(admin, E, { name });
+    const taskAt = (at: string) => insert(E, 'workspace_records', { resource: 'tasks', data: JSON.stringify({ title: 'Tarefa SINTETICO', ownerId: ACTOR }), created_at: at });
+    for (const at of instants) { await title(back(2)); await conversation(at); await taskAt(at); await sale(E, null, 1_000, 1); }
+    for (const position of [1, 1, 1, 2, 1]) await opportunity('aberta', '10.00', { position });
+    await opportunity('ganha', '10.00');
+    for (const name of ['pão', 'PÃO', 'Pão', 'pao', '100% "Café" \\ \'é\'', 'Água']) await item(name);
+    const backdate = async (table: string, where: string, at: string) => {
+      await admin.query('BEGIN');
+      await adminCompanyScope(admin, E);
+      await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      await admin.query(`UPDATE public.${table} SET created_at = $2::timestamptz WHERE company_id = $1 AND ${where}`, [E.companyId, at]);
+      await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    };
+    await backdate('fin_documents', 'TRUE', instants[0]!);
+    await backdate('pos_sales', 'TRUE', instants[0]!);
+
+    const walk = async (key: string, pageSize: number, between?: () => Promise<unknown>) => {
+      const seen: string[] = [];
+      let cursor: string | null | undefined;
+      let page = 1;
+      do {
+        const result = await run(E, key, OWNER, { query: { page: String(page), pageSize: String(pageSize), ...(cursor ? { cursor } : {}) } });
+        expect(result.page).toMatchObject({ page, pageSize });
+        for (const line of result.reconciliation) expect(line.differenceCents, `${key}: ${line.label}`).toBe(0);
+        seen.push(...(result.rows as Array<{ id: string }>).map((row) => row.id));
+        cursor = result.page!.nextCursor;
+        if (page === 1) await between?.();
+        page += 1;
+      } while (cursor);
+      expect(cursor).toBeNull();
+      return seen;
+    };
+    const enters: Record<string, () => Promise<unknown>> = {
+      contas_do_periodo: () => title(back(9)), oportunidades: () => opportunity('aberta', '10.00', { position: 0 }), tarefas: () => taskAt(later),
+      catalogo_itens: () => item('0 SINTETICO'), atendimentos: () => conversation(later), vendas_do_caixa: () => sale(E, null, 1_000, 1),
+    };
+    const cursors: Record<string, string> = {};
+    for (const [key, enter] of Object.entries(enters)) {
+      const all = (await rowsOf(E, key)).map((row) => String(row.id));
+      expect(all.length, key).toBeGreaterThanOrEqual(5);
+      for (const pageSize of [1, 2, 3, 50]) expect(await walk(key, pageSize), `${key} de ${pageSize} em ${pageSize}`).toEqual(all);
+      // Uma linha nova entra ANTES da posição: pelo cursor, quem estava na lista aparece uma vez só, na mesma ordem.
+      expect(await walk(key, 2, enter), `${key} com linha nova no meio`).toEqual(all);
+      // O mesmo passo pelo número repete a última linha já vista: é o defeito que o cursor resolve, e a paginação por número continua disponível.
+      expect((await rowsOf(E, key, OWNER, { query: { page: '2', pageSize: '2' } })).map((row) => row.id)[0], key).toBe(all[1]);
+      cursors[key] = (await run(E, key, OWNER, { query: { pageSize: '2' } })).page!.nextCursor!;
+    }
+
+    const refused = { code: 'REPORT_CURSOR_INVALID', statusCode: 400, message: expect.stringMatching(/primeira página/u) };
+    for (const [key, cursor] of Object.entries(cursors)) {
+      await expect(run(F, key, OWNER, { query: { cursor } }), `${key} em outra empresa`).rejects.toMatchObject(refused);
+      await expect(run(A, key, OWNER, { query: { cursor } }), `${key} em outro inquilino`).rejects.toMatchObject(refused);
+      await expect(run(E, key, OWNER, { query: { cursor, from: back(28) } }), `${key} em outro período`).rejects.toMatchObject(refused);
+      await expect(run(E, key === 'tarefas' ? 'atendimentos' : 'tarefas', OWNER, { query: { cursor } }), `${key} em outro relatório`).rejects.toMatchObject(refused);
+      await expect(run(E, 'resumo_operacional', OWNER, { query: { cursor } })).rejects.toMatchObject(refused);
+    }
+    await expect(run(E, 'vendas_do_caixa', OWNER, { query: { cursor: cursors.vendas_do_caixa, terminalId: randomUUID() } })).rejects.toMatchObject(refused);
+    // Valor forjado mas bem formado só muda a posição: o banco aceita e o que sai continua sendo só da empresa e da pessoa.
+    const forge = (key: string, k: string[]) => Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(cursors[key]!, 'base64url').toString('utf8')), k }), 'utf8').toString('base64url');
+    const zero = '00000000-0000-0000-0000-000000000000';
+    const mine = new Set((await rowsOf(E, 'tarefas')).map((row) => row.id));
+    const everything = await rowsOf(E, 'tarefas', OWNER, { query: { cursor: forge('tarefas', ['9999-12-31T23:59:59.999999Z', zero]) } });
+    expect(everything.map((row) => row.id)).toEqual([...mine]);
+    expect(await rowsOf(E, 'tarefas', profile([['tasks', true]]), { query: { cursor: forge('tarefas', ['0100-01-01T00:00:00.000000Z', zero]) } })).toEqual([]);
+    expect((await rowsOf(E, 'catalogo_itens', OWNER, { query: { cursor: forge('catalogo_itens', ['', zero]) } })).length).toBe(7);
+    expect((await rowsOf(E, 'contas_do_periodo', OWNER, { query: { cursor: forge('contas_do_periodo', ['0100-01-01', '0100-01-01T00:00:00.000000Z', zero]) } })).length).toBe(6);
+  }, 120_000);
+
   it(`volume: ${VOLUME} clientes, ${VOLUME} tarefas e ${VOLUME} oportunidades em 10 anos respondem dentro do limite, com resposta de tamanho fixo`, async () => {
     const startedAt = performance.now();
     const all = await summary(C, OWNER, 'todo_o_periodo', { timeBudgetMs: 15_000 });
@@ -346,5 +503,9 @@ describeWithDatabase('FIX-L1: listas operacionais e "todo o período" no Postgre
     const page = await run(C, 'tarefas', OWNER, { query: { page: '100', pageSize: '500' } });
     expect(page.rows).toHaveLength(500);
     expect(new Set((page.rows as Array<{ id: string }>).map((row) => row.id)).size).toBe(500);
+    // F6-FECHO-REQ: a página seguinte pelo cursor é a mesma que pelo número (sem escrita no meio).
+    const byNumber = await run(C, 'tarefas', OWNER, { query: { page: '101', pageSize: '500' } });
+    const byCursor = await run(C, 'tarefas', OWNER, { query: { page: '101', pageSize: '500', cursor: page.page!.nextCursor } });
+    expect((byCursor.rows as Array<{ id: string }>).map((row) => row.id)).toEqual((byNumber.rows as Array<{ id: string }>).map((row) => row.id));
   }, 60_000);
 });

@@ -1,8 +1,8 @@
 import type { MetricDefinition } from '../../../../../shared/src/report-metric.types.js';
 
 /*
- * F6-D1 / R-F6-08 (PEND-97; REQ-F6-010, REQ-F6-024): as 9 métricas que o CONSTRUTOR usa (`reports/builder/datasets/*`) e que
- * nenhuma tarefa da biblioteca entregou. Unidade e base são as do `CATALOGO_TESTE_B3` (`report-datasets.test.ts`); os
+ * F6-D1 / R-F6-08 (PEND-97; REQ-F6-010, REQ-F6-024): as métricas que o CONSTRUTOR usa (`reports/builder/datasets/*`) e que
+ * nenhuma tarefa da biblioteca entregou (as 9 da D1 e o faturamento por item, que não tem o frete do faturamento da venda: R-F6-84 e). Unidade e base são as do `CATALOGO_TESTE_B3` (`report-datasets.test.ts`); os
  * rótulos são os do README da B3 e passam nas regras R-F6-02/03 (nada de "Receita" nem "Recebido" aqui: a entrada física de
  * mercadoria é "Entradas de mercadoria"). Cada uma com UMA base de período, origem, fórmula, atualização e limitações
  * escritas (ADR-0009 §2.2). Nenhuma é estimativa.
@@ -16,6 +16,30 @@ const COMPANY = 'Relatório da empresa ativa; outras empresas do grupo ficam de 
 const BUILDER = 'Métrica do construtor de relatórios: soma do conjunto de dados no período escolhido, com o acesso de quem abre.';
 
 export const CONSTRUTOR_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([
+  {
+    key: 'vendas_itens_faturamento',
+    label: 'Faturamento dos itens vendidos',
+    unit: 'centavos',
+    basis: 'emissao',
+    origin: {
+      tables: ['sales_document_items', 'sales_documents', 'pos_sale_items', 'pos_sales'],
+      columns: ['sales_document_items.line_total', 'sales_documents.issue_date', 'sales_documents.status', 'sales_documents.origin', 'pos_sale_items.quantity', 'pos_sale_items.unit_price_cents',
+        'pos_sale_items.discount_cents', 'pos_sales.discount_cents', 'pos_sales.business_date', 'pos_sales.status'],
+    },
+    formula: 'Soma dos itens vendidos, sem frete e outros custos: Σ valor dos itens, já com o desconto, das vendas confirmadas de Vendas (sem as vendas do PDV espelhadas) + das vendas concluídas do caixa, no período.',
+    refresh: 'tempo_real_na_consulta',
+    limitations: [
+      BUILDER,
+      'O frete e os outros custos são da venda inteira e não são divididos entre os itens. O Faturamento da biblioteca soma o total da venda, com frete e outros custos: os dois só são iguais quando não há frete nem outros custos.',
+      'As devoluções não estão descontadas aqui. O faturamento já sem as devoluções está no relatório Vendas por canal da biblioteca.',
+      'No caixa, o desconto da venda é dividido entre os itens dela, sem sobrar nem faltar centavo.',
+      'Vendas de Vendas não têm unidade de negócio; as do caixa respeitam a unidade de quem vê.',
+      COMPANY,
+    ],
+    revealedBy: [{ resource: 'sales', action: 'view' }, { resource: 'pos', action: 'view' }],
+    estimate: false,
+    domain: 'vendas',
+  },
   {
     key: 'vendas_itens_quantidade',
     label: 'Quantidade vendida dos itens',
@@ -95,11 +119,12 @@ export const CONSTRUTOR_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     label: 'Quantidade movimentada no estoque',
     unit: 'milesimos',
     basis: 'movimento',
-    origin: { tables: ['inventory_stock_movements'], columns: ['inventory_stock_movements.quantity', 'inventory_stock_movements.movement_type', 'inventory_stock_movements.created_at'] },
-    formula: 'Σ quantidade com sinal dos movimentos do razão de estoque (entrada soma, saída subtrai), pela data de negócio do movimento no fuso da empresa, em milésimos.',
+    origin: { tables: ['inventory_stock_movements'], columns: ['inventory_stock_movements.quantity', 'inventory_stock_movements.location_id', 'inventory_stock_movements.movement_type', 'inventory_stock_movements.created_at'] },
+    formula: 'Σ quantidade com sinal dos movimentos do razão de estoque com depósito (entrada soma, saída subtrai), pela data de negócio do movimento no fuso da empresa, em milésimos.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
       BUILDER,
+      'Movimentos antigos, sem depósito, não somam: o saldo deles já entrou na abertura do estoque e contaria em dobro.',
       'A soma do período é a variação, não o saldo numa data (o saldo está na posição de estoque da biblioteca).',
       'Quem não é dono vê só movimentos sem unidade e os das suas unidades.',
       COMPANY,
@@ -117,8 +142,8 @@ export const CONSTRUTOR_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     formula: 'Σ valor com sinal dos movimentos do razão de estoque (custo pelo custo médio do razão), pela data de negócio do movimento.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
-      BUILDER,
-      'Só para quem vê custo do estoque; sem isso a medida é recusada, nunca devolvida vazia.',
+      'Usada no construtor de relatórios e no relatório Movimentações de estoque da biblioteca, sempre com o acesso de quem abre.',
+      'Só para quem vê custo do estoque. Sem isso, o construtor recusa a medida e o relatório da biblioteca não mostra o valor.',
       'Não é o CMV: soma todos os tipos de movimento (o CMV está no relatório de CMV da biblioteca).',
       'Movimentos antigos sem depósito têm valor zero.',
       COMPANY,
@@ -164,8 +189,8 @@ export const CONSTRUTOR_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     label: 'Cobranças geradas dos contratos',
     unit: 'contagem',
     basis: 'competencia',
-    origin: { tables: ['sales_contract_billings', 'sales_contracts'], columns: ['sales_contract_billings.id', 'sales_contract_billings.status', 'sales_contract_billings.competence'] },
-    formula: 'Quantidade de cobranças geradas dos contratos recorrentes, pela competência (mês) da cobrança; cobrança cancelada não conta.',
+    origin: { tables: ['sales_contract_billings', 'sales_contracts'], columns: ['sales_contract_billings.id', 'sales_contract_billings.status', 'sales_contract_billings.competence', 'sales_contracts.deleted_at'] },
+    formula: 'Quantidade de cobranças geradas dos contratos recorrentes, pela competência (mês) da cobrança; cobrança cancelada e cobrança de contrato excluído não contam.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
       BUILDER,

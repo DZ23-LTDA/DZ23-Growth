@@ -89,6 +89,11 @@ export function ReportResultBody({ result, catalog, loading = false, onPage, not
   const paging = result.page;
   const rows = result.rows.map((row, index) => ({ id: `${paging?.page ?? 1}-${index}`, row }));
   const pages = paging ? Math.max(1, Math.ceil(paging.total / paging.pageSize)) : 1;
+  // Lista que anda pela última linha: quem sabe se há mais é o servidor (o total muda se alguém lançar algo no meio do caminho).
+  const hasNext = paging ? (paging.nextCursor === undefined ? paging.page < pages : paging.nextCursor !== null) : false;
+  const hasPrevious = paging ? paging.page > 1 : false;
+  // O rodapé acompanha o botão: sem continuação, esta é a última página; com continuação, existe pelo menos mais uma.
+  const lastPage = !paging ? 1 : paging.nextCursor === undefined ? Math.max(pages, paging.page) : hasNext ? Math.max(pages, paging.page + 1) : paging.page;
 
   return (
     <div aria-busy={loading} className={cn("space-y-4 transition-opacity", loading && "opacity-70")}>
@@ -137,11 +142,11 @@ export function ReportResultBody({ result, catalog, loading = false, onPage, not
       {paging ? (
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-muted-foreground">{formatInteger(paging.total)} {paging.total === 1 ? "linha" : "linhas"}</p>
-          {pages > 1 && onPage ? (
+          {paging && onPage && (pages > 1 || hasNext || hasPrevious) ? (
             <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" className="h-11" aria-label="Página anterior" disabled={paging.page <= 1} onClick={() => onPage(paging.page - 1)}><ChevronLeft aria-hidden="true" className="h-4 w-4" /></Button>
-              <span className="text-sm tabular-nums">Página {paging.page} de {pages}</span>
-              <Button type="button" variant="outline" className="h-11" aria-label="Próxima página" disabled={paging.page >= pages} onClick={() => onPage(paging.page + 1)}><ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
+              <Button type="button" variant="outline" className="h-11" aria-label="Página anterior" disabled={!hasPrevious} onClick={() => onPage(paging.page - 1)}><ChevronLeft aria-hidden="true" className="h-4 w-4" /></Button>
+              <span className="text-sm tabular-nums">Página {paging.page} de {lastPage}</span>
+              <Button type="button" variant="outline" className="h-11" aria-label="Próxima página" disabled={!hasNext} onClick={() => onPage(paging.page + 1)}><ChevronRight aria-hidden="true" className="h-4 w-4" /></Button>
             </div>
           ) : null}
         </div>

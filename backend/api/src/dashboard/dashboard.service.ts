@@ -1,5 +1,6 @@
 import { businessToday, instantOfLocalText, zonedInstant } from '../../../shared/src/business-date.js';
 import { sumCents as addCents } from '../../../shared/src/money.js';
+import { ratioBp } from '../../../shared/src/report-compare.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, checkedTimeZone } from '../companies/business-time-zone.js';
 import { dashboardResources, isDashboardLedgerResource } from './dashboard.types.js';
 
@@ -98,6 +99,8 @@ export class DashboardService {
     const ledger = finance?.available ? finance.finance : undefined;
     const tasks = byResource.get('tasks')?.records ?? [];
     const automations = byResource.get('automations')?.records ?? [];
+    // R-F6-84 (a): o mesmo recurso guarda execuções, auditoria e recibos; "configuradas" são só as automações cadastradas.
+    const automationRules = automations.filter((record) => string(record, 'recordType') === 'automation_rule');
     const previousQuery = previousPeriod(query);
     const previousCustomers = this.inPeriod(byResource.get('customers')?.records ?? [], previousQuery, 'created');
 
@@ -122,7 +125,7 @@ export class DashboardService {
       metric('revenue_received', 'finance', reais(ledger?.receivedCents ?? 0), reais(ledger?.previousReceivedCents ?? 0), []),
       metric('receivables_open', 'finance', reais(ledger?.receivablesOpenCents ?? 0), null, []),
       metric('tasks_open', 'tasks', openTasks, null, tasks),
-      metric('automations_configured', 'automations', automations.length, null, automations),
+      metric('automations_configured', 'automations', automationRules.length, null, automationRules),
     ];
     const activities = resources
       .filter((result) => result.available)
@@ -206,11 +209,15 @@ function previousPeriod(query: DashboardQuery): DashboardQuery {
   return { ...query, from: new Date(previousTo.getTime() - duration), to: previousTo };
 }
 
+/** Variação em % (duas casas) pela regra dos relatórios: NBR 5891 sobre |anterior|, com inteiros (R-F6-86). */
 function compare(value: number, previousValue: number | null): Pick<DashboardMetric, 'changePercent' | 'trend'> {
   if (previousValue === null) return { changePercent: null, trend: 'flat' };
   const trend = value > previousValue ? 'up' : value < previousValue ? 'down' : 'flat';
   if (previousValue === 0) return { changePercent: value === 0 ? 0 : null, trend };
-  return { changePercent: Math.round(((value - previousValue) / Math.abs(previousValue)) * 10_000) / 100, trend };
+  // O valor vem em reais (centavos ÷ 100) ou em contagem: ×100 devolve o inteiro exato, e a razão entre os dois não muda.
+  const [current, previous] = [Math.round(value * 100), Math.round(previousValue * 100)];
+  const changeBp = ratioBp(current - previous, previous);
+  return { changePercent: changeBp === null ? null : changeBp / 100, trend };
 }
 
 function latestSourceUpdate(records: DashboardRecord[]): string | null {

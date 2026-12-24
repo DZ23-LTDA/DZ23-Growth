@@ -28,7 +28,7 @@ test("passo 2: relatório personalizado e visão compartilhados mostram a cada p
     await page.getByLabel("Nome do relatório").fill(name);
     await page.getByRole("radio", { name: /^Vendas por item/u }).check();
     await page.getByRole("group", { name: /^Agrupar por/u }).getByRole("checkbox", { name: "Produto", exact: true }).check();
-    await page.getByRole("group", { name: /^Medidas/u }).getByRole("checkbox", { name: "Faturamento líquido", exact: true }).check();
+    await page.getByRole("group", { name: /^Medidas/u }).getByRole("checkbox", { name: "Faturamento após descontos", exact: true }).check();
     await page.getByRole("button", { name: "Pré-visualizar" }).click();
     const preview = page.getByRole("region", { name: "Prévia" });
     await expect(preview.getByTestId("relatorio-totais")).toContainText(reaisOf(62_000).replace(/\s/gu, "\u00a0"));

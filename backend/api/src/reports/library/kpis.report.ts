@@ -142,7 +142,7 @@ const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Margem bruta GERENCIAL (não contábil), composta: faturamento líquido e CMV. O custo da venda do caixa conta no dia da venda; o das outras vendas, no dia em que a mercadoria saiu do estoque. Margem não é lucro (o lucro é o resultado da DRE gerencial).',
   'A nota de devolução tira o valor do faturamento, mas não devolve a mercadoria ao estoque: o CMV só diminui quando a volta foi registrada no estoque.',
   'Faturamento e devoluções são conferidos no relatório de vendas por canal, e o CMV, no relatório de CMV; a conferência diária refaz a margem com as vendas, as notas de devolução e os eventos contábeis do estoque.',
-  'Inadimplência é a posição no fim do período (ou hoje, se o período ainda não acabou); PMR e PMP são das baixas pagas no período.',
+  'Inadimplência é a posição no fim do período (ou hoje, se o período ainda não acabou); PMR e PMP são das baixas pagas no período, só as com dinheiro de fato (devolução, retenção e outras baixas sem dinheiro ficam fora).',
   'Um indicador só aparece com a visão completa das fontes dele; sem acesso a uma fonte, ou com acesso parcial, ele sai vazio com o motivo.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
 ]);
@@ -356,7 +356,7 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
         reconciliation.push({
           label: `Baixas a ${direction} do período (base do ${direction === 'receber' ? 'PMR' : 'PMP'} + adiantamentos) × soma direta das baixas`,
           reportCents, sourceCents: facts.totalCents, differenceCents: assertSafeCents(reportCents - facts.totalCents),
-          source: `Baixas não estornadas de títulos a ${direction}, pagas no período: soma do principal`,
+          source: `Baixas não estornadas e com dinheiro de títulos a ${direction}, pagas no período: soma do principal`,
         });
         if (facts.advanceCount > 0) limitations.push(ADVANCES(direction, facts.advanceCount));
       };

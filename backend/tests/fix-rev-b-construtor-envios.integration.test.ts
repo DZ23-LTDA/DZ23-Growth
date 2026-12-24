@@ -124,10 +124,15 @@ describeWithDatabase('FIX-REV-B: construtor com variação e aviso de quem deixa
       [randomUUID(), A.tenantId, A.companyId, sale, productId, name, (cents / 100).toFixed(2), cents, index]);
     }
     await admin.query(`INSERT INTO public.pos_sale_payments (id, tenant_id, company_id, sale_id, method, amount, amount_cents) VALUES ($1, $2, $3, $4, 'dinheiro', 65, 6500)`, [randomUUID(), A.tenantId, A.companyId, sale]);
-    // Razão de estoque: a variação, o produto e um id que não está no cadastro.
+    // Razão de estoque (com depósito, como todo movimento da F5; o sem depósito não soma, R-F6-84 d): a variação, o produto e um id que não está no cadastro.
+    const deposito = randomUUID();
+    await admin.query(`INSERT INTO public.inventory_locations (id, tenant_id, company_id, code, name, is_default_for_sales, created_by)
+      VALUES ($1, $2, $3, 'PRINCIPAL', 'Depósito SINTETICO', true, 'teste:revb')`, [deposito, A.tenantId, A.companyId]);
     for (const [productId, quantity] of [[ids.azul, 7], [ids.camiseta, 2], [randomUUID(), 1]] as const) {
-      await admin.query(`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, reason, created_by, created_at)
-        VALUES ($1, $2, $3, $4, 'adjustment', $5::numeric, 0, $5::numeric, 'Ajuste SINTETICO', 'teste:revb', '2026-12-10T15:00:00Z')`, [randomUUID(), A.tenantId, A.companyId, productId, quantity]);
+      await admin.query(`INSERT INTO public.inventory_stock_movements (id, tenant_id, company_id, product_id, movement_type, quantity, previous_stock, resulting_stock, location_id,
+          previous_value_cents, resulting_value_cents, origin_kind, origin_id, effect_key, fingerprint, reason, created_by, created_at)
+        VALUES ($1, $2, $3, $4, 'adjustment', $5::numeric, 0, $5::numeric, $6, 0, 0, 'ajuste_manual', $7, $7, $8, 'Ajuste SINTETICO', 'teste:revb', '2026-12-10T15:00:00Z')`,
+      [randomUUID(), A.tenantId, A.companyId, productId, quantity, deposito, `revb:${productId}`, 'a'.repeat(64)]);
     }
   }, 180_000);
 

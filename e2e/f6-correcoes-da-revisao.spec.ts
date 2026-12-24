@@ -60,7 +60,7 @@ test.describe("no relógio do plano", () => {
       await page.getByLabel("Nome do relatório").fill("Vendas por variação SINTETICO");
       await page.getByRole("radio", { name: /^Vendas por item/u }).check();
       await page.getByRole("group", { name: /^Agrupar por/u }).getByRole("checkbox", { name: "Produto", exact: true }).check();
-      await page.getByRole("group", { name: /^Medidas/u }).getByRole("checkbox", { name: "Faturamento líquido", exact: true }).check();
+      await page.getByRole("group", { name: /^Medidas/u }).getByRole("checkbox", { name: "Faturamento após descontos", exact: true }).check();
       await page.getByRole("button", { name: "Pré-visualizar" }).click();
       const rows = page.getByRole("region", { name: "Prévia" }).locator("tbody tr, li").filter({ hasText: "Camiseta SINTETICO" });
       await expect(rows).toHaveCount(2);

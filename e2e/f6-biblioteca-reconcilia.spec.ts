@@ -162,6 +162,28 @@ test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, pag
     expect(differences(flow).every((value) => value === 0)).toBe(true);
   });
 
+  await test.step("F6-FECHO-REQ: Resumo da empresa, Tarefas, Produtos e serviços e Atendimentos também trazem a conferência", async () => {
+    const lists = [
+      ["tarefas", "Tarefas", await db("SELECT count(*)::text AS n FROM public.workspace_records WHERE resource = 'tasks'")],
+      ["catalogo_itens", "Produtos e serviços", await db("SELECT count(*)::text AS n FROM public.catalog_items")],
+      ["atendimentos", "Atendimentos", await db("SELECT count(*)::text AS n FROM public.inbox_conversations")],
+    ] as const;
+    for (const [key, title, count] of lists) {
+      const result = await openAndCapture(page, key, title);
+      await reconciles(page);
+      expect(differences(result).every((value) => value === 0), key).toBe(true);
+      expect(result.reconciliation.at(-1), key).toMatchObject({ reportCents: count, sourceCents: count });
+      numbers[key] = { count, conferencia: result.reconciliation };
+    }
+    const summary = await openAndCapture(page, "resumo_operacional", "Resumo da empresa");
+    await reconciles(page);
+    // Sete áreas ligadas, 23 números: cada um com a sua linha.
+    expect(summary.reconciliation.length).toBeGreaterThanOrEqual(20);
+    expect(differences(summary).every((value) => value === 0)).toBe(true);
+    numbers.resumo = { conferencia: summary.reconciliation };
+    await shot(dono, info, "resumo-da-empresa-conferido", true);
+  });
+
   await test.step("passo 5: conversão do funil 66,67 % no resumo e a conferência diária sem divergência", async () => {
     const [won, lost] = [await db("SELECT count(*)::text AS n FROM public.crm_opportunities WHERE status = 'ganha'"), await db("SELECT count(*)::text AS n FROM public.crm_opportunities WHERE status = 'perdida'")];
     expect({ won, lost }).toEqual({ won: 2, lost: 1 });
@@ -175,6 +197,41 @@ test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, pag
     expect(await db("SELECT count(*)::text AS n FROM public.audit_trail WHERE action = 'reports.reconciliation.ok'")).toBe(1);
     expect(await db("SELECT count(*)::text AS n FROM public.audit_trail WHERE action IN ('reports.reconciliation.divergent', 'reports.reconciliation.incomplete')")).toBe(0);
   });
+  await closePeople([dono], info, company);
+});
+
+test("F6-FECHO-REQ: avançar numa lista usa a última linha vista: tarefa criada no meio do caminho não repete nem esconde nenhuma", async ({ browser, page: probe }, info) => {
+  const company = await newCompany(probe, "f6-cursor", info);
+  const dono = await openPerson(browser, info, company, "dono");
+  const { page } = dono;
+  // A rota limita as gravações por minuto: na recusa por excesso (429), espera a janela e tenta de novo, como uma pessoa faria.
+  const create = (title: string) => expect.poll(async () => (await api(page, "POST", "/api/tasks", { title, status: "Pendente", priority: "Média" })).status,
+    { message: `criar ${title}`, intervals: [5_000], timeout: 120_000 }).toBeLessThan(300);
+  for (let index = 1; index <= 100; index += 1) await create(`Tarefa ${index} SINTETICO`);
+  type Listed = { data: { report: { reconciliation: Array<{ label: string; reportCents: number; sourceCents: number; differenceCents: number }>; rows: Array<{ id: string }>; page: { page: number; total: number; nextCursor: string | null } } } };
+  const answer = (cursor: boolean) => page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/reports/library/tarefas" && url.searchParams.has("cursor") === cursor && response.ok();
+  }).then(async (response) => ((await response.json()) as Listed).data.report);
+  const opening = answer(false);
+  await openReport(page, "tarefas", "Tarefas");
+  const first = await opening;
+  await expect(page.getByText("Página 1 de 2")).toBeVisible();
+  // A conferência com tarefas de verdade (a empresa do passo 1 não tem nenhuma): 100 na tela, 100 na fonte.
+  expect(first.reconciliation).toContainEqual(expect.objectContaining({ label: "Total de tarefas", reportCents: 100, sourceCents: 100, differenceCents: 0 }));
+  await expect(page.getByText("O total confere com a fonte: sem diferença.")).toBeVisible();
+  await create("Nova no meio do caminho SINTETICO");
+  const advancing = answer(true);
+  await page.getByRole("button", { name: "Próxima página" }).click();
+  const second = await advancing;
+  await expect(page.getByText("Página 2 de 3")).toBeVisible();
+  // As 100 de antes, uma vez cada; a nova (a mais recente) está na primeira página, que é onde a ordem a põe. Não há terceira página.
+  expect(second.page).toMatchObject({ page: 2, total: 101, nextCursor: null });
+  expect(new Set([...first.rows, ...second.rows].map((row) => row.id)).size).toBe(100);
+  await expect(page.getByRole("button", { name: "Próxima página" })).toBeDisabled();
+  await shot(dono, info, "lista-avanca-pela-ultima-linha");
+  await page.getByRole("button", { name: "Página anterior" }).click();
+  await expect(page.getByText(/^Página 1 de/u)).toBeVisible();
   await closePeople([dono], info, company);
 });
 

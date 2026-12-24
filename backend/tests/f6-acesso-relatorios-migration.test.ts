@@ -202,6 +202,15 @@ describe(`migração ${NAME}`, () => {
     }
   });
 
+  it('FIX-REV2 (REV2-D1) down/: recusa enquanto a 20261222000300 estiver em schema_migrations, antes de qualquer mudança', () => {
+    const code = withoutComments(down);
+    const guard = code.indexOf("PERFORM 1 FROM public.schema_migrations WHERE filename = '20261222000300_fix_pend_89_atendente_agenda_os.sql';");
+    const refusal = code.indexOf("RAISE EXCEPTION 'DZ23_F6_ACESSO_RELATORIOS_DOWN_DEPENDENT_MIGRATION:20261222000300_fix_pend_89_atendente_agenda_os.sql: ");
+    expect(guard).toBeGreaterThan(code.indexOf("RAISE EXCEPTION 'DZ23_F6_ACESSO_RELATORIOS_DOWN_NOT_IN_TRANSACTION'"));
+    expect(refusal).toBeGreaterThan(guard);
+    expect(refusal).toBeLessThan(code.indexOf('UPDATE public.'));
+  });
+
   it('down/: volta só a concessão EXATA que o up gravou; divergente para antes; função = corpo da 20261213001300', () => {
     const code = withoutComments(down);
     expect(code).not.toMatch(/DELETE FROM|ALTER TABLE|DROP /u);

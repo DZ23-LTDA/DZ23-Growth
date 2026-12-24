@@ -132,7 +132,7 @@ export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
     { key: 'mes', label: 'Mês da emissão', kind: 'mes', sql: sql`to_char(s.issue_date, 'YYYY-MM')` },
   ]),
   measures: Object.freeze<DatasetMeasure[]>([
-    { key: 'faturamento_liquido', metricKey: 'faturamento', label: 'Faturamento líquido', kind: 'centavos', aggregate: { fn: 'sum', expr: sql`s.valor_cents` } },
+    { key: 'faturamento_liquido', metricKey: 'vendas_itens_faturamento', label: 'Faturamento após descontos', kind: 'centavos', aggregate: { fn: 'sum', expr: sql`s.valor_cents` } },
     { key: 'vendas_quantidade', metricKey: 'vendas_quantidade', label: 'Quantidade de vendas', kind: 'inteiro', aggregate: { fn: 'count_distinct', expr: sql`s.id` } },
     { key: 'quantidade_itens', metricKey: 'vendas_itens_quantidade', label: 'Quantidade vendida', kind: 'milesimos', aggregate: { fn: 'sum', expr: sql`s.quantidade_milli` } },
   ]),
@@ -147,7 +147,8 @@ export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
   limitations: Object.freeze<string[]>([
     'Faturamento = vendas confirmadas de Vendas (data de emissão) + vendas concluídas do caixa (dia da venda no fuso da empresa); cancelada, orçamento e pedido não entram.',
     'A venda do PDV conta UMA vez, pelo caixa; a cópia dela em Vendas fica fora (a mesma regra do relatório de vendas por canal).',
-    'Valor do item líquido de desconto (no caixa, com o desconto da venda rateado pelo maior resto), sem frete nem outros custos: o total por canal da biblioteca inclui o frete de Vendas.',
+    'Faturamento após descontos: as devoluções NÃO estão descontadas. Para ver o faturamento já sem as devoluções, use o relatório Vendas por canal da biblioteca.',
+    'Valor do item já com os descontos (no caixa, com o desconto da venda rateado pelo maior resto), sem frete nem outros custos: o total por canal da biblioteca inclui o frete de Vendas.',
     'Canal PDV só para quem vê o caixa; "só os seus" do caixa = os turnos que você abriu; unidade do caixa: só sem unidade e as suas (o dono vê todas).',
     'Vendas de Vendas não têm unidade de negócio: somam a empresa inteira (ou só as vendas de quem vê, no perfil "só os seus").',
     'No caixa, o vendedor é o operador do turno e o produto sem cadastro aparece pelo nome do item; o filtro de vendedor usa o cadastro de vendedores (Vendas).',

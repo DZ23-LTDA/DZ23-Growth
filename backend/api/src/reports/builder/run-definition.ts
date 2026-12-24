@@ -142,6 +142,8 @@ export async function runDefinition(input: RunDefinitionInput, options: RunDefin
   const previousPeriod = comparison === 'nenhuma' ? null : comparisonPeriodOf(period, comparison);
   const previousCompiled = previousPeriod ? compileDefinition(dataset, totalsDefinition, scope, { period: previousPeriod, limit: 1 }) : null;
 
+  const blindCondition = dataset.blindCount?.(scope) ?? null;
+
   const measures = parsed.measures.map((key) => dataset.measures.find((measure) => measure.key === key)!);
   const sums = moneySums(measures);
 
@@ -192,12 +194,15 @@ export async function runDefinition(input: RunDefinitionInput, options: RunDefin
         };
       });
 
+      // Contagem cega (R-F6-86): mesmo retrato das linhas; o sinal não depende do filtro nem do período.
+      const blindCount = blindCondition !== null && rowsOf(await tx.execute(sql`SELECT ${blindCondition} AS ativa`))[0]?.ativa === true;
       const base = {
         reportKey: BUILDER_REPORT_KEY,
         title: input.title,
         columns: pageCompiled.columns,
         metrics: pageCompiled.metrics,
-        partial: pageCompiled.partial,
+        partial: pageCompiled.partial || blindCount,
+        blindCount,
         restricted: [],
       };
       const result = buildReportResult(ctx, {

@@ -55,13 +55,14 @@ describeWithDatabase('FIX-F6-W4: contagem cega no construtor (PostgreSQL)', () =
       await admin.query(`UPDATE public.inventory_counts SET status = 'cancelada', version = version + 1, cancelled_at = now(), cancelled_by = 'teste:w4', cancel_reason = 'Fim SINTETICO' WHERE id = $1`, [id]);
     }
   }
-  async function run(access: EffectiveAccess, dimensions: string[] = ['produto']) {
+  async function run(access: EffectiveAccess, dimensions: string[] = ['produto'], productId?: string) {
     const now = new Date();
     const scope = reportScopeOf({ ...A, actorId: 'u-1', access, memberBusinessUnitIds: [], timeZone: 'America/Sao_Paulo', now });
     const result = await runDefinition({ dataset: MOVIMENTOS_ESTOQUE_DATASET, title: 'Movimentos SINTETICO', scope,
-      definition: { dataset: 'movimentos_estoque', dimensions, measures: ['quantidade_movimentada'], period: { preset: 'ultimos_30_dias' } } },
+      definition: { dataset: 'movimentos_estoque', dimensions, measures: ['quantidade_movimentada'], period: { preset: 'ultimos_30_dias' },
+        ...(productId ? { filters: [{ key: 'produto', op: 'em_lista', values: [productId] }] } : {}) } },
     { executor: postgresReportReadExecutor(database), now: () => now });
-    return { rows: result.rows.map((row) => [String(row[dimensions[0]!] ?? 'total').split(' ')[0], row.quantidade_movimentada]), total: result.totals.quantidade_movimentada, partial: result.partial };
+    return { rows: result.rows.map((row) => [String(row[dimensions[0]!] ?? 'total').split(' ')[0], row.quantidade_movimentada]), total: result.totals.quantidade_movimentada, partial: result.partial, blindCount: result.blindCount };
   }
 
   beforeAll(async () => {
@@ -96,7 +97,7 @@ describeWithDatabase('FIX-F6-W4: contagem cega no construtor (PostgreSQL)', () =
     await admin.end();
   });
 
-  const TUDO = { rows: [['Farinha', 40_000], ['Fermento', 4_250]], total: 44_250 };
+  const TUDO = { rows: [['Farinha', 40_000], ['Fermento', 4_250]], total: 44_250, blindCount: undefined };
 
   it('sem contagem, e com contagem que não é cega ou é de outra empresa: quem conta vê tudo', async () => {
     expect(await run(CONTA)).toMatchObject(TUDO);
@@ -106,12 +107,25 @@ describeWithDatabase('FIX-F6-W4: contagem cega no construtor (PostgreSQL)', () =
 
   it('produto em contagem cega num depósito: some da linha, do total e do recorte por depósito; quem aprova e o dono veem', async () => {
     await during(A, ids.fundos!, [ids.farinha!], async () => {
-      expect(await run(CONTA)).toEqual({ rows: [['Fermento', 4_250]], total: 4_250, partial: true });
+      expect(await run(CONTA)).toEqual({ rows: [['Fermento', 4_250]], total: 4_250, partial: true, blindCount: true });
       expect(await run(CONTA, [])).toMatchObject({ total: 4_250 });
       expect(await run(CONTA, ['deposito'])).toMatchObject({ rows: [['Depósito', 4_250]], total: 4_250 });
       expect(await run(APROVA)).toMatchObject(TUDO);
       expect(await run(DONO)).toMatchObject({ ...TUDO, partial: false });
     });
+  });
+
+  it('R-F6-86: o sinal é o mesmo para qualquer filtro e não conta qual produto nem quantos; quem aprova e o dono não recebem o sinal', async () => {
+    const sinal = { partial: true, blindCount: true };
+    await during(A, ids.fundos!, [ids.farinha!], async () => {
+      // Filtrar pelo produto que está em contagem ou pelo que não está dá o mesmo sinal: ele não serve para descobrir qual é.
+      expect(await run(CONTA, ['produto'], ids.farinha)).toEqual({ rows: [], total: 0, ...sinal });
+      expect(await run(CONTA, ['produto'], ids.fermento)).toEqual({ rows: [['Fermento', 4_250]], total: 4_250, ...sinal });
+      expect(await run(APROVA, ['produto'], ids.farinha)).toMatchObject({ total: 40_000, blindCount: undefined });
+      expect(await run(DONO)).toMatchObject({ ...TUDO, partial: false });
+    });
+    await during(A, ids.fundos!, [ids.farinha!, ids.fermento!], async () => { expect(await run(CONTA)).toEqual({ rows: [], total: 0, ...sinal }); });
+    expect(await run(CONTA)).toMatchObject(TUDO);
   });
 
   it('depósito inteiro em contagem cega: nenhuma quantidade para quem conta; terminou, volta', async () => {

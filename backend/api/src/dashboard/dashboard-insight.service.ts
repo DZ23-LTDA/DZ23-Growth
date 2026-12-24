@@ -430,7 +430,7 @@ function collectFacts(summary: DashboardSummary): Facts {
     factsByKey.set(key, { key, label, labelOne, value, unit });
   };
   const METRIC_LABELS: Record<DashboardMetricKey, [string, string]> = {
-    contacts_created: ['contato criado', 'contatos criados'],
+    contacts_created: ['novo cliente', 'novos clientes'],
     open_deals: ['oportunidade aberta', 'oportunidades abertas'],
     revenue_received: ['recebidos no período', 'recebidos no período'],
     receivables_open: ['em contas a receber', 'em contas a receber'],
@@ -443,7 +443,7 @@ function collectFacts(summary: DashboardSummary): Facts {
     fact(metric.key, um, varios, metric.value, metric.unit === 'BRL' ? 'BRL' : 'count');
   }
   const JOURNEY_LABELS: Record<string, [string, string]> = {
-    contacts: ['novo contato', 'novos contatos'],
+    contacts: ['novo cliente', 'novos clientes'],
     conversations: ['conversa iniciada', 'conversas iniciadas'],
     opportunities: ['oportunidade', 'oportunidades'],
     proposals: ['proposta', 'propostas'],

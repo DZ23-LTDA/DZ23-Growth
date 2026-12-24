@@ -215,7 +215,7 @@ describe('F6-C7: movimentações de estoque por período', () => {
     const pages: Array<string | null> = [];
     for (const page of ['1', '2', '3']) {
       const result = await execute({ page, pageSize: '3' });
-      expect(result.page).toEqual({ page: Number(page), pageSize: 3, total: 7 });
+      expect(result.page).toMatchObject({ page: Number(page), pageSize: 3, total: 7 });
       expect(result.totals).toMatchObject(TOTALS);
       pages.push(...result.rows.map((row) => row.motivo));
     }

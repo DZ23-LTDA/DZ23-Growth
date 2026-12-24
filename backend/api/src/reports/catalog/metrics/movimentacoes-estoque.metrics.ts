@@ -38,10 +38,10 @@ const quantity = (key: string, label: string, formula: string): MetricDefinition
 export const STOCK_MOVEMENTS_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([
   count('movimentacoes_estoque_total', 'Movimentações de estoque', 'Quantidade de movimentos do razão de estoque no período.'),
   count('movimentacoes_estoque_entradas', 'Entradas no estoque (movimentos)',
-    'Quantidade de movimentos de entrada no período: compra, entrada manual, produção, transferência recebida, abertura e estorno de saída.'),
+    'Quantidade de movimentos de entrada no período: compra, entrada manual, produção, transferência recebida, abertura e volta de venda, de venda do caixa ou de ordem de serviço. Estorno manual e estorno de produção contam em Ajustes.'),
   count('movimentacoes_estoque_saidas', 'Saídas do estoque (movimentos)',
     'Quantidade de movimentos de saída no período: venda, caixa, ordem de serviço, saída manual, consumo de produção, transferência enviada e devolução de compra.'),
-  count('movimentacoes_estoque_ajustes', 'Ajustes de estoque (movimentos)', 'Quantidade de ajustes no período: ajuste manual e ajuste de contagem de inventário.'),
+  count('movimentacoes_estoque_ajustes', 'Ajustes de estoque (movimentos)', 'Quantidade de ajustes no período: ajuste manual, ajuste de contagem de inventário, estorno manual e estorno de produção.'),
   quantity('movimentacoes_estoque_quantidade_entrou', 'Quantidade que entrou no estoque', 'Σ quantidade dos movimentos que somam ao estoque no período, inclusive ajuste de sobra, em milésimos.'),
   quantity('movimentacoes_estoque_quantidade_saiu', 'Quantidade que saiu do estoque', 'Σ quantidade dos movimentos que tiram do estoque no período, inclusive ajuste de falta, em milésimos.'),
   quantity('movimentacoes_estoque_quantidade_variacao', 'Variação da quantidade em estoque',

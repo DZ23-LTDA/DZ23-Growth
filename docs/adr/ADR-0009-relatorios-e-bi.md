@@ -1,6 +1,6 @@
 # ADR-0009 — Relatórios e BI: fonte única, catálogo de métricas, semântica, motor, construtor, exportação e envio agendado
 
-- **Status:** proposto (F6-A2, 21/12/2026). Vira "aceito" depois da auditoria da onda em que a C6 entrar e do CI verde do
+- **Status:** aceito (24/12/2026; proposto na F6-A2 em 21/12/2026). Aceito depois da auditoria da onda em que a C6 entrou e do CI verde do
   retrato dessa onda (plano da F6, tarefa A2, passo 3; REQ-F6-050). A implementação é das tarefas A1, A3, A5, B1–B3,
   C1–C6, D1, D2, E1, E2, H1–H3, I1, I2, F1–F3 e L1 da F6.
 - **Base:** branch `dz23/f6-relatorios-bi`, HEAD `0d298c7a1` (criado em `7a00b7f42`, último HEAD da F5 na O22). Citações
@@ -155,6 +155,7 @@ números entre crases são centavos (`*Cents`), milésimos (`*QtyMilli`) ou pont
   | Métrica | Chave (tarefa) | Origem | Fórmula | Base | Exemplo fechado à mão |
   |---|---|---|---|---|---|
   | **Faturamento** | `faturamento` (C5) | `sales_documents` (vendas confirmadas de Vendas) + vendas do PDV, a venda do PDV espelhada em Vendas (origem `pdv`) contada **uma vez**, no canal `pdv` | Σ vendas confirmadas não canceladas, líquido de desconto, com frete e outros custos: é o total da venda, o mesmo do relatório de vendas (R-F6-78; o texto antigo dizia "sem frete" e divergia do catálogo e da conferência diária) | `emissao` | V1 (Vendas) `50000` + PDV `12000` espelhada = `62000` (**não** `74000`); V2 `20000` cancelada fora; nov `40000` → dez × nov `deltaCents 22000`, `percentBp 5500` |
+  | **Faturamento dos itens vendidos** | `vendas_itens_faturamento` (construtor, R-F6-84 e) | itens das vendas confirmadas de Vendas (sem o espelho do PDV) + itens das vendas concluídas do caixa | Σ dos itens vendidos, já com o desconto, **sem frete e outros custos** (o frete é da venda inteira e não é dividido por item) | `emissao` | itens `50000` + frete e outros custos `2000`: por item `50000`, `faturamento` da venda `52000` |
   | **Devoluções de vendas** | `devolucoes_vendas` (FIX-REV-A) | deduções que as notas de devolução de venda lançaram no razão financeiro | Σ (abatimento do título aberto + crédito ao cliente), com o sinal trocado, no dia do lançamento da devolução; no canal da venda original | `emissao` | Vendas `30000` + PDV `10000` = `40000` |
   | **Faturamento líquido de devoluções** | `faturamento_liquido_devolucoes` (FIX-REV-A) | `faturamento` e `devolucoes_vendas` | faturamento − devoluções de vendas do período; pode ficar negativo quando a devolução é de venda de outro período | `emissao` | `75000` − `40000` = `35000`; só devolução no período → negativo |
   | **Receita** | `dre_receita_bruta` (C4) | `fin_ledger_entries`, `fin_installments`, `fin_allocations`, `fin_dre_layouts` (via `DreService`) | receita bruta da DRE gerencial por competência | `competencia` | dez `100000` × nov `80000` → `deltaCents 20000`, `percentBp 2500`; perfil só com CC1 → `partial: true`, dez `60000` |
@@ -167,8 +168,8 @@ números entre crases são centavos (`*Cents`), milésimos (`*QtyMilli`) ou pont
   | **CMV** | `cmv` (C2) | `inventory_stock_movements` (saídas por venda, PDV e OS e os estornos delas); conferência com `accounting_events` (domínio `inventory`) | Σ valor das saídas por venda, PDV e OS − Σ valor dos estornos dessas saídas, no período, pelo custo médio do razão (ADR-0007 §2.3) | `movimento` | cenário da ADR-0007 (P): saídas `5500` (Vendas) + `1100` (PDV) + `2200` (OS) − estorno `5500` = `3300`; por origem: venda `0`, pdv `1100`, ordem_servico `2200`; ajuste de inventário e transferência não entram |
   | **Ticket médio** | `ticket_medio` (C5) | faturamento líquido de devoluções e quantidade de vendas | faturamento líquido de devoluções ÷ quantidade de vendas **não canceladas** (R-F6-65); a venda devolvida continua contando na quantidade | `emissao` | sem devolução: `62000` ÷ 2 = `31000`; com devolução: `35000` ÷ 2 = `17500` |
   | **Inadimplência** | `inadimplencia_bp` (C6) | parcelas a receber | `ratioBp(em aberto vencido, total com vencimento no período)` | ver §6, A-05 | `15000` ÷ `100000` → `1500` bp |
-  | **PMR** | `pmr_dias` (C6) | baixas a receber do período | média dos dias entre emissão e baixa, ponderada pelo valor baixado (`weightedAverageDays`) | ver §6, A-05 | `30000` em 10 dias e `70000` em 40 dias → 3.100.000 ÷ 100.000 = `31` |
-  | **PMP** | `pmp_dias` (C6) | baixas a pagar do período | idem, a pagar | ver §6, A-05 | `20000` em 15 dias e `20000` em 45 dias → 1.200.000 ÷ 40.000 = `30` |
+  | **PMR** | `pmr_dias` (C6) | baixas a receber do período **com dinheiro de fato** (devolução, retenção e outras baixas sem dinheiro ficam fora: R-F6-84 b) | média dos dias entre emissão e baixa, ponderada pelo valor baixado (`weightedAverageDays`) | ver §6, A-05 | `30000` em 10 dias e `70000` em 40 dias → 3.100.000 ÷ 100.000 = `31` |
+  | **PMP** | `pmp_dias` (C6) | baixas a pagar do período **com dinheiro de fato** (R-F6-84 b) | idem, a pagar | ver §6, A-05 | `20000` em 15 dias e `20000` em 45 dias → 1.200.000 ÷ 40.000 = `30` |
   | **Giro** | `giro_estoque` (C6, pelo adaptador da B7) | `InventoryAnalyticsService` (`/api/inventory/v2/analytics/turnover`) | a da F5-B7, sem recálculo | ver §6, A-05 | sem valor fechado no plano; equivalência com a rota da B7 |
   | **Cobertura** | `cobertura_dias` (C6, pelo adaptador da B7) | idem | a da F5-B7, sem recálculo | ver §6, A-05 | idem |
   | **Receita recorrente mensal contratada** | `contratos_receita_recorrente_mensal` (C3; repetida no indicador da C6) | `sales_contracts`, `sales_contract_items`, `sales_contract_adjustments` | Σ valor vigente ÷ meses da periodicidade, arredondado **por contrato** (NBR 5891) | `posicao` no último dia (ver §6, A-01) | A mensal `33000` (reajuste de 10 % vigente em 01/12/2026) + B trimestral `30000` (90000 ÷ 3) + D anual `8333` (100000 ÷ 12 = 8333,33) = dez `71333`; nov `68333` (C, mensal `20000`, cancelado em 30/11, não está ativo no último dia) → `deltaCents 3000`, `percentBp 439` |
@@ -635,6 +636,15 @@ onde divergirem do plano, valem estas):
 - **R-F6-06** (A-07): datas reaproveitam `backend/shared/src/business-date.ts`.
 - **R-F6-65** (revisão final da F6): ticket médio e margem usam o faturamento líquido de devoluções; o faturamento continua bruto, com as
   devoluções à parte.
+- **R-F6-84** (revisão separada do catálogo): (a) "Automações configuradas" conta só as regras cadastradas; (b) PMR e PMP só com baixas em que
+  houve dinheiro; (c) `contacts_created` chama "Novos clientes"; (d) no construtor de estoque, o movimento de antes da abertura (sem depósito)
+  aparece e não soma, porque o saldo dele já está na abertura; (e) o faturamento por item do construtor é a soma dos itens, sem frete e outros
+  custos, com métrica própria (`vendas_itens_faturamento`); (f) "Faturas do período" conta também as parcelas canceladas e renegociadas.
+- **R-F6-86** (dúvidas da mesma revisão): (a) todo percentual de relatório arredonda pela NBR 5891 (meio para o par), inclusive o da
+  linha da DRE, a variação do Início e a curva ABC; a tela da DRE mostra os pontos-base exatos, com duas casas, sem arredondar de novo; (b) no
+  construtor, a medida `faturamento_liquido` (a chave não muda) aparece como "Faturamento após descontos" e a explicação diz que as devoluções
+  não estão descontadas; (c) no conjunto `movimentos_estoque`, com contagem cega ativa na empresa, o resultado de quem não aprova inventário sai
+  `partial` + `blindCount`, com qualquer filtro ou período: o sinal não diz qual produto nem quantos.
 
 ## 7. Consequências
 

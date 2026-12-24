@@ -46,6 +46,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
       GERENCIAL,
       'Só na base competência (quando o fato aconteceu); dinheiro que entrou é outra métrica (entradas de caixa da DRE).',
       'Modelo sem linha de receita bruta → o total vem sem valor (sem base), nunca 0.',
+      'Em modelo de DRE personalizado, a categoria que tem linha própria sai da linha do grupo: o valor dela não entra neste total.',
       DRE_MONTHS,
       NO_UNIT,
       DRE_SOURCE,

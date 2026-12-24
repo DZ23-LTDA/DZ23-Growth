@@ -607,6 +607,7 @@ export class ReportExportService<Tx> {
     const query = typeof rawQuery === 'object' && rawQuery !== null && !Array.isArray(rawQuery) ? { ...(rawQuery as Record<string, unknown>) } : {};
     delete query.page;
     delete query.pageSize;
+    delete query.cursor;
     delete query.comparison;
     const { base, rest } = resolveBaseFilters(query, scope.today, MAX_REPORT_PAGE_SIZE, { longPeriod: report.longPeriod });
     const normalized: Record<string, unknown> = Object.assign(Object.create(null) as Record<string, unknown>, rest,

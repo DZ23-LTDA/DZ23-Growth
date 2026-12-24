@@ -8,9 +8,12 @@ import { postgresOperationalSummaryReader } from '../indicators/operational-summ
 import {
   OPERATIONAL_BLOCKS, OPERATIONAL_BLOCK_SOURCES, OPERATIONAL_SOURCE_TARGETS, operationalIndicators, summarizeOperational,
 } from '../indicators/operational-summary.service.js';
+import { postgresOperationalRawReader } from '../reconciliation/operational-raw.reader.js';
+import { operationalConference } from './operational-conference.js';
 import { postgresOperationalListsReader } from './operational-lists.reader.js';
 
 import type { OperationalBlockKey, OperationalIndicator } from '../indicators/operational-summary.service.js';
+import type { ReconciliationLine } from '../types.js';
 import type { LongPeriodReport, OperationalListsOptions } from './operational-lists.report.js';
 
 /*
@@ -67,6 +70,7 @@ function shownValue({ kind, value }: OperationalIndicator): string {
 export function createOperationalSummaryReport(options: OperationalListsOptions = {}): LongPeriodReport<Filters, OperationalSummaryRow> {
   const reader = options.reader ?? postgresOperationalListsReader;
   const summaryReader = options.summaryReader ?? postgresOperationalSummaryReader;
+  const rawReader = options.rawReader ?? postgresOperationalRawReader;
   const lookup = options.metricLookup ?? metricLookupOf(METRIC_CATALOG);
   return {
     key: OPERATIONAL_SUMMARY_REPORT_KEY,
@@ -81,6 +85,9 @@ export function createOperationalSummaryReport(options: OperationalListsOptions 
       const disabled = await reader.disabledModules(ctx.tx, { tenantId: ctx.tenantId, companyId: ctx.companyId });
       const enabledBlocks = new Set(filters.blocos.filter((block) => OPERATIONAL_BLOCK_SOURCES[block].modules.some((moduleId) => !disabled.has(moduleId))));
       const summary = await summarizeOperational({ ctx, period: filters.period, enabledBlocks, reader: summaryReader });
+      const reconciliation: ReconciliationLine[] = [];
+      // Uma área por vez: é uma conexão só.
+      for (const [block, area] of AREAS) reconciliation.push(...await operationalConference({ ctx, period: filters.period, block, area, blocks: summary.blocks, reader: rawReader }));
       return buildReportResult(ctx, {
         reportKey: OPERATIONAL_SUMMARY_REPORT_KEY,
         title: TITLE,
@@ -100,7 +107,7 @@ export function createOperationalSummaryReport(options: OperationalListsOptions 
         page: null,
         // Cada linha já é o total do indicador: repetir a lista de totais só duplicaria os números (como em "Indicadores").
         totals: {},
-        reconciliation: [],
+        reconciliation,
         metrics: summary.metrics,
         partial: summary.partial,
         restricted: summary.restricted,

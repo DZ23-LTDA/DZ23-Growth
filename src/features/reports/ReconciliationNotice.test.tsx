@@ -24,6 +24,19 @@ describe("ReconciliationNotice — conferência do relatório com a fonte", () =
     expect(screen.getByText(/confere com a fonte/iu)).toBeInTheDocument();
   });
 
+  it("F6-FECHO-REQ: contagem sai como número e percentual como percentual, nunca como dinheiro", () => {
+    render(<ReconciliationNotice lines={[
+      { label: "Total de tarefas", reportCents: 1200, sourceCents: 1203, differenceCents: -3, source: "workspace_records", unit: "quantidade" },
+      { label: "Conversão", reportCents: 6667, sourceCents: 5000, differenceCents: 1667, source: "crm_opportunities", unit: "pontos_base" },
+      { label: "Recebido", reportCents: 100, sourceCents: 0, differenceCents: 100, source: "fin_settlements", unit: "centavos" },
+    ]} />);
+    const [tasks, conversion, received] = within(screen.getByRole("alert")).getAllByRole("listitem");
+    expect(tasks).toHaveTextContent("Relatório 1.200 · fonte 1.203 · diferença -3");
+    expect(tasks).not.toHaveTextContent("R$");
+    expect(conversion).toHaveTextContent("Relatório 66,67 % · fonte 50,00 % · diferença 16,67 %");
+    expect(received).toHaveTextContent("diferença R$ 1,00");
+  });
+
   it("várias linhas: o alerta fala só das que não batem", () => {
     render(<ReconciliationNotice lines={[BATE, NAO_BATE]} />);
     const alert = screen.getByRole("alert");

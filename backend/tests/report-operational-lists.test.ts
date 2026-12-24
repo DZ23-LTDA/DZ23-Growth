@@ -16,6 +16,7 @@ import type { DatabaseTransaction } from '../api/src/database/connection/client.
 import type { AnyLibraryReport, ReportReadExecutor } from '../api/src/reports/engine/index.js';
 import type { OperationalSummaryReader } from '../api/src/reports/indicators/operational-summary.reader.js';
 import type { OperationalListsReader } from '../api/src/reports/library/operational-lists.reader.js';
+import type { OperationalRawReader } from '../api/src/reports/reconciliation/operational-raw.reader.js';
 
 /*
  * FIX-L1 (R-F6-33): os cartões da antiga página de Relatórios como relatórios do servidor, exportados pelo caminho da D2/E2.
@@ -85,9 +86,21 @@ const listsReader: OperationalListsReader = {
   disabledModules: async () => new Set<string>(),
 };
 
+/** Fonte bruta falsa: os números que a conferência acharia por outra consulta (F6-FECHO-REQ). */
+const RAW: Record<string, Record<string, number | null>> = {
+  clientes: { operacional_clientes_cadastrados: 5, operacional_clientes_novos: 2 },
+  crm: { operacional_oportunidades_abertas: 1, operacional_oportunidades_ganhas: 2, operacional_oportunidades_perdidas: 1, operacional_conversao_crm_bp: 6_667, operacional_funil_aberto: 100_000 },
+  tarefas: { operacional_tarefas_total: 2, operacional_tarefas_abertas: 1, operacional_tarefas_concluidas: 1, operacional_tarefas_atrasadas: 1, operacional_tarefas_alta_prioridade: 1 },
+  produtos: { operacional_catalogo_itens: 3, operacional_produtos_ativos: 2, operacional_catalogo_produtos: 1, operacional_catalogo_servicos: 1 },
+  conversas: { operacional_conversas_total: 2, operacional_conversas_pendentes: 1, operacional_conversas_atrasadas: 1, operacional_conversas_resolvidas: 1 },
+  financeiro: { operacional_recebido: 30_000, operacional_contas_a_receber_em_aberto: 70_000, operacional_contas_a_receber_vencidas: 15_000, operacional_faturas_periodo: 3 },
+  caixa: { operacional_caixa_vendas: 20_000, operacional_caixa_vendas_quantidade: 2 },
+};
+const rawReader: OperationalRawReader = async (_tx, block, query) => { note(`raw:${block}`, query); return RAW[block]!; };
+
 const lookup = metricLookupOf([...METRIC_CATALOG.filter((metric) => !OPERATIONAL_METRICS.some((own) => own.key === metric.key)), ...OPERATIONAL_METRICS]);
-const LISTS = createOperationalLists({ reader: listsReader, summaryReader, metricLookup: lookup });
-const SUMMARY = createOperationalSummaryReport({ reader: listsReader, summaryReader, metricLookup: lookup });
+const LISTS = createOperationalLists({ reader: listsReader, summaryReader, rawReader, metricLookup: lookup });
+const SUMMARY = createOperationalSummaryReport({ reader: listsReader, summaryReader, rawReader, metricLookup: lookup });
 const ALL = [SUMMARY, ...LISTS] as unknown as AnyLibraryReport[];
 const executor: ReportReadExecutor = { run: async (_input, work) => work({ tx: TX, dataAsOf: NOW }) };
 const scopeOf = (access: EffectiveAccess, units: string[] = []) =>
@@ -162,6 +175,61 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
     }
   });
 
+  it('F6-FECHO-REQ: tarefas, catálogo e atendimentos trazem o bloco de conferência, um número por linha, com diferença 0 e a unidade certa', async () => {
+    for (const [key, block] of [['tarefas', 'tarefas'], ['catalogo_itens', 'produtos'], ['atendimentos', 'conversas']] as const) {
+      const result = await run(key);
+      const values = Object.values(RAW[block]!);
+      // Os indicadores e, por último, a quantidade de linhas da lista.
+      expect(result.reconciliation.map((line) => [line.reportCents, line.sourceCents, line.differenceCents, line.unit]), key)
+        .toEqual([...values, values[0]!].map((value) => [value, value, 0, 'quantidade']));
+      expect(new Set(result.reconciliation.map((line) => line.label)).size, key).toBe(values.length + 1);
+      for (const line of result.reconciliation) expect(line.source.length, line.label).toBeGreaterThan(10);
+    }
+  });
+
+  it('F6-FECHO-REQ: o resumo confere CADA número mostrado; dinheiro, quantidade e percentual com a unidade própria', async () => {
+    const result = await run('resumo_operacional');
+    expect(result.reconciliation).toHaveLength(result.rows.length);
+    expect(result.reconciliation.every((line) => line.differenceCents === 0)).toBe(true);
+    const line = (label: string) => result.reconciliation.find((item) => item.label === label);
+    expect(line('Financeiro: Recebido')).toMatchObject({ reportCents: 30_000, sourceCents: 30_000 });
+    expect(line('Financeiro: Recebido')).not.toHaveProperty('unit');
+    expect(line('Funil de vendas: Conversão')).toMatchObject({ reportCents: 6_667, unit: 'pontos_base' });
+    expect(line('Clientes: Clientes')).toMatchObject({ reportCents: 5, unit: 'quantidade' });
+  });
+
+  it('F6-FECHO-REQ: um número errado no relatório aparece como diferença, com o valor da fonte ao lado', async () => {
+    const wrong = { ...summaryReader, catalogItems: async () => ({ totalCount: 4, activeCount: 2, productsCount: 1, servicesCount: 1 }) };
+    const report = createOperationalLists({ reader: listsReader, summaryReader: wrong, rawReader, metricLookup: lookup })[3];
+    const result = await runReport(report, scopeOf(OWNER), PERIOD, { executor, now: () => NOW, metricLookup: lookup });
+    expect(result.reconciliation.filter((line) => line.differenceCents !== 0)).toEqual([expect.objectContaining({ label: 'Itens no catálogo', reportCents: 4, sourceCents: 3, differenceCents: 1 })]);
+  });
+
+  it('F6-FECHO-REQ: a fonte é lida com o recorte de quem vê, uma vez por execução, e só das áreas mostradas', async () => {
+    calls.length = 0;
+    await run('tarefas', profile([['tasks', true]]));
+    expect(calls.filter((call) => call.method === 'raw:tarefas').map((call) => call.query)).toEqual([expect.objectContaining({
+      tenantId: 't-SINTETICO', companyId: 'empresa-a', ownerId: 'u-1', today: '2026-12-21', timeZone: TZ, from: '2026-11-22', to: '2026-12-21', now: NOW.toISOString(), businessUnitIds: [],
+    })]);
+    calls.length = 0;
+    const seller = await run('resumo_operacional', profile(['sales']));
+    expect(calls.filter((call) => call.method.startsWith('raw:')).map((call) => call.method)).toEqual(['raw:crm']);
+    expect(seller.reconciliation.map((line) => line.label).every((label) => label.startsWith('Funil de vendas: '))).toBe(true);
+  });
+
+  it('F6-FECHO-REQ: no arquivo, quantidade sai como quantidade (nunca R$) no CSV, no PDF e na aba Conferência do XLSX', async () => {
+    const text = (await csv('tarefas')).join('\n');
+    expect(text).toContain('Conferência — Total de tarefas: relatório 2; fonte 2; diferença 0 (');
+    expect(text).not.toMatch(/Conferência — [^\n]*R\$/u);
+    const summaryText = (await csv('resumo_operacional')).join('\n');
+    expect(summaryText).toContain('Conferência — Financeiro: Recebido: relatório R$ 300,00; fonte R$ 300,00; diferença R$ 0,00 (');
+    expect(summaryText).toContain('Conferência — Funil de vendas: Conversão: relatório 66,67 %; fonte 66,67 %; diferença 0,00 % (');
+    const pdf = (await extractText(new Uint8Array((await exportAs('tarefas', 'pdf')).body), { mergePages: true })).text.replace(/\s+/gu, ' ');
+    expect(pdf).toContain('Conferência: diferença 0 (relatório 2; fonte 2)');
+    const sheet = Buffer.from((await exportAs('tarefas', 'xlsx')).body).toString('latin1');
+    expect(sheet.startsWith('PK')).toBe(true);
+  });
+
   it('visão consolidada: cada indicador da tela com o texto que ela mostra e o número na coluna do tipo', async () => {
     const lines = await csv('resumo_operacional');
     expect(lines[1]).toBe('Área;Indicador;Valor;Valor (R$);Quantidade;Percentual');
@@ -174,7 +242,7 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
   it('visão consolidada: `blocos` leva só as áreas da tela, módulo desligado some e fonte sem acesso não vira zero', async () => {
     const chosen = await run('resumo_operacional', OWNER, { blocos: 'financeiro,tarefas' });
     expect([...new Set(chosen.rows.map((row) => (row as { area: string }).area))]).toEqual(['Financeiro', 'Tarefas']);
-    const noPos = createOperationalSummaryReport({ reader: { ...listsReader, disabledModules: async () => new Set(['pos']) }, summaryReader, metricLookup: lookup });
+    const noPos = createOperationalSummaryReport({ reader: { ...listsReader, disabledModules: async () => new Set(['pos']) }, summaryReader, rawReader, metricLookup: lookup });
     const result = await runReport(noPos as unknown as AnyLibraryReport, scopeOf(OWNER), PERIOD, { executor, now: () => NOW, metricLookup: lookup });
     expect(result.rows.some((row) => (row as { area: string }).area === 'Caixa (PDV)')).toBe(false);
     const seller = await run('resumo_operacional', profile(['sales']));
@@ -226,7 +294,7 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
   it('a trilha guarda filtros e hash, nunca o conteúdo; a página não muda os totais', async () => {
     const page = await run('contas_do_periodo', OWNER, { page: '2', pageSize: '2' });
     expect(page.rows).toHaveLength(1);
-    expect(page.page).toEqual({ page: 2, pageSize: 2, total: 3 });
+    expect(page.page).toEqual({ page: 2, pageSize: 2, total: 3, nextCursor: null });
     expect(page.totals.operacional_recebido).toBe(30_000);
     const out = await exportAs('tarefas', 'csv');
     expect(out.export).toMatchObject({ reportKey: 'tarefas', rowCount: 2, status: 'pronto' });

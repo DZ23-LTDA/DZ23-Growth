@@ -13,6 +13,8 @@ import type { DatabaseTransaction } from '../../database/connection/client.js';
  * situação) e `fin_settlements` (baixas e estornos, só-inserção). As regras de soma (o que é "aberto vencido", o que é "baixa
  * do período") estão escritas no catálogo (`catalog/metrics/indicadores.metrics.ts`) e são as mesmas aqui:
  *   - baixa válida = `kind = 'baixa'` SEM estorno (`reversal_of` apontando para ela); na posição, só o estorno até o dia;
+ *   - PMR e PMP: só a baixa com dinheiro, isto é, com conta (R-F6-84 b). Devolução e retenção quitam sem conta (o banco garante:
+ *     `fin_settlements_cash_account_check`) e ficam fora da média e da conferência; na inadimplência elas quitam normalmente;
  *   - parcela fora: cancelada ou renegociada; título cancelado fora (situação de hoje);
  *   - dias = data do pagamento − competência do título (inteiro do Postgres). Dia negativo (baixa antes da emissão,
  *     adiantamento) NÃO vai para a média: o `weightedAverageDays` recusa dias negativos (FIX-F6-W1); vem à parte.
@@ -51,7 +53,7 @@ export interface KpisSettlementsFacts {
   /** Baixas válidas do período pagas ANTES da emissão do título (adiantamento): fora da média. */
   advanceCents: number;
   advanceCount: number;
-  /** Σ direta do principal das baixas válidas do período (conferência: = Σ byDays + adiantamentos). */
+  /** Σ direta do principal das baixas válidas com dinheiro do período (conferência: = Σ byDays + adiantamentos). */
   totalCents: number;
 }
 
@@ -124,6 +126,7 @@ export const postgresKpisReader: KpisReader = Object.freeze<KpisReader>({
       JOIN public.fin_installments AS i ON i.tenant_id = s.tenant_id AND i.company_id = s.company_id AND i.id = s.installment_id
       JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
      WHERE s.tenant_id = ${query.tenantId} AND s.company_id = ${query.companyId} AND s.kind = 'baixa' AND d.direction = ${query.direction}
+       AND s.bank_account_id IS NOT NULL
        AND s.paid_on >= ${query.from}::date AND s.paid_on <= ${query.to}::date
        AND ${notReversed(null)}`;
     const grouped = rowsOf(await tx.execute(sql`

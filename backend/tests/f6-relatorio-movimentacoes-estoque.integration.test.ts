@@ -192,10 +192,35 @@ describeWithDatabase('F6-C7: movimentações de estoque no PostgreSQL', () => {
       const seen: string[] = [];
       for (let page = 1; page <= Math.ceil(tied.length / pageSize); page += 1) {
         const result = await run({ query: { ...query, page: String(page), pageSize: String(pageSize) } });
-        expect(result.page).toEqual({ page, pageSize, total: tied.length });
+        expect(result.page).toMatchObject({ page, pageSize, total: tied.length });
         seen.push(...result.rows.map((row) => row.id));
       }
       expect(seen).toEqual(all);
+    }
+  });
+
+  it('F6-FECHO-REQ: cursor por chave: mesmo instante e microssegundos vizinhos, movimento que entra no meio do caminho e recusa fora da consulta', async () => {
+    const buy = (at: string) => post(A, at, 'Cursor SINTETICO', { kind: 'purchase_receipt', productId: ids.P!, locationId: ids.main!, qtyMilli: 1, valueCents: 0 });
+    for (const micro of ['000001', '000001', '000002', '000001', '000003']) await buy(`2026-09-10T12:00:00.${micro}Z`);
+    const query = { from: '2026-09-01', to: '2026-09-30' };
+    const all = (await run({ query })).rows.map((row) => row.id);
+    expect(all).toHaveLength(5);
+    for (const pageSize of ['1', '2', '3']) {
+      const seen: string[] = [];
+      let cursor: string | null | undefined;
+      do {
+        const result = await run({ query: { ...query, pageSize, ...(cursor ? { cursor } : {}) } });
+        seen.push(...result.rows.map((row) => row.id));
+        cursor = result.page!.nextCursor;
+      } while (cursor);
+      expect(cursor).toBeNull();
+      expect(seen).toEqual(all);
+    }
+    const cursor = (await run({ query: { ...query, pageSize: '2' } })).page!.nextCursor!;
+    await buy('2026-09-11T12:00:00Z');
+    expect((await run({ query: { ...query, pageSize: '2', page: '2', cursor } })).rows.map((row) => row.id)).toEqual(all.slice(2, 4));
+    for (const options of [{ scope: B, query: { ...query, cursor } }, { query: { ...query, cursor, to: '2026-09-29' } }, { query: { ...query, cursor, produtoIds: ids.Q } }]) {
+      await expect(run(options)).rejects.toMatchObject({ code: 'REPORT_CURSOR_INVALID', statusCode: 400 });
     }
   });
 
@@ -267,7 +292,7 @@ describeWithDatabase('F6-C7: movimentações de estoque no PostgreSQL', () => {
       expect(response.statusCode, response.body).toBe(200);
       const report = response.json().data.report as ReportResult<StockMovementRow>;
       // Membro sem unidade: os 5 da Farinha e o antigo.
-      expect(report.page).toEqual({ page: 1, pageSize: 2, total: 6 });
+      expect(report.page).toEqual({ page: 1, pageSize: 2, total: 6, nextCursor: expect.stringMatching(/^[\w-]+$/u) });
       expect(report.rows).toHaveLength(2);
       expect(opened).toHaveBeenCalledTimes(1);
 

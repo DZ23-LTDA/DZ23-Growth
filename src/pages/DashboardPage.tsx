@@ -89,7 +89,7 @@ const METRIC_LABEL: Record<DashboardMetricKey, string> = {
   revenue_received: "Recebido no período",
   receivables_open: "Contas a receber",
   open_deals: "Oportunidades abertas",
-  contacts_created: "Novos contatos",
+  contacts_created: "Novos clientes",
   tasks_open: "Tarefas abertas",
   automations_configured: "Automações configuradas",
 };
@@ -549,7 +549,7 @@ function RecentActivity({ summary, loading, sight }: { summary: Awaited<ReturnTy
 }
 
 const JOURNEY_LABELS: Record<DashboardJourneyStageDto["key"], string> = {
-  contacts: "Novos contatos",
+  contacts: "Novos clientes",
   conversations: "Conversas iniciadas",
   opportunities: "Oportunidades",
   proposals: "Propostas",

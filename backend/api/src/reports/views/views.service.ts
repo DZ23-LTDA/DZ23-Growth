@@ -33,7 +33,7 @@ import type { StoredView, ViewTarget, ViewsRepository } from './views.repository
  * As tabelas não passam pelo caminho dos registros de workspace (aviso da TRIAGEM-W2 #19).
  */
 
-const RESERVED_LIBRARY_KEYS: ReadonlySet<string> = new Set(['comparison', 'page', 'pageSize', 'companyId']);
+const RESERVED_LIBRARY_KEYS: ReadonlySet<string> = new Set(['comparison', 'page', 'pageSize', 'cursor', 'companyId']);
 const MAX_FILTER_BYTES = 8192;
 const COMPARISONS = ['nenhuma', 'periodo_anterior', 'ano_anterior'] as const satisfies readonly ComparisonMode[];
 
@@ -336,18 +336,20 @@ export class ReportViewsService<Tx> {
   async run(scope: ReportScope, id: string, query: unknown): Promise<{ view: ViewOutput; report: ReportResult<unknown> }> {
     const view = await this.openableView(scope, id);
     const pageQuery = typeof query === 'object' && query !== null && !Array.isArray(query) ? query as Record<string, unknown> : {};
-    const unknownKey = Object.keys(pageQuery).find((key) => key !== 'page' && key !== 'pageSize' && key !== 'companyId');
+    const unknownKey = Object.keys(pageQuery).find((key) => key !== 'page' && key !== 'pageSize' && key !== 'cursor' && key !== 'companyId');
     if (unknownKey !== undefined) throw new ReportEngineError('REPORT_QUERY_INVALID', { field: unknownKey.slice(0, 64) });
     const page = parsePageRequest({ page: pageQuery.page, pageSize: pageQuery.pageSize });
     if (view.target.kind === 'biblioteca') {
       const report = await this.libraryReport(scope, view.target.reportKey);
-      const result = await runReport(report, scope, { ...view.filters, comparison: view.comparison, page: String(page.page), pageSize: String(page.pageSize) }, {
+      const result = await runReport(report, scope, { ...view.filters, comparison: view.comparison, page: String(page.page), pageSize: String(page.pageSize),
+        ...(pageQuery.cursor === undefined ? {} : { cursor: pageQuery.cursor }) }, {
         executor: this.runOptions.executor, now: this.now,
         ...(this.runOptions.statementTimeoutMs === undefined ? {} : { statementTimeoutMs: this.runOptions.statementTimeoutMs }),
         ...(this.runOptions.metricLookup ? { metricLookup: this.runOptions.metricLookup } : {}),
       });
       return { view: outputOf(view, scope), report: result };
     }
+    if (pageQuery.cursor !== undefined) throw new ReportEngineError('REPORT_CURSOR_INVALID', { reason: 'relatorio_sem_cursor' });
     const period = view.filters.period === undefined ? undefined : this.customPeriod(scope, view.filters.period);
     const { report } = await this.definitions.run(scope, view.target.definitionId, { page: page.page, pageSize: page.pageSize }, {
       ...(period ? { period } : {}), comparison: view.comparison,

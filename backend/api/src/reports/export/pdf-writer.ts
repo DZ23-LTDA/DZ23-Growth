@@ -109,6 +109,12 @@ function money(cents: number): string {
   return text.startsWith('-') ? `-R$ ${text.slice(1)}` : `R$ ${text}`;
 }
 
+/** O número da conferência com a unidade dele (sem unidade = dinheiro). */
+function conferenceValue(value: number, unit: ReconciliationLine['unit']): string {
+  if (unit === 'quantidade') return groupThousands(String(value));
+  return unit === 'pontos_base' ? `${groupThousands(bpToPercentString(value, ','))}%` : money(value);
+}
+
 /** A célula como aparece no PDF, com o tipo conferido pela A5 (`normalizeCell`). `rowNumber` só entra na mensagem de erro. */
 export function formatPdfCell(column: ExportColumn, raw: unknown, rowNumber: number): string {
   const cell = normalizeCell(column, raw, rowNumber);
@@ -510,7 +516,8 @@ export async function writePdf(input: PdfReportInput): Promise<Uint8Array> {
       const diverges = line.differenceCents !== 0;
       canvas.ensure(3 * lineHeightOf(900));
       canvas.paragraph(line.label, regular, 900);
-      canvas.paragraph(`Conferência: diferença ${money(line.differenceCents)} (relatório ${money(line.reportCents)}; fonte ${money(line.sourceCents)})`
+      canvas.paragraph(`Conferência: diferença ${conferenceValue(line.differenceCents, line.unit)} (relatório ${conferenceValue(line.reportCents, line.unit)}; `
+        + `fonte ${conferenceValue(line.sourceCents, line.unit)})`
         + `${diverges ? ' — DIVERGÊNCIA: avise o suporte' : ''}`, bold, 900, 800);
       canvas.paragraph(`Fonte: ${line.source}`, regular, 800, 800);
       canvas.y -= 300;

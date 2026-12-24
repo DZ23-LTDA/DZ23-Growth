@@ -105,6 +105,12 @@ describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (P
     return { code: 'NO_ERROR' };
   }
 
+  /** FIX-REV2: como manda o runbook, o down da 20261222000300 e a linha dela em schema_migrations (numa transação desfeita no fim). */
+  async function undoFixPend89(): Promise<void> {
+    await admin.query(fixPend89DownSql);
+    await admin.query('DELETE FROM public.schema_migrations WHERE filename = $1', [FIX_PEND_89]);
+  }
+
   /** Provisiona como dz23_app, com a sessão de `sessionCompany`, e confirma. */
   async function provision(companyId: string, sessionCompany = companyId, tenantId = tenantOf(companyId)): Promise<number> {
     await app.query('BEGIN');
@@ -281,7 +287,7 @@ describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (P
     try {
       await setAsideForeignPresets();
       // FIX-PEND-89: o down da 20261222000300 (seguinte) roda antes.
-      await admin.query(fixPend89DownSql);
+      await undoFixPend89();
       expect(await matrix(companies.a)).toEqual(a1Matrix());
       await admin.query(downSql);
       expect(await matrix(companies.a)).toEqual(f5Matrix());
@@ -312,11 +318,53 @@ describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (P
     expect(await foreignPresetCount()).toBe(foreignBefore);
   });
 
+  it('FIX-REV2 (REV2-D1): com a 20261222000300 aplicada o down recusa e nada muda; na ordem inversa volta à F5 e sobe de novo', async () => {
+    const applied = async () => (await admin.query<{ filename: string }>(
+      'SELECT filename FROM public.schema_migrations WHERE filename = ANY($1::text[]) ORDER BY filename', [[NAME, FIX_PEND_89]],
+    )).rows.map((row) => row.filename);
+    const state = async () => ({ matrix: await matrix(companies.a), fn: await functionSource(), applied: await applied() });
+    const foreignBefore = await foreignPresetCount();
+    const top = await state();
+    expect(top.applied).toEqual([NAME, FIX_PEND_89]);
+    await admin.query('BEGIN');
+    try {
+      await setAsideForeignPresets();
+      await admin.query('SAVEPOINT tentativa_down');
+      const error = await errorOf(admin.query(downSql));
+      await admin.query('ROLLBACK TO SAVEPOINT tentativa_down');
+      expect(error.code).toBe('P0001');
+      expect(error.message).toMatch(/^DZ23_F6_ACESSO_RELATORIOS_DOWN_DEPENDENT_MIGRATION:20261222000300_fix_pend_89_atendente_agenda_os\.sql: /u);
+      expect(error.message).toContain('o down parou sem mudar nada');
+      expect(await state()).toEqual(top);
+
+      // Ordem do runbook: o down da 20261222000300 e a linha dela; só então o da 20261221000100 e a linha dela.
+      await undoFixPend89();
+      expect(await applied()).toEqual([NAME]);
+      await admin.query(downSql);
+      await admin.query('DELETE FROM public.schema_migrations WHERE filename = $1', [NAME]);
+      expect(await state()).toEqual({ matrix: f5Matrix(), fn: f5Body, applied: [] });
+      // O sintoma do achado: empresa criada DEPOIS do down nasce inteira no quadro da F5.
+      await admin.query('SELECT dz23_private.provision_company_access_presets($1, $2)', [tenants.b, companies.b]);
+      expect(await matrix(companies.b)).toEqual(f5Matrix());
+
+      await admin.query(upSql);
+      await admin.query(fixPend89UpSql);
+      expect({ matrix: await matrix(companies.a), fn: await functionSource() }).toEqual({ matrix: top.matrix, fn: top.fn });
+      expect(await matrix(companies.b)).toEqual(currentMatrix());
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    expect(await state()).toEqual(top);
+    expect(await foreignPresetCount()).toBe(foreignBefore);
+  });
+
   it('down com concessão de reports divergente num contador pronto: para antes de mudar qualquer coisa (só volta a que o up pôs)', async () => {
     const contador = await presetId(companies.a, 'contador');
     await admin.query('BEGIN');
     try {
       await setAsideForeignPresets();
+      // FIX-REV2: com a 20261222000300 aplicada o down recusa antes, por ordem inversa; aqui só se testa a recusa pela concessão.
+      await undoFixPend89();
       await admin.query("UPDATE access_profile_grants SET actions = ARRAY['view', 'create'] WHERE profile_id = $1 AND resource = 'reports'", [contador]);
       const before = { matrix: await matrix(companies.a), fn: await functionSource() };
       await admin.query('SAVEPOINT tentativa_down');

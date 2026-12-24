@@ -1,7 +1,12 @@
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 
 import type { ReconciliationLine } from "./api";
-import { formatCents } from "./format";
+import { formatBp, formatCents, formatInteger } from "./format";
+
+function formatValue(value: number, unit: ReconciliationLine["unit"]): string {
+  if (unit === "quantidade") return formatInteger(value);
+  return unit === "pontos_base" ? formatBp(value) : formatCents(value);
+}
 
 /**
  * Bloco de conferência de todo relatório (REQ-F6-023): total do relatório × total recalculado da fonte, com a diferença que o
@@ -28,8 +33,8 @@ export function ReconciliationNotice({ lines }: { lines: ReconciliationLine[] })
               <li key={line.label} className="space-y-0.5">
                 <span className="block font-medium text-foreground">{line.label}</span>
                 <span className="block text-muted-foreground">
-                  Relatório {formatCents(line.reportCents)} · fonte {formatCents(line.sourceCents)} · diferença{" "}
-                  <strong className="text-danger">{formatCents(line.differenceCents)}</strong>
+                  Relatório {formatValue(line.reportCents, line.unit)} · fonte {formatValue(line.sourceCents, line.unit)} · diferença{" "}
+                  <strong className="text-danger">{formatValue(line.differenceCents, line.unit)}</strong>
                 </span>
                 <span className="block text-xs text-muted-foreground">Fonte conferida: {line.source}</span>
               </li>

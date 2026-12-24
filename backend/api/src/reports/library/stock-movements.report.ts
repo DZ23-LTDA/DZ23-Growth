@@ -7,9 +7,9 @@ import { STOCK_MOVEMENT_KINDS, TWO_WAY_KINDS, canViewInventoryCost } from '../..
 import { purchaseBlindScope } from '../../purchases/purchase-blind-count.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { STOCK_MOVEMENTS_METRICS } from '../catalog/metrics/movimentacoes-estoque.metrics.js';
-import { buildReportResult, metricLookupOf, pageWindow, reportFiltersSchema } from '../engine/index.js';
+import { buildReportResult, keysetKinds, metricLookupOf, nextCursorOf, pageWindow, reportFiltersSchema } from '../engine/index.js';
 import { INVENTORY_REPORT_MODULE, inventoryReport } from './inventory.report.js';
-import { postgresStockMovementsReader } from './stock-movements.reader.js';
+import { STOCK_MOVEMENTS_KEYS, postgresStockMovementsReader } from './stock-movements.reader.js';
 
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
 import type { StockMovementKind } from '../../inventory/ledger/index.js';
@@ -34,6 +34,7 @@ import type { MovementGroup, StockMovementsQuery, StockMovementsReader } from '.
 export const STOCK_MOVEMENTS_REPORT_KEY = 'movimentacoes_estoque';
 export const STOCK_MOVEMENTS_REPORT_TITLE = 'Movimentações de estoque';
 
+const KEYSET = Object.freeze(keysetKinds(STOCK_MOVEMENTS_KEYS));
 const MAX_IDS = 100;
 const idList = (field: string) => z.preprocess(
   (value) => (value === undefined || value === null ? [] : typeof value === 'string' ? value.split(',').map((item) => item.trim()).filter((item) => item.length > 0) : value),
@@ -122,6 +123,7 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
     title: STOCK_MOVEMENTS_REPORT_TITLE,
     module: INVENTORY_REPORT_MODULE,
     longPeriod: true,
+    keyset: KEYSET,
     access(actorId, access) {
       return inventoryReport.access(actorId, access);
     },
@@ -199,7 +201,7 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
         period: filters.period,
         columns: columnsFor(canViewCost),
         rows,
-        page: { page: filters.page, pageSize: filters.pageSize, total: summary.total },
+        page: { page: filters.page, pageSize: filters.pageSize, total: summary.total, nextCursor: nextCursorOf(ctx, STOCK_MOVEMENTS_REPORT_KEY, KEYSET, filters, facts.at(-1)?.nextKey) },
         totals: {
           movimentacoes_estoque_total: summary.total,
           movimentacoes_estoque_entradas: summary.inbound,

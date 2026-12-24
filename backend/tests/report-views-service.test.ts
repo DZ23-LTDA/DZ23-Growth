@@ -7,7 +7,7 @@ import { decideAccess } from '../api/src/access-control/access-policy.js';
 import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { InMemoryDefinitionsRepository } from '../api/src/reports/builder/in-memory-definitions.repository.js';
 import { ReportBuilderServiceError, ReportDefinitionsService } from '../api/src/reports/builder/definitions.service.js';
-import { buildReportResult, metricLookupOf, reportFiltersSchema, reportScopeOf } from '../api/src/reports/engine/index.js';
+import { buildReportResult, metricLookupOf, nextCursorOf, reportFiltersSchema, reportScopeOf } from '../api/src/reports/engine/index.js';
 import { InMemoryViewsRepository, ReportViewsService } from '../api/src/reports/views/index.js';
 
 import type { MetricDefinition } from '../shared/src/report-metric.types.js';
@@ -59,13 +59,14 @@ const VENDAS: LibraryReport<z.infer<typeof filtros>, { canal: string }> = {
   key: 'vendas', title: 'Vendas SINTETICO', module: 'crm',
   access: (actorId, access) => decideAccess(actorId, access, { resource: 'sales', action: 'view' }),
   filters: filtros,
+  keyset: ['texto'],
   async run(ctx, f) {
     runs.push({ actorId: ctx.actorId, filters: f });
     const own = !ctx.access.isOwner && ctx.access.grants.filter((grant) => grant.resource === 'sales').every((grant) => grant.ownOnly);
     const total = f.period.from >= '2026-12-01' ? (own ? 50_000 : 62_000) : 40_000;
     return buildReportResult(ctx, {
       reportKey: 'vendas', title: 'Vendas SINTETICO', period: f.period, columns: [{ key: 'canal', label: 'Canal', kind: 'texto' }], rows: [{ canal: f.canal }],
-      page: { page: f.page, pageSize: f.pageSize, total: 1 }, totals: { faturamentoCents: total }, reconciliation: [], metrics: ['sintetico_vendas'], partial: own,
+      page: { page: f.page, pageSize: f.pageSize, total: 1, nextCursor: f.cursor ? null : nextCursorOf(ctx, 'vendas', ['texto'], f, ['ultima linha']) }, totals: { faturamentoCents: total }, reconciliation: [], metrics: ['sintetico_vendas'], partial: own,
     }, lookup);
   },
 };
@@ -139,6 +140,21 @@ describe('F6-D1: visão salva da biblioteca', () => {
     expect(daAna.report.totals.faturamentoCents).toBe(50_000);
     expect(daAna.report.partial).toBe(true);
     expect(runs.map((run) => run.actorId)).toEqual(['u-dono', 'u-ana']);
+  });
+
+  it('F6-FECHO-REQ: a visão continua a lista pelo cursor (REQ-F6-031); cursor de outra visão com outro filtro → 400; ele nunca fica gravado na visão', async () => {
+    const { service, actor } = fixture();
+    const create = (filters: Record<string, unknown>) => service.create(actor(DONO), { name: 'Lista SINTETICO', target: { kind: 'biblioteca', reportKey: 'vendas' }, filters });
+    const one = (await create({ preset: 'mes_atual' })).view.id;
+    const other = (await create({ preset: 'mes_atual', canal: 'pdv' })).view.id;
+    const cursor = (await service.run(DONO, one, {})).report.page!.nextCursor!;
+    const second = await service.run(DONO, one, { page: '2', cursor });
+    expect(second.report.page).toMatchObject({ page: 2, nextCursor: null });
+    expect(runs.map((run) => run.filters.cursor)).toEqual([undefined, ['ultima linha']]);
+    expect(await failure(() => service.run(DONO, other, { cursor }))).toMatchObject({ code: 'REPORT_CURSOR_INVALID', statusCode: 400 });
+    expect(await failure(() => service.run(DONO, one, { cursor: 'lixo' }))).toMatchObject({ code: 'REPORT_CURSOR_INVALID', statusCode: 400 });
+    expect(await failure(() => service.run(DONO, one, { canal: 'pdv' }))).toMatchObject({ code: 'REPORT_QUERY_INVALID', statusCode: 400 });
+    expect(await failure(() => create({ preset: 'mes_atual', cursor }))).toMatchObject({ statusCode: 400 });
   });
 
   it('a comparação da visão vale na execução (dez 62000 × nov 40000)', async () => {

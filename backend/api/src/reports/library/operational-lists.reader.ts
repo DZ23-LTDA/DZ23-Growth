@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 
 import { overdueCutoff } from '../../finance/ledger/ledger.types.js';
 import { capabilityStatusFromRecord, isCapabilityInstalled } from '../../workspace-records/workspace-capability-lifecycle.js';
-import { stableOrderBy } from '../engine/index.js';
+import { keysetAfter, keysetColumn, keysetOrderBy, keysetPage } from '../engine/index.js';
 import { conversationOverdue, firstFilled, ownerCondition, rowsOf, safeInt, unitCondition } from '../indicators/operational-summary.reader.js';
 import { periodTitlesFromWhere, titleViewsCondition } from '../indicators/period-titles.sql.js';
 
@@ -10,6 +10,7 @@ import type { SQL } from 'drizzle-orm';
 import type { FinanceDirection, InstallmentStatus } from '../../../../shared/src/finance.js';
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
+import type { KeysetKey, KeysetRow } from '../engine/index.js';
 import type { TitleViews } from '../indicators/period-titles.sql.js';
 
 /*
@@ -19,12 +20,13 @@ import type { TitleViews } from '../indicators/period-titles.sql.js';
  */
 
 type Scope = { tenantId: string; companyId: string };
-export type PageWindow = { limit: number; offset: number };
+/** `after` = a chave da última linha já vista (cursor): a página começa depois dela, sem `offset`. */
+export type PageWindow = { limit: number; offset: number; after?: readonly string[] };
 /** `ownerId` = "só os seus" (null = todos). */
 export type OwnedQuery = Scope & { ownerId: string | null };
 export type TitlesQuery = Scope & { timeZone: string; period: Period; today: BusinessDate; views: TitleViews };
 
-export interface TitleFact {
+export interface TitleFact extends KeysetRow {
   id: string;
   direction: FinanceDirection;
   partyName: string | null;
@@ -45,11 +47,11 @@ export interface TitlesTotals {
   otherSourceCents: number;
 }
 
-export interface OpportunityFact { id: string; title: string; contactName: string | null; valueCents: number; stage: string; pipeline: string; status: 'aberta' | 'ganha' | 'perdida' }
-export interface TaskFact { id: string; title: unknown; owner: unknown; priority: unknown; status: unknown; dueAt: unknown }
-export interface CatalogFact { id: string; sku: string; name: string; type: string; unit: string; salePriceCents: number; active: boolean }
-export interface ConversationFact { id: string; customerName: string; channel: string; priority: string; status: string; assignee: string | null; overdue: boolean }
-export interface PosSaleFact { id: string; businessDate: string; itemsCount: number; totalCents: number; seller: string | null }
+export interface OpportunityFact extends KeysetRow { id: string; title: string; contactName: string | null; valueCents: number; stage: string; pipeline: string; status: 'aberta' | 'ganha' | 'perdida' }
+export interface TaskFact extends KeysetRow { id: string; title: unknown; owner: unknown; priority: unknown; status: unknown; dueAt: unknown }
+export interface CatalogFact extends KeysetRow { id: string; sku: string; name: string; type: string; unit: string; salePriceCents: number; active: boolean }
+export interface ConversationFact extends KeysetRow { id: string; customerName: string; channel: string; priority: string; status: string; assignee: string | null; overdue: boolean }
+export interface PosSaleFact extends KeysetRow { id: string; businessDate: string; itemsCount: number; totalCents: number; seller: string | null }
 
 export type PosSalesQuery = OwnedQuery & {
   timeZone: string;
@@ -77,7 +79,24 @@ export interface OperationalListsReader {
 
 const text = (value: unknown): string => String(value ?? '');
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value : null);
-const paging = (window: PageWindow): SQL => sql`LIMIT ${window.limit} OFFSET ${window.offset}`;
+/** Uma linha a mais: ela só diz se existe continuação (`keysetPage`). */
+const paging = (window: PageWindow): SQL => sql`LIMIT ${window.limit + 1} OFFSET ${window.offset}`;
+
+/** A ordem de cada lista, num lugar só: vale para o ORDER BY, para a chave da linha e para continuar depois dela. */
+export const LIST_KEYS = Object.freeze({
+  titles: [
+    { expression: sql`i.due_date`, direction: 'asc', kind: 'data' }, { expression: sql`d.created_at`, direction: 'asc', kind: 'instante' }, { expression: sql`i.id`, direction: 'asc', kind: 'uuid' },
+  ],
+  opportunities: [
+    { expression: sql`f.is_default`, direction: 'desc', kind: 'booleano' }, { expression: sql`f."position"`, direction: 'asc', kind: 'inteiro' }, { expression: sql`f.id`, direction: 'asc', kind: 'uuid' },
+    { expression: sql`s."position"`, direction: 'asc', kind: 'inteiro' }, { expression: sql`s.id`, direction: 'asc', kind: 'uuid' }, { expression: sql`o."position"`, direction: 'asc', kind: 'inteiro' },
+    { expression: sql`o.id`, direction: 'asc', kind: 'uuid' },
+  ],
+  tasks: [{ expression: sql`r.created_at`, direction: 'desc', kind: 'instante' }, { expression: sql`r.id`, direction: 'asc', kind: 'uuid' }],
+  catalog: [{ expression: sql`pg_catalog.lower(c.name)`, direction: 'asc', kind: 'texto' }, { expression: sql`c.id`, direction: 'asc', kind: 'uuid' }],
+  conversations: [{ expression: sql`c.updated_at`, direction: 'desc', kind: 'instante' }, { expression: sql`c.id`, direction: 'asc', kind: 'uuid' }],
+  posSales: [{ expression: sql`s.created_at`, direction: 'desc', kind: 'instante' }, { expression: sql`s.id`, direction: 'asc', kind: 'uuid' }],
+} as const satisfies Record<string, readonly KeysetKey[]>);
 const sameId = (column: SQL, id: string | null): SQL => (id === null ? sql`TRUE` : sql`${column} = ${id.toLowerCase()}::uuid`);
 
 async function select(tx: DatabaseTransaction, query: SQL): Promise<Array<Record<string, unknown>>> {
@@ -87,16 +106,17 @@ async function select(tx: DatabaseTransaction, query: SQL): Promise<Array<Record
 export const postgresOperationalListsReader: OperationalListsReader = Object.freeze<OperationalListsReader>({
   async titles(tx, query, window) {
     const cutoff = overdueCutoff(query.today);
-    return (await select(tx, sql`
+    return keysetPage(await select(tx, sql`
       SELECT i.id::text AS id, d.direction, party.name AS party_name, d.description, i.amount_cents::text AS amount_cents, i.status,
              (CASE WHEN i.status IN ('aberta', 'parcial') THEN i.amount_cents - i.paid_cents ELSE 0 END)::text AS open_cents,
              (i.status IN ('aberta', 'parcial') AND i.amount_cents > i.paid_cents AND i.due_date <= ${cutoff}::date) AS overdue,
-             pg_catalog.to_char(i.due_date, 'YYYY-MM-DD') AS due_date, pg_catalog.to_char(p.paid_on, 'YYYY-MM-DD') AS paid_on
+             pg_catalog.to_char(i.due_date, 'YYYY-MM-DD') AS due_date, pg_catalog.to_char(p.paid_on, 'YYYY-MM-DD') AS paid_on, ${keysetColumn(LIST_KEYS.titles)}
         FROM (SELECT i.id, pago.paid_on ${periodTitlesFromWhere(query, query.views)}) AS p
         JOIN public.fin_installments AS i ON i.id = p.id AND i.tenant_id = ${query.tenantId} AND i.company_id = ${query.companyId}
         JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
         LEFT JOIN public.parties AS party ON party.tenant_id = d.tenant_id AND party.company_id = d.company_id AND party.id = d.party_id
-       ORDER BY ${stableOrderBy([sql`i.due_date`, sql`d.created_at`], sql`i.id`)} ${paging(window)}`)).map((row) => ({
+       WHERE ${keysetAfter(LIST_KEYS.titles, window.after)}
+       ORDER BY ${keysetOrderBy(LIST_KEYS.titles)} ${paging(window)}`), window.limit, (row): TitleFact => ({
       id: text(row.id), direction: row.direction === 'pagar' ? 'pagar' : 'receber', partyName: textOrNull(row.party_name), description: text(row.description),
       amountCents: safeInt(row.amount_cents), openCents: safeInt(row.open_cents), status: row.status as InstallmentStatus, overdue: row.overdue === true,
       dueDate: text(row.due_date), paidOn: textOrNull(row.paid_on),
@@ -130,10 +150,10 @@ export const postgresOperationalListsReader: OperationalListsReader = Object.fre
         AND ${ownerCondition(sql`o.owner_id`, query.ownerId)}`;
     const [sums = {}] = await select(tx, sql`SELECT pg_catalog.count(*)::text AS total,
       COALESCE(pg_catalog.sum((o.value * 100)::bigint) FILTER (WHERE o.status = 'aberta'), 0)::text AS aberto ${fromWhere}`);
-    const items = (await select(tx, sql`
-      SELECT o.id::text AS id, o.title, o.contact_name, (o.value * 100)::bigint::text AS value_cents, s.name AS stage, f.name AS pipeline, o.status ${fromWhere}
-       ORDER BY ${stableOrderBy([sql`f.is_default DESC`, sql`f."position"`, sql`f.id`, sql`s."position"`, sql`s.id`, sql`o."position"`], sql`o.id`)} ${paging(window)}`))
-      .map((row): OpportunityFact => ({
+    const items = keysetPage(await select(tx, sql`
+      SELECT o.id::text AS id, o.title, o.contact_name, (o.value * 100)::bigint::text AS value_cents, s.name AS stage, f.name AS pipeline, o.status, ${keysetColumn(LIST_KEYS.opportunities)} ${fromWhere}
+         AND ${keysetAfter(LIST_KEYS.opportunities, window.after)}
+       ORDER BY ${keysetOrderBy(LIST_KEYS.opportunities)} ${paging(window)}`), window.limit, (row): OpportunityFact => ({
         id: text(row.id), title: text(row.title), contactName: textOrNull(row.contact_name), valueCents: safeInt(row.value_cents), stage: text(row.stage),
         pipeline: text(row.pipeline), status: row.status as OpportunityFact['status'],
       }));
@@ -145,11 +165,12 @@ export const postgresOperationalListsReader: OperationalListsReader = Object.fre
       WHERE r.tenant_id = ${query.tenantId} AND r.company_id = ${query.companyId} AND r.resource = 'tasks' AND r.deleted_at IS NULL
         AND COALESCE(r.data -> '__demo', 'false'::jsonb) <> 'true'::jsonb AND ${ownerCondition(sql`r.data ->> 'ownerId'`, query.ownerId)}`;
     const [count = {}] = await select(tx, sql`SELECT pg_catalog.count(*)::text AS total ${fromWhere}`);
-    const items = (await select(tx, sql`
+    const items = keysetPage(await select(tx, sql`
       SELECT r.id::text AS id, pg_catalog.jsonb_build_object('title', r.data -> 'title', 'name', r.data -> 'name', 'owner', r.data -> 'owner',
                'createdByAgent', r.data -> 'createdByAgent', 'priority', r.data -> 'priority', 'status', r.data -> 'status', 'dueAt', r.data -> 'dueAt',
-               'dueDate', r.data -> 'dueDate', 'deadline', r.data -> 'deadline') AS data ${fromWhere}
-       ORDER BY ${stableOrderBy([sql`r.created_at DESC`], sql`r.id`)} ${paging(window)}`)).map((row): TaskFact => {
+               'dueDate', r.data -> 'dueDate', 'deadline', r.data -> 'deadline') AS data, ${keysetColumn(LIST_KEYS.tasks)} ${fromWhere}
+         AND ${keysetAfter(LIST_KEYS.tasks, window.after)}
+       ORDER BY ${keysetOrderBy(LIST_KEYS.tasks)} ${paging(window)}`), window.limit, (row): TaskFact => {
       const data = (typeof row.data === 'object' && row.data !== null ? row.data : {}) as Record<string, unknown>;
       return {
         id: text(row.id), title: firstFilled(data, ['title', 'name']), owner: firstFilled(data, ['owner', 'createdByAgent']), priority: data.priority,
@@ -163,9 +184,10 @@ export const postgresOperationalListsReader: OperationalListsReader = Object.fre
     const fromWhere = sql`FROM public.catalog_items AS c WHERE c.tenant_id = ${query.tenantId} AND c.company_id = ${query.companyId}
       AND c.deleted_at IS NULL AND c.is_demo = false AND ${ownerCondition(sql`c.owner_id`, query.ownerId)}`;
     const [count = {}] = await select(tx, sql`SELECT pg_catalog.count(*)::text AS total ${fromWhere}`);
-    const items = (await select(tx, sql`
-      SELECT c.id::text AS id, c.sku, c.name, c.type, c.unit, (c.sale_price * 100)::bigint::text AS price_cents, c.active ${fromWhere}
-       ORDER BY ${stableOrderBy([sql`pg_catalog.lower(c.name)`], sql`c.id`)} ${paging(window)}`)).map((row): CatalogFact => ({
+    const items = keysetPage(await select(tx, sql`
+      SELECT c.id::text AS id, c.sku, c.name, c.type, c.unit, (c.sale_price * 100)::bigint::text AS price_cents, c.active, ${keysetColumn(LIST_KEYS.catalog)} ${fromWhere}
+         AND ${keysetAfter(LIST_KEYS.catalog, window.after)}
+       ORDER BY ${keysetOrderBy(LIST_KEYS.catalog)} ${paging(window)}`), window.limit, (row): CatalogFact => ({
       id: text(row.id), sku: text(row.sku), name: text(row.name), type: text(row.type), unit: text(row.unit), salePriceCents: safeInt(row.price_cents), active: row.active === true,
     }));
     return { total: safeInt(count.total), items };
@@ -175,9 +197,10 @@ export const postgresOperationalListsReader: OperationalListsReader = Object.fre
     const fromWhere = sql`FROM public.inbox_conversations AS c
       WHERE c.tenant_id = ${query.tenantId} AND c.company_id = ${query.companyId} AND ${ownerCondition(sql`c.assignee_actor_id`, query.ownerId)}`;
     const [count = {}] = await select(tx, sql`SELECT pg_catalog.count(*)::text AS total ${fromWhere}`);
-    const items = (await select(tx, sql`
-      SELECT c.id::text AS id, c.customer_name, c.channel, c.priority, c.status, c.assignee_actor_id, COALESCE(${conversationOverdue(query.now)}, FALSE) AS overdue ${fromWhere}
-       ORDER BY ${stableOrderBy([sql`c.updated_at DESC`], sql`c.id`)} ${paging(window)}`)).map((row): ConversationFact => ({
+    const items = keysetPage(await select(tx, sql`
+      SELECT c.id::text AS id, c.customer_name, c.channel, c.priority, c.status, c.assignee_actor_id, COALESCE(${conversationOverdue(query.now)}, FALSE) AS overdue, ${keysetColumn(LIST_KEYS.conversations)} ${fromWhere}
+         AND ${keysetAfter(LIST_KEYS.conversations, window.after)}
+       ORDER BY ${keysetOrderBy(LIST_KEYS.conversations)} ${paging(window)}`), window.limit, (row): ConversationFact => ({
       id: text(row.id), customerName: text(row.customer_name), channel: text(row.channel), priority: text(row.priority), status: text(row.status),
       assignee: textOrNull(row.assignee_actor_id), overdue: row.overdue === true,
     }));
@@ -196,10 +219,11 @@ export const postgresOperationalListsReader: OperationalListsReader = Object.fre
         AND ${sameId(sql`s.register_id`, query.shiftId)} AND ${sameId(sql`s.terminal_id`, query.terminalId)}`;
     const [sums = {}] = await select(tx, sql`SELECT pg_catalog.count(*)::text AS total, COALESCE(pg_catalog.sum(s.total_cents), 0)::text AS total_cents,
       COALESCE(pg_catalog.sum(linhas.itens), 0)::text AS itens ${fromWhere}`);
-    const items = (await select(tx, sql`
+    const items = keysetPage(await select(tx, sql`
       SELECT s.id::text AS id, s.business_date::text AS business_date, linhas.itens::text AS itens,
-             s.total_cents::text AS total_cents, COALESCE(NULLIF(pg_catalog.btrim(s.vendor), ''), r.operator) AS seller ${fromWhere}
-       ORDER BY ${stableOrderBy([sql`s.created_at DESC`], sql`s.id`)} ${paging(window)}`)).map((row): PosSaleFact => ({
+             s.total_cents::text AS total_cents, COALESCE(NULLIF(pg_catalog.btrim(s.vendor), ''), r.operator) AS seller, ${keysetColumn(LIST_KEYS.posSales)} ${fromWhere}
+         AND ${keysetAfter(LIST_KEYS.posSales, window.after)}
+       ORDER BY ${keysetOrderBy(LIST_KEYS.posSales)} ${paging(window)}`), window.limit, (row): PosSaleFact => ({
       id: text(row.id), businessDate: text(row.business_date), itemsCount: safeInt(row.itens), totalCents: safeInt(row.total_cents), seller: textOrNull(row.seller),
     }));
     return { total: safeInt(sums.total), totalCents: safeInt(sums.total_cents), itemsCount: safeInt(sums.itens), items };

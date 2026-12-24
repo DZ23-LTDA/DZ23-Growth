@@ -3,8 +3,8 @@ import type { MetricDefinition } from '../../../../../shared/src/report-metric.t
 /*
  * F6-I2 (REQ-F6-040, REQ-F6-038; ADR-0009 §2.11): as seis métricas que o Início já calcula no servidor
  * (`dashboard/dashboard.service.ts`, `GET /api/dashboard/summary`), com a MESMA chave do contrato, agora com origem, fórmula
- * e limitações escritas. O cálculo não muda. O rótulo diz "(Início)" porque o resumo operacional (I1) tem métricas
- * parecidas com período e regras próprias, e o rótulo é único no catálogo.
+ * e limitações escritas. O rótulo diz "(Início)" porque o resumo operacional (I1) tem métricas parecidas com período e
+ * regras próprias, e o rótulo é único no catálogo. `contacts_created` é "Novos clientes" na tela, no CSV e aqui (R-F6-84 c).
  *
  * Correção de rótulo: `revenue_received` é dinheiro que ENTROU (caixa) → "Recebido", nunca "Receita" (GOAL §9, R-F6-02).
  *
@@ -28,7 +28,7 @@ const OWN = (what: string) => `Com "só os seus", conta só ${what}.`;
 export const INICIO_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([
   {
     key: 'contacts_created',
-    label: 'Clientes novos (Início)',
+    label: 'Novos clientes',
     unit: 'contagem',
     basis: 'emissao',
     origin: { tables: ['parties'], columns: ['parties.roles', 'parties.created_at', 'parties.is_demo', 'parties.owner_id'] },
@@ -97,9 +97,9 @@ export const INICIO_METRICS: readonly MetricDefinition[] = Object.freeze<MetricD
     unit: 'contagem',
     basis: 'posicao',
     origin: { tables: ['workspace_records'], columns: ['workspace_records.resource', 'workspace_records.data', 'workspace_records.deleted_at'] },
-    formula: 'Quantidade de automações cadastradas na hora da consulta, ligadas ou desligadas.',
+    formula: 'Quantidade de automações cadastradas (regras) na hora da consulta, ligadas ou desligadas.',
     refresh: LIVE,
-    limitations: ['Conta o cadastro, não as execuções: automação desligada ou que nunca rodou também entra.', NOW_ONLY, NO_DEMO, NO_UNIT, COMPANY],
+    limitations: ['Conta só o cadastro: execuções, histórico de auditoria e recibos de evento ficam fora. Automação desligada ou que nunca rodou também entra.', NOW_ONLY, NO_DEMO, NO_UNIT, COMPANY],
     revealedBy: [{ resource: 'settings', action: 'view' }],
     estimate: false,
     domain: 'inicio',

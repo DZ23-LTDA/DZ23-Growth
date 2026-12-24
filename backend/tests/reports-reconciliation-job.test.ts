@@ -113,6 +113,14 @@ describe('F6-H1: toda a biblioteca é conferida', () => {
     expect(checked).toContain('movimentacoes_estoque');
   });
 
+  it('F6-FECHO-REQ: resumo da empresa, tarefas, produtos e serviços e atendimentos são conferidos todo dia, sem motivo de isenção', () => {
+    for (const key of ['resumo_operacional', 'tarefas', 'catalogo_itens', 'atendimentos']) {
+      expect(REPORT_CHECKS.some((item) => item.reportKey === key), key).toBe(true);
+      expect(Object.hasOwn(REPORTS_NOT_RECONCILED, key), key).toBe(false);
+    }
+    expect(REPORT_CHECKS.filter((item) => item.requiresBlock).map((item) => item.reportKey)).toEqual(['resumo_operacional']);
+  });
+
   it('relatório novo sem conferência nem motivo é apontado; motivo vazio não vale', () => {
     const novo = fakeReport('relatorio_novo', () => 0);
     expect(uncoveredReports([...REPORTS_LIBRARY, novo])).toEqual(['relatorio_novo']);
@@ -124,7 +132,8 @@ describe('F6-H1: toda a biblioteca é conferida', () => {
   it('total sem conferência traz motivo escrito e não repete um total conferido', () => {
     for (const item of REPORT_CHECKS) {
       const checkedTotals = new Set(item.variants.flatMap((variant) => variant.totals.map((total) => total.total)));
-      expect(checkedTotals.size, item.reportKey).toBeGreaterThan(0);
+      // Sem `totals`, só vale quem é conferido pelo próprio bloco (e o bloco vazio é falha).
+      if (item.requiresBlock !== true) expect(checkedTotals.size, item.reportKey).toBeGreaterThan(0);
       for (const [total, reason] of Object.entries(item.notReconciled)) {
         expect(checkedTotals.has(total), `${item.reportKey}.${total}`).toBe(false);
         expect(reason.trim().length, `${item.reportKey}.${total}`).toBeGreaterThan(30);
@@ -150,6 +159,29 @@ describe('F6-H1: períodos', () => {
 });
 
 describe('F6-H1: divergência e trilha', () => {
+  it('F6-FECHO-REQ: diferença de quantidade no bloco vai para a trilha como quantidade, nunca como dinheiro', async () => {
+    const report = fakeReport('resumo', () => 7);
+    const counting = { ...report, run: async (...args: Parameters<typeof report.run>) => {
+      const result = await report.run(...args);
+      return { ...result, reconciliation: [{ label: 'Tarefas SINTETICO', reportCents: 7, sourceCents: 5, differenceCents: 2, source: 'fonte SINTETICO', unit: 'quantidade' as const }] };
+    } };
+    const h = harness({ reports: [counting], checks: [check('resumo', 7)] });
+    const [divergence] = (await run(h.runtime)).divergences;
+    expect(divergence).toMatchObject({ differenceCents: null, lines: [{ check: 'bloco_do_relatorio', unit: 'quantidade', report: 7, source: 5, difference: 2 }] });
+    expect(JSON.stringify(h.eventsOf(A)[0]!.after)).toContain('"differenceValue":2');
+  });
+
+  it('F6-FECHO-REQ: relatório conferido só pelo bloco, com o bloco vazio, é falha: nunca "ok"', async () => {
+    const report = fakeReport('resumo', () => 7);
+    const empty = { ...report, run: async (...args: Parameters<typeof report.run>) => ({ ...(await report.run(...args)), reconciliation: [] }) };
+    const only: ReportCheck = { ...check('resumo', 7), variants: [{ name: 'padrao', query: {}, totals: [], read: async () => ({}) }], requiresBlock: true };
+    const h = harness({ reports: [empty], checks: [only] });
+    const result = await run(h.runtime);
+    expect(result).toMatchObject({ checked: 0, divergences: [] });
+    expect(result.failures.map((failure) => failure.code)).toEqual(['REPORTS_RECONCILIATION_BLOCK_MISSING', 'REPORTS_RECONCILIATION_BLOCK_MISSING']);
+    expect(h.eventsOf(A).map((event) => event.action)).not.toContain('reports.reconciliation.ok');
+    expect(await run(harness({ reports: [report], checks: [only] }).runtime)).toMatchObject({ checked: 2, failures: [], divergences: [] });
+  });
   it('sem divergência: um "ok" por dia, mesmo rodando de novo; no dia seguinte, outro', async () => {
     const h = harness({ reports: [fakeReport('cmv', () => 5500)], checks: [check('cmv', 5500)] });
     expect(await run(h.runtime)).toMatchObject({ divergences: [], failures: [], checked: 2 });

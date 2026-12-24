@@ -146,7 +146,7 @@ function compare(check: ReportCheck, variant: CheckVariant, result: ReportResult
   }
   for (const line of result.reconciliation) {
     if (line.differenceCents === 0 || check.ignoredLines?.some((ignored) => ignored.label.test(line.label))) continue;
-    lines.push({ check: 'bloco_do_relatorio', label: line.label, unit: 'centavos', report: line.reportCents, source: line.sourceCents, difference: line.differenceCents, sourceName: line.source });
+    lines.push({ check: 'bloco_do_relatorio', label: line.label, unit: line.unit ?? 'centavos', report: line.reportCents, source: line.sourceCents, difference: line.differenceCents, sourceName: line.source });
   }
   return lines;
 }
@@ -249,7 +249,7 @@ export async function reconcileCompanyReports(runtime: ReportsReconciliationRunt
     const executor: ReportReadExecutor = {
       run: (input, work) => runtime.executor.run(input, async (snapshot) => {
         const result = await work(snapshot);
-        raw = await variant.read(snapshot.tx, { ...scope, timeZone, today: businessDate, from: period.from, to: period.to });
+        raw = await variant.read(snapshot.tx, { ...scope, timeZone, today: businessDate, now: now.toISOString(), from: period.from, to: period.to });
         return result;
       }),
     };
@@ -258,6 +258,7 @@ export async function reconcileCompanyReports(runtime: ReportsReconciliationRunt
         executor, now: () => now, statementTimeoutMs: runtime.statementTimeoutMs ?? REPORTS_RECONCILIATION_STATEMENT_TIMEOUT_MS,
         ...(runtime.metricLookup ? { metricLookup: runtime.metricLookup } : {}),
       });
+      if (check.requiresBlock === true && result.reconciliation.length === 0) throw Object.assign(new Error('O relatório veio sem o bloco de conferência.'), { code: 'REPORTS_RECONCILIATION_BLOCK_MISSING' });
       report.checked += 1;
       const lines = compare(check, variant, result, raw);
       if (lines.length === 0) return;

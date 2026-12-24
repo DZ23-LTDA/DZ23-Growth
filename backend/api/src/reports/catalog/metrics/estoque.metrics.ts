@@ -58,10 +58,10 @@ export const INVENTORY_METRICS: readonly MetricDefinition[] = Object.freeze<Metr
     unit: 'centavos',
     basis: 'posicao',
     origin: { tables: ['inventory_stock_movements'], columns: ['inventory_stock_movements.value_cents', 'inventory_stock_movements.quantity'] },
-    formula: 'Valor do estoque da linha ÷ quantidade da linha, em reais com 4 casas (texto), arredondado por NBR 5891 (meio-par). Só exibição: nunca entra em soma nem em conta.',
+    formula: 'Valor do estoque da linha ÷ quantidade da linha, em reais, com 2 a 4 casas (texto), arredondado por NBR 5891 (meio-par). Só exibição: nunca entra em soma nem em conta.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
-      'Só exibição (de 2 a 4 casas); o custo que vale nas contas é o valor do razão.',
+      'Só exibição, em reais (de 2 a 4 casas); o custo que vale nas contas é o valor do razão, em centavos.',
       'Quantidade zero ou negativa: sem custo médio (vazio).',
       'Só para quem vê custo; para os demais sai vazio.',
       BLIND,

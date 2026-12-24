@@ -35,7 +35,7 @@ describe('FIX-L1: período longo só para as listas paginadas no banco', () => {
     const now = new Date('2026-12-21T15:00:00.000Z');
     const reader: Pick<OperationalListsReader, 'tasks'> = { tasks: async () => ({ total: 1, items: [{ id: 't1', title: 'Antiga SINTETICO', owner: 'Ana', priority: 'Alta', status: 'Pendente', dueAt: '2017-01-02' }] }) };
     const summaryReader: Pick<OperationalSummaryReader, 'tasks'> = { tasks: async () => [{ id: 't1', status: 'Pendente', priority: 'Alta', dueAt: '2017-01-02' }] };
-    const reports = createOperationalLists({ reader: reader as OperationalListsReader, summaryReader: summaryReader as OperationalSummaryReader }) as unknown as AnyLibraryReport[];
+    const reports = createOperationalLists({ reader: reader as OperationalListsReader, summaryReader: summaryReader as OperationalSummaryReader, rawReader: async () => ({ operacional_tarefas_total: 1, operacional_tarefas_abertas: 1, operacional_tarefas_concluidas: 0, operacional_tarefas_atrasadas: 1, operacional_tarefas_alta_prioridade: 1 }) }) as unknown as AnyLibraryReport[];
     const service = new ReportExportService({
       backend: new InMemoryReportExportBackend(), clock: () => now, reports,
       storage: { putObject: async () => undefined, deleteObject: async () => undefined, createSignedDownloadUrl: async () => 'https://armazenamento.sintetico.test/' },

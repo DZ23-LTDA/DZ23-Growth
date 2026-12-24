@@ -118,9 +118,9 @@ export async function closePeople(people: Person[], testInfo: TestInfo, company:
     expect.soft(refusals, `resposta 4xx/5xx não esperada para ${person.key}`).toEqual([]);
     const noise = person.consoleErrors.filter((line) => !(allowed.length > 0 && /Failed to load resource/u.test(line)));
     expect.soft(noise, `erro no console de ${person.key}`).toEqual([]);
-    expect(person.screenErrors, `tela de erro para ${person.key}`).toEqual([]);
-    expect(person.blocked, `pedido para fora da máquina (${person.key})`).toEqual([]);
-    expect(person.card.findings, `dado de cartão em resposta da API (${person.key})`).toEqual([]);
+    expect.soft(person.screenErrors, `tela de erro para ${person.key}`).toEqual([]);
+    expect.soft(person.blocked, `pedido para fora da máquina (${person.key})`).toEqual([]);
+    expect.soft(person.card.findings, `dado de cartão em resposta da API (${person.key})`).toEqual([]);
   }
   // Traço e vídeo só ficam quando algo reprova (recusa e console de cada pessoa são conferidos até o fim, sem parar na primeira).
   if (testInfo.errors.length === 0) for (const discard of recordings) await discard();

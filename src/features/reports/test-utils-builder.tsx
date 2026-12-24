@@ -151,7 +151,7 @@ export const DATASET_VENDAS_ITENS: DatasetSummary = {
     { key: "dia", label: "Dia da emissão", kind: "data" },
   ],
   measures: [
-    { key: "faturamento_liquido", label: "Faturamento líquido", kind: "centavos", metricKey: "faturamento" },
+    { key: "faturamento_liquido", label: "Faturamento após descontos", kind: "centavos", metricKey: "vendas_itens_faturamento" },
     { key: "vendas_quantidade", label: "Quantidade de vendas", kind: "inteiro", metricKey: "vendas_quantidade" },
   ],
   filters: [
@@ -190,19 +190,19 @@ export function savedView(overrides: Partial<SavedView> = {}): SavedView {
   };
 }
 
-/** O relatório do construtor: Produto × Faturamento líquido. P1 R$ 420,00 + P2 R$ 200,00 = total R$ 620,00 (o servidor soma; a tela só formata). */
+/** O relatório do construtor: Produto × Faturamento após descontos. P1 R$ 420,00 + P2 R$ 200,00 = total R$ 620,00 (o servidor soma; a tela só formata). */
 export function builderResult(overrides: Partial<ReportResult> = {}): ReportResult {
   return sinteticoResult({
     reportKey: "personalizado", title: "Vendas por produto SINTETICO",
     columns: [
       { key: "produto", label: "Produto", kind: "texto" },
-      { key: "faturamento_liquido", label: "Faturamento líquido", kind: "centavos", metricKey: "faturamento" },
+      { key: "faturamento_liquido", label: "Faturamento após descontos", kind: "centavos", metricKey: "vendas_itens_faturamento" },
     ],
     rows: [{ produto: "P1 SINTETICO", faturamento_liquido: 42000 }, { produto: "P2 SINTETICO", faturamento_liquido: 20000 }],
     page: { page: 1, pageSize: 50, total: 2 },
     totals: { faturamento_liquido: 62000 },
-    reconciliation: [{ label: "Soma das linhas × total do conjunto (Faturamento líquido)", reportCents: 62000, sourceCents: 62000, differenceCents: 0, source: "Mesma consulta do conjunto sem agrupar" }],
-    metrics: ["faturamento"], metricBases: { faturamento: "emissao" }, limitations: [],
+    reconciliation: [{ label: "Soma das linhas × total do conjunto (Faturamento após descontos)", reportCents: 62000, sourceCents: 62000, differenceCents: 0, source: "Mesma consulta do conjunto sem agrupar" }],
+    metrics: ["vendas_itens_faturamento"], metricBases: { vendas_itens_faturamento: "emissao" }, limitations: [],
     ...overrides,
   });
 }

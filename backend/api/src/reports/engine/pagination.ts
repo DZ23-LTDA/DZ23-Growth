@@ -15,7 +15,7 @@ export const DEFAULT_REPORT_PAGE_SIZE = 50;
 /** Teto da página pedida (100.000 páginas): número maior que isso é engano, não consulta. */
 const MAX_PAGE = 100_000;
 
-export interface PageRequest { page: number; pageSize: number }
+export interface PageRequest { page: number; pageSize: number; cursor?: readonly string[] | undefined }
 
 function positiveInteger(value: unknown, fallback: number): number | null {
   if (value === undefined) return fallback;
@@ -36,8 +36,9 @@ export function parsePageRequest(raw: { page?: unknown; pageSize?: unknown }, ma
   return { page, pageSize };
 }
 
-/** Janela do SQL (`LIMIT`/`OFFSET`) da página. */
-export function pageWindow(request: PageRequest): { limit: number; offset: number } {
+/** Janela do SQL (`LIMIT`/`OFFSET`) da página; com cursor (`cursor.ts`) a posição é a chave da última linha, sem `OFFSET`. */
+export function pageWindow(request: PageRequest): { limit: number; offset: number; after?: readonly string[] } {
+  if (request.cursor !== undefined) return { limit: request.pageSize, offset: 0, after: request.cursor };
   return { limit: request.pageSize, offset: (request.page - 1) * request.pageSize };
 }
 

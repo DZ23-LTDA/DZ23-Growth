@@ -122,6 +122,29 @@ describe("SavedViews — abrir uma visão (sempre com o acesso de quem abre)", (
     expect(screen.queryByRole("status", { name: "Visão compartilhada" })).toBeNull();
   });
 
+  it("F6-FECHO-REQ: a lista da visão avança pela última linha vista (cursor) e volta; cursor vencido leva de volta à primeira página", async () => {
+    let stale = false;
+    serve({ "GET /api/reports/views/:id/run": ({ query }) => {
+      if (stale && query?.cursor) throw apiError(400, "REPORT_CURSOR_INVALID", "Esta continuação não vale mais SINTETICO.");
+      const page = Number(query?.page);
+      return { view: MINE, report: sinteticoResult({ page: { page, pageSize: 50, total: 120, nextCursor: page < 3 ? `cursor-${page}` : null } }) };
+    } });
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: `Abrir ${MINE.name}` }));
+    const last = () => callsTo("GET", `/api/reports/views/${MINE.id}/run`).at(-1)!.query;
+    await screen.findByText("Página 1 de 3");
+    expect(last()).toEqual({ page: "1", pageSize: "50" });
+    await user.click(screen.getByRole("button", { name: "Próxima página" }));
+    await screen.findByText("Página 2 de 3");
+    expect(last()).toEqual({ page: "2", pageSize: "50", cursor: "cursor-1" });
+    stale = true;
+    await user.click(screen.getByRole("button", { name: "Próxima página" }));
+    expect(await screen.findByText("Esta continuação não vale mais SINTETICO.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Voltar à primeira página" }));
+    expect(await screen.findByText("Página 1 de 3")).toBeInTheDocument();
+  });
+
   it("visão de relatório personalizado abre o relatório do servidor", async () => {
     serve({ "GET /api/reports/views/:id/run": () => ({ view: CUSTOM, report: builderResult() }) });
     open();

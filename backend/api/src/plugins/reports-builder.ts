@@ -111,8 +111,8 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 }
 
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
-const E400 = errorEnvelope(400, ['REPORT_REQUEST_INVALID', 'REPORT_DEFINITION_INVALID', 'REPORT_QUERY_INVALID', 'REPORT_PAGE_INVALID'],
-  'Pedido fora do formato, definição fora da lista fechada do conjunto, filtro ou página inválidos');
+const E400 = errorEnvelope(400, ['REPORT_REQUEST_INVALID', 'REPORT_DEFINITION_INVALID', 'REPORT_QUERY_INVALID', 'REPORT_PAGE_INVALID', 'REPORT_CURSOR_INVALID'],
+  'Pedido fora do formato, definição fora da lista fechada do conjunto, filtro, página ou cursor inválidos');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED', 'REPORT_DATASET_DENIED'],
   'O perfil não permite a ação em relatórios, o item é de outra pessoa ("só os seus"), o conjunto ou a medida não é do seu acesso, ou a empresa não é a da sessão');
@@ -367,7 +367,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
   });
 
   app.get('/api/reports/views/:id/run', {
-    schema: schema('Abre uma visão salva', 'Consulta: page, pageSize. Roda com o acesso de QUEM ABRE (compartilhar não empresta permissão). Devolve { view, report }.', read, true),
+    schema: schema('Abre uma visão salva', 'Consulta: page, pageSize, cursor (o page.nextCursor da página anterior, nas listas de detalhe). Roda com o acesso de QUEM ABRE (compartilhar não empresta permissão). Devolve { view, report }.', read, true),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
     const scope = await scopeOf(request);

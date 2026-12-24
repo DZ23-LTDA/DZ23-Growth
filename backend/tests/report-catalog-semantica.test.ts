@@ -109,3 +109,36 @@ describe('F6-C6: semântica do catálogo inteiro (GOAL §9)', () => {
     for (const metric of INDICATORS_METRICS) expect(metric.estimate).toBe(false);
   });
 });
+
+/** Tudo o que a tela mostra em "Sobre esta métrica". */
+const helpOf = (key: string): string => [byKey(key).formula, ...byKey(key).limitations].join(' ');
+
+describe('F6-FIX-CATALOGO (R-F6-84): a explicação diz o que o número é', () => {
+  it.each([
+    ['pmr_dias', /só contam as baixas em que houve dinheiro de fato.*devolução, retenção na nota e outras baixas sem dinheiro ficam fora/iu],
+    ['pmp_dias', /só contam as baixas em que houve dinheiro de fato.*devolução, retenção na nota e outras baixas sem dinheiro ficam fora/iu],
+    ['automations_configured', /conta só o cadastro: execuções, histórico de auditoria e recibos de evento ficam fora/iu],
+    ['estoque_quantidade_movimentada', /movimentos antigos, sem depósito, não somam: o saldo deles já entrou na abertura/iu],
+    ['vendas_itens_faturamento', /soma dos itens vendidos, sem frete e outros custos/iu],
+    ['vendas_itens_faturamento', /as devoluções não estão descontadas/iu],
+    ['operacional_faturas_periodo', /parcela cancelada e parcela renegociada também contam.*as parcelas antigas e as novas/iu],
+    ['operacional_produtos_ativos', /produtos, serviços e kits/iu],
+    ['estoque_custo_medio_exibido', /em reais, com 2 a 4 casas/iu],
+    ['movimentacoes_estoque_entradas', /estorno manual e estorno de produção contam em ajustes/iu],
+    ['movimentacoes_estoque_ajustes', /estorno manual e estorno de produção/iu],
+    ['estoque_valor_movimentado', /o construtor recusa a medida e o relatório da biblioteca não mostra o valor/iu],
+    ['dre_receita_bruta', /categoria que tem linha própria sai da linha do grupo/iu],
+    ['contratos_cobrancas_quantidade', /cobrança de contrato excluído não contam/iu],
+  ])('%s', (key, text) => {
+    expect(helpOf(key)).toMatch(text);
+  });
+
+  it('"Novos clientes" é o nome no catálogo, igual ao da tela e do CSV do Início', () => {
+    expect(byKey('contacts_created').label).toBe('Novos clientes');
+  });
+
+  it('o faturamento da venda continua com frete; o por item é outra métrica, sem frete, na mesma base', () => {
+    expect(byKey('faturamento').formula).toMatch(/com frete e outros custos/u);
+    expect([byKey('faturamento').basis, byKey('vendas_itens_faturamento').basis]).toEqual(['emissao', 'emissao']);
+  });
+});

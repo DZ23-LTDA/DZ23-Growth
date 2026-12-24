@@ -6,10 +6,12 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 
 import { businessDateOf, businessToday, zonedInstant } from '../shared/src/business-date.js';
 import { EXTRA_REPORT_TOTALS } from '../shared/src/report-totals.js';
+import { buildAccountingEvent } from '../api/src/accounting-events/index.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../api/src/finance/ledger/ledger.service.js';
 import { DrizzleFinanceSetupRepository, defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
+import { FINANCE_SYSTEM_CATEGORIES } from '../api/src/finance/setup/system-categories.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
 import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
 import { postgresReportReadExecutor, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
@@ -218,7 +220,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
   /** Os totais brutos de uma visão, como dz23_app, no período do cenário. */
   const raw = (scope: EstoqueScope, key: string, variant = 0, extra: { from?: string; to?: string; timeZone?: string } = {}): Promise<RawTotals> =>
     postgresReportReadExecutor(database).run({ ...scope, businessUnitIds: 'all', statementTimeoutMs: 30_000 }, ({ tx }) =>
-      checkOf(key).variants[variant]!.read(tx, { ...scope, timeZone: ZONE, today: TOMORROW, ...PERIOD, ...extra }));
+      checkOf(key).variants[variant]!.read(tx, { ...scope, timeZone: ZONE, today: TOMORROW, now: NOW.toISOString(), ...PERIOD, ...extra }));
   async function trail(scope: EstoqueScope): Promise<AuditRow[]> {
     await adminCompanyScope(admin, scope);
     return (await admin.query<AuditRow>(`SELECT action, record_id, summary, changes, actor_kind FROM public.audit_trail
@@ -358,6 +360,39 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     }
   }, 180_000);
 
+  it('R-F6-84 (b): devolução e retenção (baixa sem dinheiro) não entram no PMR nem no PMP, nem no relatório nem na conferência', async () => {
+    const [N] = (await createTenantWithCompanies(admin, 'f6h1n', 1)).scopes as [EstoqueScope];
+    await admin.query('UPDATE public.companies SET timezone = $2 WHERE id::text = $1', [N.companyId, ZONE]);
+    const setup = new DrizzleFinanceSetupRepository();
+    await inCompany(N, (tx) => provisionFinanceDefaults(tx, N));
+    ids[`centro${N.companyId}`] = (await inCompany(N, (tx) => setup.saveCostCenter(tx, N, { name: 'Centro SINTETICO' }, ACTOR.actorId))).id;
+    const bank = (await inCompany(N, (tx) => setup.saveBankAccount(tx, N, { name: 'Conta SINTETICO N', kind: 'corrente', openingDate: '2026-01-01', openingBalanceCents: 0 }, ACTOR.actorId))).id;
+    const person = await party(N);
+    const due = shift(TODAY, 60);
+    await title(N, { direction: 'receber', partyId: person, cents: 60_000, competence: shift(TODAY, -10), due, paidOn: TODAY, account: bank });
+    await title(N, { direction: 'pagar', partyId: person, cents: 30_000, competence: shift(TODAY, -15), due, paidOn: TODAY, account: bank });
+    for (const [direction, source] of [['receber', 'devolucao'], ['receber', 'retencao'], ['pagar', 'devolucao']] as const) {
+      const document = await inCompany(N, (tx) => finance.createDocument(tx, ACTOR, N, { direction, partyId: person, description: 'Título SINTETICO', competenceDate: TODAY, origin: 'manual', ownerId: ACTOR.actorId,
+        allocations: [{ categoryId: defaultCategoryId(N, direction === 'receber' ? 'servicos' : 'aluguel'), costCenterId: ids[`centro${N.companyId}`]!, amountCents: 60_000 }],
+        installments: [{ dueDate: due, amountCents: 60_000 }], idempotencyKey: `h1-titulo-${randomUUID()}` }));
+      await inCompany(N, (tx) => finance.recordNoCashSettlement(tx, ACTOR, N, {
+        id: randomUUID(), installmentId: document.installments[0]!.id, source, sourceRef: randomUUID(), amountCents: 60_000, paidOn: TODAY, categoryKey: FINANCE_SYSTEM_CATEGORIES.returns.key,
+        event: ({ settlement, document: row, entries }) => buildAccountingEvent(N, {
+          type: 'finance.settlement.created', occurredOn: settlement.paidOn, competence: settlement.paidOn.slice(0, 7),
+          source: { domain: 'finance', entity: 'fin_settlements', entityId: settlement.id, eventId: settlement.id }, direction: row.direction,
+          lines: entries.map((entry) => ({ role: 'desconto' as const, amountCents: entry.amountCents, basis: entry.basis, categoryId: entry.categoryId, costCenterId: entry.costCenterId, bankAccountId: null, ledgerEntryId: entry.id })),
+          refs: { documentId: row.id, installmentIds: [settlement.installmentId], settlementId: settlement.id, partyId: row.partyId, origin: source },
+          actor: { actorId: ACTOR.actorId, actorKind: 'system' }, auditAction: 'finance.settlement.create',
+        }),
+      }));
+    }
+    // Só o dinheiro: 60000 em 10 dias e 30000 em 15 dias. Com as baixas sem dinheiro (0 dias) daria 3 e 5.
+    expect(await raw(N, 'indicadores')).toMatchObject({ pmr_dias: 10, pmp_dias: 15 });
+    const report = await conference(N);
+    expect(report.failures).toEqual([]);
+    expect(report.divergences).toEqual([]);
+  }, 120_000);
+
   it('todo total do envelope de cada relatório é conferido ou tem o motivo escrito', async () => {
     const scope = reportScopeOf({ ...A, actorId: 'u-h1', access: OWNER, memberBusinessUnitIds: [], timeZone: ZONE, now: NOW });
     for (const report of CHECKED_REPORTS) {
@@ -485,6 +520,11 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
   it('defeito no relatório (não na base) também é pego: cada relatório com um total trocado é acusado', async () => {
     const wrong = CHECKED_REPORTS.map((report) => ({ ...report, async run(ctx, filters) {
       const result = await report.run(ctx, filters);
+      // O resumo não tem `totals`: o número trocado aparece no bloco dele.
+      if (checkOf(report.key).requiresBlock) {
+        const [line, ...others] = result.reconciliation;
+        return { ...result, reconciliation: [{ ...line!, reportCents: line!.reportCents + 1, differenceCents: line!.differenceCents + 1 }, ...others] };
+      }
       const first = checkOf(report.key).variants.find((variant) => variant.totals.every((total) => total.total in result.totals))!.totals[0]!.total;
       return { ...result, totals: { ...result.totals, [first]: (result.totals[first] ?? 0) + 1 } };
     } }) satisfies (typeof REPORTS_LIBRARY)[number]);
@@ -525,7 +565,7 @@ describeWithDatabase.each([SAO_PAULO, 'America/Rio_Branco'])('F6-H1: conferênci
     expect(await raw(B, 'vendas')).toMatchObject({ faturamentoCents: 7_777, vendas: 1, faturamentoPdvCents: 0 });
     // Contexto da B pedindo os números da A: o RLS devolve vazio.
     const crossed = await postgresReportReadExecutor(database).run({ ...B, businessUnitIds: 'all', statementTimeoutMs: 30_000 }, ({ tx }) =>
-      checkOf('vendas').variants[0]!.read(tx, { ...A, timeZone: ZONE, today: TOMORROW, ...PERIOD }));
+      checkOf('vendas').variants[0]!.read(tx, { ...A, timeZone: ZONE, today: TOMORROW, now: NOW.toISOString(), ...PERIOD }));
     expect(crossed).toMatchObject({ faturamentoCents: 0, faturamentoPdvCents: 0 });
   });
 

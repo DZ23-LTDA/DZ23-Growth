@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   missions: { missions: [], done: 0, total: 0 } as unknown,
 }));
 
+const exportCsv = vi.hoisted(() => vi.fn<(name: string, rows: Record<string, unknown>[]) => void>());
+vi.mock("@/lib/csv", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/csv")>()), exportCsv }));
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: { name: "Ana Souza", permissions: [] } }),
@@ -254,11 +256,30 @@ describe("DashboardPage", { timeout: 20_000 }, () => {
     renderPage();
 
     expect(await screen.findByRole("heading", { name: "Jornada comercial" })).toBeInTheDocument();
-    expect(screen.getByText("Novos contatos")).toBeInTheDocument();
+    // R-F6-84 (c): a conta é só de clientes; "contatos" prometia fornecedores também.
+    expect(screen.getByText("Novos clientes")).toBeInTheDocument();
+    expect(screen.queryByText("Novos contatos")).not.toBeInTheDocument();
     expect(screen.queryByText("Conversas iniciadas")).not.toBeInTheDocument();
     expect(screen.getByText("Aguardando resposta")).toBeInTheDocument();
     expect(screen.getByText("Tarefas para hoje")).toBeInTheDocument();
     expect(screen.getByText("agenda")).toBeInTheDocument();
+  });
+
+  it("o CSV do Início usa o mesmo nome da tela e leva o valor do servidor (R-F6-84 a, c)", async () => {
+    const value = summary();
+    value.metrics = [
+      { key: "contacts_created", value: 12, previousValue: 9, changePercent: 33.3, trend: "up", unit: "count", status: "available", source: "customers" },
+      { key: "automations_configured", value: 2, previousValue: null, changePercent: null, trend: "flat", unit: "count", status: "available", source: "automations" },
+    ] as typeof value.metrics;
+    state.result = value;
+    exportCsv.mockClear();
+    renderPage();
+
+    await screen.findByRole("heading", { name: "Jornada comercial" });
+    fireEvent.click(screen.getByRole("button", { name: /Exportar/u }));
+    expect(exportCsv).toHaveBeenCalledTimes(1);
+    const rows = exportCsv.mock.calls[0]![1].filter((row) => row.tipo === "indicador");
+    expect(rows.map((row) => [row.indicador, row.valor_atual])).toEqual([["Novos clientes", 12], ["Automações configuradas", 2]]);
   });
 
   it("states unavailable service data honestly instead of rendering zero", async () => {

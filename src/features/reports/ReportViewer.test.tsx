@@ -155,6 +155,91 @@ describe("ReportViewer — o relatório do servidor, só formatado", () => {
     expect(screen.getByRole("button", { name: "Página anterior" })).toBeDisabled();
   });
 
+  describe("F6-FECHO-REQ: avançar pela chave da última linha (cursor), sem mudar o que a pessoa vê", () => {
+    const paged = (total = 120) => runLibraryReport.mockImplementation(async (_key: string, query: { page: number }) => sinteticoResult({
+      page: { page: query.page, pageSize: 50, total, nextCursor: query.page < 3 ? `cursor-${query.page}` : null },
+    }));
+    const position = () => ({ page: lastQuery().page, cursor: lastQuery().cursor });
+    const next = () => screen.getByRole("button", { name: "Próxima página" });
+
+    it("avança com o cursor de cada página e volta pelo caminho; o texto continua 'Página X de N'", async () => {
+      paged();
+      renderWithProviders(<ReportViewer reportKey="tarefas" onBack={() => undefined} />);
+      const user = userEvent.setup();
+      expect(await screen.findByText("Página 1 de 3")).toBeInTheDocument();
+      expect(position()).toEqual({ page: 1, cursor: undefined });
+      await user.click(next());
+      expect(await screen.findByText("Página 2 de 3")).toBeInTheDocument();
+      expect(position()).toEqual({ page: 2, cursor: "cursor-1" });
+      await user.click(next());
+      expect(await screen.findByText("Página 3 de 3")).toBeInTheDocument();
+      expect(position()).toEqual({ page: 3, cursor: "cursor-2" });
+      expect(next()).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "Página anterior" }));
+      expect(await screen.findByText("Página 2 de 3")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Página anterior" }));
+      expect(await screen.findByText("Página 1 de 3")).toBeInTheDocument();
+    });
+
+    it("mudar o período ou a comparação esquece o cursor; ele não vai para a visão salva nem para a exportação", async () => {
+      paged();
+      exportLibraryReport.mockRejectedValue(new Error("SINTETICO"));
+      const onSaveView = vi.fn();
+      renderWithProviders(<ReportViewer reportKey="tarefas" onBack={() => undefined} onSaveView={onSaveView} />);
+      const user = userEvent.setup();
+      await screen.findByText("Página 1 de 3");
+      await user.click(next());
+      await screen.findByText("Página 2 de 3");
+      await user.click(screen.getByRole("button", { name: "Salvar visão" }));
+      expect(onSaveView.mock.calls[0]![0].query).not.toHaveProperty("cursor");
+      await user.selectOptions(screen.getByLabelText("Comparar com"), "periodo_anterior");
+      await waitFor(() => expect(lastQuery()).toMatchObject({ page: 1, comparison: "periodo_anterior" }));
+      expect(position()).toEqual({ page: 1, cursor: undefined });
+    });
+
+    it("a lista acabou pela chave: 'Próxima' desliga mesmo que o total diga que há mais (linha nova entrou antes)", async () => {
+      paged(170);
+      renderWithProviders(<ReportViewer reportKey="tarefas" onBack={() => undefined} />);
+      const user = userEvent.setup();
+      await screen.findByText("Página 1 de 4");
+      await user.click(next());
+      await screen.findByText("Página 2 de 4");
+      await user.click(next());
+      // O total diz 4 páginas, mas não há como avançar: o rodapé não promete a quarta.
+      expect(await screen.findByText("Página 3 de 3")).toBeInTheDocument();
+      expect(screen.queryByText("Página 3 de 4")).not.toBeInTheDocument();
+      expect(next()).toBeDisabled();
+    });
+
+    it("ainda há continuação mesmo com o total menor (linhas saíram no caminho): o rodapé conta a próxima página e o botão fica ligado", async () => {
+      paged(50);
+      renderWithProviders(<ReportViewer reportKey="tarefas" onBack={() => undefined} />);
+      const user = userEvent.setup();
+      expect(await screen.findByText("Página 1 de 2")).toBeInTheDocument();
+      expect(next()).toBeEnabled();
+      await user.click(next());
+      expect(await screen.findByText("Página 2 de 3")).toBeInTheDocument();
+      expect(next()).toBeEnabled();
+      await user.click(next());
+      expect(await screen.findByText("Página 3 de 3")).toBeInTheDocument();
+      expect(next()).toBeDisabled();
+    });
+
+    it("cursor que não vale mais (o dia virou com a tela aberta): mostra a mensagem do servidor e volta à primeira página", async () => {
+      runLibraryReport.mockImplementation(async (_key: string, query: { page: number; cursor?: string }) => {
+        if (query.cursor) throw new ApiError({ code: "validation", httpStatus: 400, message: "Esta continuação da lista não vale mais SINTETICO.", details: { serverCode: "REPORT_CURSOR_INVALID" } });
+        return sinteticoResult({ page: { page: query.page, pageSize: 50, total: 120, nextCursor: "cursor-1" } });
+      });
+      renderWithProviders(<ReportViewer reportKey="tarefas" onBack={() => undefined} />);
+      const user = userEvent.setup();
+      await screen.findByText("Página 1 de 3");
+      await user.click(next());
+      expect(await screen.findByText("Esta continuação da lista não vale mais SINTETICO.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Voltar à primeira página" }));
+      expect(await screen.findByText("Página 1 de 3")).toBeInTheDocument();
+    });
+  });
+
   it("sem linhas: diz como seguir, sem tabela vazia", async () => {
     runLibraryReport.mockResolvedValue(sinteticoResult({ rows: [], page: { page: 1, pageSize: 50, total: 0 }, totals: { vendas: 0, faturamentoCents: 0 } }));
     renderWithProviders(<ReportViewer reportKey="vendas" onBack={() => undefined} />);

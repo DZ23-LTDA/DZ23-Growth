@@ -12,6 +12,7 @@ import { useMetricCatalog, useReportResult } from "./hooks";
 import { PeriodPicker, WHOLE_MONTH_PRESETS, isPeriodValid, type PeriodValue } from "./PeriodPicker";
 import { ReportFilters, defaultFiltersFor, requiresWholeMonths } from "./ReportFilters";
 import { ReportResultBody } from "./ReportResultBody";
+import { isStaleCursor, useListTrail } from "./useListTrail";
 
 export { BLIND_COUNT_TEXT } from "./ReportResultBody";
 
@@ -43,22 +44,24 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
   // R-F6-13: DRE e fluxo mensal só aceitam meses inteiros, então abrem no mês anterior (nunca "mês atual até hoje").
   const [period, setPeriod] = useState<PeriodValue>(() => ({ preset: requiresWholeMonths(reportKey, defaultFiltersFor(reportKey)) ? "mes_anterior" : "mes_atual", from: "", to: "" }));
   const [comparison, setComparison] = useState<ComparisonMode>("nenhuma");
-  const [page, setPage] = useState(1);
+  const { page, cursor, toFirstPage, goTo } = useListTrail();
 
   const wholeMonths = requiresWholeMonths(reportKey, filters);
   const valid = isPeriodValid(period);
   const reportQuery = useMemo<ReportQuery>(() => ({ preset: period.preset, from: period.from, to: period.to, comparison, page, pageSize: PAGE_SIZE, filters }), [period, comparison, page, filters]);
-  const result = useReportResult(reportKey, reportQuery, valid);
+  // O cursor é só desta leitura: não vai para a exportação nem para a visão salva, que são da lista inteira.
+  const listQuery = useMemo<ReportQuery>(() => (cursor === undefined ? reportQuery : { ...reportQuery, cursor }), [reportQuery, cursor]);
+  const result = useReportResult(reportKey, listQuery, valid);
   const catalogQuery = useMetricCatalog();
   const catalog = useMemo(() => new Map((catalogQuery.data ?? []).map((metric) => [metric.key, metric] as const)), [catalogQuery.data]);
 
   const changeFilter = (name: string, value: string) => {
     const next = { ...filters, [name]: value };
     setFilters(next);
-    setPage(1);
+    toFirstPage();
     if (requiresWholeMonths(reportKey, next) && !WHOLE_MONTH_PRESETS.includes(period.preset)) setPeriod({ preset: "mes_anterior", from: "", to: "" });
   };
-  const changePeriod = (value: PeriodValue) => { setPeriod(value); setPage(1); };
+  const changePeriod = (value: PeriodValue) => { setPeriod(value); toFirstPage(); };
 
   const showingPrevious = result.isPlaceholderData;
   const exportReady = valid && result.data !== undefined && !showingPrevious;
@@ -72,6 +75,8 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
       body = <ScreenState kind="forbidden" headingLevel="h2" title="Sem acesso a este relatório" description={result.error instanceof ApiError ? result.error.message : undefined} />;
     } else if (status === 404) {
       body = <ScreenState kind="empty" headingLevel="h2" title="Relatório indisponível" description="Ele não está disponível para o seu perfil ou o módulo dele está desligado. Volte à biblioteca e escolha outro." />;
+    } else if (isStaleCursor(result.error)) {
+      body = <ScreenState kind="error" headingLevel="h2" title="A lista mudou desde a última página" description={loadErrorMessage(result.error)} action={{ label: "Voltar à primeira página", onClick: toFirstPage }} />;
     } else if (status === 400 || status === 422) {
       body = <p role="alert" className="rounded-lg border border-danger/50 bg-danger/10 p-3 text-sm text-foreground">{loadErrorMessage(result.error)}</p>;
     } else {
@@ -80,7 +85,7 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
   } else if (!result.data) {
     body = <ScreenState kind="loading" title="Carregando o relatório…" />;
   } else {
-    body = <ReportResultBody result={result.data} catalog={catalog} loading={showingPrevious || result.isFetching} onPage={setPage} />;
+    body = <ReportResultBody result={result.data} catalog={catalog} loading={showingPrevious || result.isFetching} onPage={(next) => goTo(next, showingPrevious ? null : (result.data?.page ?? null))} />;
   }
 
   return (
@@ -106,7 +111,7 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
         <div className="sm:col-span-2 lg:col-span-4"><PeriodPicker value={period} onChange={changePeriod} wholeMonths={wholeMonths} /></div>
         <div className="space-y-1">
           <Label htmlFor={comparisonId} className="text-xs text-muted-foreground">Comparar com</Label>
-          <select id={comparisonId} value={comparison} className={SELECT_CLASS} onChange={(event) => { setComparison(event.target.value as ComparisonMode); setPage(1); }}>
+          <select id={comparisonId} value={comparison} className={SELECT_CLASS} onChange={(event) => { setComparison(event.target.value as ComparisonMode); toFirstPage(); }}>
             {COMPARISON_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </div>

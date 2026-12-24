@@ -20,6 +20,8 @@ import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetS
  * Contagem cega (FIX-O11A; FIX-F6-W4): a soma dos movimentos é o saldo. Enquanto houver contagem cega ativa, quem não aprova
  * inventário não recebe os movimentos do produto em contagem (em QUALQUER depósito da empresa; depósito inteiro em contagem
  * esconde todos), como no extrato do estoque (`blindScopeOf`). A linha sai inteira: nem o total nem outra linha a deixam deduzir.
+ * O resultado sai marcado (`partial` + `blindCount`, R-F6-86) sempre que há contagem cega ativa na empresa, com qualquer filtro: o
+ * sinal não diz qual produto nem quantos.
  */
 
 const MOVEMENT_TYPES = Object.freeze([
@@ -31,11 +33,17 @@ const BASE_JOINS = sql`FROM public.inventory_stock_movements AS m
   LEFT JOIN public.inventory_locations AS l ON l.tenant_id = m.tenant_id AND l.company_id = m.company_id AND l.id = m.location_id
   LEFT JOIN public.catalog_items AS p ON p.tenant_id = m.tenant_id AND p.company_id = m.company_id AND p.id = m.product_id`;
 
-/** Sem os produtos em contagem cega ativa, para quem não aprova inventário; o dono e quem aprova veem tudo. */
-function blindCountCondition(scope: DatasetScope): SQL | null {
+/** Contagens cegas ativas da empresa (`c`), para quem não aprova inventário; o dono e quem aprova veem tudo (`null`). */
+function activeBlindCounts(scope: DatasetScope): SQL | null {
   if (decideAccess(scope.actorId, scope.access, { resource: 'inventory', action: 'approve' }).allowed) return null;
-  return sql`NOT EXISTS (SELECT 1 FROM public.inventory_counts AS c WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
-        AND c.blind AND c.status IN ('aberta', 'contando', 'em_revisao') AND (c.product_ids IS NULL OR m.product_id = ANY (c.product_ids)))`;
+  return sql`SELECT 1 FROM public.inventory_counts AS c WHERE c.tenant_id = ${scope.tenantId} AND c.company_id = ${scope.companyId}
+        AND c.blind AND c.status IN ('aberta', 'contando', 'em_revisao')`;
+}
+
+/** Tira os movimentos dos produtos em contagem cega ativa. */
+function blindCountCondition(scope: DatasetScope): SQL | null {
+  const counts = activeBlindCounts(scope);
+  return counts && sql`NOT EXISTS (${counts} AND (c.product_ids IS NULL OR m.product_id = ANY (c.product_ids)))`;
 }
 
 export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
@@ -65,7 +73,8 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
     {
       key: 'quantidade_movimentada', metricKey: 'estoque_quantidade_movimentada', label: 'Quantidade movimentada', kind: 'milesimos',
       // numeric(15,3) × 1000 é exato: milésimos inteiros com sinal (entrada +, saída −).
-      aggregate: { fn: 'sum', expr: sql`(m.quantity * 1000)::bigint` },
+      // R-F6-84 (d): o movimento de antes da F5 (sem depósito) já está no saldo de abertura; aparece na lista, mas não soma de novo.
+      aggregate: { fn: 'sum', expr: sql`CASE WHEN m.location_id IS NOT NULL THEN (m.quantity * 1000)::bigint ELSE 0 END` },
     },
     {
       key: 'valor_estoque', metricKey: 'estoque_valor_movimentado', label: 'Valor movimentado (custo)', kind: 'centavos',
@@ -83,7 +92,7 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
     },
   ]),
   limitations: Object.freeze<string[]>([
-    'Movimentos do razão pela data de negócio do registro no fuso da empresa; movimentos antigos (sem depósito) têm valor zero.',
+    'Movimentos do razão pela data de negócio do registro no fuso da empresa. Os movimentos antigos, sem depósito, aparecem com quantidade e valor zero: o saldo deles já entrou na abertura do estoque.',
     'Valor = custo do movimento pelo custo médio do razão; só aparece para quem vê custo.',
     'Quantidade com sinal: entrada soma, saída subtrai; a soma do período é a variação, não o saldo numa data.',
     'Cada variação sai numa linha com o nome do produto e da variação; o filtro por produto traz também as variações dele.',
@@ -91,4 +100,8 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
     'Durante uma contagem cega, os produtos em contagem ficam fora para quem não aprova inventário.',
   ]),
   partial: (scope) => visibleUnitIds(scope) !== 'all',
+  blindCount: (scope) => {
+    const counts = activeBlindCounts(scope);
+    return counts && sql`EXISTS (${counts})`;
+  },
 });

@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 
 import { retentionTermOf } from '../../privacy/retention/retention-policy.js';
-import { centsToDecimalString, dateToBrString, localInstant } from './cells.js';
+import { bpToPercentString, centsToDecimalString, dateToBrString, localInstant } from './cells.js';
 import { writeCsv } from './csv-writer.js';
 import { pdfInputOf, writePdf } from './pdf-writer.js';
 import { writeXlsx } from './xlsx-writer.js';
 import { restrictedNames } from '../restricted-names.js';
 
-import type { Period, ReconciliationLine } from '../types.js';
+import type { Period, ReconciliationLine, ReconciliationUnit } from '../types.js';
 import type { ExportColumn } from './cells.js';
 
 /**
@@ -108,7 +108,34 @@ export interface RenderedExport {
   rowCount: number;
 }
 
-const money = (cents: number) => `R$ ${centsToDecimalString(cents, ',')}`;
+/** O número da conferência com a unidade dele: quantidade nunca sai como dinheiro. */
+function conferenceValue(value: number, unit: ReconciliationUnit = 'centavos'): string {
+  if (unit === 'quantidade') return String(value);
+  return unit === 'pontos_base' ? `${bpToPercentString(value, ',')} %` : `R$ ${centsToDecimalString(value, ',')}`;
+}
+
+/** Aba "Conferência": um trio de colunas por unidade que aparece (só dinheiro = as três de sempre). */
+const CONFERENCE_UNITS: ReadonlyArray<{ unit: ReconciliationUnit; kind: ExportColumn['kind']; suffix: string; mark: string }> = Object.freeze([
+  { unit: 'centavos', kind: 'centavos', suffix: 'Cents', mark: 'R$' }, { unit: 'quantidade', kind: 'inteiro', suffix: 'Count', mark: 'quantidade' },
+  { unit: 'pontos_base', kind: 'pontos_base', suffix: 'Bp', mark: 'percentual' },
+]);
+function conferenceSheet(lines: readonly ReconciliationLine[]): { name: string; columns: ExportColumn[]; rows: Array<Record<string, unknown>> } {
+  const present = new Set(lines.map((line) => line.unit ?? 'centavos'));
+  const shown = CONFERENCE_UNITS.filter(({ unit }) => present.has(unit) || (present.size === 0 && unit === 'centavos'));
+  return {
+    name: 'Conferência',
+    columns: [{ key: 'label', label: 'Conferência', kind: 'texto' }, ...shown.flatMap(({ kind, suffix, mark }): ExportColumn[] => [
+      { key: `report${suffix}`, label: `Relatório (${mark})`, kind }, { key: `source${suffix}`, label: `Fonte (${mark})`, kind }, { key: `difference${suffix}`, label: `Diferença (${mark})`, kind },
+    ]), { key: 'source', label: 'Fonte conferida', kind: 'texto' }],
+    rows: lines.map((line) => ({
+      label: line.label, source: line.source,
+      ...Object.fromEntries(shown.flatMap(({ unit, suffix }) => {
+        const own = unit === (line.unit ?? 'centavos');
+        return [[`report${suffix}`, own ? line.reportCents : null], [`source${suffix}`, own ? line.sourceCents : null], [`difference${suffix}`, own ? line.differenceCents : null]];
+      })),
+    })),
+  };
+}
 
 function periodText(doc: ExportDocument): string {
   return `${dateToBrString(doc.period.from)} a ${dateToBrString(doc.period.to)}`;
@@ -121,8 +148,8 @@ function aboutLines(doc: ExportDocument): string[] {
     `Gerado em ${localInstant(doc.generatedAt, doc.timeZone)}; dados até ${localInstant(doc.dataAsOf, doc.timeZone)} (fuso da empresa: ${doc.timeZone}).`,
     ...(doc.partial ? ['Parcial pelo seu acesso: parte dos dados não aparece para o seu perfil.'] : []),
     ...(doc.restricted.length > 0 ? [`Sem acesso pelo seu perfil: ${restrictedNames(doc.restricted)}.`] : []),
-    ...doc.reconciliation.map((line) => `Conferência — ${line.label}: relatório ${money(line.reportCents)}; fonte ${money(line.sourceCents)}; `
-      + `diferença ${money(line.differenceCents)} (${line.source})${line.differenceCents === 0 ? '' : ' — DIVERGÊNCIA: avise o suporte'}.`),
+    ...doc.reconciliation.map((line) => `Conferência — ${line.label}: relatório ${conferenceValue(line.reportCents, line.unit)}; fonte ${conferenceValue(line.sourceCents, line.unit)}; `
+      + `diferença ${conferenceValue(line.differenceCents, line.unit)} (${line.source})${line.differenceCents === 0 ? '' : ' — DIVERGÊNCIA: avise o suporte'}.`),
     ...doc.limitations.map((text) => `Limitação: ${text}`),
   ];
 }
@@ -138,15 +165,7 @@ export async function renderReportExport(format: ReportExportFormat, doc: Export
   } else {
     body = writeXlsx([
       { name: 'Relatório', columns: doc.columns, rows: doc.rows },
-      {
-        name: 'Conferência',
-        columns: [
-          { key: 'label', label: 'Conferência', kind: 'texto' }, { key: 'reportCents', label: 'Relatório (R$)', kind: 'centavos' },
-          { key: 'sourceCents', label: 'Fonte (R$)', kind: 'centavos' }, { key: 'differenceCents', label: 'Diferença (R$)', kind: 'centavos' },
-          { key: 'source', label: 'Fonte conferida', kind: 'texto' },
-        ],
-        rows: doc.reconciliation.map((line) => ({ ...line })),
-      },
+      conferenceSheet(doc.reconciliation),
       { name: 'Sobre', columns: [{ key: 'item', label: 'Sobre este arquivo', kind: 'texto' }], rows: aboutLines(doc).map((item) => ({ item })) },
     ], { title: doc.title, generatedAt: doc.generatedAt });
   }

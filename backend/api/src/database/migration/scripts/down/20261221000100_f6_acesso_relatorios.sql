@@ -8,6 +8,7 @@
 -- personalizado, visão nem pedido de envio). Perfil próprio não muda. Simetria com o up (lição F5-J2C): o down só devolve
 -- [view] onde a linha ainda é EXATAMENTE a que o up gravou; uma concessão diferente faz o down parar antes de mudar.
 -- A função de provisionamento volta ao corpo idêntico ao da 20261213001300.
+-- Com a 20261222000300 aplicada recusa (DZ23_F6_ACESSO_RELATORIOS_DOWN_DEPENDENT_MIGRATION): ordem inversa (FIX-REV2).
 
 SET LOCAL lock_timeout = '5s';
 SET LOCAL client_min_messages = warning;
@@ -29,6 +30,16 @@ BEGIN
      OR pg_catalog.current_setting('dz23.f6_down_xid', true) IS DISTINCT FROM pg_catalog.txid_current_if_assigned()::text THEN
     RAISE EXCEPTION 'DZ23_F6_ACESSO_RELATORIOS_DOWN_NOT_IN_TRANSACTION'
       USING HINT = 'Rode numa transação explícita, no psql cada comando na sua linha: BEGIN;  depois  \i down/20261221000100_f6_acesso_relatorios.sql  depois  COMMIT;';
+  END IF;
+
+  -- FIX-REV2 (REV2-D1): ordem inversa. A 20261222000300 trocou a mesma função de provisionamento; desfazer esta antes dela
+  -- deixava as empresas já criadas e as novas com concessões diferentes. O ledger do motor diz se ela ainda está aplicada.
+  IF pg_catalog.to_regclass('public.schema_migrations') IS NOT NULL THEN
+    PERFORM 1 FROM public.schema_migrations WHERE filename = '20261222000300_fix_pend_89_atendente_agenda_os.sql';
+    IF FOUND THEN
+      RAISE EXCEPTION 'DZ23_F6_ACESSO_RELATORIOS_DOWN_DEPENDENT_MIGRATION:20261222000300_fix_pend_89_atendente_agenda_os.sql: o down parou sem mudar nada — a migração 20261222000300 ainda está aplicada e precisa ser desfeita antes desta.'
+        USING HINT = 'Desfaça antes a 20261222000300 (down/ e a linha em schema_migrations): os downs vão em ordem inversa.';
+    END IF;
   END IF;
 
   -- Concessão de reports num financeiro ou contador PRONTO que não é nem a que o up gravou nem a da F5: não veio desta

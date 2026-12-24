@@ -3,13 +3,14 @@ import { sql } from 'drizzle-orm';
 import { numericToQtyMilli } from '../../../../shared/src/quantity.js';
 import { postgresCompanyBlindCounts } from '../../inventory/counts/blind-counts.repository.js';
 import { uuidList } from '../../inventory/ledger/sql-lists.js';
-import { stableOrderBy } from '../engine/index.js';
+import { keysetAfter, keysetColumn, keysetOrderBy, keysetPage } from '../engine/index.js';
 import { postgresInventoryPositionReader } from './inventory-position.reader.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../database/connection/client.js';
 import type { BlindCount } from '../../inventory/counts/blind-counts.repository.js';
 import type { StockMovementKind } from '../../inventory/ledger/index.js';
+import type { KeysetKey, KeysetRow } from '../engine/index.js';
 import type { InventoryPositionReader } from './inventory-position.reader.js';
 
 /*
@@ -55,7 +56,7 @@ export interface StockMovementsSummary {
   valueCents: number;
 }
 
-export interface StockMovementFact {
+export interface StockMovementFact extends KeysetRow {
   id: string;
   productId: string;
   locationId: string | null;
@@ -71,7 +72,7 @@ export interface StockMovementFact {
 export interface StockMovementsReader extends Pick<InventoryPositionReader, 'locations' | 'labels' | 'ledgerValue' | 'companyValueAt'> {
   summary(tx: DatabaseTransaction, query: StockMovementsQuery): Promise<StockMovementsSummary>;
   /** Uma página, do mais recente para o mais antigo; empate de instante pelo id. */
-  page(tx: DatabaseTransaction, query: StockMovementsQuery, window: { limit: number; offset: number }): Promise<StockMovementFact[]>;
+  page(tx: DatabaseTransaction, query: StockMovementsQuery, window: { limit: number; offset: number; after?: readonly string[] }): Promise<StockMovementFact[]>;
   /** Contagens cegas ativas da empresa. Sem a porta, quem não aprova recebe tudo oculto (falha fechada, FIX-O12B). */
   blindCounts: ((tx: DatabaseTransaction, scope: Scope) => Promise<BlindCount[]>) | undefined;
 }
@@ -93,6 +94,11 @@ function legacyCondition(legacy: StockMovementsQuery['legacy']): SQL {
   if (legacy === 'todos') return sql`m.location_id IS NULL`;
   return sql`(m.location_id IS NULL AND (m.business_unit_id IS NULL OR m.business_unit_id = ANY(${uuidList(legacy.businessUnitIds)})))`;
 }
+
+/** Do mais recente para o mais antigo; empate de instante pelo id. */
+export const STOCK_MOVEMENTS_KEYS = [
+  { expression: sql`m.created_at`, direction: 'desc', kind: 'instante' }, { expression: sql`m.id`, direction: 'asc', kind: 'uuid' },
+] as const satisfies readonly KeysetKey[];
 
 function fromWhere(query: StockMovementsQuery): SQL {
   return sql`FROM public.inventory_stock_movements AS m
@@ -134,11 +140,12 @@ export const postgresStockMovementsReader: StockMovementsReader = Object.freeze<
     // O instante sai em milissegundos inteiros (para baixo): arredondar jogaria 23h59min59,9996s para o dia seguinte.
     const rows = rowsOf(await tx.execute(sql`
       SELECT m.id::text AS id, m.product_id::text AS product_id, m.location_id::text AS location_id, m.movement_type, m.quantity::text AS quantity,
-             m.value_cents::text AS value_cents, m.reason, FLOOR(EXTRACT(EPOCH FROM m.created_at) * 1000)::bigint::text AS created_ms
-        ${fromWhere(query)}
-       ORDER BY ${stableOrderBy([sql`m.created_at DESC`], sql`m.id`)}
-       LIMIT ${window.limit} OFFSET ${window.offset}`));
-    return rows.map((row) => ({
+             m.value_cents::text AS value_cents, m.reason, FLOOR(EXTRACT(EPOCH FROM m.created_at) * 1000)::bigint::text AS created_ms,
+             ${keysetColumn(STOCK_MOVEMENTS_KEYS)}
+        ${fromWhere(query)} AND ${keysetAfter(STOCK_MOVEMENTS_KEYS, window.after)}
+       ORDER BY ${keysetOrderBy(STOCK_MOVEMENTS_KEYS)}
+       LIMIT ${window.limit + 1} OFFSET ${window.offset}`));
+    return keysetPage(rows, window.limit, (row): StockMovementFact => ({
       id: String(row.id).toLowerCase(),
       productId: String(row.product_id).toLowerCase(),
       locationId: typeof row.location_id === 'string' ? row.location_id.toLowerCase() : null,
