@@ -9,6 +9,7 @@ import { TERMINAL_ERROR_CODES, TerminalService, postgresTerminalBackend, termina
 import { requirePosModule } from '../routes/pos/pos-module.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -203,7 +204,7 @@ export async function registerPosTerminalRoutes(app: FastifyInstance, dependenci
     };
   };
 
-  app.get('/api/pos/v2/terminals', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/pos/v2/terminals', { schema: { ...schemas.list, ...semFiltros() }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ items: await service.list(session.scope) }, request.id);
   });
@@ -224,7 +225,7 @@ export async function registerPosTerminalRoutes(app: FastifyInstance, dependenci
 
   // Correção O8 (P-D7-c): Configurações › Caixa. Ler: caixa: ver (o operador "só os seus" precisa do formato da etiqueta e de
   // saber se a venda offline está ligada); gravar: caixa: aprovar da empresa inteira ("só os seus" → 403 ACCESS_OWN_ONLY).
-  app.get('/api/pos/v2/settings', { schema: schemas.settings, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/pos/v2/settings', { schema: { ...schemas.settings, ...semFiltros() }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ settings: await settings.get(session.scope) }, request.id);
   });

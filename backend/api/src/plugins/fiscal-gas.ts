@@ -19,6 +19,7 @@ import { utilityPreviewNotWired } from '../fiscal/telecom/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { fiscalCreateOwnOnly, utilityPreviewView } from './fiscal-telecom.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessResource } from '../access-control/access.types.js';
@@ -180,12 +181,12 @@ export async function registerFiscalGasRoutes(app: FastifyInstance, dependencies
   };
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id.toLowerCase();
 
-  app.get('/api/fiscal/v2/gas/units', { schema: schemas.unitList, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/gas/units', { schema: { ...schemas.unitList, ...documentQuery(listQuery) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await units.list(session.scope, withoutUndefined(listQuery.parse(request.query ?? {}))), request.id);
   });
 
-  app.get('/api/fiscal/v2/gas/units/:id', { schema: schemas.unitGet, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/gas/units/:id', { schema: { ...schemas.unitGet, ...documentParams(idParams) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ unit: await units.get(session.scope, idOf(request)) }, request.id);
   });
@@ -198,7 +199,7 @@ export async function registerFiscalGasRoutes(app: FastifyInstance, dependencies
     return successResponse({ unit: result.unit, created: result.created }, request.id);
   });
 
-  app.get('/api/fiscal/v2/gas/units/:id/readings', { schema: schemas.readingList, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/gas/units/:id/readings', { schema: { ...schemas.readingList, ...semFiltros(), ...documentParams(idParams) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await readings.list(session.scope, idOf(request)), request.id);
   });

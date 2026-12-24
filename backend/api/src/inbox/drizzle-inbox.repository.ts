@@ -278,7 +278,7 @@ export class DrizzleInboxRepository implements InboxRepository {
             inboxTeams,
             and(eq(inboxTeams.id, inboxTeamMembers.teamId), scopeWhere(scope, inboxTeams)),
           )
-          .where(and(scopeWhere(scope, inboxTeamMembers), eq(inboxTeams.queueId, queueId)))
+          .where(and(scopeWhere(scope, inboxTeamMembers), eq(inboxTeams.queueId, queueId), eq(inboxTeams.active, true)))
       ).map(({ member, queueId: memberQueueId }) => ({
         ...member,
         queueId: memberQueueId,

@@ -7,6 +7,7 @@ import {
 } from '../purchases/purchase-http.js';
 import { postgresPurchaseReturnBackend } from '../purchases/returns/return.backend.js';
 import { PurchaseReturnService } from '../purchases/returns/return.service.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -89,7 +90,7 @@ export async function registerPurchaseReturnsRoutes(app: FastifyInstance, depend
   const read = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:read', sink);
   const write = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:write', sink);
 
-  app.get('/api/purchases/returns', { schema: schemas.list, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/returns', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     const result = await returns.list(await read(request), {
       ...(query.receiptId ? { receiptId: query.receiptId } : {}),
@@ -99,7 +100,7 @@ export async function registerPurchaseReturnsRoutes(app: FastifyInstance, depend
     return successResponse(result, request.id);
   });
 
-  app.get('/api/purchases/returns/:id', { schema: schemas.get, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/returns/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const id = idParams.parse(request.params ?? {}).id;
     return successResponse({ purchaseReturn: await returns.get(await read(request), id) }, request.id);
   });

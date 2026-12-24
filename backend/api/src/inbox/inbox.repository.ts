@@ -57,6 +57,7 @@ export interface InboxRepository {
     audit: InboxAuditEvent,
   ): Promise<InboxTeam | undefined>;
   deleteTeam(scope: InboxScope, id: string, audit: InboxAuditEvent): Promise<boolean>;
+  /** Só as pessoas das equipes ativas da fila: equipe desativada não atende. */
   listMembers(scope: InboxScope, queueId: string): Promise<InboxTeamMember[]>;
   saveMember(value: InboxTeamMember, audit: InboxAuditEvent): Promise<InboxTeamMember>;
   deleteMember(scope: InboxScope, id: string, audit: InboxAuditEvent): Promise<boolean>;

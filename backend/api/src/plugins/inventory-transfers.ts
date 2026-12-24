@@ -7,6 +7,7 @@ import { INVENTORY_LEDGER_ERROR_CODES, canViewInventoryCost, inventoryLedgerErro
 import { INVENTORY_TRANSFER_ERROR_CODES, InventoryTransferService, inventoryTransferErrorStatus, postgresTransferBackend } from '../inventory/transfers/index.js';
 import { blindPreviewLine, blindScopeFor, blindWriteGuard, withBlindShortage } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -198,7 +199,7 @@ export async function registerInventoryTransferRoutes(app: FastifyInstance, depe
   const blindOf = (request: FastifyRequest, session: Session) => backend.transaction(session.scope, async (tx) =>
     blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.ledgerRepository.allLocations(tx, session.scope)).map((location) => location.id)));
 
-  app.get('/api/inventory/v2/transfers', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/transfers', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const canCost = await costVisible(request, 'view');
@@ -209,7 +210,7 @@ export async function registerInventoryTransferRoutes(app: FastifyInstance, depe
     return successResponse({ items: result.items.map((transfer) => transferView(transfer, canCost)), page: query.page, pageSize: query.pageSize, total: result.total, costVisible: canCost }, request.id);
   });
 
-  app.get('/api/inventory/v2/transfers/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/transfers/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     const canCost = await costVisible(request, 'view');
@@ -229,7 +230,7 @@ export async function registerInventoryTransferRoutes(app: FastifyInstance, depe
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ transfer: transferView(result.transfer, canCost), replayed: result.replayed, costVisible: canCost }, request.id));
   });
 
-  app.get('/api/inventory/v2/transfers/:id/preview', { schema: schemas.preview, preValidation: accessFirst('create') }, async (request) => {
+  app.get('/api/inventory/v2/transfers/:id/preview', { schema: { ...schemas.preview, ...semFiltros(), ...documentParams(idParams) }, preValidation: accessFirst('create') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { id } = idParams.parse(request.params ?? {});
     const canCost = await costVisible(request, 'create');

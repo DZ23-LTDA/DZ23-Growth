@@ -45,6 +45,9 @@ import type { ConfigService } from '../config/config.service.js';
 import type { CompanyMembership, MemberManagementDecision, MembershipRole } from '../membership/index.js';
 import type { TenantContext } from '../tenant/index.js';
 import type { User } from '../users/index.js';
+import { workspaceRecordListQuerySchema, workspaceRecordWriteQuerySchema } from '../routes/workspace-records/workspace-records.schemas.js';
+import { documentQuery, semFiltros } from './openapi-request-body.js';
+
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -106,8 +109,8 @@ export async function registerPublicWorkspaceRecordRoutes(
     const detailPath = `${basePath}/:id`;
 
     if (resource === 'companies') {
-      app.get(basePath, async (request) => handleListCompanies(request, app));
-      app.get(`${detailPath}/settings`, async (request) => handleGetCompanySettings(request, app));
+      app.get(basePath, { schema: semFiltros() }, async (request) => handleListCompanies(request, app));
+      app.get(`${detailPath}/settings`, { schema: semFiltros() }, async (request) => handleGetCompanySettings(request, app));
       app.patch(
         `${detailPath}/settings`,
         { config: rateLimitConfig(config) },
@@ -115,7 +118,7 @@ export async function registerPublicWorkspaceRecordRoutes(
       );
       app.get(detailPath, async (request) => handleGetCompany(request, app));
     } else if (resource === 'users') {
-      app.get(basePath, async (request) => handleListUsers(request, app));
+      app.get(basePath, { schema: semFiltros() }, async (request) => handleListUsers(request, app));
       app.post(
         `${basePath}/invitations`,
         { config: rateLimitConfig(config) },
@@ -128,8 +131,8 @@ export async function registerPublicWorkspaceRecordRoutes(
         async (request) => handleUpdateUserMembership(request, app),
       );
     } else {
-      app.get(basePath, hasExplicitResourcePolicy(resource) ? unitScopedRouteOptions(app, 'GET', basePath) : {}, async (request) => handleListWorkspaceRecords(request, app, resource));
-      app.get(detailPath, hasExplicitResourcePolicy(resource) ? unitScopedRouteOptions(app, 'GET', detailPath) : {}, async (request) => handleGetWorkspaceRecord(request, app, resource));
+      app.get(basePath, { ...(hasExplicitResourcePolicy(resource) ? unitScopedRouteOptions(app, 'GET', basePath) : {}), schema: documentQuery(workspaceRecordListQuerySchema) }, async (request) => handleListWorkspaceRecords(request, app, resource));
+      app.get(detailPath, { ...(hasExplicitResourcePolicy(resource) ? unitScopedRouteOptions(app, 'GET', detailPath) : {}), schema: documentQuery(workspaceRecordWriteQuerySchema) }, async (request) => handleGetWorkspaceRecord(request, app, resource));
     }
 
     app.post(

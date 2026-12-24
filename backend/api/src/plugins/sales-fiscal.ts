@@ -45,6 +45,7 @@ import type { FiscalOriginLinkRepository, OriginFiscalServiceDependencies, Origi
 import type { TaxCalculationRepository } from '../fiscal/tax-engine/calculation.repository.js';
 import type { FiscalPreviewService } from '../fiscal/tax-engine/preview.service.js';
 import type { TaxClock } from '../fiscal/tax-rules/tax-rule.types.js';
+import { semFiltros } from './openapi-request-body.js';
 
 /**
  * F4-H1: emitir nota a partir da venda, do ciclo do contrato e da venda do PDV — um clique, com prévia.
@@ -306,7 +307,7 @@ export async function registerSalesFiscalRoutes(app: FastifyInstance, dependenci
       return reply.status(result.replayed ? 200 : 201).send(successResponse({ document: result.document }, request.id));
     });
 
-    app.get(route.base, { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+    app.get(route.base, { schema: { ...schemas.list, ...semFiltros() }, preValidation: accessFirst('view') }, async (request) => {
       const session = sessionOf(request, 'workspace:data:read');
       const origin = route.origin(request.params);
       return successResponse(await service.list(await contextOf(request, session, 'view'), origin), request.id);

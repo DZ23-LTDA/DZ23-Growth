@@ -12,6 +12,7 @@ import { cancelSaleInSalesDomain, createCommissionForSale } from '../routes/pos/
 import { requirePosModule } from '../routes/pos/pos-module.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -256,7 +257,7 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
   });
 
   app.get('/api/pos/v2/sales', {
-    schema: doc('Lista as vendas do PDV', 'Query shiftId?, limit (1–200), cursor. Ordem: mais recentes, depois id (estável). "Só os seus": só dos turnos que a pessoa abriu. Exige caixa: ver.', read, false),
+    schema: { ...doc('Lista as vendas do PDV', 'Query shiftId?, limit (1–200), cursor. Ordem: mais recentes, depois id (estável). "Só os seus": só dos turnos que a pessoa abriu. Exige caixa: ver.', read, false), ...documentQuery(listQuery) },
     preValidation: accessFirst('view'),
   }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
@@ -266,11 +267,11 @@ export async function registerPosV2SalesRoutes(app: FastifyInstance, dependencie
     }), request.id);
   });
 
-  app.get('/api/pos/v2/sales/:id', { schema: doc('Mostra uma venda do PDV', 'Exige caixa: ver. Venda de outro operador para quem vê só os seus → 404.', read), preValidation: accessFirst('view') },
+  app.get('/api/pos/v2/sales/:id', { schema: { ...doc('Mostra uma venda do PDV', 'Exige caixa: ver. Venda de outro operador para quem vê só os seus → 404.', read), ...documentParams(idParams) }, preValidation: accessFirst('view') },
     async (request) => successResponse({ sale: await service.get(contextOf(request, 'view'), idParams.parse(request.params ?? {}).id) }, request.id));
 
   app.get('/api/pos/v2/sales/:id/cancel-preview', {
-    schema: doc('Prévia do cancelamento da venda', 'Exige caixa: excluir. Dinheiro devolvido (turno atual do terminal), cobranças do cartão a desfazer e previewHash.', read),
+    schema: { ...doc('Prévia do cancelamento da venda', 'Exige caixa: excluir. Dinheiro devolvido (turno atual do terminal), cobranças do cartão a desfazer e previewHash.', read), ...semFiltros(), ...documentParams(idParams) },
     preValidation: accessFirst('delete'),
   }, async (request) => successResponse({ preview: await service.cancelPreview(contextOf(request, 'delete'), idParams.parse(request.params ?? {}).id) }, request.id));
 

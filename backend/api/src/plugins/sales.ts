@@ -21,10 +21,15 @@ import {
   listSalesDocumentsRouteSchema,
   quoteStatusRouteSchema,
   updateSalesDocumentRouteSchema,
+  listSalesDocumentsQuerySchema,
+  companyQuerySchema,
+  salesDocumentIdParamsSchema,
 } from '../routes/sales/sales.schemas.js';
 import { posQuotesOverSalesStore } from '../pos/pos-quotes.facade.js';
+import { shareScreenHandlers } from '../public-api/v1/screen-handlers.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
@@ -76,15 +81,16 @@ export async function registerSalesRoutes(app: FastifyInstance, dependencies: Sa
     ...(dependencies.today ? { today: dependencies.today } : {}),
   });
   const routeDependencies = { service, audit: dependencies.audit ?? auditSinkOf(app) };
+  shareScreenHandlers(app, { sales: routeDependencies });
   // F2-F2: app sem banco (testes, desenvolvimento): os orçamentos do PDV usam o MESMO armazenamento
   // desta API (o padrão do PDV é o Postgres, ligado em `registerPublicPosRoutes`).
   if (dependencies.store && dependencies.lookups && app.hasDecorator('posQuotes')) {
     app.posQuotes = posQuotesOverSalesStore<unknown>(dependencies.store, dependencies.lookups, dependencies.today);
   }
 
-  app.get('/api/sales/documents', { schema: listSalesDocumentsRouteSchema, preValidation: salesAccessFirst('view') },
+  app.get('/api/sales/documents', { schema: { ...listSalesDocumentsRouteSchema, ...documentQuery(listSalesDocumentsQuerySchema) }, preValidation: salesAccessFirst('view') },
     async (request) => handleListSalesDocuments(request, routeDependencies));
-  app.get('/api/sales/documents/:id', { schema: getSalesDocumentRouteSchema, preValidation: salesAccessFirst('view') },
+  app.get('/api/sales/documents/:id', { schema: { ...getSalesDocumentRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(salesDocumentIdParamsSchema) }, preValidation: salesAccessFirst('view') },
     async (request) => handleGetSalesDocument(request, routeDependencies));
   app.post('/api/sales/documents', { schema: createSalesDocumentRouteSchema, preValidation: salesAccessFirst('create') },
     async (request, reply) => handleCreateSalesDocument(request, reply, routeDependencies));

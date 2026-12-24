@@ -339,7 +339,7 @@ describe('R-F7-60: conta ou empresa fora de uso', () => {
     const before = repository.state.events.length;
     repository.situation = () => ({ company: 'suspended', account: 'active' });
     // `invalid_grant` faria o aplicativo jogar o token fora; este código diz para tentar depois.
-    for (let attempt = 0; attempt < 5; attempt += 1) expect(await failure(refresh(tokens.refresh_token!))).toMatchObject({ error: 'temporarily_unavailable', statusCode: 400, redirectTo: undefined });
+    for (let attempt = 0; attempt < 5; attempt += 1) expect(await failure(refresh(tokens.refresh_token!))).toMatchObject({ error: 'temporarily_unavailable', statusCode: 503, redirectTo: undefined });
     expect(repository.state.events.slice(before)).toMatchObject([{ action: 'renovacao_recusada', outcome: 'recusado', reasonCode: 'empresa_suspensa' }]);
     repository.situation = inUse;
     expect(await active(tokens)).toBe(true);

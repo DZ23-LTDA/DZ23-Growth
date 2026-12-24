@@ -45,7 +45,7 @@ import { salesCostVisible, salesDocumentForViewer } from '../sales/sales-cost-vi
 import { SalesService, postgresSalesLookups, postgresSalesStore, salesDocumentNotFound } from '../sales/sales.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
-import { documentBody } from './openapi-request-body.js';
+import { documentBody, documentQuery, semFiltros, documentParams } from './openapi-request-body.js';
 import { chargeVisibility } from './payments-charges.js';
 import { createSalesFiscalService } from './sales-fiscal.js';
 
@@ -202,9 +202,9 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
 
   const idOf = (request: FastifyRequest) => idParams.parse(request.params).id.toLowerCase();
 
-  app.get('/api/inbox/v2/conversations', { preValidation: guard(['inbox', 'view']), schema: docs('Conversas por página',
+  app.get('/api/inbox/v2/conversations', { preValidation: guard(['inbox', 'view']), schema: { ...docs('Conversas por página',
     'Da atividade mais nova para a mais antiga. Filtros: status, channel, queueId, priority, assignee (id, "me" ou "none"). limit até 100; nextCursor nulo na última página. Mensagem que chega durante a leitura não repete nem pula conversa. '
-    + 'firstResponseLate e resolutionLate são nulos quando a conversa não tem prazo.') }, async (request) => {
+    + 'firstResponseLate e resolutionLate são nulos quando a conversa não tem prazo.'), ...documentQuery(listQuery) } }, async (request) => {
     const { scope, actorId } = sessionOf(request, 'workspace:data:read');
     const { cursor, limit, assignee, ...query } = listQuery.parse(request.query ?? {});
     const filter: ConversationListFilter = { ...exact(query), ...(assignee ? { assigneeActorId: assignee === 'none' ? null : assignee === 'me' ? actorId : assignee } : {}) };
@@ -212,15 +212,15 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
     return successResponse(await services().conversations.page(scope, { filter, limit, ...(all ? {} : { ownerId: actorId }), ...(cursor ? { cursor } : {}) }), request.id);
   });
 
-  app.get('/api/inbox/v2/conversations/:id/panel', { preValidation: guard(['inbox', 'view']), schema: docs('Painel do cliente',
-    'Cadastro ligado (ou sugestões), oportunidades, vendas, cobranças, parcelas cobráveis e notas. Bloco sem acesso à fonte vem só { restricted: true }. actions traz, para cada botão permitido, a chave que vai em Idempotency-Key.') }, async (request) => {
+  app.get('/api/inbox/v2/conversations/:id/panel', { preValidation: guard(['inbox', 'view']), schema: { ...docs('Painel do cliente',
+    'Cadastro ligado (ou sugestões), oportunidades, vendas, cobranças, parcelas cobráveis e notas. Bloco sem acesso à fonte vem só { restricted: true }. actions traz, para cada botão permitido, a chave que vai em Idempotency-Key.'), ...semFiltros(), ...documentParams(idParams) } }, async (request) => {
     const id = idOf(request);
     const ctx = await contexts(request, 'view');
     return successResponse(await services().panel.panel(ctx, { charges: chargeVisibility(ctx.links.actorId, ctx.links.access), invoicesOwnOnly: ctx.fiscal.ownOnly }, id), request.id);
   });
 
-  app.get('/api/inbox/v2/conversations/:id/assignees', { preValidation: guard(['inbox', 'view']), schema: docs('Quem pode receber a conversa',
-    'Só id e nome de quem trabalha na empresa e pode atender esta conversa agora. Conversa de outra empresa → 404 igual ao da inexistente.') }, async (request) => {
+  app.get('/api/inbox/v2/conversations/:id/assignees', { preValidation: guard(['inbox', 'view']), schema: { ...docs('Quem pode receber a conversa',
+    'Só id e nome de quem trabalha na empresa e pode atender esta conversa agora. Conversa de outra empresa → 404 igual ao da inexistente.'), ...semFiltros(), ...documentParams(idParams) } }, async (request) => {
     const { scope, actorId } = sessionOf(request, 'workspace:data:read');
     const conversation = await app.inbox.findConversation(scope, idOf(request));
     const record = conversation.assigneeActorId ? { ownerId: conversation.assigneeActorId } : {};
@@ -230,8 +230,8 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
   });
 
   // Só lê: assinatura vencida não esconde a lista (a gravação, em PUT /api/inbox/members, continua exigindo).
-  app.get('/api/inbox/v2/attendants', { preValidation: guard(['settings', 'edit'], { license: false }), schema: docs('Pessoas que podem atender',
-    'Só id e nome de quem trabalha na empresa e pode ver e mexer nas conversas. É quem pode entrar numa fila (PUT /api/inbox/members).') }, async (request) =>
+  app.get('/api/inbox/v2/attendants', { preValidation: guard(['settings', 'edit'], { license: false }), schema: { ...docs('Pessoas que podem atender',
+    'Só id e nome de quem trabalha na empresa e pode ver e mexer nas conversas. É quem pode entrar numa fila (PUT /api/inbox/members).'), ...semFiltros() } }, async (request) =>
     successResponse(await app.inbox.listAttendants(sessionOf(request, 'workspace:data:write').scope), request.id));
 
   for (const [path, summary] of [['confirm', 'Confirma o cadastro sugerido'], ['link', 'Liga o contato a um cadastro']] as const) {
@@ -288,7 +288,7 @@ export async function registerInboxLinksRoutes(app: FastifyInstance, dependencie
   });
 
   const queueNotFound = () => new InboxError('INBOX_QUEUE_NOT_FOUND', 'Fila não encontrada.', 404);
-  app.get('/api/inbox/queues/:id/response-time', { preValidation: guard(['inbox', 'view']), schema: docs('Tempo de primeira resposta da fila', 'Minutos de atendimento, no fuso da empresa. minutes nulo = a fila não tem prazo.') }, async (request) => {
+  app.get('/api/inbox/queues/:id/response-time', { preValidation: guard(['inbox', 'view']), schema: { ...docs('Tempo de primeira resposta da fila', 'Minutos de atendimento, no fuso da empresa. minutes nulo = a fila não tem prazo.'), ...semFiltros(), ...documentParams(idParams) } }, async (request) => {
     const found = await services().conversations.responseTime(sessionOf(request, 'workspace:data:read').scope, idOf(request));
     if (!found) throw queueNotFound();
     return successResponse(found, request.id);

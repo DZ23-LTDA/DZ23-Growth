@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { agentExecutionService, type AgentToolOperation } from "@/services/agent-execution.service";
@@ -74,6 +74,19 @@ describe("SofiaApprovalsPage", () => {
     expect(screen.getByText("Situação não informada")).toBeInTheDocument();
     expect(screen.getByText("A ação não foi concluída. Confira os dados e tente de novo.")).toBeInTheDocument();
     expect(container).not.toHaveTextContent(/send_text|ferramenta\.nova|CODIGO_NOVO|situacao_nova|8a1f0000|33333333/u);
+  });
+
+  it("F7-C5: mostra a prévia e aprova com o resumo dela; na recusa, busca a prévia nova", async () => {
+    const previewed: AgentToolOperation = { ...pending, previewHash: "a".repeat(64), preview: { resumo: "Criar um orçamento para SINTETICO Ana", valorCents: 9980, destinatario: "SINTETICO Ana", efeitos: ["2 x Bolo: R$ 99,80"], reversivel: true } };
+    vi.mocked(agentExecutionService.operations).mockReset().mockResolvedValue([previewed]);
+    vi.mocked(agentExecutionService.operationAction).mockRejectedValue(new Error("ACTION_PREVIEW_STALE"));
+    renderPage();
+    expect(await screen.findByText("Criar um orçamento para SINTETICO Ana")).toBeInTheDocument();
+    expect(screen.getByText("2 x Bolo: R$ 99,80")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Revisar e aprovar" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Aprovar e executar" }));
+    await waitFor(() => expect(agentExecutionService.operationAction).toHaveBeenCalledWith(previewed.id, "approve", "a".repeat(64)));
+    await waitFor(() => expect(vi.mocked(agentExecutionService.operations).mock.calls.length).toBeGreaterThan(1));
   });
 
   it("fails closed when the approval feed cannot be loaded", async () => {

@@ -102,7 +102,7 @@ export const catalogListQuerySchema = z.object({
       return z.NEVER;
     }
     return types as Array<(typeof CATALOG_ITEM_TYPES)[number]>;
-  }),
+  }).describe('Um ou mais tipos separados por vírgula: produto, servico, kit.'),
   q: z.string().max(200).optional(),
   // F2-FIX14: código exato (SKU sem caixa ou GTIN) do item ou da variação.
   code: z.string().max(200).optional(),

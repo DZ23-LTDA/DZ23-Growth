@@ -111,6 +111,35 @@ export class RedisService {
     return Number(result) === 1 ? token : undefined;
   }
 
+  /**
+   * F7-C2 (R-F7-45): janelas fixas de uso, compartilhadas por todos os processos. Tudo ou nada: se uma das janelas já está cheia, nenhuma é
+   * gasta. `cost` 0 só consulta. A janela começa na primeira chamada e a chave some sozinha no fim dela.
+   */
+  async consumeWindows(windows: ReadonlyArray<{ key: string; limit: number }>, windowMs: number, cost: 0 | 1): Promise<{ blocked: number | null; windows: Array<{ used: number; resetMs: number }> }> {
+    if (!this.client.eval || windows.length === 0 || windowMs < 1) throw new Error('Redis usage windows are unavailable.');
+    if (this.state !== 'connected' || this.client.isReady === false) await this.connect();
+    const result = await this.withTimeout(this.client.eval(
+      `local cost, ttl, blocked = tonumber(ARGV[1]), tonumber(ARGV[2]), 0
+       for i = 1, #KEYS do
+         if blocked == 0 and tonumber(redis.call('GET', KEYS[i]) or '0') >= tonumber(ARGV[i + 2]) then blocked = i end
+       end
+       local out = { blocked }
+       for i = 1, #KEYS do
+         local used = tonumber(redis.call('GET', KEYS[i]) or '0')
+         if blocked == 0 and cost == 1 then used = redis.call('INCR', KEYS[i]) end
+         local left = redis.call('PTTL', KEYS[i])
+         if used > 0 and left < 0 then redis.call('PEXPIRE', KEYS[i], ttl); left = ttl end
+         out[#out + 1] = used
+         out[#out + 1] = math.max(left, 0)
+       end
+       return out`,
+      { keys: windows.map(({ key }) => key), arguments: [String(cost), String(windowMs), ...windows.map(({ limit }) => String(limit))] },
+    ), 'Redis usage window timed out.');
+    const numbers = Array.isArray(result) ? result.map(Number) : [];
+    if (numbers.length !== windows.length * 2 + 1 || numbers.some((value) => !Number.isFinite(value))) throw new Error('Redis usage window returned an unexpected answer.');
+    return { blocked: numbers[0] === 0 ? null : numbers[0]! - 1, windows: windows.map((_, index) => ({ used: numbers[index * 2 + 1]!, resetMs: numbers[index * 2 + 2]! })) };
+  }
+
   async releaseConcurrencyLease(key: string, token: string): Promise<void> {
     if (!this.client.eval) {
       throw new Error('Redis concurrency leases are unavailable.');

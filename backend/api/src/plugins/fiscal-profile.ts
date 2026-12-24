@@ -21,6 +21,7 @@ import {
 } from '../fiscal/profile/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -242,7 +243,7 @@ export async function registerFiscalProfileRoutes(app: FastifyInstance, dependen
   };
   const establishmentOf = (request: FastifyRequest) => establishmentParams.parse(request.params ?? {}).establishmentId;
 
-  app.get('/api/fiscal/profile/:establishmentId/regime', { schema: schemas.readRegime, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/profile/:establishmentId/regime', { schema: { ...schemas.readRegime, ...documentQuery(readQuery), ...documentParams(establishmentParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const establishmentId = establishmentOf(request);
     const query = readQuery.parse(request.query ?? {});
@@ -277,7 +278,7 @@ export async function registerFiscalProfileRoutes(app: FastifyInstance, dependen
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ profile: result.profile }, request.id));
   });
 
-  app.get('/api/fiscal/operation-rules', { schema: schemas.listRules, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/operation-rules', { schema: { ...schemas.listRules, ...documentQuery(rulesQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = rulesQuery.parse(request.query ?? {});
     return successResponse({ items: await service.listOperationRules(session.scope, query.on, query.knownAt) }, request.id);

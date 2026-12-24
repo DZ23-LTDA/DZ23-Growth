@@ -16,6 +16,7 @@ import {
 } from '../fiscal-focus/index.js';
 import { createTenantContext } from '../tenant/index.js';
 import { requireIntegrationScope } from './public-integration-connections.js';
+import { semFiltros, documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { AccessTarget } from '../access-control/access-policy.js';
 import type { ConfigService } from '../config/config.service.js';
@@ -161,7 +162,7 @@ export async function registerPublicFiscalFocusRoutes(
     },
   };
 
-  app.get('/api/fiscal/readiness', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
+  app.get('/api/fiscal/readiness', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), schema: { ...protectedSchema, ...semFiltros() } }, async (request) => {
     const scope = requireIntegrationScope(request, false);
     return successResponse(await service.readiness({ ...scope, requestId: request.id }), request.id);
   });
@@ -220,7 +221,7 @@ export async function registerPublicFiscalFocusRoutes(
     ), request.id);
   });
 
-  app.get('/api/fiscal/documents', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
+  app.get('/api/fiscal/documents', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), schema: { ...protectedSchema, ...documentQuery(listQuerySchema) } }, async (request) => {
     const scope = requireIntegrationScope(request, false);
     const query = listQuerySchema.parse(request.query);
     // FIX-O9 (item 9): `?legacy=true` → só as notas do sistema anterior (model_version 1), por cursor (`meta.nextCursor`).
@@ -244,13 +245,13 @@ export async function registerPublicFiscalFocusRoutes(
     throw legacyRefreshMoved('/api/fiscal/v2/documents');
   });
 
-  app.get('/api/fiscal/documents/:id', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request) => {
+  app.get('/api/fiscal/documents/:id', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), schema: { ...protectedSchema, ...documentParams(documentParamsSchema) } }, async (request) => {
     const scope = requireIntegrationScope(request, false);
     const { id } = documentParamsSchema.parse(request.params);
     return successResponse(await service.get({ ...scope, requestId: request.id }, id, await fiscalOwnership(request)), request.id);
   });
 
-  app.get('/api/fiscal/documents/:id/artifacts/:kind', protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), async (request, reply) => {
+  app.get('/api/fiscal/documents/:id/artifacts/:kind', { ...protectedRoute(moduleAccess, { resource: 'fiscal', action: 'view' }), schema: { ...protectedSchema, ...documentParams(artifactParamsSchema) } }, async (request, reply) => {
     const scope = requireIntegrationScope(request, false);
     const { id, kind } = artifactParamsSchema.parse(request.params);
     const artifact = await service.downloadArtifact({ ...scope, requestId: request.id }, id, kind, await fiscalOwnership(request));

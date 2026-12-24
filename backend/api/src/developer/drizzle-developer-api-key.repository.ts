@@ -1,8 +1,8 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNull, or } from 'drizzle-orm';
 
 import { developerApiKeyAuditEvents, developerApiKeys } from './developer-api-key.schema.js';
 
-import type { DatabaseService } from '../database/index.js';
+import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { DeveloperApiKeyRepository } from './developer-api-key.repository.js';
 import type { DeveloperApiKeyAuditEvent, DeveloperApiKeyRecord, DeveloperApiKeyScope } from './developer-api-key.types.js';
 
@@ -32,25 +32,46 @@ export class DrizzleDeveloperApiKeyRepository implements DeveloperApiKeyReposito
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
-  async create(record: DeveloperApiKeyRecord, audit: DeveloperApiKeyAuditEvent): Promise<DeveloperApiKeyRecord> {
+  async countActiveByCreator(scope: DeveloperApiKeyScope, createdBy: string, now: Date): Promise<number> {
+    const rows = await this.database.withTenantScope(scope, (tx) => tx.select({ total: count() }).from(developerApiKeys).where(and(
+      eq(developerApiKeys.tenantId, scope.tenantId),
+      eq(developerApiKeys.companyId, scope.companyId),
+      eq(developerApiKeys.createdBy, createdBy),
+      eq(developerApiKeys.active, true),
+      or(isNull(developerApiKeys.expiresAt), gt(developerApiKeys.expiresAt, now)),
+    )));
+    return Number(rows[0]?.total ?? 0);
+  }
+
+  async create(record: DeveloperApiKeyRecord, audit: DeveloperApiKeyAuditEvent, withCreate?: (transaction?: DatabaseTransaction) => Promise<void>): Promise<DeveloperApiKeyRecord> {
     return this.database.withTenantScope(record, async (tx) => {
       const rows = await tx.insert(developerApiKeys).values(toInsert(record)).returning();
       await tx.insert(developerApiKeyAuditEvents).values(toAuditInsert(audit));
       if (!rows[0]) throw new Error('DEVELOPER_API_KEY_WRITE_FAILED');
+      await withCreate?.(tx);
       return fromRow(rows[0]);
     });
   }
 
   async update(input: Parameters<DeveloperApiKeyRepository['update']>[0]): Promise<DeveloperApiKeyRecord | undefined> {
     return this.database.withTenantScope(input.scope, async (tx) => {
-      const rows = await tx.update(developerApiKeys).set(toUpdate(input.patch)).where(and(
+      const [locked] = await tx.select().from(developerApiKeys).where(and(
+        eq(developerApiKeys.id, input.id),
+        eq(developerApiKeys.tenantId, input.scope.tenantId),
+        eq(developerApiKeys.companyId, input.scope.companyId),
+      )).for('update');
+      if (!locked) return undefined;
+      const before = fromRow(locked);
+      const rows = await tx.update(developerApiKeys).set(toUpdate(input.patch(before))).where(and(
         eq(developerApiKeys.id, input.id),
         eq(developerApiKeys.tenantId, input.scope.tenantId),
         eq(developerApiKeys.companyId, input.scope.companyId),
       )).returning();
       if (!rows[0]) return undefined;
+      const after = fromRow(rows[0]);
       await tx.insert(developerApiKeyAuditEvents).values(toAuditInsert(input.audit));
-      return fromRow(rows[0]);
+      await input.withChange?.({ before, after }, tx);
+      return after;
     });
   }
 

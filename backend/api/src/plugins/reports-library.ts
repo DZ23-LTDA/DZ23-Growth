@@ -1,6 +1,8 @@
 import { decideAccess } from '../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage, requireAnyAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
+import { moduleMemoryOf } from '../public-api/v1/module-memory.js';
+import { shareScreenHandlers } from '../public-api/v1/screen-handlers.js';
 import { METRIC_CATALOG, ReportCatalogError } from '../reports/catalog/index.js';
 import {
   ReportEngineError, assertLibrary, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf, runReport,
@@ -40,7 +42,7 @@ export type ReportsLibraryPluginDependencies = {
   /** Fuso da empresa. Padrão: lido no Postgres (`companies.timezone`), antes da transação do relatório. */
   timeZoneOf?: ReportScopeDependencies['timeZoneOf'];
   /** Módulo ligado na empresa (e na licença). Padrão: `app.workspaceModuleAccess`. */
-  moduleEnabled?: (scope: { tenantId: string; companyId: string }, moduleId: string) => Promise<boolean>;
+  moduleEnabled?: (scope: { tenantId: string; companyId: string }, moduleId: string, request: FastifyRequest) => Promise<boolean>;
   /** Tempo-limite de cada execução (padrão 15 s). */
   statementTimeoutMs?: number;
   /** Catálogo de métricas. Padrão: `METRIC_CATALOG` (arquivo de junção). */
@@ -154,9 +156,11 @@ export async function registerReportsLibraryRoutes(app: FastifyInstance, depende
   const now = dependencies.now ?? (() => new Date());
   const executor = dependencies.executor ?? postgresReportReadExecutor(app.database);
   const timeZoneOf = dependencies.timeZoneOf ?? postgresCompanyTimeZone(app.database);
-  const moduleEnabled = dependencies.moduleEnabled ?? (async (scope: { tenantId: string; companyId: string }, moduleId: string) => {
+  const moduleEnabled = dependencies.moduleEnabled ?? (async (scope: { tenantId: string; companyId: string }, moduleId: string, request: FastifyRequest) => {
+    // R-F7-44: só a API v1 usa a memória de 15 s de módulo e plano.
+    const modules = request.delegated ? moduleMemoryOf(app) : app.workspaceModuleAccess;
     try {
-      await app.workspaceModuleAccess.assertEnabled(scope, moduleId, { requireExternalReadiness: false });
+      await modules.assertEnabled(scope, moduleId, { requireExternalReadiness: false });
       return true;
     } catch (error) {
       // Módulo desligado, fora da licença ou do plano (4xx): o relatório some. Falha do banco (5xx) sobe.
@@ -177,7 +181,7 @@ export async function registerReportsLibraryRoutes(app: FastifyInstance, depende
     const enabled: AnyLibraryReport[] = [];
     const modules = new Map<string, boolean>();
     for (const report of allowed) {
-      if (!modules.has(report.module)) modules.set(report.module, await moduleEnabled(scope, report.module));
+      if (!modules.has(report.module)) modules.set(report.module, await moduleEnabled(scope, report.module, request));
       if (modules.get(report.module) === true) enabled.push(report);
     }
     return enabled;
@@ -201,7 +205,7 @@ export async function registerReportsLibraryRoutes(app: FastifyInstance, depende
         if (decision.code === 'ACCESS_ACTION_DENIED') throw notFound();
         throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, VIEW_REPORTS));
       }
-      if (!(await moduleEnabled(session.scope, report.module))) throw notFound();
+      if (!(await moduleEnabled(session.scope, report.module, request))) throw notFound();
       decided.set(request, { report, access });
     },
     metrics: async (request: FastifyRequest) => {
@@ -210,13 +214,12 @@ export async function registerReportsLibraryRoutes(app: FastifyInstance, depende
     },
   };
 
-  app.get('/api/reports/library', { schema: schemas.list, preValidation: accessFirst.list }, async (request) => {
+  const list = async (request: FastifyRequest) => {
     const session = reportSessionOf(request);
     const items = (await openable(request, session.scope, await accessOf(request))).map((report) => ({ key: report.key, title: report.title, module: report.module }));
     return successResponse({ items }, request.id);
-  });
-
-  app.get('/api/reports/library/:key', { schema: schemas.run, preValidation: accessFirst.run }, async (request) => {
+  };
+  const run = async (request: FastifyRequest) => {
     const chosen = decided.get(request);
     if (!chosen) throw notFound();
     const scope = await buildReportScope(request, { now, timeZoneOf, accessOf: async () => chosen.access });
@@ -224,7 +227,10 @@ export async function registerReportsLibraryRoutes(app: FastifyInstance, depende
       executor, now, metricLookup, ...(dependencies.statementTimeoutMs === undefined ? {} : { statementTimeoutMs: dependencies.statementTimeoutMs }),
     });
     return successResponse({ report }, request.id);
-  });
+  };
+  app.get('/api/reports/library', { schema: schemas.list, preValidation: accessFirst.list }, list);
+  app.get('/api/reports/library/:key', { schema: schemas.run, preValidation: accessFirst.run }, run);
+  shareScreenHandlers(app, { reports: { guard: accessFirst.run, list, run, metricUnit: (key) => catalog.find((metric) => metric.key === key)?.unit } });
 
   app.get('/api/reports/metrics', { schema: schemas.metrics, preValidation: accessFirst.metrics }, async (request) => {
     const session = reportSessionOf(request);

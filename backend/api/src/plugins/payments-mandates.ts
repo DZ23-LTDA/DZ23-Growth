@@ -9,6 +9,7 @@ import { integrationPaymentConnections, NO_PAYMENT_CONNECTIONS } from '../paymen
 import { createPaymentProviderRouter } from '../payments/payment-router.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { semFiltros, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
@@ -248,7 +249,7 @@ export async function registerPaymentsMandatesRoutes(app: FastifyInstance, depen
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ mandate: result.mandate }, request.id));
   });
 
-  app.get('/api/sales/contracts/:id/pix-mandate', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/sales/contracts/:id/pix-mandate', { schema: { ...schemas.get, ...semFiltros(), ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const contractId = idOf(request, 'PIX_MANDATE_CONTRACT_NOT_FOUND');
     return successResponse({ mandate: await service.getForContract(await contextOf(request, session), session.scope, contractId) }, request.id);

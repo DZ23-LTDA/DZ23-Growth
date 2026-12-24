@@ -14,6 +14,7 @@ import {
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -132,7 +133,7 @@ export async function registerFiscalCarrierRoutes(app: FastifyInstance, dependen
     return { ...view, updatedByName: updatedBy ? nameOf({ actorId: updatedBy }) : null };
   };
 
-  app.get('/api/fiscal/v2/carrier-settings/:establishmentId', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/carrier-settings/:establishmentId', { schema: { ...schemas.get, ...documentParams(params) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { establishmentId } = params.parse(request.params ?? {});
     return successResponse({ settings: await withName(await service.view(session.scope, establishmentId)) }, request.id);

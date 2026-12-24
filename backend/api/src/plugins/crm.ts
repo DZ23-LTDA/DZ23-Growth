@@ -38,9 +38,13 @@ import {
   updatePipelineRouteSchema,
   updateStageRouteSchema,
   winOpportunityRouteSchema,
+  companyQuerySchema,
+  listOpportunitiesQuerySchema,
+  idParamsSchema,
 } from '../routes/crm/crm.schemas.js';
 import { NoopInventoryPort } from '../sales/noop-inventory.port.js';
 import { SalesService, postgresSalesLookups, postgresSalesStore } from '../sales/sales.service.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
@@ -111,7 +115,7 @@ export async function registerCrmRoutes(app: FastifyInstance, dependencies: CrmP
   });
   const routeDependencies = { service, audit: dependencies.audit ?? auditSinkOf(app) };
 
-  app.get('/api/crm/pipelines', { schema: listPipelinesRouteSchema, preValidation: crmAccessFirst('sales', 'view') },
+  app.get('/api/crm/pipelines', { schema: { ...listPipelinesRouteSchema, ...documentQuery(companyQuerySchema) }, preValidation: crmAccessFirst('sales', 'view') },
     async (request) => handleListPipelines(request, routeDependencies));
   app.post('/api/crm/pipelines', { schema: createPipelineRouteSchema, preValidation: crmAccessFirst('settings', 'edit') },
     async (request, reply) => handleCreatePipeline(request, reply, routeDependencies));
@@ -129,9 +133,9 @@ export async function registerCrmRoutes(app: FastifyInstance, dependencies: CrmP
   app.delete('/api/crm/stages/:id', { schema: deleteStageRouteSchema, preValidation: crmAccessFirst('settings', 'edit') },
     async (request) => handleDeleteStage(request, routeDependencies));
 
-  app.get('/api/crm/opportunities', { schema: listOpportunitiesRouteSchema, preValidation: crmAccessFirst('sales', 'view') },
+  app.get('/api/crm/opportunities', { schema: { ...listOpportunitiesRouteSchema, ...documentQuery(listOpportunitiesQuerySchema) }, preValidation: crmAccessFirst('sales', 'view') },
     async (request) => handleListOpportunities(request, routeDependencies));
-  app.get('/api/crm/opportunities/:id', { schema: getOpportunityRouteSchema, preValidation: crmAccessFirst('sales', 'view') },
+  app.get('/api/crm/opportunities/:id', { schema: { ...getOpportunityRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(idParamsSchema) }, preValidation: crmAccessFirst('sales', 'view') },
     async (request) => handleGetOpportunity(request, routeDependencies));
   app.post('/api/crm/opportunities', { schema: createOpportunityRouteSchema, preValidation: crmAccessFirst('sales', 'create') },
     async (request, reply) => handleCreateOpportunity(request, reply, routeDependencies));

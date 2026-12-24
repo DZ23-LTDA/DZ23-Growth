@@ -24,6 +24,7 @@ import { EmailIntegrationConsumer } from '../integration-connections/email-integ
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -255,7 +256,7 @@ export async function registerFiscalDeliveryRoutes(app: FastifyInstance, depende
   };
   const write = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 
-  app.get('/api/fiscal/v2/delivery-settings/:establishmentId', { schema: schemas.getSettings, preValidation: accessFirst('fiscal_setup', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/fiscal/v2/delivery-settings/:establishmentId', { schema: { ...schemas.getSettings, ...documentQuery(emptyQuery), ...documentParams(establishmentParams) }, preValidation: accessFirst('fiscal_setup', 'view', 'workspace:data:read') }, async (request) => {
     const { establishmentId } = establishmentParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
     return successResponse({ settings: await delivery.getSettings(await contextOf(request, 'workspace:data:read', 'view'), establishmentId) }, request.id);
@@ -278,7 +279,7 @@ export async function registerFiscalDeliveryRoutes(app: FastifyInstance, depende
     return successResponse(result, request.id);
   });
 
-  app.get('/api/fiscal/v2/documents/:id/deliveries', { schema: schemas.list, preValidation: accessFirst('fiscal', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/fiscal/v2/documents/:id/deliveries', { schema: { ...schemas.list, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst('fiscal', 'view', 'workspace:data:read') }, async (request) => {
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
     const deliveries = await delivery.listDeliveries(await contextOf(request, 'workspace:data:read', 'view'), id);
@@ -297,18 +298,18 @@ export async function registerFiscalDeliveryRoutes(app: FastifyInstance, depende
     return successResponse(result, request.id);
   });
 
-  app.get('/api/fiscal/v2/exports', { schema: schemas.listExports, preValidation: accessFirst('fiscal', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/fiscal/v2/exports', { schema: { ...schemas.listExports, ...documentQuery(listQuery) }, preValidation: accessFirst('fiscal', 'view', 'workspace:data:read') }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     return successResponse(await exporter.listExports(await contextOf(request, 'workspace:data:read', 'view'), query.limit === undefined ? {} : { limit: query.limit }), request.id);
   });
 
-  app.get('/api/fiscal/v2/exports/:id', { schema: schemas.getExport, preValidation: accessFirst('fiscal', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/fiscal/v2/exports/:id', { schema: { ...schemas.getExport, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst('fiscal', 'view', 'workspace:data:read') }, async (request) => {
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
     return successResponse(await exporter.getExport(await contextOf(request, 'workspace:data:read', 'view'), id), request.id);
   });
 
-  app.get('/api/fiscal/v2/exports/:id/download', { schema: schemas.downloadExport, preValidation: accessFirst('fiscal', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/fiscal/v2/exports/:id/download', { schema: { ...schemas.downloadExport, ...documentQuery(downloadQuery), ...documentParams(idParams) }, preValidation: accessFirst('fiscal', 'view', 'workspace:data:read') }, async (request) => {
     const { id } = idParams.parse(request.params ?? {});
     const query = downloadQuery.parse(request.query ?? {});
     return successResponse(await exporter.downloadUrl(await contextOf(request, 'workspace:data:read', 'view'), id, query.ttlSeconds === undefined ? {} : { ttlSeconds: query.ttlSeconds }), request.id);

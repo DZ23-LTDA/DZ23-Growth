@@ -52,9 +52,10 @@ describe('API foundation', () => {
     const body = response.json();
 
     expect(response.statusCode).toBe(200);
-    expect(response.headers['x-request-id']).toBe('incoming-request-id');
+    // R-F7-46: o id é sempre do servidor, nunca o que o cliente mandou.
+    expect(response.headers['x-request-id']).toMatch(/^[0-9a-f]{8}-[0-9a-f-]{27}$/u);
     expect(body.success).toBe(true);
-    expect(body.requestId).toBe('incoming-request-id');
+    expect(body.requestId).toBe(response.headers['x-request-id']);
     expect(body.timestamp).toEqual(expect.any(String));
     expect(body.data.status).toBe('ok');
 

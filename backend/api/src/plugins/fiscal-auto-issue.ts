@@ -19,6 +19,7 @@ import { StandingApprovalService } from '../fiscal/origins/standing-approval.ser
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -240,7 +241,7 @@ export async function registerFiscalAutoIssueRoutes(app: FastifyInstance, depend
   };
   const establishmentOf = (request: FastifyRequest) => establishmentParams.parse(request.params ?? {}).establishmentId.toLowerCase();
 
-  app.get('/api/fiscal/v2/auto-issue/pendings', { schema: schemas.pendings, preValidation: accessFirst('fiscal', 'view') }, async (request) => {
+  app.get('/api/fiscal/v2/auto-issue/pendings', { schema: { ...schemas.pendings, ...documentQuery(pendingsQuery) }, preValidation: accessFirst('fiscal', 'view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = pendingsQuery.parse(request.query ?? {});
     if (await ownOnlyFiscal(request, 'view')) return successResponse({ items: [], count: 0, restricted: true }, request.id);
@@ -261,7 +262,7 @@ export async function registerFiscalAutoIssueRoutes(app: FastifyInstance, depend
     return successResponse({ pending }, request.id);
   });
 
-  app.get('/api/fiscal/v2/auto-issue/:establishmentId', { schema: schemas.view, preValidation: accessFirst('fiscal_setup', 'view') }, async (request) => {
+  app.get('/api/fiscal/v2/auto-issue/:establishmentId', { schema: { ...schemas.view, ...documentParams(establishmentParams) }, preValidation: accessFirst('fiscal_setup', 'view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ settings: await withNames(await approvals.view(session.scope, establishmentOf(request))) }, request.id);
   });

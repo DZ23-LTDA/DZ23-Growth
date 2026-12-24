@@ -24,8 +24,9 @@ import {
   handleUpdateSalesperson,
   pricingAccessFirst,
 } from '../routes/pricing/pricing.handlers.js';
-import { pricingRouteSchemas } from '../routes/pricing/pricing.schemas.js';
+import { pricingRouteSchemas, activeQuerySchema, idParamsSchema, unitPriceQuerySchema } from '../routes/pricing/pricing.schemas.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -82,26 +83,26 @@ export async function registerPricingRoutes(app: FastifyInstance, dependencies: 
   const a = pricingAccessFirst;
   const d = routeDependencies;
 
-  app.get('/api/price-lists', { schema: s.listPriceLists, preValidation: a.readLists() }, async (request) => handleListPriceLists(request, d));
+  app.get('/api/price-lists', { schema: { ...s.listPriceLists, ...documentQuery(activeQuerySchema) }, preValidation: a.readLists() }, async (request) => handleListPriceLists(request, d));
   app.post('/api/price-lists', { schema: s.createPriceList, preValidation: a.writeLists() }, async (request, reply) => handleCreatePriceList(request, reply, d));
-  app.get('/api/price-lists/:id', { schema: s.getPriceList, preValidation: a.readLists() }, async (request) => handleGetPriceList(request, d));
+  app.get('/api/price-lists/:id', { schema: { ...s.getPriceList, ...documentParams(idParamsSchema) }, preValidation: a.readLists() }, async (request) => handleGetPriceList(request, d));
   app.patch('/api/price-lists/:id', { schema: s.updatePriceList, preValidation: a.writeLists() }, async (request) => handleUpdatePriceList(request, d));
   app.delete('/api/price-lists/:id', { schema: s.deletePriceList, preValidation: a.writeLists() }, async (request, reply) => handleDeletePriceList(request, reply, d));
   app.put('/api/price-lists/:id/items', { schema: s.replacePriceListItems, preValidation: a.writeLists() }, async (request) => handleReplacePriceListItems(request, d));
 
-  app.get('/api/salespeople', { schema: s.listSalespeople, preValidation: a.readLists() }, async (request) => handleListSalespeople(request, d));
+  app.get('/api/salespeople', { schema: { ...s.listSalespeople, ...documentQuery(activeQuerySchema) }, preValidation: a.readLists() }, async (request) => handleListSalespeople(request, d));
   app.post('/api/salespeople', { schema: s.createSalesperson, preValidation: a.writeLists() }, async (request, reply) => handleCreateSalesperson(request, reply, d));
-  app.get('/api/salespeople/:id', { schema: s.getSalesperson, preValidation: a.readLists() }, async (request) => handleGetSalesperson(request, d));
+  app.get('/api/salespeople/:id', { schema: { ...s.getSalesperson, ...documentParams(idParamsSchema) }, preValidation: a.readLists() }, async (request) => handleGetSalesperson(request, d));
   app.patch('/api/salespeople/:id', { schema: s.updateSalesperson, preValidation: a.writeLists() }, async (request) => handleUpdateSalesperson(request, d));
   app.delete('/api/salespeople/:id', { schema: s.deleteSalesperson, preValidation: a.writeLists() }, async (request, reply) => handleDeleteSalesperson(request, reply, d));
 
-  app.get('/api/commission-rules', { schema: s.listCommissionRules, preValidation: a.readRules() }, async (request) => handleListCommissionRules(request, d));
+  app.get('/api/commission-rules', { schema: { ...s.listCommissionRules, ...documentQuery(activeQuerySchema) }, preValidation: a.readRules() }, async (request) => handleListCommissionRules(request, d));
   app.post('/api/commission-rules', { schema: s.createCommissionRule, preValidation: a.writeRules() }, async (request, reply) => handleCreateCommissionRule(request, reply, d));
-  app.get('/api/commission-rules/:id', { schema: s.getCommissionRule, preValidation: a.readRules() }, async (request) => handleGetCommissionRule(request, d));
+  app.get('/api/commission-rules/:id', { schema: { ...s.getCommissionRule, ...documentParams(idParamsSchema) }, preValidation: a.readRules() }, async (request) => handleGetCommissionRule(request, d));
   app.patch('/api/commission-rules/:id', { schema: s.updateCommissionRule, preValidation: a.writeRules() }, async (request) => handleUpdateCommissionRule(request, d));
   app.delete('/api/commission-rules/:id', { schema: s.deleteCommissionRule, preValidation: a.writeRules() }, async (request, reply) => handleDeleteCommissionRule(request, reply, d));
 
-  app.get('/api/pricing/unit-price', { schema: s.unitPrice, preValidation: a.readLists() }, async (request) => handleUnitPrice(request, d));
-  app.get('/api/sales/settings', { schema: s.getSalesSettings, preValidation: a.settings('workspace:data:read') }, async (request) => handleGetSalesSettings(request, d));
+  app.get('/api/pricing/unit-price', { schema: { ...s.unitPrice, ...documentQuery(unitPriceQuerySchema) }, preValidation: a.readLists() }, async (request) => handleUnitPrice(request, d));
+  app.get('/api/sales/settings', { schema: { ...s.getSalesSettings, ...semFiltros() }, preValidation: a.settings('workspace:data:read') }, async (request) => handleGetSalesSettings(request, d));
   app.put('/api/sales/settings', { schema: s.updateSalesSettings, preValidation: a.settings('workspace:data:write') }, async (request) => handleUpdateSalesSettings(request, d));
 }

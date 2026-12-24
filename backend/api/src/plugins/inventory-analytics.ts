@@ -6,6 +6,7 @@ import { INVENTORY_ANALYTICS_ERROR_CODES, InventoryAnalyticsService, inventoryAn
 import { canViewInventoryCost } from '../inventory/ledger/index.js';
 import { postgresBlindCounts, seesBlindCounts } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AnalyticsBaseQuery, AnalyticsContext, InventoryAnalyticsBackend } from '../inventory/analytics/index.js';
@@ -143,18 +144,18 @@ export async function registerInventoryAnalyticsRoutes(app: FastifyInstance, dep
     return { scope: session.scope, canViewCost, hideBlindCounts, visible: (location) => unitAllowed(request, session, 'workspace:data:read', location.businessUnitId) };
   };
 
-  app.get('/api/inventory/v2/analytics/abc', { schema: schemas.abc, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/analytics/abc', { schema: { ...schemas.abc, ...documentQuery(abcQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const query = abcQuery.parse(request.query ?? {});
     const report = await service.abc(await contextOf(request), { ...baseOf(query), ...(query.basis ? { basis: query.basis } : {}) });
     return successResponse(report, request.id);
   });
 
-  app.get('/api/inventory/v2/analytics/turnover', { schema: schemas.turnover, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/analytics/turnover', { schema: { ...schemas.turnover, ...documentQuery(turnoverQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const query = turnoverQuery.parse(request.query ?? {});
     return successResponse(await service.turnover(await contextOf(request), baseOf(query)), request.id);
   });
 
-  app.get('/api/inventory/v2/analytics/replenishment', { schema: schemas.replenishment, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/analytics/replenishment', { schema: { ...schemas.replenishment, ...documentQuery(replenishmentQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const query = replenishmentQuery.parse(request.query ?? {});
     return successResponse(await service.replenishment(await contextOf(request), { ...baseOf(query), onlySuggested: query.onlySuggested === 'true' }), request.id);
   });

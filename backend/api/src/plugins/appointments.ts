@@ -15,6 +15,7 @@ import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-wr
 import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -220,7 +221,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance, dependenci
     };
   };
 
-  app.get('/api/appointments', { schema: schema('Agenda', 'Agendamentos que tocam o período [from, to) (até 62 dias), em ordem: início, profissional, id. "Só os seus" vê só a própria agenda.'), preValidation: gate('view') }, async (request) => {
+  app.get('/api/appointments', { schema: { ...schema('Agenda', 'Agendamentos que tocam o período [from, to) (até 62 dias), em ordem: início, profissional, id. "Só os seus" vê só a própria agenda.'), ...documentQuery(listQuery) }, preValidation: gate('view') }, async (request) => {
     const query = parse(listQuery, request.query);
     const status = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
     const appointments = await service.list(await contextOf(request, 'view'), {
@@ -236,19 +237,19 @@ export async function registerAppointmentRoutes(app: FastifyInstance, dependenci
     return successResponse(result, request.id);
   });
 
-  app.get('/api/appointments/availability', { schema: schema('Horários livres', 'Horários livres do profissional no dia (fuso do expediente; sem expediente, o dia inteiro no fuso da empresa). É sugestão: quem decide é o banco.'), preValidation: gate('view') }, async (request) => {
+  app.get('/api/appointments/availability', { schema: { ...schema('Horários livres', 'Horários livres do profissional no dia (fuso do expediente; sem expediente, o dia inteiro no fuso da empresa). É sugestão: quem decide é o banco.'), ...documentQuery(availabilityQuery) }, preValidation: gate('view') }, async (request) => {
     const query = parse(availabilityQuery, request.query);
     return successResponse({ availability: await service.availability(await contextOf(request, 'view'), query) }, request.id);
   });
 
   // Correção O8 (P-E6-a): a equipe da agenda com a permissão da AGENDA (antes a tela lia os técnicos da OS e o perfil só de
   // agenda recebia 403). Cadastro de trabalho: só id e nome, sem e-mail; unidades como na lista ("lista vazia = só sem unidade").
-  app.get('/api/appointments/professionals', { schema: schema('Equipe da agenda', 'Pessoas ativas da empresa para a agenda: { items: [{ id, name }] }, por nome e id. Sem e-mail. "Só os seus" também lê.'), preValidation: gate('view') }, async (request) => {
+  app.get('/api/appointments/professionals', { schema: { ...schema('Equipe da agenda', 'Pessoas ativas da empresa para a agenda: { items: [{ id, name }] }, por nome e id. Sem e-mail. "Só os seus" também lê.'), ...documentQuery(emptyQuery) }, preValidation: gate('view') }, async (request) => {
     parse(emptyQuery, request.query);
     return successResponse({ items: await service.professionals(await contextOf(request, 'view')) }, request.id);
   });
 
-  app.get('/api/appointments/:id', { schema: schema('Agendamento', 'Detalhe do agendamento.'), preValidation: gate('view') }, async (request) => {
+  app.get('/api/appointments/:id', { schema: { ...schema('Agendamento', 'Detalhe do agendamento.'), ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: gate('view') }, async (request) => {
     const { id } = parse(idParams, request.params);
     parse(emptyQuery, request.query);
     return successResponse({ appointment: await service.get(await contextOf(request, 'view'), id) }, request.id);
@@ -272,7 +273,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance, dependenci
     return successResponse(await service.linkOpportunity(await contextOf(request, 'edit'), id, body), request.id);
   });
 
-  app.get('/api/appointments/professionals/:memberId/working-hours', { schema: schema('Expediente do profissional', 'Intervalos por dia da semana (0 = domingo), minutos do dia no fuso do expediente.'), preValidation: gate('view') }, async (request) => {
+  app.get('/api/appointments/professionals/:memberId/working-hours', { schema: { ...schema('Expediente do profissional', 'Intervalos por dia da semana (0 = domingo), minutos do dia no fuso do expediente.'), ...documentQuery(emptyQuery), ...documentParams(memberParams) }, preValidation: gate('view') }, async (request) => {
     const { memberId } = parse(memberParams, request.params);
     parse(emptyQuery, request.query);
     return successResponse({ workingHours: await service.getWorkingHours(await contextOf(request, 'view'), memberId) }, request.id);
@@ -284,7 +285,7 @@ export async function registerAppointmentRoutes(app: FastifyInstance, dependenci
     return successResponse({ workingHours: await service.setWorkingHours(await contextOf(request, 'edit'), memberId, body) }, request.id);
   });
 
-  app.get('/api/appointments/professionals/:memberId/time-off', { schema: schema('Folgas do profissional', 'Folgas que tocam o período [from, to) (até 62 dias).'), preValidation: gate('view') }, async (request) => {
+  app.get('/api/appointments/professionals/:memberId/time-off', { schema: { ...schema('Folgas do profissional', 'Folgas que tocam o período [from, to) (até 62 dias).'), ...documentQuery(rangeQuery), ...documentParams(memberParams) }, preValidation: gate('view') }, async (request) => {
     const { memberId } = parse(memberParams, request.params);
     const query = parse(rangeQuery, request.query);
     return successResponse({ timeOff: await service.listTimeOff(await contextOf(request, 'view'), memberId, query) }, request.id);

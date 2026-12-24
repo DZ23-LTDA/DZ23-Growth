@@ -22,6 +22,7 @@ import {
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -249,14 +250,14 @@ export async function registerFiscalDceRoutes(app: FastifyInstance, dependencies
     return reply.status(201).send(successResponse({ declaration }, request.id));
   });
 
-  app.get('/api/fiscal/v2/dce/declarations', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/dce/declarations', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = Object.fromEntries(Object.entries(listQuery.parse(request.query ?? {})).filter(([, value]) => value !== undefined)) as DceListQuery;
     const result = await service.list(await contextOf(request, session, 'view'), query);
     return successResponse({ items: result.rows, total: result.total }, request.id);
   });
 
-  app.get('/api/fiscal/v2/dce/declarations/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/dce/declarations/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ declaration: await service.get(await contextOf(request, session, 'view'), idOf(request)) }, request.id);
   });

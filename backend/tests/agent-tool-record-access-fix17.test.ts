@@ -6,6 +6,7 @@ import { PRESET_PROFILES } from '../api/src/access-control/presets.js';
 import { AgentToolService, InMemoryAgentExecutionRepository, InMemoryAgentToolRepository } from '../api/src/agent-executions/index.js';
 import { createBuiltinAgentToolRegistry } from '../api/src/agent-executions/builtin-agent-tools.js';
 import { opportunitiesOverRows } from './helpers/agent-opportunities.js';
+import { sellerApprover } from './helpers/agent-tool-fixtures.js';
 import { AuditTrailService, InMemoryAuditTrailStore } from '../api/src/audit-trail/index.js';
 
 import type { EffectiveAccess, PresetProfileKey } from '../api/src/access-control/access.types.js';
@@ -100,7 +101,7 @@ describe('F1-FIX17 item 2: ferramenta de agente que toca registro decide com o r
     const { service, request, discountOf, ownDeal } = await setup();
     const pending = await request(ownDeal, 'vendedor-1', presetAccess('vendedor'));
     expect(pending.status).toBe('pending_approval');
-    await expect(service.approve(scope, pending.id, 'vendedor-3', 'approve-1', presetAccess('vendedor'))).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(service.approve(scope, pending.id, 'vendedor-3', 'approve-1', sellerApprover, { authKind: 'sessao', previewHash: pending.previewHash! })).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
     expect(await discountOf(ownDeal)).toBe(0);
     expect((await service.list(scope, { actorId: 'dono-1', access: presetAccess('dono') }))[0]?.status).toBe('pending_approval');
   });
@@ -115,7 +116,7 @@ describe('F1-FIX17 item 2: ferramenta de agente que toca registro decide com o r
   it('o dono aprova e o desconto é aplicado', async () => {
     const { service, request, discountOf, ownDeal } = await setup();
     const pending = await request(ownDeal, 'vendedor-1', presetAccess('vendedor'));
-    const completed = await service.approve(scope, pending.id, 'dono-1', 'approve-1', presetAccess('dono'));
+    const completed = await service.approve(scope, pending.id, 'dono-1', 'approve-1', presetAccess('dono'), { authKind: 'sessao', previewHash: pending.previewHash! });
     expect(completed.status).toBe('completed');
     expect(await discountOf(ownDeal)).toBe(10);
   });

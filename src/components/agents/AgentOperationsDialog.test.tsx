@@ -104,4 +104,18 @@ describe("AgentOperationsDialog", () => {
     expect(screen.getAllByText("Ativar ou pausar automação")).toHaveLength(2);
     expect(screen.getAllByText(/aprovação obrigatória/i)).toHaveLength(5);
   });
+
+  it("F7-C5: aprova com o resumo da prévia que está na tela; ferramenta sem formulário só aparece para ligar", async () => {
+    api.toolsForAgent.mockResolvedValue([{ name: "quotes.create", title: "Criar orçamento", description: "Orçamento", enabled: true, reversible: true, externalEffect: false, requiresApproval: true }]);
+    api.operations.mockResolvedValue([{ id: "op-9", agentId: agent.id, toolName: "whatsapp.send_text", status: "pending_approval", requestedBy: "u1", approvalClass: "human_required", explanation: "Enviar", createdAt: new Date().toISOString(),
+      previewHash: "b".repeat(64), preview: { resumo: "Enviar uma mensagem de WhatsApp", valorCents: null, destinatario: "5500900000001", efeitos: ["Texto: SINTETICO oi"], reversivel: false } }]);
+    api.limits.mockResolvedValue({ tenant: { executionsPerHour: 80, costUnitsPerHour: 70, concurrentTools: 4 }, agent: { agentId: agent.id, executionsPerHour: 20, costUnitsPerHour: 15, concurrentTools: 2 } });
+    api.operationAction.mockResolvedValue({ delivery: { estado: "na_fila", rotulo: "Na fila" } });
+    render(<AgentOperationsDialog agent={agent} onClose={vi.fn()} />);
+    expect(await screen.findByText("Texto: SINTETICO oi")).toBeInTheDocument();
+    expect(screen.getAllByText("Criar orçamento")).toHaveLength(1);
+    expect(screen.getByText(/aprovação obrigatória/iu)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Aprovar" }));
+    await waitFor(() => expect(api.operationAction).toHaveBeenCalledWith("op-9", "approve", "b".repeat(64)));
+  });
 });

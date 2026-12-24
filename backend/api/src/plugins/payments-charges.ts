@@ -11,6 +11,7 @@ import { ledgerProviderFeeReader } from '../payments/webhooks/provider-fee.js';
 import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, semFiltros, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -299,7 +300,7 @@ export async function registerPaymentsChargesRoutes(app: FastifyInstance, depend
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ charge: result.charge }, request.id));
   });
 
-  app.get('/api/finance/charges', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/finance/charges', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const visibility = chargeVisibility(session.actorId, await effectiveAccess(request));
@@ -309,12 +310,12 @@ export async function registerPaymentsChargesRoutes(app: FastifyInstance, depend
   });
 
   // F3-FIX11: caminho fixo (vence o `/:id` no roteador).
-  app.get('/api/finance/charges/availability', { schema: schemas.availability, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/finance/charges/availability', { schema: { ...schemas.availability, ...semFiltros() }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await service.availability(session.scope), request.id);
   });
 
-  app.get('/api/finance/charges/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/finance/charges/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ charge: await service.get(await contextOf(request, session), session.scope, idOf(request)) }, request.id);
   });

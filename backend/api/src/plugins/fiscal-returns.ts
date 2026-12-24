@@ -32,6 +32,7 @@ import { PostgresTaxCalculationRepository } from '../fiscal/tax-engine/calculati
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { fiscalIssueQuota } from './public-fiscal-focus.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -268,7 +269,7 @@ export async function registerFiscalReturnRoutes(app: FastifyInstance, dependenc
   };
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id.toLowerCase();
 
-  app.get('/api/fiscal/v2/documents/:id/returns', { schema: schemas.related, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/documents/:id/returns', { schema: { ...schemas.related, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const id = idOf(request);
     emptyQuery.parse(request.query ?? {});

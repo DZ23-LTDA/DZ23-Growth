@@ -12,6 +12,10 @@
  */
 import type { AccessAction, AccessResource } from './access-control.js';
 
+/** F7-K2: os grupos do catálogo de funções (os mesmos de `function-catalog/types.ts`; o teste compara). */
+export const SCOPE_GROUPS = ['consultar', 'cadastrar', 'vender_cobrar', 'fiscal', 'financeiro', 'mensagens', 'configuracoes'] as const;
+export type ScopeGroup = (typeof SCOPE_GROUPS)[number];
+
 export interface PublicScopeAccess {
   readonly resource: AccessResource;
   readonly actions: readonly AccessAction[];
@@ -24,6 +28,11 @@ export interface PublicScopeDefinition {
   readonly access: readonly PublicScopeAccess[];
   /** Pode ser concedido a um aplicativo de fora pelo servidor OAuth. */
   readonly oauth: boolean;
+  /**
+   * F7-K2: escopo de grupo do catálogo. Não alcança recurso nenhum por rota direta (`access` vazio): quem decide é a permissão da
+   * conexão (grupo e área, limites e pausa), conferida a cada função.
+   */
+  readonly group?: ScopeGroup;
 }
 
 const VIEW = ['view'] as const;
@@ -40,7 +49,7 @@ export const PUBLIC_SCOPES = define({
   'deals:read': { label: 'Ver negociações', access: [{ resource: 'sales', actions: VIEW }], oauth: true },
   'deals:write': { label: 'Criar e editar negociações', access: [{ resource: 'sales', actions: CREATE_EDIT }], oauth: true },
   'invoices:read': { label: 'Ver cobranças emitidas aos clientes', access: [{ resource: 'finance_receivables', actions: VIEW }], oauth: true },
-  // A API e o MCP da F7 não cobram, não pagam e não enviam mensagem: fora do OAuth.
+  // Por rota direta, ninguém lança cobrança nem envia mensagem com OAuth. Pelo catálogo (escopos `grupo:*`), sim: com prévia e limites.
   'invoices:write': { label: 'Lançar contas a receber', access: [{ resource: 'finance_receivables', actions: ['create'] }], oauth: false },
   'whatsapp:send': { label: 'Enviar mensagens pelo WhatsApp', access: [{ resource: 'inbox', actions: ['create'] }], oauth: false },
   'webhooks:manage': { label: 'Gerenciar avisos automáticos (webhooks)', access: [{ resource: 'settings', actions: ['view', 'edit'] }], oauth: true },
@@ -56,8 +65,16 @@ export const PUBLIC_SCOPES = define({
   'sales:write': { label: 'Criar e editar orçamentos e pedidos de venda', access: [{ resource: 'sales', actions: CREATE_EDIT }], oauth: true },
   'fiscal:read': { label: 'Ver notas fiscais', access: [{ resource: 'fiscal', actions: VIEW }], oauth: true },
   'inventory:read': { label: 'Ver estoque', access: [{ resource: 'inventory', actions: VIEW }], oauth: true },
-  // Propor nunca executa: a ação só acontece depois que uma pessoa aprova na tela do DZ23 (F7-C5 e F7-D2).
+  // Aceito de aplicativo que já o pede: vale como preparar, e nunca executa sozinho. O que a conexão pode vem dos grupos.
   'actions:propose': { label: 'Propor ações para você aprovar no DZ23', access: [{ resource: 'sofia', actions: ['create'] }], oauth: true },
+  // F7-K2: um por grupo do catálogo. Os outros nomes continuam valendo como estão.
+  'grupo:consultar': { label: 'Consultar', access: [], oauth: true, group: 'consultar' },
+  'grupo:cadastrar': { label: 'Cadastrar e editar', access: [], oauth: true, group: 'cadastrar' },
+  'grupo:vender_cobrar': { label: 'Vender e cobrar', access: [], oauth: true, group: 'vender_cobrar' },
+  'grupo:fiscal': { label: 'Notas fiscais', access: [], oauth: true, group: 'fiscal' },
+  'grupo:financeiro': { label: 'Financeiro', access: [], oauth: true, group: 'financeiro' },
+  'grupo:mensagens': { label: 'Mensagens', access: [], oauth: true, group: 'mensagens' },
+  'grupo:configuracoes': { label: 'Configurações', access: [], oauth: true, group: 'configuracoes' },
 });
 
 export type PublicScope = keyof typeof PUBLIC_SCOPES;
@@ -68,6 +85,11 @@ export const OAUTH_SCOPE_KEYS = Object.freeze(PUBLIC_SCOPE_KEYS.filter((scope) =
 
 export function isPublicScope(value: string): value is PublicScope {
   return Object.hasOwn(PUBLIC_SCOPES, value);
+}
+
+/** O grupo do escopo; `undefined` = escopo de recurso. */
+export function groupOfScope(scope: PublicScope): ScopeGroup | undefined {
+  return PUBLIC_SCOPES[scope].group;
 }
 
 /** O teto dos escopos deixa fazer esta ação neste recurso? (O perfil da pessoa ainda precisa deixar também.) */

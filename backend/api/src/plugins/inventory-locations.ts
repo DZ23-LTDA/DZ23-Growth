@@ -15,6 +15,7 @@ import {
   inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed, isInventoryOwnerRequest,
 } from './inventory-route-access.js';
 import { registerInventorySettingsRoutes } from './inventory-settings.js';
+import { semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -177,7 +178,7 @@ export async function registerInventoryLocationRoutes(app: FastifyInstance, depe
     };
   };
 
-  app.get('/api/inventory/v2/locations', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/locations', { schema: { ...schemas.list, ...semFiltros() }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const items = (await service.list(session.scope)).filter((location) => unitAllowed(request, session, 'workspace:data:read', location.businessUnitId));
     return successResponse({ items }, request.id);

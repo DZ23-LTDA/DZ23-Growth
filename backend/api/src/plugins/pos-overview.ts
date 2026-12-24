@@ -8,6 +8,7 @@ import { requirePosModule } from '../routes/pos/pos-module.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -165,7 +166,7 @@ export async function registerPosOverviewRoutes(app: FastifyInstance, dependenci
     decided.set(request, { ownerOnly: ownOnly(session.actorId, access), ownerUnits });
   };
 
-  app.get('/api/pos/v2/overview', { schema, preValidation: accessFirst }, async (request) => {
+  app.get('/api/pos/v2/overview', { schema: { ...schema, ...documentQuery(query) }, preValidation: accessFirst }, async (request) => {
     query.parse(request.query ?? {});
     const session = sessionOf(request);
     const choice = decided.get(request);

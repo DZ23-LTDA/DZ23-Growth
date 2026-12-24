@@ -11,11 +11,14 @@ export type AgentTestResult = {
 };
 
 export type AgentToolRiskLevel = "low" | "medium" | "high" | "critical";
-export type AgentToolDefinition = { name: string; title: string; description: string; reversible: boolean; externalEffect: boolean; riskLevel?: AgentToolRiskLevel; impact?: string; requiredPermission: string; enabled?: boolean };
+export type AgentToolDefinition = { name: string; title: string; description: string; reversible: boolean; externalEffect: boolean; riskLevel?: AgentToolRiskLevel; impact?: string; requiredPermission: string; requiresApproval?: boolean; enabled?: boolean };
+/** F7-C5: o que a ação vai fazer, calculado pelo servidor. Aprovar devolve o `previewHash` da prévia que a pessoa viu. */
+export type AgentActionPreview = { resumo: string; valorCents: number | null; destinatario: string | null; efeitos: string[]; reversivel: boolean };
 export type AgentToolOperation = {
   id: string; agentId: string; toolName: string; requestedBy: string; approvalClass: "direct" | "human_required";
   status: "pending_approval" | "approved" | "running" | "completed" | "failed" | "denied" | "expired" | "cancelled";
   explanation: string; costUnits: number; toolTitle?: string; riskLevel?: AgentToolRiskLevel; impact?: string; reversible?: boolean; externalEffect?: boolean; approvedBy?: string; approvedAt?: string; expiresAt?: string; errorCode?: string; createdAt: string; startedAt?: string; completedAt?: string;
+  preview?: AgentActionPreview; previewHash?: string; delivery?: { estado: string; rotulo: string };
 };
 export type AgentToolLimit = { agentId?: string; executionsPerHour: number; costUnitsPerHour: number; concurrentTools: number };
 export type AgentToolLimitSet = { tenant: AgentToolLimit; agent: AgentToolLimit };
@@ -43,8 +46,8 @@ export const agentExecutionService = {
   async operations(): Promise<AgentToolOperation[]> {
     return (await api.get<ApiEnvelope<AgentToolOperation[]>>("/api/agent-tool-operations", { retry: false })).data;
   },
-  async operationAction(operationId: string, action: "approve" | "cancel" | "resume"): Promise<AgentToolOperation> {
-    return (await api.post<ApiEnvelope<AgentToolOperation>>(`/api/agent-tool-operations/${encodeURIComponent(operationId)}/${action}`, {}, { retry: false, skipGlobalErrorHandler: true })).data;
+  async operationAction(operationId: string, action: "approve" | "cancel" | "resume", previewHash?: string): Promise<AgentToolOperation> {
+    return (await api.post<ApiEnvelope<AgentToolOperation>>(`/api/agent-tool-operations/${encodeURIComponent(operationId)}/${action}`, action === "approve" && previewHash ? { previewHash } : {}, { retry: false, skipGlobalErrorHandler: true })).data;
   },
   async limits(agentId: string): Promise<AgentToolLimitSet> {
     return (await api.get<ApiEnvelope<AgentToolLimitSet>>(`/api/agent-tool-limits?agentId=${encodeURIComponent(agentId)}`, { retry: false })).data;

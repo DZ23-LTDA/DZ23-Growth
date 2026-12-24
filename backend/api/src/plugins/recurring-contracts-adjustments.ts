@@ -11,6 +11,7 @@ import { contractNotFound, postgresContractsStore } from '../recurring-contracts
 import { contractsAccessFirst, decideContractRecord } from '../routes/recurring-contracts/contracts.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -169,7 +170,7 @@ export async function registerRecurringContractsAdjustmentsRoutes(app: FastifyIn
   const service = new ContractAdjustmentService<unknown>({ store, locks, ...(dependencies.now ? { now: dependencies.now } : {}) });
   const sink = (): AuditSink | undefined => dependencies.audit ?? auditSinkOf(app);
 
-  app.get('/api/sales/contracts/:id/adjustments', { schema: listAdjustmentsRouteSchema, preValidation: contractsAccessFirst('view') }, async (request) => {
+  app.get('/api/sales/contracts/:id/adjustments', { schema: { ...listAdjustmentsRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(paramsSchema) }, preValidation: contractsAccessFirst('view') }, async (request) => {
     const context = await contractsContext(request, sink(), 'workspace:data:read');
     const { id } = paramsSchema.parse(request.params);
     return successResponse({ items: await service.list(context, id) }, request.id);

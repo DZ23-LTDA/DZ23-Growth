@@ -12,6 +12,7 @@ import {
 } from '../integrations/health/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
@@ -85,7 +86,7 @@ export async function registerIntegrationHealthRoutes(app: FastifyInstance, depe
       tags, security,
       summary: 'Modo e saúde de cada provedor externo da empresa (cartão de saúde das integrações)',
       description: 'F3-F1. { items: [{ id, name, group, mode (real|simulador|sem_credencial|desligado), health (null = ainda não verificado), lastSuccessAt, nextAction }], canCheck }. Não chama provedor nenhum. Exige settings.view.',
-      response: { 200: ok('{ items, canCheck }'), 401: E401, 403: E403 },
+      response: { 200: ok('{ items, canCheck }'), 401: E401, 403: E403 }, ...semFiltros(),
     },
     preValidation: accessFirst({ resource: 'settings', action: 'view' }),
   }, async (request) => {

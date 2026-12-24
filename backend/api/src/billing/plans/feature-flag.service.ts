@@ -301,11 +301,13 @@ export class FeatureFlagService {
     return plan ? this.repository.listPlanFeatures(plan.id) : [];
   }
 
+  /** R-F7-43: conferência que passa não grava (seria uma linha por chamada da API); a recusa grava sempre. */
   private async recordFeatureCheck(input: FeatureCheckInput, result: FeatureCheckResult): Promise<void> {
+    if (result.allowed) return;
     await this.record(
       input,
-      result.allowed ? 'feature_checked' : 'feature_denied',
-      result.allowed ? 'processed' : 'failed',
+      'feature_denied',
+      'failed',
       result.reasonCode,
       {
         featureKey: result.featureKey,
@@ -317,7 +319,7 @@ export class FeatureFlagService {
 
   private async record(
     input: { tenantId: string; companyId?: string; actorId?: string; actorRole?: string; requestId?: string },
-    eventType: 'license_admin_bypass' | 'feature_checked' | 'feature_denied',
+    eventType: 'license_admin_bypass' | 'feature_denied',
     status: 'processed' | 'failed',
     reasonCode: string,
     metadata: Record<string, unknown>,

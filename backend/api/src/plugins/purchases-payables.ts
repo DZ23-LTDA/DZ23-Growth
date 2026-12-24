@@ -11,6 +11,7 @@ import {
 import { PurchaseReceiptService } from '../purchases/receipts/receipt.service.js';
 import { postgresReceiptBackend } from '../purchases/receipts/receipt.backend.js';
 import { PostgresXmlEntryRepository } from '../purchases/xml-entry/xml-entry.repository.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -55,7 +56,7 @@ const linkConfirmBody = z.object({ previewHash: z.string().regex(/^[0-9a-f]{64}$
 const linkBody = z.object({ receiptId: UUID, receivedDocumentId: UUID, idempotencyKey: IDEMPOTENCY_KEY, confirm: linkConfirmBody.optional() }).strict();
 const dismissBody = z.object({ receivedDocumentId: UUID, receiptIds: z.array(UUID).min(1).max(50), reason: z.string().trim().min(10).max(500) }).strict();
 const costsQuery = z.object({
-  productIds: z.string().trim().min(1).max(3800).transform((value) => value.split(',').map((item) => item.trim())).pipe(z.array(UUID).min(1).max(100)),
+  productIds: z.string().trim().min(1).max(3800).transform((value) => value.split(',').map((item) => item.trim())).pipe(z.array(UUID).min(1).max(100)).describe('De 1 a 100 ids de produto separados por vírgula.'),
 }).strict();
 const alertsQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).optional() }).strict();
 
@@ -164,12 +165,12 @@ export async function registerPurchasePayablesRoutes(app: FastifyInstance, depen
   });
 
   // F5-H2: custo de compra e custo médio são da empresa (sem dono por registro) — "só os seus" recebe 403 ACCESS_OWN_ONLY.
-  app.get('/api/purchases/products/purchase-costs', { schema: schemas.costs, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/products/purchase-costs', { schema: { ...schemas.costs, ...documentQuery(costsQuery) }, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
     const query = costsQuery.parse(request.query ?? {});
     return successResponse(await servicesOf().costs.productCosts(await read(request), query.productIds), request.id);
   });
 
-  app.get('/api/purchases/costs/alerts', { schema: schemas.alerts, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/costs/alerts', { schema: { ...schemas.alerts, ...documentQuery(alertsQuery) }, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
     const query = alertsQuery.parse(request.query ?? {});
     return successResponse(await servicesOf().costs.costAlerts(await read(request), query.limit !== undefined ? { limit: query.limit } : {}), request.id);
   });

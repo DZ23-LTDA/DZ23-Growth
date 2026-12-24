@@ -4,6 +4,7 @@ import { BusinessUnitService, DrizzleBusinessUnitRepository, InMemoryBusinessUni
 import { successResponse } from '../core/responses.js';
 import { applyRoutePolicy, matchRequestRoutePolicy } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
@@ -34,12 +35,12 @@ export async function registerPublicBusinessUnitRoutes(app: FastifyInstance, con
       applyRoutePolicy(request, match.policy, match.params);
     });
 
-    scoped.get('/api/business-units', { schema: { tags: ['companies'], querystring: companyQueryJson } }, async (request) => {
+    scoped.get('/api/business-units', { schema: { tags: ['companies'], querystring: companyQueryJson, ...documentQuery(companyQuery) } }, async (request) => {
       const scope = requestScope(request);
       return successResponse((await service.list(scope)).map(view), request.id);
     });
 
-    scoped.get('/api/business-units/:unitId', { schema: { tags: ['companies'], querystring: companyQueryJson, params: unitParamsJson } }, async (request) => {
+    scoped.get('/api/business-units/:unitId', { schema: { tags: ['companies'], querystring: companyQueryJson, params: unitParamsJson, ...documentQuery(companyQuery), ...documentParams(unitParams) } }, async (request) => {
       const scope = requestScope(request);
       const { unitId } = unitParams.parse(request.params);
       return successResponse(view(await service.get(scope, unitId)), request.id);

@@ -8,6 +8,7 @@ import { blindScopeFor, postgresBlindCounts, withoutFields } from './inventory-b
 import {
   inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed, isInventoryOwnerRequest,
 } from './inventory-route-access.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -202,7 +203,7 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
     !hasVisibleLocations ? blindScopeFor(request, backend.blindCounts, tx, session.scope, [])
       : blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.allLocations(tx, session.scope)).map((location) => location.id))));
 
-  app.get('/api/inventory/v2/lots', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/lots', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const locationIds = await visibleLocationIds(request, session);
@@ -217,7 +218,7 @@ export async function registerInventoryLotsRoutes(app: FastifyInstance, dependen
     return successResponse({ items, page: query.page, pageSize: query.pageSize, total: result.total, ...(blind.active ? { blindCountActive: true } : {}) }, request.id);
   });
 
-  app.get('/api/inventory/v2/lots/expiry-alerts', { schema: schemas.alerts, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/lots/expiry-alerts', { schema: { ...schemas.alerts, ...documentQuery(alertsQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = alertsQuery.parse(request.query ?? {});
     const locationIds = await visibleLocationIds(request, session);

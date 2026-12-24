@@ -9,6 +9,7 @@ import { requireAccess } from '../api/src/access-control/require-access.js';
 import { successResponse } from '../api/src/core/responses.js';
 import { purgeExpiredOAuth } from '../api/src/oauth-server/oauth-cleanup.job.js';
 import { s256Challenge } from '../api/src/oauth-server/pkce.js';
+import { PUBLIC_API_V1_DELEGATED_ROUTES } from '../api/src/public-api/v1/catalog.js';
 import { WorkspaceModuleAccessService } from '../api/src/workspace-records/workspace-module-access.service.js';
 import { buildTestApp } from './helpers/app.js';
 import { adminCompanyScope, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
@@ -234,7 +235,7 @@ describeWithDatabase('F7-B3: identidade delegada no app montado', () => {
   it('a lista de rotas que aceitam token é fechada: TODA outra rota do app montado recusa com 401', async () => {
     const { access_token: token } = await tokens(ana);
     const accepted: string[] = [];
-    const listed = new Set(PROBES.map((route) => `${route.method} ${route.url}`));
+    const listed = new Set([...PUBLIC_API_V1_DELEGATED_ROUTES, ...PROBES].map((route) => `${route.method} ${route.url}`));
     const inventory = context.app.routePolicyInventory.filter((route) => !['OPTIONS', 'HEAD'].includes(route.method));
     for (const route of inventory) {
       const url = route.path.replace(/:(\w+)(?:\([^)]*\))?/gu, () => randomUUID()).replace(/\*/gu, 'x');

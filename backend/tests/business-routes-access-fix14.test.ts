@@ -277,6 +277,12 @@ describe('F1-FIX14: automações, agentes, Sofia, arquivos e achados do inventá
         'contracts.create_draft': 'documents.create', // F2-I2: a minuta é documento do cliente
         'documents.create_draft': 'documents.create',
         'automations.set_enabled': 'settings.edit',
+        // F7-C5
+        'opportunities.create': 'sales.create',
+        'quotes.create': 'sales.create',
+        'reminders.create': 'tasks.create',
+        'charges.create': 'charges.create',
+        'messages.send_template': 'inbox.create',
       });
     } finally {
       await context.close();

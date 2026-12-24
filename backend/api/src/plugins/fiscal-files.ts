@@ -14,6 +14,7 @@ import {
 } from '../fiscal/archive/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -43,7 +44,7 @@ export type FiscalFilePluginDependencies = {
 };
 
 const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu, 'Use um id no formato UUID.');
-const documentParams = z.object({ id: UUID }).strict();
+const documentIdParams = z.object({ id: UUID }).strict();
 const fileParams = z.object({ fileId: UUID }).strict();
 const downloadQuery = z.object({ ttlSeconds: z.coerce.number().int().min(1).max(MAX_DOWNLOAD_TTL_SECONDS).optional() }).strict();
 const emptyQuery = z.object({}).strict();
@@ -153,13 +154,13 @@ export async function registerFiscalFileRoutes(app: FastifyInstance, dependencie
     };
   };
 
-  app.get('/api/fiscal/v2/documents/:id/files', { schema: schemas.list, preValidation: accessFirst }, async (request) => {
-    const { id } = documentParams.parse(request.params ?? {});
+  app.get('/api/fiscal/v2/documents/:id/files', { schema: { ...schemas.list, ...documentQuery(emptyQuery), ...documentParams(documentIdParams) }, preValidation: accessFirst }, async (request) => {
+    const { id } = documentIdParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
     return successResponse({ files: await service.listFiles(await contextOf(request), id) }, request.id);
   });
 
-  app.get('/api/fiscal/v2/files/:fileId/download', { schema: schemas.download, preValidation: accessFirst }, async (request) => {
+  app.get('/api/fiscal/v2/files/:fileId/download', { schema: { ...schemas.download, ...documentQuery(downloadQuery), ...documentParams(fileParams) }, preValidation: accessFirst }, async (request) => {
     const { fileId } = fileParams.parse(request.params ?? {});
     const query = downloadQuery.parse(request.query ?? {});
     const result = await service.downloadUrl(await contextOf(request), { fileId, ...(query.ttlSeconds === undefined ? {} : { ttlSeconds: query.ttlSeconds }) });

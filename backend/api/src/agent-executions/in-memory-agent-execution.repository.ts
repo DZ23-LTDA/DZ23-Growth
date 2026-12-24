@@ -13,6 +13,7 @@ import type {
   AgentToolOperationListQuery,
   AgentToolOperationStatus,
   AgentToolRepository,
+  AgentToolUnit,
 } from './agent-tool.types.js';
 
 export class InMemoryAgentExecutionRepository implements AgentExecutionRepository {
@@ -38,6 +39,7 @@ export class InMemoryAgentToolRepository implements AgentToolRepository {
   readonly audits: AgentToolAuditEvent[] = [];
   readonly limits: AgentToolLimits[] = [];
   readonly killSwitches: AgentToolKillSwitch[] = [];
+  private readonly locks = new Map<string, Promise<unknown>>();
 
   async recordAudit(event: AgentToolAuditEvent): Promise<void> { this.audits.push({ ...event }); }
 
@@ -83,6 +85,12 @@ export class InMemoryAgentToolRepository implements AgentToolRepository {
       .filter((item) => !after || item.createdAt.getTime() < after.createdAt.getTime() || (item.createdAt.getTime() === after.createdAt.getTime() && item.id < after.id))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
       .slice(0, limit);
+  }
+  /** F7-C5: uma por vez por operação. A memória não desfaz: a prova da transação é a do Postgres. */
+  async withLockedOperation<T>(scope: AgentExecutionScope, id: string, work: (unit: AgentToolUnit) => Promise<T>): Promise<T> {
+    const turn = (this.locks.get(id) ?? Promise.resolve()).then(async () => work({ operation: await this.findOperation(scope, id), repository: this }));
+    this.locks.set(id, turn.then(() => undefined, () => undefined));
+    return turn;
   }
   async usageSince(scope: AgentExecutionScope, agentId: string, since: Date) {
     const tenant = this.operations.filter((item) => sameScope(item, scope) && item.createdAt >= since);

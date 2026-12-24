@@ -219,6 +219,10 @@ const FORWARD_MIGRATIONS = [
   '20270101000600_f7_webhooks_saida.sql', // F7-B5: f7-webhooks-saida-migration.test.ts, f7-webhooks-saida.integration.test.ts
   '20270101000700_f7_conversa_negocio.sql', // F7-B2: f7-conversa-negocio.integration.test.ts
   '20270101000800_f7_cobranca_na_fila.sql', // F7-B7: f7-cobranca-na-fila-migration.test.ts, f7-cobranca-na-fila.integration.test.ts
+  '20270101000850_f7_api_v1.sql', // F7-C2: f7-api-v1-migration.test.ts, f7-api-v1.integration.test.ts
+  '20270101000900_f7_acoes_previa.sql', // F7-C5: f7-acoes-previa-migration.test.ts, f7-acoes-previa.integration.test.ts
+  '20270101001000_f7_extracoes.sql', // F7-C4: f7-extracoes-migration.test.ts, f7-extracoes.integration.test.ts
+  '20270101001200_f7_conexoes_permissoes.sql', // F7-K2: f7-conexoes-permissoes-migration.test.ts, f7-conexoes-permissoes.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

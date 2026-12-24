@@ -8,6 +8,7 @@ import {
 } from '../inventory/counts/index.js';
 import { COST_HIDDEN_LABEL, INVENTORY_LEDGER_ERROR_CODES, canViewInventoryCost, inventoryLedgerErrorStatus } from '../inventory/ledger/index.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -235,7 +236,7 @@ export async function registerInventoryCountRoutes(app: FastifyInstance, depende
     (candidate) => app.access.effectiveFor(scope.tenantId, scope.companyId, candidate.userId, { activeTenantRole: candidate.tenantRole, companyRole: candidate.companyRole }),
     businessUnitId));
 
-  app.get('/api/inventory/v2/counts', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/counts', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const canCost = await costVisible(request, 'view');
@@ -246,7 +247,7 @@ export async function registerInventoryCountRoutes(app: FastifyInstance, depende
     return successResponse({ items: result.items.map((count) => countOut(count, canCost)), page: query.page, pageSize: query.pageSize, total: result.total, costVisible: canCost }, request.id);
   });
 
-  app.get('/api/inventory/v2/counts/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/counts/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     const canCost = await costVisible(request, 'view');
@@ -288,7 +289,7 @@ export async function registerInventoryCountRoutes(app: FastifyInstance, depende
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ count: countOut(result.count, canCost), replayed: result.replayed, costVisible: canCost }, request.id));
   });
 
-  app.get('/api/inventory/v2/counts/:id/review', { schema: schemas.review, preValidation: accessFirst('approve') }, async (request) => {
+  app.get('/api/inventory/v2/counts/:id/review', { schema: { ...schemas.review, ...semFiltros(), ...documentParams(idParams) }, preValidation: accessFirst('approve') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { id } = idParams.parse(request.params ?? {});
     const canCost = await costVisible(request, 'approve');

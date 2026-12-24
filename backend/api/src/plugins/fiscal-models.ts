@@ -8,6 +8,7 @@ import { DEFAULT_ROUTING_PROFILE, chooseFiscalProvider } from '../fiscal/provide
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { modelsForBranch } from '../../../shared/src/fiscal-document-models.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FiscalBranchReader, FiscalModelAvailability } from '../fiscal/catalog/index.js';
@@ -111,7 +112,7 @@ const accessFirst = async (request: FastifyRequest) => {
 };
 
 export async function registerFiscalModelRoutes(app: FastifyInstance, dependencies: FiscalModelsPluginDependencies = {}): Promise<void> {
-  app.get('/api/fiscal/v2/models', { schema: schemas.list, preValidation: accessFirst }, async (request) => {
+  app.get('/api/fiscal/v2/models', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst }, async (request) => {
     const scope = sessionScope(request);
     const query = listQuery.parse(request.query ?? {});
 

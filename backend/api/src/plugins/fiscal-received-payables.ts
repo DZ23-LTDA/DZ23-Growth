@@ -14,6 +14,7 @@ import { PostgresSettlementLinkRepository, assertContractVersion } from '../fisc
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { registerFiscalReceivedProductImportRoutes } from './fiscal-received-product-import.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -196,7 +197,7 @@ export async function registerFiscalReceivedPayableRoutes(app: FastifyInstance, 
     };
   };
 
-  app.get('/api/fiscal/v2/received/:id/payable-suggestion', { schema: schemas.suggestion, preValidation: accessFirst.view }, async (request) => {
+  app.get('/api/fiscal/v2/received/:id/payable-suggestion', { schema: { ...schemas.suggestion, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst.view }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
@@ -215,7 +216,7 @@ export async function registerFiscalReceivedPayableRoutes(app: FastifyInstance, 
     return reply.status(result.replayed ? 200 : 201).send(successResponse(result, request.id));
   });
 
-  app.get('/api/fiscal/v2/documents/:id/settlement-links', { schema: schemas.links, preValidation: accessFirst.links }, async (request) => {
+  app.get('/api/fiscal/v2/documents/:id/settlement-links', { schema: { ...schemas.links, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst.links }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});

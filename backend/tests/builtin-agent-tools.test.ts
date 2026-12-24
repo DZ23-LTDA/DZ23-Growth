@@ -18,6 +18,12 @@ describe('builtin agent tool registry', () => {
       'contracts.create_draft',
       'documents.create_draft',
       'automations.set_enabled',
+      // F7-C5
+      'opportunities.create',
+      'quotes.create',
+      'reminders.create',
+      'charges.create',
+      'messages.send_template',
     ]);
     expect(tools).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: 'whatsapp.send_text', externalEffect: true, riskLevel: 'high' }),

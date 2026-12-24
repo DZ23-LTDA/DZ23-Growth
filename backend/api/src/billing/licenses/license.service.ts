@@ -69,16 +69,18 @@ export class LicenseService {
     return result;
   }
 
+  /** R-F7-43: licença que vale não grava (seria uma linha por chamada); a recusa grava sempre. */
   private async recordValidation(
     input: LicenseValidationInput,
     result: LicenseValidationResult,
   ): Promise<void> {
+    if (result.allowed) return;
     await this.repository.recordBillingEvent({
       id: crypto.randomUUID(),
       tenantId: input.tenantId,
       companyId: input.companyId,
-      eventType: result.allowed ? 'license_validated' : 'license_denied',
-      status: result.allowed ? 'processed' : 'failed',
+      eventType: 'license_denied',
+      status: 'failed',
       reasonCode: result.reasonCode,
       metadata: {
         licenseStatus: result.status,

@@ -6,12 +6,14 @@ import { averageUnitCostDisplay } from '../../../shared/src/inventory-math.js';
 import { requireCompanyWideAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { shareScreenHandlers } from '../public-api/v1/screen-handlers.js';
 import {
   INVENTORY_LEDGER_ERROR_CODES, InMemoryInventoryReconciliationSource, InMemoryStockLedgerRepository, InventoryLedgerError, PostgresInventoryReconciliationSource,
   PostgresStockLedgerRepository, StockLedgerService, canViewInventoryCost, inventoryLedgerErrorStatus, reconcileCompanyInventory, stockRequestFingerprint,
 } from '../inventory/ledger/index.js';
 import { blindScopeFor as sharedBlindScopeFor, postgresBlindCounts, refuseDuringBlindCount, withBlindShortage, withoutFields } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
+import { documentQuery, semFiltros, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -317,7 +319,7 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     return sharedBlindScopeFor(request, backend.blindCounts, tx, session.scope, all);
   };
 
-  app.get('/api/inventory/v2/balances', { schema: schemas.balances, preValidation: accessFirst('view') }, async (request) => {
+  const balances = async (request: FastifyRequest) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = balancesQuery.parse(request.query ?? {});
     const canCost = await costVisible(request, 'view');
@@ -345,9 +347,11 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
       } : {}),
     }));
     return successResponse({ items, page: query.page, pageSize: query.pageSize, total: result.total, costVisible: canCost, ...(blind.active ? { blindCountActive: true } : {}) }, request.id);
-  });
+  };
+  app.get('/api/inventory/v2/balances', { schema: { ...schemas.balances, ...documentQuery(balancesQuery) }, preValidation: accessFirst('view') }, balances);
+  shareScreenHandlers(app, { inventory: { balances } });
 
-  app.get('/api/inventory/v2/movements', { schema: schemas.movements, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/movements', { schema: { ...schemas.movements, ...documentQuery(movementsQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = movementsQuery.parse(request.query ?? {});
     const before = decodeCursor(query.cursor);
@@ -434,7 +438,7 @@ export async function registerInventoryV2Routes(app: FastifyInstance, dependenci
     return { movement, totals };
   };
 
-  app.get('/api/inventory/v2/movements/:id/reverse-preview', { schema: schemas.preview, preValidation: accessFirst('approve') }, async (request) => {
+  app.get('/api/inventory/v2/movements/:id/reverse-preview', { schema: { ...schemas.preview, ...semFiltros(), ...documentParams(idParams) }, preValidation: accessFirst('approve') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { id } = idParams.parse(request.params ?? {});
     const canCost = await costVisible(request, 'approve');

@@ -8,6 +8,7 @@ import { SHIFT_CLOSING_METHODS, SHIFT_ERROR_CODES, ShiftService, postgresShiftBa
 import { requirePosModule } from '../routes/pos/pos-module.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -188,21 +189,21 @@ export async function registerPosV2Routes(app: FastifyInstance, dependencies: Po
   });
 
   // Correção O8 (P-D7-a): as duas leituras trazem `shift.summary` = { salesCount, canceledCount, totalSoldCents, averageTicketCents }.
-  app.get('/api/pos/v2/shifts/current', { schema: doc('Turno aberto do terminal',
-    `Query terminalId. Exige caixa: ver. "Só os seus": o turno de outro operador volta como nenhum (null). ${SUMMARY_DOC}`, read, false),
+  app.get('/api/pos/v2/shifts/current', { schema: { ...doc('Turno aberto do terminal',
+    `Query terminalId. Exige caixa: ver. "Só os seus": o turno de outro operador volta como nenhum (null). ${SUMMARY_DOC}`, read, false), ...documentQuery(currentQuery) },
     preValidation: accessFirst(view) }, async (request) => {
     const { terminalId } = currentQuery.parse(request.query ?? {});
     return successResponse({ shift: await service.current(contextOf(request, view.permission), terminalId) }, request.id);
   });
 
-  app.get('/api/pos/v2/shifts/:id', { schema: doc('Turno, fechamento vigente e prévias de aprovação', `Exige caixa: ver. ${SUMMARY_DOC}`, read), preValidation: accessFirst(view) }, async (request) =>
+  app.get('/api/pos/v2/shifts/:id', { schema: { ...doc('Turno, fechamento vigente e prévias de aprovação', `Exige caixa: ver. ${SUMMARY_DOC}`, read), ...documentParams(idParams) }, preValidation: accessFirst(view) }, async (request) =>
     successResponse(await service.get(contextOf(request, view.permission), idOf(request)), request.id));
 
-  app.get('/api/pos/v2/shifts/:id/history', { schema: doc('Histórico do turno', 'Eventos em ordem e todos os fechamentos numerados (os que deixaram de valer também). Exige caixa: ver.', read),
+  app.get('/api/pos/v2/shifts/:id/history', { schema: { ...doc('Histórico do turno', 'Eventos em ordem e todos os fechamentos numerados (os que deixaram de valer também). Exige caixa: ver.', read), ...semFiltros(), ...documentParams(idParams) },
     preValidation: accessFirst(view) }, async (request) => successResponse(await service.history(contextOf(request, view.permission), idOf(request)), request.id));
 
-  app.get('/api/pos/v2/shifts/:id/closing-preview', { schema: doc('Prévia do fechamento por forma',
-    'Esperado por forma em centavos (fechamento cego: sem valores), previewHash, o que a guarda de pendência acusou e o hash de forçar. Exige caixa: editar ou aprovar.', read),
+  app.get('/api/pos/v2/shifts/:id/closing-preview', { schema: { ...doc('Prévia do fechamento por forma',
+    'Esperado por forma em centavos (fechamento cego: sem valores), previewHash, o que a guarda de pendência acusou e o hash de forçar. Exige caixa: editar ou aprovar.', read), ...semFiltros(), ...documentParams(idParams) },
   preValidation: accessFirst(preview) }, async (request) => successResponse(await service.closingPreview(contextOf(request, preview.permission), idOf(request)), request.id));
 
   app.post('/api/pos/v2/shifts/:id/cash-movements', { schema: doc('Sangria ou suprimento (idempotente)',

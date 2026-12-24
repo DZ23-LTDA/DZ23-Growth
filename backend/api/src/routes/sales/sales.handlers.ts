@@ -144,12 +144,17 @@ export async function handleGetSalesDocument(request: FastifyRequest, dependenci
   return successResponse({ ...salesDocumentForViewer(doc, costVisible), receivables }, request.id);
 }
 
-export async function handleCreateSalesDocument(request: FastifyRequest, reply: FastifyReply, dependencies: SalesRouteDependencies) {
+/** Cria e devolve o documento. A tela responde 201 com ele; a API v1 (F7-C2) usa o mesmo caminho. */
+export async function createSalesDocumentRecord(request: FastifyRequest, dependencies: SalesRouteDependencies) {
   const { salesContext, costVisible } = await prepare(request, dependencies, 'workspace:data:write');
   companyQuerySchema.parse(queryObject(request));
   const body = exact(createSalesDocumentBodySchema.parse(request.body));
   const created = await dependencies.service.create(salesContext, { ...body, items: body.items.map(exact) });
-  return reply.status(201).send(successResponse(salesDocumentForViewer(created, costVisible), request.id));
+  return successResponse(salesDocumentForViewer(created, costVisible), request.id);
+}
+
+export async function handleCreateSalesDocument(request: FastifyRequest, reply: FastifyReply, dependencies: SalesRouteDependencies) {
+  return reply.status(201).send(await createSalesDocumentRecord(request, dependencies));
 }
 
 export async function handleUpdateSalesDocument(request: FastifyRequest, dependencies: SalesRouteDependencies) {

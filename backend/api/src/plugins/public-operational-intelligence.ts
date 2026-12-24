@@ -4,6 +4,7 @@ import { successResponse } from '../core/responses.js';
 import { OperationalIntelligenceService, operationalVisibilityFor } from '../operational-intelligence/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -18,7 +19,7 @@ export async function registerPublicOperationalIntelligenceRoutes(app: FastifyIn
   });
   const routeConfig = { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 120), timeWindow: config.get('RATE_LIMIT_WINDOW') } };
 
-  app.get('/api/operational-intelligence/timeline', { config: routeConfig }, async (request) => {
+  app.get('/api/operational-intelligence/timeline', { schema: documentQuery(timelineQuerySchema), config: routeConfig }, async (request) => {
     requireAuthentication(request);
     const { companyId, limit, resource, recordId } = timelineQuerySchema.parse(request.query);
     const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId);
@@ -26,7 +27,7 @@ export async function registerPublicOperationalIntelligenceRoutes(app: FastifyIn
     return successResponse(await service.timeline(scope, limit, { ...(resource ? { resource } : {}), ...(recordId ? { recordId } : {}) }, await visibilityFor(request)), request.id);
   });
 
-  app.get('/api/operational-intelligence/next-best-actions', { config: routeConfig }, async (request) => {
+  app.get('/api/operational-intelligence/next-best-actions', { schema: documentQuery(scopeQuerySchema), config: routeConfig }, async (request) => {
     requireAuthentication(request);
     const { companyId } = scopeQuerySchema.parse(request.query);
     const scope = resolveWorkspaceRecordScope(request.membershipContext, companyId);

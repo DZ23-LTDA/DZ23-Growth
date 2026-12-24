@@ -16,6 +16,7 @@ import { archiveMetaRoute, assertMetaNumberFree, metaNumberToClaim } from '../ro
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { openNotasConnectionOptionsFrom } from '../fiscal/providers/runtime.js';
 import { inMemoryWhatsAppNumbers } from '../whatsapp/whatsapp-number-claims.js';
+import { semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { FiscalProviderRegistryEnv } from '../fiscal/providers/registry.js';
@@ -134,7 +135,7 @@ export async function registerPublicIntegrationConnectionRoutes(
     connections: app.integrationConnections,
   });
 
-  app.get('/api/integration-connections', { schema: listSchema }, async (request) => {
+  app.get('/api/integration-connections', { schema: { ...listSchema, ...semFiltros() } }, async (request) => {
     const scope = requireIntegrationScope(request, false);
     return successResponse(await app.integrationConnections.list(scope), request.id);
   });

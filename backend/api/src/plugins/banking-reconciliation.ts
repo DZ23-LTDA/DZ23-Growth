@@ -10,10 +10,11 @@ import {
 import { LedgerCashFlowRepository, PostgresCashFlowRepository } from '../finance/cash-flow/cash-flow.repository.js';
 import { postgresFinanceTitlesBackend } from '../finance/ledger/titles.service.js';
 import { reconciliationHandlers } from '../routes/finance/reconciliation.handlers.js';
-import { reconciliationSchemas } from '../routes/finance/reconciliation.schemas.js';
+import { reconciliationSchemas, listQuery, summaryQuery, rulesQuery } from '../routes/finance/reconciliation.schemas.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -124,8 +125,8 @@ export async function registerBankingReconciliationRoutes(app: FastifyInstance, 
   const h = reconciliationHandlers({ backend, contextOf, actorNames, ...(dependencies.now ? { now: dependencies.now } : {}) });
   const s = reconciliationSchemas;
 
-  app.get('/api/finance/reconciliation', { schema: s.list, preValidation: accessFirst('view') }, h.list);
-  app.get('/api/finance/reconciliation/summary', { schema: s.summary, preValidation: accessFirst('view') }, h.summary);
+  app.get('/api/finance/reconciliation', { schema: { ...s.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, h.list);
+  app.get('/api/finance/reconciliation/summary', { schema: { ...s.summary, ...documentQuery(summaryQuery) }, preValidation: accessFirst('view') }, h.summary);
   app.post('/api/finance/reconciliation/confirm', { schema: s.confirm, preValidation: accessFirst('create') }, h.confirm);
   app.post('/api/finance/reconciliation/create-title', { schema: s.createTitle, preValidation: accessFirst('create') }, h.createTitle);
   app.post('/api/finance/reconciliation/transfer', { schema: s.transfer, preValidation: accessFirst('create') }, h.transfer);
@@ -134,7 +135,7 @@ export async function registerBankingReconciliationRoutes(app: FastifyInstance, 
   app.post('/api/finance/reconciliation/batch', { schema: s.batch, preValidation: accessFirst('create'), config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, h.batch);
   app.post('/api/finance/reconciliations/:id/undo', { schema: s.undo, preValidation: accessFirst('approve') }, h.undo);
 
-  app.get('/api/finance/reconciliation-rules', { schema: s.listRules, preValidation: accessFirst('view') }, h.listRules);
+  app.get('/api/finance/reconciliation-rules', { schema: { ...s.listRules, ...documentQuery(rulesQuery) }, preValidation: accessFirst('view') }, h.listRules);
   app.post('/api/finance/reconciliation-rules', { schema: s.createRule, preValidation: accessFirst('edit') }, h.createRule);
   app.patch('/api/finance/reconciliation-rules/:id', { schema: s.patchRule, preValidation: accessFirst('edit') }, h.patchRule);
   app.post('/api/finance/reconciliation-rules/:id/deactivate', { schema: s.deactivateRule, preValidation: accessFirst('edit') }, h.deactivateRule);

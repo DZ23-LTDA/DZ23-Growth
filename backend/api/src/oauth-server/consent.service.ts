@@ -5,19 +5,25 @@
  * - `formToken` liga a resposta à tela que a pessoa abriu (HMAC de sessão, pessoa, empresa e pedido; vale 10 minutos).
  * - O escopo só diminui: a pessoa escolhe entre os pedidos, e só os que o perfil dela alcança agora.
  * - O que muda dado, avisa para fora ou propõe ação nunca vem marcado.
+ * - Conexão que alcança o catálogo de funções (assistente, ou aplicativo que pediu um grupo) mostra as três escolhas da F7-K2. Quem não escolhe
+ *   fica com só consultar. Aplicativo que só pediu os nomes antigos não ganha o catálogo: a pessoa não viu essa escolha.
  * - Permitir exige que a pessoa tenha entrado no DZ23 há no máximo 15 minutos (renovar a sessão e trocar de empresa não contam).
  *
  * O endereço devolvido por `decide` leva o código: quem chama não registra (R-F7-24).
  */
 import { createHmac } from 'node:crypto';
 
-import { PUBLIC_SCOPES } from '../../../shared/src/public-scopes.js';
+import { PUBLIC_SCOPES, groupOfScope } from '../../../shared/src/public-scopes.js';
 import { decideAccess } from '../access-control/access-policy.js';
+import { ConnectionError, DEFAULT_LIMITS, TRUTH_TEXT, chosenPairs, connectionOptions, groupOfPair, isMcpResource } from '../connection-permissions/index.js';
+import { CATALOG_VERSION } from '../function-catalog/index.js';
 import { constantTimeEqual } from './pkce.js';
 import { OAuthError } from './types.js';
 
 import type { PublicScope } from '../../../shared/src/public-scopes.js';
 import type { EffectiveAccess } from '../access-control/access.types.js';
+import type { AuditHook } from '../audit-trail/index.js';
+import type { ConnectionCard, ConnectionChoiceInput, ConnectionLimits } from '../connection-permissions/index.js';
 import type { OAuthAuthorizationParams, OAuthAuthorizationRequest, OAuthService } from './oauth.service.js';
 import type { OAuthScope } from './types.js';
 
@@ -69,6 +75,8 @@ export interface ConsentView extends OAuthAuthorizationRequest {
   howToDisconnect: string;
   recentSession: boolean;
   formToken: string;
+  /** F7-K2: as escolhas do catálogo de funções; `null` = este aplicativo não o alcança. */
+  connection: (ReturnType<typeof connectionOptions> & { requestedGroups: string[]; defaultChoice: 'consultar'; limits: ConnectionLimits; truth: string }) | null;
 }
 
 export interface ConsentDecision {
@@ -78,6 +86,7 @@ export interface ConsentDecision {
   companyId: string;
   decision: 'permitir' | 'recusar';
   scopes: readonly string[];
+  connection?: ConnectionChoiceInput | undefined;
 }
 
 const LIMITS = [
@@ -85,6 +94,15 @@ const LIMITS = [
   'Ele não aprova, não paga, não emite nota e não exclui nada por você.',
   'Ele só alcança a empresa mostrada aqui.',
 ];
+const CONNECTION_LIMITS = [
+  LIMITS[0]!,
+  'Acima dos limites de valor e de quantidade, ele para e pede o seu toque no DZ23. Dinheiro para fora e mudança de acesso sempre pedem.',
+  LIMITS[2]!,
+];
+
+/** Esta conexão usa o catálogo de funções? */
+const reachesCatalog = ({ resource, scopes }: Pick<OAuthAuthorizationRequest, 'resource' | 'scopes'>): boolean =>
+  isMcpResource(resource) || scopes.some((scope) => scope === 'actions:propose' || groupOfScope(scope) !== undefined);
 
 export class ConsentService {
   constructor(private readonly options: {
@@ -92,6 +110,8 @@ export class ConsentService {
     /** Segredo do servidor; a chave do formulário é derivada dele. */
     secret: string;
     companyName: (scope: OAuthScope) => Promise<string>;
+    /** As fichas do catálogo de funções. */
+    cards: () => readonly ConnectionCard[];
     now?: () => Date;
   }) {}
 
@@ -102,15 +122,20 @@ export class ConsentService {
       ...(request.redirectLocal ? ['A resposta vai para um programa neste computador, e não dá para confirmar qual. Continue só se foi você que começou este pedido agora.'] : []),
       ...(request.client.kind === 'cimd' ? ['O nome do aplicativo foi escrito por quem o fez; o DZ23 não o verificou. Confira o endereço.'] : []),
     ];
+    const catalog = reachesCatalog(request);
     return {
-      ...request, company: { id: person.companyId, name: await this.options.companyName(person) }, permissions: request.scopes.map((scope) => permissionOf(scope, person)), warnings, limits: LIMITS,
+      ...request, company: { id: person.companyId, name: await this.options.companyName(person) }, permissions: request.scopes.filter((scope) => groupOfScope(scope) === undefined).map((scope) => permissionOf(scope, person)), warnings, limits: catalog ? CONNECTION_LIMITS : LIMITS,
       duration: 'Vale por até 30 dias. Depois disso, o aplicativo pede sua autorização de novo.',
       howToDisconnect: 'Para desligar quando quiser: Desenvolvedores, Aplicativos conectados, Desconectar. Vale na hora.',
       recentSession: this.isRecent(person), formToken: `${expiresAt}.${this.sign(person, request.requestHash, expiresAt)}`,
+      connection: catalog ? {
+        ...connectionOptions(this.options.cards(), person.userId, person.access), requestedGroups: request.scopes.flatMap((scope) => groupOfScope(scope) ?? []), defaultChoice: 'consultar', limits: { ...DEFAULT_LIMITS }, truth: TRUTH_TEXT,
+      } : null,
     };
   }
 
-  async decide(input: ConsentDecision, person: ConsentPerson, requestId: string): Promise<{ redirectTo: string }> {
+  /** `audit`: a trilha do DZ23, gravada na mesma transação da autorização. */
+  async decide(input: ConsentDecision, person: ConsentPerson, requestId: string, audit: AuditHook): Promise<{ redirectTo: string }> {
     if (input.companyId !== person.companyId) throw new ConsentError('OAUTH_CONSENT_COMPANY_CHANGED');
     this.checkForm(input, person);
     const params = readable(input.params);
@@ -121,12 +146,36 @@ export class ConsentService {
 
     if (!this.isRecent(person)) throw new ConsentError('OAUTH_CONSENT_SESSION_NOT_RECENT');
     const chosen = shown.scopes.filter((scope) => input.scopes.includes(scope));
-    if (chosen.length === 0 || chosen.length !== new Set(input.scopes).size || !chosen.every((scope) => permissionOf(scope, person).available)) throw new ConsentError('OAUTH_CONSENT_SCOPES_INVALID');
-    const reduced = { ...params, scope: chosen.join(' ') };
+    const catalog = reachesCatalog(shown);
+    const allowed = this.allowedOf(input, person, catalog);
+    // Grupo se escolhe em `connection`, nunca na lista de permissões: aqui ele é recusado como o que a pessoa não tem.
+    if (chosen.length + allowed.length === 0 || chosen.length !== new Set(input.scopes).size || !chosen.every((scope) => permissionOf(scope, person).available)) throw new ConsentError('OAUTH_CONSENT_SCOPES_INVALID');
+    const reduced = { ...params, scope: [...chosen, ...new Set(allowed.map((pair) => `grupo:${groupOfPair(pair)}`))].join(' ') };
     const { requestHash, client, redirectUri } = await this.options.oauth.startAuthorization(reduced, person);
     // Entre as duas leituras só o escopo pode ter mudado.
     if (client.name !== shown.client.name || redirectUri !== shown.redirectUri) throw new ConsentError('OAUTH_CONSENT_FORM_INVALID');
-    return this.options.oauth.approve({ tenantId: person.tenantId, companyId: person.companyId, params: reduced, userId: person.userId, requestHash, requestId });
+    const permission = { allowed, catalogVersion: CATALOG_VERSION, limits: { ...DEFAULT_LIMITS } };
+    return this.options.oauth.approve({
+      tenantId: person.tenantId, companyId: person.companyId, params: reduced, userId: person.userId, requestHash, requestId,
+      connection: {
+        permission,
+        audit: (connectionId, transaction) => audit([{
+          action: 'connection.create', resource: 'connection', recordId: connectionId, summary: `Autorizou o aplicativo "${client.name}".`, after: { allowed: [...allowed], catalogVersion: permission.catalogVersion, ...permission.limits },
+        }], transaction),
+      },
+    });
+  }
+
+  private allowedOf(input: ConsentDecision, person: ConsentPerson, catalog: boolean) {
+    if (!catalog) {
+      if (input.connection) throw new ConsentError('OAUTH_CONSENT_SCOPES_INVALID');
+      return [];
+    }
+    try {
+      return chosenPairs(input.connection, this.options.cards(), person.userId, person.access);
+    } catch (error) {
+      throw error instanceof ConnectionError ? new ConsentError('OAUTH_CONSENT_SCOPES_INVALID') : error;
+    }
   }
 
   private now(): Date {
@@ -134,9 +183,7 @@ export class ConsentService {
   }
 
   private isRecent(person: ConsentPerson): boolean {
-    const age = this.now().getTime() - person.sessionStartedAt.getTime();
-    // O relógio de quem abriu a sessão pode estar um pouco à frente.
-    return age >= -60_000 && age <= CONSENT_SESSION_MAX_AGE_MS;
+    return isRecentSession(person.sessionStartedAt, this.now());
   }
 
   private checkForm(input: ConsentDecision, person: ConsentPerson): void {
@@ -149,6 +196,12 @@ export class ConsentService {
     const key = createHmac('sha256', this.options.secret).update('dz23/oauth/consentimento/v1').digest();
     return createHmac('sha256', key).update(JSON.stringify([person.sessionId, person.userId, person.tenantId, person.companyId, requestHash, expiresAt])).digest('base64url');
   }
+}
+
+/** Entrou no DZ23 há no máximo 15 minutos? O relógio de quem abriu a sessão pode estar um pouco à frente. */
+export function isRecentSession(startedAt: Date, now: Date): boolean {
+  const age = now.getTime() - startedAt.getTime();
+  return age >= -60_000 && age <= CONSENT_SESSION_MAX_AGE_MS;
 }
 
 /** Caractere de controle não existe em pedido legítimo e o banco o recusaria com erro 500. */

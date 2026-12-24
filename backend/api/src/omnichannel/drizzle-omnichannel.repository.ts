@@ -716,7 +716,7 @@ async function reopenConversation(tx: ScopedTx, conversation: typeof inboxConver
 async function stillAttends(tx: ScopedTx, conversation: typeof inboxConversations.$inferSelect, actorId: string): Promise<boolean> {
   const scope = { tenantId: conversation.tenantId, companyId: conversation.companyId };
   const members = await tx.select({ actorId: inboxTeamMembers.actorId, availability: inboxTeamMembers.availability }).from(inboxTeamMembers)
-    .innerJoin(inboxTeams, and(eq(inboxTeams.id, inboxTeamMembers.teamId), eq(inboxTeams.tenantId, scope.tenantId), eq(inboxTeams.companyId, scope.companyId)))
+    .innerJoin(inboxTeams, and(eq(inboxTeams.id, inboxTeamMembers.teamId), eq(inboxTeams.tenantId, scope.tenantId), eq(inboxTeams.companyId, scope.companyId), eq(inboxTeams.active, true)))
     .where(and(eq(inboxTeamMembers.tenantId, scope.tenantId), eq(inboxTeamMembers.companyId, scope.companyId), eq(inboxTeams.queueId, conversation.queueId)));
   const known = new Set((await attendantsIn(tx, scope, [actorId, ...members.map((member) => member.actorId)])).map((person) => person.id));
   return attendsQueue(actorId, known, members);

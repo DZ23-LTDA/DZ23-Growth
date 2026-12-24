@@ -1,24 +1,31 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import { decideAccess } from '../access-control/access-policy.js';
 import { accessDeniedMessage } from '../access-control/require-access.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
+import { actionPreviewHash, canonicalJson as canonical, sha256 as digest } from './action-preview.js';
 import { AgentExecutionError } from './agent-execution.errors.js';
 import { approvalClassFor } from './agent-tool.types.js';
 
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
+import type { DatabaseService } from '../database/index.js';
+import type { ActionPreview } from './action-preview.js';
 import type { AgentExecutionRepository } from './agent-execution.types.js';
 import type { AgentToolRegistry } from './agent-tool.registry.js';
 import type {
   AgentToolAuditEvent,
+  AgentToolConfirmation,
+  AgentToolContext,
   AgentToolDefinition,
   AgentToolLimits,
   AgentToolOperation,
   AgentToolOperationCursor,
   AgentToolOperationStatus,
+  AgentToolOrigin,
   AgentToolRepository,
   AgentToolScope,
+  AgentToolUnit,
 } from './agent-tool.types.js';
 import type { AccessTarget } from '../access-control/access-policy.js';
 
@@ -46,7 +53,12 @@ export type RequestAgentToolInput = AgentToolScope & {
   agentId: string; toolName: string; payload: unknown; actorId: string; requestId: string; idempotencyKey: string;
   /** F1-FIX17 item 2: perfil de quem pede (empresa da sessão); ferramenta com registro decide com ele. */
   access?: EffectiveAccess;
+  /** F7-C5: de onde veio o pedido (R-F7-64). */
+  origin?: AgentToolOrigin;
 };
+
+/** F7-C5: quem aprova uma operação com prévia. */
+type Approver = { actorId: string; requestId: string; access: EffectiveAccess };
 
 /** Log mínimo usado pelo serviço; só recebe campos não sensíveis (ids e códigos). */
 export type AgentToolLogger = { warn(fields: Record<string, unknown>, message: string): void };
@@ -75,6 +87,11 @@ export class AgentToolService {
     return this.registry.get(toolName).accessTarget ?? { resource: 'settings', action: 'edit' };
   }
 
+  /** F7-C5: a ação existe e passa por prévia e aprovação (as diretas não são propostas). */
+  proposes(toolName: string): boolean {
+    return this.registry.list().some((tool) => tool.name === toolName) && this.registry.get(toolName).preview !== undefined;
+  }
+
   /** F1-FIX14: ferramenta da operação (para decidir aprovar/cancelar/retomar pelo recurso dela). */
   async operationToolName(scope: AgentToolScope, operationId: string): Promise<string> {
     return (await this.requiredOperation(scope, operationId)).toolName;
@@ -88,22 +105,32 @@ export class AgentToolService {
   async request(input: RequestAgentToolInput): Promise<AgentToolOperation> {
     this.validateIdempotencyKey(input.idempotencyKey);
     const existing = await this.repository.findByIdempotencyKey(input, input.idempotencyKey);
-    if (existing) return this.publicOperation(existing);
+    // F7-C5: a mesma chave, usada por outra pessoa, devolve o estado sem a prévia (nome e valor são de quem pediu).
+    if (existing) return this.publicOperation(existing, existing.requestedBy === input.actorId);
     const definition = this.registry.get(input.toolName);
     const payload = definition.inputSchema.parse(input.payload);
     const contentHash = digest(canonical(payload));
+    const operationId = randomUUID();
+    let preview: ActionPreview | undefined;
     try {
+      assertOrigin(definition, input.origin);
       await this.assertEnabled(input);
       await this.assertCapacity(input);
+      if (definition.preview && input.access) this.assertActionAccess(definition, input.actorId, input.access);
       await this.assertRecordAccess(definition, input, input.actorId, input.access, payload);
+      if (definition.preview) {
+        const context: AgentToolContext = { tenantId: input.tenantId, companyId: input.companyId, agentId: input.agentId, actorId: input.actorId, requestId: input.requestId, idempotencyKey: input.idempotencyKey,
+          executionId: operationId, signal: new AbortController().signal, ...(input.access ? { access: input.access } : {}) };
+        // As ferramentas antigas conferem módulo e canal só ao executar, como sempre foi.
+        const prepared = definition.prepareOnRequest ? await definition.prepare?.(context, payload) : undefined;
+        preview = await definition.preview({ ...context, prepared }, payload);
+      }
     } catch (error) {
-      const code = error instanceof AgentExecutionError ? error.code : 'AGENT_TOOL_DENIED';
-      await this.repository.recordAudit(audit(input, undefined, 'tool.denied', 'rejected', contentHash, code));
+      await this.repository.recordAudit(audit(input, undefined, 'tool.denied', 'rejected', contentHash, codeOf(error) ?? 'AGENT_TOOL_DENIED'));
       throw error;
     }
     const now = this.now();
     const approvalClass = approvalClassFor(definition);
-    const operationId = randomUUID();
     const operation: AgentToolOperation = {
       tenantId: input.tenantId,
       companyId: input.companyId,
@@ -118,37 +145,38 @@ export class AgentToolService {
       explanation: definition.explain(payload),
       payloadHash: contentHash,
       payloadEnvelope: this.encryptPayload({ ...input, id: operationId }, payload),
+      ...(preview ? this.sealedPreview({ ...input, id: operationId, payloadHash: contentHash }, preview) : {}),
       costUnits: 1,
       createdAt: now,
       ...(approvalClass === 'human_required' ? { expiresAt: new Date(now.getTime() + approvalTtlMs) } : {}),
     };
     const persisted = await this.repository.createOperation(operation, audit(input, operation.id, 'tool.requested', 'success', operation.payloadHash));
     if (persisted.id !== operation.id || persisted.status !== operation.status) return this.publicOperation(persisted);
-    if (approvalClass === 'human_required') return this.publicOperation(operation);
+    if (approvalClass === 'human_required') return this.publicOperation(operation, true);
     return this.run(operation, input.actorId, input.requestId, 'approved', input.access);
   }
 
-  async approve(scope: AgentToolScope, operationId: string, actorId: string, requestId: string, access?: EffectiveAccess): Promise<AgentToolOperation> {
+  async approve(scope: AgentToolScope, operationId: string, actorId: string, requestId: string, access?: EffectiveAccess, confirmation?: AgentToolConfirmation): Promise<AgentToolOperation> {
     const operation = await this.requiredOperation(scope, operationId);
     const definition = this.registry.get(operation.toolName);
+    if (definition.preview) {
+      // F7-C5: token de aplicativo, chave de API e conector nunca aprovam, nem os da própria pessoa.
+      if (confirmation?.authKind !== 'sessao') throw requiresHuman();
+      if (!access) throw new AgentExecutionError('ACCESS_CONTEXT_REQUIRED', 'Não foi possível conferir o seu perfil de acesso para aprovar esta ação.', 403);
+      this.assertActionAccess(definition, actorId, access, true);
+    }
     // F1-FIX19 item 2: Sofia "só os seus" aprova só o que pediu (antes de devolver qualquer estado).
     // F2-H2: na concluída (nada muda), a falha de leitura do registro não vira 503.
     if (operation.status === 'completed') return this.settledOperation(operation, actorId, access, () => this.assertMayActOn(definition, operation, actorId, access));
     await this.assertMayActOn(definition, operation, actorId, access);
     if (operation.status !== 'pending_approval') throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
-    if (!operation.expiresAt || operation.expiresAt <= this.now()) {
-      const expired = { ...operation, status: 'expired' as const, completedAt: this.now(), errorCode: 'AGENT_TOOL_APPROVAL_EXPIRED' };
-      // F0-D8e: expirar também é condicional; se outra instância mudou o estado, ela venceu.
-      if (!await this.repository.updateOperation(expired, audit({ ...scope, agentId: operation.agentId, actorId, requestId }, operation.id, 'tool.expired', 'rejected', operation.payloadHash, expired.errorCode), 'pending_approval')) {
-        throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
-      }
-      throw conflict(expired.errorCode, 'A aprovação expirou; solicite a ação novamente.');
-    }
+    if (this.isOverdue(operation)) return this.expire(operation, actorId, requestId);
     await this.assertEnabled(operation);
     await this.assertCapacity(operation);
     // F1-FIX17 item 2: quem aprova também precisa poder agir NESTE registro; negado, segue pendente.
     // F1-FIX19 item 3: falha ao LER o registro vira 503 (como no run), não 500 cru.
     await this.checkRecordAccess(definition, operation, actorId, access);
+    if (definition.preview) return this.approvePreviewed(definition, operation, { actorId, requestId, access: access! }, confirmation?.previewHash);
     const approved = { ...operation, status: 'approved' as const, approvedBy: actorId, approvedAt: this.now() };
     // F0-D8d: aprovação condicional. Duas aprovações simultâneas da mesma operação (duplo clique,
     // duas abas) executavam o efeito externo duas vezes; agora só a primeira passa.
@@ -156,6 +184,193 @@ export class AgentToolService {
       throw conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.');
     }
     return this.run(approved, actorId, requestId, 'approved', access);
+  }
+
+  private isOverdue(operation: AgentToolOperation): boolean {
+    return !operation.expiresAt || operation.expiresAt <= this.now();
+  }
+
+  private async expire(operation: AgentToolOperation, actorId: string, requestId: string): Promise<never> {
+    const expired = { ...operation, status: 'expired' as const, completedAt: this.now(), errorCode: 'AGENT_TOOL_APPROVAL_EXPIRED' };
+    // F0-D8e: expirar também é condicional; se outra instância mudou o estado, ela venceu.
+    if (!await this.repository.updateOperation(expired, audit({ ...operation, actorId, requestId }, operation.id, 'tool.expired', 'rejected', operation.payloadHash, expired.errorCode), 'pending_approval')) throw notPending();
+    throw conflict(expired.errorCode, 'A aprovação expirou; solicite a ação novamente.');
+  }
+
+  /**
+   * F7-C5 (ADR-0010 §4.2): aprova uma operação com prévia. A operação fica travada na transação que executa; nela o estado, o prazo, o
+   * acesso ao registro e a PRÉVIA são conferidos de novo, com os dados de agora. Só executa se a prévia de agora é a que a pessoa viu.
+   *
+   * - `atomica`: o efeito, o resultado e a trilha são gravados juntos. Queda no meio desfaz tudo e a ação continua pendente; duas
+   *   aprovações ao mesmo tempo viram uma execução, porque a segunda espera a trava e encontra a ação concluída.
+   * - `reserva`: a ferramenta grava o registro e a passagem para `running` na mesma transação, e só depois fala com o serviço externo.
+   *   Queda depois disso deixa `running`, que nada executa de novo.
+   */
+  private async approvePreviewed(definition: AgentToolDefinition, operation: AgentToolOperation, approver: Approver, seenHash: string | undefined): Promise<AgentToolOperation> {
+    const payload = definition.inputSchema.parse(this.decryptPayload(operation));
+    const controller = new AbortController();
+    const runningKey = `${operation.tenantId}:${operation.companyId}:${operation.id}`;
+    const base: AgentToolContext = { tenantId: operation.tenantId, companyId: operation.companyId, agentId: operation.agentId, actorId: approver.actorId, requestId: approver.requestId,
+      idempotencyKey: operation.idempotencyKey, executionId: operation.id, signal: controller.signal, access: approver.access };
+    // O serviço que grava pode trocar o erro por outro: vale o que interrompeu aqui.
+    let interruption: unknown;
+    let started = false;
+    let output: unknown;
+    let completed: AgentToolOperation;
+    let context = base;
+    this.running.set(runningKey, controller);
+    try {
+      context = { ...base, prepared: await definition.prepare?.(base, payload) };
+      if (definition.execution === 'reserva') {
+        // Antes de qualquer coisa: a prévia velha nem chega perto do serviço externo.
+        await this.assertFreshPreview(definition, operation, context, payload, seenHash);
+        output = definition.outputSchema.parse(await definition.execute({
+          ...context,
+          reserve: async (tx, valorCents) => {
+            try {
+              return await this.repository.withLockedOperation(operation, operation.id, async (unit) => {
+                const locked = await this.conferLocked(definition, unit, context, payload, seenHash, approver);
+                if (locked.preview.valorCents !== valorCents) throw new StalePreview(locked.preview);
+                return async () => {
+                  const running = { ...approvedBy(locked.operation, approver, this.now()), status: 'running' as const, startedAt: this.now() };
+                  await unit.repository.recordAudit(this.event(operation, approver, 'tool.approved'));
+                  if (!await unit.repository.updateOperation(running, this.event(operation, approver, 'tool.started'), 'pending_approval')) throw notPending();
+                  started = true;
+                };
+              }, tx);
+            } catch (error) {
+              interruption = error;
+              throw error;
+            }
+          },
+        }, payload));
+        // Voltou sem reservar: o registro já existia, e quem o criou foi outra aprovação desta mesma ação.
+        if (!started) throw notPending();
+        const running = await this.requiredOperation(operation, operation.id);
+        completed = this.completedOperation(running, output);
+        if (!await this.repository.updateOperation(completed, this.event(operation, approver, 'tool.completed', completed.outputHash), 'running')) {
+          await this.recordEffectAfterCancel(operation, approver.actorId, approver.requestId, completed.outputHash!);
+          throw new LostTransition(await this.winnerError(operation));
+        }
+      } else {
+        completed = await this.repository.withLockedOperation(operation, operation.id, async (unit) => {
+          const inside: AgentToolContext = { ...context, ...(unit.database ? { database: unit.database } : {}) };
+          const locked = await this.conferLocked(definition, unit, inside, payload, seenHash, approver);
+          try {
+            output = definition.outputSchema.parse(await definition.execute({ ...inside, approvedPreview: locked.preview }, payload));
+          } catch (error) {
+            throw controller.signal.aborted ? killSwitchActive() : new ExecutionFailure(error);
+          }
+          // Desligaram as ferramentas no meio: nada foi gravado ainda, então nada fica.
+          if (controller.signal.aborted || (await unit.repository.getKillSwitch(operation))?.disabled) throw killSwitchActive();
+          const done = this.completedOperation({ ...approvedBy(locked.operation, approver, this.now()), startedAt: this.now() }, output);
+          await unit.repository.recordAudit(this.event(operation, approver, 'tool.approved'));
+          await unit.repository.recordAudit(this.event(operation, approver, 'tool.started'));
+          if (!await unit.repository.updateOperation(done, this.event(operation, approver, 'tool.completed', done.outputHash), 'pending_approval')) throw notPending();
+          return done;
+        });
+      }
+    } catch (caught) {
+      if (caught instanceof LostTransition) throw caught.winner;
+      const error = interruption ?? caught;
+      if (error instanceof StalePreview) return this.refreshPreview(operation, approver, error.preview);
+      if (error instanceof OverdueApproval) return this.expire(operation, approver.actorId, approver.requestId);
+      const cause = error instanceof ExecutionFailure ? error.cause : error;
+      // Negado para ESTA pessoa (acesso, alçada) ou desligado: nada foi gravado, e outra pessoa ainda pode aprovar. Registro fora do alcance
+      // dela aparece como inexistente (404), e isso também não pode derrubar o pedido dos outros.
+      const hidden = error instanceof PreviewFailure && asAgentError(cause)?.statusCode === 404;
+      if (!started && (hidden || keepsPending(cause))) {
+        const refused = asAgentError(cause)!;
+        if (hidden || refused.statusCode === 403) await this.repository.recordAudit(audit({ ...operation, ...approver }, operation.id, 'tool.denied', 'rejected', operation.payloadHash, refused.code, this.now()));
+        throw refused;
+      }
+      return this.settleFailure(operation, approver, cause, controller.signal);
+    } finally {
+      this.running.delete(runningKey);
+    }
+    const delivery = await definition.afterCommit?.(context, output, payload).catch((error: unknown) => {
+      this.logger.warn({ operationId: operation.id, toolName: operation.toolName, errorName: errorName(error) }, 'agent tool: a ação foi gravada, mas o passo seguinte falhou');
+      return undefined;
+    });
+    return { ...this.publicOperation(completed, true), ...(delivery ? { delivery } : {}) };
+  }
+
+  /** Com a operação travada: ainda pendente, no prazo, ligada, com acesso ao registro e com a prévia que a pessoa viu. */
+  private async conferLocked(definition: AgentToolDefinition, unit: AgentToolUnit, context: AgentToolContext, payload: unknown, seenHash: string | undefined, approver: Approver): Promise<{ operation: AgentToolOperation; preview: ActionPreview }> {
+    const { operation } = unit;
+    if (operation?.status !== 'pending_approval') throw notPending();
+    if (this.isOverdue(operation)) throw new OverdueApproval();
+    await this.assertEnabled(operation, unit.repository);
+    try {
+      await this.assertRecordAccess(definition, operation, approver.actorId, approver.access, payload, unit.database);
+    } catch (error) {
+      throw error instanceof AgentExecutionError ? error : accessCheckFailed();
+    }
+    const inside = unit.database ? { ...context, database: unit.database } : context;
+    return { operation, preview: await this.assertFreshPreview(definition, operation, inside, payload, seenHash) };
+  }
+
+  private async assertFreshPreview(definition: AgentToolDefinition, operation: AgentToolOperation, context: AgentToolContext, payload: unknown, seenHash: string | undefined): Promise<ActionPreview> {
+    let preview: ActionPreview;
+    try {
+      preview = await definition.preview!(context, payload);
+    } catch (error) {
+      throw new PreviewFailure(error);
+    }
+    const hash = actionPreviewHash(operation, preview);
+    if (hash !== operation.previewHash || hash !== seenHash) throw new StalePreview(preview);
+    return preview;
+  }
+
+  /** O que a pessoa viu não vale mais. Guarda a prévia de agora (o prazo não muda) e pede outra aprovação. */
+  private async refreshPreview(operation: AgentToolOperation, approver: Approver, preview: ActionPreview): Promise<never> {
+    const current = await this.requiredOperation(operation, operation.id);
+    if (current.status !== 'pending_approval') throw notPending();
+    const sealed = this.sealedPreview(operation, preview);
+    if (sealed.previewHash !== current.previewHash) {
+      await this.repository.updateOperation({ ...current, ...sealed }, audit({ ...operation, ...approver }, operation.id, 'tool.preview_stale', 'rejected', sealed.previewHash, 'ACTION_PREVIEW_STALE'), 'pending_approval');
+    }
+    throw conflict('ACTION_PREVIEW_STALE', 'Os dados desta ação mudaram desde a prévia. Confira a prévia nova e aprove de novo.');
+  }
+
+  /** O erro foi da própria ação: ela termina como falha, e uma nova tentativa é um novo pedido. */
+  private async settleFailure(operation: AgentToolOperation, approver: Approver, cause: unknown, signal: AbortSignal): Promise<AgentToolOperation> {
+    const code = codeOf(cause);
+    const failure = asAgentError(cause) ?? (signal.aborted ? killSwitchActive() : new AgentExecutionError('AGENT_TOOL_EXECUTION_FAILED', 'A ferramenta não concluiu a execução.', 502));
+    if (!code) this.logger.warn({ operationId: operation.id, toolName: operation.toolName, errorName: errorName(cause) }, 'agent tool: a execução falhou');
+    const current = await this.requiredOperation(operation, operation.id);
+    // Outra aprovação venceu, cancelaram ou a gravação confirmou antes de a conexão cair: vale o que está no banco.
+    if (current.status === 'completed' && current.approvedBy === approver.actorId && !code) return this.publicOperation(current, true);
+    if (current.status !== 'pending_approval' && current.status !== 'running') throw failure.code === 'AGENT_TOOL_NOT_PENDING' ? failure : stateChanged(current.status);
+    const failed = { ...(current.approvedBy ? current : approvedBy(current, approver, this.now())), status: 'failed' as const, startedAt: current.startedAt ?? this.now(), completedAt: this.now(), errorCode: failure.code };
+    if (!current.approvedBy) await this.repository.recordAudit(this.event(operation, approver, 'tool.approved'));
+    if (!await this.repository.updateOperation(failed, audit({ ...operation, ...approver }, operation.id, 'tool.failed', 'failed', operation.payloadHash, failure.code, this.now()), current.status)) throw await this.winnerError(operation);
+    throw failure;
+  }
+
+  private completedOperation(operation: AgentToolOperation, output: unknown): AgentToolOperation {
+    return { ...operation, status: 'completed', outputHash: effectDigest(output), outputEnvelope: this.encryptPayload(operation, output), completedAt: this.now() };
+  }
+
+  private event(operation: AgentToolOperation, approver: Approver, action: string, hash = operation.payloadHash): AgentToolAuditEvent {
+    return audit({ ...operation, actorId: approver.actorId, requestId: approver.requestId }, operation.id, action, 'success', hash);
+  }
+
+  private sealedPreview(operation: AgentToolScope & { id: string; toolName: string; payloadHash: string }, preview: ActionPreview): Required<Pick<AgentToolOperation, 'previewHash' | 'previewEnvelope'>> {
+    return { previewHash: actionPreviewHash(operation, preview), previewEnvelope: this.crypto.encrypt(canonical(preview), this.previewScope(operation)) };
+  }
+
+  private previewScope(operation: AgentToolScope & { id: string }) {
+    return { tenantId: operation.tenantId, companyId: operation.companyId, providerId: 'agent-tools', connectionId: `agent-tool-preview:${operation.id}` };
+  }
+
+  /** F7-C5: a ação do recurso da ferramenta e, para aprovar, `sofia.approve`. A rota confere antes; aqui vale para qualquer chamador. */
+  private assertActionAccess(definition: AgentToolDefinition, actorId: string, access: EffectiveAccess, approving = false): void {
+    const targets: AccessTarget[] = [...(approving ? [{ resource: 'sofia' as const, action: 'approve' as const }] : []), this.accessTargetFor(definition.name)];
+    for (const target of targets) {
+      const decision = decideAccess(actorId, access, target);
+      if (!decision.allowed) throw new AgentExecutionError(decision.code, accessDeniedMessage(decision.code, target), 403);
+    }
   }
 
   async cancel(scope: AgentToolScope, operationId: string, actorId: string, requestId: string, access?: EffectiveAccess): Promise<AgentToolOperation> {
@@ -251,7 +466,7 @@ export class AgentToolService {
     }));
     // O estado já filtrou a consulta (com o prazo); refiltra só o que mudou no meio (outra instância
     // aprovou/cancelou a vencida antes de a normalização gravar).
-    const items = normalized.filter((operation) => !input.status || operation.status === input.status).map((operation) => this.publicOperation(operation));
+    const items = normalized.filter((operation) => !input.status || operation.status === input.status).map((operation) => this.publicOperation(operation, true));
     return { items, nextCursor };
   }
 
@@ -281,9 +496,9 @@ export class AgentToolService {
    * F1-FIX17 item 2: ferramenta que toca um registro existente decide COM o registro, pelo mesmo
    * decideAccess das telas. Sem perfil de acesso: falha fechada (403), nunca libera.
    */
-  private async assertRecordAccess(definition: AgentToolDefinition, scope: AgentToolScope, actorId: string, access: EffectiveAccess | undefined, payload: unknown): Promise<void> {
+  private async assertRecordAccess(definition: AgentToolDefinition, scope: AgentToolScope, actorId: string, access: EffectiveAccess | undefined, payload: unknown, database?: DatabaseService): Promise<void> {
     if (typeof definition.recordAccessTarget !== 'function') return;
-    const target = await definition.recordAccessTarget({ tenantId: scope.tenantId, companyId: scope.companyId }, payload);
+    const target = await definition.recordAccessTarget({ tenantId: scope.tenantId, companyId: scope.companyId }, payload, database);
     if (!target) return;
     if (!access) throw new AgentExecutionError('ACCESS_CONTEXT_REQUIRED', 'Não foi possível conferir o seu perfil de acesso para este registro.', 403);
     const decision = decideAccess(actorId, access, target);
@@ -564,10 +779,10 @@ export class AgentToolService {
       : stateChanged(current?.status);
   }
 
-  private async assertEnabled(input: AgentToolScope & { agentId: string; toolName?: string }): Promise<void> {
-    if ((await this.repository.getKillSwitch(input))?.disabled) throw new AgentExecutionError('AGENT_TOOL_KILL_SWITCH_ACTIVE', 'As ferramentas desta empresa estão desligadas.', 409);
+  private async assertEnabled(input: AgentToolScope & { agentId: string; toolName?: string }, repository = this.repository): Promise<void> {
+    if ((await repository.getKillSwitch(input))?.disabled) throw new AgentExecutionError('AGENT_TOOL_KILL_SWITCH_ACTIVE', 'As ferramentas desta empresa estão desligadas.', 409);
     if (input.toolName) {
-      const grant = await this.repository.findGrant(input, input.agentId, input.toolName);
+      const grant = await repository.findGrant(input, input.agentId, input.toolName);
       if (!grant?.enabled) throw new AgentExecutionError('AGENT_TOOL_NOT_ENABLED', 'A ferramenta não está habilitada para este agente.', 403);
     }
   }
@@ -597,8 +812,17 @@ export class AgentToolService {
     return JSON.parse(this.crypto.decrypt(operation.payloadEnvelope as EncryptedCredentialEnvelope, { tenantId: operation.tenantId, companyId: operation.companyId, providerId: 'agent-tools', connectionId: `agent-tool:${operation.id}` }));
   }
 
-  private publicOperation(operation: AgentToolOperation): AgentToolOperation {
-    const { outputEnvelope: _outputEnvelope, ...safe } = operation;
+  /** `withPreview`: só para quem já pode ver a operação. Prévia ilegível não derruba a lista. */
+  private publicOperation(operation: AgentToolOperation, withPreview = false): AgentToolOperation {
+    const { outputEnvelope: _outputEnvelope, previewEnvelope, previewHash, ...safe } = operation;
+    let preview: ActionPreview | undefined;
+    if (withPreview && previewEnvelope) {
+      try {
+        preview = JSON.parse(this.crypto.decrypt(previewEnvelope, this.previewScope(operation))) as ActionPreview;
+      } catch (error) {
+        this.logger.warn({ operationId: operation.id, toolName: operation.toolName, errorName: errorName(error) }, 'agent tool: prévia ilegível');
+      }
+    }
     const definition = this.registry.get(operation.toolName);
     return {
       ...safe,
@@ -609,6 +833,7 @@ export class AgentToolService {
       externalEffect: definition.externalEffect,
       payloadEnvelope: {},
       ...(operation.outputEnvelope ? { outputEnvelope: {} } : {}),
+      ...(preview && previewHash ? { preview, previewHash } : {}),
     };
   }
 
@@ -678,20 +903,39 @@ function audit(input: AgentToolScope & { agentId: string; actorId: string; reque
   return { id: randomUUID(), tenantId: input.tenantId, companyId: input.companyId, ...(operationId ? { operationId } : {}), ...(input.agentId ? { agentId: input.agentId } : {}), actorId: input.actorId, requestId: input.requestId, action, outcome, ...(contentHash ? { contentHash } : {}), ...(errorCode ? { errorCode } : {}), occurredAt };
 }
 
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.entries(value as Record<string, unknown>)
-      .filter(([, item]) => item !== undefined)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`)
-      .join(',')}}`;
+/** F7-C5: o código de um erro de domínio (4xx). Falha interna não tem código para mostrar. */
+function codeOf(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const { code, statusCode } = error as Error & { code?: unknown; statusCode?: unknown };
+  return typeof code === 'string' && (error instanceof AgentExecutionError || (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500)) ? code : undefined;
+}
+
+function asAgentError(error: unknown): AgentExecutionError | undefined {
+  if (error instanceof AgentExecutionError) return error;
+  const code = codeOf(error);
+  return code ? new AgentExecutionError(code, (error as Error).message, (error as { statusCode: number }).statusCode) : undefined;
+}
+
+/** F7-C5: a recusa não é da ação: ela continua esperando uma decisão. */
+function keepsPending(error: unknown): boolean {
+  const known = asAgentError(error);
+  return known !== undefined && (known.statusCode === 403 || ['AGENT_TOOL_NOT_PENDING', 'AGENT_TOOL_KILL_SWITCH_ACTIVE', 'ACTION_PREVIEW_STALE'].includes(known.code));
+}
+
+/** F7-C5 (R-F7-64): texto que veio de fora só alcança as ações marcadas. Trava do código, não do prompt. */
+function assertOrigin(definition: AgentToolDefinition, origin: AgentToolOrigin | undefined): void {
+  if (definition.fromConversation) return;
+  const fromScreen = origin?.channel === 'tela' && origin.authKind === 'sessao' && !origin.conversationId;
+  if (origin ? !fromScreen : definition.onlyFromScreen) {
+    throw new AgentExecutionError('ACTION_ONLY_FROM_SCREEN', 'Esta ação só pode ser pedida por uma pessoa, na tela do DZ23.', 403);
   }
-  return JSON.stringify(value) ?? 'null';
+}
+
+function approvedBy(operation: AgentToolOperation, approver: Approver, at: Date): AgentToolOperation {
+  return { ...operation, approvedBy: approver.actorId, approvedAt: at };
 }
 /** Só o nome da classe do erro: a mensagem pode carregar dados de conexão ou do provedor. */
 function errorName(error: unknown): string { return error instanceof Error ? error.name : typeof error; }
-function digest(value: string): string { return createHash('sha256').update(value).digest('hex'); }
 
 /** F0-B7: hash do resultado da ferramenta, inclusive fora do contrato (sem lançar). */
 function effectDigest(value: unknown): string {
@@ -705,6 +949,23 @@ function conflict(code: string, message: string): AgentExecutionError { return n
 function stateChanged(status: string | undefined): AgentExecutionError {
   return conflict('AGENT_TOOL_STATE_CHANGED', `A ação mudou de estado em outra sessão (${status ?? 'desconhecido'}); atualize a tela.`);
 }
+function notPending(): AgentExecutionError { return conflict('AGENT_TOOL_NOT_PENDING', 'A ação não está aguardando aprovação.'); }
+function killSwitchActive(): AgentExecutionError { return conflict('AGENT_TOOL_KILL_SWITCH_ACTIVE', 'As ferramentas desta empresa foram desligadas; nada foi gravado.'); }
+export function requiresHuman(): AgentExecutionError {
+  return new AgentExecutionError('ACTION_REQUIRES_HUMAN', 'Só uma pessoa, com a sessão dela no DZ23, pode decidir esta ação.', 403);
+}
+
+
+/** Marcas internas: desfazem a transação e dizem o que fazer depois dela. */
+class StalePreview extends Error {
+  constructor(readonly preview: ActionPreview) { super('ACTION_PREVIEW_STALE'); }
+}
+class OverdueApproval extends Error {}
+class ExecutionFailure extends Error {
+  constructor(override readonly cause: unknown) { super('AGENT_TOOL_EXECUTION_FAILED'); }
+}
+/** A prévia não pôde ser refeita: nada foi gravado. */
+class PreviewFailure extends ExecutionFailure {}
 /** Marca interna: a transição final já foi perdida; o catch de run não deve regravar o estado. */
 class LostTransition extends Error {
   constructor(readonly winner: AgentExecutionError) { super(winner.message); }

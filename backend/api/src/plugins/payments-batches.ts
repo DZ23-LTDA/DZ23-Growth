@@ -17,6 +17,7 @@ import { integrationPaymentConnections, NO_PAYMENT_CONNECTIONS } from '../paymen
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
+import { documentQuery, semFiltros, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
@@ -309,7 +310,7 @@ export async function registerPaymentsBatchesRoutes(app: FastifyInstance, depend
   const view = accessFirst('payment_batches', 'view', 'workspace:data:read');
   const write = (action: AccessAction) => accessFirst('payment_batches', action, 'workspace:data:write');
 
-  app.get('/api/finance/payment-batches', { schema: schemas.list, preValidation: view }, async (request) => {
+  app.get('/api/finance/payment-batches', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: view }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const result = await service.list(await contextOf(request, session), { page: query.page, pageSize: query.pageSize, ...(query.status ? { status: query.status } : {}) });
@@ -327,13 +328,13 @@ export async function registerPaymentsBatchesRoutes(app: FastifyInstance, depend
   });
 
   // F3-FIX11: caminho fixo (vence o `/:id`); quem monta lote lê as faixas sem precisar ver as configurações do financeiro.
-  app.get('/api/finance/payment-batches/approval-policies', { schema: schemas.getPoliciesForCreators, preValidation: accessFirst('payment_batches', 'create', 'workspace:data:read') },
+  app.get('/api/finance/payment-batches/approval-policies', { schema: { ...schemas.getPoliciesForCreators, ...semFiltros() }, preValidation: accessFirst('payment_batches', 'create', 'workspace:data:read') },
     async (request) => {
       const session = sessionOf(request, 'workspace:data:read');
       return successResponse(await service.getPolicies(await contextOf(request, session)), request.id);
     });
 
-  app.get('/api/finance/payment-batches/:id', { schema: schemas.get, preValidation: view }, async (request) => {
+  app.get('/api/finance/payment-batches/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: view }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await named(await service.get(await contextOf(request, session), idOf(request))), request.id);
   });
@@ -399,7 +400,7 @@ export async function registerPaymentsBatchesRoutes(app: FastifyInstance, depend
     return successResponse(await named(await guarded(async () => service.cancelScheduledItem(await contextOf(request, session), id, line, { reason: body.reason }))), request.id);
   });
 
-  app.get('/api/finance/approval-policies', { schema: schemas.getPolicies, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/finance/approval-policies', { schema: { ...schemas.getPolicies, ...semFiltros() }, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await service.getPolicies(await contextOf(request, session)), request.id);
   });

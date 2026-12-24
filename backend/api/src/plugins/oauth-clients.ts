@@ -18,7 +18,7 @@ import { requireAccess } from '../access-control/require-access.js';
 import { errorResponse, successResponse } from '../core/responses.js';
 import { requireAuthentication } from '../security/index.js';
 import { requireHumanSession } from './delegated-auth.js';
-import { documentBody } from './openapi-request-body.js';
+import { documentBody, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DatabaseService } from '../database/index.js';
@@ -60,7 +60,7 @@ export async function registerOAuthClientRoutes(app: FastifyInstance, dependenci
   const list = dependencies.list ?? ((scope: OAuthScope) => listClients(app.database, scope));
   const preValidation = async (request: FastifyRequest): Promise<void> => { await requireOAuthAdmin(request); };
 
-  app.get('/api/oauth/clients', { preValidation, schema: docs('Aplicativos da empresa', 'Nome, endereços de retorno e se está ativo. Nunca devolve o segredo nem o resumo dele.') }, async (request) =>
+  app.get('/api/oauth/clients', { preValidation, schema: { ...docs('Aplicativos da empresa', 'Nome, endereços de retorno e se está ativo. Nunca devolve o segredo nem o resumo dele.'), ...semFiltros() } }, async (request) =>
     successResponse((await list(await requireOAuthAdmin(request))).map(serialize), request.id));
 
   app.post('/api/oauth/clients', { preValidation, config: limit, schema: { ...docs('Cadastra um aplicativo', 'Corpo { name, redirectUris (https, ou http no próprio computador), confidential }. Com confidential, a resposta traz clientSecret, mostrado só desta vez.'), ...documentBody(createBody) } }, async (request, reply) => {

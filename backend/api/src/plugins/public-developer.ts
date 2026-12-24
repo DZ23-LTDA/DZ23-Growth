@@ -1,23 +1,29 @@
 import { canViewAllOf, filterByAccess, requireAccess } from '../access-control/require-access.js';
-import { auditSinkOf } from '../audit-trail/audit-writer.js';
+import { auditHook, auditSinkOf } from '../audit-trail/audit-writer.js';
 import { auditedRecordWritesFor } from '../audit-trail/workspace-record-audit.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
+import { DEFAULT_LIMITS, chosenPairs, insertConnection } from '../connection-permissions/index.js';
 import { successResponse } from '../core/responses.js';
-import { deliverDeveloperWebhook } from '../developer/index.js';
+import { DEVELOPER_API_KEY_PERMISSIONS, deliverDeveloperWebhook } from '../developer/index.js';
+import { CATALOG_VERSION } from '../function-catalog/index.js';
 import { IntegrationCredentialCrypto } from '../integration-connections/integration-credential.crypto.js';
 import {
   InMemoryWebhookDeliveryRepository, PostgresWebhookDeliveryRepository, WEBHOOK_CREDENTIAL_KEY_ID, WEBHOOK_EVENT_AREAS, WEBHOOK_SUBSCRIBABLE_EVENTS, canonicalWebhookEvent, webhookAreasFor,
 } from '../integration-events/index.js';
 import { pausedWebhookAlerts } from '../integration-events/webhook-alerts.js';
+import { InMemoryCompanySandbox, PostgresCompanySandbox } from '../public-api/v1/sandbox.js';
+import { shareScreenHandlers } from '../public-api/v1/screen-handlers.js';
 import { matchedRoutePath, requireAuthentication, requirePermission } from '../security/index.js';
+import { requireHumanSession } from './delegated-auth.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
-import type { DeveloperApiKeyRecord } from '../developer/index.js';
+import type { DeveloperApiKeyRecord, RecordResponsibleChange } from '../developer/index.js';
 import type { WebhookDeliveryRepository } from '../integration-events/index.js';
+import type { CompanySandbox } from '../public-api/v1/sandbox.js';
 import type { WorkspaceRecordData } from '../workspace-records/index.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/index.js';
 
@@ -25,6 +31,8 @@ declare module 'fastify' {
   interface FastifyInstance {
     /** F7-B5: entregas dos webhooks de saída (Postgres; memória no app de teste). */
     webhookDeliveries: WebhookDeliveryRepository;
+    /** F7-C2: empresa de teste (Postgres; memória no app de teste). */
+    companySandbox: CompanySandbox;
   }
 }
 
@@ -36,21 +44,7 @@ const deliveryRecordType = 'developer_webhook_delivery';
 const auditRecordType = 'developer_audit_event';
 
 const environments = ['sandbox', 'production'] as const;
-const permissions = [
-  'contacts:read',
-  'contacts:write',
-  'products:read',
-  'products:write',
-  'deals:read',
-  'deals:write',
-  'invoices:read',
-  'invoices:write',
-  'whatsapp:send',
-  'webhooks:manage',
-  'modules:read',
-  'reports:read',
-  'gym:checkin',
-] as const;
+const permissions = DEVELOPER_API_KEY_PERMISSIONS;
 // F7-B5: os fatos reais (R-F7-39) e os nomes que o portal já aceitava.
 const webhookEvents = WEBHOOK_SUBSCRIBABLE_EVENTS;
 
@@ -124,6 +118,8 @@ export async function registerPublicDeveloperRoutes(
     ? new InMemoryWebhookDeliveryRepository()
     : new PostgresWebhookDeliveryRepository({ database: app.database, audit: auditSinkOf(app), auditRequest: { id: 'portal:webhooks', ip: undefined, authenticated: false } });
   app.decorate('webhookDeliveries', deliveries);
+  const sandbox: CompanySandbox = config.get('NODE_ENV') === 'test' ? new InMemoryCompanySandbox() : new PostgresCompanySandbox(app.database);
+  app.decorate('companySandbox', sandbox);
 
   /**
    * A API pública é vendida a partir do Business, e nenhuma destas dez rotas
@@ -177,6 +173,8 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const body = createApiKeySchema.parse(request.body);
+    // Lido antes: dentro da transação da chave, pediria uma segunda conexão ao banco.
+    const access = await app.access.forRequest(request);
     const created = await app.developerApiKeys.create({
       ...scope,
       actorId: actor.id,
@@ -187,6 +185,14 @@ export async function registerPublicDeveloperRoutes(
       permissions: [...body.permissions],
       ipAllowlist: body.ipAllowlist,
       ...(body.expiresAt ? { expiresAt: new Date(normalizeDateString(body.expiresAt)) } : {}),
+      // F7-K2: a chave nova nasce "Só consultar", até onde vai o perfil de quem criou. Sem banco (memória), não há onde gravar.
+      connection: async (record, transaction) => {
+        if (!transaction) return;
+        await insertConnection(transaction, {
+          tenantId: record.tenantId, companyId: record.companyId, id: record.id, kind: 'chave', ownerId: record.createdBy,
+          allowed: chosenPairs(undefined, app.getFunctionCatalog().cards, record.createdBy, access), catalogVersion: CATALOG_VERSION, limits: { ...DEFAULT_LIMITS },
+        }, record.createdBy);
+      },
     });
     return successResponse({
       apiKey: serializeApiKey(created.record),
@@ -199,8 +205,10 @@ export async function registerPublicDeveloperRoutes(
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
     const body = updateApiKeySchema.parse(request.body);
+    const responsible = responsibleChange(request, app);
     const updated = await app.developerApiKeys.update({
       ...scope,
+      recordResponsible: responsible.record,
       id,
       actorId: actor.id,
       requestId: request.id,
@@ -214,7 +222,7 @@ export async function registerPublicDeveloperRoutes(
     });
 
     if (!updated) throw notFound('API key was not found.');
-    return successResponse(serializeApiKey(updated), request.id);
+    return successResponse({ ...serializeApiKey(updated), ...responsible.answer() }, request.id);
   });
 
   app.post('/api/developer/api-keys/:id/toggle', { config: rateLimit }, async (request) => {
@@ -231,12 +239,14 @@ export async function registerPublicDeveloperRoutes(
     const actor = requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:write');
     const { id } = idParamsSchema.parse(request.params);
-    const updated = await app.developerApiKeys.rotate({ ...scope, id, actorId: actor.id, requestId: request.id });
+    const responsible = responsibleChange(request, app);
+    const updated = await app.developerApiKeys.rotate({ ...scope, id, actorId: actor.id, requestId: request.id, recordResponsible: responsible.record });
 
     if (!updated) throw notFound('API key was not found.');
     return successResponse({
       apiKey: serializeApiKey(updated.record),
       oneTimeToken: updated.oneTimeToken,
+      ...responsible.answer(),
     }, request.id);
   });
 
@@ -249,7 +259,27 @@ export async function registerPublicDeveloperRoutes(
     return successResponse({ deleted, id }, request.id);
   });
 
-  app.get('/api/developer/webhooks', async (request) => {
+  // F7-C2 (REQ-F7-038): a chave `dz23_test_` só alcança empresa de teste. A tela que chama estas rotas é da F7-D6.
+  app.get('/api/developer/test-company', async (request) => {
+    requireHumanSession(request);
+    const scope = resolveScope(request, 'workspace:data:read');
+    await requireAccess(request, { resource: 'settings', action: 'view' });
+    return successResponse({ isTest: await app.companySandbox.isTest(scope) }, request.id);
+  });
+
+  app.post('/api/developer/test-company', { config: rateLimit }, async (request) => {
+    requireHumanSession(request);
+    const scope = resolveScope(request, 'workspace:data:write');
+    // A marca não volta atrás: quem chama precisa dizer isso por escrito.
+    z.object({ confirm: z.literal('empresa de teste') }).strict().parse(request.body);
+    const record = auditHook(request, auditSinkOf(app));
+    const { changed } = await app.companySandbox.mark(scope, (transaction) => record([{
+      action: 'company.test_mark', resource: 'companies', recordId: scope.companyId, summary: 'Empresa marcada como empresa de teste', before: { isTest: false }, after: { isTest: true },
+    }], transaction));
+    return successResponse({ isTest: true, changed }, request.id);
+  });
+
+  const listWebhooks = async (request: FastifyRequest) => {
     const scope = resolveScope(request, 'workspace:data:read');
     const items = await filterByAccess(request, resource, await listRecords(app, scope, webhookRecordType));
     const states = new Map((items.length === 0 ? [] : await deliveries.endpoints(scope)).map((state) => [state.id, state]));
@@ -260,7 +290,9 @@ export async function registerPublicDeveloperRoutes(
         delivery: state ? { status: state.status, consecutiveFailures: state.consecutiveFailures, failingSince: state.failingSince, lastSuccessAt: state.lastSuccessAt, pausedAt: state.pausedAt, pauseCode: state.pauseCode } : null,
       };
     }), request.id);
-  });
+  };
+  app.get('/api/developer/webhooks', listWebhooks);
+  shareScreenHandlers(app, { webhooks: { list: listWebhooks } });
 
   // F7-B7 (R-F7-52): fonte do sino. Só para quem pode retomar o destino; um item por pausa.
   app.get('/api/developer/webhooks/alerts', async (request) => {
@@ -637,6 +669,21 @@ async function assertRecordType(
   }
 
   return record;
+}
+
+/** R-F7-67: a troca de responsável vai para a trilha geral, com quem respondia antes, e a resposta avisa. */
+function responsibleChange(request: FastifyRequest, app: FastifyInstance) {
+  const trail = auditHook(request, auditSinkOf(app));
+  let changed = false;
+  const record: RecordResponsibleChange = async ({ before, after }, transaction) => {
+    await trail([{
+      action: 'api_key.responsible_changed', resource: 'developer_api_keys', recordId: after.id, summary: 'Responsável pela chave de API trocado',
+      before: { createdBy: before.createdBy }, after: { createdBy: after.createdBy },
+    }], transaction);
+    changed = true;
+  };
+  const notice = 'Você passou a ser responsável por esta chave. Ela agora vale pelo seu acesso, não mais pelo da pessoa anterior: o que você não pode fazer, a chave também não faz.';
+  return { record, answer: () => ({ responsibleChanged: changed, ...(changed ? { notice } : {}) }) };
 }
 
 function serializeApiKey(record: DeveloperApiKeyRecord) {

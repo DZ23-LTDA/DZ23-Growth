@@ -18,6 +18,7 @@ import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { sofiaConversationLog, sofiaHumanQueue } from '../ai/sofia/index.js';
 import { agentExecutionAudit, agentToolOperations } from '../agent-executions/index.js';
 import { sofiaResponseEvaluations } from '../observability/observability.schema.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -67,7 +68,7 @@ export async function registerPublicObservabilityRoutes(
   // F1-FIX14: abrir/resolver incidente e mexer em destino de monitoramento é configuração (settings.edit).
   const SETTINGS_EDIT = { resource: 'settings', action: 'edit' } as const;
 
-  app.get('/api/observability/incidents', async (request) => {
+  app.get('/api/observability/incidents', { schema: documentQuery(querySchema) }, async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
     return successResponse((await service.listIncidents(scope)).map(view), request.id);
   });
@@ -90,7 +91,7 @@ export async function registerPublicObservabilityRoutes(
     return successResponse(view(incident), request.id);
   });
 
-  app.get('/api/observability/integrations', async (request) => {
+  app.get('/api/observability/integrations', { schema: documentQuery(querySchema) }, async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
     return successResponse((await integrationService.list(scope)).map(integrationView), request.id);
   });
@@ -126,7 +127,7 @@ export async function registerPublicObservabilityRoutes(
     return successResponse({ removed: true }, request.id);
   });
 
-  app.get('/api/observability/metrics', async (request) => {
+  app.get('/api/observability/metrics', { schema: documentQuery(querySchema) }, async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
     const snapshot = await metricsService.latest(scope);
     return successResponse(snapshot ? metricsView(snapshot) : null, request.id);
@@ -145,7 +146,7 @@ export async function registerPublicObservabilityRoutes(
     return successResponse(metricsView(snapshot), request.id);
   });
 
-  app.get('/api/observability/sofia', { schema: sofiaObservabilityRouteSchema }, async (request) => {
+  app.get('/api/observability/sofia', { schema: { ...sofiaObservabilityRouteSchema, ...documentQuery(sofiaQuerySchema) } }, async (request) => {
     const scope = resolveScope(request, 'workspace:data:read');
     const query = sofiaQuerySchema.parse(request.query);
     const to = query.to ? new Date(query.to) : new Date();

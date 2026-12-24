@@ -15,6 +15,7 @@ import { DrizzleStatementsRepository, StatementImportService } from '../banking/
 import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
@@ -251,7 +252,7 @@ export async function registerBankingConnectionsRoutes(app: FastifyInstance, dep
       tags, security,
       summary: 'Conexões de Open Finance da empresa (situação, última atualização e próxima ação)',
       description: 'Só as conexões cujas contas ligadas estão no escopo de contas do perfil. Sem nonce, cursor nem id do item no provedor. Exige contas bancárias: ver.',
-      response: { 200: ok('{ items: BankConnectionView[] }'), 401: E401, 403: E403 },
+      response: { 200: ok('{ items: BankConnectionView[] }'), 401: E401, 403: E403 }, ...documentQuery(companyQuerySchema),
     },
     preValidation: accessFirst('bank_accounts', 'view'),
   }, async (request) => {

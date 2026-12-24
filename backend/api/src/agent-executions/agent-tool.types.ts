@@ -1,7 +1,9 @@
 import type { z } from 'zod';
 import type { AccessTarget } from '../access-control/access-policy.js';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
+import type { DatabaseService } from '../database/index.js';
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
+import type { ActionPreview } from './action-preview.js';
 
 export type AgentToolScope = { tenantId: string; companyId: string };
 export type AgentToolApprovalClass = 'direct' | 'human_required';
@@ -22,7 +24,27 @@ export type AgentToolContext = AgentToolScope & {
    * ferramenta que grava no financeiro decide com ele (sem ele: falha fechada).
    */
   access?: EffectiveAccess;
+  /** F7-C5: o banco preso à transação que está aprovando. Presente: tudo o que a ferramenta lê e grava passa por ele. */
+  database?: DatabaseService;
+  /** F7-C5: a prévia aprovada, refeita na mesma transação. O que for gravado tem de bater com ela. */
+  approvedPreview?: ActionPreview;
+  /** F7-C5: o que `prepare` leu fora da transação. */
+  prepared?: unknown;
+  /**
+   * F7-C5 (`execution: 'reserva'`): na transação que grava o registro, trava a operação, confere tudo de novo e devolve a função que
+   * passa a operação para `running`. Só depois dela o serviço externo pode ser chamado.
+   */
+  reserve?: (tx: unknown, valorCents: number) => Promise<() => Promise<void>>;
 };
+
+/** F7-C5: em que pé ficou uma mensagem que saiu pela fila. Só `enviada` e `entregue` são envio confirmado. */
+export type AgentToolDelivery = { estado: 'na_fila' | 'enviada' | 'entregue' | 'incerta' | 'falhou'; rotulo: string; motivo?: { code: string; message: string; nextStep: string } };
+
+/** F7-C5: de onde veio o pedido. Conversa de canal, conector e aplicativo só alcançam as ações marcadas `fromConversation`. */
+export type AgentToolOrigin = { channel: 'sofia' | 'mcp' | 'tela'; authKind: string; conversationId?: string };
+
+/** F7-C5: o que a pessoa manda ao aprovar: a sessão dela e o resumo da prévia que ela viu. */
+export type AgentToolConfirmation = { authKind: string; previewHash?: string };
 
 export type AgentToolDefinition<TInput = unknown, TOutput = unknown> = {
   name: string;
@@ -47,7 +69,7 @@ export type AgentToolDefinition<TInput = unknown, TOutput = unknown> = {
    * quem aprova/retoma, antes do efeito ("só os seus" vale aqui como nas telas). Registro não
    * encontrado: `undefined` (a própria ferramenta responde 404 ao executar).
    */
-  recordAccessTarget?(scope: AgentToolScope, input: TInput): Promise<AccessTarget | undefined>;
+  recordAccessTarget?(scope: AgentToolScope, input: TInput, database?: DatabaseService): Promise<AccessTarget | undefined>;
   /**
    * F1-FIX19 item 1: a mesma decisão de `recordAccessTarget` para várias operações de uma vez (a
    * lista lê os registros em UMA consulta por tipo de registro, não uma por operação). Devolve os
@@ -55,6 +77,25 @@ export type AgentToolDefinition<TInput = unknown, TOutput = unknown> = {
    * `recordAccessTarget` deve declarar este também; sem ele, a lista cai no caminho um a um.
    */
   recordAccessTargets?(scope: AgentToolScope, inputs: TInput[]): Promise<Array<AccessTarget | undefined>>;
+  /** F7-C5: exige aprovação humana mesmo sendo reversível e interna. */
+  requiresApproval?: boolean;
+  /** F7-C5 (R-F7-64): pode ser proposta a partir de uma conversa de canal, da Sofia ou de um conector. Sem isto, só da tela. */
+  fromConversation?: boolean;
+  /** F7-C5: sem origem declarada, recusa (cobrança e mensagem com modelo). */
+  onlyFromScreen?: boolean;
+  /**
+   * F7-C5: `atomica` (padrão com `preview`) executa e grava o resultado numa transação só. `reserva`: a ferramenta fala com um serviço
+   * externo depois de gravar; ela chama `context.reserve` na transação do registro.
+   */
+  execution?: 'atomica' | 'reserva';
+  /** F7-C5: leituras que não cabem na transação (módulo ligado, licença, canal). Nada é gravado aqui. */
+  prepare?(context: AgentToolContext, input: TInput): Promise<unknown>;
+  /** F7-C5: roda `prepare` também ao pedir, para recusar cedo. */
+  prepareOnRequest?: boolean;
+  /** F7-C5: a prévia, com os dados de agora. Não grava e não depende de quem está olhando. */
+  preview?(context: AgentToolContext, input: TInput): Promise<ActionPreview>;
+  /** F7-C5: depois de gravado. Falha aqui não muda o resultado. */
+  afterCommit?(context: AgentToolContext, output: TOutput, input: TInput): Promise<AgentToolDelivery | undefined>;
   explain(input: TInput): string;
   execute(context: AgentToolContext, input: TInput): Promise<TOutput>;
 };
@@ -89,6 +130,12 @@ export type AgentToolOperation = AgentToolScope & {
   explanation: string;
   payloadHash: string;
   payloadEnvelope: EncryptedCredentialEnvelope | Record<string, never>;
+  /** F7-C5: a prévia cifrada, o resumo dela e, para quem pode ver a operação, a prévia aberta. */
+  previewEnvelope?: EncryptedCredentialEnvelope;
+  previewHash?: string;
+  preview?: ActionPreview;
+  /** F7-C5: só na resposta de quem aprovou; não é gravado. */
+  delivery?: AgentToolDelivery;
   outputHash?: string;
   outputEnvelope?: EncryptedCredentialEnvelope | Record<string, never>;
   approvedBy?: string;
@@ -164,9 +211,17 @@ export interface AgentToolRepository {
   updateOperation(operation: AgentToolOperation, audit: AgentToolAuditEvent, expectedStatus: AgentToolOperationStatus): Promise<boolean>;
   /** F1-FIX19 item 1: até `limit` operações, na ordem criação desc, id desc, depois de `after`. */
   listOperations(scope: AgentToolScope, query: AgentToolOperationListQuery): Promise<AgentToolOperation[]>;
+  /**
+   * F7-C5: trava a operação e roda `work` na mesma transação; o que falhar desfaz tudo. `unit.repository` e `unit.database` falam só com
+   * essa transação. Com `tx`, usa a transação de quem chama, e a trava dura até ela terminar.
+   */
+  withLockedOperation<T>(scope: AgentToolScope, id: string, work: (unit: AgentToolUnit) => Promise<T>, tx?: unknown): Promise<T>;
   usageSince(scope: AgentToolScope, agentId: string, since: Date): Promise<{ tenantExecutions: number; tenantCost: number; agentExecutions: number; agentCost: number; runningTenant: number; runningAgent: number }>;
 }
 
-export function approvalClassFor(definition: Pick<AgentToolDefinition, 'reversible' | 'externalEffect'>): AgentToolApprovalClass {
-  return !definition.reversible || definition.externalEffect ? 'human_required' : 'direct';
+/** F7-C5: `database` só existe no Postgres. */
+export type AgentToolUnit = { operation: AgentToolOperation | undefined; repository: AgentToolRepository; database?: DatabaseService };
+
+export function approvalClassFor(definition: Pick<AgentToolDefinition, 'reversible' | 'externalEffect' | 'requiresApproval'>): AgentToolApprovalClass {
+  return definition.requiresApproval || !definition.reversible || definition.externalEffect ? 'human_required' : 'direct';
 }

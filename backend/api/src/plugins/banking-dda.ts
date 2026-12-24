@@ -7,6 +7,7 @@ import { successResponse } from '../core/responses.js';
 import { integrationPaymentConnections, NO_PAYMENT_CONNECTIONS } from '../payments/payment-connections.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -214,7 +215,7 @@ export async function registerBankingDdaRoutes(app: FastifyInstance, dependencie
   const view = accessFirst('view', 'workspace:data:read');
   const create = accessFirst('create', 'workspace:data:write');
 
-  app.get('/api/finance/dda', { schema: schemas.list, preValidation: view }, async (request) => {
+  app.get('/api/finance/dda', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: view }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const result = await service.list(await contextOf(request, session), { page: query.page, pageSize: query.pageSize, ...(query.status ? { status: query.status } : {}) });

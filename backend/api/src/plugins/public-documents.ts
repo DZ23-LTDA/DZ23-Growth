@@ -7,6 +7,7 @@ import { requireAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -44,7 +45,7 @@ export async function registerPublicDocumentRoutes(app: FastifyInstance, config:
 
   // F1-FIX13: cada rota de documento decide pelo perfil (`documents`) logo depois do RBAC, antes do
   // corpo, da cota e do armazenamento. O acesso público por link (share-access) segue sem sessão.
-  app.get('/api/storage/documents', async (request) => {
+  app.get('/api/storage/documents', { schema: documentQuery(querySchema) }, async (request) => {
     requireAuthentication(request);
     const scope = resolveScope(request, 'workspace:data:read');
     await requireAccess(request, { resource: 'documents', action: 'view' });

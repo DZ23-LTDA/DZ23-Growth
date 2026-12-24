@@ -171,7 +171,8 @@ describeWithDatabase('F7-B5: webhooks de saída no Postgres real', () => {
       const { raw, headers } = got(path)[0]!;
       expect(headers['x-dz23-signature']).toBe(signWebhookBody(secret, String(headers['x-dz23-timestamp']), raw));
       expect(headers['x-dz23-event-id']).toBe(got('um')[0]!.body.id);
-      expect(raw).not.toMatch(/SINTETICA|987/u);
+      // O valor inteiro da venda (R$ 987,65): só "987" também aparece por acaso dentro de um UUID.
+      expect(raw).not.toMatch(/SINTETICA|987[,.]?65/u);
     }
     expect(await rows(A, 'SELECT count(*)::int AS n FROM public.webhook_outbound_events WHERE company_id = $1', [A.companyId])).toEqual([{ n: 1 }]);
     expect(await rows(A, "SELECT state, attempts FROM public.webhook_deliveries WHERE company_id = $1", [A.companyId])).toEqual([{ state: 'entregue', attempts: 1 }, { state: 'entregue', attempts: 1 }]);

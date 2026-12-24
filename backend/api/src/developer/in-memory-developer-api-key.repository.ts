@@ -19,7 +19,12 @@ export class InMemoryDeveloperApiKeyRepository implements DeveloperApiKeyReposit
     return record ? cloneRecord(record) : undefined;
   }
 
-  async create(record: DeveloperApiKeyRecord, audit: DeveloperApiKeyAuditEvent): Promise<DeveloperApiKeyRecord> {
+  async countActiveByCreator(scope: DeveloperApiKeyScope, createdBy: string, now: Date): Promise<number> {
+    return this.records.filter((record) => sameScope(record, scope) && record.createdBy === createdBy && record.active && (!record.expiresAt || record.expiresAt > now)).length;
+  }
+
+  async create(record: DeveloperApiKeyRecord, audit: DeveloperApiKeyAuditEvent, withCreate?: () => Promise<void>): Promise<DeveloperApiKeyRecord> {
+    await withCreate?.();
     this.records.push(cloneRecord(record));
     this.audit.push({ ...audit });
     return cloneRecord(record);
@@ -29,7 +34,8 @@ export class InMemoryDeveloperApiKeyRepository implements DeveloperApiKeyReposit
     const index = this.records.findIndex((item) => item.id === input.id && sameScope(item, input.scope));
     if (index < 0) return undefined;
     const current = this.records[index]!;
-    const updated = { ...current, ...input.patch };
+    const updated = { ...current, ...input.patch(cloneRecord(current)) };
+    await input.withChange?.({ before: cloneRecord(current), after: cloneRecord(updated) });
     this.records[index] = cloneRecord(updated);
     this.audit.push({ ...input.audit });
     return cloneRecord(updated);

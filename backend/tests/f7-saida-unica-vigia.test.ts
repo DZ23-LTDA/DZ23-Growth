@@ -36,7 +36,6 @@ const EXITS: Readonly<Record<string, Exit>> = {
   'plugins/public-push.ts': { kind: 'sistema', owner: 'F0', why: 'aviso no aparelho de quem usa o DZ23' },
   'whatsapp/meta-whatsapp.pipeline.ts': { kind: 'sem_uso', owner: 'C1', why: 'caminho antigo da Sofia' },
   'ai/sofia/channels/sofia-channel.gateway.ts': { kind: 'pendente', owner: 'C1', why: 'a resposta da Sofia ainda sai direto (D-5)' },
-  'agent-executions/builtin-agent-tools.ts': { kind: 'pendente', owner: 'C5', why: 'whatsapp.send_text (R-F7-14)' },
 };
 
 /**
@@ -103,9 +102,9 @@ describe('F7-B1: vigia da saída única', () => {
     expect([...Object.keys(EXITS), ...Object.keys(NOT_SENDERS)].filter((path) => !found.some(([item]) => item === path))).toEqual([]);
   });
 
-  it('o que ainda sai direto tem dono: só a Sofia (C1) e whatsapp.send_text (C5)', () => {
+  it('o que ainda sai direto tem dono: só a Sofia (C1)', () => {
     expect(Object.entries(EXITS).filter(([, exit]) => exit.kind === 'pendente').map(([path, exit]) => [path, exit.owner]))
-      .toEqual([['ai/sofia/channels/sofia-channel.gateway.ts', 'C1'], ['agent-executions/builtin-agent-tools.ts', 'C5']]);
+      .toEqual([['ai/sofia/channels/sofia-channel.gateway.ts', 'C1']]);
   });
 
   it('o caminho antigo da Sofia continua sem uso', () => {

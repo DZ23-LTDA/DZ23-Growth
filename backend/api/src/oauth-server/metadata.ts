@@ -2,7 +2,7 @@
  * F7-B3: endereços e documentos públicos do servidor OAuth (RFC 8414 e RFC 9728) e o desafio `WWW-Authenticate`. Só texto fixo e
  * nomes de escopo: nada aqui vem do pedido.
  */
-import { OAUTH_SCOPE_KEYS } from '../../../shared/src/public-scopes.js';
+import { OAUTH_SCOPE_KEYS, groupOfScope } from '../../../shared/src/public-scopes.js';
 
 import type { PublicScope } from '../../../shared/src/public-scopes.js';
 import type { OAuthResource } from './oauth.service.js';
@@ -12,10 +12,10 @@ export type DelegatedResourceKey = 'api' | 'mcp';
 
 export const RESOURCE_PATHS: Readonly<Record<DelegatedResourceKey, string>> = { api: '/api/v1', mcp: '/mcp' };
 
-/** O assistente (MCP) lê e propõe; a API também cadastra. */
+/** O assistente (MCP) usa os grupos do catálogo (F7-K2) e os nomes de leitura que já existiam; a API também cadastra por rota direta. */
 export const RESOURCE_SCOPES: Readonly<Record<DelegatedResourceKey, readonly PublicScope[]>> = {
   api: OAUTH_SCOPE_KEYS.filter((scope) => scope !== 'actions:propose'),
-  mcp: ['contacts:read', 'products:read', 'sales:read', 'balances:read', 'receivables:read', 'payables:read', 'fiscal:read', 'inventory:read', 'reports:read', 'actions:propose'],
+  mcp: ['contacts:read', 'products:read', 'sales:read', 'balances:read', 'receivables:read', 'payables:read', 'fiscal:read', 'inventory:read', 'reports:read', 'actions:propose', ...OAUTH_SCOPE_KEYS.filter((scope) => groupOfScope(scope) !== undefined)],
 };
 
 export interface OAuthEndpoints {
@@ -57,7 +57,7 @@ export function protectedResourceMetadata({ issuer, resources }: OAuthEndpoints,
   return {
     resource: resources[key],
     authorization_servers: [issuer],
-    scopes_supported: RESOURCE_SCOPES[key].filter((scope) => scope.endsWith(':read')),
+    scopes_supported: RESOURCE_SCOPES[key].filter((scope) => scope.endsWith(':read') || (key === 'mcp' && scope === 'grupo:consultar')),
     bearer_methods_supported: ['header'],
     resource_name: key === 'api' ? 'API do DZ23' : 'DZ23 para assistentes (MCP)',
   };

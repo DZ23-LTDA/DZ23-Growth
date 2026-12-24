@@ -22,6 +22,7 @@ import {
 } from '../fiscal/transport/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -280,13 +281,13 @@ export async function registerFiscalTransportRoutes(app: FastifyInstance, depend
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ transportService: result.service }, request.id));
   });
 
-  app.get('/api/fiscal/v2/transport-services', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/transport-services', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = withoutUndefined(listQuery.parse(request.query ?? {})) as TransportServiceListQuery;
     return successResponse(await service.list(await transportCtx(request, session, 'view'), query), request.id);
   });
 
-  app.get('/api/fiscal/v2/transport-services/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/transport-services/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ transportService: await service.get(await transportCtx(request, session, 'view'), idOf(request)) }, request.id);
   });

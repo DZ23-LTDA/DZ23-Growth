@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { EmptyState } from "@/components/common/EmptyState";
+import { ActionPreviewSummary } from "@/components/agents/ActionPreviewSummary";
 import { AgentOperationsDialog } from "@/components/agents/AgentOperationsDialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +20,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { friendlyMessage } from "@/lib/http/errorMapper";
 import { agentExecutionService, type AgentToolOperation } from "@/services/agent-execution.service";
 import { useAgents } from "@/services/hooks";
-import { agentErrorLabel, operationRiskLabel, operationStatusLabel, toolLabel } from "@/components/agents/agent-labels";
+import { agentErrorLabel, approvedMessage, operationRiskLabel, operationStatusLabel, toolLabel } from "@/components/agents/agent-labels";
 import { personLabel } from "@/components/inbox/inbox-labels";
 import { useAuthStore } from "@/stores/authStore";
 import type { Agent } from "@/types/entities";
@@ -70,13 +71,13 @@ export function SofiaApprovalsPage() {
 
   const actionMutation = useMutation({
     mutationFn: ({ operation, action }: { operation: AgentToolOperation; action: OperationAction }) =>
-      agentExecutionService.operationAction(operation.id, action),
-    onSuccess: (_result, variables) => {
-      void queryClient.invalidateQueries({ queryKey: ["agent-tool-operations"] });
-      toast.success(variables.action === "approve" ? "Ação aprovada e processada." : variables.action === "cancel" ? "Ação cancelada." : "Execução retomada.");
+      agentExecutionService.operationAction(operation.id, action, operation.previewHash),
+    onSuccess: (result, variables) => {
+      toast.success(variables.action === "approve" ? approvedMessage(result?.delivery) : variables.action === "cancel" ? "Ação cancelada." : "Execução retomada.");
     },
     onError: (cause) => toast.error(friendlyMessage(cause)),
-    onSettled: () => setDecision(null),
+    // Também na recusa: a prévia pode ter mudado, e a pessoa precisa ver a nova antes de aprovar.
+    onSettled: () => { setDecision(null); void queryClient.invalidateQueries({ queryKey: ["agent-tool-operations"] }); },
   });
 
   const operations = useMemo(() => operationsQuery.data ?? [], [operationsQuery.data]);
@@ -195,7 +196,7 @@ function OperationCard({ operation, agentName, busy, canDecide, onAction }: { op
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        <div className="space-y-1 rounded-md border p-3 text-sm"><p className="font-medium">Ação solicitada</p><p>{operation.explanation}</p><p className="text-xs text-muted-foreground"><span className="font-medium text-foreground">Impacto:</span> {operation.impact ?? "Alteração restrita à empresa autenticada."}</p><p className="text-xs text-muted-foreground">{operation.reversible ? "Pode ser desfeita." : "Não pode ser desfeita automaticamente."}{operation.externalEffect ? " Afeta outras pessoas ou outro sistema." : " Não comunica terceiros nesta etapa."}</p></div>
+        <div className="space-y-1 rounded-md border p-3 text-sm"><p className="font-medium">Ação solicitada</p><p>{operation.explanation}</p><ActionPreviewSummary preview={operation.preview} /><p className="text-xs text-muted-foreground"><span className="font-medium text-foreground">Impacto:</span> {operation.impact ?? "Alteração restrita à empresa autenticada."}</p><p className="text-xs text-muted-foreground">{operation.reversible ? "Pode ser desfeita." : "Não pode ser desfeita automaticamente."}{operation.externalEffect ? " Afeta outras pessoas ou outro sistema." : " Não comunica terceiros nesta etapa."}</p></div>
         <dl className="grid gap-2 rounded-md bg-muted/50 p-3 text-xs sm:grid-cols-2">
           <div><dt className="text-muted-foreground">Solicitada por</dt><dd className="font-medium">{personLabel(operation.requestedBy, { currentUserId })}</dd></div>
           <div><dt className="text-muted-foreground">Agente</dt><dd className="font-medium">{agentName}</dd></div>

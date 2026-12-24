@@ -12,6 +12,7 @@ import { requirePosModule } from '../routes/pos/pos-module.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
+import { documentQuery, semFiltros, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -239,7 +240,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   });
 
   app.get('/api/pos/v2/devices', {
-    schema: doc('Aparelhos do terminal', 'Query terminalId. Exige caixa: ver. Último heartbeat, pendências e a venda mais antiga da fila de cada aparelho.', read, false),
+    schema: { ...doc('Aparelhos do terminal', 'Query terminalId. Exige caixa: ver. Último heartbeat, pendências e a venda mais antiga da fila de cada aparelho.', read, false), ...documentQuery(devicesQuery) },
     preValidation: accessFirst(view),
   }, async (request) => {
     const { terminalId } = devicesQuery.parse(request.query ?? {});
@@ -279,7 +280,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   });
 
   app.get('/api/pos/v2/offline-sales', {
-    schema: doc('Pendências do caixa (vendas que chegaram da fila offline)', 'Query state?, limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. "Só os seus": só dos turnos que a pessoa abriu. Exige caixa: ver.', read, false),
+    schema: { ...doc('Pendências do caixa (vendas que chegaram da fila offline)', 'Query state?, limit (1–200), cursor. Ordem: recebidas por último primeiro, depois id. "Só os seus": só dos turnos que a pessoa abriu. Exige caixa: ver.', read, false), ...documentQuery(listQuery) },
     preValidation: accessFirst(view),
   }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
@@ -289,7 +290,7 @@ export async function registerPosSyncRoutes(app: FastifyInstance, dependencies: 
   });
 
   app.get('/api/pos/v2/offline-sales/:id/resolve-preview', {
-    schema: doc('Prévia da resolução da pendência', 'Exige caixa: editar ou excluir. Devolve o previewHash de "baixar agora" e a prévia do estorno (cancelamento da venda).', read),
+    schema: { ...doc('Prévia da resolução da pendência', 'Exige caixa: editar ou excluir. Devolve o previewHash de "baixar agora" e a prévia do estorno (cancelamento da venda).', read), ...semFiltros(), ...documentParams(idParams) },
     preValidation: accessFirst(resolvePreview),
   }, async (request) => successResponse({ preview: await service.resolvePreview(contextOf(request), idOf(request)) }, request.id));
 

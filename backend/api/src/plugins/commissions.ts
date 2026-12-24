@@ -12,7 +12,10 @@ import {
   commissionSummaryRouteSchema,
   createPayoutRouteSchema,
   listCommissionsRouteSchema,
+  listCommissionsQuerySchema,
+  commissionSummaryQuerySchema,
 } from '../routes/commissions/commissions.schemas.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
@@ -53,10 +56,10 @@ export async function registerCommissionsRoutes(app: FastifyInstance, dependenci
     audit: dependencies.audit ?? auditSinkOf(app),
   };
 
-  app.get('/api/commissions', { schema: listCommissionsRouteSchema, preValidation: commissionsAccessFirst('view') },
+  app.get('/api/commissions', { schema: { ...listCommissionsRouteSchema, ...documentQuery(listCommissionsQuerySchema) }, preValidation: commissionsAccessFirst('view') },
     async (request) => handleListCommissions(request, routeDependencies));
 
-  app.get('/api/commissions/summary', { schema: commissionSummaryRouteSchema, preValidation: commissionsAccessFirst('view') },
+  app.get('/api/commissions/summary', { schema: { ...commissionSummaryRouteSchema, ...documentQuery(commissionSummaryQuerySchema) }, preValidation: commissionsAccessFirst('view') },
     async (request) => handleCommissionSummary(request, routeDependencies));
 
   app.post('/api/commissions/payouts', { schema: createPayoutRouteSchema, preValidation: commissionsAccessFirst('approve') },

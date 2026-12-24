@@ -14,6 +14,7 @@ import {
 import { decidePartyView } from '../routes/parties/party-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -243,7 +244,7 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
       return reply.status(result.replayed ? 200 : 201).send(successResponse(result.request, request.id));
     });
 
-  app.get('/api/privacy/subject-requests', { schema: listSubjectRequestsRouteSchema, preValidation: privacyAccessFirst('view', 'workspace:data:read') },
+  app.get('/api/privacy/subject-requests', { schema: { ...listSubjectRequestsRouteSchema, ...documentQuery(listQuerySchema) }, preValidation: privacyAccessFirst('view', 'workspace:data:read') },
     async (request: FastifyRequest) => {
       const scope = sessionScope(request, 'workspace:data:read');
       const actorId = requireAuthentication(request).id;
@@ -278,7 +279,7 @@ export async function registerPrivacySubjectsRoutes(app: FastifyInstance, depend
       });
   }
 
-  app.get('/api/parties/:id/personal-data', { schema: partyPersonalDataRouteSchema, preValidation: privacyAccessFirst('approve', 'workspace:data:read') },
+  app.get('/api/parties/:id/personal-data', { schema: { ...partyPersonalDataRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(idParamsSchema) }, preValidation: privacyAccessFirst('approve', 'workspace:data:read') },
     async (request: FastifyRequest) => {
       companyQuerySchema.parse(queryObject(request));
       const context = await contextFor(request, 'workspace:data:read');

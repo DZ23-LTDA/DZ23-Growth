@@ -8,6 +8,7 @@ import { titleVisibilities } from '../finance/ledger/title-visibility.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { businessToday } from '../../../shared/src/finance.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { BusinessTimeZoneSource } from '../companies/business-time-zone.js';
@@ -73,7 +74,7 @@ const cashFlowQuery = z.object({
   from: DAY_OR_MONTH,
   to: DAY_OR_MONTH,
   granularity: z.enum(['dia', 'mes']),
-  bankAccountIds: ACCOUNT_LIST.optional(),
+  bankAccountIds: ACCOUNT_LIST.optional().describe('Ids de conta bancária separados por vírgula.'),
 }).strict();
 
 /* ------------------------------------------------------------------------------------------------
@@ -176,7 +177,7 @@ export async function registerFinanceCashFlowRoutes(app: FastifyInstance, depend
   const todayIn = async (tx: unknown, scope: FinanceScope) =>
     businessToday(backend.now?.() ?? new Date(), await businessTimeZoneOf(backend.repository as BusinessTimeZoneSource<unknown>, tx, scope));
 
-  app.get('/api/finance/balances', { schema: schemas.balances, preValidation: accessFirst }, async (request) => {
+  app.get('/api/finance/balances', { schema: { ...schemas.balances, ...documentQuery(balancesQuery) }, preValidation: accessFirst }, async (request) => {
     const { scope } = sessionOf(request);
     const query = balancesQuery.parse(request.query ?? {});
     const visibility = await visibilityOf(request);
@@ -185,7 +186,7 @@ export async function registerFinanceCashFlowRoutes(app: FastifyInstance, depend
   });
 
   // F3-FIX11: mesma barreira e mesma visibilidade do saldo (o fechamento bate com /balances).
-  app.get('/api/finance/bank-accounts/:id/ledger', { schema: ledgerSchema, preValidation: accessFirst }, async (request) => {
+  app.get('/api/finance/bank-accounts/:id/ledger', { schema: { ...ledgerSchema, ...documentQuery(ledgerQuery), ...documentParams(ledgerParams) }, preValidation: accessFirst }, async (request) => {
     const { scope } = sessionOf(request);
     const { id } = ledgerParams.parse(request.params ?? {});
     const query = ledgerQuery.parse(request.query ?? {});
@@ -198,7 +199,7 @@ export async function registerFinanceCashFlowRoutes(app: FastifyInstance, depend
     return successResponse(result, request.id);
   });
 
-  app.get('/api/finance/cash-flow', { schema: schemas.cashFlow, preValidation: accessFirst }, async (request) => {
+  app.get('/api/finance/cash-flow', { schema: { ...schemas.cashFlow, ...documentQuery(cashFlowQuery) }, preValidation: accessFirst }, async (request) => {
     const { scope } = sessionOf(request);
     const query = cashFlowQuery.parse(request.query ?? {});
     const visibility = await visibilityOf(request);

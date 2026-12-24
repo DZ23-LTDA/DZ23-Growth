@@ -9,6 +9,7 @@ import {
 } from '../inventory/production/index.js';
 import { blindPreviewLine, blindScopeFor, blindWriteGuard, withBlindShortage } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -255,14 +256,14 @@ export async function registerInventoryProductionRoutes(app: FastifyInstance, de
   const blindOf = (request: FastifyRequest, session: Session) => backend.transaction(session.scope, async (tx) =>
     blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.ledgerRepository.allLocations(tx, session.scope)).map((location) => location.id)));
 
-  app.get('/api/inventory/v2/boms', { schema: schemas.bomList, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/boms', { schema: { ...schemas.bomList, ...documentQuery(bomListQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = bomListQuery.parse(request.query ?? {});
     const result = await boms.list(session.scope, { ...(query.productId ? { productId: query.productId } : {}), limit: query.pageSize, offset: (query.page - 1) * query.pageSize });
     return successResponse({ items: result.items, page: query.page, pageSize: query.pageSize, total: result.total }, request.id);
   });
 
-  app.get('/api/inventory/v2/boms/:id', { schema: schemas.bomGet, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/boms/:id', { schema: { ...schemas.bomGet, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     return successResponse({ bom: await boms.get(session.scope, id) }, request.id);
@@ -276,7 +277,7 @@ export async function registerInventoryProductionRoutes(app: FastifyInstance, de
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ bom: result.bom, closed: result.closed, replayed: result.replayed }, request.id));
   });
 
-  app.get('/api/inventory/v2/production-orders', { schema: schemas.orderList, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/production-orders', { schema: { ...schemas.orderList, ...documentQuery(orderListQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = orderListQuery.parse(request.query ?? {});
     const canCost = await costVisible(request, 'view');
@@ -287,7 +288,7 @@ export async function registerInventoryProductionRoutes(app: FastifyInstance, de
     return successResponse({ items: result.items.map((order) => orderView(order, canCost)), page: query.page, pageSize: query.pageSize, total: result.total, costVisible: canCost }, request.id);
   });
 
-  app.get('/api/inventory/v2/production-orders/:id', { schema: schemas.orderGet, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/production-orders/:id', { schema: { ...schemas.orderGet, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     const canCost = await costVisible(request, 'view');
@@ -307,7 +308,7 @@ export async function registerInventoryProductionRoutes(app: FastifyInstance, de
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ order: orderView(result.order, canCost), replayed: result.replayed, costVisible: canCost }, request.id));
   });
 
-  app.get('/api/inventory/v2/production-orders/:id/preview', { schema: schemas.orderPreview, preValidation: accessFirst('create') }, async (request) => {
+  app.get('/api/inventory/v2/production-orders/:id/preview', { schema: { ...schemas.orderPreview, ...documentQuery(previewQuery), ...documentParams(idParams) }, preValidation: accessFirst('create') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { id } = idParams.parse(request.params ?? {});
     const query = previewQuery.parse(request.query ?? {});
@@ -343,7 +344,7 @@ export async function registerInventoryProductionRoutes(app: FastifyInstance, de
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ order: orderView(result.order, canCost), replayed: result.replayed, costVisible: canCost }, request.id));
   });
 
-  app.get('/api/inventory/v2/production-orders/:id/reverse-preview', { schema: schemas.reversePreview, preValidation: accessFirst('approve') }, async (request) => {
+  app.get('/api/inventory/v2/production-orders/:id/reverse-preview', { schema: { ...schemas.reversePreview, ...semFiltros(), ...documentParams(idParams) }, preValidation: accessFirst('approve') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { id } = idParams.parse(request.params ?? {});
     const canCost = await costVisible(request, 'approve');

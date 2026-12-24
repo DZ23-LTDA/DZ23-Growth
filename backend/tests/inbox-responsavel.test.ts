@@ -70,6 +70,26 @@ describe('quem pode receber a conversa', () => {
     expect(await t.service.listAssignees(scope, 'fila')).toEqual([]);
   });
 
+  it('equipe desativada não conta: a fila volta a ser de quem pode atender, e reativar traz as pessoas de volta', async () => {
+    const t = setup();
+    t.repository.teams.push({ ...scope, id: 'equipe', queueId: 'fila', name: 'Equipe SINTETICO', active: true });
+    t.member('bia');
+    expect(await t.give('ana')).toMatch(/^INBOX_ASSIGNEE_UNAVAILABLE/u);
+    await t.service.deleteTeam({ ...actor, id: 'equipe' });
+    expect((await t.service.listAssignees(scope, 'fila')).map((row) => row.id)).toEqual(['ana', 'bia']);
+    expect(await t.give('ana')).toBe('ana');
+    await t.service.updateTeam({ ...actor, id: 'equipe', active: true });
+    expect((await t.service.listAssignees(scope, 'fila')).map((row) => row.id)).toEqual(['bia']);
+  });
+
+  it('distribuição automática não entrega a conversa a quem só está em equipe desativada', async () => {
+    const t = setup();
+    t.repository.queues[0]!.routingMode = 'least_loaded';
+    t.repository.teams.push({ ...scope, id: 'equipe', queueId: 'fila', name: 'Equipe SINTETICO', active: false });
+    t.member('bia');
+    expect((await t.open()).assigneeActorId).toBeUndefined();
+  });
+
   it('distribuição automática não entrega a conversa a um nome digitado', async () => {
     const t = setup();
     t.repository.queues[0]!.routingMode = 'least_loaded';

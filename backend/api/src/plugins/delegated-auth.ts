@@ -10,25 +10,34 @@
  *   preValidation  qualquer identificador de outra empresa no caminho, consulta, cabeçalho ou corpo → 404, igual ao inexistente.
  * Depois disso `requireAccess`, `resolveWorkspaceRecordScope` e `requirePermission` funcionam como na tela, com o acesso recortado.
  *
- * `request.authKind` diz quem chama: `sessao` (pessoa na tela), `delegado` (aplicativo) ou `nenhum` (inclusive chave de API, que cada
- * rota confere). Aprovar exige `requireHumanSession`.
+ * `request.authKind` diz quem chama: `sessao` (pessoa na tela), `delegado` (aplicativo), `chave_api` (chave de API na API v1) ou `nenhum`
+ * (inclusive a chave de API antes de a rota conferir). Aprovar exige `requireHumanSession`.
+ *
+ * F7-K3: o despacho interno (`function-catalog/dispatcher.ts`) chama a rota da TELA em nome da pessoa. Isso não abre nada para fora: vale só
+ * para o pedido que traz o bilhete em memória do próprio servidor, uma vez, na rota da ficha (`claimDispatch`). `DELEGATED_ROUTES` não
+ * muda, e token na rota da tela continua 401. A pessoa e o perfil são lidos nesta chamada, com `authKind` `delegado` e `isOwner` falso.
  *
  * Junção: `app.ts` registra logo depois de `registerAuthPlugin`, antes de qualquer rota. A junção em `access.service.ts` faz
  * `app.access.forRequest` devolver o acesso recortado; sem ela, toda chamada com token falha fechada (500).
  */
 import { PUBLIC_SCOPES } from '../../../shared/src/public-scopes.js';
 import { requireAccess } from '../access-control/require-access.js';
+import { claimDispatch } from '../function-catalog/dispatch-context.js';
 import { DelegatedAuthError } from '../oauth-server/delegated-principal.js';
 import { bearerChallenge } from '../oauth-server/metadata.js';
+import { moduleMemoryOf } from '../public-api/v1/module-memory.js';
 import { AuthPluginError, matchedRoutePath } from '../security/index.js';
+import { companyBusinessUnitIds } from './pos-v2-sales.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessResource } from '../../../shared/src/access-control.js';
 import type { PublicScope } from '../../../shared/src/public-scopes.js';
-import type { DelegatedPrincipal } from '../oauth-server/delegated-principal.js';
+import type { DispatchTicket } from '../function-catalog/dispatch-context.js';
+import type { DelegatedPrincipal, PersonLookup } from '../oauth-server/delegated-principal.js';
 import type { DelegatedResourceKey } from '../oauth-server/metadata.js';
 
-export type AuthKind = 'sessao' | 'delegado' | 'nenhum';
+/** `chave_api` (F7-C2, R-F7-63): chave de API, conferida pela API v1. Nem ela nem `delegado` aprova ação. */
+export type AuthKind = 'sessao' | 'delegado' | 'chave_api' | 'nenhum';
 /** Um token nunca aprova nem exclui: essas ações não existem aqui. */
 export type DelegatedAction = 'view' | 'create' | 'edit';
 
@@ -70,6 +79,8 @@ export async function registerDelegatedAuthPlugin(app: FastifyInstance, options:
   }
   const listed = new Map(pending);
 
+  const memory = moduleMemoryOf(app);
+  const dispatched = new WeakSet<FastifyRequest>();
   app.decorateRequest('authKind', 'nenhum');
   app.decorateRequest('delegated', undefined);
 
@@ -93,6 +104,15 @@ export async function registerDelegatedAuthPlugin(app: FastifyInstance, options:
   app.addHook('onRequest', async (request, reply) => {
     request.delegated = undefined;
     request.authKind = request.authenticated ? 'sessao' : 'nenhum';
+    const claim = claimDispatch(request);
+    if (claim.status !== 'fora') {
+      // O endereço montado caiu em outra rota, ou o pedido não é o que o servidor montou: igual a registro que não existe.
+      if (claim.status === 'recusado' || request.routeOptions.config.delegated) throw new DelegatedAuthError('OAUTH_RECORD_NOT_FOUND');
+      await identifyDispatched(app, request, claim.ticket);
+      await claim.ticket.gate;
+      dispatched.add(request);
+      return;
+    }
     const credential = bearerOf(request);
     const declared = request.routeOptions.config.delegated;
     if (!declared) {
@@ -102,6 +122,11 @@ export async function registerDelegatedAuthPlugin(app: FastifyInstance, options:
     }
     if ('apiKey' in declared && declared.apiKey && credential && /^dz23_(?:live|test)_/u.test(credential)) return;
     await authenticate(app, request, reply, declared, credential);
+  });
+  // R-F7-44: mudança feita por uma pessoa nesta empresa apaga a memória de módulo e plano dela neste processo, antes de a resposta sair.
+  app.addHook('onSend', async (request, reply) => {
+    const companyId = request.membershipContext?.companyId;
+    if ((request.authKind === 'sessao' || dispatched.has(request)) && companyId && reply.statusCode < 400 && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) memory.forget(companyId);
   });
   app.addHook('preValidation', async (request) => {
     if (request.delegated) assertOwnCompany(request, request.delegated);
@@ -120,9 +145,21 @@ async function authenticate(app: FastifyInstance, request: FastifyRequest, reply
     principal = await principals.resolve(credential, endpoints.resources[declared.resource]);
   } catch (error) {
     if (error instanceof DelegatedAuthError && error.statusCode === 401) reply.header('WWW-Authenticate', bearerChallenge(endpoints, declared.resource, { error: 'invalid_token', scope }));
-    else request.log.error({ event: 'delegated_access_unavailable', err: error instanceof Error && error.cause ? error.cause : error }, 'não foi possível conferir o acesso do aplicativo');
+    else if (!(error instanceof DelegatedAuthError && error.statusCode < 500)) request.log.error({ event: 'delegated_access_unavailable', err: error instanceof Error && error.cause ? error.cause : error }, 'não foi possível conferir o acesso do aplicativo');
     throw error;
   }
+  await identify(app, request, principal);
+
+  try {
+    if (declared.scope !== 'por-chamada') await requireDelegatedScope(request, declared.scope, declared.action);
+    else await app.workspaceModuleAccess.assertEnabled(moduleScope(request, principal), API_MODULE, { requireExternalReadiness: false });
+  } catch (error) {
+    if (error instanceof DelegatedAuthError && error.code === 'OAUTH_INSUFFICIENT_SCOPE') reply.header('WWW-Authenticate', bearerChallenge(endpoints, declared.resource, { error: 'insufficient_scope', scope: error.requiredScope }));
+    throw error;
+  }
+}
+
+async function identify(app: FastifyInstance, request: FastifyRequest, principal: DelegatedPrincipal): Promise<void> {
   request.delegated = principal;
   request.authKind = 'delegado';
   request.authenticated = true;
@@ -132,14 +169,21 @@ async function authenticate(app: FastifyInstance, request: FastifyRequest, reply
   request.userContext = principal.userContext;
   // Se alguém ler o perfil inteiro no lugar do recortado, o token teria o acesso todo da pessoa: melhor não responder.
   if (await app.access.forRequest(request) !== principal.access) throw new Error('DELEGATED_ACCESS_NOT_WIRED');
+}
 
+/** F7-K3: quem age é a pessoa do bilhete, como ela está AGORA. Não conseguir ler é negar. */
+async function identifyDispatched(app: FastifyInstance, request: FastifyRequest, { functionKey, identity }: DispatchTicket): Promise<void> {
+  if (identity.expiresAt.getTime() <= Date.now()) throw new DelegatedAuthError('OAUTH_TOKEN_INVALID');
+  let found: PersonLookup;
   try {
-    if (declared.scope !== 'por-chamada') await requireDelegatedScope(request, declared.scope, declared.action);
-    else await app.workspaceModuleAccess.assertEnabled(moduleScope(request, principal), API_MODULE, { requireExternalReadiness: false });
-  } catch (error) {
-    if (error instanceof DelegatedAuthError && error.code === 'OAUTH_INSUFFICIENT_SCOPE') reply.header('WWW-Authenticate', bearerChallenge(endpoints, declared.resource, { error: 'insufficient_scope', scope: error.requiredScope }));
-    throw error;
+    found = await app.oauthServer.principals.personNow(identity, { companyUnits: (scope) => companyBusinessUnitIds(app.database, scope) });
+  } catch (cause) {
+    request.log.error({ event: 'delegated_access_unavailable', functionKey, connectionId: identity.connectionId, err: cause }, 'não foi possível conferir o acesso da pessoa');
+    throw new DelegatedAuthError('OAUTH_ACCESS_UNAVAILABLE', undefined, { cause });
   }
+  if (!found.ok) throw new DelegatedAuthError(found.reason === 'pausada' ? 'OAUTH_CONNECTION_PAUSED' : 'OAUTH_TOKEN_INVALID');
+  await identify(app, request, { tokenId: identity.tokenId, grantId: identity.connectionId, clientId: identity.clientId, scopes: identity.scopes, resource: identity.resource, expiresAt: identity.expiresAt, ...found.person });
+  request.log.info({ event: 'function_dispatched', functionKey, connectionId: identity.connectionId, clientId: identity.clientId });
 }
 
 /**
@@ -154,7 +198,10 @@ export async function requireDelegatedScope(request: FastifyRequest, scope: Publ
   for (const resource of targets) await requireAccess(request, { resource, action });
   const modules = new Set([API_MODULE, ...targets.map((resource) => MODULE_OF[resource]).filter((id): id is string => id !== undefined)]);
   // Ler não depende de integração pronta (ex.: ver notas sem o emissor conectado), como nas telas.
-  for (const id of modules) await request.server.workspaceModuleAccess.assertEnabled(moduleScope(request, principal), id, { requireExternalReadiness: false });
+  const declared = request.routeOptions.config.delegated;
+  // R-F7-44: só a API v1 usa a memória de 15 s. Pessoa, vínculo e perfil nunca ficam em memória.
+  const gate = declared && 'apiKey' in declared && declared.apiKey ? moduleMemoryOf(request.server) : request.server.workspaceModuleAccess;
+  for (const id of modules) await gate.assertEnabled(moduleScope(request, principal), id, { requireExternalReadiness: false });
 }
 
 /** Só uma pessoa, com sessão do DZ23, passa. Aprovar, autorizar aplicativo e cadastrar aplicativo usam isto. */

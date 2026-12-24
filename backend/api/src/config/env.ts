@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
 
+import { extractionEnvIssues, extractionEnvShape } from '../ai/extraction/extraction-env.js';
 import { defaultInternalServiceToken, isUnsafeInternalServiceToken } from './internal-service-token.js';
 import { checkFocusEnv, focusEnvShape } from '../fiscal/providers/focus/focus-simulator-env.js';
 import { openNotasConfigIssues } from '../fiscal/providers/open-notas/open-notas.config.js';
@@ -173,6 +174,12 @@ export const envSchema = z.object({
   CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
   RATE_LIMIT_WINDOW: z.string().min(1).default('1 minute'),
+  // F7-C2 (R-F7-02): API pública, por minuto.
+  PUBLIC_API_RATE_PER_CREDENTIAL: z.coerce.number().int().positive().default(60),
+  PUBLIC_API_RATE_PER_COMPANY: z.coerce.number().int().positive().default(300),
+  PUBLIC_API_WRITES_PER_CREDENTIAL: z.coerce.number().int().positive().default(20),
+  // F7-C4: leitura de foto e áudio (none = a pessoa digita os dados).
+  ...extractionEnvShape,
   METRICS_ENABLED: booleanString.default(() => true),
   TRACING_ENABLED: booleanString.default(() => false),
   FEATURE_FLAGS_ENABLED: booleanString.default(() => false),
@@ -445,6 +452,8 @@ const validatedEnvSchema = envSchema.superRefine((value, context) => {
   checkTefEnv(value, context);
   // F7-A6: simulador das lojas recusado em produção e preso ao loopback.
   for (const issue of marketplaceEnvIssues(value)) context.addIssue({ code: z.ZodIssueCode.custom, path: [issue.path], message: `${issue.code}: ${issue.message}` });
+  // F7-C4: simulador da leitura de foto e áudio recusado em produção.
+  for (const issue of extractionEnvIssues(value)) context.addIssue({ code: z.ZodIssueCode.custom, path: [issue.path], message: `${issue.code}: ${issue.message}` });
   for (const issue of openNotasConfigIssues(value)) context.addIssue({ code: z.ZodIssueCode.custom, path: [issue.path], message: issue.message });
   if (value.SMS_PROVIDER === 'zenvia' && value.NODE_ENV === 'production' && (!value.ZENVIA_API_TOKEN || !value.ZENVIA_SMS_FROM)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['ZENVIA_API_TOKEN'], message: 'ZENVIA_NOT_CONFIGURED: SMS_PROVIDER=zenvia pede ZENVIA_API_TOKEN e ZENVIA_SMS_FROM.' });

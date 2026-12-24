@@ -19,6 +19,7 @@ import {
 } from '../fiscal/fleet/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessResource } from '../access-control/access.types.js';
@@ -205,12 +206,12 @@ export async function registerFiscalFleetRoutes(app: FastifyInstance, dependenci
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ vehicle: result.vehicle }, request.id));
   });
 
-  app.get('/api/fiscal/v2/fleet/vehicles', { schema: schemas.vehicleList, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/fleet/vehicles', { schema: { ...schemas.vehicleList, ...documentQuery(listQuery) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await vehicles.list(session.scope, withoutUndefined(listQuery.parse(request.query ?? {})) as FleetListQuery), request.id);
   });
 
-  app.get('/api/fiscal/v2/fleet/vehicles/:id', { schema: schemas.vehicleGet, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/fleet/vehicles/:id', { schema: { ...schemas.vehicleGet, ...documentParams(idParams) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ vehicle: await vehicles.get(session.scope, idOf(request)) }, request.id);
   });
@@ -229,12 +230,12 @@ export async function registerFiscalFleetRoutes(app: FastifyInstance, dependenci
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ driver: result.driver }, request.id));
   });
 
-  app.get('/api/fiscal/v2/fleet/drivers', { schema: schemas.driverList, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/fleet/drivers', { schema: { ...schemas.driverList, ...documentQuery(listQuery) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await drivers.list(session.scope, withoutUndefined(listQuery.parse(request.query ?? {})) as FleetListQuery), request.id);
   });
 
-  app.get('/api/fiscal/v2/fleet/drivers/:id', { schema: schemas.driverGet, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/fleet/drivers/:id', { schema: { ...schemas.driverGet, ...documentParams(idParams) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ driver: await drivers.get(session.scope, idOf(request)) }, request.id);
   });

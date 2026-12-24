@@ -21,6 +21,9 @@ export type OAuthErrorCode =
   /** Conta ou empresa suspensa. Não é `invalid_grant` de propósito: com ele o aplicativo jogaria fora um token que volta a valer. */
   | 'temporarily_unavailable';
 
+/** O resto é 400 (RFC 6749 §5.2). 	emporarily_unavailable é o 503 do OAuth (§4.1.2.1): o aplicativo tenta depois e guarda a autorização. */
+const STATUS: Partial<Record<OAuthErrorCode, number>> = { invalid_client: 401, temporarily_unavailable: 503 };
+
 /**
  * Erro do servidor OAuth. A mensagem é texto fixo: nunca leva token, código, segredo nem o valor recebido.
  * `redirectTo` só existe quando o aplicativo e o endereço de retorno JÁ foram conferidos; sem ele, mostre o erro à pessoa e
@@ -34,7 +37,7 @@ export class OAuthError extends Error {
     super(message);
     this.name = 'OAuthError';
     this.code = `OAUTH_${error.toUpperCase()}`;
-    this.statusCode = error === 'invalid_client' ? 401 : 400;
+    this.statusCode = STATUS[error] ?? 400;
   }
 }
 
@@ -120,7 +123,9 @@ export type OAuthAuditAction =
   | 'token_renovado'
   | 'renovacao_recusada'
   | 'token_revogado'
-  | 'familia_revogada';
+  | 'familia_revogada'
+  /** Chamada do aplicativo recusada com o token de pé (empresa ou conta suspensa; F7-C2). */
+  | 'acesso_recusado';
 
 /** Evento só-inserção: ids e códigos, nunca token, código, segredo, `state` nem endereço de retorno. */
 export interface OAuthAuditEvent extends OAuthScope {

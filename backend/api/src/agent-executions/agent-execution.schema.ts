@@ -48,6 +48,7 @@ export const agentToolOperations = pgTable('agent_tool_operations', {
   id: uuid('id').primaryKey(), tenantId: text('tenant_id').notNull(), companyId: text('company_id').notNull(), agentId: uuid('agent_id').notNull(), toolName: text('tool_name').notNull(),
   requestedBy: text('requested_by').notNull(), requestId: text('request_id').notNull(), idempotencyKey: text('idempotency_key').notNull(), approvalClass: text('approval_class').notNull(), status: text('status').notNull(),
   explanation: text('explanation').notNull(), payloadHash: text('payload_hash').notNull(), payloadEnvelope: jsonb('payload_envelope').$type<EncryptedCredentialEnvelope>().notNull(),
+  previewHash: text('preview_hash'), previewEnvelope: jsonb('preview_envelope').$type<EncryptedCredentialEnvelope>(),
   outputHash: text('output_hash'), outputEnvelope: jsonb('output_envelope').$type<EncryptedCredentialEnvelope>(), approvedBy: text('approved_by'), approvedAt: timestamp('approved_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }), errorCode: text('error_code'), costUnits: integer('cost_units').notNull(), createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
   startedAt: timestamp('started_at', { withTimezone: true }), completedAt: timestamp('completed_at', { withTimezone: true }),

@@ -10,6 +10,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import { isPublicScope } from '../../../shared/src/public-scopes.js';
+import { insertConnection, isConnectionPaused, type NewConnection } from '../connection-permissions/index.js';
 import { scopeDenial } from './scope-situation.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -63,8 +64,16 @@ export interface OAuthRepository {
   disableClient(scope: OAuthScope, id: string, input: {
     at: Date; actorId: string; event: (client: OAuthClientRecord) => OAuthAuditEvent; revoke: (family: OAuthFamily) => Promise<void>;
   }): Promise<boolean>;
-  /** Grava o aplicativo (CIMD: cria ou atualiza), a autorização, o código e o evento. `false` = aplicativo desativado. */
-  authorize(input: { client: OAuthClientRecord; grant: OAuthGrantRecord; code: OAuthCodeRecord; event: OAuthAuditEvent }): Promise<boolean>;
+  /**
+   * Grava o aplicativo (CIMD: cria ou atualiza), a autorização, o código, o evento e o que a conexão pode (F7-K2), tudo junto ou nada.
+   * `false` = aplicativo desativado.
+   */
+  authorize(input: {
+    client: OAuthClientRecord; grant: OAuthGrantRecord; code: OAuthCodeRecord; event: OAuthAuditEvent;
+    connection?: { record: NewConnection; audit: (transaction?: DatabaseTransaction) => Promise<void> } | undefined;
+  }): Promise<boolean>;
+  /** A pessoa ou quem administra pausou esta conexão? Lido a cada chamada, de aplicativo e de chave de API. */
+  connectionPaused(scope: OAuthScope, connectionId: string): Promise<boolean>;
   findCode(codeHash: string): Promise<OAuthCodeRecord | undefined>;
   findToken(tokenHash: string): Promise<OAuthTokenRecord | undefined>;
   listGrants(scope: OAuthScope, userId?: string): Promise<OAuthGrantSummary[]>;
@@ -126,7 +135,7 @@ export class PostgresOAuthRepository implements OAuthRepository {
   }
 
   authorize(input: Parameters<OAuthRepository['authorize']>[0]): Promise<boolean> {
-    const { client, grant, code, event } = input;
+    const { client, grant, code, event, connection } = input;
     return this.database.withTenantScope(client, async (tx) => {
       // CIMD: o aplicativo é o endereço; o nome e os retornos são os do documento de agora. Quem foi desativado continua.
       const row = client.kind === 'cimd'
@@ -142,8 +151,16 @@ export class PostgresOAuthRepository implements OAuthRepository {
         VALUES (${code.id}, ${code.tenantId}, ${code.companyId}, ${code.grantId}, ${code.codeHash}, ${code.codeChallenge}, ${code.redirectUri}, ${iso(code.expiresAt)},
           ${iso(code.createdAt)}, ${grant.userId})`);
       await insertEvent(tx, event);
+      if (connection) {
+        await insertConnection(tx, connection.record, grant.userId);
+        await connection.audit(tx);
+      }
       return true;
     });
+  }
+
+  connectionPaused(scope: OAuthScope, connectionId: string): Promise<boolean> {
+    return this.database.withTenantScope(scope, (tx) => isConnectionPaused(tx, scope, connectionId));
   }
 
   findCode(codeHash: string): Promise<OAuthCodeRecord | undefined> {

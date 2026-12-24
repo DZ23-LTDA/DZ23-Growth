@@ -10,6 +10,7 @@ import {
 } from '../public-lookups/cnpj.lookup.js';
 import { isLoopbackUrl } from '../config/env.js';
 import { requireAuthentication } from '../security/index.js';
+import { documentParams } from './openapi-request-body.js';
 
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance } from 'fastify';
@@ -57,7 +58,7 @@ export async function registerPublicLookupsCnpjRoutes(
         additionalProperties: false,
         required: ['cnpj'],
         properties: { cnpj: { type: 'string', minLength: 1, maxLength: 32 } },
-      },
+      }, ...documentParams(paramsSchema),
     },
   }, async (request) => {
     const actor = requireAuthentication(request);

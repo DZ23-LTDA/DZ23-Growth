@@ -161,6 +161,20 @@ describeWithDatabase('FIX-F7-W2C: pessoas da fila e conversa reaberta no Postgre
     expect(await reopened(ids.bia)).toEqual(released(ids.bia));
   });
 
+  it('equipe desativada não conta, nem para assumir nem na conversa reaberta: valem só as pessoas das equipes ativas', async () => {
+    await register(ids.ana);
+    const other = (await inbox.createTeam({ ...A, actorId: ids.dona, queueId, name: `Equipe ${randomUUID().slice(0, 8)}` })).id;
+    await register(ids.bia, 'dona', { queueId, teamId: other });
+    expect(await reopened(ids.ana)).toEqual(kept(ids.ana));
+    await inbox.deleteTeam({ ...A, actorId: ids.dona, id: teamId });
+    expect((await inbox.listAssignees(A, queueId)).map((row) => row.id)).toEqual([ids.bia]);
+    expect(await members()).toEqual([ids.bia]);
+    expect(await reopened(ids.ana)).toEqual(released(ids.ana));
+    expect(await reopened(ids.bia)).toEqual(kept(ids.bia));
+    await inbox.deleteTeam({ ...A, actorId: ids.dona, id: other });
+    expect(await reopened(ids.ana)).toEqual(kept(ids.ana));
+  });
+
   it('a reabertura decide igual ao assumir, pessoa por pessoa', async () => {
     await register(ids.ana);
     for (const id of Object.values(ids)) {

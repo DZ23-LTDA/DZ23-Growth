@@ -6,6 +6,7 @@ import { successResponse } from '../core/responses.js';
 import { ESTABLISHMENT_ERROR_CODES, EstablishmentService, establishmentErrorStatus, postgresEstablishmentBackend } from '../establishments/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { semFiltros, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -188,12 +189,12 @@ export async function registerEstablishmentRoutes(app: FastifyInstance, dependen
   };
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
 
-  app.get('/api/establishments', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/establishments', { schema: { ...schemas.list, ...semFiltros() }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ items: await service.list(session.scope) }, request.id);
   });
 
-  app.get('/api/establishments/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/establishments/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ establishment: await service.get(session.scope, idOf(request)) }, request.id);
   });

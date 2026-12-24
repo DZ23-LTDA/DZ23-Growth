@@ -1,5 +1,6 @@
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { PartiesService, drizzlePartiesStore } from '../parties/index.js';
+import { shareScreenHandlers } from '../public-api/v1/screen-handlers.js';
 import { registerRecordHistoryAccess } from '../routes/audit-trail/record-history-access.js';
 import {
   authorizePartyHistory,
@@ -20,7 +21,12 @@ import {
   getPartyRouteSchema,
   listPartiesRouteSchema,
   updatePartyRouteSchema,
+  listPartiesQuerySchema,
+  companyQuerySchema,
+  partyDocumentParamsSchema,
+  partyIdParamsSchema,
 } from '../routes/parties/parties.schemas.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
@@ -52,17 +58,18 @@ export async function registerPartiesRoutes(app: FastifyInstance, dependencies: 
     service: new PartiesService(store),
     audit: dependencies.audit ?? auditSinkOf(app),
   };
+  shareScreenHandlers(app, { contacts: routeDependencies });
 
   // F2-FIX7: histórico da pessoa (`GET /api/audit/records/parties/:id`) com a regra de quem a vê.
   registerRecordHistoryAccess(app, 'parties', (request, id) => authorizePartyHistory(request, routeDependencies, id));
 
-  app.get('/api/parties', { schema: listPartiesRouteSchema, preValidation: partiesAccessFirst('view') },
+  app.get('/api/parties', { schema: { ...listPartiesRouteSchema, ...documentQuery(listPartiesQuerySchema) }, preValidation: partiesAccessFirst('view') },
     async (request) => handleListParties(request, routeDependencies));
 
-  app.get('/api/parties/by-document/:document', { schema: findPartyByDocumentRouteSchema, preValidation: partiesAccessFirst('view') },
+  app.get('/api/parties/by-document/:document', { schema: { ...findPartyByDocumentRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(partyDocumentParamsSchema) }, preValidation: partiesAccessFirst('view') },
     async (request) => handleFindPartyByDocument(request, routeDependencies));
 
-  app.get('/api/parties/:id', { schema: getPartyRouteSchema, preValidation: partiesAccessFirst('view') },
+  app.get('/api/parties/:id', { schema: { ...getPartyRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(partyIdParamsSchema) }, preValidation: partiesAccessFirst('view') },
     async (request) => handleGetParty(request, routeDependencies));
 
   app.post('/api/parties', { schema: createPartyRouteSchema, preValidation: partiesAccessFirst('create') },

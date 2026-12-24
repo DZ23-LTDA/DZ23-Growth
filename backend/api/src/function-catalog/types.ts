@@ -1,0 +1,125 @@
+/**
+ * F7-K1: o contrato do catálogo de funções (adendo da DEC-70, §4.1; ADR-0012).
+ *
+ * A ficha não tem regra de negócio: diz qual rota da tela atende, o grupo, a área e o risco, e como mostrar a prévia.
+ * A permissão da conexão guarda grupo E área (R-F7-76): função que chega depois, em área nova, não liga sozinha.
+ */
+import type { ZodType } from 'zod';
+
+export const FUNCTION_GROUPS = ['consultar', 'cadastrar', 'vender_cobrar', 'fiscal', 'financeiro', 'mensagens', 'configuracoes'] as const;
+export type FunctionGroup = typeof FUNCTION_GROUPS[number];
+
+export const FUNCTION_AREAS = [
+  'agenda', 'atendimento', 'cadastros', 'caixa', 'compras', 'crm', 'documentos', 'empresa', 'estoque', 'financeiro', 'fiscal', 'geral',
+  'importacao', 'integracoes', 'lojas', 'ordens_servico', 'relatorios', 'sofia', 'tarefas', 'vendas',
+] as const;
+export type FunctionArea = typeof FUNCTION_AREAS[number];
+
+export type FunctionRisk = 'leitura' | 'leitura_sensivel' | 'medio' | 'alto' | 'tela';
+export type FunctionException = 'dinheiro' | 'acesso' | 'aprovacao';
+export type RouteKey = `${'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'} /api/${string}`;
+
+export interface FunctionInput { params?: ZodType; query?: ZodType; body?: ZodType }
+
+export interface ActionPreview {
+  /** A linha que a pessoa lê e que volta igual na confirmação. */
+  summary: string;
+  amountCents?: number;
+  effects: string[];
+  reversible: boolean;
+  /** Como desfazer, ou por que não dá. */
+  undoNote?: string;
+}
+
+/** Destinatário sempre lido do cadastro, nunca do que a IA mandou. */
+export interface Recipient { recordId: string; name: string; channel: 'email' | 'whatsapp' | 'link' }
+
+export type FunctionPreview = { kind: 'rota'; route: string } | { kind: 'registro'; route: string } | { kind: 'entrada' };
+
+/** O que o contrato da rota ainda não descreve. Fica na lista de pendências, para a ficha não nascer muda. */
+export type FieldGapKind = 'fora_do_contrato' | 'filtros_so_em_texto' | 'filtros_nao_declarados' | 'corpo' | 'resposta';
+export interface FieldGap { kind: FieldGapKind; detail?: string }
+
+export interface FunctionCard {
+  /** 'notas.emitir_da_venda'. Nunca muda depois de publicada. */
+  key: string;
+  title: string;
+  /** Até 300 caracteres. Diz o que a função faz, não como a IA deve se portar. */
+  description: string;
+  /** Como o dono fala: 'nota', 'danfe', 'faturar'. */
+  keywords: string[];
+  route: RouteKey;
+  /** Todos precisam estar ligados na conexão. */
+  groups: FunctionGroup[];
+  area: FunctionArea;
+  risk: FunctionRisk;
+  /** Só com risco 'tela'. */
+  exception?: FunctionException;
+  /** O MESMO objeto que a rota da tela confere. */
+  input: FunctionInput;
+  /** Conferido no código da rota: ela não recebe corpo. Sem isso, ação sem corpo no contrato não sobe. */
+  noBody?: true;
+  /** A resposta pode trazer texto escrito por gente de fora. */
+  foreignText: boolean;
+  preview?: FunctionPreview;
+  describe?(input: unknown, before: unknown): ActionPreview;
+  amountCents?: ((input: unknown, before: unknown) => number) | 'sem_valor';
+  recipients?(input: unknown, before: unknown): Recipient[];
+  /** Ação em massa: padrão 20. */
+  maxItems?: number;
+  retry: { kind: 'chave'; field: string } | { kind: 'unica' };
+  /** Onde consultar quando o resultado é incerto. */
+  outcome?: { route: string };
+  /** Chave da ficha que desfaz. */
+  undo?: string;
+  /** Pode aparecer na vitrine publicada (B). */
+  directory: boolean;
+  /** Versão do catálogo em que a função nasceu (R-F7-79). Ação mais nova que a autorização da conexão não liga sozinha. Nunca muda. */
+  since: number;
+  /** Exclui registro por uma rota que não é DELETE: conta no limite de exclusões. */
+  deletes?: true;
+  gaps?: FieldGap[];
+  /** Dado do sistema anterior: fica depois do atual na busca. */
+  legacy?: boolean;
+}
+
+/** Função que existe na tela e ainda não tem ficha: a busca a encontra e diz a verdade. */
+export interface WaitingFunction {
+  route: string;
+  phase: 'F7' | 'F8' | 'F9';
+  title: string;
+  keywords: string[];
+  group: FunctionGroup;
+  area: FunctionArea;
+  risk: 'medio' | 'alto' | 'tela';
+  exception?: FunctionException;
+}
+
+export interface FunctionExclusion { route: string; reason: string; replacedBy?: string }
+
+export interface CatalogLists {
+  exclusions: readonly FunctionExclusion[];
+  waiting: readonly WaitingFunction[];
+}
+
+export interface OpenApiSource { paths?: Record<string, unknown> }
+
+/** O que a conexão pode usar. Quem responde é a permissão da conexão (K2), com grupo e área. */
+export type FunctionVisibility = (card: Pick<FunctionCard, 'key' | 'groups' | 'area' | 'risk' | 'since'>) => boolean;
+
+export type SearchResult =
+  | {
+    status: 'disponivel'; key: string; title: string; description: string; groups: FunctionGroup[]; area: FunctionArea;
+    risk: FunctionRisk; sensitive: boolean; foreignText: boolean; note?: string;
+  }
+  | { status: 'ainda_nao'; title: string; area: FunctionArea; note: string; screen: string | null };
+
+export interface FunctionCatalog {
+  readonly cards: readonly FunctionCard[];
+  readonly exclusions: readonly FunctionExclusion[];
+  readonly pendingCards: readonly string[];
+  readonly deferredCards: readonly { route: string; phase: 'F8' | 'F9' }[];
+  readonly fieldGaps: readonly { route: string; key: string; gaps: readonly FieldGap[] }[];
+  get(key: string): FunctionCard | undefined;
+  search(query: string, visible: FunctionVisibility, limit?: number): SearchResult[];
+}

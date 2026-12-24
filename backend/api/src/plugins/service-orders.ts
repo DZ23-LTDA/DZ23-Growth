@@ -16,6 +16,7 @@ import {
 } from '../service-orders/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { blindScopeFrom, postgresBlindScopeSource, withBlindShortage } from './inventory-blind-count.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { BlindScopeSource } from './inventory-blind-count.js';
@@ -388,7 +389,7 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     };
   };
 
-  app.get('/api/service-orders', { schema: schema('Ordens de serviço', 'Lista paginada (created_at DESC, id DESC) com contadores por estado. "Só os seus" vê só as OS em que é técnico ou vendedor; com unidades, as OS sem unidade e as das suas unidades. Período (from/to) no dia de negócio da empresa.', ERRORS.list), preValidation: gate('service_orders', 'view') }, async (request) => {
+  app.get('/api/service-orders', { schema: { ...schema('Ordens de serviço', 'Lista paginada (created_at DESC, id DESC) com contadores por estado. "Só os seus" vê só as OS em que é técnico ou vendedor; com unidades, as OS sem unidade e as das suas unidades. Período (from/to) no dia de negócio da empresa.', ERRORS.list), ...documentQuery(listQuery) }, preValidation: gate('service_orders', 'view') }, async (request) => {
     const query = parse(listQuery, request.query);
     const status = query.status === undefined ? undefined : Array.isArray(query.status) ? query.status : [query.status];
     const result = await module.orders.list(await contextOf(request, 'view'), {
@@ -408,7 +409,7 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
 
   // F5-H2: LER a regra de aceite é cadastro de trabalho (o técnico "só os seus" sabe se precisa colher o aceite); MUDAR é
   // configuração da empresa inteira — "só os seus" recebe 403 ACCESS_OWN_ONLY.
-  app.get('/api/service-orders/settings', { schema: schema('Regra de aceite das ordens de serviço', 'Se a empresa exige o aceite do cliente para concluir (padrão: exige).', ERRORS.readSettings), preValidation: gate('service_orders', 'view') }, async (request) => {
+  app.get('/api/service-orders/settings', { schema: { ...schema('Regra de aceite das ordens de serviço', 'Se a empresa exige o aceite do cliente para concluir (padrão: exige).', ERRORS.readSettings), ...documentQuery(emptyQuery) }, preValidation: gate('service_orders', 'view') }, async (request) => {
     parse(emptyQuery, request.query);
     return successResponse({ settings: await module.orders.settings(await contextOf(request, 'view')) }, request.id);
   });
@@ -419,12 +420,12 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
   });
 
   // FIX-O7 (P-b): técnicos para escolher no formulário da OS (antes, "código do membro" digitado). Cadastro de trabalho, sem filtro.
-  app.get('/api/service-orders/technicians', { schema: schema('Técnicos da empresa', 'FIX-O7: { items: [{ id, name }] } — membros ativos da empresa (os que a OS aceita como técnico ou vendedor), só id e nome (sem e-mail, telefone ou documento), por nome e id.', ERRORS.listTechnicians), preValidation: gate('service_orders', 'view') }, async (request) => {
+  app.get('/api/service-orders/technicians', { schema: { ...schema('Técnicos da empresa', 'FIX-O7: { items: [{ id, name }] } — membros ativos da empresa (os que a OS aceita como técnico ou vendedor), só id e nome (sem e-mail, telefone ou documento), por nome e id.', ERRORS.listTechnicians), ...documentQuery(emptyQuery) }, preValidation: gate('service_orders', 'view') }, async (request) => {
     parse(emptyQuery, request.query);
     return successResponse({ items: await module.orders.technicians(await contextOf(request, 'view')) }, request.id);
   });
 
-  app.get('/api/service-orders/checklist-templates', { schema: schema('Modelos de checklist', 'Modelos da empresa (nome, id).', ERRORS.listTemplates), preValidation: gate('service_orders', 'view') }, async (request) => {
+  app.get('/api/service-orders/checklist-templates', { schema: { ...schema('Modelos de checklist', 'Modelos da empresa (nome, id).', ERRORS.listTemplates), ...documentQuery(emptyQuery) }, preValidation: gate('service_orders', 'view') }, async (request) => {
     parse(emptyQuery, request.query);
     return successResponse({ templates: await module.checklist.listTemplates(await contextOf(request, 'view')) }, request.id);
   });
@@ -442,7 +443,7 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     return successResponse({ template: await module.checklist.updateTemplate(await contextOf(request, 'edit'), id, body) }, request.id);
   });
 
-  app.get('/api/service-orders/:id', { schema: schema('Ordem de serviço', 'Itens (totais do servidor), checklist, fotos e aceite.', ERRORS.get), preValidation: gate('service_orders', 'view') }, async (request) => {
+  app.get('/api/service-orders/:id', { schema: { ...schema('Ordem de serviço', 'Itens (totais do servidor), checklist, fotos e aceite.', ERRORS.get), ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: gate('service_orders', 'view') }, async (request) => {
     const { id } = parse(idParams, request.params);
     parse(emptyQuery, request.query);
     return successResponse({ order: await module.orders.get(await contextOf(request, 'view'), id) }, request.id);
@@ -455,7 +456,7 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     return successResponse({ order: await hidingStock(request, () => module.orders.update(ctx, id, patch, expectedVersion)) }, request.id);
   });
 
-  app.get('/api/service-orders/:id/events', { schema: schema('Linha do tempo da ordem de serviço', 'Eventos em ordem (seq).', ERRORS.events), preValidation: gate('service_orders', 'view') }, async (request) => {
+  app.get('/api/service-orders/:id/events', { schema: { ...schema('Linha do tempo da ordem de serviço', 'Eventos em ordem (seq).', ERRORS.events), ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: gate('service_orders', 'view') }, async (request) => {
     const { id } = parse(idParams, request.params);
     parse(emptyQuery, request.query);
     return successResponse({ events: await module.orders.events(await contextOf(request, 'view'), id) }, request.id);
@@ -496,13 +497,13 @@ export async function registerServiceOrderRoutes(app: FastifyInstance, dependenc
     return successResponse({ photo: await module.attachments.removePhoto(await contextOf(request, 'edit'), id, attachmentId) }, request.id);
   });
 
-  app.get('/api/service-orders/:id/attachments/:attachmentId/download', { schema: schema('Link para baixar foto ou traço', `URL assinada (ttlSeconds de 1 a ${MAX_DOWNLOAD_TTL_SECONDS}; padrão 300).`, ERRORS.download), preValidation: gate('service_orders', 'view') }, async (request) => {
+  app.get('/api/service-orders/:id/attachments/:attachmentId/download', { schema: { ...schema('Link para baixar foto ou traço', `URL assinada (ttlSeconds de 1 a ${MAX_DOWNLOAD_TTL_SECONDS}; padrão 300).`, ERRORS.download), ...documentQuery(downloadQuery), ...documentParams(attachmentParams) }, preValidation: gate('service_orders', 'view') }, async (request) => {
     const { id, attachmentId } = parse(attachmentParams, request.params);
     const query = parse(downloadQuery, request.query);
     return successResponse(await module.attachments.downloadUrl(await contextOf(request, 'view'), id, attachmentId, query.ttlSeconds), request.id);
   });
 
-  app.get('/api/service-orders/:id/acceptance-preview', { schema: schema('Resumo para o aceite', 'Conteúdo canônico e SHA-256 que a tela mostra e manda de volta no aceite.', ERRORS.preview), preValidation: gate('service_orders', 'view') }, async (request) => {
+  app.get('/api/service-orders/:id/acceptance-preview', { schema: { ...schema('Resumo para o aceite', 'Conteúdo canônico e SHA-256 que a tela mostra e manda de volta no aceite.', ERRORS.preview), ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: gate('service_orders', 'view') }, async (request) => {
     const { id } = parse(idParams, request.params);
     parse(emptyQuery, request.query);
     return successResponse(await module.acceptance.preview(await contextOf(request, 'view'), id), request.id);

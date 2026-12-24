@@ -9,6 +9,7 @@ import {
 } from '../inventory/reservations/index.js';
 import { blindScopeFor, refuseDuringBlindCount, withBlindShortage } from './inventory-blind-count.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf, inventoryUnitAllowed as unitAllowed } from './inventory-route-access.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditEvent, AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -186,7 +187,7 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
   const blindOf = (request: FastifyRequest, session: Session) => backend.transaction(session.scope, async (tx) =>
     blindScopeFor(request, backend.blindCounts, tx, session.scope, (await backend.repository.allLocations(tx, session.scope)).map((location) => location.id)));
 
-  app.get('/api/inventory/v2/reservations', { schema: schemas.listReservations, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/reservations', { schema: { ...schemas.listReservations, ...documentQuery(reservationsQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = reservationsQuery.parse(request.query ?? {});
     const result = await backend.transaction(session.scope, async (tx) => {
@@ -241,7 +242,7 @@ export async function registerInventoryReservationRoutes(app: FastifyInstance, d
     return reply.status(result.released ? 201 : 200).send(successResponse({ reservation: result.reservation, replayed: !result.released }, request.id));
   });
 
-  app.get('/api/inventory/v2/blocks', { schema: schemas.listBlocks, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/blocks', { schema: { ...schemas.listBlocks, ...documentQuery(blocksQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = blocksQuery.parse(request.query ?? {});
     const result = await backend.transaction(session.scope, async (tx) => {

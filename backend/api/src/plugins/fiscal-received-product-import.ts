@@ -11,6 +11,7 @@ import {
 } from '../fiscal/received/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -154,7 +155,7 @@ export async function registerFiscalReceivedProductImportRoutes(app: FastifyInst
     };
   };
 
-  app.get('/api/fiscal/v2/received/:id/product-import', { schema: schemas.preview, preValidation: accessFirst.view }, async (request) => {
+  app.get('/api/fiscal/v2/received/:id/product-import', { schema: { ...schemas.preview, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst.view }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});

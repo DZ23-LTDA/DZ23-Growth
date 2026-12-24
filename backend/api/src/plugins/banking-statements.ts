@@ -196,8 +196,8 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'AUTH_PERMISSION_DENIED
 const E404 = errorEnvelope(404, ['FINANCE_BANK_ACCOUNT_NOT_FOUND'], 'Conta inexistente, de outra empresa ou fora do escopo de contas do perfil');
 const E409 = errorEnvelope(409, ['STATEMENT_BANK_ACCOUNT_INACTIVE', 'STATEMENT_CONCURRENT_IMPORT'], 'Conta desativada, ou outra importação da conta ao mesmo tempo');
 const E413 = errorEnvelope(413, ['STATEMENT_FILE_TOO_LARGE'], 'Arquivo acima de 5 MB');
-// F3-PDF: texto do 415 mantido (o contrato publicado não muda nesta tarefa); a junção 6 pode atualizar para "use POST .../statements/pdf".
-const E415 = errorEnvelope(415, ['STATEMENT_PDF_NOT_SUPPORTED', 'STATEMENT_FORMAT_UNKNOWN'], 'Extrato em PDF (chega na F7) ou formato que não é OFX nem CSV');
+// F7-C4: o PDF do extrato tem rota própria, com conferência.
+const E415 = errorEnvelope(415, ['STATEMENT_PDF_NOT_SUPPORTED', 'STATEMENT_FORMAT_UNKNOWN'], 'Extrato em PDF (use POST /api/finance/bank-accounts/:id/statements/pdf) ou formato que não é OFX nem CSV');
 const E422 = errorEnvelope(422, ['STATEMENT_FILE_REQUIRED', 'STATEMENT_CSV_MAPPING_REQUIRED', 'CSV_MAPPING_INVALID', 'CSV_INVALID', 'OFX_INVALID', 'STATEMENT_EMPTY', 'STATEMENT_TOO_MANY_LINES'], 'Arquivo que não deu para ler (details.line traz a linha), sem mapeamento ou sem lançamentos');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A auditoria não gravou; nada foi importado');
 

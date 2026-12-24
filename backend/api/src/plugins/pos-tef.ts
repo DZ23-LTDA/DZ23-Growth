@@ -8,6 +8,7 @@ import { TEF_ERROR_CODES, TefService, createCardTerminalProvider, postgresTefBac
 import { requirePosModule } from '../routes/pos/pos-module.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { semFiltros, documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -174,19 +175,19 @@ export async function registerPosTefRoutes(app: FastifyInstance, dependencies: P
     };
   };
 
-  app.get('/api/pos/v2/tef/connection', { schema: schemas.connection, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/pos/v2/tef/connection', { schema: { ...schemas.connection, ...semFiltros() }, preValidation: accessFirst('view') }, async (request) => {
     sessionOf(request, 'workspace:data:read');
     return successResponse({ connection: service.connection() }, request.id);
   });
 
-  app.get('/api/pos/v2/tef/transactions', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/pos/v2/tef/transactions', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const ownerId = ownOnlyOf(request, session, 'view') ? session.actorId : null;
     return successResponse({ items: await service.list(session.scope, { ...exact(query), ownerId }) }, request.id);
   });
 
-  app.get('/api/pos/v2/tef/transactions/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/pos/v2/tef/transactions/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     const ownerId = ownOnlyOf(request, session, 'view') ? session.actorId : null;
@@ -195,7 +196,7 @@ export async function registerPosTefRoutes(app: FastifyInstance, dependencies: P
 
   // Correção O8 (P-D7-b): resumo do cartão do turno para o fechamento na tela. "Só os seus": turno alheio → 404 igual ao
   // inexistente; `feeCents` (taxa do adquirente, custo) só para quem vê a conciliação de cartões da empresa.
-  app.get('/api/pos/v2/tef/shifts/:shiftId/summary', { schema: schemas.summary, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/pos/v2/tef/shifts/:shiftId/summary', { schema: { ...schemas.summary, ...semFiltros(), ...documentParams(shiftParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { shiftId } = shiftParams.parse(request.params ?? {});
     const access = accessOf.get(request);

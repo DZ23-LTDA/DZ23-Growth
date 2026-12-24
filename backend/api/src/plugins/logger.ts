@@ -17,7 +17,8 @@ export function resolveLogRoute(request: Pick<FastifyRequest, 'url' | 'routeOpti
 }
 
 function requestScope(request: FastifyRequest): Record<string, string> {
-  const operationHeader = request.headers['idempotency-key'];
+  // Nas rotas que aceitam credencial de terceiros (F7-C2), a chave é escolhida pelo cliente e pode trazer dado pessoal: fica fora do log.
+  const operationHeader = request.routeOptions.config?.delegated ? undefined : request.headers['idempotency-key'];
   const operationId = typeof operationHeader === 'string' && SAFE_OPERATION_ID.test(operationHeader)
     ? operationHeader
     : undefined;

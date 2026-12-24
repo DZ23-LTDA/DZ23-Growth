@@ -7,6 +7,7 @@ import { DreService, postgresDreBackend } from '../finance/dre/dre.service.js';
 import { DRE_BASES, DRE_GROUPS, DRE_LINE_KEY_PATTERN, MAX_DRE_CATEGORIES_PER_LINE, MAX_DRE_FORMULA_TERMS, MAX_DRE_LAYOUT_NAME, MAX_DRE_LINE_LABEL, MAX_DRE_LINES } from '../finance/dre/dre.types.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessTarget } from '../access-control/access-policy.js';
@@ -64,13 +65,14 @@ const MONTH = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/u, 'Use o mês no format
 const idempotencyKey = z.string().trim().min(8).max(200);
 
 const idParams = z.object({ id: UUID }).strict();
+const layoutsQuery = z.object({}).strict();
 const reportQuery = z.object({
   from: MONTH,
   to: MONTH,
   basis: z.enum(DRE_BASES).default('competencia'),
   layoutId: UUID.optional(),
   costCenterIds: z.string().max(50 * 37).transform((value) => value.split(',').map((id) => id.trim()).filter(Boolean))
-    .pipe(z.array(UUID).min(1).max(50)).optional(),
+    .pipe(z.array(UUID).min(1).max(50)).optional().describe('Ids de centro de custo separados por vírgula (até 50).'),
 }).strict();
 
 const lineBase = {
@@ -243,7 +245,7 @@ export async function registerFinanceDreRoutes(app: FastifyInstance, dependencie
     reply.status(result.replayed ? 200 : 201).send(successResponse({ layout: result.record }, request.id));
   const r = accessFirst;
 
-  app.get('/api/finance/dre', { schema: schemas.report, preValidation: r.report() }, async (request) => {
+  app.get('/api/finance/dre', { schema: { ...schemas.report, ...documentQuery(reportQuery) }, preValidation: r.report() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = reportQuery.parse(request.query ?? {});
     const visibility = visibilityOf(await effectiveAccess(request));
@@ -262,12 +264,12 @@ export async function registerFinanceDreRoutes(app: FastifyInstance, dependencie
     return successResponse({ report }, request.id);
   });
 
-  app.get('/api/finance/dre-layouts', { schema: schemas.listLayouts, preValidation: r.readLayouts() }, async (request) => {
+  app.get('/api/finance/dre-layouts', { schema: { ...schemas.listLayouts, ...documentQuery(layoutsQuery) }, preValidation: r.readLayouts() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
-    z.object({}).strict().parse(request.query ?? {});
+    layoutsQuery.parse(request.query ?? {});
     return successResponse({ items: await service.listLayouts(session.scope) }, request.id);
   });
-  app.get('/api/finance/dre-layouts/:id', { schema: schemas.getLayout, preValidation: r.readLayouts() }, async (request) => {
+  app.get('/api/finance/dre-layouts/:id', { schema: { ...schemas.getLayout, ...documentParams(idParams) }, preValidation: r.readLayouts() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ layout: await service.getLayout(session.scope, idOf(request)) }, request.id);
   });

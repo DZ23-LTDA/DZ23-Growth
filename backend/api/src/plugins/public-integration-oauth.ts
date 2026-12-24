@@ -24,6 +24,7 @@ import {
 } from '../integration-oauth/google-workspace.consumer.js';
 import { requireAuthentication } from '../security/index.js';
 import { requireIntegrationScope } from './public-integration-connections.js';
+import { semFiltros, documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -222,7 +223,7 @@ export async function registerPublicIntegrationOAuthRoutes(
   const googleWorkspace = new GoogleWorkspaceConsumer();
   const refreshFlights = new Map<string, Promise<string>>();
 
-  app.get('/api/integration-oauth', protectedOptions(listSchema), async (request) => {
+  app.get('/api/integration-oauth', protectedOptions({ ...listSchema, ...semFiltros() }), async (request) => {
     const scope = requireIntegrationScope(request, false);
     const values = [];
     for (const providerId of oauthProviderIds) {
@@ -307,7 +308,7 @@ export async function registerPublicIntegrationOAuthRoutes(
   });
 
   // F1-FIX14: a agenda do Google da empresa é agenda (calendar.view / calendar.create), antes do esquema.
-  app.get('/api/integrations/google/calendar/events', { ...protectedOptions(calendarListRouteSchema), preValidation: [requireOAuthAuthentication, accessFirst({ resource: 'calendar', action: 'view' })] }, async (request) => {
+  app.get('/api/integrations/google/calendar/events', { ...protectedOptions({ ...calendarListRouteSchema, ...documentQuery(calendarQuerySchema) }), preValidation: [requireOAuthAuthentication, accessFirst({ resource: 'calendar', action: 'view' })] }, async (request) => {
     const scope = requireIntegrationScope(request, false);
     const query = calendarQuerySchema.parse(request.query);
     const result = await auditedOAuthOperation(

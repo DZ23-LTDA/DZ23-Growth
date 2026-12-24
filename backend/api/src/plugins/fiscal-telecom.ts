@@ -23,6 +23,7 @@ import { PostgresTaxRuleRepository, createTaxRuleResolver } from '../fiscal/tax-
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { postgresFiscalPreviewContext } from './fiscal-preview.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessResource } from '../access-control/access.types.js';
@@ -224,7 +225,7 @@ export async function registerFiscalTelecomRoutes(app: FastifyInstance, dependen
     };
   };
 
-  app.get('/api/fiscal/v2/telecom/product-profiles', { schema: schemas.profileList, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/telecom/product-profiles', { schema: { ...schemas.profileList, ...documentQuery(profileListQuery) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = profileListQuery.parse(request.query ?? {});
     return successResponse(await service.listProfiles(session.scope, withoutUndefined(query)), request.id);
@@ -238,7 +239,7 @@ export async function registerFiscalTelecomRoutes(app: FastifyInstance, dependen
     return successResponse({ profile: result.profile, created: result.created }, request.id);
   });
 
-  app.get('/api/fiscal/v2/telecom/subscribers', { schema: schemas.subscriberList, preValidation: readFirst }, async (request) => {
+  app.get('/api/fiscal/v2/telecom/subscribers', { schema: { ...schemas.subscriberList, ...documentQuery(listQuery) }, preValidation: readFirst }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await service.listSubscribers(session.scope, withoutUndefined(listQuery.parse(request.query ?? {}))), request.id);
   });

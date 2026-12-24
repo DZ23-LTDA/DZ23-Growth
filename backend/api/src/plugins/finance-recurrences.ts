@@ -15,6 +15,7 @@ import {
 import { FINANCE_DIRECTIONS, FINANCE_PAYMENT_METHODS } from '../../../shared/src/finance.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -238,7 +239,7 @@ export async function registerFinanceRecurrencesRoutes(app: FastifyInstance, dep
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
   const r = accessFirst;
 
-  app.get('/api/finance/recurrences', { schema: schemas.list, preValidation: r.list() }, async (request) => {
+  app.get('/api/finance/recurrences', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: r.list() }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     const context = await contextOf(request, 'workspace:data:read');
     return successResponse(await service.list(context, { ...(query.direction ? { direction: query.direction } : {}), ...(query.status ? { status: query.status } : {}) }), request.id);
@@ -262,7 +263,7 @@ export async function registerFinanceRecurrencesRoutes(app: FastifyInstance, dep
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ recurrence: result.recurrence }, request.id));
   });
 
-  app.get('/api/finance/recurrences/:id', { schema: schemas.get, preValidation: r.any('view') }, async (request) => {
+  app.get('/api/finance/recurrences/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: r.any('view') }, async (request) => {
     const id = idOf(request);
     const context = await contextOf(request, 'workspace:data:read');
     return successResponse({ recurrence: await service.get(context, id) }, request.id);

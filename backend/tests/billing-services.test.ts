@@ -266,11 +266,8 @@ describe('FeatureFlagService', () => {
     expect(repo.getPlanByCode).toHaveBeenCalledTimes(1);
     expect(repo.listPlanFeatures).toHaveBeenCalledTimes(1);
     expect(repo.listFeatures).toHaveBeenCalledTimes(1);
-    expect(repo.events.map((event) => event.eventType)).toEqual([
-      'license_validated',
-      'feature_checked',
-      'feature_denied',
-    ]);
+    // R-F7-43 (F7-C2): a conferência que passa não grava linha; só a recusa.
+    expect(repo.events.map((event) => event.eventType)).toEqual(['feature_denied']);
   });
 });
 

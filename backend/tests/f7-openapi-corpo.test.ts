@@ -34,7 +34,7 @@ describe('PONTOS-W2: corpo declarado na documentação da API', () => {
   });
 
   it.each([
-    ['post /api/oauth/consent', ['companyId', 'decision', 'formToken', 'params', 'requestHash', 'scopes']],
+    ['post /api/oauth/consent', ['companyId', 'connection', 'decision', 'formToken', 'params', 'requestHash', 'scopes']],
     ['post /api/oauth/clients', ['confidential', 'name', 'redirectUris']],
     ['post /api/marketplaces/orders/{id}/resolve', ['note']],
     ['post /api/marketplaces/orders/{id}/payers', ['discount', 'fee', 'shipping']],

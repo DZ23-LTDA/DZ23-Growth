@@ -10,6 +10,7 @@ import {
   purchaseCompanyWideAccessFirst, purchaseContext, security, tags,
 } from '../purchases/purchase-http.js';
 import { PURCHASE_ORDER_STATUSES } from '../purchases/purchases.types.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -189,7 +190,7 @@ export async function registerPurchaseOrdersRoutes(app: FastifyInstance, depende
   const write = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:write', sink);
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
 
-  app.get('/api/purchases/orders', { schema: schemas.list, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/orders', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     const result = await orders.list(await read(request), {
       ...(query.status ? { status: query.status } : {}),
@@ -207,7 +208,7 @@ export async function registerPurchaseOrdersRoutes(app: FastifyInstance, depende
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ order: result.order, replayed: result.replayed }, request.id));
   });
 
-  app.get('/api/purchases/orders/:id', { schema: schemas.get, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/orders/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const id = idOf(request);
     return successResponse({ order: await orders.get(await read(request), id) }, request.id);
   });
@@ -225,7 +226,7 @@ export async function registerPurchaseOrdersRoutes(app: FastifyInstance, depende
     return successResponse({ order, approvalRequired, differentApproverRequired }, request.id);
   });
 
-  app.get('/api/purchases/orders/:id/preview', { schema: schemas.preview, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/orders/:id/preview', { schema: { ...schemas.preview, ...semFiltros(), ...documentParams(idParams) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const id = idOf(request);
     return successResponse(await orders.preview(await read(request), id), request.id);
   });
@@ -249,13 +250,13 @@ export async function registerPurchaseOrdersRoutes(app: FastifyInstance, depende
     return successResponse({ order: await orders.cancel(await write(request), id, body.reason) }, request.id);
   });
 
-  app.get('/api/purchases/orders/:id/timeline', { schema: schemas.timeline, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/orders/:id/timeline', { schema: { ...schemas.timeline, ...semFiltros(), ...documentParams(idParams) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const id = idOf(request);
     return successResponse({ events: await orders.timeline(await read(request), id) }, request.id);
   });
 
   // F5-H2: a alçada é configuração da empresa inteira — "só os seus" (ver ou configurar) recebe 403 ACCESS_OWN_ONLY.
-  app.get('/api/purchases/approval-rule', { schema: schemas.ruleGet, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => (
+  app.get('/api/purchases/approval-rule', { schema: { ...schemas.ruleGet, ...semFiltros() }, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => (
     successResponse({ rule: await rules.get(await read(request)) }, request.id)
   ));
 
@@ -266,7 +267,7 @@ export async function registerPurchaseOrdersRoutes(app: FastifyInstance, depende
 
   // FIX-O7 (P-d): depósitos para quem COMPRA (sem exigir estoque: ver). Cadastro de trabalho: "só os seus" também escolhe o
   // depósito do próprio pedido. Unidade: o dono vê todas; os outros SEMPRE com a lista das suas (vazia = só os sem unidade).
-  app.get('/api/purchases/locations', { schema: schemas.locations, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/locations', { schema: { ...schemas.locations, ...documentQuery(emptyQuery) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     emptyQuery.parse(request.query ?? {});
     const ctx = await read(request);
     const units: readonly string[] | 'all' = ctx.access.isOwner === true ? 'all' : [...ctx.businessUnitIds];

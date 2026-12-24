@@ -7,7 +7,7 @@ import { successResponse } from '../core/responses.js';
 import { ConsentService, DrizzleMessagingPolicyRepository, MANUAL_ORIGINS, MessagingError, MetaTemplateCatalog, TemplatesService } from '../messaging-policy/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
-import { documentBody } from './openapi-request-body.js';
+import { documentBody, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -130,7 +130,7 @@ export async function registerMessagingPolicyRoutes(app: FastifyInstance, depend
       if (!UUID.test(id)) throw new MessagingError('MESSAGING_CONTACT_NOT_FOUND');
       return path === 'contacts' ? { contactId: id } : { partyId: id };
     };
-    app.get(url, { schema: schemas.view, preValidation: accessFirst(resource, 'view', 'workspace:data:read') }, async (request) => {
+    app.get(url, { schema: { ...schemas.view, ...semFiltros() }, preValidation: accessFirst(resource, 'view', 'workspace:data:read') }, async (request) => {
       const { scope } = sessionOf(request, 'workspace:data:read');
       return successResponse(await consents.view(scope, targetOf(request), { authorize: await authorizer(request, resource, 'view') }), request.id);
     });
@@ -148,7 +148,7 @@ export async function registerMessagingPolicyRoutes(app: FastifyInstance, depend
     });
   }
 
-  app.get('/api/messaging/templates', { schema: schemas.templates, preValidation: accessFirst('inbox', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/messaging/templates', { schema: { ...schemas.templates, ...semFiltros() }, preValidation: accessFirst('inbox', 'view', 'workspace:data:read') }, async (request) => {
     const rows = await templates.list(sessionOf(request, 'workspace:data:read').scope);
     const last = rows.reduce<Date | null>((latest, row) => (latest && latest > row.syncedAt ? latest : row.syncedAt), null);
     return successResponse({ items: rows.map((row) => ({ ...row, usable: row.status === 'APPROVED' && row.supported })), lastSyncedAt: last }, request.id);

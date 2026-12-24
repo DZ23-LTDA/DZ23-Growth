@@ -3,16 +3,17 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { ACCESS_ACTIONS, ACCESS_RESOURCES } from '../shared/src/access-control.js';
-import { OAUTH_SCOPE_KEYS, PUBLIC_SCOPES, PUBLIC_SCOPE_KEYS, isPublicScope, scopesAllow } from '../shared/src/public-scopes.js';
+import { OAUTH_SCOPE_KEYS, PUBLIC_SCOPES, PUBLIC_SCOPE_KEYS, SCOPE_GROUPS, isPublicScope, scopesAllow } from '../shared/src/public-scopes.js';
 
 /* F7-A5 (REQ-F7-032): a lista fechada de escopos públicos e o teto de cada um no perfil. */
 describe('escopos públicos', () => {
-  it('mantém as 13 permissões das chaves de API, com o mesmo nome, e acrescenta as 8 da F7', () => {
+  it('mantém as 13 permissões das chaves de API, com o mesmo nome, e acrescenta as 8 da F7 e os 7 grupos do catálogo', () => {
     const types = readFileSync(new URL('../api/src/developer/developer-api-key.types.ts', import.meta.url), 'utf8');
     const union = /export type DeveloperApiKeyPermission =([^;]+);/u.exec(types)![1]!;
     const existing = [...union.matchAll(/'([a-z]+:[a-z]+)'/gu)].map((match) => match[1]!);
     expect(existing).toHaveLength(13);
-    expect(PUBLIC_SCOPE_KEYS).toEqual([...existing, 'balances:read', 'receivables:read', 'payables:read', 'sales:read', 'sales:write', 'fiscal:read', 'inventory:read', 'actions:propose']);
+    expect(PUBLIC_SCOPE_KEYS).toEqual([...existing, 'balances:read', 'receivables:read', 'payables:read', 'sales:read', 'sales:write', 'fiscal:read', 'inventory:read', 'actions:propose',
+      ...SCOPE_GROUPS.map((group) => `grupo:${group}`)]);
   });
 
   it('não existe escopo de aprovar nem de excluir', () => {
@@ -26,7 +27,7 @@ describe('escopos públicos', () => {
 
   it('cada escopo aponta só para recursos e ações do perfil; leitura só vê', () => {
     for (const scope of PUBLIC_SCOPE_KEYS) {
-      const { access, label, oauth } = PUBLIC_SCOPES[scope];
+      const { access, label, oauth, group } = PUBLIC_SCOPES[scope];
       expect(label.length, scope).toBeGreaterThan(5);
       for (const entry of access) {
         expect(ACCESS_RESOURCES, scope).toContain(entry.resource);
@@ -34,8 +35,9 @@ describe('escopos públicos', () => {
         for (const action of entry.actions) expect(ACCESS_ACTIONS, scope).toContain(action);
       }
       if (scope.endsWith(':read')) expect(access.flatMap((entry) => entry.actions), scope).toEqual(['view']);
-      // Sem recurso, ninguém recebe por OAuth.
-      if (access.length === 0) expect(oauth, scope).toBe(false);
+      // Sem recurso, ninguém recebe por OAuth. O de grupo recebe, e continua sem alcançar rota nenhuma: quem decide é a permissão da conexão.
+      if (access.length === 0) expect(oauth, scope).toBe(group !== undefined);
+      if (group) expect([scope, access]).toEqual([`grupo:${group}`, []]);
     }
   });
 

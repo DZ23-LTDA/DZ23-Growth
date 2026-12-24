@@ -245,6 +245,9 @@ import type { CustomerHealthPluginDependencies } from '../../api/src/plugins/cus
 import type { MessagingPolicyPluginDependencies } from '../../api/src/plugins/messaging-policy.js';
 import type { OAuthServerPluginDependencies } from '../../api/src/plugins/oauth-server.js';
 import type { InboxLinksPluginDependencies } from '../../api/src/plugins/inbox-links.js';
+import type { PublicApiV1Dependencies } from '../../api/src/plugins/public-api-v1.js';
+import { InMemoryExtractionRepository } from '../../api/src/ai/extraction/index.js';
+import type { SofiaExtractionsPluginDependencies } from '../../api/src/plugins/sofia-extractions.js';
 
 export type BuildTestAppOptions = {
   /** F2-B3: dependências da API de pessoas (padrão: em memória). */
@@ -412,6 +415,9 @@ export type BuildTestAppOptions = {
   oauthServer?: OAuthServerPluginDependencies;
   /** F7-B2: da conversa ao negócio; o teste da rota passa as peças em memória. */
   inboxLinks?: Partial<InboxLinksPluginDependencies>;
+  publicApiV1?: PublicApiV1Dependencies;
+  /** F7-C4: leitura de documentos (padrão: em memória sobre o MESMO razão de `financeTitles`, sem leitor de foto). */
+  sofiaExtractions?: SofiaExtractionsPluginDependencies;
   membershipFallbackData?: InMemoryMembershipRepositoryData;
   companiesFallbackData?: InMemoryCompanyRepositoryData;
   usersFallbackData?: InMemoryUserRepositoryData;
@@ -888,6 +894,13 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
     options.oauthServer ?? {},
     // F7-B2: da conversa ao negócio (Postgres por padrão, montado só no primeiro uso).
     options.inboxLinks ?? {},
+    // F7-C2: idempotência em memória sem banco; o limite cai para a conta local sem Redis.
+    options.publicApiV1 ?? {},
+    // F7-C4: o título criado pela conferência nasce no mesmo razão em memória dos títulos.
+    options.sofiaExtractions ?? {
+      ...(financeTitles.backend ? { titles: financeTitles.backend } : {}),
+      repository: new InMemoryExtractionRepository(), files: new InMemoryFinanceAttachmentStore(), mediaReader: null,
+    },
   );
 
   return {

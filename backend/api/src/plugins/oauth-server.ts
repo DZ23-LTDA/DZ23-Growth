@@ -10,7 +10,7 @@
  *   GET  /api/oauth/grants, DELETE /api/oauth/grants/:id    sessão: os aplicativos da pessoa; dono e administrador, os da empresa
  *
  * Nada aqui registra código, token, `state` nem o endereço de retorno (R-F7-24): o log guarda só o molde da rota e o código do erro.
- * Os limites ficam na memória de cada processo, como os outros do DZ23.
+ * Os limites valem somados entre os processos, no Redis (R-F7-45); com o Redis fora, cada processo segura sozinho o mesmo limite.
  *
  * Junção: `app.ts` registra depois de `registerAccessControl`. As rotas que aceitam token vêm de `delegated-auth.ts`.
  */
@@ -19,8 +19,11 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 import { PUBLIC_SCOPES } from '../../../shared/src/public-scopes.js';
+import { auditHook, auditSinkOf } from '../audit-trail/index.js';
+import { connectionChoiceBody } from '../connection-permissions/index.js';
 import { errorResponse, successResponse } from '../core/responses.js';
 import { normalizeError } from '../core/errors.js';
+import { addressWindow, sharedRateLimiterOf } from '../public-api/v1/rate-limit.js';
 import { ConsentService } from '../oauth-server/consent.service.js';
 import { DelegatedPrincipalService } from '../oauth-server/delegated-principal.js';
 import { ClientMetadataResolver, OAuthError, OAuthService, PostgresOAuthRepository, createOAuthRepository } from '../oauth-server/index.js';
@@ -30,7 +33,8 @@ import { createTenantContext } from '../tenant/index.js';
 import { requireHumanSession } from './delegated-auth.js';
 import { logHandledRequestError } from './error-handler.js';
 import { requireOAuthAdmin } from './oauth-clients.js';
-import { documentBody } from './openapi-request-body.js';
+import { documentBody, documentQuery } from './openapi-request-body.js';
+import { rateLimitError } from './security.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -59,12 +63,21 @@ const AUTHORIZE_PARAMS = ['response_type', 'client_id', 'redirect_uri', 'scope',
 const FORM_LIMIT = 16 * 1024;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const minute = (max: number) => ({ rateLimit: { max, timeWindow: '1 minute' } });
+const personKey = (request: FastifyRequest): string => `pessoa:${request.actor?.id ?? request.ip}`;
+/** O mesmo limite, somado entre os processos. O de cima, por processo, continua: é ele que segura com o Redis fora. */
+const summed = (app: FastifyInstance, purpose: string, max: number, keyOf: (request: FastifyRequest) => string = (request) => request.ip) => async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  const decision = await sharedRateLimiterOf(app).consumeShared([addressWindow(`oauth-${purpose}`, keyOf(request), max)]);
+  if (!decision || decision.allowed) return;
+  reply.header('Retry-After', String(decision.resetSeconds));
+  throw rateLimitError(429, decision.resetSeconds * 1000);
+};
 /** Por pessoa, depois da sessão conferida: várias pessoas no mesmo endereço não se atrapalham. */
-const perPerson = (max: number) => ({ rateLimit: { max, timeWindow: '1 minute', hook: 'preHandler' as const, keyGenerator: (request: FastifyRequest) => `pessoa:${request.actor?.id ?? request.ip}` } });
+const perPerson = (max: number) => ({ rateLimit: { max, timeWindow: '1 minute', hook: 'preHandler' as const, keyGenerator: personKey } });
 
 const consentBody = z.object({
   params: z.record(z.string().max(60), z.string().max(4096)),
   requestHash: z.string().max(128), formToken: z.string().max(128), companyId: z.string().max(200), decision: z.enum(['permitir', 'recusar']), scopes: z.array(z.string().max(60)).max(50),
+  connection: connectionChoiceBody.optional().describe('O que o aplicativo pode no catálogo de funções. Sem isto: só consultar.'),
 }).strict();
 // Só para a documentação: quem confere o formulário é a classe `Form` (parâmetro repetido, vazio e desconhecido seguem o OAuth 2.1).
 const field = z.string().optional();
@@ -91,6 +104,7 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
   const consents = new ConsentService({
     oauth: service, secret: config.get('JWT_SECRET'), ...clock,
     companyName: async (scope) => (await app.companies.getCompanyById(systemContext(scope), scope.companyId))?.name ?? 'Empresa sem nome',
+    cards: () => app.getFunctionCatalog().cards,
   });
 
   /* ---------------------------------------------------------------- Documentos públicos */
@@ -121,22 +135,16 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
     requireHumanSession(request);
     await app.workspaceModuleAccess.assertEnabled(companyOf(request), 'api-dev', { requireExternalReadiness: false });
   };
-  const personOf = async (request: FastifyRequest): Promise<ConsentPerson> => {
-    const actor = requireAuthentication(request);
-    const sessionId = request.authContext?.sessionId;
-    const session = sessionId ? await app.sessions.getSessionById(sessionId) : undefined;
-    if (!sessionId || !session || session.userId !== actor.id) throw new AuthPluginError('AUTH_REQUIRED', 'Entre no DZ23 para continuar.');
-    return { ...companyOf(request), userId: actor.id, sessionId, sessionStartedAt: new Date(session.createdAt), access: await app.access.forRequest(request) };
-  };
+
 
   app.get('/api/oauth/consent', {
-    preValidation: consentScreen, config: perPerson(30),
+    preValidation: consentScreen, config: perPerson(30), preHandler: summed(app, 'consentimento-ver', 30, personKey),
     schema: docs('O que a tela de autorização mostra', 'Mesmos parâmetros de /oauth/authorize. Devolve aplicativo, domínio de retorno, empresa, permissões (o que muda dado nunca vem marcado), avisos, prazo, como desligar e o formToken. '
       + 'Pedido inválido com retorno já conferido traz details.returnTo para voltar ao aplicativo.', true),
   }, async (request, reply) => {
     secretResponse(reply);
     try {
-      return successResponse(await consents.view(request.query as Record<string, unknown>, await personOf(request)), request.id);
+      return successResponse(await consents.view(request.query as Record<string, unknown>, await sessionPerson(app, request)), request.id);
     } catch (error) {
       return returnToApp(error, request, reply);
     }
@@ -149,14 +157,14 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
       if (!request.headers.origin) throw new AuthPluginError('AUTH_PERMISSION_DENIED', 'Autorize pela tela do DZ23.', 403);
       assertAllowedAuthOrigin(request, config);
     },
-    config: perPerson(10),
-    schema: { ...docs('Permitir ou recusar o aplicativo', 'Corpo { params, requestHash, formToken, companyId, decision: permitir | recusar, scopes }. Permitir exige ter entrado no DZ23 há no máximo 15 minutos. Devolve { redirectTo }: '
+    config: perPerson(10), preHandler: summed(app, 'consentimento-decidir', 10, personKey),
+    schema: { ...docs('Permitir ou recusar o aplicativo', 'Corpo { params, requestHash, formToken, companyId, decision: permitir | recusar, scopes, connection? }. Permitir exige ter entrado no DZ23 há no máximo 15 minutos. Devolve { redirectTo }: '
       + 'navegue até lá na hora e não guarde.', true), ...documentBody(consentBody) },
   }, async (request, reply) => {
     secretResponse(reply);
-    const person = await personOf(request);
+    const person = await sessionPerson(app, request);
     try {
-      return successResponse(await consents.decide(consentBody.parse(request.body), person, safeRequestId(request)), request.id);
+      return successResponse(await consents.decide(consentBody.parse(request.body), person, safeRequestId(request), auditHook(request, auditSinkOf(app))), request.id);
     } catch (error) {
       return returnToApp(error, request, reply);
     }
@@ -164,7 +172,7 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
 
   /* ---------------------------------------------------------------- Aplicativos conectados */
 
-  app.get('/api/oauth/grants', { preValidation: async (request) => { requireHumanSession(request); companyOf(request); }, schema: docs('Aplicativos conectados', 'Os da própria pessoa. Com todos=true, os da empresa (dono ou administrador).', true) }, async (request) => {
+  app.get('/api/oauth/grants', { preValidation: async (request) => { requireHumanSession(request); companyOf(request); }, schema: { ...docs('Aplicativos conectados', 'Os da própria pessoa. Com todos=true, os da empresa (dono ou administrador).', true), ...documentQuery(grantsQuery) } }, async (request) => {
     const everyone = grantsQuery.parse(request.query).todos === 'true';
     if (everyone) await requireOAuthAdmin(request);
     const found = await service.listGrants(companyOf(request), everyone ? undefined : requireAuthentication(request).id);
@@ -174,7 +182,7 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
     })), request.id);
   });
 
-  app.delete('/api/oauth/grants/:id', { preValidation: async (request) => { requireHumanSession(request); companyOf(request); }, config: perPerson(30), schema: docs('Desconectar um aplicativo', 'Vale na hora. Dono e administrador desconectam o de qualquer pessoa da empresa.', true) }, async (request, reply) => {
+  app.delete('/api/oauth/grants/:id', { preValidation: async (request) => { requireHumanSession(request); companyOf(request); }, config: perPerson(30), preHandler: summed(app, 'desconectar', 30, personKey), schema: docs('Desconectar um aplicativo', 'Vale na hora. Dono e administrador desconectam o de qualquer pessoa da empresa.', true) }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const scope = companyOf(request);
     const isAdmin = await requireOAuthAdmin(request).then(() => true, () => false);
@@ -190,7 +198,7 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
     scoped.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: FORM_LIMIT }, (_request, body, done) => done(null, parseForm(String(body))));
     scoped.setErrorHandler(async (error, request, reply) => sendOAuthError(error, request, reply));
 
-    scoped.post('/oauth/token', { config: { authentication: 'custom', ...minute(120) }, schema: { ...docs('Troca o código ou renova o acesso', 'Formulário. grant_type authorization_code (code, code_verifier) ou refresh_token. Erros no formato do OAuth 2.1.'), ...documentBody(tokenForm), consumes: ['application/x-www-form-urlencoded'] } }, async (request, reply) => {
+    scoped.post('/oauth/token', { onRequest: summed(app, 'token', 120), config: { authentication: 'custom', ...minute(120) }, schema: { ...docs('Troca o código ou renova o acesso', 'Formulário. grant_type authorization_code (code, code_verifier) ou refresh_token. Erros no formato do OAuth 2.1.'), ...documentBody(tokenForm), consumes: ['application/x-www-form-urlencoded'] } }, async (request, reply) => {
       secretResponse(reply);
       const form = new Form(request.body);
       const grantType = form.required('grant_type');
@@ -200,13 +208,22 @@ export async function registerOAuthServerRoutes(app: FastifyInstance, config: Co
       return service.refresh({ ...common, refreshToken: form.required('refresh_token'), scope: form.optional('scope') });
     });
 
-    scoped.post('/oauth/revoke', { config: { authentication: 'custom', ...minute(60) }, schema: { ...docs('Revoga um token', 'RFC 7009. Token desconhecido também responde 200.'), ...documentBody(revokeForm), consumes: ['application/x-www-form-urlencoded'] } }, async (request, reply) => {
+    scoped.post('/oauth/revoke', { onRequest: summed(app, 'revogar', 60), config: { authentication: 'custom', ...minute(60) }, schema: { ...docs('Revoga um token', 'RFC 7009. Token desconhecido também responde 200.'), ...documentBody(revokeForm), consumes: ['application/x-www-form-urlencoded'] } }, async (request, reply) => {
       secretResponse(reply);
       const form = new Form(request.body);
       await service.revoke({ ...clientCredentials(request, form), token: form.required('token'), requestId: safeRequestId(request) });
       return reply.code(200).send({});
     });
   });
+}
+
+/** A pessoa na tela, a empresa da sessão, o perfil dela agora e quando ela entrou no DZ23. */
+export async function sessionPerson(app: FastifyInstance, request: FastifyRequest): Promise<ConsentPerson> {
+  const actor = requireAuthentication(request);
+  const sessionId = request.authContext?.sessionId;
+  const session = sessionId ? await app.sessions.getSessionById(sessionId) : undefined;
+  if (!sessionId || !session || session.userId !== actor.id) throw new AuthPluginError('AUTH_REQUIRED', 'Entre no DZ23 para continuar.');
+  return { ...companyOf(request), userId: actor.id, sessionId, sessionStartedAt: new Date(session.createdAt), access: await app.access.forRequest(request) };
 }
 
 /** Empresa da sessão. */

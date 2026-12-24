@@ -28,6 +28,7 @@ import {
 import { PostgresTaxCalculationRepository } from '../fiscal/tax-engine/calculation.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -313,7 +314,7 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
     };
   };
 
-  app.get('/api/fiscal/v2/received', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/received', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const providerStatus = query.status ?? query.providerStatus;
@@ -334,7 +335,7 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
     return successResponse(await service.list(contextOf(request, session), filters), request.id);
   });
 
-  app.get('/api/fiscal/v2/received/suppliers', { schema: schemas.suppliers, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/received/suppliers', { schema: { ...schemas.suppliers, ...documentQuery(supplierQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = supplierQuery.parse(request.query ?? {});
     return successResponse(await service.supplierTotals(contextOf(request, session), {
@@ -345,14 +346,14 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
     }), request.id);
   });
 
-  app.get('/api/fiscal/v2/received/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/received/:id', { schema: { ...schemas.get, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
     return successResponse({ received: await service.get(contextOf(request, session), id.toLowerCase()) }, request.id);
   });
 
-  app.get('/api/fiscal/v2/received/capture-targets', { schema: schemas.captureTargets, preValidation: accessFirst('edit') }, async (request) => {
+  app.get('/api/fiscal/v2/received/capture-targets', { schema: { ...schemas.captureTargets, ...documentQuery(emptyQuery) }, preValidation: accessFirst('edit') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     emptyQuery.parse(request.query ?? {});
     return successResponse({ establishments: await service.captureTargets(contextOf(request, session)) }, request.id);
@@ -375,7 +376,7 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
 
   /* ------------------------------------------- F4-F2: manifestação ------------------------------------------- */
 
-  app.get('/api/fiscal/v2/received/:id/manifestation/preview', { schema: schemas.manifestationPreview, preValidation: accessFirst('edit') }, async (request) => {
+  app.get('/api/fiscal/v2/received/:id/manifestation/preview', { schema: { ...schemas.manifestationPreview, ...documentQuery(previewQuery), ...documentParams(idParams) }, preValidation: accessFirst('edit') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const { id } = idParams.parse(request.params ?? {});
     const { kind } = previewQuery.parse(request.query ?? {});
@@ -395,14 +396,14 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
     return successResponse(result, request.id);
   });
 
-  app.get('/api/fiscal/v2/received/:id/manifestations', { schema: schemas.manifestations, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/received/:id/manifestations', { schema: { ...schemas.manifestations, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id } = idParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});
     return successResponse({ manifestations: await manifestation.history(contextOf(request, session), id.toLowerCase()) }, request.id);
   });
 
-  app.get('/api/fiscal/v2/received/:id/downloads/:fileId', { schema: schemas.download, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/received/:id/downloads/:fileId', { schema: { ...schemas.download, ...documentQuery(downloadQuery), ...documentParams(fileParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { id, fileId } = fileParams.parse(request.params ?? {});
     const query = downloadQuery.parse(request.query ?? {});
@@ -410,7 +411,7 @@ export async function registerFiscalReceivedRoutes(app: FastifyInstance, depende
     return successResponse(result, request.id);
   });
 
-  app.get('/api/fiscal/v2/received/settings/:establishmentId', { schema: schemas.settings, preValidation: setupFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/received/settings/:establishmentId', { schema: { ...schemas.settings, ...documentQuery(emptyQuery), ...documentParams(establishmentParams) }, preValidation: setupFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const { establishmentId } = establishmentParams.parse(request.params ?? {});
     emptyQuery.parse(request.query ?? {});

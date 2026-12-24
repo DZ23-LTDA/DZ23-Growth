@@ -10,6 +10,7 @@ import {
   inventorySettingsErrorStatus,
 } from '../inventory/settings/index.js';
 import { inventoryAccessFirst as accessFirst, inventorySessionOf as sessionOf } from './inventory-route-access.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -109,7 +110,7 @@ export async function registerInventorySettingsRoutes(app: FastifyInstance, depe
     };
   };
 
-  app.get('/api/inventory/v2/settings', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/inventory/v2/settings', { schema: { ...schemas.get, ...documentQuery(emptyQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     emptyQuery.parse(request.query ?? {});
     return successResponse({ settings: await service.get(session.scope) }, request.id);

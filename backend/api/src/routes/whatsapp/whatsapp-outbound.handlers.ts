@@ -113,35 +113,58 @@ async function enqueueTestMessage(app: FastifyInstance, input: WhatsAppRouteScop
   actorId: string; idempotencyKey: string; to: string; text: string; mediaAssetId?: string; provider?: 'meta_whatsapp' | 'evolution'; channelKey?: string;
 }): Promise<WhatsAppTestMessageResult> {
   const scope = { tenantId: input.tenantId, companyId: input.companyId };
-  await requireValidLicense(app.billing.licenses, scope);
-  const preferred = input.provider ? undefined : await resolvePreferredWhatsAppProvider(app, scope);
-  const provider = await app.whatsappChannels.choose(scope, { ...(input.provider ? { requested: input.provider } : {}), ...(preferred ? { preferred } : {}) });
-  const channel = await resolveCompanyChannel(app, scope, provider, input.channelKey);
-  if (!channel) return { provider, status: 'skipped', reasonCode: 'EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED', reason: outboundReason('EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED')! };
-  const recipient = normalizeRecipient(input.to, provider);
+  const prepared = await prepareQueuedWhatsApp(app, input);
+  const { provider } = prepared;
+  if ('skipped' in prepared) return { provider, status: 'skipped', reasonCode: prepared.skipped, reason: outboundReason(prepared.skipped)! };
   const media = input.mediaAssetId ? await resolveOutboundMedia(app, scope, input.mediaAssetId) : undefined;
-  const queue = (await app.inbox.listQueues(scope)).find((item) => item.active);
-  if (!queue) throw new InboxError('INBOX_QUEUE_REQUIRED', 'A empresa ainda não tem uma fila de atendimento. Crie uma em Configurações e envie de novo.', 409);
 
-  const conversation = await app.inbox.create({
-    ...scope, actorId: input.actorId, queueId: queue.id, customerName: recipient, channel: provider,
-    recipient: { externalId: recipient, displayName: recipient, ...(BUSINESS_SCOPED_USER_ID.test(recipient) ? {} : { phone: recipient }) },
-  });
+  const conversation = await app.inbox.create({ ...scope, actorId: input.actorId, queueId: await prepared.queueId(), ...prepared.conversation });
   const message = {
     ...scope, actorId: input.actorId, conversationId: conversation.id, body: input.text, direction: 'outbound' as const, idempotencyKey: input.idempotencyKey,
     ...(media && input.mediaAssetId ? { mediaAssetId: input.mediaAssetId, kind: media.messageType } : {}),
   };
   await app.inbox.addMessage(message);
+  await runQueueBriefly(app, scope);
+  // A mesma chave devolve a mensagem como ela está agora; nada é criado de novo.
+  const current = await app.inbox.addMessage(message);
+  const reason = current.deliveryStatus === 'failed' || current.deliveryStatus === 'uncertain' || current.deliveryStatus === 'queued' ? outboundReason(current.reasonCode) : undefined;
+  return { provider, status: current.deliveryStatus, label: deliveryLabel(current.deliveryStatus), messageId: current.id, conversationId: conversation.id, ...(reason ? { reasonCode: reason.code, reason } : {}) };
+}
+
+type QueuedWhatsApp = { provider: 'meta_whatsapp' | 'evolution'; queueId(): Promise<string>; conversation: Pick<Parameters<FastifyInstance['inbox']['create']>[0], 'customerName' | 'channel' | 'recipient'> };
+
+/**
+ * F7-C5: o que se confere antes de pôr na fila uma mensagem que começa pela empresa: licença, canal da própria empresa e destinatário.
+ * A mensagem de teste e as ações da Sofia usam este mesmo caminho. Nada é gravado nem enviado aqui.
+ */
+export async function prepareQueuedWhatsApp(app: FastifyInstance, input: WhatsAppRouteScope & { to: string; provider?: 'meta_whatsapp' | 'evolution'; channelKey?: string; displayName?: string }):
+Promise<QueuedWhatsApp | { provider: 'evolution' | 'meta_whatsapp'; skipped: 'EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED' }> {
+  const scope = { tenantId: input.tenantId, companyId: input.companyId };
+  await requireValidLicense(app.billing.licenses, scope);
+  const preferred = input.provider ? undefined : await resolvePreferredWhatsAppProvider(app, scope);
+  const provider = await app.whatsappChannels.choose(scope, { ...(input.provider ? { requested: input.provider } : {}), ...(preferred ? { preferred } : {}) });
+  if (!await resolveCompanyChannel(app, scope, provider, input.channelKey)) return { provider, skipped: 'EVOLUTION_TENANT_INSTANCE_NOT_CONNECTED' };
+  const recipient = normalizeRecipient(input.to, provider);
+  const displayName = input.displayName ?? recipient;
+  return {
+    provider,
+    conversation: { customerName: displayName, channel: provider, recipient: { externalId: recipient, displayName, ...(BUSINESS_SCOPED_USER_ID.test(recipient) ? {} : { phone: recipient }) } },
+    queueId: async () => {
+      const queue = (await app.inbox.listQueues(scope)).find((item) => item.active);
+      if (!queue) throw new InboxError('INBOX_QUEUE_REQUIRED', 'A empresa ainda não tem uma fila de atendimento. Crie uma em Configurações e envie de novo.', 409);
+      return queue.id;
+    },
+  };
+}
+
+/** Dá uma volta na fila e espera um pouco, para a tela poder mostrar o resultado. Falhou ou demorou: a fila continua sozinha. */
+export async function runQueueBriefly(app: FastifyInstance, scope: WhatsAppRouteScope): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   await Promise.race([
     app.omnichannelOutbox.runOnce(scope).catch((error: unknown) => app.log.error({ event: 'omnichannel_outbox_run_failed', err: error }, 'Omnichannel outbox run failed')),
     new Promise<void>((resolve) => { timer = setTimeout(resolve, TEST_MESSAGE_WAIT_MS); }),
   ]);
   clearTimeout(timer);
-  // A mesma chave devolve a mensagem como ela está agora; nada é criado de novo.
-  const current = await app.inbox.addMessage(message);
-  const reason = current.deliveryStatus === 'failed' || current.deliveryStatus === 'uncertain' || current.deliveryStatus === 'queued' ? outboundReason(current.reasonCode) : undefined;
-  return { provider, status: current.deliveryStatus, label: deliveryLabel(current.deliveryStatus), messageId: current.id, conversationId: conversation.id, ...(reason ? { reasonCode: reason.code, reason } : {}) };
 }
 
 /**
@@ -270,7 +293,7 @@ async function prepareWhatsAppSend(app: FastifyInstance, input: ScopedWhatsAppSe
   // F7-B1 (R-F7-01): a Meta vale com a conexão da própria empresa; sem escolha pedida, vale a preferência, e depois o que existe.
   const preferred = input.provider ? undefined : await resolvePreferredWhatsAppProvider(app, scope);
   const provider = await app.whatsappChannels.choose(scope, { ...(input.provider ? { requested: input.provider } : {}), ...(preferred ? { preferred } : {}) });
-  // Quem não vem da fila não pergunta à política. Até a C5 passar `whatsapp.send_text` para a fila, ela continua sem alcançar a Meta.
+  // Quem não vem da fila não pergunta à política: não alcança a Meta. Desde a F7-C5, `whatsapp.send_text` também sai pela fila.
   if (provider === 'meta_whatsapp' && !input.confirm) throw new WhatsAppRouteError('WHATSAPP_QUEUE_REQUIRED', 'O WhatsApp oficial só envia pela fila do atendimento.', 409);
   if (input.template && provider !== 'meta_whatsapp') throw new WhatsAppRouteError('MESSAGING_TEMPLATE_NOT_APPROVED', 'Modelo de mensagem só sai pelo WhatsApp oficial.', 409);
 

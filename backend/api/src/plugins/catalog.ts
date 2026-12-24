@@ -1,6 +1,7 @@
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { CatalogService, postgresCatalogBackend } from '../catalog/catalog.service.js';
 import { FiscalReferenceService, PostgresFiscalReferenceRepository } from '../fiscal-reference/index.js';
+import { shareScreenHandlers } from '../public-api/v1/screen-handlers.js';
 import { registerRecordHistoryAccess } from '../routes/audit-trail/record-history-access.js';
 import {
   authorizeCatalogItemHistory,
@@ -18,7 +19,8 @@ import {
   handleUpdateCatalogCategory,
   handleUpdateCatalogItem,
 } from '../routes/catalog/catalog.handlers.js';
-import { catalogRouteSchemas } from '../routes/catalog/catalog.schemas.js';
+import { catalogRouteSchemas, catalogListQuerySchema } from '../routes/catalog/catalog.schemas.js';
+import { documentQuery, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -67,11 +69,12 @@ export async function registerCatalogRoutes(app: FastifyInstance, config: Config
     backend,
     audit: dependencies.audit ?? auditSinkOf(app),
   };
+  shareScreenHandlers(app, { products: routeDependencies });
   const s = catalogRouteSchemas;
   // F2-FIX7: histórico do item (`GET /api/audit/records/catalog_items/:id`) com a regra de quem o vê.
   registerRecordHistoryAccess(app, 'catalog_items', (request, id) => authorizeCatalogItemHistory(request, routeDependencies, id));
 
-  app.get('/api/catalog/items', { schema: s.listItems, preValidation: catalogAccessFirst('view') },
+  app.get('/api/catalog/items', { schema: { ...s.listItems, ...documentQuery(catalogListQuerySchema) }, preValidation: catalogAccessFirst('view') },
     async (request) => handleListCatalogItems(request, routeDependencies));
   app.post('/api/catalog/items', { schema: s.createItem, preValidation: catalogAccessFirst('create') },
     async (request, reply) => handleCreateCatalogItem(request, reply, routeDependencies));
@@ -84,7 +87,7 @@ export async function registerCatalogRoutes(app: FastifyInstance, config: Config
   app.post('/api/catalog/items/:id/duplicate', { schema: s.duplicateItem, preValidation: catalogAccessFirst('create') },
     async (request, reply) => handleDuplicateCatalogItem(request, reply, routeDependencies));
 
-  app.get('/api/catalog/categories', { schema: s.listCategories, preValidation: catalogAccessFirst('view') },
+  app.get('/api/catalog/categories', { schema: { ...s.listCategories, ...semFiltros() }, preValidation: catalogAccessFirst('view') },
     async (request) => handleListCatalogCategories(request, routeDependencies));
   app.post('/api/catalog/categories', { schema: s.createCategory, preValidation: catalogAccessFirst('create') },
     async (request, reply) => handleCreateCatalogCategory(request, reply, routeDependencies));

@@ -4,6 +4,7 @@
  */
 import { scopeDenial } from './scope-situation.js';
 
+import type { NewConnection } from '../connection-permissions/index.js';
 import type { OAuthFamily, OAuthGrantSummary, OAuthRepository } from './oauth.repository.js';
 import type { OAuthDenial, ScopeSituation } from './scope-situation.js';
 import type { OAuthAuditEvent, OAuthClientRecord, OAuthCodeRecord, OAuthGrantRecord, OAuthScope, OAuthTokenRecord } from './types.js';
@@ -24,6 +25,9 @@ export class InMemoryOAuthRepository implements OAuthRepository {
   personActive: (scope: OAuthScope, userId: string) => boolean = () => true;
   /** Situação da empresa e da conta: idem. */
   situation: (scope: OAuthScope) => ScopeSituation = () => ({ company: 'active', account: 'active' });
+  /** F7-K2: o que cada conexão nasceu podendo, e as pausadas. */
+  readonly connections: NewConnection[] = [];
+  readonly paused = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
 
   async findClient(scope: OAuthScope, clientId: string): Promise<OAuthClientRecord | undefined> {
@@ -44,7 +48,7 @@ export class InMemoryOAuthRepository implements OAuthRepository {
     return true;
   }
 
-  async authorize({ client, grant, code, event }: Parameters<OAuthRepository['authorize']>[0]): Promise<boolean> {
+  async authorize({ client, grant, code, event, connection }: Parameters<OAuthRepository['authorize']>[0]): Promise<boolean> {
     let stored = this.state.clients.find((item) => sameScope(item, client) && item.clientId === client.clientId);
     if (stored?.disabledAt || (!stored && client.kind === 'cadastrado')) return false;
     if (!stored) this.state.clients.push(stored = structuredClone(client));
@@ -52,7 +56,15 @@ export class InMemoryOAuthRepository implements OAuthRepository {
     this.state.grants.push({ ...structuredClone(grant), clientRef: stored.id });
     this.state.codes.push(structuredClone(code));
     this.state.events.push({ ...event });
+    if (connection) {
+      await connection.audit();
+      this.connections.push(structuredClone(connection.record));
+    }
     return true;
+  }
+
+  async connectionPaused(_scope: OAuthScope, connectionId: string): Promise<boolean> {
+    return this.paused.has(connectionId);
   }
 
   async findCode(codeHash: string): Promise<OAuthCodeRecord | undefined> {

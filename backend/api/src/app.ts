@@ -58,6 +58,8 @@ declare module 'fastify' {
   interface FastifyInstance {
     workspaceModuleAccess: WorkspaceModuleAccess;
     analytics: AnalyticsService;
+    /** F7-K1: catálogo de funções do sistema. Só depois do `ready`, com todas as rotas no contrato. */
+    getFunctionCatalog(): FunctionCatalog;
   }
 }
 import { registerAgentExecutionsPlugin } from './plugins/agent-executions.js';
@@ -83,6 +85,7 @@ import { registerInternalNetworkPlugin } from './plugins/internal-network.js';
 import { registerLoggerPlugin } from './plugins/logger.js';
 import { registerDelegatedAuthPlugin } from './plugins/delegated-auth.js';
 import { registerOAuthClientRoutes } from './plugins/oauth-clients.js';
+import { registerConnectionPermissionRoutes } from './plugins/connection-permissions.js';
 import { registerOAuthServerRoutes, type OAuthServerPluginDependencies } from './plugins/oauth-server.js';
 import { registerPublicAuthRoutes } from './plugins/public-auth.js';
 import { registerPublicAuthTotpRoutes } from './plugins/public-auth-totp.js';
@@ -99,6 +102,10 @@ import { registerPublicFiscalFocusRoutes } from './plugins/public-fiscal-focus.j
 import { registerPublicIntegrationConnectionRoutes } from './plugins/public-integration-connections.js';
 import { registerPublicIntegrationOAuthRoutes } from './plugins/public-integration-oauth.js';
 import { registerInboxLinksRoutes, type InboxLinksPluginDependencies } from './plugins/inbox-links.js';
+import { registerPublicApiV1, type PublicApiV1Dependencies } from './plugins/public-api-v1.js';
+import { PUBLIC_API_V1_DELEGATED_ROUTES } from './public-api/v1/catalog.js';
+import { ROUTE_ACCESS_INVENTORY } from './access-control/route-access-inventory.js';
+import { ACTION_CARDS, buildCatalog, buildReadCards, type FunctionCatalog, type OpenApiSource } from './function-catalog/index.js';
 import { registerPublicInboxRoutes } from './plugins/public-inbox.js';
 import { registerPublicOnboardingRoutes } from './plugins/public-onboarding.js';
 import { registerPublicPasskeyRoutes } from './plugins/public-passkeys.js';
@@ -199,6 +206,7 @@ import { bankConnectionsHealthDeps } from './banking/connections/connections.hea
 import { authorizer as chargesAuthorizer, chargesServiceOptions, registerPaymentsChargesRoutes, type PaymentsChargesPluginDependencies } from './plugins/payments-charges.js';
 import { registerPublicChargesRoutes } from './plugins/public-charges.js';
 import { registerFinanceTitlesRoutes, type FinanceTitlesPluginDependencies } from './plugins/finance-titles.js';
+import { registerSofiaExtractionsRoutes, type SofiaExtractionsPluginDependencies } from './plugins/sofia-extractions.js';
 import { registerFinanceCashFlowRoutes } from './plugins/finance-cash-flow.js';
 import type { FinanceCashFlowPluginDependencies } from './plugins/finance-cash-flow.js';
 import { registerFinanceDreRoutes } from './plugins/finance-dre.js';
@@ -514,16 +522,18 @@ export async function buildApp(
   oauthServer: OAuthServerPluginDependencies = {},
   // F7-B2: da conversa ao negócio. Padrão: Postgres e as MESMAS portas de vendas, funil, cobranças e notas.
   inboxLinks: Partial<InboxLinksPluginDependencies> = {},
+  // F7-C2: API pública v1 (limites, idempotência e segundo servidor). Padrão: Redis e Postgres.
+  publicApiV1: PublicApiV1Dependencies = {},
+  // F7-C4: leitura de documentos com conferência. App de teste: em memória. Padrão: Postgres e `SOFIA_MEDIA_READER`.
+  sofiaExtractions: SofiaExtractionsPluginDependencies = {},
 ): Promise<FastifyInstance> {
   const env = config.env;
   const app: FastifyInstance = Fastify({
     logger: createLoggerOptions(env),
     logController: new LogController({ disableRequestLogging: true }),
-    genReqId: (request) => {
-      const header = request.headers['x-request-id'];
-      return typeof header === 'string' && /^[A-Za-z0-9._:-]{1,200}$/u.test(header) && !header.includes('dz23_') ? header : randomUUID();
-    },
-    // F7-B3: sem `requestIdHeader`: com ele o Fastify usa o cabeçalho cru e pula a conferência acima.
+    // R-F7-46: o id é sempre do servidor; o do cliente, conferido, entra só no log da API v1 (`clientRequestId`).
+    genReqId: () => randomUUID(),
+    // F7-B3: sem `requestIdHeader`: com ele o Fastify usa o cabeçalho cru do cliente como id.
     requestIdHeader: false,
     trustProxy: buildTrustProxyPolicy(env.TRUST_PROXY_HOPS, env.TRUST_PROXY_ADDRESSES),
   });
@@ -554,7 +564,7 @@ export async function buildApp(
   await registerSecurityPlugins(app, config);
   await registerAuthPlugin(app, config);
   // F7-B3: logo depois da sessão e antes de qualquer rota: token de aplicativo só entra na lista fechada.
-  await registerDelegatedAuthPlugin(app, { routes: oauthServer.delegatedRoutes });
+  await registerDelegatedAuthPlugin(app, { routes: [...PUBLIC_API_V1_DELEGATED_ROUTES, ...(oauthServer.delegatedRoutes ?? [])] });
   await registerInternalAuthPlugin(app, config);
   await registerInternalNetworkPlugin(app, config);
   await registerRoutePolicyPlugin(app);
@@ -573,6 +583,8 @@ export async function buildApp(
   // F7-B3: servidor OAuth (metadados, autorização, troca, aplicativos conectados) e o cadastro manual de aplicativo.
   await registerOAuthServerRoutes(app, config, oauthServer);
   await registerOAuthClientRoutes(app);
+  // F7-K2: o que cada conexão pode (grupos, limites e pausa). Só sessão de pessoa.
+  await registerConnectionPermissionRoutes(app);
   await registerPublicWorkspaceRecordRoutes(app, config);
   const resolvedModuleAccess = moduleAccess ?? new WorkspaceModuleAccessService(
     app.workspaceRecords,
@@ -753,6 +765,7 @@ export async function buildApp(
   await registerMarketplaceWebhookRoutes(app);
   // F3-B5: API de títulos; reprogramar/cancelar/renegociar parcela a receber cancela a cobrança viva (E1).
   await registerFinanceTitlesRoutes(app, financeTitles);
+  await registerSofiaExtractionsRoutes(app, sofiaExtractions);
   // F3-D5: conciliação (lista com sugestões e trilha, resumo, confirmar, criar título, transferência, ignorar, lote,
   // desfazer) e regras de conciliação (usa app.access, app.auditTrail e app.database).
   await registerBankingReconciliationRoutes(app, bankingReconciliation);
@@ -1070,6 +1083,19 @@ export async function buildApp(
   });
   await registerPublicFiscalFocusRoutes(app, config, resolvedModuleAccess);
   await registerSystemRoutes(app, config);
+  // F7-C2: depois de todas as telas, que ela reaproveita.
+  await registerPublicApiV1(app, config, {
+    limits: { perCredential: env.PUBLIC_API_RATE_PER_CREDENTIAL, perCompany: env.PUBLIC_API_RATE_PER_COMPANY, writesPerCredential: env.PUBLIC_API_WRITES_PER_CREDENTIAL },
+    ...publicApiV1,
+  });
+  // F7-K1: montado no primeiro uso, a partir do contrato já completo.
+  let functionCatalog: FunctionCatalog | undefined;
+  app.decorate('getFunctionCatalog', () => {
+    if (functionCatalog) return functionCatalog;
+    const openapi: OpenApiSource = app.swagger();
+    functionCatalog = buildCatalog(ROUTE_ACCESS_INVENTORY, openapi, [...buildReadCards(openapi), ...ACTION_CARDS]);
+    return functionCatalog;
+  });
 
   return app;
 }

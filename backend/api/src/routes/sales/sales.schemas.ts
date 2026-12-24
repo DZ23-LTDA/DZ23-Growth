@@ -140,7 +140,8 @@ export const listSalesDocumentsQuerySchema = z.object({
       const parts = value.split(',').map((part) => part.trim()).filter((part) => part.length > 0);
       return parts.length > 0 ? parts : undefined;
     })
-    .refine((values) => values === undefined || values.every((value) => ALL_STATUSES.includes(value)), 'Estado desconhecido.'),
+    .refine((values) => values === undefined || values.every((value) => ALL_STATUSES.includes(value)), 'Estado desconhecido.')
+    .describe('Uma ou mais situações do documento, separadas por vírgula.'),
   partyId: ID.optional(),
   salespersonId: ID.optional(),
   from: DATE.optional(),

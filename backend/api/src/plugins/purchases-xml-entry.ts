@@ -7,6 +7,7 @@ import {
 } from '../purchases/purchase-http.js';
 import { PurchaseXmlEntryService } from '../purchases/xml-entry/xml-entry.service.js';
 import { postgresXmlEntryBackend } from '../purchases/xml-entry/xml-entry.backend.js';
+import { documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -142,7 +143,7 @@ export async function registerPurchaseXmlEntryRoutes(app: FastifyInstance, depen
     return reply.status(result.replayed ? 200 : 201).send(successResponse(result, request.id));
   });
 
-  app.get('/api/purchases/xml-entries/:receivedDocumentId', { schema: schemas.status, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/xml-entries/:receivedDocumentId', { schema: { ...schemas.status, ...documentParams(statusParams) }, preValidation: purchaseCompanyWideAccessFirst('purchases', 'view') }, async (request) => {
     const { receivedDocumentId } = statusParams.parse(request.params ?? {});
     return successResponse({ status: await serviceOf().status(await read(request), receivedDocumentId) }, request.id);
   });

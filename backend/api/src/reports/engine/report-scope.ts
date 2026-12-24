@@ -46,6 +46,8 @@ export interface ReportScopeInput {
   memberBusinessUnitIds: readonly unknown[] | null | undefined;
   timeZone: string;
   now: Date;
+  /** F7-C2: a pessoa por trás do aplicativo ou da chave é a dona: vê todas as unidades, com o acesso recortado (`access.isOwner` falso). */
+  personIsOwner?: boolean;
 }
 
 /** Escopo puro a partir do acesso efetivo (testável sem requisição). */
@@ -58,7 +60,7 @@ export function reportScopeOf(input: ReportScopeInput): ReportScope {
     isOwner,
     timeZone: input.timeZone,
     today: businessDateIn(input.now, input.timeZone),
-    businessUnitIds: isOwner ? 'all' : normalizedUnitIds(Array.isArray(input.memberBusinessUnitIds) ? input.memberBusinessUnitIds : []),
+    businessUnitIds: isOwner || input.personIsOwner === true ? 'all' : normalizedUnitIds(Array.isArray(input.memberBusinessUnitIds) ? input.memberBusinessUnitIds : []),
     titleVisibility: {
       receber: titleVisibilityFor(input.actorId, input.access, 'receber'),
       pagar: titleVisibilityFor(input.actorId, input.access, 'pagar'),
@@ -124,6 +126,7 @@ export async function buildReportScope(request: FastifyRequest, deps: ReportScop
     memberBusinessUnitIds: request.membershipContext?.allowedBusinessUnitIds ?? [],
     timeZone,
     now: deps.now(),
+    personIsOwner: request.delegated?.personIsOwner === true,
   });
 }
 

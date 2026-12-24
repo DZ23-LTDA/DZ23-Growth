@@ -9,6 +9,7 @@ import {
 import { PurchaseReceiptService } from '../purchases/receipts/receipt.service.js';
 import { postgresReceiptBackend } from '../purchases/receipts/receipt.backend.js';
 import { PURCHASE_RECEIPT_STATUSES } from '../purchases/receipts/receipt.types.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AuditSink } from '../audit-trail/audit-trail.service.js';
@@ -122,7 +123,7 @@ export async function registerPurchaseReceiptsRoutes(app: FastifyInstance, depen
   const write = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:write', sink);
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
 
-  app.get('/api/purchases/receipts', { schema: schemas.list, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/receipts', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     const result = await receipts.list(await read(request), {
       ...(query.status ? { status: query.status } : {}),
@@ -140,7 +141,7 @@ export async function registerPurchaseReceiptsRoutes(app: FastifyInstance, depen
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ receipt: result.receipt, replayed: result.replayed }, request.id));
   });
 
-  app.get('/api/purchases/receipts/:id', { schema: schemas.get, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/receipts/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const id = idOf(request);
     return successResponse({ receipt: await receipts.get(await read(request), id) }, request.id);
   });
@@ -152,7 +153,7 @@ export async function registerPurchaseReceiptsRoutes(app: FastifyInstance, depen
     return successResponse({ receipt }, request.id);
   });
 
-  app.get('/api/purchases/receipts/:id/preview', { schema: schemas.preview, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/receipts/:id/preview', { schema: { ...schemas.preview, ...semFiltros(), ...documentParams(idParams) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const id = idOf(request);
     return successResponse(await receipts.preview(await read(request), id), request.id);
   });

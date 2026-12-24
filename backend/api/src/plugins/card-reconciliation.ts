@@ -17,6 +17,7 @@ import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { companyBusinessUnitIds } from './pos-v2-sales.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -171,7 +172,7 @@ export async function registerCardReconciliationRoutes(app: FastifyInstance, dep
   };
 
   app.get('/api/card-reconciliation/files', {
-    schema: doc('Lista os arquivos do adquirente', 'Query limit (1–200). Mais recentes primeiro, depois id. Exige conciliação: ver.', read), preValidation: accessFirst('view'),
+    schema: { ...doc('Lista os arquivos do adquirente', 'Query limit (1–200). Mais recentes primeiro, depois id. Exige conciliação: ver.', read), ...documentQuery(listQuery) }, preValidation: accessFirst('view'),
   }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     return successResponse({ items: await service.listFiles(contextOf(request, 'view'), query.limit ?? 50) }, request.id);
@@ -194,7 +195,7 @@ export async function registerCardReconciliationRoutes(app: FastifyInstance, dep
   });
 
   app.get('/api/card-reconciliation/files/:id', {
-    schema: doc('Mostra um arquivo do adquirente', 'Com o resumo (conciliados, divergentes, sem par, confirmados). Exige conciliação: ver.', read, true), preValidation: accessFirst('view'),
+    schema: { ...doc('Mostra um arquivo do adquirente', 'Com o resumo (conciliados, divergentes, sem par, confirmados). Exige conciliação: ver.', read, true), ...documentParams(idParams) }, preValidation: accessFirst('view'),
   }, async (request) => successResponse(await service.getFile(contextOf(request, 'view'), idParams.parse(request.params ?? {}).id), request.id));
 
   app.post('/api/card-reconciliation/files/:id/match', {
@@ -207,7 +208,7 @@ export async function registerCardReconciliationRoutes(app: FastifyInstance, dep
   });
 
   app.get('/api/card-reconciliation/matches', {
-    schema: doc('Lista os casamentos', 'Query fileId?, state?, kind?, limit (1–200), cursor. Mais recentes primeiro, depois id. Exige conciliação: ver.', read),
+    schema: { ...doc('Lista os casamentos', 'Query fileId?, state?, kind?, limit (1–200), cursor. Mais recentes primeiro, depois id. Exige conciliação: ver.', read), ...documentQuery(matchesQuery) },
     preValidation: accessFirst('view'),
   }, async (request) => {
     const query = matchesQuery.parse(request.query ?? {});
@@ -218,7 +219,7 @@ export async function registerCardReconciliationRoutes(app: FastifyInstance, dep
   });
 
   app.get('/api/card-reconciliation/matches/:id', {
-    schema: doc('Mostra um casamento', 'Exige conciliação: ver. Venda de unidade fora do alcance → 404 como inexistente.', read, true), preValidation: accessFirst('view'),
+    schema: { ...doc('Mostra um casamento', 'Exige conciliação: ver. Venda de unidade fora do alcance → 404 como inexistente.', read, true), ...documentParams(idParams) }, preValidation: accessFirst('view'),
   }, async (request) => successResponse({ match: await service.getMatch(contextOf(request, 'view'), idParams.parse(request.params ?? {}).id) }, request.id));
 
   app.post('/api/card-reconciliation/confirm-preview', {
@@ -251,9 +252,9 @@ export async function registerCardReconciliationRoutes(app: FastifyInstance, dep
   });
 
   app.get('/api/card-reconciliation/pending', {
-    schema: doc('Pendências da conciliação de cartões',
+    schema: { ...doc('Pendências da conciliação de cartões',
       'Query days (1–60, padrão 3): linhas sem par (até 200) e pagamentos em cartão do PDV sem linha do adquirente depois do prazo (até 500). '
-      + 'salesWithoutLineTruncated / unmatchedLinesTruncated = true quando a lista passou do teto e NÃO está completa. Exige conciliação: ver.', read),
+      + 'salesWithoutLineTruncated / unmatchedLinesTruncated = true quando a lista passou do teto e NÃO está completa. Exige conciliação: ver.', read), ...documentQuery(pendingQuery) },
     preValidation: accessFirst('view'),
   }, async (request) => {
     const query = pendingQuery.parse(request.query ?? {});

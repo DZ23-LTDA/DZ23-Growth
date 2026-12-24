@@ -15,6 +15,7 @@ import { financeReadBackendOf } from '../finance/finance-read-backend.js';
 
 import { effectiveMembershipRole } from '../membership/context/effective-role.js';
 import { membershipRoleToActorRole } from '../security/rbac/membership-actor-role.js';
+import { documentQuery } from './openapi-request-body.js';
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { MembershipContext, MembershipRole } from '../membership/index.js';
@@ -105,7 +106,7 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
   businessTimeZone);
   app.get('/api/dashboard/summary', {
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 120), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
-    schema: dashboardOpenApi,
+    schema: { ...dashboardOpenApi, ...documentQuery(querySchema) },
   }, async (request) => {
     requireAuthentication(request);
     const query = querySchema.parse(request.query);
@@ -134,7 +135,7 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
   );
   app.get('/api/dashboard/insight', {
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 20), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
-    schema: dashboardInsightOpenApi,
+    schema: { ...dashboardInsightOpenApi, ...documentQuery(insightQuerySchema) },
   }, async (request) => {
     requireAuthentication(request);
     const query = insightQuerySchema.parse(request.query);

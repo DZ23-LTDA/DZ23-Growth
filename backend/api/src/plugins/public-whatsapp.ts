@@ -18,6 +18,7 @@ import { DrizzleEvolutionTenantInstanceRepository } from '../whatsapp/evolution-
 import { EvolutionTenantInstanceService } from '../whatsapp/evolution-tenant-instance.service.js';
 import { InMemoryEvolutionTenantInstanceRepository } from '../whatsapp/in-memory-evolution-tenant-instance.repository.js';
 import { inMemoryWhatsAppNumbers } from '../whatsapp/whatsapp-number-claims.js';
+import { semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -47,7 +48,7 @@ export async function registerPublicWhatsAppRoutes(app: FastifyInstance, config:
       ...(instanceNamespaceSecret ? { instanceNamespaceSecret } : {}),
     },
   ));
-  app.get('/api/whatsapp/status', async (request) => handleWhatsAppRuntimeStatus(request, app));
+  app.get('/api/whatsapp/status', { schema: semFiltros() }, async (request) => handleWhatsAppRuntimeStatus(request, app));
   app.post('/api/whatsapp/test-message', {
     schema: whatsappOutboundSchema,
     // F1-FIX13: o perfil de acesso decide antes da validação do corpo pelo esquema (403, não 400).
@@ -57,7 +58,7 @@ export async function registerPublicWhatsAppRoutes(app: FastifyInstance, config:
     },
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 30), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
   }, async (request) => handleSendWhatsAppTestMessage(request, app));
-  app.get('/api/whatsapp/channel-preference', async (request) => handleGetWhatsAppChannelPreference(request, app));
+  app.get('/api/whatsapp/channel-preference', { schema: semFiltros() }, async (request) => handleGetWhatsAppChannelPreference(request, app));
   app.put('/api/whatsapp/channel-preference', async (request) => handleSetWhatsAppChannelPreference(request, app));
 
   const mutationOptions = (schema: Record<string, unknown>) => ({
@@ -71,7 +72,7 @@ export async function registerPublicWhatsAppRoutes(app: FastifyInstance, config:
   });
 
   app.post('/api/whatsapp/evolution/connect', mutationOptions(evolutionConnectSchema), async (request) => handleConnectEvolutionInstance(request, app));
-  app.get('/api/whatsapp/evolution/connection-state', { schema: evolutionStateSchema }, async (request) => handleGetEvolutionConnectionState(request, app));
+  app.get('/api/whatsapp/evolution/connection-state', { schema: { ...evolutionStateSchema, ...semFiltros() } }, async (request) => handleGetEvolutionConnectionState(request, app));
   app.post('/api/whatsapp/evolution/activate', mutationOptions(evolutionActivateSchema), async (request) => handleActivateEvolutionInstance(request, app));
   app.post('/api/whatsapp/meta/activate', mutationOptions(metaActivateSchema), async (request) => handleActivateMetaSofia(request, app));
   app.delete('/api/whatsapp/meta/connection', mutationOptions(metaDeleteSchema), async (request) => handleDeleteMetaConnection(request, app));

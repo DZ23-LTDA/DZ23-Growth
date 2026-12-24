@@ -10,6 +10,7 @@ import {
 } from '../purchases/purchase-http.js';
 import { PURCHASE_QUOTATION_STATUSES } from '../purchases/purchases.types.js';
 import { PurchaseQuotationService } from '../purchases/quotations/quotation.service.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { PurchaseBackend } from '../purchases/purchases.backend.js';
@@ -91,7 +92,7 @@ export async function registerPurchaseQuotationsRoutes(app: FastifyInstance, dep
   const write = (request: FastifyRequest) => purchaseContext(request, 'workspace:data:write', sink);
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
 
-  app.get('/api/purchases/quotations', { schema: schemas.list, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/quotations', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const query = listQuery.parse(request.query ?? {});
     const result = await quotations.list(await read(request), {
       ...(query.status ? { status: query.status } : {}),
@@ -110,7 +111,7 @@ export async function registerPurchaseQuotationsRoutes(app: FastifyInstance, dep
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ quotation: result.quotation, replayed: result.replayed }, request.id));
   });
 
-  app.get('/api/purchases/quotations/:id', { schema: schemas.get, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/quotations/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const id = idOf(request);
     return successResponse({ quotation: await quotations.get(await read(request), id) }, request.id);
   });
@@ -123,7 +124,7 @@ export async function registerPurchaseQuotationsRoutes(app: FastifyInstance, dep
     return successResponse({ quotation }, request.id);
   });
 
-  app.get('/api/purchases/quotations/:id/comparison', { schema: schemas.comparison, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
+  app.get('/api/purchases/quotations/:id/comparison', { schema: { ...schemas.comparison, ...semFiltros(), ...documentParams(idParams) }, preValidation: purchaseAccessFirst('purchases', 'view') }, async (request) => {
     const id = idOf(request);
     return successResponse({ comparison: await quotations.compare(await read(request), id) }, request.id);
   });

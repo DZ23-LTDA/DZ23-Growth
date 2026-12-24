@@ -29,7 +29,7 @@ export interface AgentOpportunities {
 }
 
 export interface AgentParties {
-  get(scope: CrmScope, id: string): Promise<Pick<Party, 'id' | 'roles'> | null>;
+  get(scope: CrmScope, id: string): Promise<(Pick<Party, 'id' | 'roles'> & Partial<Pick<Party, 'name'>>) | null>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;

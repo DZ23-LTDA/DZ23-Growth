@@ -16,6 +16,8 @@ import {
   handleLicenseLimits,
   handleLicenseStatus,
 } from '../routes/license/index.js';
+import { documentQuery } from './openapi-request-body.js';
+import { licenseQuerySchema } from '../routes/license/license.schemas.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ConfigService } from '../config/config.service.js';
@@ -26,9 +28,9 @@ export async function registerPublicBillingRoutes(
   config: ConfigService,
 ): Promise<void> {
   app.get('/api/billing/plans', async (request) => handleListBillingPlans(request, app));
-  app.get('/api/license/status', async (request) => handleLicenseStatus(request, app));
-  app.get('/api/license/features', async (request) => handleLicenseFeatures(request, app));
-  app.get('/api/license/limits', async (request) => handleLicenseLimits(request, app));
+  app.get('/api/license/status', { schema: documentQuery(licenseQuerySchema) }, async (request) => handleLicenseStatus(request, app));
+  app.get('/api/license/features', { schema: documentQuery(licenseQuerySchema) }, async (request) => handleLicenseFeatures(request, app));
+  app.get('/api/license/limits', { schema: documentQuery(licenseQuerySchema) }, async (request) => handleLicenseLimits(request, app));
   app.post(
     '/api/license/check-feature',
     { config: rateLimitConfig(config) },

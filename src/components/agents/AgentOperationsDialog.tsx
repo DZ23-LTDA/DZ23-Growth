@@ -17,8 +17,13 @@ import { personLabel } from "@/components/inbox/inbox-labels";
 import { useAuthStore } from "@/stores/authStore";
 import type { Agent } from "@/types/entities";
 
+import { ActionPreviewSummary } from "./ActionPreviewSummary";
 import { createAgentToolIdempotencyKey } from "./agent-idempotency";
-import { automationStatusLabel, operationStatusLabel } from "./agent-labels";
+import { approvedMessage, automationStatusLabel, operationStatusLabel } from "./agent-labels";
+
+/** Ferramentas com formulário aqui. As demais aparecem para ligar e para aprovar, não para pedir (F7-C5; a tela completa é da E1). */
+const WITH_FORM = new Set(["tasks.create", "whatsapp.send_text", "deals.apply_discount", "finance.create_receivable", "contracts.create_draft", "documents.create_draft", "automations.set_enabled"]);
+const needsApproval = (tool: AgentToolDefinition | undefined) => !tool || Boolean(tool.requiresApproval) || tool.externalEffect || !tool.reversible;
 
 type Props = { agent: Agent | null; onClose(): void };
 
@@ -74,11 +79,11 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
 
   useEffect(() => { if (agent) void refresh().catch((cause) => setError(friendlyMessage(cause))); }, [agent, refresh]);
 
-  const act = async (operation: () => Promise<unknown>, success: string) => {
+  const act = async <T,>(operation: () => Promise<T>, success: string | ((result: T) => string)) => {
     if (busy) return;
     setBusy(true); setError("");
-    try { await operation(); await refresh(); toast.success(success); }
-    catch (cause) { const message = friendlyMessage(cause); setError(message); toast.error(message); }
+    try { const result = await operation(); await refresh(); toast.success(typeof success === "function" ? success(result) : success); }
+    catch (cause) { const message = friendlyMessage(cause); setError(message); toast.error(message); await refresh().catch(() => undefined); }
     finally { setBusy(false); }
   };
 
@@ -92,7 +97,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
       : selected === "documents.create_draft" ? { title: draftTitle, kind: documentKind, content: draftContent }
       : { automationId, enabled: automationEnabled, reason };
     const key = createAgentToolIdempotencyKey(agent.id, selected);
-    await act(() => agentExecutionService.executeTool(agent.id, selected, payload, key), selectedTool.externalEffect || !selectedTool.reversible ? "Ação enviada para aprovação humana." : "Ferramenta interna executada.");
+    await act(() => agentExecutionService.executeTool(agent.id, selected, payload, key), needsApproval(selectedTool) ? "Ação enviada para aprovação humana." : "Ferramenta interna executada.");
   };
 
   const updateLimit = (scope: keyof AgentToolLimitSet, field: "executionsPerHour" | "costUnitsPerHour" | "concurrentTools", value: string) => {
@@ -126,7 +131,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
           <h3 className="font-medium">Ferramentas permitidas</h3>
           {tools.map((tool) => (
             <div key={tool.name} className="flex items-center justify-between gap-3 border-b py-2 last:border-0">
-              <div><p className="text-sm font-medium">{tool.title}</p><p className="text-xs text-muted-foreground">{tool.description} · {tool.externalEffect || !tool.reversible ? "aprovação obrigatória" : "execução interna direta"}</p></div>
+              <div><p className="text-sm font-medium">{tool.title}</p><p className="text-xs text-muted-foreground">{tool.description} · {needsApproval(tool) ? "aprovação obrigatória" : "execução interna direta"}</p></div>
               <Button size="sm" variant={tool.enabled ? "destructive" : "outline"} disabled={busy || !canConfigure} onClick={() => agent && void act(() => agentExecutionService.setTool(agent.id, tool.name, !tool.enabled), tool.enabled ? "Ferramenta desabilitada." : "Ferramenta habilitada para este agente.")}>{tool.enabled ? "Desabilitar" : "Habilitar"}</Button>
             </div>
           ))}
@@ -149,7 +154,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
 
         <section className="space-y-3 rounded-md border p-4">
           <h3 className="font-medium">Nova execução</h3>
-          <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto pr-1">{tools.map((tool) => <Button key={tool.name} size="sm" variant={selected === tool.name ? "default" : "outline"} onClick={() => setSelected(tool.name)}>{tool.title}</Button>)}</div>
+          <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto pr-1">{tools.filter((tool) => WITH_FORM.has(tool.name)).map((tool) => <Button key={tool.name} size="sm" variant={selected === tool.name ? "default" : "outline"} onClick={() => setSelected(tool.name)}>{tool.title}</Button>)}</div>
           {selected === "tasks.create" ? <>
             <div><Label htmlFor="agent-task-title">Título</Label><Input id="agent-task-title" value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} /></div>
             <div><Label htmlFor="agent-task-description">Descrição</Label><Textarea id="agent-task-description" value={description} maxLength={2000} onChange={(event) => setDescription(event.target.value)} /></div>
@@ -174,7 +179,7 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
             <div className="flex gap-2"><Button type="button" size="sm" variant={automationEnabled ? "default" : "outline"} onClick={() => setAutomationEnabled(true)}>Ativar</Button><Button type="button" size="sm" variant={!automationEnabled ? "destructive" : "outline"} onClick={() => setAutomationEnabled(false)}>Pausar</Button></div>
             <div><Label htmlFor="agent-automation-reason">Motivo</Label><Input id="agent-automation-reason" value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} /></div>
           </>}
-          <Button disabled={busy || !canExecute || !selectedTool?.enabled || !requestReady} onClick={() => void execute()}>{selectedTool?.externalEffect || !selectedTool?.reversible ? "Solicitar aprovação" : "Executar ferramenta"}</Button>
+          <Button disabled={busy || !canExecute || !selectedTool?.enabled || !requestReady} onClick={() => void execute()}>{needsApproval(selectedTool) ? "Solicitar aprovação" : "Executar ferramenta"}</Button>
           {!selectedTool?.enabled && <p className="text-xs text-muted-foreground">Habilite esta ferramenta explicitamente antes de executar.</p>}
         </section>
 
@@ -184,8 +189,9 @@ export function AgentOperationsDialog({ agent, onClose }: Props) {
             <div key={operation.id} className="space-y-2 rounded border p-3">
               <div className="flex justify-between gap-3"><p className="text-sm font-medium">{operation.explanation}</p><span className="shrink-0 text-xs text-muted-foreground">{operationStatusLabel(operation.status)}</span></div>
               <p className="text-xs text-muted-foreground">Solicitada por {personLabel(operation.requestedBy, { currentUserId })} em {new Date(operation.createdAt).toLocaleString("pt-BR")}{operation.approvedBy ? ` · aprovada por ${personLabel(operation.approvedBy, { currentUserId })}` : ""}</p>
+              <ActionPreviewSummary preview={operation.preview} />
               <div className="flex gap-2">
-                {operation.status === "pending_approval" && <Button size="sm" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "approve"), "Ação aprovada e processada.")}>Aprovar</Button>}
+                {operation.status === "pending_approval" && <Button size="sm" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "approve", operation.previewHash), (result) => approvedMessage(result?.delivery))}>Aprovar</Button>}
                 {["pending_approval", "approved", "running", "failed"].includes(operation.status) && <Button size="sm" variant="outline" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "cancel"), "Execução cancelada.")}>Cancelar</Button>}
                 {operation.status === "failed" && operation.approvalClass === "direct" && <Button size="sm" variant="outline" disabled={busy || !canDecide} onClick={() => void act(() => agentExecutionService.operationAction(operation.id, "resume"), "Execução retomada.")}>Retomar</Button>}
               </div>

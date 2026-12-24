@@ -84,5 +84,7 @@ describe('F1-FIX14: inventário de rotas × decisão de acesso', () => {
     } finally {
       await context.close();
     }
-  });
+    // JUNCAO-W3A: mais de 300 chamadas em série num teste só. Sozinho leva perto de 1,2 s, igual antes e depois da API v1 (F7-C2); com a máquina
+    // cheia passou dos 20 s gerais. O limite maior é pela carga, não por lentidão de rota.
+  }, 60_000);
 });

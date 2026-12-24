@@ -24,6 +24,8 @@ import { constantTimeEqual, isCodeVerifier, isS256Challenge, sha256Hex, verifyS2
 import { appendRedirectParams, canonicalResource, isAcceptableIssuer, isAcceptableRedirectUri, matchesRegisteredRedirectUri, redirectTarget } from './redirect-uri.js';
 import { OAuthError } from './types.js';
 
+import type { ConnectionPermission } from '../connection-permissions/index.js';
+import type { DatabaseTransaction } from '../database/index.js';
 import type { OAuthFamily, OAuthGrantSummary, OAuthRepository } from './oauth.repository.js';
 import type { OAuthDenial } from './scope-situation.js';
 import type {
@@ -136,7 +138,11 @@ export class OAuthService {
    * A pessoa permitiu (a rota garante sessão humana). Confere tudo de novo e exige o `requestHash` que ela viu: se o
    * documento do aplicativo mudou no meio, ninguém autoriza sem ver. O endereço devolvido leva o código: não registre.
    */
-  async approve(input: OAuthScope & { params: OAuthAuthorizationParams; userId: string; requestHash: string; requestId: string }): Promise<{ redirectTo: string }> {
+  async approve(input: OAuthScope & {
+    params: OAuthAuthorizationParams; userId: string; requestHash: string; requestId: string;
+    /** F7-K2: o que a conexão pode no catálogo e o registro na trilha, gravados na mesma transação da autorização. */
+    connection?: { permission: ConnectionPermission; audit: (connectionId: string, transaction?: DatabaseTransaction) => Promise<void> } | undefined;
+  }): Promise<{ redirectTo: string }> {
     const scope = { tenantId: input.tenantId, companyId: input.companyId };
     const request = await this.validate(input.params, scope);
     const { view, client, codeChallenge, state } = request;
@@ -150,6 +156,7 @@ export class OAuthService {
       refreshAllowed: client.refreshAllowed, createdAt: now, lastUsedAt: null, revokedAt: null,
     };
     const code = opaque(CODE_PREFIX);
+    const { connection } = input;
     const stored = await this.repository.authorize({
       client: { ...scope, ...client, disabledAt: null, createdBy: input.userId, createdAt: now },
       grant,
@@ -158,6 +165,9 @@ export class OAuthService {
         expiresAt: new Date(now.getTime() + CODE_TTL_MS), usedAt: null, createdAt: now,
       },
       event: event(grant, input.requestId, now, 'autorizacao_concedida', 'sucesso'),
+      ...(connection ? { connection: {
+        record: { ...scope, id: grant.id, kind: 'aplicativo' as const, ownerId: input.userId, ...connection.permission }, audit: (transaction) => connection.audit(grant.id, transaction),
+      } } : {}),
     });
     if (!stored) throw new OAuthError('invalid_client', TEXT.client);
     return { redirectTo: appendRedirectParams(view.redirectUri, { code, state, iss: this.options.issuer }) };

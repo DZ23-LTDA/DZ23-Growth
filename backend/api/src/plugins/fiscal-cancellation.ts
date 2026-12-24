@@ -15,6 +15,7 @@ import { notConnectedFiscalProviders, postgresFiscalIssuanceBackend } from '../f
 import { PostgresTaxCalculationRepository } from '../fiscal/tax-engine/calculation.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -187,7 +188,7 @@ export async function registerFiscalCancellationRoutes(app: FastifyInstance, dep
   };
   const idOf = (request: FastifyRequest) => idParams.parse(request.params ?? {}).id;
 
-  app.get('/api/fiscal/v2/documents/:id/cancellation', { schema: schemas.preview, preValidation: accessFirst }, async (request) => {
+  app.get('/api/fiscal/v2/documents/:id/cancellation', { schema: { ...schemas.preview, ...documentQuery(emptyQuery), ...documentParams(idParams) }, preValidation: accessFirst }, async (request) => {
     const session = sessionOf(request);
     const id = idOf(request);
     emptyQuery.parse(request.query ?? {});

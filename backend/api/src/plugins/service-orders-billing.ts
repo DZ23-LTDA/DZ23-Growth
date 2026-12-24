@@ -13,6 +13,7 @@ import { SERVICE_ORDER_BILLING_ERROR_CODES, createServiceOrderBillingService, sa
 import { SERVICE_ORDER_ERROR_CODES, createServiceOrderModule, postgresServiceOrderBackend, serviceOrderErrorStatus } from '../service-orders/index.js';
 import { PAYMENT_METHODS } from '../../../shared/src/sales.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../access-control/access.types.js';
@@ -252,12 +253,12 @@ export async function registerServiceOrderBillingRoutes(app: FastifyInstance, de
   };
 
   app.get('/api/service-orders/:id/billing/preview', {
-    schema: schema('Prévia do faturamento da ordem de serviço',
+    schema: { ...schema('Prévia do faturamento da ordem de serviço',
       'Linhas da venda (peça como produto; serviço e mão de obra como serviço), total igual ao da OS, parcelas calculadas no servidor e o previewHash a mandar no faturar. OS já faturada: billedSale traz a venda. '
         + 'Query (tudo opcional): installments (1–120), intervalDays (0–365), method (forma de pagamento), firstDueDate (AAAA-MM-DD), fiscalOperationRuleId (UUID da regra de operação de NF-e). '
         + 'Resposta inclui productFiscalOperation: null quando a OS não tem peça; senão { required (true quando há mais de uma regra de NF-e vigente: sem escolha, a NF-e da peça não sai), '
         + 'options: [{ id, name }], chosen: { id, name } | null }. Regra fora da lista → 422 SERVICE_ORDER_BILLING_FISCAL_RULE_INVALID.',
-      PREVIEW_CODES, false),
+      PREVIEW_CODES, false), ...documentQuery(previewQuery), ...documentParams(idParams) },
     preValidation: gate('workspace:data:read'),
   }, async (request) => {
     const { id } = parse(idParams, request.params);

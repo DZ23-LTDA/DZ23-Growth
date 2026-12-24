@@ -242,7 +242,8 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
       && value.companyId === conversation.companyId && value.queueId === conversation.queueId;
     const queue = this.inbox?.queues.find((value) => value.tenantId === conversation.tenantId && value.companyId === conversation.companyId && value.id === conversation.queueId);
     const assignee = conversation.assigneeActorId;
-    const staff = this.inbox?.members.filter(sameQueue) ?? [];
+    const closed = new Set(this.inbox?.teams.filter((team) => sameQueue(team) && !team.active).map((team) => team.id));
+    const staff = this.inbox?.members.filter((member) => sameQueue(member) && !closed.has(member.teamId)) ?? [];
     const last = this.inbox?.audit.filter((value) => value.conversationId === conversation.id && value.action === 'conversation.reopened').at(-1);
     const plan = planReopen({
       conversation, trigger, startsAt: now, receivedAt: this.options.now?.() ?? new Date(),

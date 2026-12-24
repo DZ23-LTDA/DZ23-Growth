@@ -12,14 +12,16 @@ import {
   inMemoryFinanceTitlesBackend,
   postgresFinanceTitlesBackend,
 } from '../finance/ledger/titles.service.js';
+import { shareScreenHandlers } from '../public-api/v1/screen-handlers.js';
 import { titleHandlers } from '../routes/finance/titles.handlers.js';
-import { idParams, titleSchemas } from '../routes/finance/titles.schemas.js';
+import { idParams, titleSchemas, listQuery, partyTitlesQuery, amountDueQuery, attachmentParams, suggestionQuery } from '../routes/finance/titles.schemas.js';
 import { registerRecordHistoryAccess } from '../routes/audit-trail/record-history-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { chargesServiceFor } from './payments-charges.js';
 import { MAX_ATTACHMENT_BYTES } from '../finance/ledger/ledger.types.js';
 import { DrizzleReconciliationRepository, RuleCategorySuggester } from '../banking/reconciliation/index.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
@@ -176,6 +178,7 @@ export async function registerFinanceTitlesRoutes(app: FastifyInstance, dependen
   };
 
   const h = titleHandlers({ service, contextOf });
+  shareScreenHandlers(app, { receivables: { list: h.list, get: h.getDocument } });
   const s = titleSchemas;
   const r = accessFirst;
 
@@ -189,15 +192,15 @@ export async function registerFinanceTitlesRoutes(app: FastifyInstance, dependen
     return { tenantId: context.scope.tenantId, companyId: context.scope.companyId, resource: 'fin_documents', id: documentId };
   });
 
-  app.get('/api/finance/titles', { schema: s.list, preValidation: r.list() }, h.list);
-  app.get('/api/finance/parties/:id/titles', { schema: s.partyTitles, preValidation: r.titles('view') }, h.partyTitles);
+  app.get('/api/finance/titles', { schema: { ...s.list, ...documentQuery(listQuery) }, preValidation: r.list() }, h.list);
+  app.get('/api/finance/parties/:id/titles', { schema: { ...s.partyTitles, ...documentQuery(partyTitlesQuery), ...documentParams(idParams) }, preValidation: r.titles('view') }, h.partyTitles);
 
   app.post('/api/finance/documents', { schema: s.createDocument, preValidation: r.titles('create') }, h.createDocument);
-  app.get('/api/finance/documents/:id', { schema: s.getDocument, preValidation: r.titles('view') }, h.getDocument);
+  app.get('/api/finance/documents/:id', { schema: { ...s.getDocument, ...documentParams(idParams) }, preValidation: r.titles('view') }, h.getDocument);
   app.patch('/api/finance/documents/:id', { schema: s.updateDocument, preValidation: r.titles('edit') }, h.updateDocument);
   app.post('/api/finance/documents/:id/clone', { schema: s.cloneDocument, preValidation: r.titles('create') }, h.cloneDocument);
 
-  app.get('/api/finance/installments/:id/amount-due', { schema: s.amountDue, preValidation: r.titles('view') }, h.amountDue);
+  app.get('/api/finance/installments/:id/amount-due', { schema: { ...s.amountDue, ...documentQuery(amountDueQuery), ...documentParams(idParams) }, preValidation: r.titles('view') }, h.amountDue);
   app.post('/api/finance/installments/:id/settle', { schema: s.settle, preValidation: r.titles('edit') }, h.settle);
   app.post('/api/finance/installments/:id/reschedule', { schema: s.reschedule, preValidation: r.titles('edit') }, h.reschedule);
   app.post('/api/finance/installments/cancel', { schema: s.cancelInstallments, preValidation: r.titles('delete') }, h.cancelInstallments);
@@ -210,7 +213,7 @@ export async function registerFinanceTitlesRoutes(app: FastifyInstance, dependen
   // F3-FIX11: lista para "Desfazer transferência" (tela de Bancos). Nomes: só o de exibição.
   const actorNames: AuditActorNameResolver = dependencies.actorNames
     ?? (async (ids) => userDisplayNameResolver(app.hasDecorator('users') ? app.users : undefined)(ids));
-  app.get('/api/finance/transfers', { schema: transfersSchema, preValidation: r.bankAccounts('view') }, async (request) => {
+  app.get('/api/finance/transfers', { schema: { ...transfersSchema, ...documentQuery(transfersQuery) }, preValidation: r.bankAccounts('view') }, async (request) => {
     const context = await contextOf(request, 'workspace:data:read');
     const query = transfersQuery.parse(request.query ?? {});
     const { page, pageSize, ...rest } = query;
@@ -233,9 +236,9 @@ export async function registerFinanceTitlesRoutes(app: FastifyInstance, dependen
     }, request.id);
   });
 
-  app.get('/api/finance/documents/:id/attachments/:attachmentId', { schema: s.getAttachment, preValidation: r.titles('view') }, h.getAttachment);
+  app.get('/api/finance/documents/:id/attachments/:attachmentId', { schema: { ...s.getAttachment, ...documentParams(attachmentParams) }, preValidation: r.titles('view') }, h.getAttachment);
   app.delete('/api/finance/documents/:id/attachments/:attachmentId', { schema: s.deleteAttachment, preValidation: r.titles('edit') }, h.deleteAttachment);
-  app.get('/api/finance/suggestions/category', { schema: s.suggestCategory, preValidation: r.titles('view') }, h.suggestCategory);
+  app.get('/api/finance/suggestions/category', { schema: { ...s.suggestCategory, ...documentQuery(suggestionQuery) }, preValidation: r.titles('view') }, h.suggestCategory);
 
   // Envio do anexo: corpo multipart cru (com teto) só neste contexto filho (não muda as outras rotas).
   await app.register(async (scoped) => {

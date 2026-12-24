@@ -13,6 +13,7 @@ import {
 import { decidePartyView } from '../routes/parties/party-access.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessAction, EffectiveAccess } from '../access-control/access.types.js';
@@ -194,7 +195,7 @@ export async function registerCreditChecksRoutes(app: FastifyInstance, dependenc
       return reply.status(result.reused ? 200 : 201).send(successResponse(result, request.id));
     });
 
-  app.get('/api/parties/:id/credit-checks', { schema: listCreditChecksRouteSchema, preValidation: creditAccessFirst('view') },
+  app.get('/api/parties/:id/credit-checks', { schema: { ...listCreditChecksRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(partyIdParamsSchema) }, preValidation: creditAccessFirst('view') },
     async (request: FastifyRequest) => {
       const scope = sessionScope(request, 'workspace:data:read');
       const actorId = requireAuthentication(request).id;

@@ -19,6 +19,10 @@ import {
   resumeContractRouteSchema,
   suspendContractRouteSchema,
   updateContractRouteSchema,
+  listContractsQuerySchema,
+  companyQuerySchema,
+  contractIdParamsSchema,
+  previewQuerySchema,
 } from '../routes/recurring-contracts/contracts.schemas.js';
 import {
   ContractsService,
@@ -26,6 +30,7 @@ import {
   postgresContractsStore,
   postgresIndexProjection,
 } from '../recurring-contracts/contracts.service.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AuditSink } from '../audit-trail/index.js';
@@ -77,11 +82,11 @@ export async function registerRecurringContractsRoutes(app: FastifyInstance, dep
   const suspend = transitionHandler('suspend');
   const resume = transitionHandler('resume');
 
-  app.get('/api/sales/contracts', { schema: listContractsRouteSchema, preValidation: contractsAccessFirst('view') },
+  app.get('/api/sales/contracts', { schema: { ...listContractsRouteSchema, ...documentQuery(listContractsQuerySchema) }, preValidation: contractsAccessFirst('view') },
     async (request) => handleListContracts(request, routeDependencies));
-  app.get('/api/sales/contracts/:id', { schema: getContractRouteSchema, preValidation: contractsAccessFirst('view') },
+  app.get('/api/sales/contracts/:id', { schema: { ...getContractRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(contractIdParamsSchema) }, preValidation: contractsAccessFirst('view') },
     async (request) => handleGetContract(request, routeDependencies));
-  app.get('/api/sales/contracts/:id/preview', { schema: previewContractRouteSchema, preValidation: contractsAccessFirst('view') },
+  app.get('/api/sales/contracts/:id/preview', { schema: { ...previewContractRouteSchema, ...documentQuery(previewQuerySchema), ...documentParams(contractIdParamsSchema) }, preValidation: contractsAccessFirst('view') },
     async (request) => handlePreviewContract(request, routeDependencies));
   app.post('/api/sales/contracts', { schema: createContractRouteSchema, preValidation: contractsAccessFirst('create') },
     async (request, reply) => handleCreateContract(request, reply, routeDependencies));

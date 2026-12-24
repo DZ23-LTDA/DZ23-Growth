@@ -36,6 +36,9 @@ import type { ConfigService } from '../config/config.service.js';
 import type { PosQuotesFacade } from '../pos/pos-quotes.facade.js';
 import type { PosSalesBridge } from '../pos/pos-sales.bridge.js';
 import { unitScopedPolicy, unitScopedRouteOptions } from './public-workspace-records.js';
+import { inventoryCompanyQuerySchema } from '../routes/inventory/inventory.schemas.js';
+import { documentQuery } from './openapi-request-body.js';
+import { posCompanyQuerySchema } from '../routes/pos/pos.schemas.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -99,19 +102,19 @@ export async function registerPublicPosRoutes(
 
   const pinVerificationOptions = { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } };
 
-  app.get('/api/pos/register/current', unitScopedRouteOptions(app, 'GET', '/api/pos/register/current'), async (request) => handleGetCurrentRegister(request, app));
+  app.get('/api/pos/register/current', { ...unitScopedRouteOptions(app, 'GET', '/api/pos/register/current'), schema: documentQuery(posCompanyQuerySchema) }, async (request) => handleGetCurrentRegister(request, app));
   app.post('/api/pos/registers/open', unitScopedRouteOptions(app, 'POST', '/api/pos/registers/open', config), async (request) => handleOpenRegister(request, app));
   app.post('/api/pos/registers/:id/close', unitScopedRouteOptions(app, 'POST', '/api/pos/registers/:id/close', config), async (request) => handleCloseRegister(request, app));
   app.post('/api/pos/registers/:id/reopen', unitScopedRouteOptions(app, 'POST', '/api/pos/registers/:id/reopen', config), async (request) => handleReopenRegister(request, app));
-  app.get('/api/pos/sales', unitScopedRouteOptions(app, 'GET', '/api/pos/sales'), async (request) => handleListSales(request, app));
+  app.get('/api/pos/sales', { ...unitScopedRouteOptions(app, 'GET', '/api/pos/sales'), schema: documentQuery(posCompanyQuerySchema) }, async (request) => handleListSales(request, app));
   app.post('/api/pos/sales/finalize', unitScopedRouteOptions(app, 'POST', '/api/pos/sales/finalize', config), async (request) => handleFinalizeSale(request, app));
   app.post('/api/pos/sales/:id/cancel', unitScopedRouteOptions(app, 'POST', '/api/pos/sales/:id/cancel', config), async (request) => handleCancelSale(request, app));
-  app.get('/api/pos/cash-movements', unitScopedRouteOptions(app, 'GET', '/api/pos/cash-movements'), async (request) => handleListCashMovements(request, app));
+  app.get('/api/pos/cash-movements', { ...unitScopedRouteOptions(app, 'GET', '/api/pos/cash-movements'), schema: documentQuery(posCompanyQuerySchema) }, async (request) => handleListCashMovements(request, app));
   app.post('/api/pos/cash-movements', unitScopedRouteOptions(app, 'POST', '/api/pos/cash-movements', config), async (request) => handleCreateCashMovement(request, app));
-  app.get('/api/pos/integration-outbox/status', unitScopedRouteOptions(app, 'GET', '/api/pos/integration-outbox/status'), async (request) => handleGetIntegrationOutboxStatus(request, app));
-  app.get('/api/inventory/movements', unitScopedRouteOptions(app, 'GET', '/api/inventory/movements'), async (request) => handleListInventoryMovements(request, app));
+  app.get('/api/pos/integration-outbox/status', { ...unitScopedRouteOptions(app, 'GET', '/api/pos/integration-outbox/status'), schema: documentQuery(posCompanyQuerySchema) }, async (request) => handleGetIntegrationOutboxStatus(request, app));
+  app.get('/api/inventory/movements', { ...unitScopedRouteOptions(app, 'GET', '/api/inventory/movements'), schema: documentQuery(inventoryCompanyQuerySchema) }, async (request) => handleListInventoryMovements(request, app));
   app.post('/api/inventory/movements', unitScopedRouteOptions(app, 'POST', '/api/inventory/movements', config), async (request) => handleCreateInventoryMovement(request, app));
-  app.get('/api/pos/advanced', unitScopedRouteOptions(app, 'GET', '/api/pos/advanced'), async (request) => handleGetPosAdvanced(request, app));
+  app.get('/api/pos/advanced', { ...unitScopedRouteOptions(app, 'GET', '/api/pos/advanced'), schema: documentQuery(posCompanyQuerySchema) }, async (request) => handleGetPosAdvanced(request, app));
   app.post('/api/pos/advanced/suspended', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/suspended', config), async (request) => handleCreateSuspended(request, app));
   app.post('/api/pos/advanced/suspended/:id/resume', unitScopedRouteOptions(app, 'POST', '/api/pos/advanced/suspended/:id/resume', config), async (request) => handleResumeSuspended(request, app));
   app.delete('/api/pos/advanced/suspended/:id', unitScopedRouteOptions(app, 'DELETE', '/api/pos/advanced/suspended/:id', config), async (request) => handleDeleteAdvanced(request, app, 'pos-suspended-sales'));

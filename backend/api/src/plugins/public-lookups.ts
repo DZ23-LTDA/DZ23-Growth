@@ -4,6 +4,7 @@ import { successResponse } from '../core/responses.js';
 import { lookupOpenFoodFacts } from '../public-lookups/open-food-facts.lookup.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { ConfigService } from '../config/config.service.js';
 import type { FastifyInstance } from 'fastify';
@@ -20,7 +21,7 @@ export async function registerPublicLookupRoutes(app: FastifyInstance, config: C
       summary: 'Consulta produto por GTIN no Open Food Facts',
       security: [{ bearerAuth: [] }],
       params: { type: 'object', additionalProperties: false, required: ['code'], properties: { code: { type: 'string', minLength: 8, maxLength: 24 } } },
-      querystring: { type: 'object', additionalProperties: false, properties: { companyId: { type: 'string', minLength: 1 } } },
+      querystring: { type: 'object', additionalProperties: false, properties: { companyId: { type: 'string', minLength: 1 } } }, ...documentQuery(querySchema), ...documentParams(paramsSchema),
     },
   }, async (request) => {
     requireAuthentication(request);

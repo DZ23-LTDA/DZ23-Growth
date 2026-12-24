@@ -33,7 +33,8 @@ const ownerRequests = new WeakSet<FastifyRequest>();
 export const inventoryAccessFirst = (action: AccessAction) => async (request: FastifyRequest): Promise<void> => {
   inventorySessionOf(request, inventoryPermissionOf(action));
   const access = await requireCompanyWideAccess(request, { resource: 'inventory', action });
-  if (access.isOwner === true) ownerRequests.add(request);
+  // F7-C2: na chamada de aplicativo ou de chave de API o acesso vem recortado (isOwner falso); a pessoa por trás dela, se for a dona, vê as mesmas unidades.
+  if (access.isOwner === true || request.delegated?.personIsOwner === true) ownerRequests.add(request);
 };
 
 export const isInventoryOwnerRequest = (request: FastifyRequest): boolean => ownerRequests.has(request);

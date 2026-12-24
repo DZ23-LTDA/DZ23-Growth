@@ -14,7 +14,7 @@ import { buildTestApp } from './helpers/app.js';
 import { cobrancaComPlano } from './helpers/entitlements.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
-import type { AgentToolOperation, AgentToolRepository } from '../api/src/agent-executions/index.js';
+import type { AgentToolRepository } from '../api/src/agent-executions/index.js';
 import type { DatabaseService } from '../api/src/database/index.js';
 import type { WorkspaceRecordData, WorkspaceRecordResource } from '../api/src/workspace-records/index.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -153,17 +153,16 @@ describe('F1-FIX18 item 1: cancelar decide com o registro (serviço)', () => {
 });
 
 describe('F1-FIX18 item 1: troca de dono entre a aprovação e a execução', () => {
-  /** Repositório que, logo depois de gravar a aprovação, devolve o controle ao teste. */
+  /** F7-C5: a aprovação confere e executa com a operação travada. O repositório devolve o controle ao teste depois da 1ª conferência, antes da trava. */
   function hookedRepository() {
     const inner = new InMemoryAgentToolRepository();
-    const hooks: { onApproved?: () => void } = {};
+    const hooks: { onLock?: () => void } = {};
     const repository = new Proxy(inner, {
       get(target, property, receiver) {
-        if (property === 'updateOperation') {
-          return async (operation: AgentToolOperation, ...rest: unknown[]) => {
-            const result = await (target.updateOperation as (...args: unknown[]) => Promise<boolean>).call(target, operation, ...rest);
-            if (result && operation.status === 'approved') hooks.onApproved?.();
-            return result;
+        if (property === 'withLockedOperation') {
+          return async (...args: Parameters<AgentToolRepository['withLockedOperation']>) => {
+            hooks.onLock?.();
+            return target.withLockedOperation(...args);
           };
         }
         const value = Reflect.get(target, property, receiver) as unknown;
@@ -173,14 +172,14 @@ describe('F1-FIX18 item 1: troca de dono entre a aprovação e a execução', ()
     return { inner, hooks, repository };
   }
 
-  it('a conferência do run nega (403), o desconto não é aplicado, a operação fica denied e a negação vai para a trilha', async () => {
+  it('a conferência com a operação travada nega (403), o desconto não é aplicado, a operação segue pendente para outra pessoa e a negação vai para a trilha', async () => {
     const { inner, hooks, repository } = hookedRepository();
     const { service, records, discount, discountOf, statusOf, ownDeal } = await setup(repository);
     const pending = await discount(ownDeal, 'vendedor-1', sellerApprover);
-    hooks.onApproved = () => { const row = records.rows.find((item) => item.id === ownDeal); if (row) row.ownerId = 'vendedor-2'; };
-    await expect(service.approve(scope, pending.id, 'vendedor-1', 'approve-1', sellerApprover)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    hooks.onLock = () => { const row = records.rows.find((item) => item.id === ownDeal); if (row) row.ownerId = 'vendedor-2'; };
+    await expect(service.approve(scope, pending.id, 'vendedor-1', 'approve-1', sellerApprover, { authKind: 'sessao', previewHash: pending.previewHash! })).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
     expect(await discountOf(ownDeal)).toBe(0);
-    expect(await statusOf(pending.id)).toBe('denied');
+    expect(await statusOf(pending.id)).toBe('pending_approval');
     expect(inner.audits.filter((event) => event.operationId === pending.id).map((event) => [event.action, event.outcome, event.errorCode ?? null]))
       .toContainEqual(['tool.denied', 'rejected', 'ACCESS_OWN_ONLY']);
   });
@@ -189,8 +188,8 @@ describe('F1-FIX18 item 1: troca de dono entre a aprovação e a execução', ()
     const { inner, hooks, repository } = hookedRepository();
     const { service, records, discount, discountOf, statusOf, ownDeal } = await setup(repository);
     const pending = await discount(ownDeal, 'vendedor-1', sellerApprover);
-    hooks.onApproved = () => { records.get = async () => { throw new Error('conexão perdida'); }; };
-    await expect(service.approve(scope, pending.id, 'vendedor-1', 'approve-1', sellerApprover)).rejects.toMatchObject({ code: 'AGENT_TOOL_ACCESS_CHECK_FAILED', statusCode: 503 });
+    hooks.onLock = () => { records.get = async () => { throw new Error('conexão perdida'); }; };
+    await expect(service.approve(scope, pending.id, 'vendedor-1', 'approve-1', sellerApprover, { authKind: 'sessao', previewHash: pending.previewHash! })).rejects.toMatchObject({ code: 'AGENT_TOOL_ACCESS_CHECK_FAILED', statusCode: 503 });
     expect(await statusOf(pending.id)).toBe('failed');
     expect(inner.audits.filter((event) => event.operationId === pending.id).map((event) => [event.action, event.outcome, event.errorCode ?? null]))
       .toContainEqual(['tool.failed', 'failed', 'AGENT_TOOL_ACCESS_CHECK_FAILED']);

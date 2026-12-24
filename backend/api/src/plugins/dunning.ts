@@ -15,7 +15,7 @@ import { MANUAL_ORIGINS } from '../messaging-policy/index.js';
 import { PublicQuoteRateLimiter } from '../sales/quote-share.service.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
-import { documentBody } from './openapi-request-body.js';
+import { documentBody, semFiltros, documentParams, documentQuery } from './openapi-request-body.js';
 import { chargeVisibility } from './payments-charges.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -320,7 +320,7 @@ export async function registerDunningRoutes(app: FastifyInstance, dependencies: 
   };
   const config = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 
-  app.get('/api/finance/dunning-policy', { schema: schemas.getPolicy, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/finance/dunning-policy', { schema: { ...schemas.getPolicy, ...semFiltros() }, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ policy: await service.getPolicy(await contextOf(request, session), session.scope) }, request.id);
   });
@@ -332,7 +332,7 @@ export async function registerDunningRoutes(app: FastifyInstance, dependencies: 
     return successResponse({ policy: await service.updatePolicy(await contextOf(request, session), session.scope, input) }, request.id);
   });
 
-  app.get('/api/finance/installments/:id/dunning', { schema: schemas.installment, preValidation: accessFirst('charges', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/finance/installments/:id/dunning', { schema: { ...schemas.installment, ...semFiltros(), ...documentParams(idParams) }, preValidation: accessFirst('charges', 'view', 'workspace:data:read') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const installmentId = idOf(request, 'DUNNING_INSTALLMENT_NOT_FOUND');
     return successResponse(await service.installmentDunning(await contextOf(request, session), session.scope, installmentId), request.id);
@@ -354,7 +354,7 @@ export async function registerDunningRoutes(app: FastifyInstance, dependencies: 
     return successResponse({ prefs: await service.updatePartyPrefs(await contextOf(request, session), session.scope, partyId, body) }, request.id);
   });
 
-  app.get('/api/finance/dunning/messages', { schema: schemas.messages, preValidation: accessFirst('charges', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/finance/dunning/messages', { schema: { ...schemas.messages, ...documentQuery(listQuery) }, preValidation: accessFirst('charges', 'view', 'workspace:data:read') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const access = await effectiveAccess(request);
@@ -378,16 +378,16 @@ export async function registerDunningRoutes(app: FastifyInstance, dependencies: 
       },
     };
   };
-  app.get('/api/finance/dunning/whatsapp-consent', { schema: schemas.consent, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) =>
+  app.get('/api/finance/dunning/whatsapp-consent', { schema: { ...schemas.consent, ...semFiltros() }, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) =>
     successResponse(await consents.situation(sessionOf(request, 'workspace:data:read').scope), request.id));
-  app.get('/api/finance/dunning/whatsapp-consent/alerts', { schema: schemas.consentAlerts, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) =>
+  app.get('/api/finance/dunning/whatsapp-consent/alerts', { schema: { ...schemas.consentAlerts, ...semFiltros() }, preValidation: accessFirst('finance_setup', 'view', 'workspace:data:read') }, async (request) =>
     successResponse({ items: await consents.alerts(sessionOf(request, 'workspace:data:read').scope) }, request.id));
   app.post('/api/finance/dunning/whatsapp-consent/activate', { schema: schemas.consentActivate, config, preValidation: accessFirst('finance_setup', 'edit', 'workspace:data:write') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const body = activateBody.parse(request.body);
     return successResponse(await consents.activate(session.scope, body.withoutConsent, await consentContext(request, session)), request.id);
   });
-  app.get('/api/finance/dunning/manual-collection', { schema: schemas.manualCollection, preValidation: accessFirst('charges', 'view', 'workspace:data:read') }, async (request) => {
+  app.get('/api/finance/dunning/manual-collection', { schema: { ...schemas.manualCollection, ...semFiltros() }, preValidation: accessFirst('charges', 'view', 'workspace:data:read') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await consents.manualCollection(session.scope, chargeVisibility(session.actorId, await effectiveAccess(request))), request.id);
   });

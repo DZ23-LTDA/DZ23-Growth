@@ -11,6 +11,7 @@ import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { DRE_GROUPS, businessToday } from '../../../shared/src/finance.js';
 import { MAX_MONEY_CENTS } from '../../../shared/src/money.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessTarget } from '../access-control/access-policy.js';
@@ -324,13 +325,13 @@ export async function registerFinanceSetupRoutes(app: FastifyInstance, dependenc
   const r = accessFirst;
 
   /* categorias */
-  app.get('/api/finance/categories', { schema: schemas.listCategories, preValidation: r.readSetup() }, async (request) => {
+  app.get('/api/finance/categories', { schema: { ...schemas.listCategories, ...documentQuery(categoriesQuery) }, preValidation: r.readSetup() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = categoriesQuery.parse(request.query ?? {});
     const items = await service.listCategories(session.scope, { ...(query.kind ? { kind: query.kind } : {}), ...(query.active === undefined ? {} : { active: query.active }) });
     return successResponse({ items }, request.id);
   });
-  app.get('/api/finance/categories/:id', { schema: schemas.getCategory, preValidation: r.readSetup() }, async (request) => {
+  app.get('/api/finance/categories/:id', { schema: { ...schemas.getCategory, ...documentParams(idParams) }, preValidation: r.readSetup() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ category: await service.getCategory(session.scope, idOf(request)) }, request.id);
   });
@@ -353,13 +354,13 @@ export async function registerFinanceSetupRoutes(app: FastifyInstance, dependenc
   });
 
   /* centros de custo */
-  app.get('/api/finance/cost-centers', { schema: schemas.listCostCenters, preValidation: r.readSetup() }, async (request) => {
+  app.get('/api/finance/cost-centers', { schema: { ...schemas.listCostCenters, ...documentQuery(activeQuery) }, preValidation: r.readSetup() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = activeQuery.parse(request.query ?? {});
     const visibility = costCenterVisibility(await effectiveAccess(request));
     return successResponse({ items: await service.listCostCenters(session.scope, visibility, query.active === undefined ? {} : { active: query.active }) }, request.id);
   });
-  app.get('/api/finance/cost-centers/:id', { schema: schemas.getCostCenter, preValidation: r.readSetup() }, async (request) => {
+  app.get('/api/finance/cost-centers/:id', { schema: { ...schemas.getCostCenter, ...documentParams(idParams) }, preValidation: r.readSetup() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const visibility = costCenterVisibility(await effectiveAccess(request));
     return successResponse({ costCenter: await service.getCostCenter(session.scope, visibility, idOf(request)) }, request.id);
@@ -385,13 +386,13 @@ export async function registerFinanceSetupRoutes(app: FastifyInstance, dependenc
   });
 
   /* contas bancárias */
-  app.get('/api/finance/bank-accounts', { schema: schemas.listBankAccounts, preValidation: r.bankAccounts('view') }, async (request) => {
+  app.get('/api/finance/bank-accounts', { schema: { ...schemas.listBankAccounts, ...documentQuery(activeQuery) }, preValidation: r.bankAccounts('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = activeQuery.parse(request.query ?? {});
     const visibility = await accountsVisibleTo(request, 'view', session.scope);
     return successResponse({ items: await service.listBankAccounts(session.scope, visibility, query.active === undefined ? {} : { active: query.active }) }, request.id);
   });
-  app.get('/api/finance/bank-accounts/:id', { schema: schemas.getBankAccount, preValidation: r.bankAccounts('view') }, async (request) => {
+  app.get('/api/finance/bank-accounts/:id', { schema: { ...schemas.getBankAccount, ...documentParams(idParams) }, preValidation: r.bankAccounts('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const id = idOf(request);
     const visibility = await accountsVisibleTo(request, 'view', session.scope);
@@ -419,7 +420,7 @@ export async function registerFinanceSetupRoutes(app: FastifyInstance, dependenc
   });
 
   /* configurações */
-  app.get('/api/finance/settings', { schema: schemas.getSettings, preValidation: r.readSetup() }, async (request) => {
+  app.get('/api/finance/settings', { schema: { ...schemas.getSettings, ...semFiltros() }, preValidation: r.readSetup() }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ settings: await service.getSettings(session.scope) }, request.id);
   });

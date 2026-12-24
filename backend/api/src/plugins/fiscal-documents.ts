@@ -24,10 +24,12 @@ import { CANONICAL_FISCAL_STATUSES, FISCAL_ENVIRONMENTS, isDocumentKind } from '
 import { PostgresCalculationRuleSources, calculationView } from '../fiscal/tax-engine/calculation-view.js';
 import { PostgresTaxCalculationRepository } from '../fiscal/tax-engine/calculation.repository.js';
 import { fiscalCalculationDraftSchema } from '../fiscal/tax-engine/preview.service.js';
+import { shareScreenHandlers } from '../public-api/v1/screen-handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { fiscalIssueQuota } from './public-fiscal-focus.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -193,12 +195,12 @@ const refreshBody = z.object({}).strict();
 const listQuery = z.object({
   from: DATE.optional(),
   to: DATE.optional(),
-  type: z.string().max(30).refine((value) => isDocumentKind(value), 'Modelo de nota inválido.').optional(),
+  type: z.string().max(30).refine((value) => isDocumentKind(value), 'Modelo de nota inválido.').optional().describe('Um modelo de nota, como nfe, nfce ou nfse.'),
   // F4-SRV-TELAS (A2): vários modelos separados por vírgula (a aba "Serviço (NFS-e)" = nfse,nfse_nacional).
   types: z.string().max(200)
     .transform((value) => [...new Set(value.split(',').map((item) => item.trim()).filter((item) => item !== ''))])
     .refine((list) => list.length > 0 && list.length <= 11 && list.every((item) => isDocumentKind(item)), 'Modelos de nota inválidos (separe por vírgula).')
-    .optional(),
+    .optional().describe('Vários modelos de nota separados por vírgula, como nfse,nfse_nacional.'),
   status: z.enum(CANONICAL_FISCAL_STATUSES).optional(),
   establishmentId: UUID.optional(),
   recipientPartyId: UUID.optional(),
@@ -402,14 +404,15 @@ export async function registerFiscalDocumentRoutes(app: FastifyInstance, depende
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ document: result.document }, request.id));
   });
 
-  app.get('/api/fiscal/v2/documents', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  const list = async (request: FastifyRequest) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const filters = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== undefined)) as FiscalDocumentListQuery;
     return successResponse(await service.list(await contextOf(request, session, 'view'), filters), request.id);
-  });
+  };
+  app.get('/api/fiscal/v2/documents', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, list);
 
-  app.get('/api/fiscal/v2/documents/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  const get = async (request: FastifyRequest) => {
     const session = sessionOf(request, 'workspace:data:read');
     const document = await service.get(await contextOf(request, session, 'view'), idOf(request));
     const nameOf = await fiscalActorNames(actorNames, document.timeline);
@@ -420,9 +423,11 @@ export async function registerFiscalDocumentRoutes(app: FastifyInstance, depende
         cancellationProtocol: cancellationProtocolOf(document.status, document.timeline),
       },
     }, request.id);
-  });
+  };
+  app.get('/api/fiscal/v2/documents/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, get);
+  shareScreenHandlers(app, { fiscalDocuments: { list, get } });
 
-  app.get('/api/fiscal/v2/documents/:id/calculation', { schema: schemas.calculation, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/documents/:id/calculation', { schema: { ...schemas.calculation, ...semFiltros(), ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const ctx = await contextOf(request, session, 'view');
     // A nota primeiro (escopo da empresa e "só os seus"); o snapshot é o dela, nunca um id vindo do pedido.

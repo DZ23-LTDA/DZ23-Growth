@@ -156,7 +156,8 @@ export class InMemoryInboxRepository implements InboxRepository {
     return true;
   }
   async listMembers(scope: InboxScope, queueId: string) {
-    return copy(this.members.filter((item) => scoped(item, scope) && item.queueId === queueId));
+    return copy(this.members.filter((item) => scoped(item, scope) && item.queueId === queueId
+      && !this.teams.some((team) => scoped(team, scope) && team.id === item.teamId && !team.active)));
   }
   async saveMember(value: InboxTeamMember, audit: InboxAuditEvent) {
     const index = this.members.findIndex(

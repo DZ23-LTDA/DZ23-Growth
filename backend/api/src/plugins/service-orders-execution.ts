@@ -19,6 +19,7 @@ import {
 } from '../service-orders/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 import { blindScopeFrom, postgresBlindScopeSource, withBlindShortage } from './inventory-blind-count.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { BlindScopeSource } from './inventory-blind-count.js';
@@ -308,7 +309,7 @@ export async function registerServiceOrderExecutionRoutes(app: FastifyInstance, 
   });
 
   app.get('/api/service-orders/:id/parts', {
-    schema: schema('Peças da ordem de serviço no estoque', 'Movimentos do razão (consumo, estorno, devolução) e reservas ativas das peças. O valor só vem para quem vê custo (estoque: editar, compras: ver ou financeiro).', ERRORS.parts),
+    schema: { ...schema('Peças da ordem de serviço no estoque', 'Movimentos do razão (consumo, estorno, devolução) e reservas ativas das peças. O valor só vem para quem vê custo (estoque: editar, compras: ver ou financeiro).', ERRORS.parts), ...documentQuery(emptyQuery), ...documentParams(idParams) },
     preValidation: gate([['service_orders', 'view']]),
   }, async (request) => {
     const { id } = parse(idParams, request.params);
@@ -330,7 +331,7 @@ export async function registerServiceOrderExecutionRoutes(app: FastifyInstance, 
   });
 
   app.get('/api/service-orders/:id/labor', {
-    schema: schema('Apontamentos de mão de obra', 'Cronômetros e lançamentos da OS (início, fim, minutos, valor hora e total em centavos, item gerado).', ERRORS.labor),
+    schema: { ...schema('Apontamentos de mão de obra', 'Cronômetros e lançamentos da OS (início, fim, minutos, valor hora e total em centavos, item gerado).', ERRORS.labor), ...documentQuery(emptyQuery), ...documentParams(idParams) },
     preValidation: gate([['service_orders', 'view']]),
   }, async (request) => {
     const { id } = parse(idParams, request.params);

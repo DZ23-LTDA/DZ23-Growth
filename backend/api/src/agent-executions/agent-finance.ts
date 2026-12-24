@@ -35,11 +35,23 @@ import type { AgentToolContext } from './agent-tool.types.js';
 export type AgentReceivableInput = {
   customerId: string;
   customerName: string;
-  /** Reais (como a ferramenta recebe); vira centavos sem float (`toCents`), no máximo 2 casas. */
-  amount: number;
+  /** F7-C5 (D-7): centavos inteiros. Quem lê os reais do contrato antigo é a ferramenta (`receivableCents`). */
+  amountCents?: number;
+  amount?: number;
   dueDate: string;
   description: string;
 };
+
+/** O valor do pedido em centavos. `amount` (contrato antigo, em reais) é lido por texto, sem conta em ponto flutuante: 10.1 → 1010; 10.105 → 422. */
+export function receivableCents(input: { amountCents?: number | undefined; amount?: number | undefined }): number {
+  try {
+    const cents = input.amountCents ?? toCents(input.amount ?? 0);
+    if (cents > 0) return cents;
+  } catch (error) {
+    if (!(error instanceof MoneyError)) throw error;
+  }
+  throw new AgentExecutionError('AGENT_TOOL_INPUT_INVALID', 'Valor inválido: use reais com no máximo 2 casas decimais.', 422);
+}
 
 export type AgentReceivableResult = { documentId: string; installmentId: string; replayed: boolean };
 
@@ -63,13 +75,7 @@ export function ledgerAgentReceivables<Tx>(deps: LedgerAgentReceivablesDeps<Tx>)
   return {
     async create(context, input) {
       const scope = { tenantId: context.tenantId, companyId: context.companyId };
-      let amountCents: number;
-      try {
-        amountCents = toCents(input.amount);
-      } catch (error) {
-        if (error instanceof MoneyError) throw new AgentExecutionError('AGENT_TOOL_INPUT_INVALID', 'Valor inválido: use reais com no máximo 2 casas decimais.', 422);
-        throw error;
-      }
+      const amountCents = receivableCents(input);
       assertMayCreateReceivable(context);
       return deps.transaction(scope, async (tx) => {
         const party = await deps.parties.find(tx, scope, input.customerId);

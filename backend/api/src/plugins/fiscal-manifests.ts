@@ -24,6 +24,7 @@ import {
 import { transportEmitterChoice } from '../fiscal/transport/carrier-settings.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -291,13 +292,13 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
     return reply.status(result.replayed ? 200 : 201).send(successResponse({ manifest: result.manifest }, request.id));
   });
 
-  app.get('/api/fiscal/v2/manifests', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/manifests', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = withoutUndefined(listQuery.parse(request.query ?? {})) as ManifestListQuery;
     return successResponse(await service.list(await manifestCtx(request, session, 'view'), query), request.id);
   });
 
-  app.get('/api/fiscal/v2/manifests/open-alerts', { schema: schemas.alerts, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/manifests/open-alerts', { schema: { ...schemas.alerts, ...documentQuery(alertsQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = withoutUndefined(alertsQuery.parse(request.query ?? {})) as { from?: string };
     // "Só os seus" vale também para o sino: só os alertas de manifesto do próprio ator.
@@ -306,7 +307,7 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
     return successResponse({ items: alerts, total: alerts.length }, request.id);
   });
 
-  app.get('/api/fiscal/v2/manifests/:id', { schema: schemas.get, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/manifests/:id', { schema: { ...schemas.get, ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse({ manifest: await service.get(await manifestCtx(request, session, 'view'), idOf(request)) }, request.id);
   });
@@ -329,7 +330,7 @@ export async function registerFiscalManifestRoutes(app: FastifyInstance, depende
     return successResponse(await previewMdfeIssue(backend, ctx, idOf(request), emitter ? { emitter } : {}), request.id);
   });
 
-  app.get('/api/fiscal/v2/documents/:id/mdfe', { schema: schemas.status, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/documents/:id/mdfe', { schema: { ...schemas.status, ...semFiltros(), ...documentParams(idParams) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     return successResponse(await events().status(await fiscalCtx(request, session, 'view'), idOf(request)), request.id);
   });

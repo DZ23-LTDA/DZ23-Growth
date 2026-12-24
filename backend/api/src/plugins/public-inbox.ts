@@ -25,6 +25,7 @@ import type { ProtectedRoutePolicy } from '../security/index.js';
 import { postgresCommercialContextReaders, searchCommercialContext } from '../commercial-context/commercial-context.js';
 import type { CommercialContextReaders } from '../commercial-context/commercial-context.js';
 import { financeReadBackendOf, listVisibleTitles } from '../finance/finance-read-backend.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 import type { FinanceReadBackend } from '../finance/finance-read-backend.js';
 
 declare module 'fastify' {
@@ -283,11 +284,11 @@ export async function registerPublicInboxRoutes(
     await requireAccess(request, { resource: 'inbox', action, record: conversation.assigneeActorId ? { ownerId: conversation.assigneeActorId } : {} });
     return conversation;
   };
-  app.get('/api/inbox/queues', async (request) => {
+  app.get('/api/inbox/queues', { schema: documentQuery(query) }, async (request) => {
     const scope = await readable(request);
     return successResponse(await app.inbox.listQueues(scope), request.id);
   });
-  app.get('/api/inbox/channels/health', async (request) => {
+  app.get('/api/inbox/channels/health', { schema: documentQuery(query) }, async (request) => {
     const scope = await readable(request);
     return successResponse(await app.omnichannel.providers.health(scope, [
       'meta_whatsapp', 'evolution', 'web_chat',
@@ -360,7 +361,7 @@ export async function registerPublicInboxRoutes(
       request.id,
     );
   });
-  app.get('/api/inbox/teams', async (request) =>
+  app.get('/api/inbox/teams', { schema: documentQuery(query) }, async (request) =>
     successResponse(await app.inbox.listTeams(await readable(request)), request.id),
   );
   app.post('/api/inbox/teams', mutation, async (request) => {
@@ -430,7 +431,7 @@ export async function registerPublicInboxRoutes(
       request.id,
     );
   });
-  app.get('/api/inbox/queues/:id/business-hours', async (request) =>
+  app.get('/api/inbox/queues/:id/business-hours', { schema: { ...documentQuery(query), ...documentParams(params) } }, async (request) =>
     successResponse(
       await app.inbox.listBusinessHours(
         await readable(request),
@@ -451,7 +452,7 @@ export async function registerPublicInboxRoutes(
       request.id,
     );
   });
-  app.get('/api/inbox/queues/:id/holidays', async (request) =>
+  app.get('/api/inbox/queues/:id/holidays', { schema: { ...documentQuery(query), ...documentParams(params) } }, async (request) =>
     successResponse(
       await app.inbox.listHolidays(
         await readable(request),
@@ -495,7 +496,7 @@ export async function registerPublicInboxRoutes(
       request.id,
     );
   });
-  app.get('/api/inbox/labels', async (request) =>
+  app.get('/api/inbox/labels', { schema: documentQuery(query) }, async (request) =>
     successResponse(
       await app.inbox.listLabels(await readable(request)),
       request.id,
@@ -535,7 +536,7 @@ export async function registerPublicInboxRoutes(
       request.id,
     );
   });
-  app.get('/api/inbox/macros', async (request) =>
+  app.get('/api/inbox/macros', { schema: documentQuery(query) }, async (request) =>
     successResponse(
       await app.inbox.listMacros(await readable(request)),
       request.id,
@@ -575,7 +576,7 @@ export async function registerPublicInboxRoutes(
       request.id,
     );
   });
-  app.get('/api/inbox/audit', async (request) => {
+  app.get('/api/inbox/audit', { schema: documentQuery(auditQuery) }, async (request) => {
     const scope = await readable(request);
     const parsed = auditQuery.parse(request.query);
     const events = await app.inbox.listAudit(scope, {
@@ -594,7 +595,7 @@ export async function registerPublicInboxRoutes(
       request.id,
     );
   });
-  app.get('/api/inbox/conversations', async (request) => {
+  app.get('/api/inbox/conversations', { schema: documentQuery(query) }, async (request) => {
     const scope = await readable(request);
     const { conversations } = await visibleConversations(request, scope);
     // R-F7-55: o que está na fila sem motivo gravado diz o que espera.
@@ -621,7 +622,7 @@ export async function registerPublicInboxRoutes(
     );
     return successResponse(await service.analyze({ scope, conversationId: id, actorId: actor.id, ...intelligenceBody.parse(request.body) }), request.id);
   });
-  app.get('/api/inbox/quality', async (request) => {
+  app.get('/api/inbox/quality', { schema: documentQuery(query) }, async (request) => {
     const scope = await readable(request);
     const { conversations } = await visibleConversations(request, scope);
     const audits = await app.inbox.listAudit(scope, { limit: 500 });

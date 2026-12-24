@@ -1,12 +1,23 @@
+import type { PublicScope } from '../../../shared/src/public-scopes.js';
+
 export type DeveloperApiKeyEnvironment = 'sandbox' | 'production';
+
+/** F7-C2: o que a API REST v1 acrescentou ao que uma chave pode pedir. */
+const API_V1_KEY_PERMISSIONS = ['sales:read', 'sales:write', 'receivables:read', 'inventory:read', 'fiscal:read'] as const satisfies readonly PublicScope[];
 
 export type DeveloperApiKeyPermission =
   | 'contacts:read' | 'contacts:write'
   | 'products:read' | 'products:write'
   | 'deals:read' | 'deals:write'
   | 'invoices:read' | 'invoices:write'
-  | 'whatsapp:send' | 'webhooks:manage'
-  | 'modules:read' | 'reports:read' | 'gym:checkin';
+  | 'whatsapp:send' | 'webhooks:manage' | 'modules:read' | 'reports:read' | 'gym:checkin'
+  | (typeof API_V1_KEY_PERMISSIONS)[number];
+
+/** A mesma lista, para conferir o que a tela manda. Todos os nomes estão em `PUBLIC_SCOPES`, que diz o que cada um alcança no perfil. */
+export const DEVELOPER_API_KEY_PERMISSIONS = [
+  'contacts:read', 'contacts:write', 'products:read', 'products:write', 'deals:read', 'deals:write', 'invoices:read', 'invoices:write',
+  'whatsapp:send', 'webhooks:manage', 'modules:read', 'reports:read', 'gym:checkin', ...API_V1_KEY_PERMISSIONS,
+] as const satisfies readonly (DeveloperApiKeyPermission & PublicScope)[];
 
 export type DeveloperApiKeyScope = { tenantId: string; companyId: string };
 

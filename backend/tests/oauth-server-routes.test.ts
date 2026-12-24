@@ -9,6 +9,7 @@ import { successResponse } from '../api/src/core/responses.js';
 import { InMemoryOAuthRepository } from '../api/src/oauth-server/index.js';
 import { s256Challenge } from '../api/src/oauth-server/pkce.js';
 import { registerAuthPlugin } from '../api/src/plugins/auth.js';
+import { registerConnectionPermissionRoutes } from '../api/src/plugins/connection-permissions.js';
 import { DELEGATED_ROUTES, registerDelegatedAuthPlugin, requireDelegatedScope, requireHumanSession } from '../api/src/plugins/delegated-auth.js';
 import { registerErrorHandlerPlugin } from '../api/src/plugins/error-handler.js';
 import { registerLoggerPlugin } from '../api/src/plugins/logger.js';
@@ -20,6 +21,7 @@ import { validEnv } from './helpers/env.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
+import type { ConnectionCard, ConnectionViewer } from '../api/src/connection-permissions/index.js';
 import type { DelegatedRoute } from '../api/src/plugins/delegated-auth.js';
 
 /*
@@ -48,6 +50,13 @@ const PROBES: DelegatedRoute[] = [
   { method: 'POST', url: '/prova/clientes', resource: 'api', scope: 'contacts:write', action: 'create' },
   { method: 'GET', url: '/prova/empresa/:companyId', resource: 'api', scope: 'contacts:read', action: 'view' },
   { method: 'POST', url: '/prova/ferramenta', resource: 'mcp', scope: 'por-chamada' },
+];
+/** F7-K2: fichas SINTETICAS. O perfil FULL alcança financeiro (só ver), cadastros e estoque; não alcança fiscal. */
+const CARDS: ConnectionCard[] = [
+  { key: 'financeiro.titulos', title: 'Títulos', route: 'GET /api/finance/titles', groups: ['consultar'], area: 'financeiro', risk: 'leitura', since: 1 },
+  { key: 'cadastros.clientes', title: 'Clientes', route: 'GET /api/customers', groups: ['consultar'], area: 'cadastros', risk: 'leitura', since: 1 },
+  { key: 'cadastros.criar_cliente', title: 'Cadastrar cliente', route: 'POST /api/customers', groups: ['cadastrar'], area: 'cadastros', risk: 'medio', since: 1 },
+  { key: 'notas.emitir', title: 'Emitir nota', route: 'POST /api/notes', groups: ['fiscal'], area: 'fiscal', risk: 'alto', since: 1 },
 ];
 const apps: FastifyInstance[] = [];
 afterEach(async () => { await Promise.all(apps.splice(0).map((app) => app.close())); });
@@ -89,6 +98,7 @@ async function setup(options: { routes?: DelegatedRoute[]; extra?: (app: Fastify
       forRequest: async (request: FastifyRequest) => request.delegated?.access ?? people[request.actor!.id]!.access,
     },
     workspaceModuleAccess: { assertEnabled: async (_scope: unknown, id: string) => { if (modules.off.has(id)) throw new WorkspaceModuleAccessError('WORKSPACE_MODULE_NOT_INSTALLED', 'desligado', 409); } },
+    getFunctionCatalog: () => ({ cards: CARDS }),
   })) app.decorate(name as never, value as never);
   await registerSecurityPlugins(app, config);
   await registerAuthPlugin(app, config);
@@ -100,6 +110,9 @@ async function setup(options: { routes?: DelegatedRoute[]; extra?: (app: Fastify
     clientMetadata: { resolve: async (clientId) => ({ clientId, name: '<b>Assistente</b> SINTETICO', redirectUris: [REDIRECT, 'http://127.0.0.1/retorno'], refreshAllowed: true }) },
   });
   await registerOAuthClientRoutes(app, { list: async (scope) => repository.state.clients.filter((client) => client.tenantId === scope.tenantId && client.companyId === scope.companyId) });
+  const viewers: ConnectionViewer[] = [];
+  const seen = async (viewer: ConnectionViewer) => { viewers.push(viewer); return {} as never; };
+  await registerConnectionPermissionRoutes(app, { service: { view: seen, change: seen, pause: seen, resume: seen, companySettings: seen, changeCompanySettings: seen } });
   const reply = async (request: FastifyRequest) => successResponse({ kind: request.authKind, actor: request.actor?.id }, request.id);
   if (!options.extra) {
     app.get('/prova/titulos', { config: { authentication: 'custom', delegated: { resource: 'api', scope: 'receivables:read', action: 'view' } } }, async (request) => { await requireAccess(request, { resource: 'finance_receivables', action: 'view' }); return reply(request); });
@@ -135,7 +148,7 @@ async function setup(options: { routes?: DelegatedRoute[]; extra?: (app: Fastify
   const call = (url: string, token: string, over: { method?: 'GET' | 'POST'; payload?: object; headers?: Record<string, string>; query?: Record<string, string> } = {}) => app.inject({
     method: over.method ?? 'GET', url, ...(over.query ? { query: over.query } : {}), ...(over.payload ? { payload: over.payload } : {}), headers: { authorization: `Bearer ${token}`, ...over.headers },
   });
-  return { app, logs, clock, people, modules, repository, jwt, params, view, decide, consent, form, tokens, call };
+  return { app, logs, clock, people, modules, repository, viewers, jwt, params, view, decide, consent, form, tokens, call };
 }
 type Context = Awaited<ReturnType<typeof setup>>;
 
@@ -322,6 +335,22 @@ describe('F7-B3: troca, renovação e revogação', () => {
     expect((await form('/oauth/revoke', { client_id: CIMD, token: 'desconhecido' })).statusCode).toBe(200);
   });
 
+  it('R-F7-60: suspensa → 503 temporarily_unavailable na troca e na renovação, sem Retry-After; ao voltar, o mesmo refresh token renova', async () => {
+    const { form, tokens, consent, repository } = await setup();
+    const { refresh_token: refresh } = await tokens();
+    const code = new URL((await consent()).json().data.redirectTo).searchParams.get('code')!;
+    const renew = () => form('/oauth/token', { grant_type: 'refresh_token', client_id: CIMD, refresh_token: refresh });
+    repository.situation = () => ({ company: 'suspended', account: 'active' });
+    // O SDK do MCP só apaga a autorização com invalid_grant, invalid_client ou unauthorized_client.
+    for (const answer of [await renew(), await form('/oauth/token', { grant_type: 'authorization_code', client_id: CIMD, code, code_verifier: VERIFIER, redirect_uri: REDIRECT, resource: API })]) {
+      expect([answer.statusCode, answer.json().error]).toEqual([503, 'temporarily_unavailable']);
+      expect(answer.headers['retry-after']).toBeUndefined();
+      expect(answer.headers['cache-control']).toBe('no-store');
+    }
+    repository.situation = () => ({ company: 'active', account: 'active' });
+    expect((await renew()).statusCode).toBe(200);
+  });
+
   it('erros no formato do OAuth: tipo, parâmetro repetido, JSON, código inválido, segredo por dois caminhos', async () => {
     const { app, form } = await setup();
     const error = async (work: Promise<{ statusCode: number; json(): { error: string } }>) => { const answer = await work; return [answer.statusCode, answer.json().error]; };
@@ -505,6 +534,95 @@ describe('F7-B3: aplicativos conectados e cadastrados', () => {
     expect((await app.inject({ method: 'DELETE', url: `/api/oauth/clients/${client.id}`, headers: { authorization: `Bearer ${await jwt('beto')}` } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'DELETE', url: `/api/oauth/clients/${client.id}`, headers })).statusCode).toBe(200);
     expect((await call('/prova/titulos', token)).statusCode).toBe(401);
+  });
+});
+
+describe('F7-K2: o que a conexão pode nasce na autorização', () => {
+  const allow = async (context: Context, over: Record<string, string>, scopes: string[], connection?: object) => {
+    const query = context.params(over);
+    const { requestHash, formToken } = (await context.view('ana', query)).json().data;
+    return context.decide('ana', { params: query, requestHash, formToken, companyId: 'empresa-a', decision: 'permitir', scopes, ...(connection ? { connection } : {}) });
+  };
+  const MCP_GROUPS = { resource: MCP, scope: 'grupo:consultar grupo:fiscal' };
+
+  it('a tela mostra as três escolhas, o que o perfil não alcança apagado com motivo, os limites e o texto da verdade', async () => {
+    const { view, params } = await setup();
+    const { data } = (await view('ana', params(MCP_GROUPS))).json();
+    expect(data.permissions).toEqual([]);
+    expect(data.connection).toMatchObject({
+      defaultChoice: 'consultar', requestedGroups: ['consultar', 'fiscal'], catalogVersion: 1, limits: { perActionCents: 500_000, perDayCents: 2_000_000 },
+      choices: [{ choice: 'consultar', allowed: ['consultar.cadastros', 'consultar.financeiro'] }, { choice: 'dia_a_dia', allowed: ['cadastrar.cadastros', 'consultar.cadastros', 'consultar.financeiro'] }, { choice: 'tudo' }],
+    });
+    expect(data.connection.groups.find((item: { group: string }) => item.group === 'fiscal')).toMatchObject({ available: false, reason: expect.stringContaining('perfil') });
+    expect(data.connection.truth).toContain('não tem como saber se foi você ou a IA');
+    expect(data.limits.join(' ')).not.toContain('não aprova');
+    expect((await view()).json().data.connection).toBeNull();
+  });
+
+  it('sem escolher, nasce só consultar, mesmo que o aplicativo tenha pedido mais; a trilha e a conexão vão juntas', async () => {
+    const context = await setup();
+    expect((await allow(context, MCP_GROUPS, [])).statusCode).toBe(200);
+    expect(context.repository.state.grants[0]!.scopes).toEqual(['grupo:consultar']);
+    expect(context.repository.connections).toMatchObject([{ id: context.repository.state.grants[0]!.id, kind: 'aplicativo', ownerId: 'ana', allowed: ['consultar.cadastros', 'consultar.financeiro'], catalogVersion: 1 }]);
+  });
+
+  it('dia a dia e marcadas uma a uma valem até onde o perfil vai; acima dele, inexistente ou grupo na lista de permissões → recusado', async () => {
+    const context = await setup();
+    await allow(context, MCP_GROUPS, [], { choice: 'dia_a_dia' });
+    await allow(context, MCP_GROUPS, [], { allowed: ['cadastrar.cadastros'] });
+    expect(context.repository.state.grants.map((grant) => grant.scopes)).toEqual([['grupo:cadastrar', 'grupo:consultar'], ['grupo:cadastrar']]);
+    for (const [scopes, connection] of [[[], { allowed: ['fiscal.fiscal'] }], [[], { allowed: ['cadastrar.vendas'] }], [[], { allowed: [] }], [['grupo:fiscal'], { choice: 'tudo' }]] as const) {
+      expect((await allow(context, MCP_GROUPS, [...scopes], connection)).json().code).toBe('OAUTH_CONSENT_SCOPES_INVALID');
+    }
+    expect((await allow(context, MCP_GROUPS, [], { choice: 'tudo', allowed: ['cadastrar.cadastros'] })).statusCode).toBe(400);
+    expect(context.repository.state.grants).toHaveLength(2);
+  });
+
+  it('aplicativo que só pediu os nomes antigos não ganha o catálogo', async () => {
+    const context = await setup();
+    expect((await allow(context, {}, ['receivables:read'], { choice: 'tudo' })).json().code).toBe('OAUTH_CONSENT_SCOPES_INVALID');
+    expect((await allow(context, {}, ['receivables:read'])).statusCode).toBe(200);
+    expect(context.repository.state.grants[0]!.scopes).toEqual(['receivables:read']);
+    expect(context.repository.connections[0]!.allowed).toEqual([]);
+  });
+
+  it('pausada: nem lê, com 403 (o aplicativo guarda o token); retomada, o mesmo token volta', async () => {
+    const { tokens, call, repository, logs } = await setup();
+    const { access_token: token } = await tokens();
+    const { id } = repository.state.grants[0]!;
+    repository.paused.add(id);
+    const answer = await call('/prova/titulos', token);
+    expect([answer.statusCode, answer.json().code]).toEqual([403, 'OAUTH_CONNECTION_PAUSED']);
+    expect(logs.join('')).not.toContain('delegated_access_unavailable');
+    repository.paused.clear();
+    expect((await call('/prova/titulos', token)).statusCode).toBe(200);
+    repository.connectionPaused = async () => { throw new Error('banco fora SINTETICO'); };
+    expect((await call('/prova/titulos', token)).statusCode).toBe(503);
+  });
+
+  it('token nenhum muda limite, grupo, pausa nem a empresa: 401 antes do corpo', async () => {
+    const { tokens, app, viewers } = await setup();
+    const { access_token: token } = await tokens();
+    const id = '11111111-1111-4111-8111-111111111111';
+    for (const [method, url] of [['GET', `/api/connections/${id}/permissions`], ['PUT', `/api/connections/${id}/permissions`], ['POST', `/api/connections/${id}/pause`], ['POST', `/api/connections/${id}/resume`],
+      ['GET', '/api/connections/settings'], ['PUT', '/api/connections/settings']] as const) {
+      for (const authorization of [`Bearer ${token}`, `Bearer dz23_live_${'a'.repeat(43)}`]) expect((await app.inject({ method, url, headers: { authorization }, ...(method === 'PUT' ? { payload: {} } : {}) })).statusCode, `${method} ${url}`).toBe(401);
+    }
+    expect(viewers).toEqual([]);
+  });
+
+  it('a rota diz quem administra e se a entrada é recente; empresa só para quem administra', async () => {
+    const { call, jwt, people, viewers, app } = await setup();
+    const url = '/api/connections/11111111-1111-4111-8111-111111111111/permissions';
+    await call(url, await jwt('ana'));
+    people.beto!.sessionAgeMs = 15 * 60_000 + 1_000;
+    await call(url, await jwt('beto'));
+    expect(viewers.map(({ userId, admin, recentSession }) => ({ userId, admin, recentSession }))).toEqual([{ userId: 'ana', admin: true, recentSession: true }, { userId: 'beto', admin: false, recentSession: false }]);
+    expect((await call('/api/connections/settings', await jwt('beto'))).statusCode).toBe(403);
+    expect((await call('/api/connections/nao-e-uuid/permissions', await jwt('ana'))).statusCode).toBe(404);
+    const put = async (payload: object) => (await app.inject({ method: 'PUT', url, headers: { authorization: `Bearer ${await jwt('ana')}` }, payload })).statusCode;
+    for (const payload of [{}, { choice: 'dono' }, { limits: { perDayCents: 10.5 } }, { limits: { perDayCents: -1 } }, { allowed: [], choice: 'tudo' }, { paused: false }]) expect(await put(payload), JSON.stringify(payload)).toBe(400);
+    expect(await put({ choice: 'tudo' })).toBe(200);
   });
 });
 

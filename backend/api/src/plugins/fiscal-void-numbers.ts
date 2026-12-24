@@ -18,6 +18,7 @@ import { notConnectedFiscalProviders } from '../fiscal/issuance/index.js';
 import { DOCUMENT_KINDS } from '../fiscal/providers/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -211,7 +212,7 @@ export async function registerFiscalVoidNumbersRoutes(app: FastifyInstance, depe
     };
   };
 
-  app.get('/api/fiscal/v2/number-voids', { schema: schemas.list, preValidation: accessFirst('workspace:data:read', 'view') }, async (request) => {
+  app.get('/api/fiscal/v2/number-voids', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('workspace:data:read', 'view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const result = await service.list(await contextOf(request, session, 'view'), {
@@ -224,14 +225,14 @@ export async function registerFiscalVoidNumbersRoutes(app: FastifyInstance, depe
     return successResponse(result, request.id);
   });
 
-  app.get('/api/fiscal/v2/number-voids/availability', { schema: schemas.availability, preValidation: accessFirst('workspace:data:read', 'view') }, async (request) => {
+  app.get('/api/fiscal/v2/number-voids/availability', { schema: { ...schemas.availability, ...documentQuery(availabilityQuery) }, preValidation: accessFirst('workspace:data:read', 'view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = availabilityQuery.parse(request.query ?? {});
     const availability = await service.availability(await contextOf(request, session, 'view'), { establishmentId: query.establishmentId, type: query.type as (typeof DOCUMENT_KINDS)[number] });
     return successResponse({ availability, model: FISCAL_MODEL_INFO[query.type as (typeof DOCUMENT_KINDS)[number]].label }, request.id);
   });
 
-  app.get('/api/fiscal/v2/number-voids/gaps', { schema: schemas.gaps, preValidation: accessFirst('workspace:data:read', 'view') }, async (request) => {
+  app.get('/api/fiscal/v2/number-voids/gaps', { schema: { ...schemas.gaps, ...documentQuery(gapsQuery) }, preValidation: accessFirst('workspace:data:read', 'view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = gapsQuery.parse(request.query ?? {});
     const gaps = await service.gaps(await contextOf(request, session, 'view'), { establishmentId: query.establishmentId, type: query.type as (typeof DOCUMENT_KINDS)[number], series: query.series });

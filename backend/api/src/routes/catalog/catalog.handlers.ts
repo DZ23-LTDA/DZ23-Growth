@@ -142,11 +142,16 @@ export async function handleGetCatalogItem(request: FastifyRequest, dependencies
   return successResponse({ item: withoutCatalogCost(item, await catalogCostVisible(request)), warnings }, request.id);
 }
 
-export async function handleCreateCatalogItem(request: FastifyRequest, reply: FastifyReply, dependencies: CatalogRouteDependencies) {
+/** Cria e devolve o item. A tela responde 201 com ele; a API v1 (F7-C2) usa o mesmo caminho. */
+export async function createCatalogItemRecord(request: FastifyRequest, dependencies: CatalogRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:write');
   const { idempotencyKey, ...body } = createCatalogItemBodySchema.parse(request.body);
   const result = await run(() => dependencies.service.create(contextOf(request, dependencies, session), body as CatalogItemInput, idempotencyKey), 'item');
-  return reply.status(201).send(successResponse({ item: withoutCatalogCost(result.item, await catalogCostVisible(request)), warnings: result.warnings }, request.id));
+  return successResponse({ item: withoutCatalogCost(result.item, await catalogCostVisible(request)), warnings: result.warnings }, request.id);
+}
+
+export async function handleCreateCatalogItem(request: FastifyRequest, reply: FastifyReply, dependencies: CatalogRouteDependencies) {
+  return reply.status(201).send(await createCatalogItemRecord(request, dependencies));
 }
 
 export async function handleUpdateCatalogItem(request: FastifyRequest, dependencies: CatalogRouteDependencies) {

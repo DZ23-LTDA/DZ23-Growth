@@ -236,7 +236,7 @@ describe('F1-FIX19 item 2: Sofia "só os seus" só age na operação que pediu (
   it('aprovar e cancelar a cobrança pedida pelo colega: 403 ACCESS_OWN_ONLY e segue pendente', async () => {
     const { service, receivable, statusOf } = await setup();
     const colleague = await receivable('vendedor-2', manager);
-    await expect(service.approve(scope, colleague.id, 'vendedor-1', 'a-1', sofiaOwnOnly)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
+    await expect(service.approve(scope, colleague.id, 'vendedor-1', 'a-1', sofiaOwnOnly, { authKind: 'sessao', previewHash: colleague.previewHash! })).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
     await expect(service.cancel(scope, colleague.id, 'vendedor-1', 'c-1', sofiaOwnOnly)).rejects.toMatchObject({ code: 'ACCESS_OWN_ONLY', statusCode: 403 });
     expect(await statusOf(colleague.id)).toBe('pending_approval');
   });
@@ -276,7 +276,7 @@ describe('F1-FIX19 item 3: cancelar com o registro ilegível ou com dono trocado
     const asked = await discount(await deal('vendedor-2'), 'vendedor-2', manager);
     records.failReads = true;
     await expect(service.cancel(scope, asked.id, 'gerente-1', 'c-1', manager)).rejects.toMatchObject({ code: 'AGENT_TOOL_ACCESS_CHECK_FAILED', statusCode: 503 });
-    await expect(service.approve(scope, asked.id, 'gerente-1', 'a-1', manager)).rejects.toMatchObject({ code: 'AGENT_TOOL_ACCESS_CHECK_FAILED', statusCode: 503 });
+    await expect(service.approve(scope, asked.id, 'gerente-1', 'a-1', manager, { authKind: 'sessao', previewHash: asked.previewHash! })).rejects.toMatchObject({ code: 'AGENT_TOOL_ACCESS_CHECK_FAILED', statusCode: 503 });
     expect(await statusOf(asked.id)).toBe('pending_approval');
   });
 
@@ -362,7 +362,7 @@ describe('F1-FIX19: pelas rotas', () => {
     const cancelled = await sendAs(app, 'vendedor-1', { method: 'POST', url: `/api/agent-tool-operations/${own.id}/cancel` });
     expect(cancelled.statusCode, cancelled.body).toBe(200);
     expect(cancelled.json().data.status).toBe('cancelled');
-    const approved = await sendAs(app, 'admin-1', { method: 'POST', url: `/api/agent-tool-operations/${colleague.id}/approve` });
+    const approved = await sendAs(app, 'admin-1', { method: 'POST', url: `/api/agent-tool-operations/${colleague.id}/approve`, payload: { previewHash: colleague.previewHash } });
     expect(approved.statusCode, approved.body).toBe(200);
     expect(approved.json().data.status).toBe('completed');
   });

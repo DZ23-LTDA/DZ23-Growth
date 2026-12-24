@@ -24,6 +24,7 @@ import { salesListScope } from '../sales/sales-access.js';
 import { DrizzleSalesRepository } from '../sales/sales.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -89,14 +90,14 @@ export async function registerSalesReportsRoutes(app: FastifyInstance, dependenc
     ?? (hasListForParty(dependencies.receivables) ? dependencies.receivables : createLedgerReceivablesAdapter(app.database));
   const routeDependencies: RouteDependencies = { reports, summaries, parties, today, partyReceivables };
 
-  app.get('/api/sales/reports/summary', { schema: salesReportRouteSchema, preValidation: salesAccessFirst('view') },
+  app.get('/api/sales/reports/summary', { schema: { ...salesReportRouteSchema, ...documentQuery(salesReportQuerySchema) }, preValidation: salesAccessFirst('view') },
     async (request) => handleSalesReport(request, routeDependencies));
-  app.get('/api/sales/reports/summary.csv', { schema: salesReportCsvRouteSchema, preValidation: salesAccessFirst('view') },
+  app.get('/api/sales/reports/summary.csv', { schema: { ...salesReportCsvRouteSchema, ...documentQuery(salesReportQuerySchema) }, preValidation: salesAccessFirst('view') },
     async (request, reply) => handleSalesReportCsv(request, reply, routeDependencies));
-  app.get('/api/parties/:id/summary', { schema: partySummaryRouteSchema, preValidation: partiesAccessFirst('view') },
+  app.get('/api/parties/:id/summary', { schema: { ...partySummaryRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(partyIdParamsSchema) }, preValidation: partiesAccessFirst('view') },
     async (request) => handlePartySummary(request, routeDependencies));
   // F2-FIX7: fragmento próprio `f2-recebiveis-pessoa`.
-  app.get('/api/parties/:id/receivables', { schema: partyReceivablesRouteSchema, preValidation: partiesAccessFirst('view') },
+  app.get('/api/parties/:id/receivables', { schema: { ...partyReceivablesRouteSchema, ...documentQuery(partyReceivablesQuerySchema), ...documentParams(partyIdParamsSchema) }, preValidation: partiesAccessFirst('view') },
     async (request) => handlePartyReceivables(request, routeDependencies));
 }
 

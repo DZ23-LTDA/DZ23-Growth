@@ -25,6 +25,7 @@ import {
 } from '../payments/webhooks/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { EffectiveAccess } from '../access-control/access.types.js';
@@ -354,7 +355,7 @@ export async function registerPaymentWebhookRoutes(app: FastifyInstance, depende
 
   const writeConfig = { rateLimit: { max: 60, timeWindow: '1 minute' } };
 
-  app.get('/api/finance/unapplied-payments', { schema: schemas.list, preValidation: accessFirst('finance_receivables', 'approve', 'workspace:data:read') }, async (request) => {
+  app.get('/api/finance/unapplied-payments', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('finance_receivables', 'approve', 'workspace:data:read') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     const query = listQuery.parse(request.query ?? {});
     const service = serviceFor(request);

@@ -24,6 +24,7 @@ import {
 import { parseMultipart } from '../routes/imports/multipart.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery, documentParams } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AccessTarget } from '../access-control/access-policy.js';
@@ -234,7 +235,7 @@ export async function registerImportsRoutes(app: FastifyInstance, dependencies: 
       return reply.status(201).send(successResponse(preview, request.id));
     });
 
-    scoped.get('/api/imports/templates/:file', { schema: importTemplateRouteSchema, preValidation: importsAccessFirst('view') }, async (request, reply) => {
+    scoped.get('/api/imports/templates/:file', { schema: { ...importTemplateRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(templateParamsSchema) }, preValidation: importsAccessFirst('view') }, async (request, reply) => {
       sessionScope(request, 'workspace:data:read');
       companyQuerySchema.parse(queryObject(request));
       const { file } = templateParamsSchema.parse(request.params);
@@ -243,14 +244,14 @@ export async function registerImportsRoutes(app: FastifyInstance, dependencies: 
       return sendCsv(reply, `modelo-dz23-${target}.csv`, templateCsv(target));
     });
 
-    scoped.get('/api/imports/:id', { schema: getImportRouteSchema, preValidation: importsAccessFirst('view') }, async (request) => {
+    scoped.get('/api/imports/:id', { schema: { ...getImportRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(batchParamsSchema) }, preValidation: importsAccessFirst('view') }, async (request) => {
       const scope = sessionScope(request, 'workspace:data:read');
       companyQuerySchema.parse(queryObject(request));
       const { batch } = await batchFor(request, routeDependencies, scope, 'view');
       return successResponse(batchView(batch), request.id);
     });
 
-    scoped.get('/api/imports/:id/rows', { schema: listImportRowsRouteSchema, preValidation: importsAccessFirst('view') }, async (request) => {
+    scoped.get('/api/imports/:id/rows', { schema: { ...listImportRowsRouteSchema, ...documentQuery(rowsQuerySchema), ...documentParams(batchParamsSchema) }, preValidation: importsAccessFirst('view') }, async (request) => {
       const scope = sessionScope(request, 'workspace:data:read');
       const query = rowsQuerySchema.parse(queryObject(request));
       const { batch } = await batchFor(request, routeDependencies, scope, 'view');
@@ -265,7 +266,7 @@ export async function registerImportsRoutes(app: FastifyInstance, dependencies: 
       }, request.id);
     });
 
-    scoped.get('/api/imports/:id/errors.csv', { schema: importErrorsCsvRouteSchema, preValidation: importsAccessFirst('view') }, async (request, reply) => {
+    scoped.get('/api/imports/:id/errors.csv', { schema: { ...importErrorsCsvRouteSchema, ...documentQuery(companyQuerySchema), ...documentParams(batchParamsSchema) }, preValidation: importsAccessFirst('view') }, async (request, reply) => {
       const scope = sessionScope(request, 'workspace:data:read');
       companyQuerySchema.parse(queryObject(request));
       const { batch } = await batchFor(request, routeDependencies, scope, 'view');

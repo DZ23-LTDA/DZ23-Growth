@@ -8,6 +8,7 @@ import { CompanyTaxRulesService, postgresCompanyTaxRulesBackend } from '../fisca
 import { userDisplayNameResolver } from '../routes/audit-trail/audit-trail.handlers.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
@@ -109,7 +110,7 @@ export async function registerFiscalRulesRoutes(app: FastifyInstance, dependenci
     return rules.map((rule) => ({ ...rule, validatedByName: rule.source.validatedBy ? nameOf({ actorId: rule.source.validatedBy }) : null }));
   };
 
-  app.get('/api/fiscal/v2/tax-rules', { schema: schemas.list, preValidation: accessFirst('view') }, async (request) => {
+  app.get('/api/fiscal/v2/tax-rules', { schema: { ...schemas.list, ...documentQuery(listQuery) }, preValidation: accessFirst('view') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:read');
     listQuery.parse(request.query ?? {});
     const list = await service.list(session.scope);

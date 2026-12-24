@@ -8,6 +8,7 @@ import {
   handleListAccessProfiles,
   handleUpdateAccessProfile,
 } from '../routes/access-profiles/access-profiles.handlers.js';
+import { semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { AccessRepository } from '../access-control/access.repository.js';
@@ -54,7 +55,7 @@ export async function registerAccessProfileRoutes(
   const security = [{ bearerAuth: [] }];
 
   app.get('/api/access/profiles', {
-    schema: { tags: ['Access'], summary: 'Lista os perfis de acesso da empresa (exige users.edit)', security },
+    schema: { tags: ['Access'], summary: 'Lista os perfis de acesso da empresa (exige users.edit)', security, ...semFiltros() },
   }, async (request) => handleListAccessProfiles(request, routeDependencies));
   app.post('/api/access/profiles', {
     config: writeConfig,

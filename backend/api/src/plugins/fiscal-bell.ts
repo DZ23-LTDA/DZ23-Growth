@@ -8,6 +8,7 @@ import { SALES_WITHOUT_DOCUMENT_MAX_LIMIT, postgresSalesWithoutDocument } from '
 import { FiscalManifestationService, MANIFEST_BELL_ALERTS_LIMIT, notConnectedManifestSender, postgresFiscalManifestationBackend } from '../fiscal/received/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { documentQuery } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -141,7 +142,7 @@ export async function registerFiscalBellRoutes(app: FastifyInstance, dependencie
     logger: { error: (payload, message) => app.log.error(payload, message), warn: (payload, message) => app.log.warn(payload, message) },
   });
 
-  app.get('/api/fiscal/v2/alerts/sales-without-document', { schema: schemas.salesWithoutDocument, preValidation: viewFirst('fiscal') }, async (request) => {
+  app.get('/api/fiscal/v2/alerts/sales-without-document', { schema: { ...schemas.salesWithoutDocument, ...documentQuery(salesQuery) }, preValidation: viewFirst('fiscal') }, async (request) => {
     const session = sessionOf(request);
     const query = salesQuery.parse(request.query ?? {});
     const owner = (await ownOnly(request)) ? session.actorId : undefined;
@@ -150,7 +151,7 @@ export async function registerFiscalBellRoutes(app: FastifyInstance, dependencie
     }), request.id);
   });
 
-  app.get('/api/fiscal/v2/received/alerts', { schema: schemas.receivedAlerts, preValidation: viewFirst('fiscal_received') }, async (request) => {
+  app.get('/api/fiscal/v2/received/alerts', { schema: { ...schemas.receivedAlerts, ...documentQuery(alertsQuery) }, preValidation: viewFirst('fiscal_received') }, async (request) => {
     const session = sessionOf(request);
     const query = alertsQuery.parse(request.query ?? {});
     return successResponse(await manifestation.bellAlerts(session.scope, { limit: query.limit ?? MANIFEST_BELL_ALERTS_LIMIT.default }), request.id);

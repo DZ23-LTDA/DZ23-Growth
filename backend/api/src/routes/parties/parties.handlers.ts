@@ -170,7 +170,8 @@ export async function handleFindPartyByDocument(request: FastifyRequest, depende
   return successResponse({ id: found.id, name: found.name, roles: found.roles }, request.id);
 }
 
-export async function handleCreateParty(request: FastifyRequest, reply: FastifyReply, dependencies: PartiesRouteDependencies) {
+/** Cria e devolve o cadastro. A tela responde 201 com ele; a API v1 (F7-C2) usa o mesmo caminho. */
+export async function createPartyRecord(request: FastifyRequest, dependencies: PartiesRouteDependencies) {
   const scope = sessionScope(request, 'workspace:data:write');
   const actorId = actorIdOf(request);
   companyQuerySchema.parse(queryObject(request));
@@ -179,7 +180,11 @@ export async function handleCreateParty(request: FastifyRequest, reply: FastifyR
   const access = await effectiveAccess(request);
   enforce(decidePartyCreate(actorId, access, roles));
   const { party } = await dependencies.service.create(writeContext(request, dependencies, scope, actorId, access), idempotencyKey, exact({ ...command, roles }));
-  return reply.status(201).send(successResponse(present(actorId, access, party), request.id));
+  return successResponse(present(actorId, access, party), request.id);
+}
+
+export async function handleCreateParty(request: FastifyRequest, reply: FastifyReply, dependencies: PartiesRouteDependencies) {
+  return reply.status(201).send(await createPartyRecord(request, dependencies));
 }
 
 export async function handleUpdateParty(request: FastifyRequest, dependencies: PartiesRouteDependencies) {

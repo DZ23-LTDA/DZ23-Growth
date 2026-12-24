@@ -205,7 +205,8 @@ function defaultWorkerUrl(): URL {
  * terminado (mata até um laço sem fim dentro do pdf.js) e a resposta é STATEMENT_PDF_TIMEOUT. A memória do worker tem
  * teto (`resourceLimits`): estourou → STATEMENT_PDF_TOO_HEAVY. O event loop da API nunca roda o pdf.js.
  */
-async function readPdfRows(content: Buffer, options: PdfExtractOptions): Promise<{ pageCount: number; rows: PdfTextRow[] }> {
+// F7-C4: exportada para a leitura de documento da Sofia usar o mesmo processo separado.
+export async function readPdfRows(content: Buffer, options: PdfExtractOptions): Promise<{ pageCount: number; rows: PdfTextRow[] }> {
   const release = await (options.pool ?? DEFAULT_PDF_WORKER_POOL).acquire();
   try {
     return await readPdfRowsInWorker(content, options);

@@ -29,7 +29,7 @@ import { marketplaceRuntimeFromConfig } from '../marketplaces/orders/order-sync.
 import { ORDER_STATES } from '../marketplaces/orders/orders.repository.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
-import { documentBody } from './openapi-request-body.js';
+import { documentBody, documentQuery, documentParams, semFiltros } from './openapi-request-body.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
@@ -94,13 +94,13 @@ export async function registerMarketplaceOrderRoutes(app: FastifyInstance, depen
   const services = dependencies.services ?? (() => (runtime ??= marketplaceRuntimeFromConfig(app.database, app.config, auditSinkOf(app))));
   const id = (request: FastifyRequest) => idParams.parse(request.params).id;
 
-  app.get('/api/marketplaces/orders', { preValidation: guard('sales', 'view'), schema: docs('Pedidos das lojas', 'Filtros: state, storeId, cursor e limit (até 100). Sem dado pessoal do comprador.') }, async (request) => {
+  app.get('/api/marketplaces/orders', { preValidation: guard('sales', 'view'), schema: { ...docs('Pedidos das lojas', 'Filtros: state, storeId, cursor e limit (até 100). Sem dado pessoal do comprador.'), ...documentQuery(listQuery) } }, async (request) => {
     const { state, storeId, cursor, limit } = listQuery.parse(request.query ?? {});
     const page = await services().intake.list(sessionOf(request, 'view').scope, { limit, ...(state ? { state } : {}), ...(storeId ? { storeId } : {}), ...(cursor ? { cursor } : {}) });
     return successResponse({ items: page.items.map(orderView), nextCursor: page.nextCursor }, request.id);
   });
 
-  app.get('/api/marketplaces/orders/:id', { preValidation: guard('sales', 'view'), schema: docs('Pedido da loja', 'Itens, valores e a história do pedido.') }, async (request) => {
+  app.get('/api/marketplaces/orders/:id', { preValidation: guard('sales', 'view'), schema: { ...docs('Pedido da loja', 'Itens, valores e a história do pedido.'), ...documentParams(idParams) } }, async (request) => {
     const found = await services().intake.detail(sessionOf(request, 'view').scope, id(request));
     if (!found) throw new MarketplaceOrderError('MARKETPLACE_ORDER_NOT_FOUND');
     return successResponse({ order: { ...orderView(found.order), snapshot: found.order.snapshot, informedPayers: found.order.informedPayers }, events: found.events }, request.id);
@@ -125,7 +125,7 @@ export async function registerMarketplaceOrderRoutes(app: FastifyInstance, depen
     return reply.code(202).send(successResponse({ queued: true }, request.id));
   });
 
-  app.get('/api/marketplaces/stores', { preValidation: guard('sales', 'view'), schema: docs('Lojas ligadas', 'Situação, depósito e o endereço do aviso de cada loja. Nunca devolve a credencial.') }, async (request) =>
+  app.get('/api/marketplaces/stores', { preValidation: guard('sales', 'view'), schema: { ...docs('Lojas ligadas', 'Situação, depósito e o endereço do aviso de cada loja. Nunca devolve a credencial.'), ...semFiltros() } }, async (request) =>
     successResponse({ stores: (await services().intake.stores(sessionOf(request, 'view').scope)).map(storeView) }, request.id));
 
   app.put('/api/marketplaces/stores', { preValidation: guard('settings', 'edit'), config: write, schema: docs('Configura a loja', 'Corpo { marketplace, displayName, locationId, payoutTermDays, salespersonId }. A loja precisa estar conectada em Integrações.', storeBody) }, async (request) => {
@@ -146,7 +146,7 @@ export async function registerMarketplaceOrderRoutes(app: FastifyInstance, depen
     return successResponse({ store: storeView(await services().intake.pauseStore(scope, id(request), actorId)) }, request.id);
   });
 
-  app.get('/api/marketplaces/stores/:id/items', { preValidation: guard('products', 'view'), schema: docs('Anúncios ligados', 'Anúncio e variação (ou SKU) e o produto do catálogo.') }, async (request) =>
+  app.get('/api/marketplaces/stores/:id/items', { preValidation: guard('products', 'view'), schema: { ...docs('Anúncios ligados', 'Anúncio e variação (ou SKU) e o produto do catálogo.'), ...semFiltros(), ...documentParams(idParams) } }, async (request) =>
     successResponse({ items: await services().mappings.list(sessionOf(request, 'view').scope, id(request)) }, request.id));
 
   app.put('/api/marketplaces/stores/:id/items', { preValidation: guard('products', 'edit'), config: write, schema: docs('Liga um anúncio a um produto', 'Corpo { listingId, variationId, sku, itemId, variantId }. Os pedidos parados por este item voltam à fila.', linkBody) }, async (request) => {
