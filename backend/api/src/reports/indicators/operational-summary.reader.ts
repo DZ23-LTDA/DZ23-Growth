@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { sumCents } from '../../../../shared/src/money.js';
 import { PostgresDashboardSettled } from '../../dashboard/dashboard-finance.source.js';
 import { DrizzleFinanceLedgerRepository } from '../../finance/ledger/ledger.repository.js';
-import { ledgerAccountsCondition, periodTitlesFromWhere, seesEveryTitle, titleViewsCondition } from './period-titles.sql.js';
+import { ledgerAccountsCondition, periodTitlesCountFromWhere, seesEveryTitle, titleViewsCondition } from './period-titles.sql.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { BusinessDate, Period } from '../../../../shared/src/report-period.js';
@@ -204,7 +204,7 @@ export const postgresOperationalSummaryReader: OperationalSummaryReader = Object
   },
 
   async periodTitlesCount(tx, scope, views) {
-    return safeInt(firstRow(await tx.execute(sql`SELECT pg_catalog.count(*)::text AS faturas ${periodTitlesFromWhere(scope, views)}`)).faturas);
+    return safeInt(firstRow(await tx.execute(sql`SELECT pg_catalog.count(*)::text AS faturas ${periodTitlesCountFromWhere(scope, views)}`)).faturas);
   },
 
   async firstActivityDate(tx, scope, sources, reach) {
@@ -241,9 +241,9 @@ export const postgresOperationalSummaryReader: OperationalSummaryReader = Object
   },
   async receivables(tx, scope, view) {
     const finance = { tenantId: scope.tenantId, companyId: scope.companyId };
-    const days = await new PostgresDashboardSettled().settledByDay(tx, finance, 'receber', view, { from: scope.period.from, to: scope.period.to });
-    const titles = await new DrizzleFinanceLedgerRepository().listTitles(tx, finance, { direction: 'receber', today: scope.today, page: 1, pageSize: 1 }, view);
-    return { receivedCents: sumCents(days.map((day) => day.cents)), openCents: titles.sums.openCents, overdueCents: titles.sums.overdueCents };
+    const days = await new PostgresDashboardSettled().cashByDay(tx, finance, 'receber', view, { from: scope.period.from, to: scope.period.to });
+    const sums = await new DrizzleFinanceLedgerRepository().openSums(tx, finance, { direction: 'receber', today: scope.today }, view);
+    return { receivedCents: sumCents(days.map((day) => day.cents)), ...sums };
   },
 
   async posSales(tx, scope, ownerId) {

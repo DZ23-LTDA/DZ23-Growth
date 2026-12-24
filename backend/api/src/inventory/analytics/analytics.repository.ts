@@ -70,6 +70,7 @@ export class PostgresInventoryAnalyticsRepository implements InventoryAnalyticsR
     if (locations.length === 0) return [];
     if (query.productId !== undefined && !isUuid(query.productId)) return [];
     const product = query.productId === undefined ? sql`` : sql`AND b.product_id = ${query.productId}::uuid`;
+    const movedProduct = query.productId === undefined ? sql`` : sql`AND m.product_id = ${query.productId}::uuid`;
     const consumption = sql`(m.movement_type = ANY(${textList(CONSUMPTION_KINDS)}) OR m.movement_type = ANY(${textList(CONSUMPTION_RETURN_KINDS)})
       OR (m.movement_type = 'adjustment' AND o.movement_type = ANY(${textList(CONSUMPTION_KINDS)})))`;
     const result = await tx.execute(sql`
@@ -83,31 +84,49 @@ export class PostgresInventoryAnalyticsRepository implements InventoryAnalyticsR
          GROUP BY b.product_id
          ORDER BY b.product_id
          LIMIT ${query.limit}
+      ), agg AS (
+        -- F6-FIX-PERF: a movimentação do recorte é lida de uma vez e somada por produto (antes, uma busca por produto). O movimento
+        -- desfeito (o) só importa no ajuste, para saber se ele estorna um consumo.
+        SELECT m.product_id,
+               SUM(CASE WHEN m.created_at < ${query.toInstantExclusive}::timestamptz AND ${consumption} THEN -m.quantity ELSE 0 END) AS consumed_qty,
+               SUM(CASE WHEN m.created_at < ${query.toInstantExclusive}::timestamptz AND ${consumption} THEN -m.value_cents ELSE 0 END) AS consumed_value,
+               SUM(m.quantity) AS qty_since_from,
+               SUM(CASE WHEN m.created_at >= ${query.toInstantExclusive}::timestamptz THEN m.quantity ELSE 0 END) AS qty_since_to,
+               SUM(m.value_cents) AS value_since_from,
+               SUM(CASE WHEN m.created_at >= ${query.toInstantExclusive}::timestamptz THEN m.value_cents ELSE 0 END) AS value_since_to
+          FROM public.inventory_stock_movements AS m
+          LEFT JOIN public.inventory_stock_movements AS o
+            ON m.movement_type = 'adjustment' AND o.tenant_id = m.tenant_id AND o.company_id = m.company_id AND o.id = m.reverses_movement_id
+         WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} ${movedProduct}
+           AND m.created_at >= ${query.fromInstant}::timestamptz AND m.location_id = ANY(${uuidList(locations)})
+         GROUP BY m.product_id
+      ), totals AS (
+        -- Saldo e movimento se encontram por soma, não por junção: o tempo cresce com a quantidade de produtos, seja qual for a estimativa.
+        SELECT u.product_id, SUM(u.on_hand) AS on_hand, SUM(u.reserved) AS reserved, SUM(u.blocked) AS blocked, SUM(u.expired_free) AS expired_free,
+               SUM(u.consumed_qty) AS consumed_qty, SUM(u.consumed_value) AS consumed_value, SUM(u.qty_since_from) AS qty_since_from,
+               SUM(u.qty_since_to) AS qty_since_to, SUM(u.value_since_from) AS value_since_from, SUM(u.value_since_to) AS value_since_to
+          FROM (
+            SELECT product_id, TRUE AS in_scope, on_hand, reserved, blocked, expired_free,
+                   0 AS consumed_qty, 0 AS consumed_value, 0 AS qty_since_from, 0 AS qty_since_to, 0 AS value_since_from, 0 AS value_since_to
+              FROM scoped
+            UNION ALL
+            SELECT product_id, FALSE, 0, 0, 0, 0, consumed_qty, consumed_value, qty_since_from, qty_since_to, value_since_from, value_since_to
+              FROM agg
+          ) AS u
+         GROUP BY u.product_id
+        HAVING pg_catalog.bool_or(u.in_scope)
       )
       SELECT s.product_id::text AS product_id, COALESCE(item.name, variant_item.name, '') AS product_name,
              s.on_hand::text AS on_hand, s.reserved::text AS reserved, s.blocked::text AS blocked, s.expired_free::text AS expired_free,
              st.stock_value_cents::text AS company_value, st.cost_unknown, st.min_stock::text AS min_stock, st.max_stock::text AS max_stock,
-             COALESCE(agg.consumed_qty, 0)::text AS consumed_qty, COALESCE(agg.consumed_value, 0)::text AS consumed_value,
-             COALESCE(agg.qty_since_from, 0)::text AS qty_since_from, COALESCE(agg.qty_since_to, 0)::text AS qty_since_to,
-             COALESCE(agg.value_since_from, 0)::text AS value_since_from, COALESCE(agg.value_since_to, 0)::text AS value_since_to
-        FROM scoped AS s
+             s.consumed_qty::text AS consumed_qty, s.consumed_value::text AS consumed_value,
+             s.qty_since_from::text AS qty_since_from, s.qty_since_to::text AS qty_since_to,
+             s.value_since_from::text AS value_since_from, s.value_since_to::text AS value_since_to
+        FROM totals AS s
         JOIN public.inventory_item_stock AS st ON st.tenant_id = ${scope.tenantId} AND st.company_id = ${scope.companyId} AND st.product_id = s.product_id
         LEFT JOIN public.catalog_items AS item ON item.tenant_id = st.tenant_id AND item.company_id = st.company_id AND item.id = s.product_id
         LEFT JOIN public.catalog_item_variants AS variant ON variant.tenant_id = st.tenant_id AND variant.company_id = st.company_id AND variant.id = s.product_id
         LEFT JOIN public.catalog_items AS variant_item ON variant_item.tenant_id = variant.tenant_id AND variant_item.company_id = variant.company_id AND variant_item.id = variant.item_id
-        LEFT JOIN LATERAL (
-          SELECT SUM(CASE WHEN m.created_at < ${query.toInstantExclusive}::timestamptz AND ${consumption} THEN -m.quantity ELSE 0 END) AS consumed_qty,
-                 SUM(CASE WHEN m.created_at < ${query.toInstantExclusive}::timestamptz AND ${consumption} THEN -m.value_cents ELSE 0 END) AS consumed_value,
-                 SUM(m.quantity) AS qty_since_from,
-                 SUM(CASE WHEN m.created_at >= ${query.toInstantExclusive}::timestamptz THEN m.quantity ELSE 0 END) AS qty_since_to,
-                 SUM(m.value_cents) AS value_since_from,
-                 SUM(CASE WHEN m.created_at >= ${query.toInstantExclusive}::timestamptz THEN m.value_cents ELSE 0 END) AS value_since_to
-            FROM public.inventory_stock_movements AS m
-            LEFT JOIN public.inventory_stock_movements AS o
-              ON o.tenant_id = m.tenant_id AND o.company_id = m.company_id AND o.id = m.reverses_movement_id
-           WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.product_id = s.product_id
-             AND m.created_at >= ${query.fromInstant}::timestamptz AND m.location_id = ANY(${uuidList(locations)})
-        ) AS agg ON true
        ORDER BY s.product_id
     `);
     return rowsOf(result).map((row) => ({

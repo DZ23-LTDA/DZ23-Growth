@@ -537,6 +537,22 @@ export class DrizzleFinanceLedgerRepository implements FinanceLedgerRepository<D
     };
   }
 
+  /**
+   * F6-FIX-PERF: em aberto e vencido de `listTitles`, sem a página de títulos. Só parcela aberta ou parcial tem valor em aberto, então
+   * o banco lê só essas; as condições de quem vê são as mesmas (`titleConditions`).
+   */
+  async openSums(tx: DatabaseTransaction, scope: FinanceScope, filter: Pick<TitleFilter, 'direction' | 'today'>, visibility: TitleVisibility): Promise<{ openCents: number; overdueCents: number }> {
+    const cutoff = overdueCutoff(filter.today ?? businessToday(new Date(), await readCompanyTimeZone(tx, scope)));
+    const sums = (await tx.execute(sql`
+      SELECT COALESCE(pg_catalog.sum(i.amount_cents - i.paid_cents), 0)::text AS open,
+             COALESCE(pg_catalog.sum(i.amount_cents - i.paid_cents) FILTER (WHERE i.due_date <= ${cutoff}::date), 0)::text AS overdue
+        FROM public.fin_installments AS i
+        JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+       WHERE i.status IN ('aberta', 'parcial') AND ${titleConditions(scope, filter, visibility, cutoff)}
+    `)).rows[0] as { open: string; overdue: string };
+    return { openCents: Number(sums.open), overdueCents: Number(sums.overdue) };
+  }
+
   async listEntries(tx: DatabaseTransaction, scope: FinanceScope, filter: EntryFilter): Promise<LedgerEntryRow[]> {
     const conditions: Array<SQL | undefined> = [eq(finLedgerEntries.tenantId, scope.tenantId), eq(finLedgerEntries.companyId, scope.companyId)];
     if (filter.ids !== undefined) {

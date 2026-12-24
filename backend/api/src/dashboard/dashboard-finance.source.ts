@@ -74,8 +74,9 @@ function ownerCondition(column: SQL, view: TitleVisibility): SQL {
 }
 
 export class PostgresDashboardSettled implements DashboardSettledReader<DatabaseTransaction> {
-  async settledByDay(tx: DatabaseTransaction, scope: FinanceScope, direction: FinanceDirection, view: TitleVisibility,
-    range: { from: string; to: string }): Promise<SettledDay[]> {
+  /** Só o dinheiro por dia (razão, base caixa). F6-FIX-PERF: o resumo da empresa não usa a contagem de baixas e lê só esta parte. */
+  async cashByDay(tx: DatabaseTransaction, scope: FinanceScope, direction: FinanceDirection, view: TitleVisibility,
+    range: { from: string; to: string }): Promise<Array<{ day: string; cents: number }>> {
     const cash = (await tx.execute(sql`
       SELECT e.entry_date::text AS day, pg_catalog.sum(e.amount_cents)::text AS cents
         FROM public.fin_ledger_entries AS e
@@ -86,6 +87,12 @@ export class PostgresDashboardSettled implements DashboardSettledReader<Database
          AND ${ownerCondition(sql`COALESCE(i.owner_id, d.owner_id)`, view)} AND ${accountCondition(sql`e.bank_account_id`, view)} AND ${costCenterCondition(view)}
        GROUP BY e.entry_date
     `)).rows as Array<{ day: string; cents: string }>;
+    return cash.map((row) => ({ day: row.day, cents: safeInteger(row.cents) }));
+  }
+
+  async settledByDay(tx: DatabaseTransaction, scope: FinanceScope, direction: FinanceDirection, view: TitleVisibility,
+    range: { from: string; to: string }): Promise<SettledDay[]> {
+    const cash = await this.cashByDay(tx, scope, direction, view, range);
     const counts = (await tx.execute(sql`
       SELECT s.paid_on::text AS day, pg_catalog.count(*)::text AS settlements
         FROM public.fin_settlements AS s
@@ -98,7 +105,7 @@ export class PostgresDashboardSettled implements DashboardSettledReader<Database
          AND ${ownerCondition(sql`i.owner_id`, view)} AND ${accountCondition(sql`s.bank_account_id`, view)} AND ${costCenterCondition(view)}
        GROUP BY s.paid_on
     `)).rows as Array<{ day: string; settlements: string }>;
-    return mergeDays(cash.map((row) => ({ day: row.day, cents: safeInteger(row.cents), settlements: 0 })),
+    return mergeDays(cash.map((row) => ({ ...row, settlements: 0 })),
       counts.map((row) => ({ day: row.day, cents: 0, settlements: safeInteger(row.settlements) })));
   }
 }

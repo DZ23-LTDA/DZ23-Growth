@@ -205,40 +205,51 @@ async function received(tx: DatabaseTransaction, query: OperationalRawQuery, vie
   return int(row.cents);
 }
 
-/** A receber por vencimento: valor da parcela menos as baixas que valem. O corte de vencida (dia útil bancário) é feito aqui. */
+/**
+ * A receber por vencimento: valor da parcela menos as baixas que valem. O corte de vencida (dia útil bancário) é feito aqui.
+ * F6-FIX-PERF: as parcelas em aberto entram com o valor e as baixas DELAS entram descontando, numa soma só; antes, todas as baixas da
+ * empresa eram somadas para usar as de poucas parcelas.
+ */
 async function receivable(tx: DatabaseTransaction, query: OperationalRawQuery, view: TitleVisibility): Promise<{ open: number; overdue: number }> {
+  const owed = sql`${mine('d', query)} AND ${mine('i', query)} AND d.direction = 'receber' AND i.status IN ('aberta', 'parcial') AND ${ownedBy('i.owner_id', view.ownerId)}
+       AND ${centersSeen(view)} AND ${accountSeen(view)}`;
   const days = await rows(tx, sql`
-    SELECT i.due_date::text AS dia, SUM(i.amount_cents - COALESCE(b.pago, 0))::text AS cents
-      FROM ${TITLES}
-      LEFT JOIN (SELECT s.installment_id, SUM(CASE s.kind WHEN 'estorno' THEN -s.principal_cents ELSE s.principal_cents END) AS pago
-                   FROM public.fin_settlements AS s WHERE ${mine('s', query)} GROUP BY s.installment_id) AS b ON b.installment_id = i.id
-     WHERE ${mine('d', query)} AND d.direction = 'receber' AND i.status IN ('aberta', 'parcial') AND ${ownedBy('i.owner_id', view.ownerId)}
-       AND ${centersSeen(view)} AND ${accountSeen(view)}
-     GROUP BY i.due_date`);
+    SELECT parte.dia::text AS dia, SUM(parte.cents)::text AS cents
+      FROM (
+        SELECT i.due_date AS dia, i.amount_cents AS cents FROM ${TITLES} WHERE ${owed}
+        UNION ALL
+        SELECT i.due_date, CASE s.kind WHEN 'estorno' THEN s.principal_cents ELSE -s.principal_cents END
+          FROM ${TITLES} JOIN public.fin_settlements AS s ON s.installment_id = i.id WHERE ${mine('s', query)} AND ${owed}
+      ) AS parte
+     GROUP BY parte.dia`);
   return { open: sumOf(days, 'cents'), overdue: sumOf(days, 'cents', (row) => nextBankingDay(String(row.dia)) < query.today) };
 }
 
-/** Parcelas do período: a paga conta no dia da última baixa que vale; a não paga, no dia em que o título nasceu. */
+/**
+ * Parcelas do período: a paga conta no dia da última baixa que vale; a não paga, no dia em que o título nasceu.
+ * F6-FIX-PERF: receber e pagar numa leitura só (cada direção com o recorte dela), e só as baixas do começo do período em diante: a
+ * parcela cuja última baixa é anterior não conta mesmo. As pagas do período são uma lista montada uma vez: o tempo não depende da
+ * estimativa do banco.
+ */
 async function periodTitles(tx: DatabaseTransaction, query: OperationalRawQuery): Promise<number> {
-  let total = 0;
-  for (const direction of ['receber', 'pagar'] as const) {
+  const seen = (['receber', 'pagar'] as const).flatMap((direction) => {
     const view = query.titles[direction];
-    if (view === null) continue;
-    const row = await one(tx, sql`
-        WITH pagas AS (
-          SELECT s.installment_id, MAX(s.paid_on) AS dia FROM public.fin_settlements AS s
-            LEFT JOIN public.fin_settlements AS desfeita ON desfeita.reversal_of = s.id AND desfeita.tenant_id = s.tenant_id AND desfeita.company_id = s.company_id
-           WHERE ${mine('s', query)} AND s.kind = 'baixa' AND desfeita.id IS NULL GROUP BY s.installment_id
-        )
-        SELECT ((SELECT COUNT(*) FROM ${TITLES} JOIN pagas ON pagas.installment_id = i.id
-                  WHERE ${mine('d', query)} AND d.direction = ${direction} AND i.status = 'paga' AND pagas.dia BETWEEN ${query.from}::date AND ${query.to}::date
-                    AND ${ownedBy('i.owner_id', view.ownerId)} AND ${centersSeen(view)} AND ${accountSeen(view)})
-              + (SELECT COUNT(*) FROM ${TITLES}
-                  WHERE ${mine('d', query)} AND d.direction = ${direction} AND i.status <> 'paga' AND ${onLocalDay('d.created_at', query)}
-                    AND ${ownedBy('i.owner_id', view.ownerId)} AND ${centersSeen(view)} AND ${accountSeen(view)}))::text AS n`);
-    total += int(row.n);
-  }
-  return total;
+    return view === null ? [] : [sql`(d.direction = ${direction} AND ${ownedBy('i.owner_id', view.ownerId)} AND ${centersSeen(view)} AND ${accountSeen(view)})`];
+  });
+  if (seen.length === 0) return 0;
+  const row = await one(tx, sql`
+    WITH pagas AS (
+      SELECT s.installment_id FROM public.fin_settlements AS s
+       WHERE ${mine('s', query)} AND s.kind = 'baixa' AND s.paid_on >= ${query.from}::date
+         AND s.id NOT IN (SELECT desfeita.reversal_of FROM public.fin_settlements AS desfeita WHERE ${mine('desfeita', query)} AND desfeita.reversal_of IS NOT NULL)
+       GROUP BY s.installment_id HAVING MAX(s.paid_on) <= ${query.to}::date
+    )
+    SELECT COUNT(*)::text AS n
+      FROM ${TITLES}
+     WHERE ${mine('d', query)} AND ${mine('i', query)} AND (${sql.join(seen, sql` OR `)})
+       AND (i.status <> 'paga' OR i.id IN (SELECT pagas.installment_id FROM pagas))
+       AND (i.status = 'paga' OR ${onLocalDay('d.created_at', query)})`);
+  return int(row.n);
 }
 
 async function finance(tx: DatabaseTransaction, query: OperationalRawQuery): Promise<OperationalRawTotals> {

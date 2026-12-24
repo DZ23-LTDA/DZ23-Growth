@@ -76,3 +76,22 @@ export function periodTitlesFromWhere(scope: PeriodTitlesScope, views: TitleView
                ELSE d.created_at >= ((${scope.period.from}::date)::timestamp AT TIME ZONE ${scope.timeZone})
                 AND d.created_at < ((${scope.period.to}::date + 1)::timestamp AT TIME ZONE ${scope.timeZone}) END`;
 }
+
+/**
+ * F6-FIX-PERF: `FROM … WHERE …` das MESMAS parcelas de `periodTitlesFromWhere`, só para contar (sem o dia do pagamento, que a lista
+ * mostra). A paga entra pela lista de pagas no período, montada uma vez; assim o tempo não depende da estimativa do banco, e a paga de
+ * fora sai antes de juntar com o documento. A baixa anterior ao período não muda quem entra, então nem é lida.
+ */
+export function periodTitlesCountFromWhere(scope: PeriodTitlesScope, views: TitleViews): SQL {
+  return sql`FROM public.fin_installments AS i
+    JOIN public.fin_documents AS d ON d.tenant_id = i.tenant_id AND d.company_id = i.company_id AND d.id = i.document_id
+    WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND ${titleViewsCondition(views)}
+      AND (i.status <> 'paga' OR i.id IN (
+        SELECT s.installment_id FROM public.fin_settlements AS s
+         WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.kind = 'baixa' AND s.paid_on >= ${scope.period.from}::date
+           AND s.id NOT IN (SELECT r.reversal_of FROM public.fin_settlements AS r
+                             WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.kind = 'estorno' AND r.reversal_of IS NOT NULL)
+         GROUP BY s.installment_id HAVING pg_catalog.max(s.paid_on) <= ${scope.period.to}::date))
+      AND (i.status = 'paga' OR (d.created_at >= ((${scope.period.from}::date)::timestamp AT TIME ZONE ${scope.timeZone})
+                             AND d.created_at < ((${scope.period.to}::date + 1)::timestamp AT TIME ZONE ${scope.timeZone})))`;
+}

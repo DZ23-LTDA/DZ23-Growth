@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { InMemoryInventoryAnalyticsRepository, InventoryAnalyticsService, inMemoryInventoryAnalyticsBackend } from '../api/src/inventory/analytics/index.js';
 import { InMemoryStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
@@ -6,6 +6,7 @@ import { METRIC_CATALOG } from '../api/src/reports/catalog/index.js';
 import { INVENTORY_METRICS } from '../api/src/reports/catalog/metrics/estoque.metrics.js';
 import { validateCatalog } from '../api/src/reports/catalog/validate-catalog.js';
 import { assertLibrary, metricLookupOf, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
+import { analyticsBackendOfRun } from '../api/src/reports/library/inventory-position.reader.js';
 import { INVENTORY_REPORT_KEY, averageCostText, createInventoryReport, inventoryReport } from '../api/src/reports/library/inventory.report.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -224,6 +225,35 @@ describe('F6-C5: posição de estoque valorizada por depósito × lote', () => {
     expect(result.columns.map((column) => column.key)).toContain('curvaAbc');
   });
 
+  it('F6-FIX-PERF: a soma pesada por produto é lida UMA vez por execução (ABC, giro e reposição usam a mesma); outra execução lê de novo', async () => {
+    const analysis = { preset: 'personalizado', from: '2026-12-01', to: '2026-12-21', incluirAnalises: 'true' };
+    const spy = vi.spyOn(InMemoryInventoryAnalyticsRepository.prototype, 'productAggregates');
+    try {
+      const first = await execute(analysis);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect((await execute(analysis)).rows).toEqual(first.rows);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it('F6-FIX-PERF: a leitura guardada não atravessa empresa, período, depósito, produto nem execução', async () => {
+    const calls: string[] = [];
+    const backend = {
+      ...inMemoryInventoryAnalyticsBackend((await memoryReader()).analytics),
+      repository: { productAggregates: async (_tx: unknown, target: { companyId: string }, query: object) => { calls.push(`${target.companyId} ${JSON.stringify(query)}`); return []; } },
+    } as unknown as InventoryAnalyticsBackend<undefined>;
+    const base = { locationIds: ['d1', 'd2'], fromInstant: '2026-12-01T03:00:00.000Z', toInstantExclusive: '2026-12-22T03:00:00.000Z', today: '2026-12-21', limit: 10 };
+    const different: Array<[typeof scope, typeof base & { productId?: string }]> = [
+      [scope, base], [{ ...scope, companyId: 'outra' }, base], [{ ...scope, tenantId: 'outro' }, base], [scope, { ...base, locationIds: ['d1'] }], [scope, { ...base, productId: 'p1' }],
+      [scope, { ...base, fromInstant: '2026-11-01T03:00:00.000Z' }], [scope, { ...base, toInstantExclusive: '2026-12-21T03:00:00.000Z' }], [scope, { ...base, today: '2026-12-22' }], [scope, { ...base, limit: 11 }],
+    ];
+    const run = analyticsBackendOfRun(backend).repository;
+    for (const [target, query] of [...different, ...different]) await run.productAggregates(undefined, target, query);
+    expect(calls).toHaveLength(different.length);
+    await analyticsBackendOfRun(backend).repository.productAggregates(undefined, scope, base);
+    expect(calls).toHaveLength(different.length + 1);
+  });
   it('perfil sem inventory.view: o relatório nega no acesso (a rota responde 403 antes de ler a consulta)', () => {
     expect(inventoryReport.access('u', NO_INVENTORY).allowed).toBe(false);
     expect(inventoryReport.access('u', SELLER).allowed).toBe(true);

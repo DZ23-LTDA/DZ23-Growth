@@ -10,7 +10,7 @@ import { canViewInventoryCost } from '../../inventory/ledger/index.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { INVENTORY_METRICS } from '../catalog/metrics/estoque.metrics.js';
 import { buildReportResult, metricLookupOf, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
-import { postgresInventoryPositionReader } from './inventory-position.reader.js';
+import { analyticsBackendOfRun, postgresInventoryPositionReader } from './inventory-position.reader.js';
 
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
 import type { AbcClass, AnalyticsBaseQuery, AnalyticsContext } from '../../inventory/analytics/index.js';
@@ -206,7 +206,7 @@ export function createInventoryReport(options: InventoryReportOptions = {}): Lib
       const turnoverByProduct = new Map<string, string | null>();
       const replenishmentByProduct = new Map<string, string | null>();
       if (filters.incluirAnalises) {
-        const service = new InventoryAnalyticsService({ backend: reader.analyticsBackend(ctx.tx), now: () => new Date(ctx.generatedAt) });
+        const service = new InventoryAnalyticsService({ backend: analyticsBackendOfRun(reader.analyticsBackend(ctx.tx)), now: () => new Date(ctx.generatedAt) });
         const visibleIds = new Set(visible.map((location) => location.id));
         const analyticsContext: AnalyticsContext = {
           scope, canViewCost, hideBlindCounts: hideBlind,
