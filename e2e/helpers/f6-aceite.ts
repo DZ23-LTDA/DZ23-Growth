@@ -50,7 +50,7 @@ export async function newCompany(page: Page, spec: string, testInfo: TestInfo, u
   const project = testInfo.project.name === "chromium" ? "d" : "m";
   return control<F6Company>(page, "/empresa", { key: `${spec}-${project}-${Date.now().toString(36)}`.slice(0, 48), users: ["dono", ...users] });
 }
-export const seed = <T = Scenario,>(page: Page, company: F6Company, parte: "principal" | "contratos" | "saude" | "cega" | "devolucoes" | "conversas" | "nota2027" | "reajuste", options: { conta?: number } = {}) => control<T>(page, "/cenario", { company: company.key, parte, ...options });
+export const seed = <T = Scenario,>(page: Page, company: F6Company, parte: "principal" | "contratos" | "saude" | "cega" | "devolucoes" | "conversas" | "atendimentos" | "atendimentosNovos" | "nota2027" | "reajuste", options: { conta?: number } = {}) => control<T>(page, "/cenario", { company: company.key, parte, ...options });
 
 /** Leitura no banco com o escopo da empresa (dz23_app, RLS): a conta à mão contra a fonte. */
 export async function dbSelect<T = Record<string, unknown>>(page: Page, company: F6Company, query: string, params: unknown[] = []): Promise<T[]> {

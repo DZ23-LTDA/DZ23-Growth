@@ -138,12 +138,29 @@ test("ponto 6: na contagem cega, quem não aprova inventário não lê a quantid
   });
   await test.step("construtor: o produto em contagem sai do resultado, com aviso", async () => {
     const body = { dataset: "movimentos_estoque", dimensions: ["produto"], measures: ["quantidade_movimentada"], filters: [], sort: [], period: { preset: "mes_atual" }, comparison: "nenhuma" };
-    const answer = await api<Record<string, unknown>>(conferente.page, "POST", "/api/reports/definitions/preview", { definition: body });
+    const answer = await api<{ report: { partial: boolean; blindCount?: boolean } }>(conferente.page, "POST", "/api/reports/definitions/preview", { definition: body });
     expect(answer.status, JSON.stringify(answer.error)).toBe(200);
     const text = JSON.stringify(answer.data);
     record(info, "contagem-cega-construtor", answer.data);
     expect(text).not.toContain("Produto P SINTETICO");
     expect(text).toMatch(/contagem/iu);
+    expect(answer.data.report).toMatchObject({ partial: true, blindCount: true });
+    const approver = await api<{ report: { partial: boolean; blindCount?: boolean } }>(dono.page, "POST", "/api/reports/definitions/preview", { definition: body });
+    expect(approver.data.report.partial).toBe(false);
+    expect(approver.data.report.blindCount ?? false).toBe(false);
+    expect(JSON.stringify(approver.data)).toContain("Produto P SINTETICO");
+    const { page } = conferente;
+    await page.goto(`${REPORTS}?aba=meus-relatorios`);
+    await page.getByRole("button", { name: "Novo relatório", exact: true }).click();
+    await page.getByLabel("Nome do relatório").fill("Movimentos SINTETICO");
+    await page.getByRole("radio", { name: /^Movimentos do estoque/u }).check();
+    await page.getByRole("group", { name: /^Agrupar por/u }).getByRole("checkbox", { name: "Produto", exact: true }).check();
+    await page.getByRole("group", { name: /^Medidas/u }).getByRole("checkbox", { name: "Quantidade movimentada", exact: true }).check();
+    await page.getByRole("button", { name: "Pré-visualizar" }).click();
+    const preview = page.getByRole("region", { name: "Prévia" });
+    await expect(preview.getByText("Parte dos dados não aparece pelo seu acesso.")).toBeVisible();
+    await expect(preview).not.toContainText("Produto P SINTETICO");
+    await shot(conferente, info, "cega-construtor", true);
   });
   await test.step("nenhum relatório oferecido entrega a quantidade por outro caminho", async () => {
     const library = await api<{ items: Array<{ key: string }> }>(conferente.page, "GET", "/api/reports/library");

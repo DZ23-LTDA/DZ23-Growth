@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 
 import { toPgPoolConfig } from './pool.config.js';
+import { guardPool } from './pool-errors.js';
 
 import type { DatabasePoolConfig } from './pool.config.js';
 
@@ -20,7 +21,7 @@ export class DatabasePoolManager {
 
   getPool(): Pool {
     if (!this.pool) {
-      this.pool = new Pool(toPgPoolConfig(this.config));
+      this.pool = guardPool(new Pool(toPgPoolConfig(this.config)));
     }
 
     return this.pool;

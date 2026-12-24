@@ -7,7 +7,8 @@
 //
 // Partes: `principal` (vendas, estoque, compras, contratos sem cobrança, títulos, funil), `contratos` (contratos com cobrança),
 // `saude` (três clientes com a nota feita à mão), `cega` (contagem cega aberta no depósito principal), `devolucoes` (venda com variações,
-// caixa e notas de devolução), `conversas` (caixa de entrada real e clientes com e sem ligação certa), `nota2027` (nota de entrada com conta)
+// caixa e notas de devolução), `conversas` (caixa de entrada real e clientes com e sem ligação certa), `atendimentos` (120 conversas,
+// três páginas da lista), `atendimentosNovos` (duas conversas que chegam com a lista aberta), `nota2027` (nota de entrada com conta)
 // e `reajuste` (contrato que a rotina agendada propõe reajustar em 21/12 e cobra em 05/01).
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 
@@ -22,7 +23,7 @@ const nfeKey = (cnpj, day) => {
 const reais = (cents) => `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
 
 export async function seedScenario({ env, dist, backendRequire, company, part, options = {} }) {
-  const parts = { principal: seedMain, contratos: seedContracts, saude: seedHealth, cega: openBlindCount, devolucoes: seedReturns, conversas: seedConversations, nota2027: seedNoteWithPayable, reajuste: seedAdjustable };
+  const parts = { principal: seedMain, contratos: seedContracts, saude: seedHealth, cega: openBlindCount, devolucoes: seedReturns, conversas: seedConversations, atendimentos: seedInbox, atendimentosNovos: seedInboxArrivals, nota2027: seedNoteWithPayable, reajuste: seedAdjustable };
   if (!Object.hasOwn(parts, part)) throw Object.assign(new Error('parte do cenário desconhecida'), { status: 400 });
   const { Client } = backendRequire('pg');
   const [{ ConfigService }, { DatabaseService }] = await Promise.all([import(dist('api/src/config/config.service.js')), import(dist('api/src/database/index.js'))]);
@@ -432,6 +433,44 @@ async function seedConversations(t) {
   await talk('5511966660001', 1);
   await customer('Quieto', '(61) 98222-0001', 100);
   return { maria };
+}
+
+/** Conversa SINTETICA direto na caixa de entrada, com a última atividade em `at`. */
+async function inboxTalk({ admin, base }, queue, name, at, values = {}) {
+  const row = { tenant_id: base[0], company_id: base[1], queue_id: queue, channel: 'web_chat', customer_name: `${name} SINTETICO`, assignee_actor_id: 'dono', created_at: at, updated_at: at, ...values };
+  const keys = Object.keys(row);
+  await admin.query(`INSERT INTO public.inbox_conversations (${keys.join(', ')}) VALUES (${keys.map((_, index) => `$${index + 1}`).join(', ')})`, Object.values(row));
+}
+/** Última atividade da conversa `index` (0 = a mais recente): de três em três no MESMO instante, para o corte da página cair num empate. */
+const inboxAt = (index) => new Date(Date.parse('2026-12-20T15:00:00Z') - Math.floor(index / 3) * 3_600_000).toISOString();
+
+/**
+ * 120 conversas, 30 de cada situação: abertas com a primeira resposta vencida (30 fora do prazo); aguardando sem prazo nenhum (0);
+ * em atendimento já respondidas, metade com a solução vencida (15) e metade não; resolvidas com prazo vencido, que não conta (0).
+ */
+async function seedInbox(t) {
+  const { admin, base } = t;
+  await t.asCompany();
+  const { rows: [queue] } = await admin.query("INSERT INTO public.inbox_queues (tenant_id, company_id, name) VALUES ($1, $2, 'Fila SINTETICO') RETURNING id::text AS id", base);
+  const [past, future] = ['2026-12-19T12:00:00Z', '2027-02-01T12:00:00Z'];
+  for (let index = 0; index < 120; index += 1) {
+    const answered = { first_response_due_at: past, first_responded_at: '2026-12-18T12:00:00Z' };
+    const kind = [
+      { status: 'open', first_response_due_at: past }, { status: 'pending' },
+      { status: 'assigned', ...answered, resolution_due_at: index % 8 === 2 ? past : future }, { status: 'resolved', ...answered, resolution_due_at: past, resolved_at: past },
+    ][index % 4];
+    await inboxTalk(t, queue.id, `Conversa ${index + 1}`, inboxAt(index), kind);
+  }
+  return { fila: queue.id };
+}
+
+/** Chegam duas conversas: a mais recente de todas (cabe na página já vista) e uma entre as que ainda não foram vistas (no meio da segunda). */
+async function seedInboxArrivals(t) {
+  await t.asCompany();
+  const { rows: [queue] } = await t.admin.query('SELECT id::text AS id FROM public.inbox_queues WHERE company_id = $1', [t.base[1]]);
+  await inboxTalk(t, queue.id, 'Nova no topo', '2026-12-20T18:00:00Z');
+  await inboxTalk(t, queue.id, 'Nova no meio', new Date(Date.parse(inboxAt(75)) + 60_000).toISOString());
+  return { fila: queue.id };
 }
 
 /**

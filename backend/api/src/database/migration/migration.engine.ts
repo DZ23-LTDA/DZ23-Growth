@@ -5,6 +5,8 @@ import { performance } from 'node:perf_hooks';
 
 import { Pool } from 'pg';
 
+import { guardPool } from '../pool/pool-errors.js';
+
 import type {
   AppliedMigration,
   MigrationRunItem,
@@ -316,7 +318,7 @@ export class MigrationEngine {
       throw new Error('DATABASE_URL is required for database migrations.');
     }
 
-    const pool = new Pool({ connectionString: this.databaseUrl });
+    const pool = guardPool(new Pool({ connectionString: this.databaseUrl }));
     const connection = await pool.connect();
     const client: MigrationDatabaseClient = {
       query: async <Row = Record<string, unknown>>(sql: string, params: unknown[] = []) => {

@@ -8,7 +8,8 @@ import { ApiError } from "@/lib/http/ApiError";
 
 import type { ComparisonMode, ReportQuery } from "./api";
 import { ExportButton } from "./ExportButton";
-import { useMetricCatalog, useReportResult } from "./hooks";
+import { useForgetReads, useMetricCatalog, useReportResult, useReportsCompanyId } from "./hooks";
+import { reportsKeys } from "./keys";
 import { PeriodPicker, WHOLE_MONTH_PRESETS, isPeriodValid, type PeriodValue } from "./PeriodPicker";
 import { ReportFilters, defaultFiltersFor, requiresWholeMonths } from "./ReportFilters";
 import { ReportResultBody } from "./ReportResultBody";
@@ -52,6 +53,9 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
   // O cursor é só desta leitura: não vai para a exportação nem para a visão salva, que são da lista inteira.
   const listQuery = useMemo<ReportQuery>(() => (cursor === undefined ? reportQuery : { ...reportQuery, cursor }), [reportQuery, cursor]);
   const result = useReportResult(reportKey, listQuery, valid);
+  const companyId = useReportsCompanyId();
+  const forgetReads = useForgetReads();
+  const restartList = () => { forgetReads(reportsKeys.results(companyId, reportKey)); toFirstPage(); };
   const catalogQuery = useMetricCatalog();
   const catalog = useMemo(() => new Map((catalogQuery.data ?? []).map((metric) => [metric.key, metric] as const)), [catalogQuery.data]);
 
@@ -76,7 +80,7 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
     } else if (status === 404) {
       body = <ScreenState kind="empty" headingLevel="h2" title="Relatório indisponível" description="Ele não está disponível para o seu perfil ou o módulo dele está desligado. Volte à biblioteca e escolha outro." />;
     } else if (isStaleCursor(result.error)) {
-      body = <ScreenState kind="error" headingLevel="h2" title="A lista mudou desde a última página" description={loadErrorMessage(result.error)} action={{ label: "Voltar à primeira página", onClick: toFirstPage }} />;
+      body = <ScreenState kind="error" headingLevel="h2" title="A lista mudou desde a última página" description={loadErrorMessage(result.error)} action={{ label: "Voltar à primeira página", onClick: restartList }} />;
     } else if (status === 400 || status === 422) {
       body = <p role="alert" className="rounded-lg border border-danger/50 bg-danger/10 p-3 text-sm text-foreground">{loadErrorMessage(result.error)}</p>;
     } else {

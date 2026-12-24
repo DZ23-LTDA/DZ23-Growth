@@ -75,6 +75,13 @@ test.describe("no relógio do plano", () => {
       expect(text).toMatch(/75,00 ?%/u);
       expect(text).toMatch(/R\$ 300,00/u);
       await shot(dono, info, "indicadores-liquido");
+      // PMR só com dinheiro: a única baixa a receber do mês é o abatimento da devolução (100,00, 10 dias depois da venda), que não tem conta.
+      const settled = await dbSelect<{ cents: string; days: string; cash: boolean }>(probe, company, `SELECT s.principal_cents::text AS cents, (s.paid_on - d.competence_date)::text AS days, s.bank_account_id IS NOT NULL AS cash
+        FROM public.fin_settlements s JOIN public.fin_installments i ON i.id = s.installment_id JOIN public.fin_documents d ON d.id = i.document_id WHERE d.direction = 'receber' AND s.kind = 'baixa' AND s.paid_on BETWEEN $1 AND $2`, DEC);
+      expect(settled).toEqual([{ cents: "10000", days: "10", cash: false }]);
+      const answer = (await api<{ report: { totals: Record<string, number | null> } }>(page, "GET", "/api/reports/library/indicadores?preset=mes_atual")).data.report;
+      expect(answer.totals).toHaveProperty("pmr_dias", null);
+      expect(text).not.toMatch(/10 dias/u);
       record(info, "vendas-devolucoes", { sales, pos, notes, ledger, cost, tela: text.slice(0, 2_500) });
     });
     await closePeople([dono], info, company);

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
-  F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, REPORTS, api, closePeople, dbNumber, expectTotal, newCompany, openPerson, openReport, openRoute, plain, reaisOf, reconciles, record,
+  F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, REPORTS, api, closePeople, dbNumber, dbSelect, expectOnlyPanelNotice, expectTotal, newCompany, openPerson, openReport, openRoute, plain, reaisOf, reconciles, record,
   rowWith, runReportsWorker, seed, setServerClock, shot, totalCard,
 } from "./helpers/f6-aceite";
 
@@ -118,7 +118,7 @@ test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, pag
   await test.step("Indicadores: margem 94,68 %, inadimplência 15,00 %, PMR 31 e PMP 30 dias", async () => {
     const weighted = (direction: string) => `SELECT round(sum(s.principal_cents * (s.paid_on - d.competence_date))::numeric / sum(s.principal_cents))::text AS n
       FROM public.fin_settlements s JOIN public.fin_installments i ON i.id = s.installment_id JOIN public.fin_documents d ON d.id = i.document_id
-      WHERE d.direction = '${direction}' AND s.kind = 'baixa' AND s.paid_on BETWEEN $1 AND $2 AND s.paid_on >= d.competence_date AND NOT EXISTS (SELECT 1 FROM public.fin_settlements r WHERE r.reversal_of = s.id)`;
+      WHERE d.direction = '${direction}' AND s.kind = 'baixa' AND s.paid_on BETWEEN $1 AND $2 AND s.paid_on >= d.competence_date AND s.bank_account_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.fin_settlements r WHERE r.reversal_of = s.id)`;
     const [pmr, pmp] = [await db(weighted("receber"), DEC), await db(weighted("pagar"), DEC)];
     const due = await db("SELECT sum(i.amount_cents)::text AS n FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE d.direction = 'receber' AND i.status <> 'cancelada' AND i.due_date BETWEEN $1 AND $2", DEC);
     const late = await db("SELECT sum(i.amount_cents)::text AS n FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE d.direction = 'receber' AND i.status NOT IN ('cancelada', 'paga') AND i.due_date BETWEEN $1 AND '2026-12-20'", [DEC[0]]);
@@ -224,7 +224,8 @@ test("F6-FECHO-REQ: avançar numa lista usa a última linha vista: tarefa criada
   const advancing = answer(true);
   await page.getByRole("button", { name: "Próxima página" }).click();
   const second = await advancing;
-  await expect(page.getByText("Página 2 de 3")).toBeVisible();
+  // São 101 (três páginas de 50 pela conta), mas o servidor diz que acabou: o rodapé acompanha o botão desligado.
+  await expect(page.getByText("Página 2 de 2", { exact: true })).toBeVisible();
   // As 100 de antes, uma vez cada; a nova (a mais recente) está na primeira página, que é onde a ordem a põe. Não há terceira página.
   expect(second.page).toMatchObject({ page: 2, total: 101, nextCursor: null });
   expect(new Set([...first.rows, ...second.rows].map((row) => row.id)).size).toBe(100);
@@ -233,6 +234,115 @@ test("F6-FECHO-REQ: avançar numa lista usa a última linha vista: tarefa criada
   await page.getByRole("button", { name: "Página anterior" }).click();
   await expect(page.getByText(/^Página 1 de/u)).toBeVisible();
   await closePeople([dono], info, company);
+});
+
+type Inbox = { data: { report: { totals: Record<string, number | null>; period: { from: string; to: string }; reconciliation: Array<{ label: string; reportCents: number; sourceCents: number; differenceCents: number }>; rows: Array<{ id: string; cliente: string }>; page: { page: number; total: number; nextCursor: string | null } } } };
+/** A resposta que a tela desenhou, da primeira página (sem cursor) ou da continuação. */
+const inboxAnswer = (page: Page, cursor: boolean) => page.waitForResponse((response) => {
+  const url = new URL(response.url());
+  return url.pathname === "/api/reports/library/atendimentos" && url.searchParams.has("cursor") === cursor && response.ok();
+}).then(async (response) => ((await response.json()) as Inbox).data.report);
+
+test("Atendimentos: os quatro números batem com a fonte e a lista de três páginas não repete nem pula quando chega conversa", async ({ browser, page: probe }, info) => {
+  const company = await newCompany(probe, "f6-atend", info);
+  await seed(probe, company, "atendimentos");
+  const dono = await openPerson(browser, info, company, "dono");
+  const { page } = dono;
+  // Fora do prazo, escrito aqui: não resolvida e vencida — sem resposta vale o prazo da resposta; já respondida, o da solução.
+  const byHand = async () => {
+    const count = (where: string) => dbNumber(probe, company, `SELECT count(*)::text AS n FROM public.inbox_conversations WHERE ${where}`);
+    return {
+      operacional_conversas_total: await count("true"), operacional_conversas_pendentes: await count("status IN ('open', 'pending', 'assigned')"),
+      operacional_conversas_atrasadas: await count("status <> 'resolved' AND ((first_responded_at IS NULL AND first_response_due_at < '2026-12-21T11:00:00Z') OR (first_responded_at IS NOT NULL AND resolution_due_at < '2026-12-21T11:00:00Z'))"),
+      operacional_conversas_resolvidas: await count("status = 'resolved'"),
+    };
+  };
+  const matches = async (report: Inbox["data"]["report"], numbers: Awaited<ReturnType<typeof byHand>>) => {
+    expect(report.totals).toMatchObject(numbers);
+    // Cartão do total e linha da conferência (cada um com o seu rótulo).
+    for (const [card, line, value] of [["Total de conversas", "Total de atendimentos", numbers.operacional_conversas_total], ["Conversas pendentes", "Atendimentos pendentes", numbers.operacional_conversas_pendentes],
+      ["Conversas com SLA estourado", "SLA estourado", numbers.operacional_conversas_atrasadas], ["Conversas resolvidas", "Atendimentos resolvidos", numbers.operacional_conversas_resolvidas]] as const) {
+      await expectTotal(page, card, String(value));
+      expect(report.reconciliation, line).toContainEqual(expect.objectContaining({ label: line, reportCents: value, sourceCents: value, differenceCents: 0 }));
+    }
+    await reconciles(page);
+  };
+
+  const before = await byHand();
+  // 30 de cada situação; fora do prazo = 30 abertas + 15 em atendimento.
+  expect(before).toEqual({ operacional_conversas_total: 120, operacional_conversas_pendentes: 90, operacional_conversas_atrasadas: 45, operacional_conversas_resolvidas: 30 });
+  const known = new Set((await dbSelect<{ id: string }>(probe, company, "SELECT id::text AS id FROM public.inbox_conversations")).map((row) => row.id));
+  const opening = inboxAnswer(page, false);
+  await openReport(page, "atendimentos", "Atendimentos");
+  const first = await opening;
+  await matches(first, before);
+  await expect(page.getByText("Página 1 de 3", { exact: true })).toBeVisible();
+  await shot(dono, info, "atendimentos-conferidos", true);
+
+  await seed(probe, company, "atendimentosNovos");
+  const next = async (footer: string) => {
+    const advancing = inboxAnswer(page, true);
+    await page.getByRole("button", { name: "Próxima página" }).click();
+    const report = await advancing;
+    await expect(page.getByText(footer, { exact: true })).toBeVisible();
+    return report;
+  };
+  const second = await next("Página 2 de 3");
+  const third = await next("Página 3 de 3");
+  await expect(page.getByRole("button", { name: "Próxima página" })).toBeDisabled();
+  expect([first, second, third].map((report) => report.rows.length)).toEqual([50, 50, 21]);
+  expect(third.page).toMatchObject({ page: 3, total: 122, nextCursor: null });
+  const seen = [...first.rows, ...second.rows, ...third.rows];
+  // Nenhuma repetida; as 120 de antes, todas; a que chegou no meio aparece; a do topo cabe na página já vista e não empurra ninguém.
+  expect(new Set(seen.map((row) => row.id)).size).toBe(121);
+  expect(seen.filter((row) => known.has(row.id))).toHaveLength(120);
+  expect(second.rows.map((row) => row.cliente)).toContain("Nova no meio SINTETICO");
+  expect(seen.map((row) => row.cliente)).not.toContain("Nova no topo SINTETICO");
+  const after = await byHand();
+  expect(after).toEqual({ operacional_conversas_total: 122, operacional_conversas_pendentes: 92, operacional_conversas_atrasadas: 45, operacional_conversas_resolvidas: 30 });
+  await matches(third, after);
+  await shot(dono, info, "atendimentos-ultima-pagina");
+  // Voltar ao começo por uma abertura nova: a do topo está lá.
+  const again = inboxAnswer(page, false);
+  await openReport(page, "atendimentos", "Atendimentos");
+  expect((await again).rows[0]!.cliente).toBe("Nova no topo SINTETICO");
+  record(info, "atendimentos", { antes: before, depois: after, paginas: [first, second, third].map((report) => ({ linhas: report.rows.length, page: { ...report.page, nextCursor: report.page.nextCursor === null ? null : "(texto)" } })), conferencia: first.reconciliation });
+  await closePeople([dono], info, company);
+});
+
+test("J2-D19: lista aberta na virada do dia: a tela explica e volta à primeira página", async ({ browser, page: probe }, info) => {
+  const company = await newCompany(probe, "f6-virada", info);
+  await seed(probe, company, "atendimentos");
+  // 23:58:30 de 21/12 em Brasília; o relógio da API anda sozinho e o "mês atual" muda à meia-noite.
+  const eve = "2026-12-22T02:58:30.000Z";
+  try {
+    await setServerClock(probe, eve);
+    const started = Date.now();
+    const dono = await openPerson(browser, info, company, "dono", { now: eve });
+    const { page } = dono;
+    const opening = inboxAnswer(page, false);
+    await openReport(page, "atendimentos", "Atendimentos");
+    expect((await opening).period).toMatchObject({ from: "2026-12-01", to: "2026-12-21" });
+    await expect(page.getByText("Página 1 de 3", { exact: true })).toBeVisible();
+    await page.waitForTimeout(Math.max(0, 95_000 - (Date.now() - started)));
+    await page.getByRole("button", { name: "Próxima página" }).click();
+    await expect(page.getByRole("heading", { name: "A lista mudou desde a última página" })).toBeVisible();
+    await expectOnlyPanelNotice(page);
+    await shot(dono, info, "lista-virada-do-dia", true);
+    await page.getByRole("button", { name: "Voltar à primeira página" }).click();
+    await expect(page.getByText("Página 1 de 3", { exact: true })).toBeVisible();
+    // A primeira página é a de hoje, e dela se consegue avançar.
+    await expect.soft(page.getByTestId("relatorio-meta")).toContainText("01/12/2026 a 22/12/2026");
+    await page.getByRole("button", { name: "Próxima página" }).click();
+    await shot(dono, info, "lista-virada-do-dia-de-volta");
+    await expect(page.getByText("Página 2 de 3", { exact: true })).toBeVisible();
+    // A única tela de aviso é a que este teste provocou.
+    expect(dono.screenErrors).toEqual([expect.stringContaining("A lista mudou desde a última página")]);
+    dono.screenErrors.length = 0;
+    await closePeople([dono], info, company, [/^400 \/api\/reports\/library\/atendimentos$/u]);
+  } finally {
+    await setServerClock(probe, PLAN_NOW);
+  }
 });
 
 test("passo 1: faturado dos contratos bate com a cobrança e o título", async ({ browser, page: probe }, info) => {

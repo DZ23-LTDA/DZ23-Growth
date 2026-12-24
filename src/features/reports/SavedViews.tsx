@@ -12,10 +12,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/http/ApiError";
 
 import {
-  archiveView, builderErrorMessage, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type SavedView,
+  archiveView, builderErrorMessage, builderKeys, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type SavedView,
 } from "./api-builder";
 import { ReportResultBody } from "./ReportResultBody";
-import { useReportLibrary } from "./hooks";
+import { useForgetReads, useReportLibrary, useReportsCompanyId } from "./hooks";
 import { isStaleCursor, useListTrail } from "./useListTrail";
 import { VisibilityBadge } from "./ReportBuilder";
 import { SaveViewPanel } from "./SaveViewPanel";
@@ -26,6 +26,9 @@ function ViewRunView({ id, targetTitle, onBack, onEdit, onShare }: {
 }) {
   const { page, cursor, toFirstPage, goTo } = useListTrail();
   const run = useViewRun(id, page, cursor);
+  const companyId = useReportsCompanyId();
+  const forgetReads = useForgetReads();
+  const restartList = () => { forgetReads(builderKeys.viewRuns(companyId, id)); toFirstPage(); };
   const back = <Button type="button" variant="ghost" size="sm" className="-ml-2 h-11" onClick={onBack}><ArrowLeft aria-hidden="true" className="mr-1 h-4 w-4" />Voltar às visões</Button>;
 
   if (run.isError && !run.data) {
@@ -36,7 +39,7 @@ function ViewRunView({ id, targetTitle, onBack, onEdit, onShare }: {
         {back}
         {status === 403 ? <ScreenState kind="forbidden" headingLevel="h2" title="Sem acesso a esta visão" description={message} />
           : status === 404 ? <ScreenState kind="empty" headingLevel="h2" title="Esta visão não abre mais para você" description={`${message} Ela pode ter sido arquivada, o relatório pode estar desligado ou o seu acesso a ele mudou.`} />
-            : isStaleCursor(run.error) ? <ScreenState kind="error" headingLevel="h2" title="A lista mudou desde a última página" description={message} action={{ label: "Voltar à primeira página", onClick: toFirstPage }} />
+            : isStaleCursor(run.error) ? <ScreenState kind="error" headingLevel="h2" title="A lista mudou desde a última página" description={message} action={{ label: "Voltar à primeira página", onClick: restartList }} />
             : status === 400 || status === 422 ? <p role="alert" className="rounded-lg border border-danger/50 bg-danger/10 p-3 text-sm text-foreground">{message}</p>
               : <ScreenState kind="error" headingLevel="h2" title="Não foi possível abrir a visão" description={message} action={{ label: "Tentar de novo", onClick: () => void run.refetch() }} />}
       </div>

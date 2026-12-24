@@ -451,7 +451,9 @@ export const builderKeys = {
   definitionSends: (companyId: string, id: string) => [...reportsKeys.all(companyId), "builder", "definition-sends", id] as const,
   definitionRun: (companyId: string, id: string, page: number) => [...reportsKeys.all(companyId), "builder", "definition-run", id, page] as const,
   views: (companyId: string) => [...reportsKeys.all(companyId), "builder", "views"] as const,
-  viewRun: (companyId: string, id: string, page: number) => [...reportsKeys.all(companyId), "builder", "view-run", id, page] as const,
+  /** Todas as execuções de UMA visão (qualquer página e cursor). */
+  viewRuns: (companyId: string, id: string) => [...reportsKeys.all(companyId), "builder", "view-run", id] as const,
+  viewRun: (companyId: string, id: string, page: number) => [...builderKeys.viewRuns(companyId, id), page] as const,
 };
 
 export function useDatasets(enabled = true) {

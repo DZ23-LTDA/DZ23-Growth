@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 
 import { useSignedOut } from "@/hooks/useSignedOut";
 import { useTenant } from "@/hooks/useTenant";
@@ -16,6 +16,15 @@ import { reportsKeys } from "./keys";
 export function useReportsCompanyId(): string {
   const { tenant } = useTenant();
   return tenant?.company?.id ?? "";
+}
+
+/**
+ * J2-D19: "Voltar à primeira página" depois do cursor recusado. Só mudar de página reabriria a 1ª guardada (válida por 5 minutos), com o
+ * período e o cursor velhos; aqui as leituras daquele relatório ou visão são descartadas e a 1ª página é pedida de novo ao servidor.
+ */
+export function useForgetReads(): (queryKey: QueryKey) => void {
+  const queryClient = useQueryClient();
+  return (queryKey) => queryClient.removeQueries({ queryKey });
 }
 
 export function useReportLibrary() {
