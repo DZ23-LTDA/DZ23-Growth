@@ -106,6 +106,7 @@ import { registerPublicApiV1, type PublicApiV1Dependencies } from './plugins/pub
 import { PUBLIC_API_V1_DELEGATED_ROUTES } from './public-api/v1/catalog.js';
 import { ROUTE_ACCESS_INVENTORY } from './access-control/route-access-inventory.js';
 import { ACTION_CARDS, buildCatalog, buildReadCards, type FunctionCatalog, type OpenApiSource } from './function-catalog/index.js';
+import { registerTemporaryFilesCleanup } from './function-catalog/temporary-files.js';
 import { registerPublicInboxRoutes } from './plugins/public-inbox.js';
 import { registerPublicOnboardingRoutes } from './plugins/public-onboarding.js';
 import { registerPublicPasskeyRoutes } from './plugins/public-passkeys.js';
@@ -252,6 +253,7 @@ import {
   type FiscalTransportPreviewPluginDependencies,
 } from './plugins/fiscal-transport-preview.js';
 import { registerFiscalCorrectionLetterRoutes, type FiscalCorrectionLetterPluginDependencies } from './plugins/fiscal-correction-letter.js';
+import { registerFunctionFileRoutes } from './plugins/function-files.js';
 import { registerFiscalDeliveryRoutes, type FiscalDeliveryPluginDependencies } from './plugins/fiscal-delivery.js';
 import { registerFiscalVoidNumbersRoutes, type FiscalVoidNumbersPluginDependencies } from './plugins/fiscal-void-numbers.js';
 import { ownOnlyFor as fiscalOwnOnlyFor, registerSalesFiscalRoutes, type SalesFiscalPluginDependencies } from './plugins/sales-fiscal.js';
@@ -572,6 +574,7 @@ export async function buildApp(
   await registerSofiaOrchestratorPlugin(app, sofiaOrchestrator);
   await registerRedisPlugin(app, redis);
   await registerStoragePlugin(app, storage, storageAudit);
+  registerTemporaryFilesCleanup(app);
   await registerAssetsPlugin(app, config);
   await registerRequestIdPlugin(app);
   await registerLoggerPlugin(app);
@@ -585,6 +588,8 @@ export async function buildApp(
   await registerOAuthClientRoutes(app);
   // F7-K2: o que cada conexão pode (grupos, limites e pausa). Só sessão de pessoa.
   await registerConnectionPermissionRoutes(app);
+  // F7-FIX-SEG-2: o arquivo que uma função entregou a uma IA, com a conexão conferida a cada download.
+  await registerFunctionFileRoutes(app);
   await registerPublicWorkspaceRecordRoutes(app, config);
   const resolvedModuleAccess = moduleAccess ?? new WorkspaceModuleAccessService(
     app.workspaceRecords,

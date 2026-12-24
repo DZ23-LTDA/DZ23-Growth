@@ -46,7 +46,7 @@ const readCard: FunctionCard = {
 const actionCard: FunctionCard = {
   key: 'sintetico.criar', title: 'Criar SINTETICO', description: 'Cria um registro SINTETICO.', keywords: [], route: 'POST /api/sintetico',
   groups: ['vender_cobrar'], area: 'vendas', risk: 'alto', input: { body: saleBody }, foreignText: false, preview: { kind: 'entrada' },
-  describe: () => ({ summary: 'Criar SINTETICO', effects: [], reversible: false }), amountCents: (input) => (input as { total: number }).total,
+  describe: () => ({ summary: 'Criar SINTETICO', effects: [], reversible: false }), amountCents: (input) => (input as { total: number }).total, countItems: 'um',
   retry: { kind: 'unica' }, directory: false, since: 1,
 };
 const mini = (cards: FunctionCard[], lists: CatalogLists = EMPTY, inv: Record<string, unknown> = miniInventory) => coverageProblems(inv, miniOpenapi, cards, lists);
@@ -68,11 +68,18 @@ describe('catálogo de funções: cobertura do sistema de verdade', () => {
     expect(all.length).toBe(routes.length);
   });
 
-  it('as 397 consultas têm ficha; 36 delas são POST que só calcula prévia, gera link ou pede arquivo', () => {
-    expect(reads).toHaveLength(397);
+  it('as 394 consultas têm ficha; 33 delas são POST que só calcula prévia ou gera link', () => {
+    expect(reads).toHaveLength(394);
     expect(reads.every((card) => card.groups.join() === 'consultar' && (card.risk === 'leitura' || card.risk === 'leitura_sensivel'))).toBe(true);
     expect(READ_ROUTES.filter((route) => route.startsWith('GET '))).toHaveLength(361);
-    expect(READ_ROUTES.filter((route) => route.startsWith('POST '))).toHaveLength(36);
+    expect(READ_ROUTES.filter((route) => route.startsWith('POST '))).toHaveLength(33);
+  });
+
+  it('SEG-K3-5: pedir arquivo ou análise grava no sistema: é ação à espera de ficha, não consulta', () => {
+    for (const route of ['POST /api/reports/exports', 'POST /api/fiscal/v2/exports', 'POST /api/inbox/conversations/:id/intelligence']) {
+      expect(READ_ROUTES, route).not.toContain(route);
+      expect(CATALOG_LISTS.waiting.find((item) => item.route === route)?.risk, route).toBe('medio');
+    }
   });
 
   it('consulta sensível vem marcada: chaves, conexões, pessoas, trilha, dados bancários, comissão e dados pessoais', () => {
@@ -169,6 +176,13 @@ describe('catálogo de funções: o que derruba', () => {
     ['ação sem prévia', without(actionCard, 'preview'), 'prévia'],
     ['ação sem resumo', without(actionCard, 'describe'), 'resumo'],
     ['risco alto sem valor', without(actionCard, 'amountCents'), 'valor'],
+    ['risco médio sem valor', { ...without(actionCard, 'amountCents'), risk: 'medio' as const }, 'valor'],
+    ['ação que não diz como conta os itens', without(actionCard, 'countItems'), 'itens'],
+    ['ação que conta os itens sem dizer o máximo', { ...actionCard, countItems: () => 2, resultItems: () => 2 }, 'maxItems'],
+    ['ação que conta os itens sem conferir na resposta (SEG2-5)', { ...actionCard, countItems: () => 2, maxItems: 20 }, 'resultItems'],
+    ['ação com máximo quebrado', { ...actionCard, countItems: () => 2, resultItems: () => 2, maxItems: 1.5 }, 'maxItems'],
+    ['ação com máximo zero', { ...actionCard, countItems: () => 2, resultItems: () => 2, maxItems: 0 }, 'maxItems'],
+    ['chave de repetição que não é campo do corpo', { ...actionCard, retry: { kind: 'chave' as const, field: 'chave' } }, 'chave'],
     ['risco tela sem exceção', { ...actionCard, risk: 'tela' as const }, 'exceção'],
     ['exceção fora do risco tela', { ...actionCard, exception: 'dinheiro' as const }, 'exceção'],
     ['exceção na vitrine publicada', { ...actionCard, risk: 'tela' as const, exception: 'dinheiro' as const, directory: true }, 'vitrine'],
@@ -185,6 +199,35 @@ describe('catálogo de funções: o que derruba', () => {
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain('sintetico.criar');
     expect(problems[0]).toContain(text);
+  });
+
+  it.each([
+    ['lista no corpo', z.object({ ids: z.array(z.string()) })],
+    ['lista dentro de um campo', z.object({ venda: z.object({ itens: z.array(z.string()).optional() }) })],
+    ['lista em uma das alternativas', z.object({ alvo: z.union([z.string(), z.array(z.string())]) })],
+    ['lista que pode ser nula', z.object({ ids: z.array(z.string()).nullable() })],
+    ['mapa de campos livres', z.object({ quantidades: z.record(z.string(), z.number()) })],
+    ['campo aberto', z.object({ qualquer: z.unknown() })],
+    ['corpo com campos a mais', z.looseObject({ id: z.string() })],
+    ['par de valores', z.object({ par: z.tuple([z.string(), z.string()]) })],
+    ['campo aberto ao lado de alternativas (SEG2-5)', z.looseObject({ alvo: z.union([z.object({ a: z.string() }), z.object({ b: z.string() })]) })],
+  ])('SEG-K3-2: %s não pode dizer que é um item só', (_name, body) => {
+    const contract = { paths: { '/api/sintetico': { get: {}, post: { requestBody: { content: { 'application/json': { schema: cardJsonSchema({ input: { body } }).body } } } } } } } as OpenApiSource;
+    const problems = (over: Partial<FunctionCard>) => coverageProblems(miniInventory, contract, [readCard, { ...actionCard, input: { body }, ...over }], EMPTY);
+    expect(problems({})).toEqual([expect.stringMatching(/sintetico\.criar.*aceita lista/u)]);
+    expect(problems({ countItems: () => 2, resultItems: () => 2, maxItems: 20 })).toEqual([]);
+  });
+
+  it('SEG-K3-2: campos simples, opcionais, nulos ou de escolha são um item só', () => {
+    const body = z.object({ a: z.string().nullable(), b: z.enum(['x', 'y']).optional(), c: z.literal(1), d: z.object({ e: z.boolean() }), f: z.union([z.string(), z.number()]) });
+    const contract = { paths: { '/api/sintetico': { get: {}, post: { requestBody: { content: { 'application/json': { schema: cardJsonSchema({ input: { body } }).body } } } } } } } as OpenApiSource;
+    expect(coverageProblems(miniInventory, contract, [readCard, { ...actionCard, input: { body } }], EMPTY)).toEqual([]);
+  });
+
+  it('SEG-K3-10: corpo sem nenhum campo descrito não vira ação', () => {
+    const body = z.record(z.string(), z.unknown());
+    const contract = { paths: { '/api/sintetico': { get: {}, post: { requestBody: { content: { 'application/json': { schema: cardJsonSchema({ input: { body } }).body } } } } } } } as OpenApiSource;
+    expect(coverageProblems(miniInventory, contract, [readCard, { ...actionCard, input: { body }, countItems: () => 1, resultItems: () => 1, maxItems: 1 }], EMPTY)).toEqual([expect.stringMatching(/não descreve os campos/u)]);
   });
 
   it('corpo que a rota não descreve no contrato', () => {

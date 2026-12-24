@@ -9,6 +9,7 @@ import type {
   PlanLimitsResult,
 } from '../billing.types.js';
 import type { BillingRepository } from '../repositories/index.js';
+import { isDatabaseReadOnly } from '../../database/read-only.js';
 import { LicenseService } from '../licenses/license.service.js';
 
 export class FeatureFlagService {
@@ -324,6 +325,8 @@ export class FeatureFlagService {
     reasonCode: string,
     metadata: Record<string, unknown>,
   ): Promise<void> {
+    // F7-FIX-SEG-2 (SEG2-2): a consulta de uma IA não grava nada, nem o registro da recusa.
+    if (isDatabaseReadOnly()) return;
     await this.repository.recordBillingEvent({
       id: randomUUID(),
       tenantId: input.tenantId,

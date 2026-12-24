@@ -10,10 +10,12 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import { runWithAuditOrigin } from '../audit-trail/audit-origin.js';
 import { matchedRoutePath } from '../security/index.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { PublicScope } from '../../../shared/src/public-scopes.js';
+import type { AuditOrigin } from '../audit-trail/audit-origin.js';
 
 /** Só identificadores: pessoa, vínculo e perfil são lidos de novo dentro do pedido. */
 export interface DispatchIdentity {
@@ -37,30 +39,34 @@ export interface DispatchTicket {
   /** O endereço exato que o servidor montou. */
   url: string;
   address: string;
-  /** A conferência da conexão, já em curso. A rota só começa depois que ela aprova; a pessoa é lida ao mesmo tempo. */
-  gate: Promise<void>;
+  /** A conferência da conexão, já em curso, com o nome do cliente. A rota só começa depois que ela aprova; a pessoa é lida ao mesmo tempo. */
+  gate: Promise<string | undefined>;
+  /** Só em ação. */
+  operationId?: string | undefined;
   identity: DispatchIdentity;
 }
 
-interface Slot { readonly ticket: DispatchTicket; used: boolean }
+interface Slot { readonly ticket: DispatchTicket; readonly mark: (origin: AuditOrigin) => void; used: boolean }
 
 const current = new AsyncLocalStorage<Slot>();
 
 /** Roda `work` com o bilhete. Um pedido despachado não despacha outro. */
 export async function withDispatchTicket<T>(ticket: DispatchTicket, work: () => Promise<T>): Promise<T> {
   if (current.getStore()) throw new Error('DISPATCH_NESTED');
-  const slot: Slot = { ticket: Object.freeze({ ...ticket, identity: Object.freeze({ ...ticket.identity }) }), used: false };
-  return current.run(slot, async () => {
-    try {
-      return await work();
-    } finally {
-      // Trabalho que ficou para trás herda o contexto, mas não um bilhete que ainda valha.
-      slot.used = true;
-    }
+  return runWithAuditOrigin(async (mark) => {
+    const slot: Slot = { ticket: Object.freeze({ ...ticket, identity: Object.freeze({ ...ticket.identity }) }), mark, used: false };
+    return current.run(slot, async () => {
+      try {
+        return await work();
+      } finally {
+        // Trabalho que ficou para trás herda o contexto, mas não um bilhete que ainda valha.
+        slot.used = true;
+      }
+    });
   });
 }
 
-export type DispatchClaim = { status: 'fora' } | { status: 'recusado' } | { status: 'aceito'; ticket: DispatchTicket };
+export type DispatchClaim = { status: 'fora' } | { status: 'recusado' } | { status: 'aceito'; ticket: DispatchTicket; /** Daqui até a rota terminar, a trilha diz que veio desta conexão. */ markOrigin(clientName: string | undefined): void };
 
 /** `fora` = pedido comum: segue a regra de sempre. O primeiro pedido gasta o bilhete, sirva ele ou não. */
 export function claimDispatch(request: Pick<FastifyRequest, 'method' | 'raw' | 'routeOptions'>): DispatchClaim {
@@ -70,5 +76,7 @@ export function claimDispatch(request: Pick<FastifyRequest, 'method' | 'raw' | '
   const { ticket } = slot;
   const same = request.method === ticket.method && request.raw.url === ticket.url && matchedRoutePath(request) === ticket.path
     && request.raw.socket.remoteAddress === ticket.address;
-  return same ? { status: 'aceito', ticket } : { status: 'recusado' };
+  if (!same) return { status: 'recusado' };
+  const { functionKey, operationId = null, identity: { connectionId, clientId } } = ticket;
+  return { status: 'aceito', ticket, markOrigin: (clientName) => { slot.mark({ connectionId, clientName: (clientName?.trim() || clientId).slice(0, 200), functionKey, operationId }); } };
 }

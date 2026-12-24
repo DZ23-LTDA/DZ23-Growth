@@ -15,6 +15,7 @@ import {
   AUDIT_RESOURCE_LABELS,
   REMOVED_USER_LABEL,
   actionLabel,
+  auditAuthor,
   formatAuditDateTime,
   resourceLabel,
 } from "@/features/audit/audit-format";
@@ -129,7 +130,7 @@ function AuditTrailView() {
 
   const columns: DataTableColumn<AuditEventDto>[] = [
     { id: "quando", header: "Quando", cell: (event) => formatAuditDateTime(event.occurredAt), className: "whitespace-nowrap" },
-    { id: "quem", header: "Quem", cell: (event) => nameOf(event) },
+    { id: "quem", header: "Quem", cell: (event) => auditAuthor(event, nameOf(event)) },
     { id: "oque", header: "O que aconteceu", cell: (event) => event.summary || actionLabel(event.action) },
     { id: "area", header: "Área", cell: (event) => resourceLabel(event.resource) },
   ];
@@ -231,7 +232,7 @@ function AuditTrailView() {
       {body}
       <AuditEventPanel
         event={selected}
-        who={selected ? nameOf(selected) : ""}
+        who={selected ? auditAuthor(selected, nameOf(selected)) : ""}
         onClose={() => setSelected(null)}
       />
     </div>

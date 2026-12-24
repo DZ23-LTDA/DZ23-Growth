@@ -16,6 +16,14 @@ export interface AuditFilters {
   recordId?: string;
 }
 
+/** SEG-K3-4: a mudança veio por uma conexão (IA), em nome de `actorId`. */
+export interface AuditViaDto {
+  connectionId: string;
+  clientName: string;
+  functionKey: string;
+  operationId: string | null;
+}
+
 export interface AuditEventDto {
   id: string;
   occurredAt: string;
@@ -33,6 +41,8 @@ export interface AuditEventDto {
   blindCount?: boolean;
   requestId: string | null;
   ipHash: string | null;
+  /** Só vem quando foi feito por uma IA conectada. */
+  via?: AuditViaDto;
 }
 
 export interface AuditPage {

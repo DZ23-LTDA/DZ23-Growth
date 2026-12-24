@@ -1,7 +1,8 @@
-import { Pool } from 'pg';
-
+import { ContextPool } from './context-pool.js';
 import { toPgPoolConfig } from './pool.config.js';
+import { guardPool } from './pool-errors.js';
 
+import type { Pool } from 'pg';
 import type { DatabasePoolConfig } from './pool.config.js';
 
 export type DatabasePoolMetrics = {
@@ -20,7 +21,7 @@ export class DatabasePoolManager {
 
   getPool(): Pool {
     if (!this.pool) {
-      this.pool = new Pool(toPgPoolConfig(this.config));
+      this.pool = guardPool(new ContextPool(toPgPoolConfig(this.config)));
     }
 
     return this.pool;

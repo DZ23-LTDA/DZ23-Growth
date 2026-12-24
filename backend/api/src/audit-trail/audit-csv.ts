@@ -18,6 +18,9 @@ export const AUDIT_CSV_COLUMNS = [
   'resumo',
   'ip_hash',
   'requisicao',
+  // F7-FIX-SEG-K3: colunas novas só no fim, para não deslocar as de quem já lê o arquivo. Vazias = a própria pessoa.
+  'feito_pela_ia',
+  'conexao',
 ] as const;
 export const AUDIT_CSV_HEADER = AUDIT_CSV_COLUMNS.join(';');
 export const AUDIT_CSV_LINE_END = '\r\n';
@@ -43,6 +46,7 @@ export type AuditCsvEvent = {
   summary: string;
   ipHash: string | null;
   requestId: string | null;
+  via?: { clientName: string; connectionId: string };
 };
 
 /** Uma linha do CSV, sem o fim de linha. */
@@ -57,5 +61,7 @@ export function auditCsvLine(event: AuditCsvEvent): string {
     event.summary,
     event.ipHash,
     event.requestId,
+    event.via?.clientName,
+    event.via?.connectionId,
   ].map(auditCsvCell).join(';');
 }

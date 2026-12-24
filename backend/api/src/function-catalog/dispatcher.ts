@@ -5,11 +5,17 @@
  * dentro (`app.inject`). `plugins/delegated-auth.ts` confere o bilhete e lê a pessoa, o vínculo e o perfil NA HORA; dali em diante valem as
  * barreiras da tela: perfil, "só os seus", unidade, módulo, validação e trilha.
  *
- * Ordem: a ficha é a do catálogo e a rota pode ser despachada → entrada só com os campos da ficha → a conexão pode esta função agora →
+ * Ordem: a ficha é a do catálogo e a rota pode ser despachada → há vaga → entrada só com os campos da ficha → a conexão pode esta função agora →
  * (ação) reserva o limite → a rota roda → (ação) grava o resultado; (consulta) confere a conexão de novo antes de entregar.
  *
  * Resultado da ação: 2xx/3xx = concluída; 4xx = a tela recusou, nada aconteceu, o limite volta; 5xx, queda, cancelamento ou tempo esgotado =
  * incerta: o limite fica gasto e ninguém repete sozinho.
+ *
+ * `outcome` responde pela OPERAÇÃO, e não por esta chamada (SEG2-1): é lido do que está gravado para o número dela, depois de tudo. Uma repetição
+ * recusada (conteúdo diferente, conexão pausada, sem vaga, 4xx) continua dizendo `aconteceu` se a primeira vez aconteceu.
+ *
+ * Consulta não grava (SEG2-2): o banco fica somente leitura enquanto ela roda. Arquivo sai por link do DZ23, que confere a conexão a cada
+ * download (`private-links.ts`).
  *
  * Fora do `index.ts` de propósito: a permissão da conexão importa o catálogo, e daqui para lá daria volta.
  * Não chamar com transação aberta: a rota abre a dela.
@@ -17,19 +23,22 @@
 import { createHash } from 'node:crypto';
 
 import { ROUTE_ACCESS_INVENTORY } from '../access-control/route-access-inventory.js';
-import { ConnectionUsageError } from '../connection-permissions/types.js';
-import { checkConnection, reserveUsage, settleUsage } from '../connection-permissions/usage.js';
-import { ObjectKeyBuilder } from '../storage/objects/object-key-builder.js';
-import { sanitizeFilename } from '../storage/objects/filename.js';
-import { buildContentDisposition } from '../storage/validation/file-content-validation.js';
+import { ConnectionUsageError, needsTouch } from '../connection-permissions/types.js';
+import { checkConnection, readOperationState, reserveUsage, settleUsage } from '../connection-permissions/usage.js';
+import { runReadOnly } from '../database/read-only.js';
+import { recordDownloads } from '../storage/signed-url/download-recorder.js';
+import { AUDITED_READS } from './audited-reads.js';
 import { withDispatchTicket } from './dispatch-context.js';
-import { isRecord, toContractSchema } from './json-schema.js';
+import { fieldIsList, fieldNamesOf, isRecord, toContractSchema } from './json-schema.js';
+import { KEYED_ROUTES } from './keyed-routes.js';
+import { withPrivateLinks } from './private-links.js';
 import { isRead } from './registry.js';
+import { temporaryFiles } from './temporary-files.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ZodType } from 'zod';
 import type { RouteAccessDecision } from '../access-control/route-access-inventory.js';
-import type { ConnectionRef, Reservation, ReservationInput, UsageOutcome } from '../connection-permissions/usage.js';
+import type { ConnectionRef, OperationState, Reservation, ReservationInput, UsageOutcome } from '../connection-permissions/usage.js';
 import type { UseCheck } from '../connection-permissions/types.js';
 import type { DelegatedPrincipal } from '../oauth-server/delegated-principal.js';
 import type { FunctionCard } from './types.js';
@@ -48,12 +57,17 @@ export interface DispatchRequest {
   signal: AbortSignal;
   /** Ação: o registro relido pelo servidor agora, para `card.amountCents`. */
   before?: unknown;
-  /** Ação em massa: quantos itens. Sem isso, vale a maior lista do corpo quando a ficha tem `maxItems`. */
+  /** Quem conta os itens é a ficha (`card.countItems`). Quem chama só pode dizer que são mais. */
   items?: number | undefined;
 }
 
+/** `aconteceu`, `nao_aconteceu`, `em_andamento` ou `incerto`. Só `nao_aconteceu` permite pedir de novo, com outro número. */
+export type DispatchOutcome = OperationState;
+
 export interface DispatchResult {
   status: number;
+  /** Só em ação: o que houve com ESTA operação, mesmo que `status` seja uma recusa. */
+  outcome?: DispatchOutcome;
   /** O corpo da tela, com o mesmo envelope. Arquivo vira `{ arquivo: { nome, tipo, tamanho, link, validadeSegundos } }`. */
   data: unknown;
   /** Pode trazer texto escrito por gente de fora: quem entrega para a IA marca como dado, nunca como ordem. */
@@ -68,9 +82,12 @@ const FAILURES = {
   FUNCTION_NEEDS_TOUCH: [409, 'Confirme esta ação no DZ23.'],
   FUNCTION_INPUT_INVALID: [400, 'Os dados enviados não servem para esta função.'],
   FUNCTION_KEY_REQUIRED: [400, 'A ação precisa do número da operação.'],
-  FUNCTION_ALREADY_RUN: [409, 'Esta operação já foi executada. Confira o resultado antes de pedir de novo.'],
-  FUNCTION_OPERATION_CLOSED: [409, 'Esta operação já terminou. Peça de novo para começar outra.'],
+  FUNCTION_OPERATION_RUNNING: [409, 'Esta operação ainda está em andamento. Espere o resultado antes de pedir de novo.'],
+  FUNCTION_OPERATION_CLOSED: [409, 'Esta operação já terminou sem fazer nada. Para tentar de novo, use outro número.'],
+  FUNCTION_KEY_REUSED: [409, 'Este número de operação já foi usado com outro pedido. Para um pedido novo, use outro número.'],
+  FUNCTION_NEEDS_SCREEN: [409, 'Esta consulta precisa preparar dados que ainda não existem. Abra a tela do DZ23 uma vez e peça de novo.'],
   FUNCTION_ACCESS_UNAVAILABLE: [503, 'Não foi possível conferir o acesso agora. Tente de novo em instantes.'],
+  FUNCTION_BUSY: [429, 'Há pedidos demais em andamento. Espere um terminar e tente de novo.'],
   FUNCTION_CANCELED: [499, 'O pedido foi cancelado.'],
   FUNCTION_TIMEOUT: [504, 'A resposta demorou demais.'],
   FUNCTION_UNFINISHED: [502, 'A função não terminou.'],
@@ -81,12 +98,12 @@ export type DispatchFailureCode = keyof typeof FAILURES;
 export class DispatchError extends Error {
   readonly statusCode: number;
   readonly expose = true;
-  /** `incerto`: a ação pode ter acontecido. Nunca repetir sozinho. */
-  readonly outcome: 'nao_aconteceu' | 'incerto';
+  /** O que está gravado para a operação. Vale mais que o código do erro. Em consulta é sempre `nao_aconteceu`. */
+  readonly outcome: DispatchOutcome;
   /** O motivo da conexão (`conexao_pausada`, `limite_do_dia`…). */
   readonly reason: string | undefined;
 
-  constructor(readonly code: DispatchFailureCode, detail: { message?: string; reason?: string; outcome?: 'incerto'; cause?: unknown } = {}) {
+  constructor(readonly code: DispatchFailureCode, detail: { message?: string; reason?: string | undefined; outcome?: DispatchOutcome; cause?: unknown } = {}) {
     super(detail.message ?? FAILURES[code][1], detail.cause === undefined ? undefined : { cause: detail.cause });
     this.name = 'DispatchError';
     this.statusCode = FAILURES[code][0];
@@ -99,7 +116,10 @@ export class DispatchError extends Error {
 export interface DispatchUsagePort {
   check(connection: ConnectionRef, card: FunctionCard): Promise<UseCheck>;
   reserve(input: ReservationInput): Promise<Reservation>;
-  settle(connection: ConnectionRef, operationId: string, outcome: UsageOutcome): Promise<void>;
+  /** `items`: quantos a ação mexeu de verdade. */
+  settle(connection: ConnectionRef, operationId: string, outcome: UsageOutcome, items?: number): Promise<void>;
+  /** O que está gravado para a operação; `null` = nunca foi reservada. */
+  state(connection: ConnectionRef, operationId: string): Promise<OperationState | null>;
 }
 
 export interface DispatchFile { tenantId: string; companyId: string; name: string; type: string; body: Buffer }
@@ -110,11 +130,18 @@ export interface FunctionDispatcherOptions {
   /** `(key) => app.getFunctionCatalog().get(key)`. */
   cardOf(key: string): FunctionCard | undefined;
   inventory?: Readonly<Record<string, RouteAccessDecision>>;
+  /** Rota de ação → onde vai a chave de repetição. Só teste troca. */
+  keyedRoutes?: Readonly<Record<string, string>>;
   usage?: DispatchUsagePort;
   storeFile?: DispatchFileStore;
   timeoutMs?: number;
   maxRows?: number;
   maxBytes?: number;
+  /** Funções rodando ao mesmo tempo, neste processo. */
+  maxPerConnection?: number;
+  maxPerCompany?: number;
+  /** Rota que nunca termina não segura a vaga para sempre (SEG2-4). */
+  maxHoldMs?: number;
 }
 
 export interface FunctionDispatcher { dispatch(request: DispatchRequest): Promise<DispatchResult> }
@@ -123,12 +150,30 @@ export interface FunctionDispatcher { dispatch(request: DispatchRequest): Promis
 const DISPATCHABLE_KINDS: ReadonlySet<string> = new Set(['profile', 'member']);
 /** Nem com ficha: entrada na conta, sessão, senha, token, chave, aviso para outro sistema, conexão e plataforma. */
 const BLOCKED_SEGMENTS = /\/(?:auth|oauth|integration-oauth|sessions?|passwords?|passkeys?|totp|otp|tokens?|credentials?|api-keys?|developer|webhooks?|connections|platform|internal|public|claims|invitations|mcp)(?:\/|$)/u;
-/** Mudar isto é mexer no acesso, na conta ou no certificado: só a pessoa, na tela. */
-const BLOCKED_ACTION_SEGMENTS = /\/(?:access|users|members|membership|certificates?|integration-connections|billing|modules|csc)(?:\/|$)/u;
+/**
+ * Ação que só a pessoa faz, na tela, mesmo que alguém erre a marcação da ficha (SEG-K3-6). O teste confere que toda rota que o catálogo marca
+ * como "tela" cai aqui.
+ */
+const BLOCKED_ACTIONS: readonly RegExp[] = [
+  // Acesso, conta, certificado, regra de aprovação, operador e aparelho do caixa.
+  /\/(?:access|users|members|membership|certificates?|integration-connections|billing|modules|(?:nfce-)?csc|approval-rule|approval-policies|operators|devices|tef)(?:\/|$)/u,
+  // Aprovar, e o que muda o destino de um pagamento.
+  /\/(?:approve|accept-divergence|execute)$/u,
+  / \/api\/(?:finance\/payment-batches|purchases\/orders)\/:\w+\/(?:reject|send|items\/:\w+\/(?:resolve|cancel-scheduled))$/u,
+  // Ligar banco, canal, loja ou outro serviço. Atualizar o extrato de um banco já ligado pode.
+  / \/api\/finance\/bank-connections(?!\/:\w+\/sync$)(?:\/|$)/u,
+  / \/api\/(?:whatsapp\/(?:evolution|meta)|integrations\/providers|marketplaces\/stores(?:$|\/:\w+\/activate$))/u,
+  /^(?:POST|DELETE) \/api\/companies(?:\/|$)/u,
+  // O que manda nas próprias IAs, e a parte técnica do sistema.
+  / \/api\/(?:agent-tool-[\w-]+|agents\/:\w+\/tools|sofia\/extractions|inbox\/(?:channels|outbox)|automation\/events|observability|demo-data|admin[\w-]*)(?:\/|$)/u,
+];
 const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) (\/api(?:\/(?::\w+|[\w.-]+))+)$/u;
 
 /** Por que esta ficha não pode ser despachada; `null` = pode. */
-export function dispatchProblem(card: Pick<FunctionCard, 'route' | 'risk' | 'exception'>, inventory: Readonly<Record<string, RouteAccessDecision>> = ROUTE_ACCESS_INVENTORY): string | null {
+export function dispatchProblem(
+  card: Pick<FunctionCard, 'route' | 'risk' | 'exception' | 'retry'>, inventory: Readonly<Record<string, RouteAccessDecision>> = ROUTE_ACCESS_INVENTORY,
+  keyedRoutes: Readonly<Record<string, string>> = KEYED_ROUTES,
+): string | null {
   const [, method, path = ''] = ROUTE.exec(card.route) ?? [];
   if (!method) return 'rota fora do padrão.';
   const decision = Object.hasOwn(inventory, card.route) ? inventory[card.route] : undefined;
@@ -138,7 +183,9 @@ export function dispatchProblem(card: Pick<FunctionCard, 'route' | 'risk' | 'exc
   if (BLOCKED_SEGMENTS.test(path)) return 'rota de sessão, senha, token, chave, webhook, conexão ou plataforma.';
   if (card.risk === 'tela' || card.exception !== undefined) return 'só termina com a pessoa na tela.';
   if (isRead(card)) return method === 'GET' || method === 'POST' ? null : 'consulta em rota que altera.';
-  return BLOCKED_ACTION_SEGMENTS.test(path) ? 'rota de administração.' : null;
+  if (BLOCKED_ACTIONS.some((pattern) => pattern.test(card.route))) return 'rota de administração ou de aprovação.';
+  const field = Object.hasOwn(keyedRoutes, card.route) ? keyedRoutes[card.route] : undefined;
+  return field !== undefined && card.retry.kind === 'chave' && card.retry.field === field ? null : 'a rota não provou que usa a chave de repetição.';
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -148,11 +195,11 @@ const PAUSED_ON_THE_WAY = 'A ação terminou, mas a conexão foi pausada ou desl
 
 const invalid = (detail: string): DispatchError => new DispatchError('FUNCTION_INPUT_INVALID', { message: `${FAILURES.FUNCTION_INPUT_INVALID[1]} ${detail}` });
 
-interface Answer { status: number; headers: Record<string, unknown>; body: Buffer }
+interface Answer { status: number; headers: Record<string, unknown>; body: Buffer; /** Consulta: o que ela tentou gravar. */ blocked?: readonly string[] }
 interface ScreenCall { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; url: string; headers: Record<string, string>; payload?: string }
 
 export function createFunctionDispatcher(app: FastifyInstance, options: FunctionDispatcherOptions): FunctionDispatcher {
-  const { inventory = ROUTE_ACCESS_INVENTORY, timeoutMs = 30_000, maxRows = 100, maxBytes = 256 * 1024 } = options;
+  const { inventory = ROUTE_ACCESS_INVENTORY, keyedRoutes = KEYED_ROUTES, maxPerConnection = 10, maxPerCompany = 40, maxHoldMs = 5 * 60_000, timeoutMs = 30_000, maxRows = 100, maxBytes = 256 * 1024 } = options;
   const usage = options.usage ?? databaseUsage(app);
   const storeFile = options.storeFile ?? temporaryFiles(app);
 
@@ -165,24 +212,27 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     }
   };
 
-  const settle = async (connection: ConnectionRef, card: FunctionCard, operationId: string, outcome: UsageOutcome): Promise<void> => {
+  const settle = async (connection: ConnectionRef, card: FunctionCard, operationId: string, outcome: UsageOutcome, items?: number): Promise<void> => {
     try {
-      await usage.settle(connection, operationId, outcome);
+      await usage.settle(connection, operationId, outcome, items);
     } catch (error) {
-      // A rota já respondeu: o resultado verdadeiro vale mais. A reserva continua contando, que é o lado seguro.
+      // A rota já respondeu: o resultado verdadeiro vale mais. A primeira vez sem resultado gravado continua contando. Numa repetição que deu
+      // certo depois de outra dizer que não, o gasto fica de fora até alguém gravar de novo: por isso o erro vai para o registro.
       app.log.error({ event: 'function_dispatch_settle_failed', functionKey: card.key, operationId, outcome, err: error }, 'o resultado da ação não foi gravado no limite da conexão');
     }
   };
 
-  const callScreen = (call: ScreenCall, card: FunctionCard, principal: DispatchPrincipal, connection: ConnectionRef, gate: Promise<void>): Promise<Answer> => {
+  const callScreen = (call: ScreenCall, card: FunctionCard, principal: DispatchPrincipal, connection: ConnectionRef, gate: Promise<string | undefined>, operationId?: string): Promise<Answer> => {
     const address = addressOf(connection.connectionId);
     const { method, path, url, headers, payload } = call;
     const identity = { tenantId: connection.tenantId, companyId: connection.companyId, userId: principal.actor.id, connectionId: principal.grantId, clientId: principal.clientId, tokenId: principal.tokenId, scopes: principal.scopes, resource: principal.resource, expiresAt: principal.expiresAt };
-    return withDispatchTicket({ functionKey: card.key, method, path, url, address, gate, identity }, async () => {
+    return withDispatchTicket({ functionKey: card.key, method, path, url, address, gate, operationId, identity }, async () => {
       const answer = await app.inject({ method, url, headers, remoteAddress: address, ...(payload === undefined ? {} : { payload }) });
       return { status: answer.statusCode, headers: answer.headers, body: answer.rawPayload };
     });
   };
+
+  const readScreen: typeof callScreen = (call, card, ...rest) => runReadOnly(AUDITED_READS.has(card.route) ? 'trilha' : 'estrito', async (report) => ({ ...await callScreen(call, card, ...rest), blocked: report.blocked }));
 
   const present = async (answer: Answer, card: FunctionCard, connection: ConnectionRef): Promise<DispatchResult> => {
     const { status } = answer;
@@ -202,23 +252,100 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     }
   };
 
-  const dispatch = async ({ principal, card, input, idempotencyKey, signal, before, items }: DispatchRequest): Promise<DispatchResult> => {
-    if (options.cardOf(card.key) !== card || dispatchProblem(card, inventory) !== null) throw new DispatchError('FUNCTION_NOT_DISPATCHABLE');
+  /** Uma vaga por função em curso. Consulta abandonada continua no banco: a vaga só volta quando a rota termina de verdade (SEG-K3-9). */
+  const running = new Map<string, number>();
+  const enter = ({ tenantId, companyId, connectionId }: ConnectionRef, functionKey: string): (() => void) => {
+    const places = [[`conexao:${connectionId}`, maxPerConnection], [`empresa:${tenantId}:${companyId}`, maxPerCompany]] as const;
+    if (places.some(([place, max]) => (running.get(place) ?? 0) >= max)) throw new DispatchError('FUNCTION_BUSY');
+    const move = (by: number) => { for (const [place] of places) { const count = (running.get(place) ?? 0) + by; if (count > 0) running.set(place, count); else running.delete(place); } };
+    move(1);
+    let inside = true;
+    const leave = () => { if (inside) { inside = false; clearTimeout(timer); move(-1); } };
+    const timer = setTimeout(() => {
+      app.log.warn({ event: 'function_dispatch_place_expired', functionKey, connectionId }, 'a função não terminou no prazo máximo; a vaga dela foi liberada');
+      leave();
+    }, maxHoldMs);
+    timer.unref();
+    return leave;
+  };
+
+  /** Ações em curso neste processo: antes de a reserva valer, só ele sabe que a operação já começou. */
+  const acting = new Map<string, number>();
+
+  /** O que está gravado para a operação, lido agora. Não conseguir ler nunca vira "não aconteceu". */
+  const stateOf = async (connection: ConnectionRef, operationId: string, place: string): Promise<{ stored: OperationState | null; outcome: DispatchOutcome }> => {
+    const others = () => (acting.get(place) ?? 0) > 1;
+    const before = others();
+    try {
+      const stored = await usage.state(connection, operationId);
+      return { stored, outcome: stored ?? (before || others() ? 'em_andamento' : 'nao_aconteceu') };
+    } catch (error) {
+      app.log.error({ event: 'function_dispatch_state_unavailable', operationId, connectionId: connection.connectionId, err: error }, 'não foi possível ler o resultado gravado da operação');
+      return { stored: null, outcome: 'incerto' };
+    }
+  };
+
+  const dispatch = async (request: DispatchRequest): Promise<DispatchResult> => {
+    const { principal, card, idempotencyKey = '' } = request;
+    const { tenantId, companyId } = principal.membershipContext;
+    if (isRead(card) || !companyId || !UUID.test(idempotencyKey)) return attempt(request);
+
+    const connection: ConnectionRef = { tenantId, companyId, connectionId: principal.grantId, tokenScopes: principal.scopes };
+    const place = `${tenantId}:${companyId}:${idempotencyKey.toLowerCase()}`;
+    acting.set(place, (acting.get(place) ?? 0) + 1);
+    try {
+      const result = await attempt(request);
+      return { ...result, outcome: result.status < 400 ? 'aconteceu' : (await stateOf(connection, idempotencyKey, place)).outcome };
+    } catch (cause) {
+      const failure = cause instanceof DispatchError ? cause : new DispatchError('FUNCTION_UNFINISHED', { cause });
+      const { stored, outcome } = await stateOf(connection, idempotencyKey, place);
+      if (stored !== null && failure.code === 'FUNCTION_INPUT_INVALID') throw new DispatchError('FUNCTION_KEY_REUSED', { outcome, cause: failure });
+      throw new DispatchError(failure.code, { message: failure.message, reason: failure.reason, outcome, cause: failure.cause ?? failure });
+    } finally {
+      const left = acting.get(place)! - 1;
+      if (left > 0) acting.set(place, left); else acting.delete(place);
+    }
+  };
+
+  const attempt = async (request: DispatchRequest): Promise<DispatchResult> => {
+    const { principal, card, signal } = request;
+    if (options.cardOf(card.key) !== card || dispatchProblem(card, inventory, keyedRoutes) !== null) throw new DispatchError('FUNCTION_NOT_DISPATCHABLE');
     const { tenantId, companyId } = principal.membershipContext;
     if (!companyId) throw new DispatchError('FUNCTION_NOT_DISPATCHABLE');
     const connection: ConnectionRef = { tenantId, companyId, connectionId: principal.grantId, tokenScopes: principal.scopes };
     if (signal.aborted) throw new DispatchError('FUNCTION_CANCELED');
+    const leave = enter(connection, card.key);
+    let screen: Promise<Answer> | undefined;
+    try {
+      return await recordDownloads(async (downloads) => {
+        const result = await perform(request, connection, (work) => { screen = work; return work; });
+        return { ...result, data: withPrivateLinks(result.data, downloads, () => ({
+          tenantId, companyId, userId: principal.actor.id, connectionId: principal.grantId, scopes: [...principal.scopes], functionKey: card.key,
+          baseUrl: app.config.get('API_PUBLIC_URL'), secret: app.config.get('JWT_SECRET'), now: new Date(),
+        })) };
+      });
+    } finally {
+      if (screen) void screen.then(leave, leave);
+      else leave();
+    }
+  };
 
+  const perform = async ({ principal, card, input, idempotencyKey, signal, before, items }: DispatchRequest, connection: ConnectionRef, track: (work: Promise<Answer>) => Promise<Answer>): Promise<DispatchResult> => {
     const read = isRead(card);
     if (!read && !UUID.test(idempotencyKey ?? '')) throw new DispatchError('FUNCTION_KEY_REQUIRED');
     const call = screenCall(card, input, read ? undefined : idempotencyKey);
-    const gate = allowed(connection, card).then(assertAllowed);
+    if (!read && card.countItems === 'um' && hasLongList(input, -1)) throw invalid('Esta função mexe em um registro por vez: não envie lista.');
+    const gate = allowed(connection, card).then((answer) => { assertAllowed(answer); return answer.status === 'ok' ? answer.connectionName : undefined; });
     // Quem espera por ela é a rota ou a linha seguinte; se o pedido for cancelado antes, a recusa não fica solta.
     gate.catch(() => undefined);
 
     if (read) {
-      const answer = await within(callScreen(call, card, principal, connection, gate), signal, timeoutMs);
+      const answer = await within(track(readScreen(call, card, principal, connection, gate)), signal, timeoutMs);
       await gate;
+      if (answer.blocked && answer.blocked.length > 0) {
+        app.log.error({ event: 'function_dispatch_read_tried_to_write', functionKey: card.key, status: answer.status, statements: answer.blocked }, 'uma consulta tentou gravar; o banco recusou');
+        if (answer.status >= 500) throw new DispatchError('FUNCTION_NEEDS_SCREEN');
+      }
       // Pausada enquanto a consulta rodava: o que ela leu não sai.
       assertAllowed(await allowed(connection, card));
       return present(answer, card, connection);
@@ -226,27 +353,30 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
 
     await gate;
     const operationId = idempotencyKey!;
-    const replayed = await reserve({ ...connection, operationId, card, amountCents: amountOf(card, input, before), ...countOf(card, call, items) });
-    if (replayed && card.retry.kind === 'unica') throw new DispatchError('FUNCTION_ALREADY_RUN', { outcome: 'incerto' });
+    const planned = countOf(card, input, before, items);
+    const replayed = await reserve({ ...connection, operationId, card, amountCents: amountOf(card, input, before), items: planned, requestHash: hashOf(call) });
     if (signal.aborted) {
       if (!replayed) await settle(connection, card, operationId, 'falhou');
-      // Numa repetição, a primeira vez pode ter acontecido.
-      throw new DispatchError('FUNCTION_CANCELED', replayed ? { outcome: 'incerto' } : {});
+      throw new DispatchError('FUNCTION_CANCELED');
     }
     let answer: Answer;
     try {
-      answer = await within(callScreen(call, card, principal, connection, gate), signal, timeoutMs);
+      answer = await within(track(callScreen(call, card, principal, connection, gate, operationId)), signal, timeoutMs);
     } catch (error) {
       if (!replayed) await settle(connection, card, operationId, 'incerta');
-      throw error instanceof DispatchError ? new DispatchError(error.code, { outcome: 'incerto', cause: error.cause }) : error;
+      throw error;
     }
     const outcome: UsageOutcome = answer.status < 400 ? 'concluida' : answer.status < 500 && answer.status !== 408 ? 'falhou' : 'incerta';
     // Repetição: a primeira vez já disse o que aconteceu. Só a confirmação de que deu certo acrescenta algo.
-    if (!replayed || outcome === 'concluida') await settle(connection, card, operationId, outcome);
+    const touched = outcome === 'concluida' ? touchedBy(card, answer, planned) : planned;
+    if (!replayed || outcome === 'concluida') await settle(connection, card, operationId, outcome, touched);
+    if (touched > planned) app.log.warn({ event: 'function_dispatch_more_items_than_planned', functionKey: card.key, operationId, planned, touched }, 'a ação mexeu em mais itens do que a ficha previa');
     // Pausar não desfaz o que já aconteceu, mas a conexão pausada não recebe mais nada.
     const still = await allowed(connection, card).catch(() => null);
     if (still === null || still.status === 'recusado') return { status: answer.status, data: null, foreignText: false, notice: answer.status < 400 ? PAUSED_ON_THE_WAY : 'A conexão foi pausada ou desligada. Confira no DZ23.' };
-    return present(answer, card, connection);
+    const result = await present(answer, card, connection);
+    if (touched <= planned) return result;
+    return { ...result, notice: [`A ação mexeu em ${touched} itens, e o previsto era ${planned}. O limite do dia contou ${touched}.`, result.notice].filter(Boolean).join(' ') };
   };
 
   const reserve = async (request: ReservationInput): Promise<boolean> => {
@@ -254,7 +384,8 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     try {
       answer = await usage.reserve(request);
     } catch (cause) {
-      if (cause instanceof ConnectionUsageError && cause.code === 'CONNECTION_USAGE_CONFLICT') throw new DispatchError('FUNCTION_OPERATION_CLOSED', { cause });
+      const code = cause instanceof ConnectionUsageError ? RESERVE_FAILURES[cause.code] : undefined;
+      if (code) throw new DispatchError(code, { cause });
       app.log.error({ event: 'function_dispatch_reserve_failed', functionKey: request.card.key, operationId: request.operationId, err: cause }, 'não foi possível reservar o limite da conexão');
       throw new DispatchError('FUNCTION_ACCESS_UNAVAILABLE', { cause });
     }
@@ -264,6 +395,10 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
 
   return { dispatch };
 }
+
+const RESERVE_FAILURES: Partial<Record<ConnectionUsageError['code'], DispatchFailureCode>> = {
+  CONNECTION_USAGE_CONFLICT: 'FUNCTION_KEY_REUSED', CONNECTION_USAGE_CLOSED: 'FUNCTION_OPERATION_CLOSED', CONNECTION_USAGE_RUNNING: 'FUNCTION_OPERATION_RUNNING',
+};
 
 function assertAllowed(answer: UseCheck | Reservation): void {
   if (answer.status === 'recusado') throw new DispatchError('FUNCTION_CONNECTION_REFUSED', { message: answer.message, reason: answer.reason });
@@ -287,7 +422,9 @@ function screenCall(card: FunctionCard, input: unknown, operationId: string | un
   });
 
   const search = new URLSearchParams();
+  const filters = card.input.query ? toContractSchema(card.input.query) : undefined;
   for (const [name, value] of Object.entries(fieldsOf(input.query, namesOf(card.input.query)))) {
+    if (Array.isArray(value) && !fieldIsList(filters, name)) throw invalid(`O campo ${name} aceita um valor só.`);
     for (const item of [value].flat()) {
       if (item === undefined || item === null) continue;
       if (typeof item === 'object') throw invalid(`Confira o campo ${name}.`);
@@ -297,9 +434,12 @@ function screenCall(card: FunctionCard, input: unknown, operationId: string | un
 
   const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'dz23-funcao' };
   let body = input.body;
-  if (body !== undefined && !card.input.body) throw invalid('Esta função não recebe corpo.');
-  const known = namesOf(card.input.body);
-  if (isRecord(body) && known.length > 0) body = fieldsOf(body, known);
+  if (body !== undefined) {
+    if (!card.input.body) throw invalid('Esta função não recebe corpo.');
+    const names = namesOf(card.input.body);
+    if (names.length === 0) throw invalid('A função não descreve os campos do corpo. Use a tela do DZ23.');
+    body = fieldsOf(body, names);
+  }
   if (operationId !== undefined && card.retry.kind === 'chave') {
     // A chave é do servidor: o que a IA mandar no lugar dela é trocado.
     if (/^idempotency-key$/iu.test(card.retry.field)) headers['idempotency-key'] = operationId;
@@ -315,7 +455,7 @@ const known = new WeakMap<ZodType, readonly string[]>();
 /** Os campos que o esquema declara. Lista vazia = não declara campo nenhum pelo nome. */
 function namesOf(schema: ZodType | undefined): readonly string[] {
   if (!schema) return [];
-  const found = known.get(schema) ?? Object.keys(toContractSchema(schema).properties ?? {});
+  const found = known.get(schema) ?? fieldNamesOf(toContractSchema(schema));
   known.set(schema, found);
   return found;
 }
@@ -328,23 +468,49 @@ function fieldsOf(value: unknown, names: readonly string[]): Record<string, unkn
   return value;
 }
 
+/** O pedido inteiro, como a rota vai receber. A mesma operação com outro conteúdo não é repetição. */
+function hashOf({ method, url, headers, payload }: ScreenCall): string {
+  return createHash('sha256').update(JSON.stringify([method, url, headers['idempotency-key'] ?? null, payload ?? null])).digest('hex');
+}
+
 /** O valor vem da ficha, com o registro relido. Ficha que não sabe dizer: `null`, e a pessoa confirma na tela. */
 function amountOf(card: FunctionCard, input: unknown, before: unknown): number | 'sem_valor' | null {
-  if (card.amountCents === undefined || card.amountCents === 'sem_valor') return card.risk === 'alto' && card.amountCents === undefined ? null : 'sem_valor';
+  if (card.amountCents === 'sem_valor') return 'sem_valor';
   try {
-    const cents = card.amountCents(input, before);
-    return Number.isSafeInteger(cents) && cents >= 0 ? cents : null;
+    const cents = card.amountCents?.(input, before);
+    return cents !== undefined && Number.isSafeInteger(cents) && cents >= 0 ? cents : null;
   } catch {
     return null;
   }
 }
 
-function countOf(card: FunctionCard, call: ScreenCall, items: number | undefined): { items?: number } {
-  if (items !== undefined) return { items };
-  if (card.maxItems === undefined || call.payload === undefined) return {};
-  const body: unknown = JSON.parse(call.payload);
-  const lists = isRecord(body) ? Object.values(body) : [body];
-  return { items: Math.max(1, ...lists.map((value) => (Array.isArray(value) ? value.length : 0))) };
+/** Ficha que não sabe contar não vira "um item": a pessoa confirma na tela. */
+function countOf(card: FunctionCard, input: unknown, before: unknown, atLeast = 1): number {
+  let count: number | undefined;
+  try {
+    count = card.countItems === 'um' ? 1 : card.countItems?.(input, before);
+  } catch { /* cai na recusa abaixo */ }
+  if (count === undefined || !Number.isSafeInteger(count) || count < 0) {
+    const { message, reason } = needsTouch('itens_demais');
+    throw new DispatchError('FUNCTION_NEEDS_TOUCH', { message, reason });
+  }
+  return Math.max(1, count, atLeast);
+}
+
+/** O número real de itens, pela resposta da rota. Só aumenta a conta: menos itens que o previsto não devolve limite. */
+function touchedBy(card: FunctionCard, answer: Answer, planned: number): number {
+  let count: number;
+  try {
+    const text = answer.body.toString('utf8');
+    const body: unknown = text === '' ? null : JSON.parse(text);
+    const list = isRecord(body) && Array.isArray(body.data) ? body.data.length : 1;
+    count = card.resultItems ? card.resultItems(body) : list;
+  } catch {
+    // Resposta que não é JSON (arquivo): a conta da resposta só faz falta quando a ficha diz que sabe tirá-la dali.
+    count = card.resultItems ? Number.NaN : 1;
+  }
+  // A ficha não soube ler a resposta: vale o máximo que ela declara.
+  return Math.max(planned, Number.isSafeInteger(count) && count >= 0 ? count : card.maxItems ?? planned);
 }
 
 /** Espera a rota até o tempo ou o cancelamento. A rota abandonada termina sozinha; ninguém recebe o que ela disser. */
@@ -409,30 +575,7 @@ function databaseUsage(app: FastifyInstance): DispatchUsagePort {
   return {
     check: (connection, card) => app.database.withTenantScope(scopeOf(connection), (tx) => checkConnection(tx, connection, card)),
     reserve: (input) => app.database.withTenantScope(scopeOf(input), (tx) => reserveUsage(tx, input)),
-    settle: async (connection, operationId, outcome) => { await app.database.withTenantScope(scopeOf(connection), (tx) => settleUsage(tx, { ...scopeOf(connection), operationId, outcome })); },
+    settle: async (connection, operationId, outcome, items) => { await app.database.withTenantScope(scopeOf(connection), (tx) => settleUsage(tx, { ...scopeOf(connection), operationId, outcome, ...(items === undefined ? {} : { items }) })); },
+    state: (connection, operationId) => app.database.withTenantScope(scopeOf(connection), (tx) => readOperationState(tx, { ...scopeOf(connection), operationId })),
   };
-}
-
-const FILE_SECONDS = 300;
-
-/** Pasta própria no armazenamento privado. Apagado depois do prazo; se o processo cair antes, a limpeza da pasta fica para a junção. */
-function temporaryFiles(app: FastifyInstance): DispatchFileStore {
-  const keys = new ObjectKeyBuilder();
-  return async ({ tenantId, companyId, name, type, body }) => {
-    const key = keys.build({ tenantId, companyId, module: 'funcao-temporario', filename: safeName(name) });
-    await app.storage.putObject({ key, body, contentType: type });
-    const timer = setTimeout(() => {
-      app.storage.deleteObject(key).catch((error: unknown) => { app.log.warn({ event: 'function_dispatch_file_cleanup_failed', err: error }, 'arquivo temporário não foi apagado'); });
-    }, (FILE_SECONDS + 60) * 1_000);
-    timer.unref();
-    return { link: await app.storage.createSignedDownloadUrl({ key, ttlSeconds: FILE_SECONDS, contentType: type, contentDisposition: buildContentDisposition(name, 'attachment') }), expiresInSeconds: FILE_SECONDS };
-  };
-}
-
-function safeName(name: string): string {
-  try {
-    return sanitizeFilename(name);
-  } catch {
-    return 'arquivo';
-  }
 }

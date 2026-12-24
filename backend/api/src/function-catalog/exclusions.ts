@@ -122,6 +122,7 @@ const REASONS: readonly { reason: string; routes: readonly string[] }[] = [
     'POST /api/fiscal/webhooks/:provider/:token',
     'GET /api/public/fiscal/selection',
     'GET /api/public/fiscal/files',
+    'GET /api/public/function-files',
     'GET /.well-known/oauth-authorization-server',
     'GET /.well-known/oauth-protected-resource',
     'GET /.well-known/oauth-protected-resource/mcp',
@@ -425,6 +426,7 @@ const WAITING: readonly WaitingBlock[] = [
     ['POST /api/fiscal/v2/auto-issue/pendings/:id/resolve', 'Marcar como resolvida uma pendência da emissão automática', ''],
   ] },
   { phase: 'F7', group: 'fiscal', area: 'fiscal', risk: 'medio', functions: [
+    ['POST /api/fiscal/v2/exports', 'Pedir o pacote de notas do mês', 'xml do mês, mandar para o contador'],
     ['POST /api/fiscal/v2/documents/:id/refresh', 'Atualizar a situação da nota na SEFAZ', 'nota travada, nota processando'],
     ['POST /api/fiscal/v2/transport-services', 'Registrar uma prestação de transporte', 'frete, cte'],
     ['PATCH /api/fiscal/v2/transport-services/:id', 'Alterar uma prestação de transporte', ''],
@@ -629,6 +631,7 @@ const WAITING: readonly WaitingBlock[] = [
   ] },
   { phase: 'F9', group: 'cadastrar', area: 'relatorios', risk: 'medio', functions: [
     ['POST /api/reports', 'Criar registro de relatório', ''],
+    ['POST /api/reports/exports', 'Pedir o arquivo de um relatório grande', 'exportar, excel'],
     ['PATCH /api/reports/:id', 'Alterar registro de relatório', ''],
     ['POST /api/reports/definitions', 'Cria um relatório personalizado', ''],
     ['PATCH /api/reports/definitions/:id', 'Altera um relatório personalizado', ''],
@@ -898,6 +901,7 @@ const WAITING: readonly WaitingBlock[] = [
     ['POST /api/messaging/parties/:id/consents', 'Registrar a autorização de mensagens do cliente', ''],
   ] },
   { phase: 'F9', group: 'mensagens', area: 'atendimento', risk: 'medio', functions: [
+    ['POST /api/inbox/conversations/:id/intelligence', 'Pedir a análise de uma conversa', 'resumo da conversa, o que o cliente quer'],
     ['POST /api/whatsapp', 'Cadastrar um número de WhatsApp', ''],
     ['PATCH /api/whatsapp/:id', 'Alterar um número de WhatsApp', ''],
     ['DELETE /api/whatsapp/:id', 'Remover um número de WhatsApp', ''],

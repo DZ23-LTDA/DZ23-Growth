@@ -184,6 +184,29 @@ export function resolveActorName(actor: AuditActorRef, names: ReadonlyMap<string
   return names.get(actor.actorId) ?? REMOVED_USER_LABEL;
 }
 
+const AI_NAME_MAX = 40;
+
+/**
+ * SEG2-8: o nome da IA é texto de terceiros. Vai sempre entre aspas, sem quebra de linha, aspas ou sinais invisíveis e com tamanho máximo,
+ * para que um nome como "Sistema, autorizada por Dono" não se passe pelo resto da frase.
+ */
+export function quotedAiName(name: string): string {
+  const clean = name.normalize("NFKC").replace(/["'`´«»‘-‟]/gu, "").replace(/[\p{C}\p{Z}]+/gu, " ").trim();
+  if (!clean) return "sem nome";
+  const letters = [...clean];
+  return letters.length > AI_NAME_MAX ? `“${letters.slice(0, AI_NAME_MAX).join("").trimEnd()}…”` : `“${clean}”`;
+}
+
+/** SEG-K3-4: quem fez, para a lista e o detalhe. O nome da IA é o que ela informou ao se conectar. */
+export function auditAuthor(event: { via?: { clientName: string } }, person: string): string {
+  return event.via ? `feito pela IA ${quotedAiName(event.via.clientName)}, autorizada por ${person}` : person;
+}
+
+/** Quem fez, como começo de frase: "A IA Assistente (autorizada por Ana) alterou…". */
+export function auditSubject(event: { via?: { clientName: string } }, person: string): string {
+  return event.via ? `A IA ${quotedAiName(event.via.clientName)} (autorizada por ${person})` : person;
+}
+
 /** Frase do histórico de um registro: "Ana alterou Valor de R$ 100,00 para R$ 120,00". */
 export function historySentence(
   event: { action: string; summary: string; changes: AuditChanges | null },

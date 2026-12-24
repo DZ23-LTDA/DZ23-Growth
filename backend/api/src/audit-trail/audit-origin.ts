@@ -1,0 +1,40 @@
+/**
+ * F7-FIX-SEG-K3 (SEG-K3-4, PEND-191): de onde veio a mudança, quando quem chamou a rota foi uma IA conectada e não a pessoa na tela.
+ *
+ * O despacho interno abre `runWithAuditOrigin` em volta da rota e só preenche a origem depois que o bilhete foi aceito. Toda gravação da trilha
+ * feita ali dentro a lê sozinha (colunas `via_*`), sem a rota saber. Quando a rota termina, a origem some: trabalho que ficou para trás não a leva.
+ */
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+export interface AuditOrigin {
+  /** A autorização do aplicativo ou a chave de API. */
+  connectionId: string;
+  clientName: string;
+  functionKey: string;
+  /** Vazio em consulta. */
+  operationId: string | null;
+}
+
+interface Holder { origin: AuditOrigin | null }
+const current = new AsyncLocalStorage<Holder>();
+
+/** Trabalho do servidor que um pedido só acordou (a fila de envio): não é obra da conexão. */
+export function withoutAuditOrigin<T>(work: () => T): T {
+  return current.exit(work);
+}
+
+export function currentAuditOrigin(): AuditOrigin | null {
+  return current.getStore()?.origin ?? null;
+}
+
+/** `work` recebe a função que marca a origem. Antes dela, e depois de `work` terminar, não há origem. */
+export async function runWithAuditOrigin<T>(work: (mark: (origin: AuditOrigin) => void) => Promise<T>): Promise<T> {
+  const holder: Holder = { origin: null };
+  return current.run(holder, async () => {
+    try {
+      return await work((origin) => { holder.origin = Object.freeze({ ...origin }); });
+    } finally {
+      holder.origin = null;
+    }
+  });
+}

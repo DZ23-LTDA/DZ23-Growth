@@ -2,6 +2,7 @@ import { ObjectStorageBucketManager } from './buckets/bucket-manager.js';
 import { createS3StorageAdapter } from './connection/s3-storage.adapter.js';
 import { createStorageConnectionConfig } from './connection/storage.config.js';
 import { measureStorageHealth } from './health/storage-health.js';
+import { noteDownload } from './signed-url/download-recorder.js';
 
 import type { ConfigService } from '../config/config.service.js';
 import type { BucketManager } from './buckets/bucket-manager.js';
@@ -93,7 +94,10 @@ export class StorageService {
     this.validateSignedUrlTtl(input.ttlSeconds);
     await this.ensureConnection();
 
-    return this.signedUrls.createSignedDownloadUrl({ ...input, bucket: input.bucket ?? this.config.bucket });
+    const url = await this.signedUrls.createSignedDownloadUrl({ ...input, bucket: input.bucket ?? this.config.bucket });
+    // Balde de fora do padrão não passa pelo link do DZ23: nenhuma rota usa um hoje.
+    if (input.bucket === undefined || input.bucket === this.config.bucket) noteDownload(url, input);
+    return url;
   }
 
   getConfig(): StorageConnectionConfig {

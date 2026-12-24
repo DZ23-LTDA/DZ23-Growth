@@ -6,7 +6,7 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { AuditTrailService, DrizzleAuditTrailRepository } from '../api/src/audit-trail/index.js';
-import { ConnectionPermissionsService, checkConnection, reserveUsage, settleUsage } from '../api/src/connection-permissions/index.js';
+import { ConnectionPermissionsService, checkConnection, readOperationState, reserveUsage, settleUsage } from '../api/src/connection-permissions/index.js';
 import { OAuthService, PostgresOAuthRepository } from '../api/src/oauth-server/index.js';
 import { s256Challenge } from '../api/src/oauth-server/pkce.js';
 import { OWNER, connect, inScope } from './helpers/f7-acoes-previa.js';
@@ -27,6 +27,11 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const upSql = readFileSync(new URL('20270101001200_f7_conexoes_permissoes.sql', scripts), 'utf8');
 const downSql = readFileSync(new URL('down/20270101001200_f7_conexoes_permissoes.sql', scripts), 'utf8');
+const upFix = readFileSync(new URL('20270101001810_f7_despacho_seguranca.sql', scripts), 'utf8');
+const downFix = readFileSync(new URL('down/20270101001810_f7_despacho_seguranca.sql', scripts), 'utf8');
+const upTrail = readFileSync(new URL('20270101001820_f7_origem_trilhas.sql', scripts), 'utf8');
+const downTrail = readFileSync(new URL('down/20270101001820_f7_origem_trilhas.sql', scripts), 'utf8');
+const TRAILS = ['audit_trail', 'inbox_audit_events', 'fiscal_audit_events', 'oauth_audit_events'];
 const TABLES = ['connection_daily_usage', 'connection_permissions', 'connection_company_settings'];
 const API = 'https://api.sintetico.exemplo/api/v1';
 const MCP = 'https://api.sintetico.exemplo/mcp';
@@ -81,6 +86,17 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
   const tally = (answers: Reservation[]) => answers.reduce<Record<string, number>>((sum, answer) => { const name = answer.status === 'ok' ? 'ok' : answer.reason; return { ...sum, [name]: (sum[name] ?? 0) + 1 }; }, {});
   const spent = async (scope = A) => Number((await rows("SELECT COALESCE(sum(amount_cents), 0) AS n FROM public.connection_daily_usage WHERE company_id = $1 AND status <> 'devolvida'", [scope.companyId], scope))[0]!.n);
 
+  /** Dentro de uma transação que será desfeita: tira das trilhas o que veio de conexão, em qualquer empresa (o RLS forçado esconderia as outras). */
+  const clearTrails = async () => {
+    for (const table of TRAILS) {
+      await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      await admin.query(`ALTER TABLE public.${table} NO FORCE ROW LEVEL SECURITY`);
+      await admin.query(`DELETE FROM public.${table} WHERE via_connection_id IS NOT NULL`);
+      await admin.query(`ALTER TABLE public.${table} FORCE ROW LEVEL SECURITY`);
+      await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+    }
+  };
+
   const audit = (scope = A, fail = false): AuditHook => async (events, tx) => {
     const trail = new AuditTrailService({ repository: new DrizzleAuditTrailRepository(databases[0]), nodeEnv: 'test' });
     for (const event of events) await trail.recordInTransaction({ id: 'pedido-SINTETICO', actor: { id: 'ana', ...scope } } as AuditRequest, { ...event, scope }, tx!);
@@ -88,6 +104,7 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
   };
   const service = (index: 0 | 1 = 0) => new ConnectionPermissionsService({ database: databases[index], cards: () => CARDS });
   const viewer = (over: Partial<ConnectionViewer> = {}): ConnectionViewer => ({ ...A, userId: 'ana', admin: true, access: OWNER, recentSession: true, ...over });
+  const asApp = (scope: Scope, statement: string) => databases[0].withTenantScope(scope, async (tx) => (await tx.execute(sql.raw(statement))).rows);
   const codeOf = (work: Promise<unknown>) => work.then(() => 'NENHUM_ERRO', (error: { code?: string; cause?: { code?: string } }) => error.cause?.code ?? error.code ?? String(error));
 
   beforeAll(async () => {
@@ -192,7 +209,11 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
     // Esclarecida depois: não aconteceu.
     expect(await settle(uncertain, 'falhou')).toEqual({ changed: true });
     expect(await codeOf(settle(done, 'falhou'))).toBe('CONNECTION_USAGE_CONFLICT');
-    expect(await codeOf(settle(failed, 'concluida'))).toBe('CONNECTION_USAGE_CONFLICT');
+    // A rota confirmou depois da devolução: o que aconteceu conta (SEG-K3-1).
+    const counted = await spent();
+    expect(await settle(failed, 'concluida')).toEqual({ changed: true });
+    expect(await spent()).toBe(counted + 500_000);
+    expect(await codeOf(settle(failed, 'incerta'))).toBe('CONNECTION_USAGE_CONFLICT');
     expect(await codeOf(settle(randomUUID(), 'falhou'))).toBe('CONNECTION_USAGE_NOT_FOUND');
     expect(await codeOf(databases[0].withTenantScope(A, (tx) => tx.execute(sql`UPDATE public.connection_daily_usage SET status = 'devolvida' WHERE operation_id = ${done}::uuid`)))).toBe('23514');
   });
@@ -205,16 +226,95 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
     expect(await reserve(request)).toMatchObject({ status: 'ok', replayed: false });
   });
 
-  it('a mesma operação 20 vezes junta reserva uma vez; com outro valor, erro; devolvida não ressuscita', async () => {
+  it('a mesma operação 20 vezes junta: uma reserva e as outras esperam ela terminar; com outro valor, erro; devolvida não ressuscita', async () => {
     const id = await grant();
     const request = input(id, 400_000);
-    const answers = await together(Array.from({ length: 20 }, () => request));
-    expect(answers.filter((answer) => answer.status === 'ok' && !answer.replayed)).toHaveLength(1);
-    expect(answers.every((answer) => answer.status === 'ok')).toBe(true);
+    const answers = await Promise.all(Array.from({ length: 20 }, (_, index) => codeOf(reserve(request, databases[index % 2 as 0 | 1]))));
+    expect(answers.filter((answer) => answer === 'NENHUM_ERRO')).toHaveLength(1);
+    expect(answers.filter((answer) => answer === 'CONNECTION_USAGE_RUNNING')).toHaveLength(19);
     expect(await spent()).toBe(400_000);
     expect(await codeOf(reserve({ ...request, amountCents: 1 }))).toBe('CONNECTION_USAGE_CONFLICT');
     await settle(request.operationId, 'falhou');
-    expect(await codeOf(reserve(request))).toBe('CONNECTION_USAGE_CONFLICT');
+    // SEG2-1: "já terminou sem fazer nada" não é "usada com outro pedido".
+    expect(await codeOf(reserve(request))).toBe('CONNECTION_USAGE_CLOSED');
+    expect(await codeOf(reserve({ ...request, amountCents: 1 }))).toBe('CONNECTION_USAGE_CONFLICT');
+  });
+
+  it('SEG2-1: o estado gravado da operação responde pelo que houve, e a empresa B não o vê', async () => {
+    const id = await grant();
+    const stateOf = (operationId: string, scope = A) => databases[1].withTenantScope(scope, (tx) => readOperationState(tx, { ...scope, operationId }));
+    const states: Record<string, unknown> = {};
+    for (const outcome of ['concluida', 'falhou', 'incerta'] as const) {
+      const request = input(id, 100);
+      expect(await stateOf(request.operationId)).toBeNull();
+      await reserve(request);
+      expect(await stateOf(request.operationId)).toBe('em_andamento');
+      expect(await stateOf(request.operationId, B)).toBeNull();
+      await settle(request.operationId, outcome);
+      states[outcome] = await stateOf(request.operationId);
+    }
+    expect(states).toEqual({ concluida: 'aconteceu', falhou: 'nao_aconteceu', incerta: 'incerto' });
+    // Aberta há mais de 10 minutos: quem ia dizer caiu, ninguém sabe.
+    const lost = input(id, 100);
+    await reserve(lost);
+    await inScope(admin, A, async () => {
+      await admin.query('ALTER TABLE public.connection_daily_usage DISABLE TRIGGER USER');
+      await admin.query("UPDATE public.connection_daily_usage SET created_at = now() - interval '11 minutes' WHERE operation_id = $1", [lost.operationId]);
+      await admin.query('ALTER TABLE public.connection_daily_usage ENABLE TRIGGER USER');
+    });
+    expect(await stateOf(lost.operationId)).toBe('incerto');
+  });
+
+  it('SEG2-5: a quantidade real entra com a conclusão, só para mais, e só no que a função já contava', async () => {
+    const id = await grant();
+    const counts = async (operationId: string) => (await rows('SELECT items, invoices, messages, deletions FROM public.connection_daily_usage WHERE operation_id = $1', [operationId]))[0];
+    const finish = (operationId: string, outcome: 'concluida' | 'falhou', items: number) => databases[0].withTenantScope(A, (tx) => settleUsage(tx, { ...A, operationId, outcome, items }));
+    const note = input(id, 100, { card: NOTE, items: 1 });
+    await reserve(note);
+    await finish(note.operationId, 'concluida', 7);
+    expect(await counts(note.operationId)).toEqual({ items: 7, invoices: 7, messages: 0, deletions: 0 });
+    const sale = input(id, 100, { items: 5 });
+    await reserve(sale);
+    await finish(sale.operationId, 'concluida', 2);
+    expect(await counts(sale.operationId)).toEqual({ items: 5, invoices: 0, messages: 0, deletions: 0 });
+    const undone = input(id, 100, { items: 5 });
+    await reserve(undone);
+    await finish(undone.operationId, 'falhou', 9);
+    expect(await counts(undone.operationId)).toMatchObject({ items: 5 });
+    // Direto no banco, como o app: para menos, sem concluir, no que não contava e depois de concluída.
+    const direct = (operationId: string, change: string) => codeOf(asApp(A, `UPDATE public.connection_daily_usage SET settled_at = now(), ${change} WHERE operation_id = '${operationId}'`));
+    const open = input(id, 100, { items: 5 });
+    await reserve(open);
+    for (const change of ["status = 'concluida', items = 4", "status = 'incerta', items = 6", "status = 'concluida', invoices = 1", "status = 'concluida', messages = 1"]) expect(await direct(open.operationId, change), change).toBe('23514');
+    expect(await direct(note.operationId, 'items = 8')).toBe('23514');
+    expect(await direct(open.operationId, "status = 'concluida', items = 6")).toBe('NENHUM_ERRO');
+  });
+
+  it('SEG-K3-1: a repetição só entra depois que a primeira disse o resultado, ou passados 10 minutos; e só com o mesmo conteúdo', async () => {
+    const id = await grant();
+    const [hash, other] = ['a'.repeat(64), 'b'.repeat(64)];
+    const request = input(id, 100_000, { requestHash: hash });
+    expect(await reserve(request)).toMatchObject({ status: 'ok', replayed: false });
+    expect(await codeOf(reserve(request))).toBe('CONNECTION_USAGE_RUNNING');
+    // Conteúdo diferente é erro em qualquer estado, mesmo com o mesmo valor.
+    for (const requestHash of [other, undefined]) expect(await codeOf(reserve({ ...request, requestHash } as ReservationInput))).toBe('CONNECTION_USAGE_CONFLICT');
+    // O processo caiu com a reserva aberta: 9 minutos ainda espera, 11 libera a repetição.
+    const age = (minutes: number) => inScope(admin, A, async () => {
+      await admin.query('ALTER TABLE public.connection_daily_usage DISABLE TRIGGER USER');
+      await admin.query('UPDATE public.connection_daily_usage SET created_at = now() - make_interval(mins => $2) WHERE operation_id = $1', [request.operationId, minutes]);
+      await admin.query('ALTER TABLE public.connection_daily_usage ENABLE TRIGGER USER');
+    });
+    await age(9);
+    expect(await codeOf(reserve(request))).toBe('CONNECTION_USAGE_RUNNING');
+    await age(11);
+    expect(await reserve(request)).toMatchObject({ status: 'ok', replayed: true });
+    for (const outcome of ['incerta', 'concluida'] as const) {
+      await settle(request.operationId, outcome);
+      expect(await reserve(request), outcome).toMatchObject({ status: 'ok', replayed: true });
+      expect(await codeOf(reserve({ ...request, requestHash: other })), outcome).toBe('CONNECTION_USAGE_CONFLICT');
+    }
+    expect(await spent()).toBe(100_000);
+    expect(await codeOf(databases[0].withTenantScope(A, (tx) => tx.execute(sql`UPDATE public.connection_daily_usage SET request_hash = ${other} WHERE operation_id = ${request.operationId}::uuid`)))).toBe('42501');
   });
 
   it('o dia vira à meia-noite da empresa (Manaus, 04:00 UTC), e a devolução volta para o dia da reserva', async () => {
@@ -249,7 +349,7 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
     const id = await grant();
     const prepared = input(id, 100_000);
     const check = (target: ConnectionCard) => databases[1].withTenantScope(A, (tx) => checkConnection(tx, { ...A, connectionId: id, tokenScopes: TOKEN }, target));
-    expect(await check(card())).toEqual({ status: 'ok' });
+    expect(await check(card())).toEqual({ status: 'ok', connectionName: 'Assistente SINTETICO' });
     await service(0).pause(viewer(), id, audit());
     expect(await reserve(prepared, databases[1])).toMatchObject({ status: 'recusado', reason: 'conexao_pausada' });
     expect(await check(READ)).toMatchObject({ reason: 'conexao_pausada' });
@@ -260,7 +360,7 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
     const next = input(id, 100_000);
     await rows("INSERT INTO public.agent_tool_kill_switches (id, tenant_id, company_id, disabled, reason, changed_by, changed_at) VALUES ($1, $2, $3, true, 'SINTETICO', 'dona', now())", [randomUUID(), A.tenantId, A.companyId]);
     expect(await reserve(next)).toMatchObject({ reason: 'desligamento_geral' });
-    expect(await check(READ)).toEqual({ status: 'ok' });
+    expect(await check(READ)).toEqual({ status: 'ok', connectionName: 'Assistente SINTETICO' });
     await rows('UPDATE public.agent_tool_kill_switches SET disabled = false WHERE company_id = $1', [A.companyId]);
 
     // Tirar o grupo também.
@@ -366,7 +466,6 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
     await reserve(request);
     expect(await databases[0].withTenantScope(B, (tx) => reserveUsage(tx, { ...request, ...B }))).toMatchObject({ reason: 'conexao_encerrada' });
     expect(await codeOf(settle(request.operationId, 'falhou', B))).toBe('CONNECTION_USAGE_NOT_FOUND');
-    const asApp = (scope: Scope, statement: string) => databases[0].withTenantScope(scope, async (tx) => (await tx.execute(sql.raw(statement))).rows);
     for (const table of TABLES) {
       expect(await asApp(B, `SELECT * FROM public.${table} WHERE company_id = '${A.companyId}'`), table).toEqual([]);
       expect(await codeOf(asApp(A, `DELETE FROM public.${table}`)), table).toBe('42501');
@@ -374,7 +473,59 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
     }
     expect(await asApp(B, `UPDATE public.connection_permissions SET paused_at = NULL, paused_by = NULL WHERE id = '${id}' RETURNING id`)).toEqual([]);
     expect(await codeOf(asApp(B, `INSERT INTO public.connection_company_settings (tenant_id, company_id) VALUES ('${A.tenantId}', '${A.companyId}')`))).toBe('42501');
-    for (const change of ['amount_cents = 0', "business_date = '2020-01-01'", 'invoices = 0']) expect(await codeOf(asApp(A, `UPDATE public.connection_daily_usage SET ${change}`)), change).toBe('42501');
+    for (const change of ['amount_cents = 0', "business_date = '2020-01-01'"]) expect(await codeOf(asApp(A, `UPDATE public.connection_daily_usage SET ${change}`)), change).toBe('42501');
+    expect(await codeOf(asApp(A, 'UPDATE public.connection_daily_usage SET invoices = 0'))).toBe('23514');
+  });
+
+  it('SEG-K3-4: a origem na trilha vem inteira ou não vem, não muda depois, e não atravessa empresa', async () => {
+    const write = (columns: string, values: string, scope = A) => asApp(scope, `INSERT INTO public.audit_trail (id, tenant_id, company_id, actor_id, actor_kind, action, resource, summary${columns}) VALUES (gen_random_uuid(), '${scope.tenantId}', '${scope.companyId}', 'ana', 'user', 'prova.seg', 'connections', 'SINTETICO'${values})`);
+    const all = ', via_connection_id, via_client_name, via_function_key, via_operation_id';
+    await write('', '');
+    await write(all, ", gen_random_uuid(), 'Assistente SINTETICO', 'vendas.criar', gen_random_uuid()");
+    await write(all, ", gen_random_uuid(), 'Assistente SINTETICO', 'vendas.ver', NULL");
+    for (const values of [", gen_random_uuid(), NULL, 'vendas.ver', NULL", ", gen_random_uuid(), 'x', NULL, NULL", ", NULL, 'x', 'vendas.ver', NULL", ', NULL, NULL, NULL, gen_random_uuid()', ", gen_random_uuid(), '', 'vendas.ver', NULL"]) {
+      expect(await codeOf(write(all, values)), values).toBe('23514');
+    }
+    for (const change of ['via_connection_id = NULL', "via_client_name = 'outro'", "via_function_key = 'x'", 'via_operation_id = NULL']) expect(await codeOf(asApp(A, `UPDATE public.audit_trail SET ${change}`)), change).toBe('42501');
+    expect(await rows("SELECT count(*)::int AS n, count(via_connection_id)::int AS via FROM public.audit_trail WHERE action = 'prova.seg' AND company_id = $1", [A.companyId])).toEqual([{ n: 3, via: 2 }]);
+    expect(await asApp(B, "SELECT 1 FROM public.audit_trail WHERE action = 'prova.seg'")).toEqual([]);
+  });
+
+  it('F7-FIX-SEG-K3: o down recusa fora de transação, com origem na trilha e com reserva aberta; sem dado, desce e sobe igual', async () => {
+    const shape = async () => (await admin.query("SELECT table_name, column_name, data_type, column_default FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('audit_trail', 'connection_daily_usage') ORDER BY 1, 2")).rows
+      .concat((await admin.query("SELECT conname, convalidated, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid IN ('public.audit_trail'::regclass, 'public.connection_daily_usage'::regclass) ORDER BY 1")).rows)
+      .concat((await admin.query("SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid IN ('public.audit_trail'::regclass, 'public.connection_daily_usage'::regclass) ORDER BY 1")).rows)
+      .concat((await admin.query("SELECT tgname, tgenabled FROM pg_trigger WHERE tgrelid IN ('public.audit_trail'::regclass, 'public.connection_daily_usage'::regclass) AND NOT tgisinternal ORDER BY 1")).rows)
+      .concat((await admin.query("SELECT table_name, column_name, privilege_type, grantee FROM information_schema.column_privileges WHERE table_name IN ('audit_trail', 'connection_daily_usage') ORDER BY 1, 2, 3, 4")).rows)
+      .concat((await admin.query("SELECT prosrc FROM pg_proc WHERE oid = 'dz23_private.connection_daily_usage_guard'::regproc")).rows);
+    const clear = async () => {
+      await admin.query('DELETE FROM public.connection_daily_usage');
+      await clearTrails();
+    };
+    const undone = async (work: () => Promise<void>) => { await admin.query('BEGIN'); try { await work(); } finally { await admin.query('ROLLBACK'); } };
+    await expect(admin.query(downFix.slice(downFix.indexOf('DO $f7segk3_down$'), downFix.indexOf('ALTER TABLE public.audit_trail DROP CONSTRAINT')))).rejects.toThrow(/DOWN_NOT_IN_TRANSACTION/u);
+    await undone(async () => {
+      await clear();
+      await admin.query("INSERT INTO public.audit_trail (id, tenant_id, company_id, actor_id, actor_kind, action, resource, summary, via_connection_id, via_client_name, via_function_key) VALUES (gen_random_uuid(), $1, $2, 'ana', 'user', 'prova.seg', 'connections', 'SINTETICO', gen_random_uuid(), 'x', 'y')", [A.tenantId, A.companyId]);
+      await expect(admin.query(downFix)).rejects.toThrow(/DESPACHO_DOWN_COM_DADOS:trilha=1,reservas=0/u);
+    });
+    await reserve(input(await grant(), 1, { requestHash: 'a'.repeat(64) }));
+    await undone(async () => {
+      await admin.query('ALTER TABLE public.audit_trail DISABLE TRIGGER USER');
+      await admin.query('DELETE FROM public.audit_trail WHERE via_connection_id IS NOT NULL');
+      await expect(admin.query(downFix)).rejects.toThrow(/DESPACHO_DOWN_COM_DADOS:trilha=0,reservas=[1-9]/u);
+    });
+    await undone(async () => {
+      await clear();
+      const before = await shape();
+      await admin.query(downTrail);
+      await admin.query(downFix);
+      const without = await shape();
+      expect(JSON.stringify(without)).not.toMatch(/via_|request_hash/u);
+      await admin.query(upFix);
+      await admin.query(upTrail);
+      expect(await shape()).toEqual(before);
+    });
   });
 
   it('down recusa com dado e fora de transação; up → down → up fica igual', async () => {
@@ -391,9 +542,15 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
       const before = await shape();
       expect(before.length).toBeGreaterThan(60);
       for (const table of TABLES) await admin.query(`DELETE FROM public.${table}`);
+      // F7-FIX-SEG-K3 e F7-FIX-SEG-2 mexem nas mesmas tabelas: saem antes e voltam depois, como o motor faria. Tudo é desfeito no fim.
+      await clearTrails();
+      await admin.query(downTrail);
+      await admin.query(downFix);
       await admin.query(downSql);
       expect((await admin.query("SELECT to_regclass('public.connection_permissions') AS t, to_regproc('dz23_private.connection_daily_usage_guard') AS f")).rows).toEqual([{ t: null, f: null }]);
       await admin.query(upSql);
+      await admin.query(upFix);
+      await admin.query(upTrail);
       expect(await shape()).toEqual(before);
     } finally {
       await admin.query('ROLLBACK');

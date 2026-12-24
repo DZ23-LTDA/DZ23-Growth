@@ -1,5 +1,8 @@
 import { sql } from 'drizzle-orm';
 
+import { withoutAuditOrigin } from '../audit-trail/audit-origin.js';
+import { outsideReadOnly } from '../database/read-only.js';
+
 import type { DatabaseService } from '../database/index.js';
 
 /**
@@ -46,7 +49,8 @@ export class OutboxTicker {
   /** Uma rodada. Se a anterior ainda anda, não abre outra. Nunca lança. */
   async tick(): Promise<void> {
     if (this.current || this.stopped) return;
-    this.current = this.round().finally(() => { this.current = undefined; });
+    // F7-FIX-SEG-2: a rodada cuida de todas as empresas. Não herda o somente leitura nem a origem do pedido que a acordou.
+    this.current = outsideReadOnly(() => withoutAuditOrigin(() => this.round())).finally(() => { this.current = undefined; });
     await this.current;
   }
 

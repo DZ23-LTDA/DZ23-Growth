@@ -4,6 +4,7 @@ import { InboxError } from '../inbox/inbox.types.js';
 import { deterministicUuid } from '../../../shared/src/deterministic-id.js';
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday, localTimeOf, zonedInstant } from '../../../shared/src/business-date.js';
 import { businessTimeZoneOf } from '../companies/business-time-zone.js';
+import { assertCanPrepare } from '../database/read-only.js';
 import { formatBRL } from '../../../shared/src/money.js';
 import { chargePublicToken, chargePublicUrl } from '../payments/charges/public-charge.js';
 import { channelErrorCode, DUNNING_CHANNELS, normalizeBrazilPhone, normalizeEmail } from './channels/channel.port.js';
@@ -307,6 +308,7 @@ export class DunningService<Tx = unknown> {
   async policyFor(tx: Tx, scope: FinanceScope): Promise<DunningPolicyRecord> {
     const found = await this.repository.defaultPolicy(tx, scope);
     if (found) return found;
+    assertCanPrepare();
     await this.repository.provisionDefaults(tx, scope);
     const created = await this.repository.defaultPolicy(tx, scope);
     if (!created) throw new Error('DUNNING_POLICY_MISSING');

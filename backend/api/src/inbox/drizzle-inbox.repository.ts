@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { DatabaseService } from '../database/index.js';
 import type { InboxConversationPatch, InboxRepository } from './inbox.repository.js';
+import { auditViaOf } from '../audit-trail/audit-trail.schema.js';
 import {
   inboxAuditEvents,
   inboxBusinessHours,
@@ -612,6 +613,7 @@ const audit = (row: typeof inboxAuditEvents.$inferSelect): InboxAuditEvent => ({
   ...(row.conversationId ? { conversationId: row.conversationId } : {}),
   ...(row.expectedVersion === null ? {} : { expectedVersion: row.expectedVersion }),
   ...(row.resultingVersion === null ? {} : { resultingVersion: row.resultingVersion }),
+  ...auditViaOf(row),
 });
 const auditInsert = (value: InboxAuditEvent): typeof inboxAuditEvents.$inferInsert => ({
   ...value,

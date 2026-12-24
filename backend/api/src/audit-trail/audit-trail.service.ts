@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 
+import { currentAuditOrigin } from './audit-origin.js';
 import {
   AUDIT_PERSONAL_DATA,
   AUDIT_REDACTED,
@@ -130,6 +131,7 @@ export class AuditTrailService implements AuditSink {
       throw new AuditTrailError('AUDIT_EVENT_INVALID', 'recordId longo demais.');
     }
     const summary = sanitizeSummary(event.summary);
+    const via = currentAuditOrigin();
 
     return {
       tenantId,
@@ -143,6 +145,7 @@ export class AuditTrailService implements AuditSink {
       changes: computeAuditChanges(event.before, event.after),
       requestId: typeof request.id === 'string' && request.id.length > 0 ? request.id.slice(0, 200) : null,
       ipHash: hashIp(request.ip, this.ipSalt),
+      ...(via ? { via } : {}),
     };
   }
 }

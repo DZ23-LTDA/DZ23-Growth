@@ -109,7 +109,7 @@ export async function registerDelegatedAuthPlugin(app: FastifyInstance, options:
       // O endereço montado caiu em outra rota, ou o pedido não é o que o servidor montou: igual a registro que não existe.
       if (claim.status === 'recusado' || request.routeOptions.config.delegated) throw new DelegatedAuthError('OAUTH_RECORD_NOT_FOUND');
       await identifyDispatched(app, request, claim.ticket);
-      await claim.ticket.gate;
+      claim.markOrigin(await claim.ticket.gate);
       dispatched.add(request);
       return;
     }

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { assertCanPrepare } from '../database/read-only.js';
 import { DrizzlePartiesRepository } from '../parties/parties.repository.js';
 import { DrizzlePricingRepository } from '../pricing/pricing.repository.js';
 import { DrizzleCrmRepository, isCrmUuid } from './crm.repository.js';
@@ -224,6 +225,7 @@ export class CrmService<Tx = unknown> {
     const { scope } = context;
     const existing = await this.repository.listPipelines(scope);
     if (existing.length > 0) return existing;
+    assertCanPrepare();
     const pipeline = defaultPipeline(scope);
     await this.store.transaction(scope, async (tx) => {
       const inserted = await this.repository.insertPipeline(tx, scope, pipeline, context.actorId, { ifAbsent: true });

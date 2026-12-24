@@ -1,28 +1,35 @@
 /**
- * F7-K2: a porta que o despacho (K3) e a guarda da operação (K4) chamam. Só três funções:
+ * F7-K2: a porta do limite de cada conexão. Quatro funções:
  *
- *   checkConnection   pode usar esta função agora? Para consulta, para a prévia e para a lista de ferramentas. Não gasta limite.
- *   reserveUsage      na transação que passa a operação a "executando": confere tudo de novo e reserva o valor. Depois dela a rota roda.
- *   settleUsage       na transação que grava o resultado: concluída, falhou (devolve) ou incerta (não devolve).
+ *   checkConnection      pode usar esta função agora? Para consulta, para a prévia e para a lista de ferramentas. Não gasta limite.
+ *   reserveUsage         confere tudo de novo e reserva o valor. Depois dela a rota roda. SÓ o despacho (K3) chama.
+ *   settleUsage          grava o resultado: concluída, falhou (devolve) ou incerta (não devolve). SÓ o despacho (K3) chama.
+ *   readOperationState   o que está gravado para uma operação: aconteceu, não aconteceu, em andamento ou incerto.
  *
  * A conta é do banco. A linha da empresa fica travada até o fim da transação da reserva, então os pedidos de todas as instâncias entram em
  * fila e cada um soma o que o anterior já gravou. Se a transação cair, a reserva some com ela. Se o processo cair DEPOIS de ela valer, a
  * reserva continua contando até alguém dizer o resultado: na dúvida, o limite fica gasto.
  *
- * Exemplo (K4):
- *   const answer = await database.withTenantScope(scope, async (tx) => {
- *     const reserved = await reserveUsage(tx, { ...scope, connectionId: principal.grantId, tokenScopes: principal.scopes, operationId, card, amountCents, items });
- *     if (reserved.status === 'ok') await operations.markRunning(tx, operationId);
- *     return reserved;                                       // 'recusado' → 403; 'precisa_toque' → a pessoa confirma na tela
+ * Exemplo (K4): a K4 NÃO reserva nem acerta o limite. Ela chama o despacho, que faz as duas coisas em volta da rota. Reservar antes faria o
+ * despacho encontrar a operação já reservada, com outro resumo de conteúdo, e recusar toda ação.
+ *   const result = await dispatcher.dispatch({ principal, card, input, idempotencyKey: operationId, before, signal }).catch((error) => {
+ *     if (error instanceof DispatchError) return error;
+ *     throw error;
  *   });
- *   // …a rota roda aqui, fora da transação…
- *   await database.withTenantScope(scope, (tx) => settleUsage(tx, { ...scope, operationId, outcome: 'concluida' }));
+ *   await operations.finish(operationId, result.outcome);   // 'aconteceu', 'nao_aconteceu', 'em_andamento' ou 'incerto': o estado DESTA operação
+ * Quem manda é `outcome`, nunca o código do erro nem o `status`: uma repetição pode ser recusada (conexão pausada, sem vaga, 4xx) e a primeira
+ * vez ter acontecido. Só `nao_aconteceu` permite pedir de novo com outro número.
  *
- * Regras de quem chama:
+ * Regras do despacho, que é quem reserva:
  * - `amountCents` vem da ficha (`card.amountCents`) com o "antes" lido de novo, nunca do que a IA mandou. `null` = a ficha não sabe: pede toque.
  * - A transação é a padrão (READ COMMITTED). Em outra, a soma poderia ser velha: a reserva se recusa a rodar.
  * - `precisa_toque` não reserva nada. A ação que a pessoa confirma na tela não gasta o limite da conexão.
- * - A mesma `operationId` de novo devolve `replayed: true` e não gasta duas vezes; com outro valor ou função, é erro.
+ * - A mesma `operationId` de novo devolve `replayed: true` e não gasta duas vezes; com outra função ou conteúdo (`requestHash`), é erro
+ *   (CONNECTION_USAGE_CONFLICT). Valor ou contagem diferente com o mesmo conteúdo é o registro relido que mudou: se a primeira vez já aconteceu,
+ *   é repetição; se está incerta, é erro, porque o valor novo não foi reservado.
+ * - Operação devolvida não roda de novo (CONNECTION_USAGE_CLOSED).
+ * - Enquanto a primeira vez não diz o resultado, a segunda recebe CONNECTION_USAGE_RUNNING e não roda (SEG-K3-1). Sem isso, a primeira podia
+ *   falhar e devolver o limite que a segunda acabou de usar. Passados 10 minutos sem resultado, o processo caiu e a repetição entra.
  */
 import { sql } from 'drizzle-orm';
 
@@ -49,18 +56,25 @@ export interface ReservationInput extends ConnectionRef {
   amountCents: number | 'sem_valor' | null;
   /** Itens da ação: registros, notas ou destinatários. Padrão 1. */
   items?: number;
+  /** SHA-256 do pedido montado: a repetição tem de levar o mesmo conteúdo. */
+  requestHash?: string;
   /** Só teste: o instante que decide o dia. */
   now?: Date;
 }
 
 export type Reservation = { status: 'ok'; day: string; replayed: boolean } | UseRefused | UseNeedsTouch;
 export type UsageOutcome = 'concluida' | 'falhou' | 'incerta';
+export type OperationState = 'aconteceu' | 'nao_aconteceu' | 'em_andamento' | 'incerto';
+
+/** Muito além do tempo de uma rota (30 s): depois disso, quem reservou caiu. */
+const RUNNING_MINUTES = 10;
 
 export async function checkConnection(tx: DatabaseTransaction, connection: ConnectionRef, card: ConnectionCard): Promise<UseCheck> {
   const state = await readConnection(tx, connection, connection.connectionId, false);
   if (!state) return refused('conexao_encerrada');
   const company = await readCompanySettings(tx, connection, false);
-  return checkUse(state, card, { mcpEnabled: company.mcpEnabled, stopped: await isCompanyStopped(tx, connection) }, withdrawnGroups(state.grantGroups, connection.tokenScopes));
+  const answer = checkUse(state, card, { mcpEnabled: company.mcpEnabled, stopped: await isCompanyStopped(tx, connection) }, withdrawnGroups(state.grantGroups, connection.tokenScopes));
+  return answer.status === 'ok' ? { ...answer, connectionName: state.name } : answer;
 }
 
 export async function reserveUsage(tx: DatabaseTransaction, input: ReservationInput): Promise<Reservation> {
@@ -75,11 +89,16 @@ export async function reserveUsage(tx: DatabaseTransaction, input: ReservationIn
   const allowed = checkUse(state, input.card, { mcpEnabled: company.mcpEnabled, stopped: await isCompanyStopped(tx, input) }, withdrawnGroups(state.grantGroups, input.tokenScopes));
   if (allowed.status !== 'ok') return allowed;
 
-  const [existing] = await rowsOf(tx, sql`SELECT connection_id::text AS connection_id, function_key, amount_cents, items, status, business_date::text AS day FROM public.connection_daily_usage
+  const [existing] = await rowsOf(tx, sql`SELECT connection_id::text AS connection_id, function_key, amount_cents, items, status, request_hash, business_date::text AS day,
+      created_at > pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${RUNNING_MINUTES}) AS recent FROM public.connection_daily_usage
     WHERE tenant_id = ${input.tenantId} AND company_id = ${input.companyId} AND operation_id = ${input.operationId}::uuid`);
   if (existing) {
-    const same = existing.connection_id === state.id && existing.function_key === input.card.key && integerOf(existing.amount_cents) === usage.cents && integerOf(existing.items) === usage.items;
-    if (!same || existing.status === 'devolvida') throw new ConnectionUsageError('CONNECTION_USAGE_CONFLICT', same ? 'a operação já foi devolvida.' : 'a operação já reservou outra coisa.');
+    const sameRequest = existing.connection_id === state.id && existing.function_key === input.card.key && (existing.request_hash ?? null) === (input.requestHash ?? null);
+    const sameMeasure = integerOf(existing.amount_cents) === usage.cents && integerOf(existing.items) === usage.items;
+    // Com o mesmo conteúdo, o valor só muda se o registro relido mudou, e a própria ação pode ter feito isso.
+    if (!sameRequest || (!sameMeasure && !(input.requestHash && existing.status === 'concluida'))) throw new ConnectionUsageError('CONNECTION_USAGE_CONFLICT', 'a operação já reservou outra coisa.');
+    if (existing.status === 'devolvida') throw new ConnectionUsageError('CONNECTION_USAGE_CLOSED', 'a operação já foi devolvida.');
+    if (existing.status === 'reservada' && existing.recent === true) throw new ConnectionUsageError('CONNECTION_USAGE_RUNNING', 'a primeira vez ainda não disse o resultado.');
     return { status: 'ok', day: String(existing.day), replayed: true };
   }
 
@@ -87,22 +106,41 @@ export async function reserveUsage(tx: DatabaseTransaction, input: ReservationIn
   const day = businessDateOf(input.now ?? await databaseNow(tx), await readCompanyTimeZone(tx, input));
   const over = limitReason(usage, await readDayUsage(tx, input, state.id, day), state.limits, company.dayCents);
   if (over !== null) return needsTouch(over);
-  await tx.execute(sql`INSERT INTO public.connection_daily_usage (operation_id, tenant_id, company_id, connection_id, business_date, function_key, amount_cents, invoices, messages, deletions, items)
-    VALUES (${input.operationId}::uuid, ${input.tenantId}, ${input.companyId}, ${state.id}::uuid, ${day}::date, ${input.card.key}, ${usage.cents}, ${usage.invoices}, ${usage.messages}, ${usage.deletions}, ${usage.items})`);
+  await tx.execute(sql`INSERT INTO public.connection_daily_usage (operation_id, tenant_id, company_id, connection_id, business_date, function_key, amount_cents, invoices, messages, deletions, items, request_hash)
+    VALUES (${input.operationId}::uuid, ${input.tenantId}, ${input.companyId}, ${state.id}::uuid, ${day}::date, ${input.card.key}, ${usage.cents}, ${usage.invoices}, ${usage.messages}, ${usage.deletions}, ${usage.items}, ${input.requestHash ?? null})`);
   return { status: 'ok', day, replayed: false };
+}
+
+/** SEG2-1: o que está gravado para esta operação; `null` = nunca foi reservada. Reservada sem resultado há mais de 10 minutos: quem rodava caiu. */
+export async function readOperationState(tx: DatabaseTransaction, input: ConnectionScope & { operationId: string }): Promise<OperationState | null> {
+  const [row] = await rowsOf(tx, sql`SELECT status, created_at > pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${RUNNING_MINUTES}) AS recent FROM public.connection_daily_usage
+    WHERE tenant_id = ${input.tenantId} AND company_id = ${input.companyId} AND operation_id = ${input.operationId}::uuid`);
+  if (!row) return null;
+  if (row.status === 'concluida') return 'aconteceu';
+  if (row.status === 'devolvida') return 'nao_aconteceu';
+  return row.status === 'reservada' && row.recent === true ? 'em_andamento' : 'incerto';
 }
 
 const STATUS_OF: Readonly<Record<UsageOutcome, string>> = { concluida: 'concluida', falhou: 'devolvida', incerta: 'incerta' };
 
-/** Devolve no dia da reserva, não no de agora. Repetir o mesmo resultado não muda nada; `changed` diz se mudou. */
-export async function settleUsage(tx: DatabaseTransaction, input: ConnectionScope & { operationId: string; outcome: UsageOutcome }): Promise<{ changed: boolean }> {
+/**
+ * Devolve no dia da reserva, não no de agora. Repetir o mesmo resultado não muda nada; `changed` diz se mudou. Devolvida que a rota confirmou
+ * depois volta a contar: o que aconteceu gasta, mesmo acima do limite. `items`: quantos a ação mexeu de verdade (SEG2-5); só aumenta a conta, e
+ * só junto com `concluida`. O banco confere as duas coisas.
+ */
+export async function settleUsage(tx: DatabaseTransaction, input: ConnectionScope & { operationId: string; outcome: UsageOutcome; items?: number }): Promise<{ changed: boolean }> {
   const target = sql`tenant_id = ${input.tenantId} AND company_id = ${input.companyId} AND operation_id = ${input.operationId}::uuid`;
   const [row] = await rowsOf(tx, sql`SELECT status FROM public.connection_daily_usage WHERE ${target} FOR UPDATE`);
   if (!row) throw new ConnectionUsageError('CONNECTION_USAGE_NOT_FOUND', 'a operação não reservou limite.');
   const status = STATUS_OF[input.outcome];
   if (row.status === status) return { changed: false };
-  if (row.status !== 'reservada' && row.status !== 'incerta') throw new ConnectionUsageError('CONNECTION_USAGE_CONFLICT', 'a operação já terminou com outro resultado.');
-  await tx.execute(sql`UPDATE public.connection_daily_usage SET status = ${status}, settled_at = pg_catalog.clock_timestamp() WHERE ${target}`);
+  if (row.status === 'concluida' || (row.status === 'devolvida' && status !== 'concluida')) throw new ConnectionUsageError('CONNECTION_USAGE_CONFLICT', 'a operação já terminou com outro resultado.');
+  const { items } = input;
+  if (items !== undefined && (!Number.isSafeInteger(items) || items < 1)) throw new ConnectionUsageError('CONNECTION_USAGE_INVALID', 'a contagem de itens não é um número inteiro.');
+  // Notas, mensagens e exclusões só contam na função que é desse tipo: zero continua zero.
+  const recount = items === undefined || status !== 'concluida' ? sql`` : sql`, items = GREATEST(items, ${items}), invoices = CASE WHEN invoices > 0 THEN GREATEST(invoices, ${items}) ELSE 0 END,
+      messages = CASE WHEN messages > 0 THEN GREATEST(messages, ${items}) ELSE 0 END, deletions = CASE WHEN deletions > 0 THEN GREATEST(deletions, ${items}) ELSE 0 END`;
+  await tx.execute(sql`UPDATE public.connection_daily_usage SET status = ${status}, settled_at = pg_catalog.clock_timestamp()${recount} WHERE ${target}`);
   return { changed: true };
 }
 

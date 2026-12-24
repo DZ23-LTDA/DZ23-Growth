@@ -108,6 +108,7 @@ export class S3StorageAdapter implements ObjectStorageClient, SignedUrlService {
         Bucket: input.bucket,
         Prefix: prefix,
         MaxKeys: input.limit,
+        ...(input.startAfter === undefined ? {} : { StartAfter: input.startAfter }),
       }));
 
       return output.Contents?.flatMap((item) => (item.Key ? [item.Key] : [])) ?? [];

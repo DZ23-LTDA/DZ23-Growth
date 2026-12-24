@@ -9,6 +9,8 @@ import {
   CardReconciliationService,
   inMemoryCardReconBackend,
 } from '../api/src/card-reconciliation/index.js';
+import { ledgerCardFinance } from '../api/src/card-reconciliation/card-finance.js';
+import { runReadOnly } from '../api/src/database/read-only.js';
 import { registerCardReconciliationRoutes } from '../api/src/plugins/card-reconciliation.js';
 import { ACCESS_TEST_COMPANY, ACCESS_TEST_TENANT, EMPTY_ACCESS, accessTestMemberData, errorCode, sendAs } from './helpers/access-members.js';
 import { buildTestApp } from './helpers/app.js';
@@ -505,5 +507,21 @@ describe('F5-D5: rotas da conciliação de cartões', () => {
     const target = listed.find((item) => item.state !== 'sem_par')!;
     const preview = await send('POST', '/api/card-reconciliation/confirm-preview', { matchIds: [target.id] });
     expect([preview.statusCode, errorCode(preview.body)]).toEqual([404, 'CARD_RECONCILIATION_BANK_ACCOUNT_NOT_FOUND']);
+  });
+});
+
+describe('F7-FIX-SEG-2 (SEG2-2): a prévia da baixa pedida por uma IA', () => {
+  it('não cria os padrões do financeiro: usa a conta que existe, ou pede para abrir a tela; a tela continua criando', async () => {
+    const accounts: Array<{ id: string; isDefault: boolean; active: boolean }> = [];
+    let created = 0;
+    const deps = {
+      setup: { listBankAccounts: async () => [...accounts], getSettings: async () => ({ posCardAccountId: null }) },
+      provision: async () => { created += 1; accounts.push({ id: CARD_ACCOUNT, isDefault: true, active: true }); },
+    } as unknown as Parameters<typeof ledgerCardFinance<null>>[0];
+    const ask = () => ledgerCardFinance<null>(deps).cardAccountId(null, SCOPE);
+    await expect(runReadOnly('estrito', ask)).rejects.toMatchObject({ code: 'FUNCTION_NEEDS_SCREEN', statusCode: 409 });
+    expect(created).toBe(0);
+    expect([await ask(), created]).toEqual([CARD_ACCOUNT, 1]);
+    expect([await runReadOnly('estrito', ask), created]).toEqual([CARD_ACCOUNT, 1]);
   });
 });

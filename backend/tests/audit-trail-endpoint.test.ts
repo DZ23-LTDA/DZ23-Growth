@@ -162,7 +162,7 @@ async function getJson(app: FastifyInstance, actor: string | null, url: string) 
 describe('CSV da auditoria (F1-D2)', () => {
   it('cabeçalho fixo com ; e BOM UTF-8', () => {
     expect(AUDIT_CSV_BOM).toBe(String.fromCharCode(0xfeff));
-    expect(AUDIT_CSV_HEADER).toBe('data_hora;usuario;tipo_ator;acao;recurso;registro;resumo;ip_hash;requisicao');
+    expect(AUDIT_CSV_HEADER).toBe('data_hora;usuario;tipo_ator;acao;recurso;registro;resumo;ip_hash;requisicao;feito_pela_ia;conexao');
   });
 
   it('campo com ;, aspas ou quebra de linha sai entre aspas, com aspas dobradas', () => {
@@ -190,7 +190,12 @@ describe('CSV da auditoria (F1-D2)', () => {
       occurredAt: '2026-11-30T12:00:00.123456Z', actorId: '=cmd', actorKind: 'user', action: 'record.update',
       resource: 'customers', recordId: '@id', summary: 'Resumo; com ponto e vírgula', ipHash: 'f'.repeat(64), requestId: '-req',
     });
-    expect(line).toBe(`2026-11-30T12:00:00.123456Z;'=cmd;user;record.update;customers;'@id;"Resumo; com ponto e vírgula";${'f'.repeat(64)};'-req`);
+    expect(line).toBe(`2026-11-30T12:00:00.123456Z;'=cmd;user;record.update;customers;'@id;"Resumo; com ponto e vírgula";${'f'.repeat(64)};'-req;;`);
+    // SEG-K3-4: o nome do cliente é escolhido por quem conecta; também não vira fórmula.
+    expect(auditCsvLine({
+      occurredAt: '2026-11-30T12:00:00.123456Z', actorId: 'ana', actorKind: 'user', action: 'record.create', resource: 'customers', recordId: 'c1',
+      summary: 'ok', ipHash: null, requestId: null, via: { clientName: '=IA;x', connectionId: 'conexao-1' },
+    })).toBe('2026-11-30T12:00:00.123456Z;ana;user;record.create;customers;c1;ok;;;"\'=IA;x";conexao-1');
   });
 
   it('cursor: ida e volta; cursor adulterado é recusado', () => {
@@ -301,6 +306,20 @@ describe('GET /api/audit (F1-D2)', () => {
       action: 'record.update', resource: 'customers', recordId: 'cust-1', summary: 'Cliente atualizado',
       changes: { valor: [100, 120] }, restricted: false, requestId: 'req-1', ipHash: 'a'.repeat(64),
     });
+    await app.close();
+  });
+
+  it('SEG-K3-4: o que uma IA fez vem com a conexão, na lista e no CSV; actorId continua sendo a pessoa', async () => {
+    const store = new MemoryAuditStore();
+    const via = { connectionId: '00000000-0000-4000-8000-0000000000c1', clientName: 'Assistente SINTETICO', functionKey: 'vendas.criar', operationId: '00000000-0000-4000-8000-0000000000a1' };
+    store.add(row({ via }), new Date('2026-11-10T15:00:00.123Z'));
+    store.add(row({}), new Date('2026-11-09T15:00:00.123Z'));
+    const app = await buildAuditApp(store);
+    const { body } = await getJson(app, 'contador', '/api/audit');
+    expect(body.data.items.map((item: { actorId: string; via?: unknown }) => [item.actorId, item.via])).toEqual([['user-dono', via], ['user-dono', undefined]]);
+    const csv = await app.inject({ method: 'GET', url: '/api/audit/export.csv?from=2026-11-01&to=2026-11-30', headers: { 'x-test-actor': 'contador' } });
+    const lines = csv.body.trimEnd().split('\r\n').slice(1).filter((line) => !line.includes(';audit.export;'));
+    expect(lines.map((line) => line.split(';').slice(-2))).toEqual(expect.arrayContaining([[via.clientName, via.connectionId], ['', '']]));
     await app.close();
   });
 

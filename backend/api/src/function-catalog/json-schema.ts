@@ -29,6 +29,35 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const VARIANTS = ['anyOf', 'oneOf', 'allOf'] as const;
+const variantsOf = (schema: Record<string, unknown>): unknown[] => VARIANTS.flatMap((name) => (Array.isArray(schema[name]) ? schema[name] as unknown[] : []));
+
+/** Os campos que o esquema descreve pelo nome, somando as alternativas. Vazio = não descreve campo nenhum. */
+export function fieldNamesOf(schema: unknown): string[] {
+  if (!isRecord(schema)) return [];
+  return [...new Set([...Object.keys(record(schema.properties)), ...variantsOf(schema).flatMap(fieldNamesOf)])];
+}
+
+/** Este campo aceita uma lista, direto nele? Campo que o esquema não explica conta como sim. */
+export function fieldIsList(schema: unknown, name: string): boolean {
+  if (!isRecord(schema)) return true;
+  const own = record(schema.properties)[name];
+  const found = [...(own === undefined ? [] : [own]), ...variantsOf(schema).filter((variant) => fieldNamesOf(variant).includes(name)).map((variant) => ({ nested: variant }))];
+  return found.length === 0 || found.some((field) => (isRecord(field) && 'nested' in field ? fieldIsList(field.nested, name) : acceptsList(field)));
+}
+
+/** Cabe mais de um item aqui dentro? O que não dá para saber (esquema aberto ou por referência) conta como sim. */
+export function acceptsList(schema: unknown): boolean {
+  if (!isRecord(schema)) return schema !== false;
+  if (schema.type === 'array' || schema.items !== undefined || schema.$ref !== undefined) return true;
+  const variants = variantsOf(schema);
+  // Campo aberto ao lado das alternativas também cabe lista (SEG2-5).
+  if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) return true;
+  if (variants.length > 0) return variants.some(acceptsList) || Object.values(record(schema.properties)).some(acceptsList);
+  if (schema.type === undefined && schema.enum === undefined && schema.const === undefined && schema.properties === undefined) return true;
+  return Object.values(record(schema.properties)).some(acceptsList);
+}
+
 function record(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }

@@ -1,3 +1,5 @@
+import { isDatabaseReadOnly } from '../../database/read-only.js';
+
 import type {
   BillingSubscription,
   LicenseStatus,
@@ -69,12 +71,12 @@ export class LicenseService {
     return result;
   }
 
-  /** R-F7-43: licença que vale não grava (seria uma linha por chamada); a recusa grava sempre. */
+  /** R-F7-43: licença que vale não grava (seria uma linha por chamada); a recusa grava sempre, menos na consulta de uma IA, que não grava nada (SEG2-2). */
   private async recordValidation(
     input: LicenseValidationInput,
     result: LicenseValidationResult,
   ): Promise<void> {
-    if (result.allowed) return;
+    if (result.allowed || isDatabaseReadOnly()) return;
     await this.repository.recordBillingEvent({
       id: crypto.randomUUID(),
       tenantId: input.tenantId,

@@ -81,7 +81,7 @@ describeWithDatabase('JUNCAO-W3A da F7: conexões no aplicativo montado', () => 
     expect(view.data).toMatchObject({ kind: 'chave', configured: true, choice: 'consultar', ownerId: people.ana, paused: false });
     expect(view.data.allowed.length).toBeGreaterThan(0);
     expect(view.data.allowed.every((pair: string) => pair.startsWith('consultar.'))).toBe(true);
-    expect(await can(key.id, readCard())).toEqual({ status: 'ok' });
+    expect(await can(key.id, readCard())).toEqual({ status: 'ok', connectionName: expect.stringContaining('SINTETICA') });
     expect(await can(key.id, ACTION)).toMatchObject({ status: 'recusado', reason: 'funcao_nao_ligada' });
     expect(await reserve(key.id)).toMatchObject({ status: 'recusado', reason: 'funcao_nao_ligada' });
     expect(await companyRows(admin, A, 'SELECT 1 FROM public.connection_daily_usage WHERE connection_id = $1', key.id)).toEqual([]);

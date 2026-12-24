@@ -1,3 +1,4 @@
+export * from './audit-origin.js';
 export * from './audit-trail.repository.js';
 export * from './audit-trail.schema.js';
 export * from './audit-trail.service.js';

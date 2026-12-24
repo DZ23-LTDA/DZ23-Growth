@@ -2777,6 +2777,101 @@
         }
       }
     },
+    "/api/public/function-files": {
+      "get": {
+        "summary": "Arquivo entregue a uma IA conectada (público, link cifrado de poucos minutos)",
+        "tags": [
+          "webhooks"
+        ],
+        "description": "Confere o link e, a cada pedido, a conexão e a pessoa que a autorizou. Conexão pausada ou desligada: o link para de valer na hora. Qualquer falha é o mesmo 404. 30/min por IP.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "t",
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "O arquivo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "O arquivo",
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "404: Link inválido, vencido ou de conexão pausada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "404: Link inválido, vencido ou de conexão pausada",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "FUNCTION_FILE_LINK_INVALID"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/knowledge/{id}/train": {
       "post": {
         "summary": "Submit to /api/knowledge/:id/train",

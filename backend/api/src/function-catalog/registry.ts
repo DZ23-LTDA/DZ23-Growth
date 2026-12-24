@@ -2,7 +2,7 @@
  * F7-K1: monta o catálogo e confere a cobertura. Catálogo com qualquer problema não sobe (falha fechada).
  */
 import { CATALOG_LISTS, deferredCardsOf, pendingCardsOf } from './exclusions.js';
-import { canonicalJson, operationOf, requestBodySchema, toContractSchema } from './json-schema.js';
+import { acceptsList, canonicalJson, fieldNamesOf, operationOf, requestBodySchema, toContractSchema } from './json-schema.js';
 import { createSearch } from './search.js';
 import { versionProblem } from './versions.js';
 
@@ -68,7 +68,7 @@ function cardProblems(card: FunctionCard, known: ReadonlySet<string>, keys: Read
     if (card.groups.length === 0 || card.groups.includes('consultar')) problems.push('ação precisa de um grupo próprio, que não seja consultar.');
     if (!card.preview) problems.push('ação sem prévia.');
     if (!card.describe) problems.push('ação sem o resumo que a pessoa confirma.');
-    if (card.risk === 'alto' && card.amountCents === undefined) problems.push("risco alto não diz o valor (ou 'sem_valor').");
+    problems.push(...measureProblems(card));
   }
   if ((card.risk === 'tela') !== (card.exception !== undefined)) problems.push('risco tela e exceção andam juntos: ou os dois, ou nenhum.');
   if (card.exception !== undefined && card.directory) problems.push('exceção não pode aparecer na vitrine publicada.');
@@ -80,6 +80,23 @@ function cardProblems(card: FunctionCard, known: ReadonlySet<string>, keys: Read
   if (version) problems.push(version);
   const body = bodyProblem(card, openapi);
   if (body) problems.push(body);
+  return problems;
+}
+
+/** SEG-K3-2, 3 e 10: o limite do dia só vale se a ficha disser como se mede, e a repetição só é segura se a chave tiver lugar no pedido. */
+function measureProblems({ amountCents, countItems, resultItems, maxItems, input, retry }: FunctionCard): string[] {
+  const problems: string[] = [];
+  if (amountCents === undefined) problems.push("ação não diz o valor em centavos (ou 'sem_valor').");
+  if (countItems === undefined) problems.push("ação não diz como se contam os itens (a conta, ou 'um').");
+  else if (countItems === 'um') {
+    if (Object.values(input).some((schema) => schema !== undefined && acceptsList(toContractSchema(schema)))) problems.push("diz 'um' item, mas a entrada aceita lista ou campo aberto: declare a conta e maxItems.");
+  } else {
+    if (!Number.isSafeInteger(maxItems) || maxItems! < 1) problems.push('conta os itens, mas não diz o máximo (maxItems).');
+    if (resultItems === undefined) problems.push('conta os itens, mas não diz como conferir a conta na resposta (resultItems).');
+  }
+  const names = input.body ? fieldNamesOf(toContractSchema(input.body)) : [];
+  if (input.body && names.length === 0) problems.push('o corpo não descreve os campos pelo nome.');
+  if (retry.kind === 'chave' && !/^idempotency-key$/iu.test(retry.field) && !names.includes(retry.field)) problems.push(`a chave de repetição ${retry.field} não é campo do corpo.`);
   return problems;
 }
 

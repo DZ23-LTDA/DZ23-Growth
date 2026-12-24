@@ -14,6 +14,7 @@ import {
   maskPersonalDocuments,
   redactAuditValue,
 } from '../api/src/audit-trail/index.js';
+import { runWithAuditOrigin } from '../api/src/audit-trail/audit-origin.js';
 import { loadEnv } from '../api/src/config/env.js';
 import { validEnv } from './helpers/env.js';
 
@@ -179,6 +180,23 @@ describe('AuditTrailService.record (F1-D1)', () => {
     await audit.record(fakeRequest({ actor: { id: 'svc', role: 'system', tenantId: 'tenant-a', companyId: 'company-a' } }), { action: 'job.run', resource: 'scheduler', summary: 'ok' });
     await audit.record(fakeRequest(), { action: 'sofia.suggest', resource: 'customers', summary: 'ok', actorKind: 'agent' });
     expect(repository.rows.map((row) => row.actorKind)).toEqual(['contador', 'system', 'agent']);
+  });
+
+  it('SEG-K3-4: o que vem por uma conexão leva a origem, sem trocar a pessoa; o que vem da tela continua com os mesmos campos', async () => {
+    const repository = new MemoryRepository();
+    const audit = service(repository);
+    const via = { connectionId: '00000000-0000-4000-8000-0000000000c1', clientName: 'Assistente SINTETICO', functionKey: 'vendas.criar', operationId: null };
+    const event = { action: 'record.create', resource: 'customers', summary: 'ok' };
+    await runWithAuditOrigin(async (mark) => {
+      await audit.record(fakeRequest(), event);
+      mark(via);
+      await Promise.resolve();
+      await audit.record(fakeRequest(), event);
+    });
+    await audit.record(fakeRequest(), event);
+    expect(repository.rows.map((row) => row.via)).toEqual([undefined, via, undefined]);
+    expect(repository.rows.map((row) => [row.actorId, row.actorKind])).toEqual(Array.from({ length: 3 }, () => ['user-a', 'user']));
+    expect(Object.keys(repository.rows[0]!)).not.toContain('via');
   });
 
   it('sem IP grava ip_hash nulo; sem registro, record_id nulo', async () => {

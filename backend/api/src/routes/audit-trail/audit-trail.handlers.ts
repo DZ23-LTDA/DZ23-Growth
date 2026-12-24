@@ -24,6 +24,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type {
   AnonymizedSubjectResolver,
   AuditBlindScope,
+  AuditOrigin,
   AuditSink,
   AuditTrailCursor,
   AuditTrailEvent,
@@ -123,6 +124,8 @@ export type AuditTrailItem = {
   blindCount?: true;
   requestId: string | null;
   ipHash: string | null;
+  /** F7-FIX-SEG-K3: só presente quando foi feito por uma conexão (IA ou chave) em nome de `actorId`. */
+  via?: AuditOrigin;
 };
 
 /**
@@ -293,6 +296,7 @@ async function* csvChunks(
         summary: visible ? auditEventForBlindCount(event, blind).summary : restrictedAuditSummary(event.resource, event.action),
         ipHash: event.ipHash,
         requestId: event.requestId,
+        ...(event.via ? { via: event.via } : {}),
       })}${AUDIT_CSV_LINE_END}`;
     }).join('');
     if (page.length < AUDIT_EXPORT_PAGE_SIZE) return;
@@ -315,6 +319,7 @@ function toItem(event: AuditTrailEvent, occurredAt: string, actorName: string | 
     restricted: false,
     requestId: event.requestId,
     ipHash: event.ipHash,
+    ...(event.via ? { via: event.via } : {}),
   };
 }
 

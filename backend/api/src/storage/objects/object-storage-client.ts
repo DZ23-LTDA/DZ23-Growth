@@ -14,7 +14,10 @@ export type StoredObject = {
 export type ListObjectsInput = {
   bucket: string;
   prefix?: string;
+  /** Uma página: o S3 devolve no máximo 1.000. */
   limit?: number;
+  /** Continua depois desta chave, na ordem do nome. */
+  startAfter?: string;
 };
 
 export interface ObjectStorageClient {

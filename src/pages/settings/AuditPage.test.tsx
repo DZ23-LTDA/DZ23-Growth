@@ -116,6 +116,21 @@ describe("AuditPage (F1-D4)", () => {
     await expectNoAxeViolations(container);
   });
 
+  it("o que uma IA fez aparece com o nome da IA e de quem autorizou, na lista e no detalhe (SEG-K3-4)", async () => {
+    mocks.list.mockResolvedValue({
+      items: [{ ...eventos[0], via: { connectionId: "c-1", clientName: "Assistente", functionKey: "clientes.alterar", operationId: "o-1" } }, eventos[1]],
+      nextCursor: null,
+    });
+    renderPage();
+    const tabela = await screen.findByRole("table", { name: "Eventos da auditoria" });
+    const autoria = "feito pela IA “Assistente”, autorizada por Ana Souza";
+    expect(within(tabela).getByText(autoria)).toBeInTheDocument();
+    expect(within(tabela).getByText("Usuário removido")).toBeInTheDocument();
+    expect(within(tabela).queryByText("c-1")).not.toBeInTheDocument();
+    await userEvent.setup().click(within(tabela).getByText(autoria));
+    expect(within(await screen.findByRole("dialog", { name: "Detalhe do evento" })).getByText(autoria)).toBeInTheDocument();
+  });
+
   it("os filtros viram query string da tela e da consulta", async () => {
     const user = userEvent.setup();
     renderPage();

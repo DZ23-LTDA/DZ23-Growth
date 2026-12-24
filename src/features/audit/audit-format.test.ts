@@ -4,6 +4,8 @@ import {
   REMOVED_USER_LABEL,
   UNKNOWN_NAME_LABEL,
   actionLabel,
+  auditAuthor,
+  auditSubject,
   describeChange,
   formatAuditDateTime,
   formatAuditValue,
@@ -68,5 +70,20 @@ describe("audit-format (F1-D4)", () => {
     expect(resolveActorName({ actorId: "u-velho", actorKind: "user" }, null)).toBe(UNKNOWN_NAME_LABEL);
     // Se o servidor um dia mandar o nome, ele vale.
     expect(resolveActorName({ actorId: "u-x", actorKind: "user", actorName: "Carla" }, null)).toBe("Carla");
+  });
+
+  it("feito por uma IA: diz qual e quem autorizou; feito pela pessoa: só o nome (SEG-K3-4)", () => {
+    const via = { connectionId: "c-1", clientName: "Assistente", functionKey: "vendas.criar", operationId: null };
+    expect(auditAuthor({ via }, "Ana Souza")).toBe("feito pela IA “Assistente”, autorizada por Ana Souza");
+    expect(auditAuthor({}, "Ana Souza")).toBe("Ana Souza");
+    expect(auditSubject({ via }, "Ana Souza")).toBe("A IA “Assistente” (autorizada por Ana Souza)");
+    expect(auditSubject({}, "Ana Souza")).toBe("Ana Souza");
+  });
+
+  it("o nome da IA é de terceiros: não se confunde com o resto da frase (SEG2-8)", () => {
+    const via = (clientName: string) => ({ via: { connectionId: "c-1", clientName, functionKey: "vendas.criar", operationId: null } });
+    expect(auditAuthor(via('X”, autorizada por Dono.\n\u202e"Y'), "Ana")).toBe("feito pela IA “X, autorizada por Dono. Y”, autorizada por Ana");
+    expect(auditSubject(via("n".repeat(500)), "Ana")).toBe(`A IA “${"n".repeat(40)}…” (autorizada por Ana)`);
+    expect(auditAuthor(via(" \u200b "), "Ana")).toBe("feito pela IA sem nome, autorizada por Ana");
   });
 });

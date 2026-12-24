@@ -1,3 +1,5 @@
+import type { AuditOrigin } from '../audit-trail/audit-origin.js';
+
 export type InboxScope = { tenantId: string; companyId: string };
 export type InboxPriority = 'low' | 'normal' | 'high' | 'urgent';
 export type InboxStatus = 'open' | 'pending' | 'assigned' | 'resolved';
@@ -26,7 +28,7 @@ export type InboxMessage = InboxScope & { id: string; conversationId: string; di
   initiative?: 'resposta' | 'empresa' | 'confirmacao_saida';
   /** F7-B1: por que não saiu, em código estável. */
   reasonCode?: string };
-export type InboxAuditEvent = InboxScope & { id: string; conversationId?: string; actorId: string; action: string; expectedVersion?: number; resultingVersion?: number; metadata: Record<string, unknown>; createdAt: Date };
+export type InboxAuditEvent = InboxScope & { id: string; conversationId?: string; actorId: string; action: string; expectedVersion?: number; resultingVersion?: number; metadata: Record<string, unknown>; createdAt: Date; /** Só na leitura: a IA conectada que fez isto em nome da pessoa. Quem grava é o valor padrão da coluna. */ via?: AuditOrigin };
 export type BusinessWindow = { weekday: number; opensAt: string; closesAt: string };
 
 export class InboxError extends Error {

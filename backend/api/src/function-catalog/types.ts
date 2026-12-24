@@ -63,9 +63,17 @@ export interface FunctionCard {
   foreignText: boolean;
   preview?: FunctionPreview;
   describe?(input: unknown, before: unknown): ActionPreview;
+  /** Toda ação diz: a conta em centavos inteiros, ou 'sem_valor' escrito. `input` é a entrada inteira: `{ params, query, body }`. */
   amountCents?: ((input: unknown, before: unknown) => number) | 'sem_valor';
+  /** Toda ação diz quantos registros, notas ou destinatários mexe: a conta, ou 'um' quando a entrada não aceita lista. */
+  countItems?: ((input: unknown, before: unknown) => number) | 'um';
   recipients?(input: unknown, before: unknown): Recipient[];
-  /** Ação em massa: padrão 20. */
+  /**
+   * Quantos itens a ação mexeu de verdade, pela resposta da rota (SEG2-5). Obrigatório quando `countItems` é uma conta. Sem ele, vale o tamanho
+   * da lista de `data`, ou 1. Mais do que o previsto conta no limite; menos não devolve nada.
+   */
+  resultItems?(answer: unknown): number;
+  /** Obrigatório quando `countItems` é uma conta. */
   maxItems?: number;
   retry: { kind: 'chave'; field: string } | { kind: 'unica' };
   /** Onde consultar quando o resultado é incerto. */

@@ -14,6 +14,7 @@ import { sql } from 'drizzle-orm';
 
 import { numericToQtyMilli, quantityToDecimalString } from '../../../../shared/src/quantity.js';
 import { readCompanyTimeZone } from '../../companies/business-time-zone.js';
+import { isDatabaseReadOnly } from '../../database/read-only.js';
 import { pageTotal, uuidList } from './sql-lists.js';
 import { InventoryLedgerError } from './stock-ledger.types.js';
 
@@ -35,6 +36,9 @@ export interface LedgerProductRow {
   tracksLots: boolean;
   tracksExpiry: boolean;
 }
+
+/** O depósito padrão que a empresa ainda não tem, na resposta de uma consulta que não pode criá-lo. */
+const UNCREATED_LOCATION_ID = '00000000-0000-0000-0000-000000000000';
 
 export interface LedgerLocationRow {
   id: string;
@@ -695,6 +699,13 @@ export class PostgresStockLedgerRepository implements StockLedgerRepository<Ledg
        ORDER BY is_default_for_sales DESC, code, id
     `));
     let rows = await find();
+    // F7-FIX-SEG-2 (SEG2-2): consulta não cria o depósito. Ele nasceria vazio: a prévia responde por ele, com um id que não existe em lugar nenhum.
+    if (rows.length === 0 && isDatabaseReadOnly()) {
+      const code = unit === null ? 'PRINCIPAL' : rowsOf(await tx.execute(sql`
+        SELECT 'UN-' || code AS code FROM public.business_units WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND id = ${unit}::uuid
+      `))[0]?.code;
+      return code === undefined ? null : { id: UNCREATED_LOCATION_ID, code: String(code), businessUnitId: unit, active: true, isDefaultForSales: true };
+    }
     if (rows.length === 0) {
       // Empresa/unidade criada depois da abertura da F5-B1: o mesmo depósito que a abertura cria (e só quando não há
       // NENHUM depósito daquela unidade). Concorrência: o índice de código único segura; a outra transação espera e relê.

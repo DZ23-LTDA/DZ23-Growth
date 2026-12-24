@@ -74,7 +74,8 @@ export type TouchReason =
 
 export type UseRefused = { status: 'recusado'; reason: RefusalReason; message: string };
 export type UseNeedsTouch = { status: 'precisa_toque'; reason: TouchReason; message: string };
-export type UseCheck = { status: 'ok' } | UseRefused | UseNeedsTouch;
+/** `connectionName`: o nome do cliente agora, para a trilha dizer quem fez. */
+export type UseCheck = { status: 'ok'; connectionName?: string } | UseRefused | UseNeedsTouch;
 
 const REFUSED: Readonly<Record<RefusalReason, string>> = {
   conexao_encerrada: 'Esta conexão foi desligada.',
@@ -138,7 +139,7 @@ export class ConnectionError extends Error {
 
 /** Uso errado da porta da reserva: é defeito de quem chamou, nunca resposta para a pessoa. */
 export class ConnectionUsageError extends Error {
-  constructor(readonly code: 'CONNECTION_USAGE_INVALID' | 'CONNECTION_USAGE_CONFLICT' | 'CONNECTION_USAGE_NOT_FOUND' | 'CONNECTION_USAGE_ISOLATION', detail: string) {
+  constructor(readonly code: 'CONNECTION_USAGE_INVALID' | 'CONNECTION_USAGE_CONFLICT' | 'CONNECTION_USAGE_CLOSED' | 'CONNECTION_USAGE_RUNNING' | 'CONNECTION_USAGE_NOT_FOUND' | 'CONNECTION_USAGE_ISOLATION', detail: string) {
     super(`${code}: ${detail}`);
     this.name = 'ConnectionUsageError';
   }

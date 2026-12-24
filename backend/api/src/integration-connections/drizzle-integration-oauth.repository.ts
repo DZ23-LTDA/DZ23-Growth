@@ -1,5 +1,7 @@
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 
+import { outsideReadOnly } from '../database/read-only.js';
+
 import type { DatabaseService } from '../database/index.js';
 import {
   integrationOAuthAuditEvents,
@@ -102,7 +104,8 @@ export class DrizzleIntegrationOAuthGrantRepository implements IntegrationOAuthG
 
   async upsert(record: IntegrationOAuthGrantRecord): Promise<IntegrationOAuthGrantRecord> {
     const values = grantToRow(record);
-    const rows = await this.database.withTenantScope(record, async (transaction) =>
+    // Acesso renovado no meio de uma consulta despachada também é guardado: ver `EXTERNAL_READ_TABLES`.
+    const rows = await outsideReadOnly(() => this.database.withTenantScope(record, async (transaction) =>
       transaction
         .insert(integrationOAuthGrants)
         .values(values)
@@ -128,7 +131,7 @@ export class DrizzleIntegrationOAuthGrantRepository implements IntegrationOAuthG
           },
         })
         .returning(),
-    );
+    ));
     if (!rows[0]) throw new Error('INTEGRATION_OAUTH_GRANT_WRITE_FAILED');
     return grantFromRow(rows[0]);
   }
@@ -162,8 +165,9 @@ export class DrizzleIntegrationOAuthGrantRepository implements IntegrationOAuthG
 export class DrizzleIntegrationOAuthAuditRecorder implements IntegrationOAuthAuditRecorder {
   constructor(private readonly database: DatabaseService) {}
 
+  /** Vale mesmo quando uma consulta despachada chama o Google: ver `EXTERNAL_READ_TABLES`. */
   async record(event: IntegrationOAuthAuditEvent): Promise<void> {
-    await this.database.withTenantScope(event, async (transaction) =>
+    await outsideReadOnly(() => this.database.withTenantScope(event, async (transaction) =>
       transaction.insert(integrationOAuthAuditEvents).values({
         tenantId: event.tenantId,
         companyId: event.companyId,
@@ -175,7 +179,7 @@ export class DrizzleIntegrationOAuthAuditRecorder implements IntegrationOAuthAud
         errorCode: event.errorCode ?? null,
         occurredAt: event.occurredAt,
       }),
-    );
+    ));
   }
 }
 

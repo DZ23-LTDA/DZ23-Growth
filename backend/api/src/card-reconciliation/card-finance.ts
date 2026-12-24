@@ -1,3 +1,4 @@
+import { assertCanPrepare, isDatabaseReadOnly } from '../database/read-only.js';
 import { DrizzleFinanceLedgerRepository } from '../finance/ledger/ledger.repository.js';
 import { FinanceLedgerService, postgresFinanceLedgerDeps } from '../finance/ledger/ledger.service.js';
 import { transactionalFinanceAuditWriter } from '../finance/pos-finance-ledger.service.js';
@@ -75,7 +76,8 @@ export function ledgerCardFinance<Tx>(deps: LedgerDeps<Tx>): CardFinancePort<Tx>
   return {
     async cardAccountId(tx, scope) {
       let accounts = await deps.setup.listBankAccounts(tx, scope);
-      if (!accounts.some((account) => account.isDefault)) {
+      // F7-FIX-SEG-2 (SEG2-2): a consulta de uma IA não cria os padrões do financeiro.
+      if (!isDatabaseReadOnly() && !accounts.some((account) => account.isDefault)) {
         await deps.provision(tx, scope);
         accounts = await deps.setup.listBankAccounts(tx, scope);
       }
@@ -83,6 +85,7 @@ export function ledgerCardFinance<Tx>(deps: LedgerDeps<Tx>): CardFinancePort<Tx>
       const fallback = accounts.find((account) => account.isDefault);
       const chosen = settings.posCardAccountId ?? fallback?.id;
       if (!chosen) {
+        assertCanPrepare();
         throw new CardReconError('CARD_RECONCILIATION_BANK_ACCOUNT_NOT_FOUND', 'A empresa não tem conta padrão no financeiro. Cadastre uma conta em Financeiro > Contas.');
       }
       return chosen.toLowerCase();

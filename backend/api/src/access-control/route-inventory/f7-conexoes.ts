@@ -14,5 +14,6 @@ export const connectionPermissionRouteAccess: RouteAccessFragment = {
     'PUT /api/connections/:id/permissions': reason('self', 'Ligar mais funções: só a própria pessoa, até o perfil dela e com entrada recente. Limites: só dono ou administrador. Outro caso → 404.'),
     'POST /api/connections/:id/pause': reason('self', 'A própria pessoa ou quem administra. Outro caso → 404.'),
     'POST /api/connections/:id/resume': reason('self', 'Quem pausou ou quem administra, com entrada recente. Outro caso → 404.'),
+    'GET /api/public/function-files': reason('public', 'F7-FIX-SEG-2: arquivo entregue a uma IA (?t=conteúdo cifrado, poucos minutos); a conexão e a pessoa são conferidas a cada pedido; qualquer falha é o mesmo 404; 30/min por IP.'),
   },
 };

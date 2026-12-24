@@ -65,6 +65,12 @@ describe("RecordHistory (F1-D4)", () => {
     await expectNoAxeViolations(container);
   });
 
+  it("o que uma IA fez diz qual IA e quem autorizou (SEG-K3-4)", async () => {
+    mocks.history.mockResolvedValue([evento({ via: { connectionId: "c-1", clientName: "Assistente", functionKey: "x.y", operationId: null } })]);
+    renderHistory();
+    expect(await screen.findByRole("listitem")).toHaveTextContent("A IA Assistente (autorizada por Ana Souza) alterou Valor de R$ 100,00 para R$ 120,00");
+  });
+
   it("pessoa que não está mais na empresa aparece como Usuário removido", async () => {
     mocks.history.mockResolvedValue([evento({ actorId: "u-saiu" })]);
     renderHistory();

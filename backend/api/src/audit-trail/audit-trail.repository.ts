@@ -1,8 +1,9 @@
 import { and, desc, eq } from 'drizzle-orm';
 
-import { auditTrail } from './audit-trail.schema.js';
+import { auditTrail, auditViaOf } from './audit-trail.schema.js';
 
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
+import type { AuditOrigin } from './audit-origin.js';
 import type { AuditActorKind, AuditChanges, AuditTrailRow } from './audit-trail.schema.js';
 
 export type AuditTrailScope = { tenantId: string; companyId: string };
@@ -18,6 +19,8 @@ export type AuditTrailInsertRow = AuditTrailScope & {
   changes: AuditChanges | null;
   requestId: string | null;
   ipHash: string | null;
+  /** F7-FIX-SEG-K3: veio por uma conexão (IA ou chave). `actorId` continua sendo a pessoa que autorizou. */
+  via?: AuditOrigin;
 };
 
 export type AuditTrailEvent = AuditTrailInsertRow & { id: string; occurredAt: Date };
@@ -71,6 +74,7 @@ export class DrizzleAuditTrailRepository implements AuditTrailRepository {
       changes: row.changes,
       requestId: row.requestId,
       ipHash: row.ipHash,
+      ...(row.via ? { viaConnectionId: row.via.connectionId, viaClientName: row.via.clientName, viaFunctionKey: row.via.functionKey, viaOperationId: row.via.operationId } : {}),
     }).execute();
   }
 
@@ -107,5 +111,6 @@ function eventFromRow(row: AuditTrailRow): AuditTrailEvent {
     changes: row.changes ?? null,
     requestId: row.requestId,
     ipHash: row.ipHash,
+    ...auditViaOf(row),
   };
 }

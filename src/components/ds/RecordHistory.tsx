@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { ScreenState } from "@/components/ds/ScreenState";
 import { recordHistorySentence } from "@/features/audit/audit-details";
-import { formatAuditDateTime, formatRelativeTime } from "@/features/audit/audit-format";
+import { auditSubject, formatAuditDateTime, formatRelativeTime } from "@/features/audit/audit-format";
 import { useAuditActorNames } from "@/features/audit/useAuditActorNames";
 import { useTenant } from "@/hooks/useTenant";
 import { ApiError } from "@/lib/http/ApiError";
@@ -69,7 +69,7 @@ export function RecordHistory({ resource, recordId, now }: RecordHistoryProps) {
     <ol aria-label="Histórico do registro" className="space-y-3">
       {events.map((event) => (
         <li key={event.id} className="rounded-lg border border-border bg-card p-3 text-sm text-foreground">
-          {recordHistorySentence(event, nameOf(event))}
+          {recordHistorySentence(event, auditSubject(event, nameOf(event)))}
           {" · "}
           <time dateTime={event.occurredAt} title={formatAuditDateTime(event.occurredAt)} className="text-muted-foreground">
             {formatRelativeTime(event.occurredAt, now)}

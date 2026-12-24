@@ -208,7 +208,7 @@ describeWithDatabase('consulta e exportação da trilha no banco real (F1-D2)', 
     expect(response.statusCode).toBe(200);
     const lines = response.rawPayload.toString('utf8').slice(1).trimEnd().split('\r\n');
     // Cabeçalho + 250 eventos + as exportações anteriores deste arquivo (todas da A).
-    expect(lines[0]).toBe('data_hora;usuario;tipo_ator;acao;recurso;registro;resumo;ip_hash;requisicao');
+    expect(lines[0]).toBe('data_hora;usuario;tipo_ator;acao;recurso;registro;resumo;ip_hash;requisicao;feito_pela_ia;conexao');
     expect(lines.some((line) => line.includes(`;"'=HYPERLINK(""http://mal"",""x""); evento 0";`))).toBe(true);
     expect(lines.filter((line) => line.includes(';record.')).length).toBe(250);
 

@@ -1,7 +1,7 @@
 import { and, desc, eq, getTableColumns, gte, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { auditTrail } from './audit-trail.schema.js';
+import { auditTrail, auditViaOf } from './audit-trail.schema.js';
 
 import type { DatabaseService } from '../database/index.js';
 import type { AuditTrailEvent, AuditTrailScope } from './audit-trail.repository.js';
@@ -213,6 +213,7 @@ export class DrizzleAuditTrailQueryRepository implements AuditTrailQueryReposito
       changes: row.changes ?? null,
       requestId: row.requestId,
       ipHash: row.ipHash,
+      ...auditViaOf(row),
       cursor: { occurredAt: row.cursorAt, id: row.id },
     }));
   }
