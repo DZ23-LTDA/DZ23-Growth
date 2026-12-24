@@ -46,11 +46,14 @@ export function useReportResult(key: string, query: ReportQuery, enabled: boolea
   });
 }
 
-/** Catálogo de métricas (rótulo e unidade dos totais). Quem não o lê (403) segue sem ele: a tela cai nos rótulos das colunas. */
-export function useMetricCatalog() {
+/**
+ * Catálogo de métricas (rótulo, unidade e selo dos totais). Quem tem "relatórios: ver" lê todas; os demais, só as do perfil. O que não vier,
+ * e a falha do pedido, caem na reserva de `metric-fallback.ts`, sem erro na tela. `enabled: false` = quem chama já tem o catálogo.
+ */
+export function useMetricCatalog(enabled = true) {
   const companyId = useReportsCompanyId();
   const signedOut = useSignedOut();
-  return useQuery({ queryKey: reportsKeys.metrics(companyId), queryFn: listMetricCatalog, enabled: !signedOut, retry: false, staleTime: 5 * 60_000 });
+  return useQuery({ queryKey: reportsKeys.metrics(companyId), queryFn: listMetricCatalog, enabled: enabled && !signedOut, retry: false, staleTime: 5 * 60_000 });
 }
 
 export function useMetricDefinition(key: string | null) {

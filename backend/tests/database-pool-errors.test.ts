@@ -83,7 +83,7 @@ describe('queda de conexão do Postgres', () => {
   it('o registro padrão é uma linha com o código, sem a mensagem (que poderia citar endereço ou usuário)', () => {
     const lines: string[] = [];
     vi.spyOn(process.stderr, 'write').mockImplementation(((text: string) => { lines.push(String(text)); return true; }) as never);
-    reportToStderr(Object.assign(new Error('read ETIMEDOUT 10.1.2.3:5432 user "fulano" postgresql://fulano:segredo@10.1.2.3/base'), { code: 'ETIMEDOUT' }));
+    reportToStderr(Object.assign(new Error('read ETIMEDOUT 10.1.2.3:5432 user "fulano" postgresql://fulano:placeholder@10.1.2.3/base'), { code: 'ETIMEDOUT' }));
     expect(lines).toHaveLength(1);
     expect(lines[0]?.endsWith('\n')).toBe(true);
     expect(JSON.parse(lines[0] ?? '')).toEqual({ level: 'error', event: 'database.connection_lost', code: 'ETIMEDOUT' });

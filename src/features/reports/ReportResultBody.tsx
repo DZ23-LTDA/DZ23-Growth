@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -13,14 +13,17 @@ import { extraReportTotal } from "../../../backend/shared/src/report-totals";
 import type { ColumnKind, MetricDefinition, ReportResult, ReportRow } from "./api";
 import { ComparisonBadge } from "./ComparisonBadge";
 import { formatBp, formatCell, formatCents, formatDateBR, formatInstant, formatInteger } from "./format";
+import { useMetricCatalog } from "./hooks";
+import { METRIC_FALLBACK } from "./metric-fallback";
 import { MetricInfoButton, MetricInfoPanel } from "./MetricInfoPanel";
 import { ReconciliationNotice } from "./ReconciliationNotice";
 
 /**
  * F6-F2B — o corpo de um relatório que o servidor devolveu, UM só para o visualizador da biblioteca (F1) e para as telas do construtor e
  * das visões (F2): estimativa, parcial, totais com comparação, conferência, tabela (cartões em 390 px) paginada pelo servidor,
- * "atualizado em", limitações e "Sobre esta métrica". Só formata; nenhuma conta. `catalog` é opcional: com ele o rótulo e o tipo de um
- * total sem coluna vêm do catálogo e a métrica estimada ganha o selo; sem ele (construtor) valem as colunas do próprio relatório.
+ * "atualizado em", limitações e "Sobre esta métrica". Só formata; nenhuma conta. O rótulo e o tipo de um total vêm, nesta ordem, da coluna
+ * do relatório, do catálogo de métricas, da reserva da tela e da tabela dos totais extras. O corpo lê o catálogo por conta própria (J2-D20:
+ * as telas que esqueciam de passá-lo mostravam o nome interno e o dinheiro em centavos); nenhuma tela precisa lembrar dele.
  */
 
 const NUMERIC_KINDS: readonly ColumnKind[] = ["centavos", "milesimos", "inteiro", "pontos_base", "dias"];
@@ -55,7 +58,7 @@ function TotalCard({ label, children, comparison, info }: { label: string; child
 
 export interface ReportResultBodyProps {
   result: ReportResult;
-  /** Catálogo de métricas (só o visualizador da biblioteca o tem). */
+  /** Opcional: catálogo que quem chama já tem. Sem ele o corpo lê o do servidor. */
   catalog?: ReadonlyMap<string, MetricDefinition>;
   loading?: boolean;
   /** Pede outra página ao servidor. Sem isto não há botões de página (a tela não pagina). */
@@ -64,21 +67,24 @@ export interface ReportResultBodyProps {
   notice?: ReactNode;
 }
 
-export function ReportResultBody({ result, catalog, loading = false, onPage, notice }: ReportResultBodyProps) {
+export function ReportResultBody({ result, catalog: givenCatalog, loading = false, onPage, notice }: ReportResultBodyProps) {
   const [infoKey, setInfoKey] = useState<string | null>(null);
+  const { data: metrics } = useMetricCatalog(givenCatalog === undefined);
+  const catalog = useMemo(() => givenCatalog ?? new Map((metrics ?? []).map((metric) => [metric.key, metric] as const)), [givenCatalog, metrics]);
+  const metricOf = (key: string) => catalog.get(key) ?? METRIC_FALLBACK.get(key);
   const columnByKey = new Map(result.columns.map((column) => [column.key, column] as const));
   const totalEntries = Object.entries(result.totals);
-  const columnLabel = (key: string) => columnByKey.get(key)?.label ?? catalog?.get(key)?.label ?? extraReportTotal(key).label;
+  const columnLabel = (key: string) => columnByKey.get(key)?.label ?? metricOf(key)?.label ?? extraReportTotal(key).label;
   const kindOfTotal = (key: string): ColumnKind => {
     const column = columnByKey.get(key);
     if (column) return column.kind;
-    const metric = catalog?.get(key);
+    const metric = metricOf(key);
     return metric ? UNIT_TO_KIND[metric.unit] : extraReportTotal(key).kind;
   };
   const metricKeyOf = (key: string): string | null => columnByKey.get(key)?.metricKey ?? (result.metrics.includes(key) ? key : null);
   // Uma linha em contagem cega, em qualquer página, já esvazia os totais: o motivo é a contagem, não falta de base.
   const hasBlindCount = result.blindCount === true || result.rows.some((row) => row.contagemCega === true);
-  const estimated = result.metrics.some((key) => catalog?.get(key)?.estimate === true);
+  const estimated = result.metrics.some((key) => metricOf(key)?.estimate === true);
 
   const columns: DataTableColumn<{ id: string; row: ReportRow }>[] = result.columns.map((column) => ({
     id: column.key,

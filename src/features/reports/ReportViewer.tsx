@@ -9,7 +9,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import type { ComparisonMode, ReportQuery } from "./api";
 import { ExportButton } from "./ExportButton";
 import { ListChangedNotice } from "./ListChangedNotice";
-import { useForgetReads, useMetricCatalog, useReportResult, useReportsCompanyId } from "./hooks";
+import { useForgetReads, useReportResult, useReportsCompanyId } from "./hooks";
 import { reportsKeys } from "./keys";
 import { PeriodPicker, WHOLE_MONTH_PRESETS, isPeriodValid, type PeriodValue } from "./PeriodPicker";
 import { ReportFilters, defaultFiltersFor, requiresWholeMonths } from "./ReportFilters";
@@ -57,8 +57,6 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
   const companyId = useReportsCompanyId();
   const forgetReads = useForgetReads();
   const restartList = () => { forgetReads(reportsKeys.results(companyId, reportKey)); toFirstPage(); };
-  const catalogQuery = useMetricCatalog();
-  const catalog = useMemo(() => new Map((catalogQuery.data ?? []).map((metric) => [metric.key, metric] as const)), [catalogQuery.data]);
 
   const changeFilter = (name: string, value: string) => {
     const next = { ...filters, [name]: value };
@@ -93,7 +91,6 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
     body = (
       <ReportResultBody
         result={result.data}
-        catalog={catalog}
         loading={showingPrevious || result.isFetching}
         onPage={(next) => goTo(next, showingPrevious ? null : (result.data?.page ?? null))}
         notice={listChanged(result.data.page) ? <ListChangedNotice onRestart={restartList} /> : undefined}

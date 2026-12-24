@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
-  F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, REPORTS, api, closePeople, dbNumber, dbSelect, expectOnlyPanelNotice, expectTotal, newCompany, openPerson, openReport, openRoute, plain, reaisOf, reconciles, record,
+  F6_ENABLED, F6_SKIP_REASON, PLAN_NOW, REPORTS, api, closePeople, dbNumber, dbSelect, expectOnlyPanelNotice, expectTotal, grid, newCompany, openPerson, openReport, openRoute, pdfText, plain, raw, reaisOf, reconciles, record,
   rowWith, runReportsWorker, seed, setServerClock, shot, totalCard,
 } from "./helpers/f6-aceite";
 
@@ -15,13 +15,16 @@ test.skip(!F6_ENABLED, F6_SKIP_REASON);
 test.beforeAll(async ({ browser }) => { const page = await browser.newPage(); await setServerClock(page, PLAN_NOW); await page.close(); });
 
 const DEC = ["2026-12-01", "2026-12-21"];
-type LibraryResult = { totals: Record<string, number | null>; reconciliation: Array<{ reportCents: number; sourceCents: number; differenceCents: number }> };
+type LibraryResult = { totals: Record<string, number | null>; reconciliation: Array<{ label: string; reportCents: number; sourceCents: number; differenceCents: number }> };
 /** A tela só diz "sem diferença"; os centavos da conferência vêm da mesma resposta que ela desenhou. */
 async function openAndCapture(page: Page, key: string, title: string): Promise<LibraryResult> {
   const waiting = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/reports/library/${key}` && response.ok());
   await openReport(page, key, title);
   return ((await (await waiting).json()) as { data: { report: LibraryResult } }).data.report;
 }
+/** Aviso da FIX-W10: o total mudou entre a primeira página e a que está na tela. */
+const listChanged = (page: Page) => page.getByRole("status", { name: "Lista mudou" });
+const CHANGED = "A lista mudou desde que você abriu. Volte à primeira página para ver tudo.";
 const differences = (result: LibraryResult) => result.reconciliation.map((line) => line.differenceCents);
 
 test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, page: probe }, info) => {
@@ -131,6 +134,10 @@ test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, pag
     await reconciles(page);
     expect(differences(result).every((value) => value === 0)).toBe(true);
     await shot(dono, info, "indicadores", true);
+    // O PDF escreve o percentual como a tela, com espaço (FIX-W10).
+    const pdf = await raw(dono, "/api/reports/library/indicadores/export?format=pdf&preset=mes_atual");
+    expect(pdf.status).toBe(200);
+    expect(pdfText(pdf.body)).toMatch(/94,68[ \u00a0]%/u);
   });
 
   await test.step("DRE e fluxo: os números da tela do Financeiro na mesma sessão", async () => {
@@ -174,6 +181,7 @@ test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, pag
       expect(differences(result).every((value) => value === 0), key).toBe(true);
       expect(result.reconciliation.at(-1), key).toMatchObject({ reportCents: count, sourceCents: count });
       numbers[key] = { count, conferencia: result.reconciliation };
+      if (key === "catalogo_itens") expect(result.reconciliation.map((line) => line.label)).toContain("Itens ativos (produtos, serviços e kits)");
     }
     const summary = await openAndCapture(page, "resumo_operacional", "Resumo da empresa");
     await reconciles(page);
@@ -230,9 +238,20 @@ test("F6-FECHO-REQ: avançar numa lista usa a última linha vista: tarefa criada
   expect(second.page).toMatchObject({ page: 2, total: 101, nextCursor: null });
   expect(new Set([...first.rows, ...second.rows].map((row) => row.id)).size).toBe(100);
   await expect(page.getByRole("button", { name: "Próxima página" })).toBeDisabled();
+  await expect(listChanged(page)).toHaveText(CHANGED);
   await shot(dono, info, "lista-avanca-pela-ultima-linha");
   await page.getByRole("button", { name: "Página anterior" }).click();
   await expect(page.getByText(/^Página 1 de/u)).toBeVisible();
+  // A primeira página guardada ainda não tem a tarefa nova; na segunda, o aviso leva a uma leitura nova, que a mostra.
+  await expect(listChanged(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Próxima página" }).click();
+  await expect(listChanged(page)).toHaveText(CHANGED);
+  const rereading = answer(false);
+  await page.getByRole("button", { name: "Voltar à primeira página" }).click();
+  expect((await rereading).page).toMatchObject({ page: 1, total: 101 });
+  await expect(page.getByText("Página 1 de 3", { exact: true })).toBeVisible();
+  await expect(grid(page, "Tarefas").rows.first()).toContainText("Nova no meio do caminho SINTETICO");
+  await expect(listChanged(page)).toHaveCount(0);
   await closePeople([dono], info, company);
 });
 
@@ -277,6 +296,7 @@ test("Atendimentos: os quatro números batem com a fonte e a lista de três pág
   const first = await opening;
   await matches(first, before);
   await expect(page.getByText("Página 1 de 3", { exact: true })).toBeVisible();
+  await expect(listChanged(page)).toHaveCount(0);
   await shot(dono, info, "atendimentos-conferidos", true);
 
   await seed(probe, company, "atendimentosNovos");
@@ -288,6 +308,8 @@ test("Atendimentos: os quatro números batem com a fonte e a lista de três pág
     return report;
   };
   const second = await next("Página 2 de 3");
+  await expect(listChanged(page)).toHaveText(CHANGED);
+  await shot(dono, info, "atendimentos-lista-mudou", true);
   const third = await next("Página 3 de 3");
   await expect(page.getByRole("button", { name: "Próxima página" })).toBeDisabled();
   expect([first, second, third].map((report) => report.rows.length)).toEqual([50, 50, 21]);
@@ -302,10 +324,36 @@ test("Atendimentos: os quatro números batem com a fonte e a lista de três pág
   expect(after).toEqual({ operacional_conversas_total: 122, operacional_conversas_pendentes: 92, operacional_conversas_atrasadas: 45, operacional_conversas_resolvidas: 30 });
   await matches(third, after);
   await shot(dono, info, "atendimentos-ultima-pagina");
-  // Voltar ao começo por uma abertura nova: a do topo está lá.
+  // O botão do aviso lê de novo no servidor: a do topo está lá e o aviso some.
   const again = inboxAnswer(page, false);
-  await openReport(page, "atendimentos", "Atendimentos");
+  await page.getByRole("button", { name: "Voltar à primeira página" }).click();
   expect((await again).rows[0]!.cliente).toBe("Nova no topo SINTETICO");
+  await expect(page.getByText("Página 1 de 3", { exact: true })).toBeVisible();
+  await expect(grid(page, "Atendimentos").rows.first()).toContainText("Nova no topo SINTETICO");
+  await expect(listChanged(page)).toHaveCount(0);
+
+  await test.step("a visão salva avisa e volta do mesmo jeito", async () => {
+    const name = "Atendimentos SINTETICO";
+    await page.getByRole("button", { name: "Salvar visão" }).click();
+    const panel = page.getByRole("dialog", { name: "Salvar visão" });
+    await panel.getByLabel("Nome da visão").fill(name);
+    await panel.getByRole("button", { name: "Salvar visão" }).click();
+    await expect(panel).toBeHidden();
+    await page.goto(`${REPORTS}?aba=visoes-salvas`);
+    await page.getByRole("button", { name: `Abrir ${name}` }).click();
+    await expect(page.getByText("122 linhas", { exact: true })).toBeVisible();
+    await seed(probe, company, "atendimentosNovos");
+    await page.getByRole("button", { name: "Próxima página" }).click();
+    await expect(page.getByText("124 linhas", { exact: true })).toBeVisible();
+    await expect(listChanged(page)).toHaveText(CHANGED);
+    await shot(dono, info, "visao-lista-mudou");
+    await page.getByRole("button", { name: "Voltar à primeira página" }).click();
+    await expect(page.getByText("Página 1 de 3", { exact: true })).toBeVisible();
+    // Agora são duas "no topo": a leitura é nova, não a guardada.
+    await expect(page.getByText("124 linhas", { exact: true })).toBeVisible();
+    await expect(page.locator("main").locator("tbody tr, li").filter({ hasText: "Nova no topo SINTETICO" })).toHaveCount(2);
+    await expect(listChanged(page)).toHaveCount(0);
+  });
   record(info, "atendimentos", { antes: before, depois: after, paginas: [first, second, third].map((report) => ({ linhas: report.rows.length, page: { ...report.page, nextCursor: report.page.nextCursor === null ? null : "(texto)" } })), conferencia: first.reconciliation });
   await closePeople([dono], info, company);
 });
