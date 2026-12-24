@@ -34,6 +34,8 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const upSql = readFileSync(new URL('20270101000500_f7_lojas.sql', scripts), 'utf8');
 const downSql = readFileSync(new URL('down/20270101000500_f7_lojas.sql', scripts), 'utf8');
+/** A origem que a 20270101001830 acrescenta depois à trilha dos pedidos: só esta tabela é recriada aqui. */
+const originSql = readFileSync(new URL('20270101001830_f7_origem_trilhas_rotas.sql', scripts), 'utf8').replace(/ARRAY\[[^\]]*\]/u, "ARRAY['marketplace_order_events']");
 const SECRET = 'segredo-de-teste-SINTETICO-com-32-bytes';
 const TABLES = ['marketplace_order_events', 'marketplace_orders', 'marketplace_item_mappings', 'marketplace_sync_cursors', 'marketplace_stores'];
 
@@ -487,6 +489,7 @@ describeWithDatabase('F7-B4: pedido da loja vira uma venda, no Postgres real', (
     await admin.query(downSql);
     expect((await admin.query("SELECT to_regclass('public.marketplace_orders') AS t")).rows).toEqual([{ t: null }]);
     await admin.query(upSql);
+    await admin.query(originSql);
     expect(await shape()).toBe(before);
     await admin.query('ROLLBACK');
     await fixture(A);

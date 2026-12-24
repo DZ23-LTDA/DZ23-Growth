@@ -23,6 +23,11 @@ export interface IntegrationOAuthGrantRepository {
     providerId: IntegrationOAuthProviderId,
   ): Promise<IntegrationOAuthGrantRecord | null>;
   upsert(record: IntegrationOAuthGrantRecord): Promise<IntegrationOAuthGrantRecord>;
+  /**
+   * Renovação do acesso: grava só se a conta ainda é a mesma de quando a renovação começou (ativa e na versão `expectedVersion`), numa instrução
+   * só. `null` = foi desligada, ligada de novo ou renovada por outro processo; nada foi gravado.
+   */
+  refresh(record: IntegrationOAuthGrantRecord, expectedVersion: number): Promise<IntegrationOAuthGrantRecord | null>;
   revoke(
     scope: IntegrationScope,
     providerId: IntegrationOAuthProviderId,

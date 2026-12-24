@@ -5,3 +5,4 @@ export * from './workspace-records.validation.js';
 export * from './workspace-module-access.service.js';
 export * from './workspace-module-catalog.js';
 export * from './workspace-records.pagination.js';
+export * from './received-media.js';

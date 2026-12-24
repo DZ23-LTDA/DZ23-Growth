@@ -47,8 +47,9 @@ const READS: Readonly<Partial<Record<FunctionArea, readonly ReadRow[]>>> = {
     ['GET /api/developer/test-company', 'integracoes.empresa_teste', 'Empresa de teste da API', 'sandbox', 'S'],
   ],
   atendimento: [
-    ['GET /api/whatsapp', 'atendimento.canais', 'Números de WhatsApp da empresa', 'whatsapp, zap', ''],
-    ['GET /api/whatsapp/:id', 'atendimento.canal_ver', 'Ver um número de WhatsApp', '', ''],
+    // As chaves dizem "canal", mas a rota devolve conversas. Chave não muda depois de publicada; o título e a marca, sim (FIX-SEG-3, M2).
+    ['GET /api/whatsapp', 'atendimento.canais', 'Conversas do WhatsApp com as mensagens', 'whatsapp, zap, o que o cliente mandou', 'x'],
+    ['GET /api/whatsapp/:id', 'atendimento.canal_ver', 'Ver uma conversa do WhatsApp', 'mensagens do cliente', 'x'],
     ['GET /api/inbox/queues', 'atendimento.filas', 'Filas de atendimento', 'setor', ''],
     ['GET /api/inbox/channels/health', 'atendimento.canais_saude', 'Funcionamento dos canais de atendimento', 'whatsapp caiu, zap fora do ar', ''],
     ['GET /api/inbox/teams', 'atendimento.equipes', 'Equipes de atendimento', '', ''],

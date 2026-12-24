@@ -22,6 +22,7 @@ export const AUDITED_READS: ReadonlySet<string> = new Set([
 
 /**
  * A consulta à agenda do Google fala com outro sistema. Renovar o acesso vencido e registrar a chamada são manutenção do servidor, não do pedido:
- * só essas duas gravações saem do somente leitura (`integration-connections/drizzle-integration-oauth.repository.ts`), e só nestas tabelas.
+ * só essas duas gravações passam, abertas por `writingOnlyTo` em `integration-connections/drizzle-integration-oauth.repository.ts`. O pool confere
+ * esta lista antes de gravar, como faz com a trilha: gravação em outra tabela desfaz tudo.
  */
-export const EXTERNAL_READ_TABLES: ReadonlySet<string> = new Set(['integration_oauth_audit_events', 'integration_oauth_grants']);
+export const EXTERNAL_READ_TABLES: ReadonlySet<string> = new Set(['public.integration_oauth_audit_events', 'public.integration_oauth_grants']);

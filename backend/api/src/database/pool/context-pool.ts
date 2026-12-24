@@ -10,7 +10,7 @@
 import { Pool } from 'pg';
 
 import { currentAuditOrigin } from '../../audit-trail/audit-origin.js';
-import { READ_ONLY_VIOLATION, isDatabaseReadOnly, readOnlyMode, reportBlockedWrite } from '../read-only.js';
+import { READ_ONLY_VIOLATION, isDatabaseReadOnly, readOnlyMode, reportBlockedWrite, writableTables } from '../read-only.js';
 
 import type { PoolClient } from 'pg';
 
@@ -20,8 +20,6 @@ type ConnectCallback = (error: Error | undefined, client: PoolClient | undefined
 /** Linhas que ESTA conexão gravou por tabela. Sobra de transações anteriores ainda não somada ao geral entra na conta: por isso vale a diferença. */
 const WRITTEN = `SELECT s.schemaname || '.' || s.relname AS name, (s.n_tup_ins + s.n_tup_upd + s.n_tup_del)::text AS rows
   FROM pg_catalog.pg_stat_xact_user_tables AS s WHERE s.n_tup_ins + s.n_tup_upd + s.n_tup_del > 0`;
-/** Os registros obrigatórios de quem leu ou levou: o que as consultas de `function-catalog/audited-reads.ts` podem gravar. */
-export const TRAIL_TABLES: ReadonlySet<string> = new Set(['public.audit_trail', 'public.report_exports']);
 
 const BEGIN = /^\s*(?:begin|start\s+transaction)\b/iu;
 const END = /^\s*(?:commit|rollback|end)\s*;?\s*$/iu;
@@ -67,13 +65,14 @@ function scopedClient(client: PoolClient): PoolClient {
   const send = client.query.bind(client) as unknown as Query;
   let open = false;
   let before: Map<string, string> | undefined;
+  let allowed: ReadonlySet<string> = new Set();
 
   const written = async (): Promise<Map<string, string>> => new Map((await send(WRITTEN) as { rows: { name: string; rows: string }[] }).rows.map((row) => [row.name, row.rows]));
 
-  /** Modo `trilha`: só os registros obrigatórios podem ter mudado. */
+  /** Modo `trilha`: só as tabelas permitidas quando a transação abriu podem ter mudado. */
   const onlyTrail = async (): Promise<void> => {
     if (!before) return;
-    const others = [...await written()].filter(([name, rows]) => !TRAIL_TABLES.has(name) && before!.get(name) !== rows).map(([name]) => name);
+    const others = [...await written()].filter(([name, rows]) => !allowed.has(name) && before!.get(name) !== rows).map(([name]) => name);
     if (others.length === 0) return;
     for (const name of others) reportBlockedWrite(`gravou em ${name}`);
     await send('rollback');
@@ -87,6 +86,7 @@ function scopedClient(client: PoolClient): PoolClient {
     const answer = await send(readOnly && !/\bread\s+only\b/iu.test(text) ? withText(query, `${text.replace(/;\s*$/u, '')} read only`) : query, ...rest);
     open = true;
     before = readOnlyMode() === 'trilha' ? await written() : undefined;
+    allowed = writableTables();
     const origin = currentAuditOrigin();
     if (origin && !readOnly) {
       await send("SELECT set_config('dz23.via_connection_id', $1, true), set_config('dz23.via_client_name', $2, true), set_config('dz23.via_function_key', $3, true), set_config('dz23.via_operation_id', $4, true)",

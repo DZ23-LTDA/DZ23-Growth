@@ -67,6 +67,12 @@ export class InMemoryIntegrationOAuthGrantRepository implements IntegrationOAuth
     return cloneGrant(record);
   }
 
+  async refresh(record: IntegrationOAuthGrantRecord, expectedVersion: number): Promise<IntegrationOAuthGrantRecord | null> {
+    const current = this.records.get(key(record, record.providerId));
+    if (!current || current.id !== record.id || current.status !== "active" || current.version !== expectedVersion) return null;
+    return this.upsert(record);
+  }
+
   async revoke(
     scope: IntegrationScope,
     providerId: IntegrationOAuthProviderId,

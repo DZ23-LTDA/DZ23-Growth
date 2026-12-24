@@ -902,9 +902,9 @@ const WAITING: readonly WaitingBlock[] = [
   ] },
   { phase: 'F9', group: 'mensagens', area: 'atendimento', risk: 'medio', functions: [
     ['POST /api/inbox/conversations/:id/intelligence', 'Pedir a análise de uma conversa', 'resumo da conversa, o que o cliente quer'],
-    ['POST /api/whatsapp', 'Cadastrar um número de WhatsApp', ''],
-    ['PATCH /api/whatsapp/:id', 'Alterar um número de WhatsApp', ''],
-    ['DELETE /api/whatsapp/:id', 'Remover um número de WhatsApp', ''],
+    ['POST /api/whatsapp', 'Criar uma conversa do WhatsApp', ''],
+    ['PATCH /api/whatsapp/:id', 'Alterar uma conversa do WhatsApp', ''],
+    ['DELETE /api/whatsapp/:id', 'Remover uma conversa do WhatsApp', ''],
     ['POST /api/inbox/labels', 'Criar etiqueta de conversa', ''],
     ['PATCH /api/inbox/labels/:id', 'Alterar etiqueta de conversa', ''],
     ['DELETE /api/inbox/labels/:id', 'Excluir etiqueta de conversa', ''],

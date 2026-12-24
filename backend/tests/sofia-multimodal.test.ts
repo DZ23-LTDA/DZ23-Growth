@@ -328,7 +328,7 @@ describe('Sofia multimodal providers', () => {
     })).resolves.toBeUndefined();
   });
 
-  it('stores inbound media in MinIO-compatible storage with a signed download URL', async () => {
+  it('stores inbound media in MinIO-compatible storage by key, without a signed URL (FIX-SEG-3, M2)', async () => {
     const putObject = vi.fn(async () => undefined);
     const storage = {
       putObject,
@@ -337,7 +337,8 @@ describe('Sofia multimodal providers', () => {
     const store = new SofiaStorageMediaStore(storage);
 
     await expect(store.storeInbound({ tenantId: 'tenant_1', companyId: 'company_1', messageId: 'wamid.in', media }))
-      .resolves.toMatchObject({ signedUrl: expect.stringContaining('https://media.example/') });
+      .resolves.toEqual({ objectKey: expect.stringContaining('/sofia-media/'), mimeType: media.mimeType, filename: media.filename });
+    expect(storage.createSignedDownloadUrl).not.toHaveBeenCalled();
     await expect(store.storeInbound({ tenantId: 'tenant_1', messageId: 'wamid.sem-empresa', media }))
       .resolves.toBeUndefined();
     expect(putObject).toHaveBeenCalledTimes(1);

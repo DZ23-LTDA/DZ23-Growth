@@ -35,6 +35,7 @@ import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { useTenant } from "@/hooks/useTenant";
 import { exportCsv } from "@/lib/csv";
+import { ApiError } from "@/lib/http/ApiError";
 import {
   dashboardQueryKey,
   getDashboardSummary,
@@ -364,6 +365,7 @@ export function DashboardPage() {
             insight={insightQuery.data}
             loading={insightQuery.isLoading}
             error={insightQuery.isError}
+            limitMessage={insightQuery.error instanceof ApiError && insightQuery.error.code === "rate_limited" ? insightQuery.error.message : undefined}
             onRetry={() => void insightQuery.refetch()}
           />
         ) : null}

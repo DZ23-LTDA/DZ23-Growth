@@ -13104,6 +13104,18 @@
               }
             }
           },
+          "429": {
+            "description": "Limite de análises por hora (da empresa ou da conexão). Retry-After diz quando tentar de novo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "description": "Limite de análises por hora (da empresa ou da conexão). Retry-After diz quando tentar de novo."
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error response normalized by the global API error handler.",
             "content": {

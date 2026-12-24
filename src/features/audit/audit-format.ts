@@ -202,7 +202,7 @@ export function auditAuthor(event: { via?: { clientName: string } }, person: str
   return event.via ? `feito pela IA ${quotedAiName(event.via.clientName)}, autorizada por ${person}` : person;
 }
 
-/** Quem fez, como começo de frase: "A IA Assistente (autorizada por Ana) alterou…". */
+/** Quem fez, como começo de frase: "A IA “Assistente” (autorizada por Ana) alterou…". */
 export function auditSubject(event: { via?: { clientName: string } }, person: string): string {
   return event.via ? `A IA ${quotedAiName(event.via.clientName)} (autorizada por ${person})` : person;
 }

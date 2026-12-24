@@ -64,7 +64,7 @@ const ROUTES: Record<string, RouteAccessDecision> = {
   'GET /api/vendas': profile, 'GET /api/vendas/:id': profile, 'GET /api/vendas/resumo': profile, 'POST /api/vendas': profile, 'POST /api/vendas/:id/receber': profile, 'DELETE /api/vendas/:id': profile, 'GET /api/vendas/:id/itens/:item': profile,
   'GET /api/grande': profile, 'GET /api/planilha': profile, 'GET /api/redireciona': profile, 'GET /api/lenta': profile, 'GET /api/dono': profile, 'GET /api/unidades': profile, 'GET /api/pessoa': kind('member'),
   'GET /api/aninhada': profile, 'GET /api/de-token': profile, 'POST /api/demorou': profile, 'GET /api/papel': kind('role'), 'POST /api/quebra': profile, 'POST /api/lenta': profile, 'POST /api/recusa': profile, 'GET /api/vazia': profile, 'GET /api/cai': profile,
-  'GET /api/grava': profile, 'GET /api/link': profile, 'POST /api/lote': profile,
+  'GET /api/grava': profile, 'GET /api/link': profile, 'GET /api/direto': profile, 'POST /api/lote': profile,
 };
 
 /** A chave de cada rota SINTETICA de ação. */
@@ -141,6 +141,7 @@ async function setup({ env = {}, checkDelayMs = 0, ...over }: SetupOptions = {})
   app.get('/api/vazia', async (request, reply) => { seen(request); return reply.code(204).send(); });
   app.get<{ Querystring: { status?: string } }>('/api/grava', async (request) => { seen(request); reportBlockedWrite('INSERT INTO SINTETICO'); if (request.query.status === 'erro') throw new Error('somente leitura SINTETICO'); return successResponse({ respondeu: true }, request.id); });
   app.get('/api/link', async (request) => { seen(request); const url = 'https://armazenamento.sintetico.exemplo/nota.pdf?assinatura=SEGREDO'; noteDownload(url, { key: 'tenants/x/nota.pdf', ttlSeconds: 60, contentType: 'application/pdf' }); return successResponse({ links: [url, `Baixe em ${url} agora`, 'https://dz23.sintetico.exemplo/api/public/fiscal/selection?t=ABC'], outro: 'https://site.exemplo/x?t=1' }, request.id); });
+  app.get('/api/direto', async (request) => { seen(request); const url = 'https://longo.sintetico.exemplo/x?X-Amz-Signature=NOVO'; noteDownload(url, { key: 'tenants/x/longo.pdf', ttlSeconds: 900 }); return successResponse({ guardado: 'https://armazenamento.sintetico.exemplo/x?X-Amz-Signature=SEGREDO', novo: url }, request.id); });
   app.post<{ Body: { ids?: string[]; quantos?: number } }>('/api/lote', async (request) => { seen(request); return successResponse(Array.from({ length: request.body.quantos ?? 1 }, (_, index) => ({ index })), request.id); });
   app.get('/api/cai', async (request) => { seen(request); throw new Error('caiu SINTETICO'); });
   app.get('/api/dono', async (request) => { seen(request); const effective = await request.server.access.forRequest(request); return successResponse({ isOwner: effective.isOwner, grants: effective.grants.length, personIsOwner: request.delegated?.personIsOwner }, request.id); });
@@ -496,7 +497,7 @@ describe('F7-K3: o que volta', () => {
 
   it('o padrão guarda na pasta da empresa, assina por 5 minutos e apaga depois do prazo', async () => {
     const t = await setup();
-    const storage = { putObject: vi.fn(async (_input: { key: string }) => undefined), deleteObject: vi.fn(async () => undefined), createSignedDownloadUrl: vi.fn(async (input: { key: string; ttlSeconds: number }) => { noteDownload(`https://a.exemplo/${input.key}`, input); return `https://a.exemplo/${input.key}`; }) };
+    const storage = { getConfig: () => ({ bucket: 'b', signedUrlEndpoint: 'https://s.exemplo', endpoint: 'http://s:9000', internalUrl: 'http://s:9000' }), putObject: vi.fn(async (_input: { key: string }) => undefined), deleteObject: vi.fn(async () => undefined), createSignedDownloadUrl: vi.fn(async (input: { key: string; ttlSeconds: number }) => { noteDownload(`https://a.exemplo/${input.key}`, input); return `https://a.exemplo/${input.key}`; }) };
     Object.assign(t.app, { storage });
     const real = createFunctionDispatcher(t.app, { cardOf: (key) => t.cards.get(key), inventory: ROUTES, keyedRoutes: KEYED, usage: { check: async () => ({ status: 'ok' }), reserve: vi.fn(), settle: vi.fn(), state: vi.fn() } });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -795,8 +796,9 @@ describe('F7-FIX-SEG-2: o que aconteceu, o que é consulta e quantos itens', () 
     const t = await done({ maxPerConnection: 1 });
     // Recusa 4xx da tela na repetição.
     expect(await t.sale({ input: {} }, action('POST /api/recusa'))).toMatchObject({ status: 422, outcome: 'aconteceu' });
-    // Entrada que nem monta: a chave já é de outro pedido.
-    expect(await t.failure(t.sale({ input: { body: { total: 1, outro: 1 } } }))).toMatchObject({ code: 'FUNCTION_KEY_REUSED', outcome: 'aconteceu' });
+    // Entrada que nem monta: o erro continua sendo o do campo, com o resultado de verdade da operação (FIX-SEG-3, B5).
+    expect(await t.failure(t.sale({ input: { body: { total: 1, outro: 1 } } }))).toMatchObject({ code: 'FUNCTION_INPUT_INVALID', statusCode: 400, outcome: 'aconteceu', message: expect.stringMatching(/outro.*já existe uma operação com este número/iu) });
+    expect((await t.failure(t.sale({ input: { body: { total: 1, outro: 1 } }, idempotencyKey: randomUUID() }))).message).not.toMatch(/já existe/iu);
     // Pausada.
     t.state.check = refused('conexao_pausada');
     expect(await t.failure(t.sale())).toMatchObject({ code: 'FUNCTION_CONNECTION_REFUSED', reason: 'conexao_pausada', outcome: 'aconteceu' });
@@ -878,6 +880,21 @@ describe('F7-FIX-SEG-2: o que aconteceu, o que é consulta e quantos itens', () 
     await ask(1, lot({ countItems: () => 2, resultItems: () => { throw new Error('SINTETICO'); } }));
     expect(t.state.touched).toEqual([7, 1, 5, 20]);
     expect(t.logs.join('')).toContain('function_dispatch_more_items_than_planned');
+  });
+
+  it('FIX-SEG-3 (M2): endereço de armazenamento guardado antes não sai, e o registro aponta a função', async () => {
+    const t = await setup();
+    const answer = await t.run(card('GET /api/direto'));
+    expect(JSON.stringify(answer)).not.toMatch(/SEGREDO|X-Amz/u);
+    const { data } = answer.data as { data: { guardado: string; novo: string } };
+    expect(data.guardado).toMatch(/^\[link retirado/u);
+    expect(data.novo).toContain('/api/public/function-files?t=');
+    // O da tela valia 15 minutos: a resposta avisa que o da IA vale 5.
+    expect(answer.notice).toMatch(/no máximo 5 minutos/u);
+    const line = t.logs.find((entry) => entry.includes('function_dispatch_direct_address_removed'));
+    expect(line).toContain('vendas.prova');
+    expect(line).not.toMatch(/SEGREDO/u);
+    expect((await t.run(card('GET /api/link'))).notice).toBeUndefined();
   });
 
   it('PEND-193: link direto e link aberto do sistema saem trocados; o resto da resposta fica igual', async () => {

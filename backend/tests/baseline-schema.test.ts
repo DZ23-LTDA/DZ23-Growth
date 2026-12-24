@@ -225,6 +225,7 @@ const FORWARD_MIGRATIONS = [
   '20270101001200_f7_conexoes_permissoes.sql', // F7-K2: f7-conexoes-permissoes-migration.test.ts, f7-conexoes-permissoes.integration.test.ts
   '20270101001810_f7_despacho_seguranca.sql', // F7-FIX-SEG-K3: f7-despacho-seguranca-migration.test.ts, f7-conexoes-permissoes.integration.test.ts
   '20270101001820_f7_origem_trilhas.sql', // F7-FIX-SEG-2: f7-origem-trilhas-migration.test.ts, f7-origem-trilhas.integration.test.ts
+  '20270101001830_f7_origem_trilhas_rotas.sql', // F7-FIX-SEG-3: f7-origem-trilhas-rotas-migration.test.ts, f7-origem-trilhas-rotas.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

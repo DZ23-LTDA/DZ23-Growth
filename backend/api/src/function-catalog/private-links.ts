@@ -3,6 +3,9 @@
  * `GET /api/public/function-files` (`plugins/function-files.ts`) confere a conexão e a pessoa a cada download. Pausou ou revogou, parou de valer.
  *
  * O conteúdo do link é CIFRADO (AES-256-GCM), e não só assinado: dentro dele pode ir um endereço que sozinho daria o arquivo.
+ *
+ * F7-FIX-SEG-3: só vira link privado o que nasceu NESTA chamada. Endereço direto de armazenamento que apareça na resposta sem ter sido anotado
+ * (guardado antes, num registro ou numa mensagem) é RETIRADO: embrulhá-lo daria vida nova a um arquivo que ninguém conferiu.
  */
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 
@@ -16,8 +19,16 @@ import type { SignedDownload } from '../storage/signed-url/download-recorder.js'
 export const PRIVATE_LINK_PATH = '/api/public/function-files';
 /** Links do próprio sistema que dão o arquivo sem perguntar quem pede. Os que são feitos para o cliente final (orçamento, cobrança, nota por e-mail) ficam como estão. */
 const OPEN_DOWNLOADS = ['/api/public/fiscal/selection'] as const;
-const OPEN_TTL_SECONDS = 300;
-const MAX_TOKEN = 4_000;
+/** B2: nenhum link de IA vale mais que isto, mesmo que o da tela valha. */
+const MAX_TTL_SECONDS = 300;
+/**
+ * O maior caso é o ZIP de 50 notas com todas as permissões: cerca de 5.000. O teto cabe com folga numa linha de pedido de 8 KiB (o padrão do
+ * nginx, que `nginx.conf` não muda). O tamanho é conferido ao FAZER o link: nunca sai um que depois não abra.
+ */
+const MAX_TOKEN = 7_000;
+const REMOVED = '[link retirado: abra o arquivo pela tela do DZ23]';
+/** Assinatura de armazenamento (S3, MinIO, Google, Azure), escrita normal, com `&amp;` ou dentro de outro endereço. */
+const SIGNED = /x-(?:amz|goog)-(?:signature|credential|security-token)(?:=|%3d)|blob\.core\.windows\.net\/.*[?&;]sig=/iu;
 
 const claimsSchema = z.strictObject({
   tenantId: z.string().min(1), companyId: z.string().min(1), userId: z.string().min(1), connectionId: z.uuid(), scopes: z.array(z.enum(PUBLIC_SCOPE_KEYS)),
@@ -52,22 +63,52 @@ export function openLink(secret: string, token: string, now: Date): PrivateLinkC
   }
 }
 
-export interface PrivateLinkContext extends Omit<PrivateLinkClaims, 'expiresAt' | 'target'> { baseUrl: string; secret: string; now: Date }
+export interface PrivateLinkContext extends Omit<PrivateLinkClaims, 'expiresAt' | 'target'> {
+  baseUrl: string;
+  secret: string;
+  now: Date;
+  /** O nosso armazenamento: todo endereço por onde ele responde, e o balde. */
+  storage?: { bucket: string; endpoints: readonly string[] } | undefined;
+}
 
-/** Troca, em qualquer lugar da resposta, os links que dariam o arquivo direto. */
-export function withPrivateLinks(data: unknown, downloads: ReadonlyMap<string, SignedDownload>, context: () => PrivateLinkContext): unknown {
+/** `endereco_direto`: a resposta trazia endereço de armazenamento; `link_grande`: o link não abriria; `prazo_menor`: o da tela valia mais. */
+export type PrivateLinkProblem = 'endereco_direto' | 'link_grande' | 'prazo_menor';
+
+/** Troca, em qualquer lugar da resposta, os links que dariam o arquivo direto, e retira os que não pode trocar. */
+export function withPrivateLinks(data: unknown, downloads: ReadonlyMap<string, SignedDownload>, context: () => PrivateLinkContext, onProblem: (problem: PrivateLinkProblem) => void = () => undefined): unknown {
+  let known: PrivateLinkContext | undefined;
   const wrap = (ttlSeconds: number, target: PrivateLinkClaims['target']): string => {
-    const { baseUrl, secret, now, ...who } = context();
-    return `${baseUrl.replace(/\/+$/u, '')}${PRIVATE_LINK_PATH}?t=${sealLink(secret, { ...who, expiresAt: Math.floor(now.getTime() / 1_000) + ttlSeconds, target })}`;
+    const { baseUrl, secret, now, storage: _storage, ...who } = (known ??= context());
+    if (ttlSeconds > MAX_TTL_SECONDS) onProblem('prazo_menor');
+    const token = sealLink(secret, { ...who, expiresAt: Math.floor(now.getTime() / 1_000) + Math.min(ttlSeconds, MAX_TTL_SECONDS), target });
+    if (token.length <= MAX_TOKEN) return `${baseUrl.replace(/\/+$/u, '')}${PRIVATE_LINK_PATH}?t=${token}`;
+    onProblem('link_grande');
+    return REMOVED;
+  };
+  const direct = (url: string): boolean => {
+    const { storage } = (known ??= context());
+    // Sem olhar http ou https: o endereço interno pode ser usado dos dois jeitos.
+    const place = (value: string): string => value.toLowerCase().replace(/^https?:\/\//u, '').replace(/\/+$/u, '');
+    return SIGNED.test(url) || (storage?.endpoints.some((endpoint) => `${place(url)}/`.startsWith(`${place(endpoint)}/${storage.bucket.toLowerCase()}/`)) ?? false);
+  };
+  const address = (found: string): string => {
+    if (direct(found)) {
+      onProblem('endereco_direto');
+      return REMOVED;
+    }
+    // Pontuação da frase não é do endereço.
+    const url = found.replace(/[).,;:!?\]}]+$/u, '');
+    // Texto de cliente pode trazer endereço que nem é endereço (B3).
+    if (!URL.canParse(url)) return found;
+    const { pathname, search } = new URL(url);
+    return search !== '' && OPEN_DOWNLOADS.some((path) => path === pathname) ? wrap(MAX_TTL_SECONDS, { url: pathname + search }) + found.slice(url.length) : found;
   };
   const text = (value: string): string => {
     let out = value;
     for (const [url, { key, ttlSeconds, contentType, contentDisposition }] of downloads) {
       if (out.includes(url)) out = out.replaceAll(url, () => wrap(ttlSeconds, { key, ...(contentType ? { type: contentType } : {}), ...(contentDisposition ? { disposition: contentDisposition } : {}) }));
     }
-    const path = OPEN_DOWNLOADS.find((candidate) => out.includes(`${candidate}?`));
-    if (path) out = out.replace(/https?:\/\/[^\s"'<>]+/gu, (url) => { const inner = new URL(url); return inner.pathname === path ? wrap(OPEN_TTL_SECONDS, { url: inner.pathname + inner.search }) : url; });
-    return out;
+    return /https?:\/\//iu.test(out) ? out.replace(/https?:\/\/[^\s"'<>]+/giu, address) : out;
   };
   const walk = (value: unknown): unknown => {
     if (typeof value === 'string') return text(value);

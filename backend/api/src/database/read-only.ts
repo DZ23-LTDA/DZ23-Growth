@@ -5,7 +5,8 @@
  *
  *   estrito   a transação abre como somente leitura: INSERT, UPDATE e DELETE falham no próprio Postgres, e a leitura não trava linha;
  *   trilha    só para as consultas de `function-catalog/audited-reads.ts`, em que registrar a leitura é obrigatório: antes de gravar, o banco diz em
- *             que tabelas a transação mexeu; se houver outra além de `TRAIL_TABLES`, tudo é desfeito.
+ *             que tabelas a transação mexeu; se houver outra além de `TRAIL_TABLES`, tudo é desfeito. `writingOnlyTo` usa a mesma conferência com
+ *             outra lista.
  *
  * Vale também para o cliente que alguém guardou na subida e para o trabalho que a rota deixou para depois da resposta. A tela não passa por aqui.
  */
@@ -18,14 +19,31 @@ export interface ReadOnlyReport {
   readonly blocked: readonly string[];
 }
 
-const current = new AsyncLocalStorage<{ mode: ReadOnlyMode; blocked: string[] }>();
+/** Os registros obrigatórios de quem leu ou levou: o que as consultas de `function-catalog/audited-reads.ts` podem gravar. */
+export const TRAIL_TABLES: ReadonlySet<string> = new Set(['public.audit_trail', 'public.report_exports']);
+
+const current = new AsyncLocalStorage<{ mode: ReadOnlyMode; blocked: string[]; tables: ReadonlySet<string> }>();
 
 /** O código do Postgres para gravação em transação somente leitura. */
 export const READ_ONLY_VIOLATION = '25006';
 
 export async function runReadOnly<T>(mode: ReadOnlyMode, work: (report: ReadOnlyReport) => Promise<T>): Promise<T> {
-  const store = { mode, blocked: [] as string[] };
+  const store = { mode, blocked: [] as string[], tables: TRAIL_TABLES };
   return current.run(store, () => work(store));
+}
+
+/**
+ * Manutenção do servidor no meio de uma consulta despachada (o acesso ao Google renovado, a chamada registrada): grava só em `tables`, e o pool
+ * confere antes de gravar, como no modo `trilha`. Fora de uma consulta despachada não muda nada: a tela grava como sempre.
+ */
+export function writingOnlyTo<T>(tables: ReadonlySet<string>, work: () => T): T {
+  const store = current.getStore();
+  return store ? current.run({ mode: 'trilha', blocked: store.blocked, tables }, work) : work();
+}
+
+/** As tabelas que a transação de agora pode gravar no modo `trilha`. */
+export function writableTables(): ReadonlySet<string> {
+  return current.getStore()?.tables ?? TRAIL_TABLES;
 }
 
 export function readOnlyMode(): ReadOnlyMode | null {

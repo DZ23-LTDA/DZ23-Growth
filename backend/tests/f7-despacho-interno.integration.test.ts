@@ -9,7 +9,7 @@ import { buildApp } from '../api/src/app.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
-import { TRAIL_TABLES } from '../api/src/database/pool/context-pool.js';
+import { TRAIL_TABLES } from '../api/src/database/read-only.js';
 import { AUDITED_READS, EXTERNAL_READ_TABLES } from '../api/src/function-catalog/audited-reads.js';
 import { createFunctionDispatcher } from '../api/src/function-catalog/dispatcher.js';
 import { cardJsonSchema } from '../api/src/function-catalog/json-schema.js';
@@ -19,14 +19,16 @@ import { isRead } from '../api/src/function-catalog/registry.js';
 import { noteDownload } from '../api/src/storage/signed-url/download-recorder.js';
 import { workspaceModuleFeatureKeys } from '../api/src/workspace-records/workspace-module-catalog.js';
 import { validEnv } from './helpers/env.js';
-import { cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
+import { createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { companyRows, seedPeopleAndPlan } from './helpers/f7-api-v1-real.js';
+import { seedVigiaData, wipeTenant } from './helpers/f7-consultas-dados.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { DispatchPrincipal, DispatchRequest, FunctionDispatcher, FunctionDispatcherOptions } from '../api/src/function-catalog/dispatcher.js';
 import type { FunctionCard } from '../api/src/function-catalog/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
+import type { VigiaData } from './helpers/f7-consultas-dados.js';
 
 /*
  * F7-K3 (ADR-0012 e §4.2 do adendo da DEC-70): o app INTEIRO, como o `main.ts` monta, no Postgres real (papel da aplicação, RLS forçado).
@@ -63,6 +65,7 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
   let database: DatabaseService;
   let app: FastifyInstance;
   let dispatcher: FunctionDispatcher;
+  let data: VigiaData;
   let closeApp: () => Promise<void> = async () => undefined;
 
   /** Ficha SINTETICA de ação, apontando para a rota real de cadastro. */
@@ -154,8 +157,8 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
     closeApp = async () => { await app.close(); };
     await app.ready();
     vi.spyOn(app.storage, 'putObject').mockResolvedValue(undefined as never);
-    vi.spyOn(app.storage, 'createSignedDownloadUrl').mockImplementation(async (input) => { const url = `https://arquivos.sintetico.exemplo/${input.key}`; noteDownload(url, { ...input, ttlSeconds: input.ttlSeconds ?? 300 }); return url; });
-    vi.spyOn(app.storage, 'getObject').mockImplementation(async (key) => ({ body: Buffer.from(`conteudo de ${key}`), contentType: 'text/csv' }) as never);
+    vi.spyOn(app.storage, 'createSignedDownloadUrl').mockImplementation(async (input) => { const url = `https://arquivos.sintetico.exemplo/${input.key}?X-Amz-Signature=SINTETICA`; noteDownload(url, { ...input, ttlSeconds: input.ttlSeconds ?? 300 }); return url; });
+    vi.spyOn(app.storage, 'getObject').mockImplementation(async (key) => (data?.storage.objects.get(key) ?? { body: Buffer.from(`conteudo de ${key}`), contentType: 'text/csv' }) as never);
     // 200 chamadas juntas: o teto de funções ao mesmo tempo tem prova própria em function-dispatcher.test.ts.
     dispatcher = createFunctionDispatcher(app, { cardOf: (key) => (key === ACTION.key ? ACTION : app.getFunctionCatalog().get(key)), maxPerConnection: 200, maxPerCompany: 200 });
     for (const who of ['ana', 'beto', 'caio', 'edu'] as const) {
@@ -195,28 +198,19 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
     await create('ana', '/api/purchases/orders', { supplierPartyId: supplier, locationId: ids.deposito1, lines: [{ productId: ids.produto, qtyMilli: 1_000, unitPriceCents: 1_137 }] });
     await create('ana', '/api/tasks', { name: 'Tarefa SINTETICA' });
     await create('beto', '/api/crm/opportunities', { title: 'Oportunidade SINTETICA', partyId: ids.clienteBeto });
+    const only = async (table: string) => (await companyRows(admin, A, `SELECT id::text AS id FROM public.${table} WHERE company_id = $1 ORDER BY created_at LIMIT 1`, A.companyId) as { id: string }[])[0]!.id;
+    data = await seedVigiaData(admin, database, A, people.ana, { partyId: ids.cliente!, financeDocumentId: await only('fin_documents'), serviceOrderId: await only('service_orders') });
   });
 
   afterAll(async () => {
     await locker.query('ROLLBACK').catch(() => undefined);
     await closeApp().catch(() => undefined);
     await admin.query('ROLLBACK').catch(() => undefined);
-    const tables = ['connection_daily_usage', 'connection_permissions', 'connection_company_settings', 'oauth_audit_events', 'oauth_grants', 'oauth_clients', 'service_order_events', 'service_order_items', 'service_orders', 'appointments', 'purchase_order_lines', 'purchase_orders', 'inventory_count_lines', 'inventory_counts', 'business_unit_memberships', 'access_profile_scopes', 'access_profile_grants', 'company_memberships', 'access_profiles', 'tenant_memberships', 'subscriptions', 'billing_customers', 'audit_trail'];
-    // Cada tabela na sua transação: o que não sair fica só no banco descartável.
-    for (const scope of tenantId ? [A, B, C, D] : []) {
-      for (const table of tables) {
-        await companyRows(admin, scope, `ALTER TABLE public.${table} DISABLE TRIGGER USER`).catch(() => undefined);
-        await companyRows(admin, scope, `DELETE FROM public.${table} WHERE tenant_id::text = $1`, tenantId).catch(() => undefined);
-        await companyRows(admin, scope, `ALTER TABLE public.${table} ENABLE TRIGGER USER`).catch(() => undefined);
-      }
-    }
-    if (tenantId) {
-      await cleanupEstoqueTenant(admin, tenantId, [A, B, C, D].map((scope) => scope.companyId)).catch(() => undefined);
-      for (const table of ['crm_opportunities', 'parties']) await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1`, [tenantId]).catch(() => undefined);
-      await admin.query('DELETE FROM public.users WHERE id::text = ANY($1::text[])', [Object.values(people ?? {})]).catch(() => undefined);
-    }
+    const left = tenantId ? await wipeTenant(admin, [A, B, C, D]) : [];
+    await admin.query('DELETE FROM public.users WHERE id::text = ANY($1::text[])', [Object.values(people ?? {})]).catch(() => undefined);
     await database?.shutdown().catch(() => undefined);
     await Promise.all([admin.end(), locker.end()]);
+    expect(left).toEqual([]);
   });
 
   it('24 rotas de áreas diferentes: a mesma resposta da tela, byte a byte, para o dono, o vendedor e o estoquista', async () => {
@@ -415,7 +409,7 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
 
     const refusals: [string, () => Promise<unknown>, string][] = [
       ['outro conteúdo', () => dispatch('beto', ACTION.key, { body: { ...body, name: 'Outro SINTETICO' } }, more()), 'FUNCTION_KEY_REUSED'],
-      ['campo que não existe', () => dispatch('beto', ACTION.key, { body: { ...body, outro: 1 } }, more()), 'FUNCTION_KEY_REUSED'],
+      ['campo que não existe', () => dispatch('beto', ACTION.key, { body: { ...body, outro: 1 } }, more()), 'FUNCTION_INPUT_INVALID'],
       ['chave de outra conexão', () => dispatch('ana', ACTION.key, { body }, more()), 'FUNCTION_KEY_REUSED'],
       ['sem vaga', () => via({ maxPerConnection: 0 }), 'FUNCTION_BUSY'],
       ['cancelada', () => dispatch('beto', ACTION.key, { body }, more({ signal: AbortSignal.abort() })), 'FUNCTION_CANCELED'],
@@ -519,9 +513,46 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
     connections.ana = await connect(people.ana, A);
   });
 
+  it('FIX-SEG-3 (M1): o pacote com 50 notas, o máximo, abre pelo link do DZ23 e para com a conexão', async () => {
+    expect(data.documentIds).toHaveLength(50);
+    // O contrato da rota ainda não descreve o corpo, e por isso a ficha publicada o recusa (uma das consultas de `widened`, no vigia abaixo). Aqui ela o ganha.
+    const packed: FunctionCard = { ...card('notas.baixar_varias'), input: { body: z.object({ documentIds: z.array(z.string()) }) } };
+    const open50 = dispatcherWith({ cardOf: (key) => key === packed.key ? packed : app.getFunctionCatalog().get(key) });
+    for (const amount of [1, 38, 39, 47, 50]) {
+      const answer = await open50.dispatch({ principal: principal('ana'), card: packed, input: { body: { documentIds: data.documentIds.slice(0, amount) } }, signal: new AbortController().signal });
+      const url = new URL(/https?:[^"\\]*\/api\/public\/function-files\?t=[^"\\]+/u.exec(JSON.stringify(answer.data))![0]);
+      const open = () => app.inject({ method: 'GET', url: url.pathname + url.search });
+      const good = await open();
+      expect([good.statusCode, good.rawPayload.subarray(0, 2).toString()], `${amount} notas, link de ${url.href.length}`).toEqual([200, 'PK']);
+      await pause(admin, connections.ana!, true);
+      expect((await open()).statusCode, `${amount} pausada`).toBe(404);
+      await pause(admin, connections.ana!, false);
+    }
+  });
+
+  it('FIX-SEG-3 (M2): a foto recebida no WhatsApp sai para a IA por link do DZ23, que para com a conexão; na tela, por endereço novo', async () => {
+    const stored = async () => (await companyRows(admin, A, 'SELECT data::text AS data FROM public.workspace_records WHERE id = $1', data.threadId))[0];
+    const before = await stored();
+    for (const [key, input] of [['atendimento.canal_ver', { params: { id: data.threadId } }], ['atendimento.canais', {}]] as [string, Input][]) {
+      const text = JSON.stringify((await dispatch('ana', key, input)).data);
+      expect(text, key).not.toMatch(/X-Amz-Signature|arquivos\.sintetico/u);
+      const url = new URL(/https?:[^"\\]*\/api\/public\/function-files\?t=[^"\\]+/u.exec(text)![0]);
+      const open = () => app.inject({ method: 'GET', url: url.pathname + url.search });
+      expect([(await open()).statusCode, (await open()).body], key).toEqual([200, `conteudo de ${data.mediaKey}`]);
+      await pause(admin, connections.ana!, true);
+      expect((await open()).statusCode, `${key} pausada`).toBe(404);
+      await pause(admin, connections.ana!, false);
+    }
+    expect((await screen('ana', 'GET', `/api/whatsapp/${data.threadId}`)).body).toContain('X-Amz-Signature');
+    expect(await stored()).toEqual(before);
+    expect(JSON.stringify(before)).not.toMatch(/https?:/u);
+  });
+
   it('SEG2-2: nenhuma consulta do catálogo grava, com a empresa cheia, vazia ou sem plano', async () => {
     const tried: string[] = [];
-    const log = vi.spyOn(app.log, 'error').mockImplementation(((entry: Json) => { if (entry?.event === 'function_dispatch_read_tried_to_write') tried.push(`${entry.functionKey} (${entry.status}): ${entry.statements.join(' ; ')}`); }) as never);
+    // FIX-SEG-3 (M2 e B6): endereço direto do armazenamento numa resposta reprova a ficha, e o que o despacho teve de retirar também.
+    const direct: string[] = [];
+    const log = vi.spyOn(app.log, 'error').mockImplementation(((entry: Json) => { if (entry?.event === 'function_dispatch_read_tried_to_write') tried.push(`${entry.functionKey} (${entry.status}): ${entry.statements.join(' ; ')}`); if (entry?.event === 'function_dispatch_direct_address_removed') direct.push(`${entry.functionKey}: retirado pelo despacho`); }) as never);
     vi.stubGlobal('fetch', async () => { throw new Error('sem rede no teste'); });
     const cards = app.getFunctionCatalog().cards.filter(isRead);
     expect(cards.length).toBe(394);
@@ -533,6 +564,30 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
       return { terminalId, shiftId: (await create(who, '/api/pos/v2/shifts', { terminalId, initialAmountCents: 10_000, operator: 'Operador SINTETICO' })).shift.id as string };
     };
     const till = await shiftOf('ana');
+    // FIX-SEG-3 (B6): um registro de cada área, criado pela tela, para a consulta "ver" chegar ao fim em vez de responder "não achei".
+    const cake = await createCatalogProduct(admin, A, { name: 'Peça montada K3', salePrice: '90.00', costPrice: '20.00' });
+    const seller = (await create('ana', '/api/parties', { kind: 'pj', roles: ['supplier'], name: 'Fornecedor da cotação SINTETICO' })).id;
+    const report = (await create('ana', '/api/reports/definitions', { name: 'Vendas por produto SINTETICO', definition: { dataset: 'vendas_itens', dimensions: ['produto'], measures: ['faturamento_liquido'], period: { preset: 'mes_atual' } } })).definition.id as string;
+    const [{ today }] = await companyRows(admin, A, "SELECT (now() AT TIME ZONE timezone)::date::text AS today FROM public.companies WHERE id::text = $1", A.companyId) as [{ today: string }];
+    const seeds: [string, Json][] = [
+      ['/api/projects', { idempotencyKey: undefined, name: 'Projeto SINTETICO', description: 'Implantação', status: 'ativo', priority: 'media', progress: 0, startDate: '2026-12-06', dueDate: '2026-12-28', budget: 10_000 }],
+      ['/api/finance/cost-centers', { name: 'Loja SINTETICA', code: 'LJ' }],
+      ['/api/finance/recurrences', { direction: 'pagar', description: 'Aluguel SINTETICO', frequency: 'mensal', dayOfMonth: 10, startDate: '2027-02-01', end: { mode: 'sem_fim' }, template: { allocations: [{ categoryId: defaultCategoryId(A, 'aluguel'), amountCents: 250_000 }], paymentMethod: 'boleto' } }],
+      ['/api/price-lists', { name: 'Atacado SINTETICO', kind: 'fixa', items: [{ itemId: ids.produto, priceCents: 1_500 }] }],
+      ['/api/salespeople', { name: 'Vera SINTETICA', defaultCommissionBp: 300 }],
+      ['/api/commission-rules', { salespersonId: null, scope: 'item', itemId: ids.produto, percentBp: 500 }],
+      ['/api/sales/contracts', { partyId: ids.cliente, items: [{ itemId: ids.produto, quantity: '1' }], billing: { frequency: 'mensal', dayOfMonth: 10, startDate: '2027-01-10', end: { mode: 'sem_fim' }, paymentMethod: 'boleto' } }],
+      ['/api/purchases/quotations', { items: [{ productId: ids.produto, qtyMilli: 1_000 }], supplierPartyIds: [seller], dueOn: '2027-03-20' }],
+      ['/api/inventory/v2/transfers', { fromLocationId: ids.deposito1, toLocationId: ids.deposito2, items: [{ productId: ids.produto, qtyMilli: 1_000 }] }],
+      ['/api/inventory/v2/boms', { productId: cake, validFrom: today, items: [{ productId: ids.produto, quantity: '0.2500' }] }],
+      ['/api/inventory/v2/production-orders', { productId: cake, locationId: ids.deposito1, qtyMilli: 1_000 }],
+      ['/api/fiscal/v2/fleet/drivers', { name: 'Condutor SINTETICO', cpf: '52998224725' }],
+      ['/api/reports/views', { name: 'Indicadores SINTETICO', target: { kind: 'biblioteca', reportKey: 'indicadores' }, filters: { preset: 'personalizado', from: '2026-12-01', to: '2026-12-21' } }],
+    ];
+    const unseeded: string[] = [];
+    for (const [url, payload] of seeds) await create('ana', url, payload).catch((error: Error) => unseeded.push(`${url}: ${error.message.slice(0, 400)}`));
+    console.info(`VIGIA dados que não entraram: ${unseeded.join('\n')}`);
+    expect(unseeded).toEqual([]);
     const [title] = await companyRows(admin, A, 'SELECT id::text, document_id::text FROM public.fin_installments WHERE company_id = $1 LIMIT 1', A.companyId) as { id: string; document_id: string }[];
     const TAX = { establishmentId: MISSING, type: 'nfe', purpose: 'normal', factDate: '2026-12-10', draft: { operationRuleId: MISSING, recipient: { kind: 'pj', uf: 'SP', cityIbge: '3550308', icmsTaxpayer: '1', finalConsumer: false },
       items: [{ itemId: 'mesa', description: 'Mesa SINTETICA', ncm: '94036000', cest: null, origin: 0, nbs: null, lc116: null, cclasstrib: null, indOp: null, quantity: '1', unitCents: 100_000, selectiveTaxTrigger: false }] } };
@@ -547,10 +602,10 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
       'estoque.curva_abc': { query: PAST }, 'estoque.giro': { query: PAST }, 'estoque.reposicao': { query: PAST },
       'financeiro.dre': { query: { from: '2026-12', to: '2026-12' } }, 'financeiro.cartoes_previa': { body: { matchIds: [MISSING] } }, 'geral.busca': { query: { q: 'SINTETICO' } },
       'notas.codigos': { query: { type: 'ncm', q: '9403' } }, 'notas.codigo_ver': { params: { type: 'ncm', code: '94036000' } }, 'notas.regras_operacao': { query: { on: '2026-12-10' } }, 'notas.numeros_pulados': { query: { establishmentId: MISSING, type: 'nfe', series: '1' } },
-      'notas.previa': { body: TAX }, 'notas.simulacao': { body: TAX }, 'notas.baixar_varias': { body: { documentIds: [MISSING] } }, 'notas.venda_previa': { body: { type: 'nfe' } }, 'notas.caixa_previa': { body: { type: 'nfce' } }, 'notas.contrato_previa': { body: { type: 'nfse' } },
+      'notas.previa': { body: TAX }, 'notas.simulacao': { body: TAX }, 'notas.baixar_varias': { body: { documentIds: data.documentIds.slice(0, 2) } }, 'notas.venda_previa': { body: { type: 'nfe' } }, 'notas.caixa_previa': { body: { type: 'nfce' } }, 'notas.contrato_previa': { body: { type: 'nfse' } },
       'caixa.turno_atual': { query: { terminalId: till.terminalId } }, 'caixa.venda_previa': { body: { ...till, items: [{ productId: ids.produto, qtyMilli: 1_000, unitPriceCents: 2_500, discountCents: 0 }], discountCents: 0 } },
       'relatorios.painel': { query: MOMENT }, 'relatorios.painel_analise': { query: MOMENT }, 'relatorios.exportar_agora': { query: { format: 'csv' } }, 'relatorios.personalizado_exportar_agora': { query: { format: 'csv' } }, 'sofia.uso': { query: MOMENT },
-      'empresa.plano_conferir': { body: { featureKey: 'inventory' } },
+      'relatorios.exportacao_baixar': { query: { modo: 'link' } }, 'empresa.plano_conferir': { body: { featureKey: 'inventory' } }, 'atendimento.membros': { query: { queueId: data.queueId } },
     };
     /**
      * Campos que o contrato da rota ainda não descreve: o despacho recusa, e hoje a IA nem chega na rota. Aqui a ficha ganha esses campos, para a rota
@@ -565,6 +620,9 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
       widened.set(key, { ...original, input: { ...original.input, ...(missing[0] ? { query: loose(query) } : {}), ...(missing[1] ? { body: loose(body) } : {}) } });
     }
     const watched = dispatcherWith({ cardOf: (key) => widened.get(key) ?? app.getFunctionCatalog().get(key) });
+    // Gerado pela própria conexão: a IA não vale como dona, e não baixa o arquivo que a dona gerou na tela com acesso a tudo.
+    const exporting = widened.get('relatorios.personalizado_exportar_agora')!;
+    expect((await watched.dispatch({ principal: principal('ana'), card: exporting, input: { params: { id: report }, query: { format: 'csv' } }, signal: new AbortController().signal })).status).toBe(200);
 
     /** O valor de um campo, pelo nome e pelo tipo que a ficha declara. */
     const known: Record<string, unknown> = {
@@ -592,7 +650,7 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
       return Object.fromEntries(Object.entries(schema?.properties ?? {}).filter(([name]) => names.has(name) || /^(?:from|to|start|end)$/u.test(name)).map(([name, field]) => [name, valueOf(name, field as Json, depth)]));
     };
     /** Ids que cada lista devolveu: `/api/sales/documents` serve a `/api/sales/documents/:id`. */
-    const listed = new Map<string, string>([['ana /api/finance/documents', title!.document_id], ['ana /api/finance/installments', title!.id], ['ana /api/pos/v2/shifts', till.shiftId]]);
+    const listed = new Map<string, string>([['ana /api/finance/documents', title!.document_id], ['ana /api/finance/installments', title!.id], ['ana /api/pos/v2/shifts', till.shiftId], ...data.lists.map(([path, id]) => [`ana ${path}`, id] as [string, string])]);
     const learn = (path: string, data: unknown): void => { const found = /"id":"([0-9a-f-]{36})"/u.exec(JSON.stringify(data) ?? '')?.[1]; if (found && !listed.has(path)) listed.set(path, found); };
     const inputOf = (entry: FunctionCard, who: string): Input => {
       const schema = cardJsonSchema(entry);
@@ -623,7 +681,7 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
       const order = [...cards].sort((left, right) => (left.route.match(/:/gu)?.length ?? 0) - (right.route.match(/:/gu)?.length ?? 0));
       for (const entry of order) {
         const input = inputOf(entry, who);
-        const result = await watched.dispatch({ principal: principal(who), card: widened.get(entry.key) ?? entry, input, signal: new AbortController().signal }).then((answer) => { if (answer.status < 300) learn(`${who} ${Object.entries(input.params ?? {}).reduce((text, [name, value]) => text.replace(`:${name}`, value), entry.route.replace(/^\w+ /u, ''))}`, answer.data); if (who === 'ana' && [400, 409, 422].includes(answer.status)) refused.push(`${entry.key} ${answer.status} ${JSON.stringify(input).slice(0, 160)} => ${JSON.stringify((answer.data as Json)?.error).slice(0, 260)}`); return String(answer.status); }, (error: { code?: string }) => error.code ?? String(error));
+        const result = await watched.dispatch({ principal: principal(who), card: widened.get(entry.key) ?? entry, input, signal: new AbortController().signal }).then((answer) => { if (/X-Amz-Signature|arquivos\.sintetico/u.test(JSON.stringify(answer.data) ?? '')) direct.push(`${entry.key}: na resposta`); if (answer.status < 300) learn(`${who} ${Object.entries(input.params ?? {}).reduce((text, [name, value]) => text.replace(`:${name}`, value), entry.route.replace(/^\w+ /u, ''))}`, answer.data); if (who === 'ana' && [400, 403, 409, 422].includes(answer.status)) refused.push(`${entry.key} ${answer.status} ${JSON.stringify(input).slice(0, 160)} => ${JSON.stringify((answer.data as Json)?.error).slice(0, 260)}`); return String(answer.status); }, (error: { code?: string }) => error.code ?? String(error));
         if (AUDITED_READS.has(entry.route) && /^2/u.test(result)) audited += 1;
         if (result === 'FUNCTION_NOT_DISPATCHABLE') screenOnly.add(entry.route); else (outcome[entry.key] ??= {})[who] = result;
       }
@@ -633,7 +691,7 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
       expect(trail >= 0 && trail <= audited, `${who}: ${trail} linhas de trilha em ${audited} leituras auditadas`).toBe(true);
       const exported = seen!.report_exports! - was!.report_exports!;
       expect(exported >= 0 && exported <= audited, `${who}: ${exported} exportações registradas em ${audited} leituras auditadas`).toBe(true);
-      if (who === 'ana') expect([trail, exported]).toEqual([3, 1]);
+      if (who === 'ana') expect([trail, exported]).toEqual([9, 2]);
       // A agenda do Google registra a chamada ao outro sistema: uma linha, e nenhuma consulta além dela.
       expect(seen!.integration_oauth_audit_events! - was!.integration_oauth_audit_events!, who).toBe(1);
       const except = Object.fromEntries([...TRAIL_TABLES, ...EXTERNAL_READ_TABLES].map((name) => [name.replace('public.', ''), 0]));
@@ -652,8 +710,10 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
     console.info(`VIGIA recusas do dono:\n${refused.join('\n')}`);
     console.info(`VIGIA erro 5xx: ${all.filter(([, by]) => Object.values(by).some((status) => /^5/u.test(status))).map(([key, by]) => `${key} ${JSON.stringify(by)}`).join(', ')}`);
     console.info(`VIGIA tentaram gravar ${tried.length}:\n${tried.join('\n')}`);
+    console.info(`VIGIA registro obrigatório que rodou até o fim: ${cards.filter((entry) => AUDITED_READS.has(entry.route)).map((entry) => `${entry.key} ${outcome[entry.key]?.ana}`).join(', ')}`);
     expect(tried).toEqual([]);
-    expect(count((status) => /^2/u.test(status))).toBeGreaterThanOrEqual(240);
+    expect(direct).toEqual([]);
+    expect(count((status) => /^2/u.test(status))).toBeGreaterThanOrEqual(290);
     expect(screenOnly.size).toBe(10);
     expect(all.length).toBe(384);
     // As que registram a leitura de propósito são consultas do catálogo.

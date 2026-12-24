@@ -25,7 +25,6 @@ export type SofiaStoredMedia = {
   objectKey: string;
   mimeType: string;
   filename: string;
-  signedUrl?: string;
 };
 
 export type SofiaMultimodalArtifacts = {

@@ -43,6 +43,8 @@ interface SaveGrantInput {
   externalAccountId?: string;
   externalAccountLabel?: string;
   operation?: Extract<IntegrationOAuthAuditOperation, "authorize_exchange" | "refresh">;
+  /** Renovação: a conta lida ANTES de falar com o provedor. Se ela mudou no caminho, nada é gravado. */
+  refreshOf?: IntegrationOAuthGrantRecord;
 }
 
 export class IntegrationOAuthPersistenceService {
@@ -131,9 +133,9 @@ export class IntegrationOAuthPersistenceService {
     assertProvider(input.providerId);
     assertTokens(input.tokens);
     const now = this.now();
-    const existing = await this.options.grants.find(scope, input.providerId);
-    const id = existing?.id ?? randomUUID();
     const operation = input.operation ?? "authorize_exchange";
+    const existing = (operation === "refresh" ? input.refreshOf : undefined) ?? await this.options.grants.find(scope, input.providerId);
+    const id = existing?.id ?? randomUUID();
     const tokens = operation === "refresh" && existing
       ? mergeRefreshTokens(
         this.options.crypto.decryptTokenSet(existing.tokenEnvelope, existing),
@@ -170,13 +172,21 @@ export class IntegrationOAuthPersistenceService {
       updatedAt: now,
     };
     try {
-      const saved = await this.options.grants.upsert(record);
+      // Só ligar a conta (a pessoa, na tela) ativa. Renovar atualiza a que está ativa, ou não grava nada.
+      const saved = operation === "refresh" ? await this.refreshed(scope, record, existing) : await this.options.grants.upsert(record);
       await this.audit(scope, input.providerId, operation, "success", saved.id);
       return grantView(saved);
     } catch (error) {
       await this.audit(scope, input.providerId, operation, "failure", id, errorCode(error));
       throw error;
     }
+  }
+
+  private async refreshed(scope: IntegrationScope, record: IntegrationOAuthGrantRecord, from: IntegrationOAuthGrantRecord | null): Promise<IntegrationOAuthGrantRecord> {
+    const saved = from?.status === "active" ? await this.options.grants.refresh(record, from.version) : null;
+    if (saved) return saved;
+    const current = await this.options.grants.find(scope, record.providerId);
+    throw oauthError(current?.status === "active" ? "INTEGRATION_OAUTH_GRANT_CHANGED" : "INTEGRATION_OAUTH_GRANT_NOT_ACTIVE", 409);
   }
 
   async getGrant(

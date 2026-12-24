@@ -41,6 +41,7 @@ import type { RouteAccessDecision } from '../access-control/route-access-invento
 import type { ConnectionRef, OperationState, Reservation, ReservationInput, UsageOutcome } from '../connection-permissions/usage.js';
 import type { UseCheck } from '../connection-permissions/types.js';
 import type { DelegatedPrincipal } from '../oauth-server/delegated-principal.js';
+import type { PrivateLinkContext, PrivateLinkProblem } from './private-links.js';
 import type { FunctionCard } from './types.js';
 
 export type DispatchPrincipal = Pick<DelegatedPrincipal, 'tokenId' | 'grantId' | 'clientId' | 'scopes' | 'resource' | 'expiresAt' | 'actor' | 'membershipContext'>;
@@ -193,6 +194,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const PATH_VALUE = /^(?!\.{1,2}$)[^\p{C}/\\%?#]{1,200}$/u;
 const PAUSED_ON_THE_WAY = 'A ação terminou, mas a conexão foi pausada ou desligada enquanto ela rodava. Confira no DZ23.';
 
+const OPERATION_EXISTS = 'Já existe uma operação com este número: vale o resultado dela. Para um pedido novo, use outro número.';
+const SHORT_LINK = 'Os links de arquivo desta resposta valem no máximo 5 minutos.';
+
 const invalid = (detail: string): DispatchError => new DispatchError('FUNCTION_INPUT_INVALID', { message: `${FAILURES.FUNCTION_INPUT_INVALID[1]} ${detail}` });
 
 interface Answer { status: number; headers: Record<string, unknown>; body: Buffer; /** Consulta: o que ela tentou gravar. */ blocked?: readonly string[] }
@@ -299,8 +303,9 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     } catch (cause) {
       const failure = cause instanceof DispatchError ? cause : new DispatchError('FUNCTION_UNFINISHED', { cause });
       const { stored, outcome } = await stateOf(connection, idempotencyKey, place);
-      if (stored !== null && failure.code === 'FUNCTION_INPUT_INVALID') throw new DispatchError('FUNCTION_KEY_REUSED', { outcome, cause: failure });
-      throw new DispatchError(failure.code, { message: failure.message, reason: failure.reason, outcome, cause: failure.cause ?? failure });
+      // Entrada errada num número já usado: a pessoa precisa saber do campo E que a operação já existe (FIX-SEG-3, B5).
+      const message = stored !== null && failure.code === 'FUNCTION_INPUT_INVALID' ? `${failure.message} ${OPERATION_EXISTS}` : failure.message;
+      throw new DispatchError(failure.code, { message, reason: failure.reason, outcome, cause: failure.cause ?? failure });
     } finally {
       const left = acting.get(place)! - 1;
       if (left > 0) acting.set(place, left); else acting.delete(place);
@@ -319,10 +324,15 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     try {
       return await recordDownloads(async (downloads) => {
         const result = await perform(request, connection, (work) => { screen = work; return work; });
-        return { ...result, data: withPrivateLinks(result.data, downloads, () => ({
+        const problems: PrivateLinkProblem[] = [];
+        const data = withPrivateLinks(result.data, downloads, () => ({
           tenantId, companyId, userId: principal.actor.id, connectionId: principal.grantId, scopes: [...principal.scopes], functionKey: card.key,
-          baseUrl: app.config.get('API_PUBLIC_URL'), secret: app.config.get('JWT_SECRET'), now: new Date(),
-        })) };
+          baseUrl: app.config.get('API_PUBLIC_URL'), secret: app.config.get('JWT_SECRET'), now: new Date(), storage: storagePlace(app),
+        }), (problem) => { problems.push(problem); });
+        // A causa é a função que devolveu o endereço (FIX-SEG-3, M2): o registro diz qual, nunca o endereço.
+        if (problems.includes('endereco_direto')) app.log.error({ event: 'function_dispatch_direct_address_removed', functionKey: card.key, count: problems.filter((problem) => problem === 'endereco_direto').length }, 'a resposta trazia endereço direto do armazenamento; ele foi retirado');
+        if (problems.includes('link_grande')) app.log.error({ event: 'function_dispatch_link_too_long', functionKey: card.key }, 'o link do arquivo não coube no limite; saiu um aviso no lugar');
+        return { ...result, data, ...(problems.includes('prazo_menor') ? { notice: [result.notice, SHORT_LINK].filter(Boolean).join(' ') } : {}) };
       });
     } finally {
       if (screen) void screen.then(leave, leave);
@@ -403,6 +413,13 @@ const RESERVE_FAILURES: Partial<Record<ConnectionUsageError['code'], DispatchFai
 function assertAllowed(answer: UseCheck | Reservation): void {
   if (answer.status === 'recusado') throw new DispatchError('FUNCTION_CONNECTION_REFUSED', { message: answer.message, reason: answer.reason });
   if (answer.status === 'precisa_toque') throw new DispatchError('FUNCTION_NEEDS_TOUCH', { message: answer.message, reason: answer.reason });
+}
+
+/** Por onde o nosso armazenamento responde. Processo sem armazenamento (teste) não tem o que reconhecer. */
+function storagePlace(app: FastifyInstance): PrivateLinkContext['storage'] {
+  if (!app.hasDecorator('storage')) return undefined;
+  const { bucket, signedUrlEndpoint, endpoint, internalUrl } = app.storage.getConfig();
+  return { bucket, endpoints: [signedUrlEndpoint, endpoint, internalUrl] };
 }
 
 /** O pedido da tela, só com o que a ficha declara. O método e o molde vêm da ficha; a IA só preenche valores. */

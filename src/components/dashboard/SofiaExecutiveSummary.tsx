@@ -26,6 +26,8 @@ interface Props {
   insight: DashboardInsightDto | undefined;
   loading: boolean;
   error: boolean;
+  /** Resposta do servidor quando o limite de análises por hora acabou. */
+  limitMessage?: string;
   onRetry: () => void;
 }
 
@@ -38,7 +40,7 @@ interface Props {
  */
 const AVISO_DE_ESPERA_MS = 3_000;
 
-export function SofiaExecutiveSummary({ insight, loading, error, onRetry }: Props) {
+export function SofiaExecutiveSummary({ insight, loading, error, limitMessage, onRetry }: Props) {
   const [esperaLonga, setEsperaLonga] = useState(false);
 
   useEffect(() => {
@@ -72,7 +74,7 @@ export function SofiaExecutiveSummary({ insight, loading, error, onRetry }: Prop
         ) : error ? (
           <div className="space-y-3" role="alert">
             <p className="text-sm text-muted-foreground">
-              Não foi possível falar com a Sofia agora. Nenhum número do painel foi afetado.
+              {limitMessage ?? "Não foi possível falar com a Sofia agora. Nenhum número do painel foi afetado."}
             </p>
             <Button variant="outline" onClick={onRetry}>Tentar novamente</Button>
           </div>

@@ -1,4 +1,5 @@
 import { ObjectKeyBuilder } from '../../../../storage/index.js';
+import { RECEIVED_MEDIA_MODULE } from '../../../../workspace-records/received-media.js';
 
 import type { StorageService } from '../../../../storage/index.js';
 import type { SofiaFetchedMedia, SofiaMediaStore, SofiaStoredMedia } from './sofia-multimodal.types.js';
@@ -21,7 +22,7 @@ export class SofiaStorageMediaStore implements SofiaMediaStore {
     return this.store({
       tenantId: input.tenantId,
       companyId: input.companyId,
-      module: 'sofia-media',
+      module: RECEIVED_MEDIA_MODULE,
       messageId: input.messageId,
       filename: input.media.filename,
       body: input.media.bytes,
@@ -53,18 +54,11 @@ export class SofiaStorageMediaStore implements SofiaMediaStore {
         contentType: input.mimeType,
       });
 
-      let signedUrl: string | undefined;
-      try {
-        signedUrl = await this.storage!.createSignedDownloadUrl({ key: objectKey, ttlSeconds: 900 });
-      } catch {
-        signedUrl = undefined;
-      }
-
+      // Só a chave: o endereço nasce a cada leitura da conversa (`workspace-records/received-media.ts`).
       return {
         objectKey,
         mimeType: input.mimeType,
         filename: input.filename,
-        ...(signedUrl ? { signedUrl } : {}),
       };
     } catch {
       return undefined;

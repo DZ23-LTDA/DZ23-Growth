@@ -144,7 +144,7 @@ const financeAll: AccessGrant[] = [
   { resource: 'bank_accounts', actions: ['view'], ownOnly: false },
 ];
 
-async function buildFixture(options: { requireFeature?: (...args: unknown[]) => Promise<unknown>; assertEnabled?: (...args: unknown[]) => Promise<unknown>; finance?: FinanceReadBackend<unknown> } = {}): Promise<Fixture> {
+async function buildFixture(options: { requireFeature?: (...args: unknown[]) => Promise<unknown>; assertEnabled?: (...args: unknown[]) => Promise<unknown>; finance?: FinanceReadBackend<unknown>; config?: ConfigService } = {}): Promise<Fixture> {
   const records = new MemoryWorkspaceRecords();
   const access = new InMemoryAccessRepository();
   const presets = access.seedPresets(scopeA);
@@ -178,7 +178,7 @@ async function buildFixture(options: { requireFeature?: (...args: unknown[]) => 
   app.decorate('automation', { executeEvent: async () => undefined } as unknown as FastifyInstance['automation']);
   app.decorate('billing', { features: { requireFeature: options.requireFeature ?? (async () => ({})) } } as unknown as FastifyInstance['billing']);
   app.decorate('access', new AccessService(access));
-  app.decorate('config', config);
+  app.decorate('config', options.config ?? config);
   app.addHook('onRequest', async (request) => {
     const name = request.headers['x-test-actor'];
     const actor = typeof name === 'string' ? actors[name] : undefined;
@@ -618,6 +618,34 @@ describe('F1-C3: Início não soma o que o perfil não vê (risco 2)', () => {
     expect(finance).toMatchObject({ status: 'available', recordCount: 3 });
     const owner = await call(app, 'dono', 'GET', url);
     expect(owner.body.data.financeOverview.received).toBe(800);
+  });
+
+  it('F7-FIX-SEG-3: a análise do Início feita para a dona não é entregue a quem vê menos', async () => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      const content = (JSON.parse(init.body) as { messages: Array<{ content: string }> }).messages[1]!.content;
+      asked.push(content);
+      const keys = (JSON.parse(content) as { fatosDisponiveis: Array<{ chave: string }> }).fatosDisponiveis.map(({ chave }) => chave).filter((key) => key === 'revenue_received' || key === 'tasks_open');
+      return Response.json({ message: { content: JSON.stringify({ headline: 'Resumo do período.', highlights: keys.map((chave) => ({ chave })), risks: [], suggestedActions: [] }) } });
+    });
+    try {
+      const { app, records } = await buildFixture({ finance: await ledgerWithReceipts(), config: ConfigService.fromEnv(validEnv({ SOFIA_LLM_PROVIDER: 'ollama', OLLAMA_URL: 'http://localhost:11434', OLLAMA_MODEL: 'teste' })) });
+      for (const owner of ['dono', 'dono', 'tarefasProprias']) records.seed('tasks', { title: 'Tarefa', status: 'aberta', ownerId: actors[owner]!.id });
+      const seen = async (actor: string) => {
+        const response = await call(app, actor, 'GET', '/api/dashboard/insight?from=2026-11-01T00:00:00.000Z&to=2026-11-30T00:00:00.000Z');
+        expect(response.body.data, actor).toMatchObject({ status: 'available' });
+        return (response.body.data.highlights as string[]).map((text) => text.replace(/\s/gu, ' '));
+      };
+      expect(await seen('dono')).toEqual(['R$ 800,00 recebidos no período', '3 tarefas abertas']);
+      // Escopo de conta, "só as suas" e perfil sem financeiro: cada um com os seus números, na mesma empresa e no mesmo período.
+      expect((await seen('financeiroBa1')).at(0)).toBe('R$ 100,00 recebidos no período');
+      expect(await seen('tarefasProprias')).toEqual(['1 tarefa aberta']);
+      expect(asked).toHaveLength(3);
+      expect(await seen('dono')).toEqual(['R$ 800,00 recebidos no período', '3 tarefas abertas']);
+      expect(asked).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('perfil sem view no financeiro: dataset de finanças sai como PERMISSION_DENIED', async () => {

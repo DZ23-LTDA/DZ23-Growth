@@ -182,6 +182,9 @@ export type SofiaEnterpriseInboxSyncInput = {
   body: string;
   messageType?: string;
   media?: {
+    /** O arquivo que o DZ23 guardou. O endereço dele nunca é gravado (`workspace-records/received-media.ts`). */
+    objectKey?: string;
+    /** Endereço que o provedor mandou, quando o DZ23 não guardou o arquivo. */
     url?: string;
     mimeType?: string;
     filename?: string;

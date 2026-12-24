@@ -1,6 +1,7 @@
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 
-import { outsideReadOnly } from '../database/read-only.js';
+import { writingOnlyTo } from '../database/read-only.js';
+import { EXTERNAL_READ_TABLES } from '../function-catalog/audited-reads.js';
 
 import type { DatabaseService } from '../database/index.js';
 import {
@@ -104,8 +105,7 @@ export class DrizzleIntegrationOAuthGrantRepository implements IntegrationOAuthG
 
   async upsert(record: IntegrationOAuthGrantRecord): Promise<IntegrationOAuthGrantRecord> {
     const values = grantToRow(record);
-    // Acesso renovado no meio de uma consulta despachada também é guardado: ver `EXTERNAL_READ_TABLES`.
-    const rows = await outsideReadOnly(() => this.database.withTenantScope(record, async (transaction) =>
+    const rows = await this.database.withTenantScope(record, async (transaction) =>
       transaction
         .insert(integrationOAuthGrants)
         .values(values)
@@ -131,9 +131,31 @@ export class DrizzleIntegrationOAuthGrantRepository implements IntegrationOAuthG
           },
         })
         .returning(),
-    ));
+    );
     if (!rows[0]) throw new Error('INTEGRATION_OAUTH_GRANT_WRITE_FAILED');
     return grantFromRow(rows[0]);
+  }
+
+  async refresh(record: IntegrationOAuthGrantRecord, expectedVersion: number): Promise<IntegrationOAuthGrantRecord | null> {
+    const { tokenEnvelope, scopes, tokenType, externalAccountId, externalAccountLabel, expiresAt, refreshExpiresAt, version, updatedAt } = grantToRow(record);
+    // Acesso renovado no meio de uma consulta despachada também é guardado: ver `EXTERNAL_READ_TABLES`.
+    const rows = await writingOnlyTo(EXTERNAL_READ_TABLES, () => this.database.withTenantScope(record, async (transaction) =>
+      transaction
+        .update(integrationOAuthGrants)
+        .set({ tokenEnvelope, scopes, tokenType, externalAccountId, externalAccountLabel, expiresAt, refreshExpiresAt, lastErrorCode: null, version, updatedAt })
+        .where(
+          and(
+            eq(integrationOAuthGrants.tenantId, record.tenantId),
+            eq(integrationOAuthGrants.companyId, record.companyId),
+            eq(integrationOAuthGrants.providerId, record.providerId),
+            eq(integrationOAuthGrants.id, record.id),
+            eq(integrationOAuthGrants.status, 'active'),
+            eq(integrationOAuthGrants.version, expectedVersion),
+          ),
+        )
+        .returning(),
+    ));
+    return rows[0] ? grantFromRow(rows[0]) : null;
   }
 
   async revoke(
@@ -167,7 +189,7 @@ export class DrizzleIntegrationOAuthAuditRecorder implements IntegrationOAuthAud
 
   /** Vale mesmo quando uma consulta despachada chama o Google: ver `EXTERNAL_READ_TABLES`. */
   async record(event: IntegrationOAuthAuditEvent): Promise<void> {
-    await outsideReadOnly(() => this.database.withTenantScope(event, async (transaction) =>
+    await writingOnlyTo(EXTERNAL_READ_TABLES, () => this.database.withTenantScope(event, async (transaction) =>
       transaction.insert(integrationOAuthAuditEvents).values({
         tenantId: event.tenantId,
         companyId: event.companyId,

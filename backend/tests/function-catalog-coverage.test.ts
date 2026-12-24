@@ -68,6 +68,15 @@ describe('catálogo de funções: cobertura do sistema de verdade', () => {
     expect(all.length).toBe(routes.length);
   });
 
+  it('FIX-SEG-3 (M2): as conversas do WhatsApp dizem que são conversas, com texto de gente de fora, e pedem a permissão do atendimento', () => {
+    for (const route of ['GET /api/whatsapp', 'GET /api/whatsapp/:id'] as const) {
+      const card = reads.find((item) => item.route === route)!;
+      expect(card.title).toMatch(/convers/iu);
+      expect(card.foreignText, route).toBe(true);
+      expect(inventory[route]).toMatchObject({ kind: 'profile', checks: [['inbox', 'view']] });
+    }
+  });
+
   it('as 394 consultas têm ficha; 33 delas são POST que só calcula prévia ou gera link', () => {
     expect(reads).toHaveLength(394);
     expect(reads.every((card) => card.groups.join() === 'consultar' && (card.risk === 'leitura' || card.risk === 'leitura_sensivel'))).toBe(true);

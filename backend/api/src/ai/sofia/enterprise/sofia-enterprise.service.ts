@@ -831,6 +831,7 @@ function inboxMedia(
   input: SofiaEnterpriseInput,
   analysis?: SofiaMultimodalAnalysis,
 ): {
+  objectKey?: string;
   url?: string;
   mimeType?: string;
   filename?: string;
@@ -842,7 +843,7 @@ function inboxMedia(
   const stored = analysis?.artifacts.inputMedia;
   const source = input.message.media;
   const media = {
-    ...(stored?.signedUrl ? { url: stored.signedUrl } : source?.url ? { url: source.url } : {}),
+    ...(stored ? { objectKey: stored.objectKey } : source?.url ? { url: source.url } : {}),
     ...(stored?.mimeType ? { mimeType: stored.mimeType } : source?.mimeType ? { mimeType: source.mimeType } : {}),
     ...(stored?.filename ? { filename: stored.filename } : source?.filename ? { filename: source.filename } : {}),
     ...(source?.caption ? { caption: source.caption } : {}),

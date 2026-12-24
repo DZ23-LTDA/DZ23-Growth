@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { createLlmProvider } from '../ai/sofia/enterprise/sofia-enterprise.factory.js';
 import { successResponse } from '../core/responses.js';
+import { createInsightLimit } from '../dashboard/dashboard-insight-limit.js';
 import { DashboardInsightService, DashboardService } from '../dashboard/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
@@ -13,6 +14,7 @@ import { createDashboardFinanceSource, dashboardFinanceLoader, dashboardFinanceV
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { financeReadBackendOf } from '../finance/finance-read-backend.js';
 
+import { RedisRateWindowStore } from '../public-api/v1/rate-limit.js';
 import { effectiveMembershipRole } from '../membership/context/effective-role.js';
 import { membershipRoleToActorRole } from '../security/rbac/membership-actor-role.js';
 import { documentQuery } from './openapi-request-body.js';
@@ -132,6 +134,8 @@ export async function registerPublicDashboardRoutes(app: FastifyInstance, config
     // used to leave no trace at all, so the only symptom in production was a
     // slow panel with no explanation anywhere.
     ({ attempt, reason }) => app.log.warn({ attempt, reason }, 'dashboard insight attempt rejected'),
+    undefined,
+    createInsightLimit(new RedisRateWindowStore(app.redis), { onDegraded: () => app.log.warn({ event: 'dashboard_insight_limit_degraded' }, 'Redis fora: o limite da análise do painel passou a valer por processo, reduzido') }),
   );
   app.get('/api/dashboard/insight', {
     config: { rateLimit: { max: Math.min(config.get('RATE_LIMIT_MAX'), 20), timeWindow: config.get('RATE_LIMIT_WINDOW') } },
@@ -288,5 +292,6 @@ const dashboardInsightOpenApi = {
     400: errorResponse,
     401: errorResponse,
     403: errorResponse,
+    429: { ...errorResponse, description: 'Limite de análises por hora (da empresa ou da conexão). Retry-After diz quando tentar de novo.' },
   },
 };

@@ -10,6 +10,8 @@ import {
   UNIT_SCOPED_RESOURCES,
   workspaceModuleDependencies,
   workspaceModuleFeatureKeys,
+  withMediaLinks,
+  withoutMediaLinks,
 } from '../../workspace-records/index.js';
 import { WorkspaceRecordRouteError } from './workspace-records.errors.js';
 import { ResourceMovedError, assertWorkspaceResourceNotMoved, assertWorkspaceResourceWritable, isF3MovedWorkspaceResource } from '../../workspace-records/moved-resources.js';
@@ -103,7 +105,7 @@ export async function handleListWorkspaceRecords(
     const offset = (query.page - 1) * query.pageSize;
     result = { items: visible.slice(offset, offset + query.pageSize), total: visible.length, page: query.page, pageSize: query.pageSize };
   }
-  return successResponse(resource === 'products' ? await projectProductStocks(app, scope, request, result) : result, request.id);
+  return successResponse(resource === 'products' ? await projectProductStocks(app, scope, request, result) : { ...result, items: await Promise.all(result.items.map((item) => mediaLinks(app, scope, resource, item))) }, request.id);
 }
 
 /**
@@ -175,7 +177,7 @@ export async function handleGetWorkspaceRecord(
   assertUnitScopedRecordAccess(request, resource, record, 'workspace:data:read');
   await requireWorkspaceAccess(request, resource, 'view', record);
 
-  return successResponse(resource === 'products' ? await projectProductStock(app, scope, request, record) : record, request.id);
+  return successResponse(resource === 'products' ? await projectProductStock(app, scope, request, record) : await mediaLinks(app, scope, resource, record), request.id);
 }
 
 /**
@@ -252,6 +254,7 @@ export async function handleCreateWorkspaceRecord(
 
   await assertUnitScopedProductOpeningStock(app, scope, request, resource, body);
 
+  if (resource === 'whatsapp') body = withoutMediaLinks(storageOf(app), scope, body);
   assertUnitScopedRecordAccess(request, resource, body, 'workspace:data:write');
   requirePermission(request, 'workspace:data:write', { ...scope, scope: 'company' });
   await assertWorkspaceModuleStateTransition(app, scope, resource, body, undefined, {
@@ -291,7 +294,7 @@ export async function handleCreateWorkspaceRecord(
     requestId: request.id,
   });
 
-  return successResponse(record, request.id);
+  return successResponse(await mediaLinks(app, scope, resource, record), request.id);
 }
 
 export async function handleUpdateWorkspaceRecord(
@@ -317,6 +320,8 @@ export async function handleUpdateWorkspaceRecord(
   assertWorkspaceResourceWritable(resource);
   let body = validateWorkspaceDomainRecord(resource, withoutServerOnlyKeys(sanitizeWorkspaceRecordData(request.body)), 'update');
   const scope = resolveWorkspaceRecordScope(request.membershipContext, query.companyId);
+
+  if (resource === 'whatsapp') body = withoutMediaLinks(storageOf(app), scope, body);
 
   if (resource === 'products' && Object.prototype.hasOwnProperty.call(body, 'stock')) {
     throw new WorkspaceRecordRouteError(
@@ -387,7 +392,7 @@ export async function handleUpdateWorkspaceRecord(
     requestId: request.id,
   });
 
-  return successResponse(record, request.id);
+  return successResponse(await mediaLinks(app, scope, resource, record), request.id);
 }
 
 export async function handleDeleteWorkspaceRecord(
@@ -493,6 +498,15 @@ export async function handleBulkTaskMutation(
   }
 
   return successResponse({ operation: body.operation, requested: body.ids.length, affected }, request.id);
+}
+
+/** F7-FIX-SEG-3 (M2): a mídia da conversa sai com o endereço feito agora; o registro guarda só a chave. */
+async function mediaLinks(app: FastifyInstance, scope: { tenantId: string; companyId: string }, resource: WorkspaceRecordResource, record: WorkspaceRecordData): Promise<WorkspaceRecordData> {
+  return resource === 'whatsapp' ? withMediaLinks(storageOf(app), scope, record) : record;
+}
+
+function storageOf(app: FastifyInstance): FastifyInstance['storage'] | undefined {
+  return app.hasDecorator('storage') ? app.storage : undefined;
 }
 
 /**

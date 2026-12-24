@@ -67,6 +67,13 @@ describe("SofiaExecutiveSummary", () => {
     expect(onRetry).toHaveBeenCalledOnce();
   });
 
+  it("says why when the hourly limit of analyses is over", () => {
+    renderCard({ error: true, limitMessage: "A empresa já pediu 60 análises do painel nesta hora, que é o limite. Tente de novo em 12 minutos." });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Tente de novo em 12 minutos.");
+    expect(screen.queryByText(/Não foi possível falar com a Sofia/i)).not.toBeInTheDocument();
+  });
+
   it("keeps the link to the full Sofia experience in every state", () => {
     renderCard({ insight: insight({ status: "unavailable", reasonCode: "SOFIA_LLM_UNAVAILABLE", headline: null }) });
 

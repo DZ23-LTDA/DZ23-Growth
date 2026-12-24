@@ -4,13 +4,16 @@
  *   GET /api/public/function-files?t=<conteúdo cifrado>     público: quem baixa é o aplicativo, sem sessão; quem autoriza é o link + a conexão AGORA
  *
  * A cada pedido confere de novo, no banco: a conexão (pausada, revogada, função desligada, assistentes desligados na empresa) e a pessoa (bloqueada,
- * fora da empresa). Qualquer falha é o mesmo 404. A tela não usa isto: os links dela continuam como são.
+ * fora da empresa, sem a permissão da tela que a função usa). O registro em si ("só os seus") não é relido: por isso o link vale no máximo 5 minutos. Qualquer falha é o mesmo 404. A tela não usa isto: os links dela continuam como são.
  */
+import { decideAccess } from '../access-control/access-policy.js';
+import { ROUTE_ACCESS_INVENTORY } from '../access-control/route-access-inventory.js';
 import { checkConnection } from '../connection-permissions/usage.js';
 import { runReadOnly } from '../database/read-only.js';
 import { PRIVATE_LINK_PATH, openLink } from '../function-catalog/private-links.js';
 
 import type { FastifyInstance } from 'fastify';
+import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { PrivateLinkClaims } from '../function-catalog/private-links.js';
 
 export class FunctionFileError extends Error {
@@ -44,6 +47,13 @@ const schema = {
   response: { 200: { description: 'O arquivo', type: 'string', format: 'binary' }, 404: notFound },
 } as const;
 
+/** B2: a mesma decisão que o inventário registra para a rota da função. Rota de "uma destas permissões" lista mais de uma: basta uma. */
+function mayUse(route: string, userId: string, access: EffectiveAccess): boolean {
+  const decision = Object.hasOwn(ROUTE_ACCESS_INVENTORY, route) ? ROUTE_ACCESS_INVENTORY[route] : undefined;
+  if (!decision) return false;
+  return decision.kind !== 'profile' || decision.checks.some(([resource, action]) => decideAccess(userId, access, { resource, action }).allowed);
+}
+
 export async function registerFunctionFileRoutes(app: FastifyInstance): Promise<void> {
   const secret = app.config.get('JWT_SECRET');
 
@@ -52,7 +62,9 @@ export async function registerFunctionFileRoutes(app: FastifyInstance): Promise<
     if (!card) return false;
     const answer = await app.database.withTenantScope({ tenantId, companyId }, (tx) => checkConnection(tx, { tenantId, companyId, connectionId, tokenScopes: scopes }, card));
     if (answer.status !== 'ok') return false;
-    return (await app.oauthServer.principals.personNow({ tenantId, companyId, userId, scopes, connectionId, expiresAt: new Date(expiresAt * 1_000) })).ok;
+    // Como no despacho: o perfil inteiro da pessoa, e não o recorte das permissões da API. As unidades não entram nesta conta.
+    const found = await app.oauthServer.principals.personNow({ tenantId, companyId, userId, scopes, connectionId, expiresAt: new Date(expiresAt * 1_000) }, { companyUnits: async () => [] });
+    return found.ok && mayUse(card.route, userId, found.person.access);
   };
 
   app.get(PRIVATE_LINK_PATH, { schema, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {

@@ -145,9 +145,15 @@ async function refreshAccessToken(
       tokenType: refreshed.tokenType,
       expiresAt: new Date(Date.now() + refreshed.expiresInSeconds * 1000),
       operation: 'refresh',
+      refreshOf: grant,
     });
     return refreshed.accessToken;
   } catch (error) {
+    // Outro processo renovou, ou a pessoa ligou a conta de novo: vale o acesso que está gravado. Desligada: não vale nenhum (FIX-SEG-3, M3).
+    if (error instanceof IntegrationConnectionError && error.code === 'INTEGRATION_OAUTH_GRANT_CHANGED') {
+      const current = await persistence.getRuntimeTokens(scope, providerId);
+      if (!current.grant.expiresAt || current.grant.expiresAt.getTime() > Date.now()) return current.tokens.accessToken;
+    }
     throw normalizeProviderError(error);
   }
 }
