@@ -14,6 +14,7 @@ import { ApiError } from "@/lib/http/ApiError";
 import {
   archiveView, builderErrorMessage, builderKeys, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type SavedView,
 } from "./api-builder";
+import { ListChangedNotice } from "./ListChangedNotice";
 import { ReportResultBody } from "./ReportResultBody";
 import { useForgetReads, useReportLibrary, useReportsCompanyId } from "./hooks";
 import { isStaleCursor, useListTrail } from "./useListTrail";
@@ -24,7 +25,7 @@ import { ShareConfirmDialog } from "./ShareConfirmDialog";
 function ViewRunView({ id, targetTitle, onBack, onEdit, onShare }: {
   id: string; targetTitle: (view: SavedView) => string; onBack: () => void; onEdit: (view: SavedView) => void; onShare: (view: SavedView) => void;
 }) {
-  const { page, cursor, toFirstPage, goTo } = useListTrail();
+  const { page, cursor, toFirstPage, goTo, listChanged } = useListTrail();
   const run = useViewRun(id, page, cursor);
   const companyId = useReportsCompanyId();
   const forgetReads = useForgetReads();
@@ -69,11 +70,16 @@ function ViewRunView({ id, targetTitle, onBack, onEdit, onShare }: {
         result={report}
         loading={run.isFetching}
         onPage={(next) => goTo(next, run.isPlaceholderData ? null : report.page)}
-        notice={sharedByOthers ? (
-          <p role="status" aria-label="Visão compartilhada" className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">
-            Visão compartilhada pela empresa: mostrando só o que o seu acesso permite. A visão leva o período, os filtros e a comparação; os números são calculados com o acesso de quem abre.
-          </p>
-        ) : undefined}
+        notice={(
+          <>
+            {sharedByOthers ? (
+              <p role="status" aria-label="Visão compartilhada" className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">
+                Visão compartilhada pela empresa: mostrando só o que o seu acesso permite. A visão leva o período, os filtros e a comparação; os números são calculados com o acesso de quem abre.
+              </p>
+            ) : null}
+            {listChanged(report.page) ? <ListChangedNotice onRestart={restartList} /> : null}
+          </>
+        )}
       />
     </section>
   );

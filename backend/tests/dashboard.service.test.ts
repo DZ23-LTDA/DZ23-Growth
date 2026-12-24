@@ -130,6 +130,12 @@ describe('DashboardService', () => {
     expect((await service.summary(query)).metrics.find((metric) => metric.key === 'revenue_received')).toMatchObject({ value: receivedCents / 100, changePercent });
   });
 
+  it('FIX-W10: a variação compara os centavos do razão, não os reais: 1 centavo a mais num valor enorme ainda é alta', async () => {
+    const [receivedCents, previousReceivedCents] = [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1];
+    const service = new DashboardService({ listAll: async () => [] }, undefined, undefined, financeLoader({ receivedCents, previousReceivedCents }));
+    expect((await service.summary(query)).metrics.find((metric) => metric.key === 'revenue_received')).toMatchObject({ value: receivedCents / 100, changePercent: 0, trend: 'up' });
+  });
+
   it('automações configuradas: só o cadastro conta; execução, auditoria e recibo ficam fora (R-F6-84 a)', async () => {
     const at = (day: string) => ({ createdAt: `${day}T12:00:00.000Z`, updatedAt: `${day}T12:00:00.000Z` });
     const automations = [

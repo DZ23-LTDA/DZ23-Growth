@@ -384,6 +384,24 @@ function startControlServer({ env, simulators, storage, logLines, fiscalPool, ba
       if (body.now !== null) checkNow(body.now);
       return backend.restart(body.now ?? null);
     },
+    /** Derruba as conexões da API com o banco DESTE teste (cada login só alcança as próprias). Devolve quantas caíram e o processo da API. */
+    'POST /derrubar-conexoes': async () => {
+      const { Client } = backendRequire('pg');
+      let dropped = 0;
+      for (const url of new Set([env.DATABASE_URL, env.DATABASE_SCHEDULER_URL])) {
+        const client = new Client({ connectionString: url });
+        await client.connect();
+        try {
+          await client.query('SET ROLE NONE');
+          const { rows } = await client.query(`SELECT pg_terminate_backend(pid) AS ok FROM pg_stat_activity
+            WHERE datname = current_database() AND usename = session_user AND pid <> pg_backend_pid()`);
+          dropped += rows.filter((row) => row.ok).length;
+        } finally {
+          await client.end();
+        }
+      }
+      return { dropped, pid: backend.pid() };
+    },
     'POST /emails': async () => ({ emails: simulators.mensagens.requests.filter((r) => r.path === '/emails').map((r) => ({ to: r.json?.to, subject: r.json?.subject, text: r.json?.text })) }),
     'POST /log': async (body) => ({ lines: logLines().filter((line) => line.includes(String(body.busca))).slice(-20) }),
     'POST /consulta': async (body) => {
@@ -520,7 +538,7 @@ function createBackend(env, lines) {
     child.once('exit', () => resolveStop());
     child.kill();
   });
-  return { start, stop, restart: async (now) => { await stop(); return start(now); }, onCrash: (handler) => { crashed = handler; } };
+  return { start, stop, pid: () => (child && child.exitCode === null && child.signalCode === null ? child.pid : null), restart: async (now) => { await stop(); return start(now); }, onCrash: (handler) => { crashed = handler; } };
 }
 
 /**

@@ -94,8 +94,10 @@ const QUERY = 'Consulta: preset (hoje | ontem | ultimos_7_dias | ultimos_30_dias
   + 'padrão mes_atual), from e to (AAAA-MM-DD, só no personalizado; data de negócio no fuso da empresa), comparison (nenhuma | periodo_anterior | ano_anterior), '
   + 'granularity (dia | semana | mes; padrão dia — até 366 dias; mês até 24 meses), page (desde 1), pageSize (1–500; padrão 50), cursor (opcional; o page.nextCursor da página anterior) e os filtros do relatório. '
   + 'Listas de detalhe (movimentacoes_estoque, contas_do_periodo, oportunidades, vendas_do_caixa, tarefas, catalogo_itens, atendimentos) trazem page.nextCursor: '
-  + 'com ele a página começa depois da última linha vista, sem repetir nem pular se algo entrar na lista, e page é só o número mostrado; null = acabou. '
-  + 'Mude só page e pageSize ao continuar. Os demais relatórios paginam por page e recusam cursor.';
+  + 'com ele a página começa depois da última linha vista e page é só o número mostrado; null = acabou. '
+  + 'Para continuar, envie em cursor o page.nextCursor recebido e mantenha o período e os filtros; page e pageSize podem mudar. '
+  + 'Avançando assim nenhuma linha se repete, mas linha criada ou alterada depois de a lista ser aberta pode não aparecer até voltar à primeira página. '
+  + 'Os demais relatórios paginam por page e recusam cursor.';
 
 const schemas = {
   list: {

@@ -568,7 +568,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
     variants: [{
       name: 'padrao', query: {}, read: operational('produtos'),
       totals: [
-        count('operacional_catalogo_itens', 'Itens no catálogo', ITEMS), count('operacional_produtos_ativos', 'Produtos e serviços ativos', ITEMS),
+        count('operacional_catalogo_itens', 'Itens no catálogo', ITEMS), count('operacional_produtos_ativos', 'Itens ativos (produtos, serviços e kits)', ITEMS),
         count('operacional_catalogo_produtos', 'Produtos', ITEMS), count('operacional_catalogo_servicos', 'Serviços', ITEMS),
       ],
     }],

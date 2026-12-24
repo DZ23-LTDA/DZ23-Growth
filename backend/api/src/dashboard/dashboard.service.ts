@@ -104,11 +104,12 @@ export class DashboardService {
     const previousQuery = previousPeriod(query);
     const previousCustomers = this.inPeriod(byResource.get('customers')?.records ?? [], previousQuery, 'created');
 
-    const metric = (key: DashboardMetric['key'], source: DashboardResource, value: number, previousValue: number | null, sourceRows: DashboardRecord[]): DashboardMetric => {
+    // `value` é inteiro (centavos do razão ou contagem): a comparação usa o inteiro, e `shown` só converte o que sai na resposta.
+    const metric = (key: DashboardMetric['key'], source: DashboardResource, value: number, previousValue: number | null, sourceRows: DashboardRecord[], shown: (value: number) => number = (count) => count): DashboardMetric => {
       const available = byResource.get(source)?.available === true;
       const comparison = compare(value, previousValue);
       return {
-        key, value: available ? value : null, previousValue: available ? previousValue : null,
+        key, value: available ? shown(value) : null, previousValue: available && previousValue !== null ? shown(previousValue) : null,
         changePercent: available ? comparison.changePercent : null,
         trend: available ? comparison.trend : 'flat',
         unit: key.includes('revenue') || key.includes('receivables') ? 'BRL' : 'count',
@@ -122,8 +123,8 @@ export class DashboardService {
       metric('contacts_created', 'customers', customers.length, previousCustomers.length, byResource.get('customers')?.records ?? []),
       metric('open_deals', 'opportunities', openOpportunities, null, opportunities),
       // F3-C4: do razão (centavos → reais só aqui); sem data de atualização por registro.
-      metric('revenue_received', 'finance', reais(ledger?.receivedCents ?? 0), reais(ledger?.previousReceivedCents ?? 0), []),
-      metric('receivables_open', 'finance', reais(ledger?.receivablesOpenCents ?? 0), null, []),
+      metric('revenue_received', 'finance', ledger?.receivedCents ?? 0, ledger?.previousReceivedCents ?? 0, [], reais),
+      metric('receivables_open', 'finance', ledger?.receivablesOpenCents ?? 0, null, [], reais),
       metric('tasks_open', 'tasks', openTasks, null, tasks),
       metric('automations_configured', 'automations', automationRules.length, null, automationRules),
     ];
@@ -209,14 +210,12 @@ function previousPeriod(query: DashboardQuery): DashboardQuery {
   return { ...query, from: new Date(previousTo.getTime() - duration), to: previousTo };
 }
 
-/** Variação em % (duas casas) pela regra dos relatórios: NBR 5891 sobre |anterior|, com inteiros (R-F6-86). */
+/** Variação em % (duas casas) pela regra dos relatórios: NBR 5891 sobre |anterior|, com os inteiros da origem — centavos ou contagem, nunca reais (R-F6-86). */
 function compare(value: number, previousValue: number | null): Pick<DashboardMetric, 'changePercent' | 'trend'> {
   if (previousValue === null) return { changePercent: null, trend: 'flat' };
   const trend = value > previousValue ? 'up' : value < previousValue ? 'down' : 'flat';
   if (previousValue === 0) return { changePercent: value === 0 ? 0 : null, trend };
-  // O valor vem em reais (centavos ÷ 100) ou em contagem: ×100 devolve o inteiro exato, e a razão entre os dois não muda.
-  const [current, previous] = [Math.round(value * 100), Math.round(previousValue * 100)];
-  const changeBp = ratioBp(current - previous, previous);
+  const changeBp = ratioBp(value - previousValue, previousValue);
   return { changePercent: changeBp === null ? null : changeBp / 100, trend };
 }
 

@@ -131,7 +131,7 @@ describe('F6-E2: formatação das células no PDF', () => {
     expect(formatPdfCell(col('milesimos'), 1234500, 1)).toBe('1.234,500');
     expect(formatPdfCell(col('inteiro'), -1200, 1)).toBe('-1.200');
     expect(formatPdfCell(col('dias'), 31, 1)).toBe('31');
-    expect(formatPdfCell(col('pontos_base'), -6667, 1)).toBe('-66,67%');
+    expect(formatPdfCell(col('pontos_base'), -6667, 1)).toBe('-66,67 %');
     expect(formatPdfCell(col('data'), '2026-12-21', 1)).toBe('21/12/2026');
     expect(formatPdfCell(col('centavos'), null, 1)).toBe('—');
   });

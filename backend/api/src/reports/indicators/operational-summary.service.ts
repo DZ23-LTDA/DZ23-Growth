@@ -171,7 +171,7 @@ const INDICATORS: Readonly<Definitions> = Object.freeze<Definitions>({
   ],
   produtos: [
     { metricKey: 'operacional_catalogo_itens', label: 'Itens no catálogo', kind: 'inteiro', read: (b) => b.totalCount },
-    { metricKey: 'operacional_produtos_ativos', label: 'Produtos e serviços ativos', kind: 'inteiro', read: (b) => b.activeCount },
+    { metricKey: 'operacional_produtos_ativos', label: 'Itens ativos (produtos, serviços e kits)', kind: 'inteiro', read: (b) => b.activeCount },
     { metricKey: 'operacional_catalogo_produtos', label: 'Produtos', kind: 'inteiro', read: (b) => b.productsCount },
     { metricKey: 'operacional_catalogo_servicos', label: 'Serviços', kind: 'inteiro', read: (b) => b.servicesCount },
   ],

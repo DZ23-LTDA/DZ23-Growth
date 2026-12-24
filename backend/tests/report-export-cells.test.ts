@@ -5,6 +5,7 @@ import {
   centsToDecimalString,
   dateToBrString,
   protectText,
+  percentText,
   qtyMilliToDecimalString,
   ReportExportError,
 } from '../api/src/reports/export/cells.js';
@@ -60,6 +61,14 @@ describe('qtyMilliToDecimalString e bpToPercentString', () => {
     expect(bpToPercentString(-6667, ',')).toBe('-66,67');
     expect(bpToPercentString(1, ',')).toBe('0,01');
     expect(bpToPercentString(10000, '.')).toBe('100.00');
+  });
+
+  it('FIX-W10: percentual em texto é um só (tela, PDF, conferência): milhar com ponto e espaço antes do %', () => {
+    expect(percentText(6667)).toBe('66,67 %');
+    expect(percentText(-6667)).toBe('-66,67 %');
+    expect(percentText(0)).toBe('0,00 %');
+    expect(percentText(12345678)).toBe('123.456,78 %');
+    expect(codeOf(() => percentText(0.5))).toBe('REPORT_VALUE_UNSAFE');
   });
 
   it('também recusam valor inseguro', () => {

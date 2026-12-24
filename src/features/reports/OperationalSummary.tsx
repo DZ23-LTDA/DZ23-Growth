@@ -63,7 +63,7 @@ function shownBlocks(blocks: OperationalSummaryData["blocks"]): ShownBlock[] {
   ]);
   add("produtos", "Produtos e serviços", blocks.produtos, (b) => [
     { label: "Itens no catálogo", metricKey: "operacional_catalogo_itens", text: formatInteger(b.totalCount) },
-    { label: "Produtos e serviços ativos", metricKey: "operacional_produtos_ativos", text: formatInteger(b.activeCount) },
+    { label: "Itens ativos (produtos, serviços e kits)", metricKey: "operacional_produtos_ativos", text: formatInteger(b.activeCount) },
     { label: "Produtos", metricKey: "operacional_catalogo_produtos", text: formatInteger(b.productsCount) },
     { label: "Serviços", metricKey: "operacional_catalogo_servicos", text: formatInteger(b.servicesCount) },
   ]);

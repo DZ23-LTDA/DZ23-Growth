@@ -152,7 +152,7 @@ export const OPERATIONAL_METRICS: readonly MetricDefinition[] = Object.freeze<Me
   },
   {
     key: 'operacional_produtos_ativos',
-    label: 'Produtos e serviços ativos',
+    label: 'Itens ativos (produtos, serviços e kits)',
     unit: 'contagem',
     basis: 'posicao',
     origin: { tables: ['catalog_items'], columns: ['catalog_items.active', 'catalog_items.deleted_at', 'catalog_items.is_demo'] },

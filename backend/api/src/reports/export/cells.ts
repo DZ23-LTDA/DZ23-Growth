@@ -79,6 +79,18 @@ export function bpToPercentString(bp: number, decimalSeparator: DecimalSeparator
   return scaledIntegerToDecimal(bp, 2, decimalSeparator, 'percentual');
 }
 
+/** Ponto de milhar num decimal já em texto ("-1234567,89" → "-1.234.567,89"). */
+export function groupThousands(decimal: string): string {
+  const [whole = '', fraction] = decimal.split(',');
+  const grouped = whole.replace(/\B(?=(?:\d{3})+$)/gu, '.');
+  return fraction === undefined ? grouped : `${grouped},${fraction}`;
+}
+
+/** Percentual como a pessoa lê, igual ao da tela (`formatBp`): 123456 → "1.234,56 %". O único formato em texto dos arquivos. */
+export function percentText(bp: number): string {
+  return `${groupThousands(bpToPercentString(bp, ','))} %`;
+}
+
 /**
  * Número canônico para o XLSX (`<v>`): ponto decimal, sem zeros à direita na fração.
  * `scale` = casas do inteiro escalado (2 centavos, 3 milésimos, 4 pontos-base como fração).

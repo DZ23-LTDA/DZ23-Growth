@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { buildReportResult, metricLookupOf, reportFiltersSchema } from '../engine/index.js';
-import { bpToPercentString, centsToDecimalString } from '../export/cells.js';
+import { centsToDecimalString, groupThousands, percentText } from '../export/cells.js';
 import { postgresOperationalSummaryReader } from '../indicators/operational-summary.reader.js';
 import {
   OPERATIONAL_BLOCKS, OPERATIONAL_BLOCK_SOURCES, OPERATIONAL_SOURCE_TARGETS, operationalIndicators, summarizeOperational,
@@ -51,19 +51,12 @@ export interface OperationalSummaryRow {
   percentualBp: number | null;
 }
 
-/** Ponto de milhar num decimal já em texto ("1234567,89" → "1.234.567,89"). */
-function thousands(decimal: string): string {
-  const [whole = '', fraction] = decimal.split(',');
-  const grouped = whole.replace(/\B(?=(?:\d{3})+$)/gu, '.');
-  return fraction === undefined ? grouped : `${grouped},${fraction}`;
-}
-
 /** O valor como a tela o escreve. */
 function shownValue({ kind, value }: OperationalIndicator): string {
   if (value === null) return 'sem base';
-  if (kind === 'inteiro') return thousands(String(value));
-  if (kind === 'pontos_base') return `${thousands(bpToPercentString(value, ','))} %`;
-  const amount = thousands(centsToDecimalString(value, ','));
+  if (kind === 'inteiro') return groupThousands(String(value));
+  if (kind === 'pontos_base') return percentText(value);
+  const amount = groupThousands(centsToDecimalString(value, ','));
   return amount.startsWith('-') ? `-R$ ${amount.slice(1)}` : `R$ ${amount}`;
 }
 

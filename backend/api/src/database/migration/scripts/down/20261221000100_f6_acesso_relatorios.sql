@@ -33,9 +33,9 @@ BEGIN
   END IF;
 
   -- FIX-REV2 (REV2-D1): ordem inversa. A 20261222000300 trocou a mesma função de provisionamento; desfazer esta antes dela
-  -- deixava as empresas já criadas e as novas com concessões diferentes. O ledger do motor diz se ela ainda está aplicada.
+  -- deixava as empresas já criadas e as novas com concessões diferentes. O ledger do motor diz se ela ainda está aplicada (linha failed = não entrou, FIX-W10).
   IF pg_catalog.to_regclass('public.schema_migrations') IS NOT NULL THEN
-    PERFORM 1 FROM public.schema_migrations WHERE filename = '20261222000300_fix_pend_89_atendente_agenda_os.sql';
+    PERFORM 1 FROM public.schema_migrations WHERE filename = '20261222000300_fix_pend_89_atendente_agenda_os.sql' AND status = 'applied';
     IF FOUND THEN
       RAISE EXCEPTION 'DZ23_F6_ACESSO_RELATORIOS_DOWN_DEPENDENT_MIGRATION:20261222000300_fix_pend_89_atendente_agenda_os.sql: o down parou sem mudar nada — a migração 20261222000300 ainda está aplicada e precisa ser desfeita antes desta.'
         USING HINT = 'Desfaça antes a 20261222000300 (down/ e a linha em schema_migrations): os downs vão em ordem inversa.';

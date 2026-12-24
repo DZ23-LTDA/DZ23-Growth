@@ -345,6 +345,45 @@ test("J2-D19: lista aberta na virada do dia: a tela explica e volta à primeira 
   }
 });
 
+test("J2-D19: visão salva aberta na virada do dia também volta à primeira página de hoje", async ({ browser, page: probe }, info) => {
+  const company = await newCompany(probe, "f6-visao", info);
+  await seed(probe, company, "atendimentos");
+  // Mais folga que no teste da Biblioteca: antes de abrir a visão é preciso salvá-la. A virada é à meia-noite de 21 para 22/12.
+  const eve = "2026-12-22T02:57:30.000Z";
+  const name = "Atendimentos do mês SINTETICO";
+  try {
+    await setServerClock(probe, eve);
+    const started = Date.now();
+    const dono = await openPerson(browser, info, company, "dono", { now: eve });
+    const { page } = dono;
+    await openReport(page, "atendimentos", "Atendimentos");
+    await page.getByRole("button", { name: "Salvar visão" }).click();
+    const panel = page.getByRole("dialog", { name: "Salvar visão" });
+    await panel.getByLabel("Nome da visão").fill(name);
+    await panel.getByRole("button", { name: "Salvar visão" }).click();
+    await expect(panel).toBeHidden();
+    await page.goto(`${REPORTS}?aba=visoes-salvas`);
+    await page.getByRole("button", { name: `Abrir ${name}` }).click();
+    const footer = (text: string) => expect(page.getByText(text, { exact: true })).toBeVisible();
+    await footer("Página 1 de 3");
+    await expect(page.locator("main")).toContainText("01/12/2026 a 21/12/2026");
+    await page.waitForTimeout(Math.max(0, 155_000 - (Date.now() - started)));
+    await page.getByRole("button", { name: "Próxima página" }).click();
+    await expect(page.getByRole("heading", { name: "A lista mudou desde a última página" })).toBeVisible();
+    await shot(dono, info, "visao-virada-do-dia");
+    await page.getByRole("button", { name: "Voltar à primeira página" }).click();
+    await footer("Página 1 de 3");
+    await expect.soft(page.locator("main")).toContainText("01/12/2026 a 22/12/2026");
+    await page.getByRole("button", { name: "Próxima página" }).click();
+    await footer("Página 2 de 3");
+    expect(dono.screenErrors).toEqual([expect.stringContaining("A lista mudou desde a última página")]);
+    dono.screenErrors.length = 0;
+    await closePeople([dono], info, company, [/^400 \/api\/reports\/views\/[0-9a-f-]+\/run$/u]);
+  } finally {
+    await setServerClock(probe, PLAN_NOW);
+  }
+});
+
 test("passo 1: faturado dos contratos bate com a cobrança e o título", async ({ browser, page: probe }, info) => {
   const company = await newCompany(probe, "f6-contr", info);
   await seed(probe, company, "contratos");

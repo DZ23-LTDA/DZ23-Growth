@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { retentionTermOf } from '../../privacy/retention/retention-policy.js';
-import { bpToPercentString, centsToDecimalString, dateToBrString, localInstant } from './cells.js';
+import { centsToDecimalString, dateToBrString, localInstant, percentText } from './cells.js';
 import { writeCsv } from './csv-writer.js';
 import { pdfInputOf, writePdf } from './pdf-writer.js';
 import { writeXlsx } from './xlsx-writer.js';
@@ -111,7 +111,7 @@ export interface RenderedExport {
 /** O número da conferência com a unidade dele: quantidade nunca sai como dinheiro. */
 function conferenceValue(value: number, unit: ReconciliationUnit = 'centavos'): string {
   if (unit === 'quantidade') return String(value);
-  return unit === 'pontos_base' ? `${bpToPercentString(value, ',')} %` : `R$ ${centsToDecimalString(value, ',')}`;
+  return unit === 'pontos_base' ? percentText(value) : `R$ ${centsToDecimalString(value, ',')}`;
 }
 
 /** Aba "Conferência": um trio de colunas por unidade que aparece (só dinheiro = as três de sempre). */

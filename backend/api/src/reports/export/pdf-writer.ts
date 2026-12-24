@@ -19,7 +19,7 @@ import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { extraReportTotal } from '../../../../shared/src/report-totals.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { restrictedNames } from '../restricted-names.js';
-import { bpToPercentString, centsToDecimalString, dateToBrString, localInstant, normalizeCell, qtyMilliToDecimalString, ReportExportError } from './cells.js';
+import { centsToDecimalString, dateToBrString, groupThousands, localInstant, normalizeCell, percentText, qtyMilliToDecimalString, ReportExportError } from './cells.js';
 
 import type { PDFFont } from 'pdf-lib';
 import type { MetricUnit } from '../../../../shared/src/report-metric.types.js';
@@ -97,13 +97,6 @@ export function toWinAnsiText(value: string): string {
   return out;
 }
 
-/** Ponto de milhar num decimal já em texto ("-1234567,89" → "-1.234.567,89"). */
-function groupThousands(decimal: string): string {
-  const [whole = '', fraction] = decimal.split(',');
-  const grouped = whole.replace(/\B(?=(?:\d{3})+$)/gu, '.');
-  return fraction === undefined ? grouped : `${grouped},${fraction}`;
-}
-
 function money(cents: number): string {
   const text = groupThousands(centsToDecimalString(cents, ','));
   return text.startsWith('-') ? `-R$ ${text.slice(1)}` : `R$ ${text}`;
@@ -112,7 +105,7 @@ function money(cents: number): string {
 /** O número da conferência com a unidade dele (sem unidade = dinheiro). */
 function conferenceValue(value: number, unit: ReconciliationLine['unit']): string {
   if (unit === 'quantidade') return groupThousands(String(value));
-  return unit === 'pontos_base' ? `${groupThousands(bpToPercentString(value, ','))}%` : money(value);
+  return unit === 'pontos_base' ? percentText(value) : money(value);
 }
 
 /** A célula como aparece no PDF, com o tipo conferido pela A5 (`normalizeCell`). `rowNumber` só entra na mensagem de erro. */
@@ -127,7 +120,7 @@ export function formatPdfCell(column: ExportColumn, raw: unknown, rowNumber: num
     case 'milesimos':
       return groupThousands(qtyMilliToDecimalString(cell.value, ','));
     case 'pontos_base':
-      return `${groupThousands(bpToPercentString(cell.value, ','))}%`;
+      return percentText(cell.value);
     case 'inteiro':
     case 'dias':
       return groupThousands(String(cell.value));

@@ -358,6 +358,30 @@ describeWithDatabase('F6-A1: relatórios próprios para financeiro e contador (P
     expect(await foreignPresetCount()).toBe(foreignBefore);
   });
 
+  it('FIX-W10: dependente só com FALHA registrada não prende o down; a mesma linha como aplicada volta a recusar', async () => {
+    const before = await functionSource();
+    await admin.query('BEGIN');
+    try {
+      await setAsideForeignPresets();
+      await admin.query(fixPend89DownSql);
+      // O motor grava 'failed' quando a migração não entrou: nada dela está no banco.
+      await admin.query("UPDATE public.schema_migrations SET status = 'failed', error = 'SINTETICO' WHERE filename = $1", [FIX_PEND_89]);
+
+      await admin.query('SAVEPOINT tentativa_down');
+      await admin.query("UPDATE public.schema_migrations SET status = 'applied', error = NULL WHERE filename = $1", [FIX_PEND_89]);
+      const refused = await errorOf(admin.query(downSql));
+      await admin.query('ROLLBACK TO SAVEPOINT tentativa_down');
+      expect(refused.code).toBe('P0001');
+      expect(refused.message).toMatch(/^DZ23_F6_ACESSO_RELATORIOS_DOWN_DEPENDENT_MIGRATION:20261222000300_/u);
+
+      expect(await errorOf(admin.query(downSql))).toEqual({ code: 'NO_ERROR' });
+      expect({ matrix: await matrix(companies.a), fn: await functionSource() }).toEqual({ matrix: f5Matrix(), fn: f5Body });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    expect(await functionSource()).toBe(before);
+  });
+
   it('down com concessão de reports divergente num contador pronto: para antes de mudar qualquer coisa (só volta a que o up pôs)', async () => {
     const contador = await presetId(companies.a, 'contador');
     await admin.query('BEGIN');

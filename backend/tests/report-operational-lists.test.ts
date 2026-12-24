@@ -8,6 +8,7 @@ import { ReportExportService } from '../api/src/reports/export/export.service.js
 import { InMemoryReportExportBackend } from '../api/src/reports/export/in-memory-export.repository.js';
 import { createOperationalLists } from '../api/src/reports/library/operational-lists.report.js';
 import { createOperationalSummaryReport } from '../api/src/reports/library/operational-summary.report.js';
+import { REPORT_CHECKS } from '../api/src/reports/reconciliation/raw-totals.reader.js';
 import { businessDateIn } from '../shared/src/report-period.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
@@ -226,8 +227,19 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
     expect(summaryText).toContain('Conferência — Funil de vendas: Conversão: relatório 66,67 %; fonte 66,67 %; diferença 0,00 % (');
     const pdf = (await extractText(new Uint8Array((await exportAs('tarefas', 'pdf')).body), { mergePages: true })).text.replace(/\s+/gu, ' ');
     expect(pdf).toContain('Conferência: diferença 0 (relatório 2; fonte 2)');
+    const summaryPdf = (await extractText(new Uint8Array((await exportAs('resumo_operacional', 'pdf')).body), { mergePages: true })).text.replace(/\s+/gu, ' ');
+    expect(summaryPdf).toContain('Conferência: diferença 0,00 % (relatório 66,67 %; fonte 66,67 %)');
+    expect(summaryPdf).not.toMatch(/\d%/u);
     const sheet = Buffer.from((await exportAs('tarefas', 'xlsx')).body).toString('latin1');
     expect(sheet.startsWith('PK')).toBe(true);
+  });
+
+  it('FIX-W10: o rótulo dos itens ativos diz que inclui kits, igual no catálogo, na conferência e no arquivo', async () => {
+    const label = 'Itens ativos (produtos, serviços e kits)';
+    expect(lookup('operacional_produtos_ativos')?.label).toBe(label);
+    expect((await run('catalogo_itens')).reconciliation.map((line) => line.label)).toContain(label);
+    expect(REPORT_CHECKS.find((check) => check.reportKey === 'catalogo_itens')!.variants[0]!.totals.find((total) => total.total === 'operacional_produtos_ativos')!.label).toBe(label);
+    expect(await csv('resumo_operacional')).toContain(`Produtos e serviços;${label};2;;2;`);
   });
 
   it('visão consolidada: cada indicador da tela com o texto que ela mostra e o número na coluna do tipo', async () => {

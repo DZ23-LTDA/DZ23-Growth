@@ -73,7 +73,7 @@ describe("OperationalSummary — os números do servidor (rota operational-summa
     expect(card("Tarefas abertas")).toHaveTextContent("2");
     expect(card("Clientes")).toHaveTextContent("5");
     expect(card("Clientes novos no período")).toHaveTextContent("2");
-    expect(card("Produtos e serviços ativos")).toHaveTextContent("2");
+    expect(card("Itens ativos (produtos, serviços e kits)")).toHaveTextContent("2");
     expect(card("Atendimentos pendentes")).toHaveTextContent("2");
     expect(card("Vendas do caixa")).toHaveTextContent("R$ 200,00");
     expect(card("Vendas do caixa (quantidade)")).toHaveTextContent("2");

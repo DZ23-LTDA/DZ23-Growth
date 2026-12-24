@@ -8,6 +8,7 @@ import { ApiError } from "@/lib/http/ApiError";
 
 import type { ComparisonMode, ReportQuery } from "./api";
 import { ExportButton } from "./ExportButton";
+import { ListChangedNotice } from "./ListChangedNotice";
 import { useForgetReads, useMetricCatalog, useReportResult, useReportsCompanyId } from "./hooks";
 import { reportsKeys } from "./keys";
 import { PeriodPicker, WHOLE_MONTH_PRESETS, isPeriodValid, type PeriodValue } from "./PeriodPicker";
@@ -45,7 +46,7 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
   // R-F6-13: DRE e fluxo mensal só aceitam meses inteiros, então abrem no mês anterior (nunca "mês atual até hoje").
   const [period, setPeriod] = useState<PeriodValue>(() => ({ preset: requiresWholeMonths(reportKey, defaultFiltersFor(reportKey)) ? "mes_anterior" : "mes_atual", from: "", to: "" }));
   const [comparison, setComparison] = useState<ComparisonMode>("nenhuma");
-  const { page, cursor, toFirstPage, goTo } = useListTrail();
+  const { page, cursor, toFirstPage, goTo, listChanged } = useListTrail();
 
   const wholeMonths = requiresWholeMonths(reportKey, filters);
   const valid = isPeriodValid(period);
@@ -89,7 +90,15 @@ export function ReportViewer({ reportKey, onBack, onSaveView }: { reportKey: str
   } else if (!result.data) {
     body = <ScreenState kind="loading" title="Carregando o relatório…" />;
   } else {
-    body = <ReportResultBody result={result.data} catalog={catalog} loading={showingPrevious || result.isFetching} onPage={(next) => goTo(next, showingPrevious ? null : (result.data?.page ?? null))} />;
+    body = (
+      <ReportResultBody
+        result={result.data}
+        catalog={catalog}
+        loading={showingPrevious || result.isFetching}
+        onPage={(next) => goTo(next, showingPrevious ? null : (result.data?.page ?? null))}
+        notice={listChanged(result.data.page) ? <ListChangedNotice onRestart={restartList} /> : undefined}
+      />
+    );
   }
 
   return (
