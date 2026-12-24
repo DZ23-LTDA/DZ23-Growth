@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { zonedDate } from './dashboard-commercial.source.js';
+
 import type {
   DashboardInsight,
   DashboardInsightAction,
@@ -78,7 +80,7 @@ export class DashboardInsightService {
   ) {}
 
   /**
-   * Tenant, company, how long the window is, which TTL bucket we are in, and a digest of the facts themselves.
+   * Tenant, company, how long the window is, its first and last day, which TTL bucket we are in, and a digest of the facts themselves.
    *
    * F7-FIX-SEG-3: sem os fatos na chave, o resumo feito com os números da dona era entregue a quem vê menos ("só os seus", conta, área sem
    * acesso). A chave sai do mesmo conteúdo que vai para o modelo, já recortado para quem pede, e não de uma lista de permissões que ficaria
@@ -92,15 +94,19 @@ export class DashboardInsightService {
    * whole point.
    *
    * A window that shifts by seconds cannot change a summary about thirty days.
+   *
+   * F6-FIX-REV3: the first and last day do go in, in the time zone of the request: two months of the same length with
+   * the same figures (both empty, say) are still two periods, and the stored text names its own in `basedOn.period`.
    */
   private cacheKey(summary: DashboardSummary, scope: DashboardInsightScope, facts: Facts): string {
     const spanDays = Math.max(1, Math.round(
       (Date.parse(summary.period.to) - Date.parse(summary.period.from)) / 86_400_000,
     ));
+    const [firstDay, lastDay] = [summary.period.from, summary.period.to].map((at) => zonedDate(new Date(at), summary.period.timezone));
     const bucket = Math.floor(this.now().getTime() / this.cacheTtlMs);
     // Tenant and company first: a summary must never be served to another tenant.
     const seen = createHash('sha256').update(JSON.stringify([{ ...facts.payload, period: summary.period.timezone }, [...facts.factsByKey.values()]])).digest('hex');
-    return [scope.tenantId, scope.companyId, `${spanDays}d`, bucket, seen].join('|');
+    return [scope.tenantId, scope.companyId, `${spanDays}d`, firstDay, lastDay, bucket, seen].join('|');
   }
 
   async generate(summary: DashboardSummary, scope: DashboardInsightScope): Promise<DashboardInsight> {

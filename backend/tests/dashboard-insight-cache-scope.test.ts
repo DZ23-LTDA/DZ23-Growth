@@ -96,4 +96,27 @@ describe('resumo guardado do painel: cada recorte de acesso tem o seu', () => {
     await service.generate(at('2026-08-16T12:00:00.000Z', '2026-08-23T12:00:00.000Z'), scope);
     expect(asked).toHaveLength(3);
   });
+
+  it('mesmos fatos e mesma duração em outras datas: o texto é outro e diz o período pedido', async () => {
+    const { service, asked } = fakeModel();
+    const at = (from: string, to: string) => ({ ...full(), period: { from, to, timezone: 'America/Sao_Paulo' } });
+    const january = at('2026-01-01T03:00:00.000Z', '2026-02-01T02:59:59.999Z');
+    const march = at('2026-03-01T03:00:00.000Z', '2026-04-01T02:59:59.999Z');
+
+    expect((await service.generate(january, scope)).basedOn.period).toEqual(january.period);
+    expect((await service.generate(march, scope)).basedOn.period).toEqual(march.period);
+    expect(asked).toHaveLength(2);
+    // O dia é o do fuso pedido: uma hora antes, em São Paulo, ainda é o dia anterior.
+    const dayBefore = at('2026-03-01T02:00:00.000Z', '2026-04-01T01:59:59.999Z');
+    expect((await service.generate(dayBefore, scope)).basedOn.period).toEqual(dayBefore.period);
+    expect(asked).toHaveLength(3);
+  });
+
+  it('controle: o mesmo período pedido duas vezes na janela chama o modelo uma vez só', async () => {
+    const { service, asked } = fakeModel();
+    const first = await service.generate(full(), scope);
+    expect(await service.generate(full(), scope)).toEqual(first);
+    expect(first.basedOn.period).toEqual(full().period);
+    expect(asked).toHaveLength(1);
+  });
 });

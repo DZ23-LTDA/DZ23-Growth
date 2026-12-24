@@ -16,7 +16,7 @@ import { periodTitlesCountFromWhere, periodTitlesFromWhere } from '../api/src/re
 import { postgresOperationalRawReader } from '../api/src/reports/reconciliation/operational-raw.reader.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
-import { legacyPeriodTitlesFromWhere, legacyRawFinance } from './helpers/f6-fix-perf-legado.js';
+import { legacyCashByDay, legacyPeriodTitlesFromWhere, legacyRawFinance } from './helpers/f6-fix-perf-legado.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { DatabaseTransaction } from '../api/src/database/index.js';
@@ -190,10 +190,11 @@ describeWithDatabase('F6-FIX-PERF: consulta antiga = consulta nova no financeiro
     const seen = new Set<string>();
     await eachCase(async (tx, scope, period, views, name) => {
       if (views.receber === null) return;
-      const days = await new PostgresDashboardSettled().settledByDay(tx, scope, 'receber', views.receber, period);
+      const cents = (days: ReadonlyArray<{ cents: number }>) => days.reduce((total, day) => total + day.cents, 0);
       const { sums } = await new DrizzleFinanceLedgerRepository().listTitles(tx, scope, { direction: 'receber', today: TODAY, page: 1, pageSize: 1 }, views.receber);
-      const before = { receivedCents: days.reduce((total, day) => total + day.cents, 0), openCents: sums.openCents, overdueCents: sums.overdueCents };
+      const before = { receivedCents: cents(await legacyCashByDay(tx, scope, 'receber', views.receber, period)), openCents: sums.openCents, overdueCents: sums.overdueCents };
       expect(await postgresOperationalSummaryReader.receivables(tx, { ...scope, timeZone: ZONE, today: TODAY, period, businessUnitIds: null }, views.receber), name).toEqual(before);
+      expect(cents(await new PostgresDashboardSettled().settledByDay(tx, scope, 'receber', views.receber, period)), `Início, ${name}`).toBe(before.receivedCents);
       seen.add(JSON.stringify(before));
     });
     expect(seen.size).toBeGreaterThan(15);

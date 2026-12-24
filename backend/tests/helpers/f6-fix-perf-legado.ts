@@ -1,11 +1,12 @@
 import { sql } from 'drizzle-orm';
 
+import { isLedgerUuid } from '../../api/src/finance/ledger/ledger.types.js';
 import { titleViewsCondition } from '../../api/src/reports/indicators/period-titles.sql.js';
 import { nextBankingDay } from '../../shared/src/banking-calendar.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../api/src/database/connection/client.js';
-import type { TitleVisibility } from '../../api/src/finance/ledger/ledger.types.js';
+import type { FinanceDirection, FinanceScope, TitleVisibility } from '../../api/src/finance/ledger/ledger.types.js';
 import type { PeriodTitlesScope, TitleViews } from '../../api/src/reports/indicators/period-titles.sql.js';
 import type { OperationalRawQuery, OperationalRawTotals } from '../../api/src/reports/reconciliation/operational-raw.reader.js';
 
@@ -124,4 +125,45 @@ export function legacyPeriodTitlesFromWhere(scope: PeriodTitlesScope, views: Tit
       AND CASE WHEN i.status = 'paga' THEN pago.paid_on BETWEEN ${scope.period.from}::date AND ${scope.period.to}::date
                ELSE d.created_at >= ((${scope.period.from}::date)::timestamp AT TIME ZONE ${scope.timeZone})
                 AND d.created_at < ((${scope.period.to}::date + 1)::timestamp AT TIME ZONE ${scope.timeZone}) END`;
+}
+
+/*
+ * F6-FIX-REV3: o recebido como o resumo o lia em b29549bae: a consulta de caixa de `PostgresDashboardSettled.settledByDay`, com as
+ * condições dela. Fica copiada aqui porque hoje `settledByDay` chama `cashByDay`, a mesma função do resumo novo.
+ */
+const lower = (value: string) => value.toLowerCase();
+const uuidArray = (ids: readonly string[]) => `{${ids.filter(isLedgerUuid).map(lower).join(',')}}`;
+
+/** Centro restrito: TODO o rateio do título em centros visíveis (sem centro = fora). Alias `d`. */
+function costCenterCondition(view: TitleVisibility): SQL {
+  if (view.costCenterIds === 'all') return sql`TRUE`;
+  return sql`NOT EXISTS (SELECT 1 FROM public.fin_allocations AS a
+    WHERE a.tenant_id = d.tenant_id AND a.company_id = d.company_id AND a.document_id = d.id
+      AND (a.cost_center_id IS NULL OR NOT (a.cost_center_id = ANY (${uuidArray(view.costCenterIds)}::uuid[]))))`;
+}
+function accountCondition(column: SQL, view: TitleVisibility): SQL {
+  return view.bankAccountIds === 'all' ? sql`TRUE` : sql`${column} = ANY (${uuidArray(view.bankAccountIds)}::uuid[])`;
+}
+function ownerCondition(column: SQL, view: TitleVisibility): SQL {
+  return view.ownerId === undefined ? sql`TRUE` : sql`${column} = ${view.ownerId}`;
+}
+function safeInteger(value: string | number | null | undefined): number {
+  const parsed = Number(value ?? 0);
+  if (!Number.isSafeInteger(parsed)) throw new Error('DASHBOARD_FINANCE_CENTS_OUT_OF_RANGE');
+  return parsed;
+}
+
+export async function legacyCashByDay(tx: DatabaseTransaction, scope: FinanceScope, direction: FinanceDirection, view: TitleVisibility,
+  range: { from: string; to: string }): Promise<Array<{ day: string; cents: number }>> {
+  const cash = (await tx.execute(sql`
+      SELECT e.entry_date::text AS day, pg_catalog.sum(e.amount_cents)::text AS cents
+        FROM public.fin_ledger_entries AS e
+        JOIN public.fin_documents AS d ON d.tenant_id = e.tenant_id AND d.company_id = e.company_id AND d.id = e.document_id
+        LEFT JOIN public.fin_installments AS i ON i.tenant_id = e.tenant_id AND i.company_id = e.company_id AND i.id = e.installment_id
+       WHERE e.tenant_id = ${scope.tenantId} AND e.company_id = ${scope.companyId} AND e.basis = 'caixa'
+         AND e.entry_date BETWEEN ${range.from}::date AND ${range.to}::date AND d.direction = ${direction}
+         AND ${ownerCondition(sql`COALESCE(i.owner_id, d.owner_id)`, view)} AND ${accountCondition(sql`e.bank_account_id`, view)} AND ${costCenterCondition(view)}
+       GROUP BY e.entry_date
+    `)).rows as Array<{ day: string; cents: string }>;
+  return cash.map((row) => ({ day: row.day, cents: safeInteger(row.cents) }));
 }
