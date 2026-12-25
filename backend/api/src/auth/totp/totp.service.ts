@@ -96,6 +96,16 @@ export class TotpService {
     return Boolean(record?.confirmedAt);
   }
 
+  /** Tira o 2FA sem código: só quando o dono comprovou o e-mail e o 2FA era de antes disso. */
+  async reset(userId: string): Promise<void> {
+    await this.repository.remove(userId);
+  }
+
+  /** Encerra os logins que esperam o código (a senha usada neles deixou de valer). */
+  async cancelPendingLogins(userId: string): Promise<void> {
+    await this.repository.cancelChallenges(userId);
+  }
+
   /** Gera um segredo novo (pendente até a confirmação) e devolve só a URL otpauth. */
   async beginSetup(userId: string, accountName: string): Promise<{ otpauthUrl: string }> {
     const secret = generateTotpSecret();

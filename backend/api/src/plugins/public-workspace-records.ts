@@ -714,6 +714,17 @@ async function handleUpdateUserMembership(request: FastifyRequest, app: FastifyI
     throw new UserRouteError('USER_MEMBERSHIP_UPDATE_FAILED', 'User membership could not be updated.', 404);
   }
 
+  if (updatedMembership.role !== currentMembership.role || updatedMembership.status !== currentMembership.status) {
+    // Mudou o acesso: a pessoa entra de novo (sessões e refresh deste inquilino caem). Quem deixa de
+    // administrar a empresa perde também as chaves de API que criou ou renovou: ela conhece o segredo.
+    await app.sessions.revokeTenantSessions({ userId, tenantId: tenantContext.identity.tenantId, reasonCode: 'MEMBERSHIP_CHANGED' });
+    if (updatedMembership.status !== 'active' || !COMPANY_ADMIN_ROLES.has(targetRoleAfter)) {
+      await app.developerApiKeys.revokeCreatedBy({
+        tenantId: tenantContext.identity.tenantId, companyId, userId, actorId: actor.id, requestId: request.id,
+      });
+    }
+  }
+
   const user = await app.users.getUserById(userId);
   if (!user) {
     throw new UserRouteError('USER_NOT_FOUND', 'User was not found.', 404);
@@ -876,20 +887,25 @@ class UserRouteError extends Error {
   }
 }
 
+/**
+ * O que a empresa vê de uma pessoa. Campo novo entra aqui e na lista de tests/account-security.test.ts.
+ * Enquanto o convite não é aceito, só aparece o que quem convidou já sabia (o e-mail): nome, foto, situação e
+ * datas da conta são da pessoa, e a resposta é igual para conta nova e conta que já existe.
+ */
 function toFrontendUser(user: User, membership: CompanyMembership) {
+  const invited = membership.status === 'invited';
   return {
     id: user.id,
-    name: user.profile.displayName ?? user.email,
+    name: invited ? user.email.split('@')[0] ?? user.email : user.profile.displayName ?? user.email,
     email: user.email,
-    ...(user.profile.avatarUrl ? { avatarUrl: user.profile.avatarUrl } : {}),
+    ...(user.profile.avatarUrl && !invited ? { avatarUrl: user.profile.avatarUrl } : {}),
     role: toFrontendRole(membership.role),
     membershipRole: membership.role,
     membershipStatus: membership.status,
     permissions: [],
     isPlatformAdmin: membership.role === 'platform_owner',
-    status: user.status,
-    createdAt: user.createdAt,
-    updatedAt: user.updatedAt,
+    status: invited ? 'pending' : user.status,
+    ...(invited ? {} : { createdAt: user.createdAt, updatedAt: user.updatedAt }),
   };
 }
 

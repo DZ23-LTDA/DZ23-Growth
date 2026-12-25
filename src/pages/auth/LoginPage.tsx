@@ -18,7 +18,7 @@ import { usePageTitle } from "@/hooks/usePageTitle";
 import { useAuth } from "@/hooks/useAuth";
 import { loginErrorMessage } from "./loginErrorMessage";
 import { selectableTenantsFromError, type SelectableTenant } from "./tenantSelection";
-import { postLoginTarget } from "./loginRedirect";
+import { invitationTokenFromRoute, postLoginTarget } from "./loginRedirect";
 import { useAuthStore } from "@/stores/authStore";
 import { AuthApiClient } from "@/services/auth/auth-api-client";
 import { mountGoogleSignInButton } from "@/services/auth/google-identity-client";
@@ -31,6 +31,8 @@ export function LoginPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const { signIn, signInWithPasskey, signInWithGoogleCredential, signInWithTotp, isAuthenticated, loading } = useAuth();
+  const invitationToken = invitationTokenFromRoute(params.get("from"));
+  const invitationArgs: [string?] = invitationToken ? [invitationToken] : [];
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
   // F1-FIX1: ref de callback em estado. O div do botão do Google some no passo do 2FA e volta
@@ -40,7 +42,7 @@ export function LoginPage() {
   const googleSignInRef = useRef(signInWithGoogleCredential);
   const googleRedirectRef = useRef<() => void>(() => undefined);
   const googleTotpRef = useRef<(error: TotpRequiredError) => void>(() => undefined);
-  googleSignInRef.current = signInWithGoogleCredential;
+  googleSignInRef.current = (credential) => signInWithGoogleCredential(credential, ...invitationArgs);
   const [email, setEmail] = useState(() => localStorage.getItem(REMEMBER_KEY) ?? "");
   const [password, setPassword] = useState("");
   const [tenantChoices, setTenantChoices] = useState<SelectableTenant[]>([]);
@@ -126,7 +128,7 @@ export function LoginPage() {
     if (busy) return;
     setBusy(true);
     try {
-      await signIn(submittedEmail, submittedPassword, tenantSlug);
+      await signIn(submittedEmail, submittedPassword, tenantSlug, ...invitationArgs);
       if (remember) localStorage.setItem(REMEMBER_KEY, submittedEmail);
       else localStorage.removeItem(REMEMBER_KEY);
       setTenantChoices([]);

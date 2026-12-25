@@ -17,6 +17,7 @@ export type CredentialPersistenceRow = {
   status: string;
   createdAt: Date;
   updatedAt: Date;
+  emailVerified?: boolean;
   rotatedAt?: Date | null;
   lastVerifiedAt?: Date | null;
 };
@@ -24,6 +25,8 @@ export type CredentialPersistenceRow = {
 export interface CredentialPersistenceClient {
   findByUserId(userId: string): Promise<CredentialPersistenceRow | undefined>;
   upsertPasswordHash(input: SavePasswordHashInput): Promise<CredentialPersistenceRow>;
+  insertPasswordHash(input: SavePasswordHashInput): Promise<CredentialPersistenceRow | undefined>;
+  retirePassword(userId: string): Promise<void>;
   markVerified(input: MarkCredentialVerifiedInput): Promise<CredentialPersistenceRow | undefined>;
   rotatePasswordHash(input: RotatePasswordHashInput): Promise<CredentialPersistenceRow>;
 }
@@ -58,6 +61,24 @@ export class DrizzleCredentialRepository implements CredentialRepository {
     }
   }
 
+  async createPasswordHash(input: SavePasswordHashInput): Promise<UserCredential | undefined> {
+    try {
+      const row = await this.client.insertPasswordHash(input);
+
+      return row ? toCredential(row) : undefined;
+    } catch (error) {
+      throw normalizeCredentialError(error);
+    }
+  }
+
+  async retirePassword(userId: string): Promise<void> {
+    try {
+      await this.client.retirePassword(userId);
+    } catch (error) {
+      throw normalizeCredentialError(error);
+    }
+  }
+
   async markVerified(input: MarkCredentialVerifiedInput): Promise<UserCredential | undefined> {
     try {
       const row = await this.client.markVerified(input);
@@ -87,6 +108,7 @@ function toCredential(row: CredentialPersistenceRow): UserCredential {
     status: normalizeStatus(row.status),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    emailVerified: row.emailVerified ?? true,
     ...(row.rotatedAt ? { rotatedAt: row.rotatedAt.toISOString() } : {}),
     ...(row.lastVerifiedAt ? { lastVerifiedAt: row.lastVerifiedAt.toISOString() } : {}),
   };

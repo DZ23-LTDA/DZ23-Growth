@@ -82,6 +82,8 @@ export interface TotpRepository {
   registerChallengeFailure(userId: string, challengeId: string): Promise<number>;
   /** Consome o desafio, só se ainda válido (não consumido, não expirado, abaixo do limite). */
   consumeChallenge(userId: string, challengeId: string, now: Date, maxAttempts: number): Promise<boolean>;
+  /** A senha mudou: o login que esperava o código com a senha antiga recomeça. */
+  cancelChallenges(userId: string): Promise<void>;
 }
 
 export type TotpStatus = {

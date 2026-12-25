@@ -10,10 +10,13 @@ import {
 } from '../../auth/index.js';
 import { z } from 'zod';
 
-export const publicAuthLoginSchema = loginInputSchema.omit({ passwordHash: true });
+/** Convite aberto por quem já tem conta e ainda não participa de nenhuma empresa: é aceito ao entrar. */
+const invitationTokenSchema = z.string().trim().min(16).max(512).optional();
+export const publicAuthLoginSchema = loginInputSchema.omit({ passwordHash: true }).extend({ invitationToken: invitationTokenSchema }).strict();
 export const publicGoogleAuthSchema = z.object({
   credential: z.string().trim().min(100).max(16_384),
   acceptTerms: z.boolean().refine((value) => value === true, { message: 'Terms must be accepted.' }),
+  invitationToken: invitationTokenSchema,
 }).strict();
 export const publicAuthRegisterSchema = registerAccountSchema;
 export const publicAuthPasswordResetRequestSchema = passwordResetRequestSchema;
@@ -74,7 +77,8 @@ export const publicTeamInvitationTokenParamsSchema = z
 export const publicTeamInvitationAcceptSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
-    password: z.string().min(12).max(256),
+    /** Só para conta nova; com a própria sessão aberta, não é usada. */
+    password: z.string().min(12).max(256).optional(),
     acceptTerms: z.boolean().refine((value) => value === true, {
       message: 'Terms must be accepted.',
     }),

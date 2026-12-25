@@ -1,5 +1,4 @@
 export type PublicAuthErrorCode =
-  | 'AUTH_EMAIL_ALREADY_REGISTERED'
   | 'AUTH_REGISTER_FAILED'
   | 'AUTH_RESET_TOKEN_INVALID'
   | 'AUTH_OTP_INVALID'
@@ -7,12 +6,14 @@ export type PublicAuthErrorCode =
   | 'CLAIM_TOKEN_INVALID'
   | 'CLAIM_TOKEN_ALREADY_ACCEPTED'
   | 'TEAM_INVITATION_INVALID'
+  | 'TEAM_INVITATION_PASSWORD_REQUIRED'
   | 'TEAM_INVITATION_USER_UNAVAILABLE'
   | 'TEAM_INVITATION_MEMBERSHIP_UNAVAILABLE'
   | 'TEAM_INVITATION_COMPANY_ACCESS_REVOKED'
   | 'PASSWORD_EMPTY'
   | 'PASSWORD_TOO_SHORT'
   | 'PASSWORD_COMMON'
+  | 'PASSWORD_BREACHED'
   | 'PASSWORD_CONTAINS_EMAIL'
   | 'PASSWORD_CONTAINS_NAME'
   | 'AUTH_PASSWORD_CURRENT_INVALID'
@@ -107,9 +108,11 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
     code === 'LOGIN_INVALID_INPUT' ||
     code === 'AUTH_RESET_TOKEN_INVALID' ||
     code === 'AUTH_OTP_INVALID' ||
+    code === 'TEAM_INVITATION_PASSWORD_REQUIRED' ||
     code === 'PASSWORD_EMPTY' ||
     code === 'PASSWORD_TOO_SHORT' ||
     code === 'PASSWORD_COMMON' ||
+    code === 'PASSWORD_BREACHED' ||
     code === 'PASSWORD_CONTAINS_EMAIL' ||
     code === 'PASSWORD_CONTAINS_NAME'
     || code === 'AUTH_PASSWORD_CURRENT_INVALID'
@@ -119,7 +122,6 @@ function statusCodeForPublicAuthError(code: PublicAuthErrorCode): number {
   }
 
   if (
-    code === 'AUTH_EMAIL_ALREADY_REGISTERED' ||
     code === 'GOOGLE_IDENTITY_CONFLICT' ||
     code === 'LOGIN_TENANT_SELECTION_REQUIRED'
   ) {

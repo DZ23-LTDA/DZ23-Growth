@@ -13,6 +13,8 @@ export type UserCredential = {
   status: CredentialStatus;
   createdAt: string;
   updatedAt: string;
+  /** false: senha criada pelo convite, antes de a pessoa comprovar que o e-mail é dela. */
+  emailVerified: boolean;
   rotatedAt?: string;
   lastVerifiedAt?: string;
 };
@@ -25,6 +27,8 @@ export type SavePasswordHashInput = {
   passwordAlgorithm: string;
   passwordVersion: number;
   status?: CredentialStatus;
+  /** Padrão: true. Só o aceite do convite grava false. */
+  emailVerified?: boolean;
 };
 
 export type RotatePasswordHashInput = {
@@ -32,6 +36,8 @@ export type RotatePasswordHashInput = {
   passwordHash: PasswordHash;
   passwordAlgorithm: string;
   passwordVersion: number;
+  /** Sem o campo, a situação do e-mail fica como está. */
+  emailVerified?: boolean;
   rotatedAt?: Date;
 };
 
@@ -68,6 +74,10 @@ export type CredentialValidationResult =
 export interface CredentialRepository {
   getByUserId(userId: string): Promise<UserCredential | undefined>;
   savePasswordHash(input: SavePasswordHashInput): Promise<UserCredential>;
+  /** Só cria: devolve undefined, sem mudar nada, se a pessoa já tem credencial. */
+  createPasswordHash(input: SavePasswordHashInput): Promise<UserCredential | undefined>;
+  /** A senha deixa de valer; a pessoa cria outra pela recuperação. O e-mail fica comprovado. */
+  retirePassword(userId: string): Promise<void>;
   markVerified(input: MarkCredentialVerifiedInput): Promise<UserCredential | undefined>;
   rotatePasswordHash(input: RotatePasswordHashInput): Promise<UserCredential>;
 }

@@ -1,3 +1,4 @@
+export * from './account-changes/index.js';
 export * from './account-flows/index.js';
 export * from './attempts/index.js';
 export * from './credentials/index.js';

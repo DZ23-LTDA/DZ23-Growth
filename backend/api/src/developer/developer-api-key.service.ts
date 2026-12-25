@@ -60,7 +60,7 @@ export class DeveloperApiKeyService {
     const current = await (await this.repo()).findById(input, input.id);
     if (!current) return undefined;
     const token = makeToken(current.environment);
-    const record = await (await this.repo()).update({ scope: input, id: input.id, patch: { prefix: token.prefix, maskedToken: token.masked, tokenDigest: digest(token.full), active: true, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.rotated', 'success', input.actorId) });
+    const record = await (await this.repo()).update({ scope: input, id: input.id, patch: { prefix: token.prefix, maskedToken: token.masked, tokenDigest: digest(token.full), active: true, createdBy: input.actorId, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.rotated', 'success', input.actorId) });
     return record ? { record, oneTimeToken: token.full } : undefined;
   }
 
@@ -69,6 +69,13 @@ export class DeveloperApiKeyService {
     if (!current) return false;
     const record = await (await this.repo()).update({ scope: input, id: input.id, patch: { active: false, updatedBy: input.actorId, updatedAt: new Date() }, audit: auditFor(current, input.requestId, 'key.revoked', 'success', input.actorId) });
     return Boolean(record);
+  }
+
+  /** Desliga as chaves ativas da empresa cujo segredo essa pessoa conhece (criou, ou renovou por último). */
+  async revokeCreatedBy(input: DeveloperApiKeyScope & { userId: string; actorId: string; requestId: string }): Promise<number> {
+    const keys = (await this.list(input)).filter((key) => key.active && key.createdBy === input.userId);
+    for (const key of keys) await this.revoke({ tenantId: input.tenantId, companyId: input.companyId, id: key.id, actorId: input.actorId, requestId: input.requestId });
+    return keys.length;
   }
 
   async authenticate(input: { token?: string; sourceIp: string; permission: DeveloperApiKeyPermission; requestId: string }): Promise<DeveloperApiKeyPrincipal> {

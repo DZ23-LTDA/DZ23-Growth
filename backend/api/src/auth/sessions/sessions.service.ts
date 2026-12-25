@@ -185,6 +185,50 @@ export class SessionsService implements SessionRepository {
     };
   }
 
+  /**
+   * Depois de uma mudança de senha já confirmada: grava a auditoria das sessões encerradas na transação e
+   * encerra as que nasceram enquanto ela corria. A senha já vale, então falha aqui vai para o log.
+   */
+  async completeUserRevocation(input: {
+    userId: string;
+    revoked: AuthSession[];
+    keepSessionId?: string;
+    reasonCode: string;
+  }): Promise<{ revokedCount: number }> {
+    const { userId, reasonCode } = input;
+    for (const session of input.revoked) {
+      await this.recordAuditAfterCommit({ action: 'session_revoked', status: 'success', session, reasonCode });
+    }
+    let late = 0;
+    try {
+      const repository = await this.repository();
+      for (const session of await repository.listActiveSessionsByUser(userId)) {
+        if (session.id === input.keepSessionId) continue;
+        const ended = await repository.revokeSession({ sessionId: session.id });
+        if (!ended) continue;
+        late += 1;
+        await this.recordAuditAfterCommit({ action: 'session_revoked', status: 'success', session: ended, reasonCode });
+      }
+    } catch (error) {
+      this.logger.error({ userId, errorName: error instanceof Error ? error.name : typeof error }, 'segunda passada das sessões falhou depois da mudança de senha');
+    }
+    return { revokedCount: input.revoked.length + late };
+  }
+
+  /** Encerra as sessões da pessoa num inquilino (papel ou vínculo mudou); as de outros inquilinos continuam. */
+  async revokeTenantSessions(input: { userId: string; tenantId: string; reasonCode: string }): Promise<{ revokedCount: number }> {
+    const repository = await this.repository();
+    let revokedCount = 0;
+    for (const session of await repository.listActiveSessionsByUser(input.userId, input.tenantId)) {
+      if (session.tenantId !== input.tenantId) continue;
+      const revoked = await repository.revokeSession({ sessionId: session.id });
+      if (!revoked) continue;
+      revokedCount += 1;
+      await this.recordAudit({ action: 'session_revoked', status: 'success', session: revoked, reasonCode: input.reasonCode });
+    }
+    return { revokedCount };
+  }
+
   async revokeOtherUserSessions(input: RevokeOtherUserSessionsInput): Promise<RevokeAllUserSessionsResult> {
     const revokedAt = input.revokedAt ?? new Date().toISOString();
     const repository = await this.repository();

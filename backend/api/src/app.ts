@@ -320,7 +320,7 @@ export async function buildApp(
   authSessionAudit = new AuthSessionAuditService(new AuthSessionAuditRepositoryFactory(config, database)),
   sessions = new SessionsService(new SessionRepositoryFactory(config, database), authSessionAudit),
   operationalOnboarding = new OperationalOnboardingService(new OperationalOnboardingRepository(database), undefined, undefined, new DeploymentPlanRepository(database)),
-  billingProvisioning = createBillingProvisioningService(config, database, credentials),
+  billingProvisioning = createBillingProvisioningService(config, database),
   billing = createBillingService(config, database, billingProvisioning),
   developerApiKeys = new DeveloperApiKeyService(new DeveloperApiKeyRepositoryFactory(config, database)),
   agentExecutions?: AgentExecutionService,
@@ -1081,13 +1081,11 @@ function createBillingService(
 function createBillingProvisioningService(
   config: ConfigService,
   database: DatabaseService,
-  credentials: CredentialsService,
 ): BillingProvisioningService {
   const repositoryFactory = sharedBillingRepositoryFactory(config, database);
   return new BillingProvisioningService({
     repository: new DrizzleBillingProvisioningRepository(database),
     billingRepository: new BillingRepositoryProxy(repositoryFactory),
-    credentials,
     passwordVerifier: new Argon2PasswordVerifier(),
     emailSender: new ResendProvisioningEmailSender(config),
     appPublicUrl: config.get('APP_PUBLIC_URL'),

@@ -18,6 +18,8 @@ export interface LoginRequest {
   password: string;
   tenantSlug?: string;
   companySlug?: string;
+  /** Convite aberto por quem já tem conta: aceito ao entrar se a pessoa ainda não participa de nenhuma empresa. */
+  invitationToken?: string;
 }
 
 export interface GoogleAuthConfig {
@@ -189,8 +191,8 @@ export const AuthApiClient = {
     return unwrapEnvelope<GoogleAuthConfig>(raw);
   },
 
-  async loginWithGoogle(credential: string): Promise<AuthResponseData> {
-    const raw = await api.post<unknown>("/api/auth/google", { credential, acceptTerms: true }, {
+  async loginWithGoogle(credential: string, invitationToken?: string): Promise<AuthResponseData> {
+    const raw = await api.post<unknown>("/api/auth/google", { credential, acceptTerms: true, ...(invitationToken ? { invitationToken } : {}) }, {
       skipAuth: true,
       skipTenant: true,
       skipGlobalErrorHandler: true,

@@ -2,7 +2,11 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 
 import { InMemoryAccountFlowRepository } from './in-memory-account-flow.repository.js';
 import { authPasswordResetRequestOutbox } from './password-reset-outbox.schema.js';
+import { AccountChangeRejected } from '../account-changes/account-change.service.js';
+import { checkNewPassword } from '../password/breached-password.js';
 
+import type { BreachedPasswordChecker } from '../password/breached-password.js';
+import type { AccountChangeService } from '../account-changes/account-change.service.js';
 import type { AuthAttemptsService, CredentialsService } from '../index.js';
 import type { PasswordVerifier } from '../password/index.js';
 import type {
@@ -33,6 +37,8 @@ export type AccountFlowServices = {
   attempts: AuthAttemptsService;
   passwordVerifier: PasswordVerifier;
   database: DatabaseService;
+  accounts: AccountChangeService;
+  breachedPasswords: BreachedPasswordChecker;
 };
 
 export class AccountFlowService {
@@ -48,30 +54,32 @@ export class AccountFlowService {
   constructor(private readonly source: AccountFlowRepository | AccountFlowRepositoryFactory = new InMemoryAccountFlowRepository()) {}
 
   async register(input: RegisterAccountInput, services: AccountFlowServices) {
-    const existing = await services.users.getUserByEmail(input.email);
-    if (existing || this.registeredEmails.has(input.email)) {
-      return {
-        ok: false as const,
-        code: 'AUTH_EMAIL_ALREADY_REGISTERED',
-        message: 'E-mail ja cadastrado.',
-      };
-    }
-
     // F0-B8: sem o registro de tentativas o cadastro não segue (o handler converte em 503).
     // Lê o registro ANTES de gravar a credencial, para que a indisponibilidade não deixe conta
     // meio criada; a gravação da tentativa continua depois do sucesso, como antes.
     await services.attempts.countRecentFailures({ email: input.email, since: new Date() });
 
+    const policy = await checkNewPassword(services.breachedPasswords, { password: input.password, email: input.email, userName: input.name });
+    if (!policy.allowed) {
+      return { ok: false as const, code: policy.code, message: policy.message };
+    }
+
+    const existing = await services.users.getUserByEmail(input.email);
     const userId = randomUUID();
     const passwordHash = await services.passwordVerifier.hashPassword(input.password);
+    // E-mail que já tem conta: a resposta é a mesma de um cadastro novo e nada é gravado na conta. Só created,
+    // que não sai na resposta, separa os dois casos.
+    const created = !existing && !this.registeredEmails.has(input.email);
     try {
-      await services.credentials.savePasswordHash({
-        userId,
-        passwordHash,
-        passwordAlgorithm: 'argon2id',
-        passwordVersion: 1,
-        status: 'active',
-      });
+      if (created) {
+        await services.credentials.savePasswordHash({
+          userId,
+          passwordHash,
+          passwordAlgorithm: 'argon2id',
+          passwordVersion: 1,
+          status: 'active',
+        });
+      }
     } catch {
       return {
         ok: false as const,
@@ -90,6 +98,7 @@ export class AccountFlowService {
 
     return {
       ok: true as const,
+      created,
       user: {
         userId,
         email: input.email,
@@ -172,17 +181,22 @@ export class AccountFlowService {
       return invalidResetToken();
     }
 
-    const passwordHash = await services.passwordVerifier.hashPassword(input.password);
-    const consumed = await repository.consumePasswordResetToken(tokenHash);
-    if (!consumed) {
-      return invalidResetToken();
-    }
-    await services.credentials.rotatePasswordHash({
-      userId: user.id,
-      passwordHash,
-      passwordAlgorithm: 'argon2id',
-      passwordVersion: credential.passwordVersion + 1,
+    const policy = await checkNewPassword(services.breachedPasswords, {
+      password: input.password,
+      email: user.email,
+      userName: user.profile.displayName ?? user.email,
     });
+    if (!policy.allowed) {
+      return { ok: false as const, code: policy.code, message: policy.message };
+    }
+
+    const passwordHash = await services.passwordVerifier.hashPassword(input.password);
+    try {
+      await services.accounts.resetPassword({ token: input.token, userId: user.id, passwordHash });
+    } catch (error) {
+      if (error instanceof AccountChangeRejected) return invalidResetToken();
+      throw error;
+    }
 
     return {
       ok: true as const,
@@ -334,25 +348,6 @@ export class AccountFlowService {
     };
   }
 
-  async consumeTeamInvitation(token: string) {
-    const repository = await this.repository();
-    const tokenHash = hashSecret(token);
-    const record = await repository.getTeamInvitationByHash(tokenHash);
-    if (!isUsableTeamInvitation(record)) {
-      return { ok: false as const, code: 'TEAM_INVITATION_INVALID', message: 'Convite invalido ou expirado.' };
-    }
-
-    const accepted = await repository.acceptTeamInvitation(tokenHash);
-    if (!accepted) {
-      return { ok: false as const, code: 'TEAM_INVITATION_INVALID', message: 'Convite invalido ou expirado.' };
-    }
-
-    return {
-      ok: true as const,
-      invitation: publicTeamInvitation(accepted),
-    };
-  }
-
   async seedPasswordResetForTest(input: { token: string; userId: string; expiresAt?: Date }): Promise<void> {
     await (await this.repository()).createPasswordResetToken({
       userId: input.userId,
@@ -436,7 +431,8 @@ export class AccountFlowService {
     return Promise.resolve();
   }
 
-  private async repository(): Promise<AccountFlowRepository> {
+  /** Os links guardados; AccountChangeService usa para consumir o link junto da mudança da conta. */
+  async repository(): Promise<AccountFlowRepository> {
     if (this.resolvedRepository) {
       return this.resolvedRepository;
     }
