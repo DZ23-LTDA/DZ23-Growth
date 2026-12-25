@@ -50,6 +50,17 @@ describe("buildIntegrationsHealth", () => {
     expect(view.counts.unknown).toBe(2);
   });
 
+  it.each([
+    ["sem o bloco de execução", {}],
+    ["sem o cérebro", { runtime: { checkedAt: "2026-12-25T12:00:00.000Z" } }],
+    ["só com metade do cérebro", { runtime: { checkedAt: "2026-12-25T12:00:00.000Z", brain: { rag: { configured: true, healthy: true, latencyMs: 3 } } } }],
+  ])("uma resposta incompleta da Sofia (%s) vira 'não foi possível verificar', sem derrubar a tela", (_caso, incompleta) => {
+    const view = buildIntegrationsHealth({ whatsapp: whatsapp(), sofia: incompleta as unknown as SofiaObservabilitySnapshot, connections: [] });
+
+    expect(find(view, "sofia")).toMatchObject({ status: "unknown", detail: "Não foi possível verificar a Sofia agora." });
+    expect(find(view, "whatsapp-evolution").status).toBe("operational");
+  });
+
   it("shows a remote LLM without a probe as configured, not verified", () => {
     const snapshot = sofia();
     snapshot.runtime.brain.llm = {

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { carregarRotasPrincipais, destinoDaRequisicao } from "./rotas-principais.mjs";
+import { carregarRotasPrincipais, destinoDaRequisicao, prepararSessaoApp } from "./rotas-principais.mjs";
 
 test("lê as rotas principais de main-routes.ts: absolutas, sem repetição, menu primeiro e extras no fim", async () => {
   const rotas = await carregarRotasPrincipais();
@@ -91,4 +91,13 @@ test("o verificador usa a lista de main-routes.ts e mantém as páginas pública
   assert.match(fonte, /prepararSessaoApp/u);
   assert.match(fonte, /'\/precos'/u);
   assert.match(fonte, /alvoDeVerificacao/u);
+});
+
+test("a sessão simulada do app carrega neste Node e entrega a abertura de tela (verify:responsivo depende dela)", async () => {
+  const rotas = [];
+  const contexto = { addInitScript: async () => {}, addCookies: async () => {}, route: async (padrao) => { rotas.push(padrao); }, on: () => {} };
+  const { cortados, abrirRota } = await prepararSessaoApp(contexto, { hostDoAlvo: "127.0.0.1" });
+  assert.equal(typeof abrirRota, "function");
+  assert.deepEqual(cortados, []);
+  assert.ok(rotas.includes("**/*"));
 });
