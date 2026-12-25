@@ -1,10 +1,10 @@
 import { Client } from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, assert, beforeAll, expect, it } from 'vitest';
 
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
 import { VENDAS_ITENS_DATASET } from '../api/src/reports/builder/datasets/vendas-itens.dataset.js';
-import { runDefinition } from '../api/src/reports/builder/run-definition.js';
+import { readDefinitionRows, runDefinition } from '../api/src/reports/builder/run-definition.js';
 import { postgresReportReadExecutor, reportScopeOf } from '../api/src/reports/engine/index.js';
 import { divideRoundHalfEven } from '../shared/src/rounding.js';
 import { validEnv } from './helpers/env.js';
@@ -27,8 +27,18 @@ import type { LinhaCaixa, VendaCaixa, VendaVendas } from './helpers/f6-vendas-em
  */
 const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
 const NOW = new Date('2027-01-20T15:00:00.000Z');
+/** Página pequena na exportação, para quase todo caso ter "o resto" a ler. */
+const EXPORT_PAGE = 5;
 const YEAR = { from: '2026-01-01', to: '2026-12-31' };
 const MEASURES: readonly LegacyMeasure[] = ['faturamento_liquido', 'vendas_quantidade', 'quantidade_itens'];
+// Tudo o que o conjunto oferece hoje. O gabarito antigo tem de conhecer cada campo: campo novo no produto reprova o teste até entrar aqui.
+const DIMENSIONS: readonly LegacyDimension[] = ['produto', 'cliente', 'vendedor', 'canal', 'origem', 'dia', 'mes'];
+const FILTERS: ReadonlyArray<keyof LegacyFilters> = ['cliente', 'produto', 'vendedor', 'canal', 'origem', 'descricao'];
+const pairsOf = <T>(values: readonly T[]): T[][] => values.flatMap((first, index) => values.slice(index + 1).map((second) => [first, second]));
+/** Os 50 agrupamentos permitidos: nenhum, cada campo e cada par nas duas ordens (a ordem muda a das linhas). */
+const ALL_GROUPINGS: ReadonlyArray<readonly LegacyDimension[]> = [[], ...DIMENSIONS.map((key) => [key]), ...pairsOf(DIMENSIONS), ...pairsOf(DIMENSIONS).map((pair) => [...pair].reverse())];
+/** Os 7 conjuntos de medidas: cada uma sozinha, cada par e as três. */
+const ALL_MEASURES: ReadonlyArray<readonly LegacyMeasure[]> = [...MEASURES.map((key) => [key]), ...pairsOf(MEASURES), MEASURES];
 const GROUPINGS: ReadonlyArray<readonly LegacyDimension[]> = [
   [], ['produto'], ['cliente'], ['vendedor'], ['canal'], ['origem'], ['dia'], ['mes'], ['dia', 'produto'], ['produto', 'dia'], ['mes', 'canal'], ['canal', 'produto'], ['vendedor', 'cliente'],
 ];
@@ -36,6 +46,8 @@ const GROUPINGS: ReadonlyArray<readonly LegacyDimension[]> = [
 type Grants = EffectiveAccess['grants'];
 const access = (grants: Grants, isOwner = false): EffectiveAccess => ({ profileId: 'teste', profileName: 'Perfil SINTETICO', isOwner, grants, scopes: { bankAccountIds: 'all', costCenterIds: 'all' } });
 const view = (resource: Grants[number]['resource'], ownOnly = false): Grants[number] => ({ resource, actions: ['view'], ownOnly });
+interface UserFilter { name: string; legacy: LegacyFilters; current: ReadonlyArray<Record<string, unknown>> }
+interface RunOptions { comparison?: 'periodo_anterior' | 'ano_anterior'; forExport?: boolean }
 interface Viewer { name: string; actorId: string; access: EffectiveAccess; units: string[]; pos: boolean; ownSales: boolean; ownPos: boolean }
 
 describeWithDatabase('F6 FIX-PERF-2: "Vendas por item" antigo = novo (PostgreSQL)', () => {
@@ -44,6 +56,18 @@ describeWithDatabase('F6 FIX-PERF-2: "Vendas por item" antigo = novo (PostgreSQL
   let companies: EstoqueScope[] = [];
   const known = new Map<string, { units: [string, string]; parties: string[]; salespeople: string[]; products: string[]; parent: string; oneCent: { sale: string; line: string } }>();
 
+  /** Uma transação do migrador no escopo da empresa. Se algo falhar, volta tudo (inclusive o gatilho desligado) e sobe o erro original. */
+  async function inTransaction(company: EstoqueScope, work: () => Promise<void>): Promise<void> {
+    await admin.query('BEGIN');
+    try {
+      await adminCompanyScope(admin, company, true);
+      await work();
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK').catch(() => undefined); // o erro que importa é o de cima
+      throw error;
+    }
+  }
   async function load(company: EstoqueScope, seed: number): Promise<void> {
     const random = sementeFixa(seed);
     const units: [string, string] = [await createBusinessUnit(admin, company, 'U1'), await createBusinessUnit(admin, company, 'U2')];
@@ -117,17 +141,17 @@ describeWithDatabase('F6 FIX-PERF-2: "Vendas por item" antigo = novo (PostgreSQL
     await gravarVendas(admin, company, { caixa, vendas: [...vendas, ...mirrors] }, units);
 
     // Quantidade com mais de 3 casas e variação em Vendas, que o gravador comum não faz.
-    await admin.query('BEGIN');
-    await adminCompanyScope(admin, company, true);
-    await admin.query('ALTER TABLE public.sales_document_items DISABLE TRIGGER USER');
-    await admin.query(`UPDATE public.sales_document_items AS i SET quantity = (ARRAY[1.0005, 1.0015, 2.33349, 0.0005, 3])[1 + n.pos % 5], variant_id = CASE WHEN i.item_id = $3 AND n.pos % 2 = 0 THEN $4::uuid END
-      FROM (SELECT id, (row_number() OVER (ORDER BY id))::int AS pos FROM public.sales_document_items WHERE tenant_id = $1 AND company_id = $2) AS n WHERE n.id = i.id AND n.pos % 3 = 0`,
-    [company.tenantId, company.companyId, items[2], variants[0]]);
-    await admin.query('ALTER TABLE public.sales_document_items ENABLE TRIGGER USER');
-    await admin.query('COMMIT');
+    await inTransaction(company, async () => {
+      await admin.query('ALTER TABLE public.sales_document_items DISABLE TRIGGER USER');
+      await admin.query(`UPDATE public.sales_document_items AS i SET quantity = (ARRAY[1.0005, 1.0015, 2.33349, 0.0005, 3])[1 + n.pos % 5], variant_id = CASE WHEN i.item_id = $3 AND n.pos % 2 = 0 THEN $4::uuid END
+        FROM (SELECT id, (row_number() OVER (ORDER BY id))::int AS pos FROM public.sales_document_items WHERE tenant_id = $1 AND company_id = $2) AS n WHERE n.id = i.id AND n.pos % 3 = 0`,
+      [company.tenantId, company.companyId, items[2], variants[0]]);
+      await admin.query('ALTER TABLE public.sales_document_items ENABLE TRIGGER USER');
+    });
 
-    const target = caixa.find((sale) => sale.status === 'concluida' && !sale.deleted_at && sale.business_unit_id === null && sale.discount_cents === 0 && sale.business_date.startsWith('2026') && sale.lines[0]!.quantity === '1.000')!;
-    known.set(company.companyId, { units, parties, salespeople, products: items, parent: items[2]!, oneCent: { sale: target.id, line: target.lines[0]!.id } });
+    const target = caixa.find((sale) => sale.status === 'concluida' && !sale.deleted_at && sale.business_unit_id === null && sale.discount_cents === 0 && sale.business_date.startsWith('2026') && sale.lines[0]?.quantity === '1.000');
+    assert(target?.lines[0], 'a semente não gerou a venda do teste de 1 centavo (caixa, concluída, sem unidade, sem desconto, em 2026, com quantidade 1)');
+    known.set(company.companyId, { units, parties, salespeople, products: items, parent: items[2]!, oneCent: { sale: target.id, line: target.lines[0].id } });
   }
 
   const viewersOf = (company: EstoqueScope): Viewer[] => {
@@ -141,21 +165,32 @@ describeWithDatabase('F6 FIX-PERF-2: "Vendas por item" antigo = novo (PostgreSQL
       { ...base, name: 'nenhuma unidade', actorId: 'u-gerente', access: full, units: [] },
       { ...base, name: 'só os da Ana', actorId: 'u-ana', access: access([view('sales', true), view('pos', true)]), units: [...units], ownSales: true, ownPos: true },
       { ...base, name: 'sem o caixa', actorId: 'u-vendas', access: access([view('sales')]), units: [...units], pos: false },
+      // "Só os seus" em UM canal só: trocar uma restrição pela outra tem de aparecer.
+      { ...base, name: 'Ana: só os dela em Vendas, caixa livre', actorId: 'u-ana', access: access([view('sales', true), view('pos')]), units: [...units], ownSales: true },
+      { ...base, name: 'Ana: Vendas livre, só os dela no caixa', actorId: 'u-ana', access: access([view('sales'), view('pos', true)]), units: [...units], ownPos: true },
     ];
   };
 
   const scopeOf = (company: EstoqueScope, viewer: Viewer) => reportScopeOf({ ...company, actorId: viewer.actorId, access: viewer.access, memberBusinessUnitIds: viewer.units, timeZone: 'America/Sao_Paulo', now: NOW });
 
   /** A execução nova, com todas as páginas. */
-  async function current(company: EstoqueScope, viewer: Viewer, period: { from: string; to: string }, selection: LegacySelection, filters: ReadonlyArray<Record<string, unknown>> = []) {
+  async function current(company: EstoqueScope, viewer: Viewer, period: { from: string; to: string }, selection: LegacySelection, filters: ReadonlyArray<Record<string, unknown>> = [], options: RunOptions = {}) {
+    const definition = { dataset: 'vendas_itens', dimensions: [...selection.dimensions], measures: [...selection.measures], filters, sort: selection.sort ?? [], period: { preset: 'mes_atual' } };
     const page = (number: number) => runDefinition({
-      dataset: VENDAS_ITENS_DATASET, title: 'Vendas por item SINTETICO', scope: scopeOf(company, viewer), query: { page: number, pageSize: 500 }, overrides: { period },
-      definition: { dataset: 'vendas_itens', dimensions: [...selection.dimensions], measures: [...selection.measures], filters, sort: selection.sort ?? [], period: { preset: 'mes_atual' } },
+      dataset: VENDAS_ITENS_DATASET, title: 'Vendas por item SINTETICO', scope: scopeOf(company, viewer), query: { page: number, pageSize: options.forExport ? EXPORT_PAGE : 500 },
+      overrides: { period, ...(options.comparison ? { comparison: options.comparison } : {}) }, definition, ...(options.forExport ? { forExport: true } : {}),
     }, { executor: postgresReportReadExecutor(database), now: () => NOW });
     const first = await page(1);
     const rows = [...first.rows];
-    for (let number = 2; rows.length < (first.page?.total ?? 0); number += 1) rows.push(...(await page(number)).rows);
-    return { rows, totals: first.totals, reconciliation: first.reconciliation };
+    const total = first.page?.total ?? 0;
+    if (options.forExport && total > rows.length) {
+      // Como o exportador: o resto vem numa leitura só (`readDefinitionRows`), não página por página.
+      const scope = scopeOf(company, viewer);
+      rows.push(...await postgresReportReadExecutor(database).run({ ...company, businessUnitIds: scope.businessUnitIds, statementTimeoutMs: 30_000 },
+        ({ tx }) => readDefinitionRows({ dataset: VENDAS_ITENS_DATASET, definition, scope, period, offset: rows.length, limit: total - rows.length }, tx)));
+    }
+    for (let number = 2; rows.length < total; number += 1) rows.push(...(await page(number)).rows);
+    return { rows, totals: first.totals, reconciliation: first.reconciliation, comparison: first.comparison, totalsComparison: first.totalsComparison };
   }
   /** A consulta antiga, no mesmo tipo de transação e com o RLS de quem vê. */
   const legacy = (company: EstoqueScope, viewer: Viewer, period: { from: string; to: string }, selection: LegacySelection) => {
@@ -185,12 +220,22 @@ describeWithDatabase('F6 FIX-PERF-2: "Vendas por item" antigo = novo (PostgreSQL
   }, 180_000);
 
   afterAll(async () => {
+    // Tenta todas as etapas, mesmo depois de uma falha, e no fim reprova com todas elas.
+    const failures: Error[] = [];
+    const attempt = async (step: string, work: () => Promise<void>): Promise<void> => {
+      try {
+        await work();
+      } catch (error) {
+        failures.push(new Error(`${step}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }));
+      }
+    };
     if (companies.length > 0) {
-      await cleanupEstoqueTenant(admin, companies[0]!.tenantId, companies.map((company) => company.companyId)).catch(() => undefined);
-      for (const company of companies) await apagarClientes(admin, company).catch(() => undefined);
+      await attempt('dados do inquilino', () => cleanupEstoqueTenant(admin, companies[0]!.tenantId, companies.map((company) => company.companyId)));
+      for (const [index, company] of companies.entries()) await attempt(`clientes da empresa ${index + 1}`, () => apagarClientes(admin, company));
     }
-    await database?.shutdown().catch(() => undefined);
-    await admin.end();
+    await attempt('conexões do produto', async () => { await database?.shutdown(); });
+    await attempt('conexão do migrador', () => admin.end());
+    if (failures.length > 0) throw new AggregateError(failures, `a limpeza falhou: ${failures.map((failure) => failure.message).join('; ')}`);
   }, 180_000);
 
   it('todos os agrupamentos, para quem vê tudo e para cada recorte de acesso, em duas empresas', async () => {
@@ -241,15 +286,12 @@ describeWithDatabase('F6 FIX-PERF-2: "Vendas por item" antigo = novo (PostgreSQL
     const [owner] = viewersOf(company) as [Viewer];
     const selection: LegacySelection = { dimensions: ['produto'], measures: ['faturamento_liquido'] };
     const { line } = known.get(company.companyId)!.oneCent;
-    const change = async (cents: number) => {
-      await admin.query('BEGIN');
-      await adminCompanyScope(admin, company, true);
+    const change = (cents: number) => inTransaction(company, async () => {
       await admin.query('ALTER TABLE public.pos_sale_items DISABLE TRIGGER USER');
       const changed = await admin.query('UPDATE public.pos_sale_items SET unit_price_cents = unit_price_cents + $4 WHERE tenant_id = $1 AND company_id = $2 AND id = $3', [company.tenantId, company.companyId, line, cents]);
       await admin.query('ALTER TABLE public.pos_sale_items ENABLE TRIGGER USER');
-      await admin.query('COMMIT');
       expect(changed.rowCount).toBe(1);
-    };
+    });
     const before = await legacy(company, owner, YEAR, selection);
     const [beforeTotal] = await legacy(company, owner, YEAR, { ...selection, dimensions: [] });
     await change(1);
@@ -264,4 +306,235 @@ describeWithDatabase('F6 FIX-PERF-2: "Vendas por item" antigo = novo (PostgreSQL
     }
     await compare(company, owner, YEAR, selection, [], 'preço devolvido');
   }, 60_000);
-});
+
+  /** Os recortes do usuário: nenhum, cada filtro sozinho e duas junções de filtros. Todos deixam linhas para todo mundo. */
+  const userFiltersOf = (company: EstoqueScope, viewer: Viewer): UserFilter[] => {
+    const { parties, salespeople, parent } = known.get(company.companyId)!;
+    const lists: LegacyFilters = { cliente: [parties[0]!, parties[1]!], produto: [parent], vendedor: [salespeople[0]!], canal: [viewer.pos ? 'pdv' : 'vendas'], origem: ['manual', 'pdv'], descricao: 'item' };
+    const choose = (...keys: Array<keyof LegacyFilters>): UserFilter => {
+      // Sozinho, o texto tem de cortar também em Vendas, onde toda descrição começa por "Item".
+      const values: LegacyFilters = keys.length === 1 ? { ...lists, descricao: 'item 1' } : lists;
+      return {
+        name: keys.join('+') || 'sem filtro', legacy: Object.fromEntries(keys.map((key) => [key, values[key]])),
+        current: keys.map((key) => (key === 'descricao' ? { key, op: 'texto_contem', text: values.descricao } : { key, op: 'em_lista', values: values[key] })),
+      };
+    };
+    return [choose(), ...FILTERS.map((key) => choose(key)), choose('cliente', 'vendedor'), choose('cliente', 'origem', 'descricao')];
+  };
+  /** Só as colunas pedidas, em texto. As colunas não mudam as linhas nem a ordem da consulta antiga, então uma leitura com as três medidas serve a todas. */
+  const pick = (rows: ReadonlyArray<Record<string, unknown>>, keys: readonly string[]): string => JSON.stringify(rows.map((row) => keys.map((key) => (row[key] === null ? null : String(row[key])))));
+  /** Faz todas as comparações, quatro por vez (o tamanho do pool), e devolve as diferenças com a entrada e os dois resultados. */
+  async function differencesOf(tasks: ReadonlyArray<() => Promise<string[]>>): Promise<string[]> {
+    const found: string[] = [];
+    let next = 0;
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      while (next < tasks.length) found.push(...await tasks[next++]!());
+    }));
+    return found;
+  }
+  const differs = (name: string, before: string, after: string): string[] => {
+    if (before === after) return [];
+    const at = Math.max(0, [...before].findIndex((char, index) => char !== after[index]) - 80);
+    return [`${name}: antigo …${before.slice(at, at + 240)} | novo …${after.slice(at, at + 240)}`];
+  };
+  /** Uma combinação: linhas na ordem, total e conferência, contra o que a consulta antiga já deu. */
+  async function check(company: EstoqueScope, viewer: Viewer, filter: UserFilter, dimensions: readonly LegacyDimension[], measures: readonly LegacyMeasure[], before: Array<Record<string, string | null>>, beforeTotal: Record<string, string | null>): Promise<string[]> {
+    const name = `${viewer.name} | ${filter.name} | ${dimensions.join('+') || 'total'} | ${measures.join('+')}`;
+    const after = await current(company, viewer, YEAR, { dimensions, measures }, filter.current);
+    const checked = after.reconciliation.map((line) => line.differenceCents);
+    return [
+      ...(before.length === 0 ? [`${name}: sem linhas, não prova nada`] : []),
+      ...differs(name, pick(before, [...dimensions, ...measures]), pick(after.rows, [...dimensions, ...measures])),
+      ...differs(`total: ${name}`, pick([beforeTotal], measures), pick([after.totals], measures)),
+      ...differs(`conferência: ${name}`, measures.includes('faturamento_liquido') ? '[0]' : '[]', JSON.stringify(checked)),
+    ];
+  }
+
+  it('o gabarito conhece todos os campos, medidas e filtros que o conjunto oferece', () => {
+    expect(VENDAS_ITENS_DATASET.dimensions.map((item) => item.key).sort()).toEqual([...DIMENSIONS].sort());
+    expect(VENDAS_ITENS_DATASET.measures.map((item) => item.key).sort()).toEqual([...MEASURES].sort());
+    expect(VENDAS_ITENS_DATASET.filters.map((item) => item.key).sort()).toEqual([...FILTERS].sort());
+    expect([ALL_GROUPINGS.length, ALL_MEASURES.length]).toEqual([50, 7]);
+  });
+
+  it('todo agrupamento (50) × todo conjunto de medidas (7) × todo recorte de acesso (8), sem filtro', async () => {
+    const [company] = companies as [EstoqueScope];
+    const viewers = viewersOf(company);
+    const seen = new Map(viewers.map((viewer) => [viewer.name, new Set<string>()]));
+    let compared = 0;
+    const tasks = viewers.flatMap((viewer) => ALL_GROUPINGS.map((dimensions) => async () => {
+      const [filter] = userFiltersOf(company, viewer) as [UserFilter];
+      const before = await legacy(company, viewer, YEAR, { dimensions, measures: MEASURES });
+      const [total] = await legacy(company, viewer, YEAR, { dimensions: [], measures: MEASURES });
+      seen.get(viewer.name)!.add(pick(before, [...dimensions, ...MEASURES]));
+      const found: string[] = [];
+      for (const measures of ALL_MEASURES) {
+        found.push(...await check(company, viewer, filter, dimensions, measures, before, total!));
+        compared += 1;
+      }
+      return found;
+    }));
+    expect((await differencesOf(tasks)).slice(0, 5)).toEqual([]);
+    expect(compared).toBe(2_800);
+    // Cada agrupamento dá um resultado próprio, e cada recorte também (o dono e quem tem todas as unidades veem o mesmo).
+    for (const [name, results] of seen) expect(results.size, name).toBe(50);
+    expect(new Set([...seen.values()].flatMap((results) => [...results])).size).toBe(7 * 50);
+  }, 600_000);
+
+  it('todo agrupamento (50) × todo filtro (8) × todo recorte de acesso (8), com as medidas em rodízio', async () => {
+    const [company] = companies as [EstoqueScope];
+    const covered = new Set<string>();
+    let compared = 0;
+    const tasks = viewersOf(company).flatMap((viewer, who) => userFiltersOf(company, viewer).slice(1).map((filter, which) => async () => {
+      const [total] = await legacy(company, viewer, YEAR, { dimensions: [], measures: MEASURES, filters: filter.legacy });
+      const found: string[] = [];
+      for (const [group, dimensions] of ALL_GROUPINGS.entries()) {
+        // Rodízio: qualquer trio de agrupamento, filtro, acesso e medidas aparece ao menos uma vez.
+        const measures = ALL_MEASURES[(group + which + who) % ALL_MEASURES.length]!;
+        const before = await legacy(company, viewer, YEAR, { dimensions, measures: MEASURES, filters: filter.legacy });
+        found.push(...await check(company, viewer, filter, dimensions, measures, before, total!));
+        covered.add(`${group}|${which}|${measures.join()}`);
+        compared += 1;
+      }
+      return found;
+    }));
+    expect((await differencesOf(tasks)).slice(0, 5)).toEqual([]);
+    expect(compared).toBe(3_200);
+    expect(covered.size).toBe(50 * 8 * 7);
+  }, 600_000);
+
+  it('os filtros da matriz dão totais diferentes entre si, para cada recorte de acesso', async () => {
+    const [company] = companies as [EstoqueScope];
+    for (const viewer of viewersOf(company)) {
+      const totals = new Set<string>();
+      for (const filter of userFiltersOf(company, viewer)) totals.add(JSON.stringify(await legacy(company, viewer, YEAR, { dimensions: [], measures: MEASURES, filters: filter.legacy })));
+      // Sem o caixa, "canal = Vendas" é tudo o que a pessoa vê.
+      expect(totals.size, viewer.name).toBe(viewer.pos ? 9 : 8);
+    }
+  }, 60_000);
+
+  it('comparação com o período anterior e com o ano anterior: todo filtro × todo acesso × todo conjunto de medidas', async () => {
+    const [company] = companies as [EstoqueScope];
+    // Os períodos de comparação estão escritos aqui, não calculados pelo produto.
+    const cases = [
+      { mode: 'periodo_anterior', period: { from: '2027-01-01', to: '2027-01-31' }, before: { from: '2026-12-01', to: '2026-12-31' } },
+      { mode: 'periodo_anterior', period: { from: '2026-06-15', to: '2026-06-28' }, before: { from: '2026-06-01', to: '2026-06-14' } },
+      { mode: 'ano_anterior', period: { from: '2026-12-01', to: '2026-12-31' }, before: { from: '2025-12-01', to: '2025-12-31' } },
+    ] as const;
+    let compared = 0;
+    let withBoth = 0;
+    const tasks = cases.flatMap((item) => viewersOf(company).flatMap((viewer) => userFiltersOf(company, viewer).map((filter, which) => async () => {
+      const [now] = await legacy(company, viewer, item.period, { dimensions: [], measures: MEASURES, filters: filter.legacy });
+      const [previous] = await legacy(company, viewer, item.before, { dimensions: [], measures: MEASURES, filters: filter.legacy });
+      if (now!.vendas_quantidade !== '0' && previous!.vendas_quantidade !== '0' && now!.faturamento_liquido !== previous!.faturamento_liquido) withBoth += 1;
+      const found: string[] = [];
+      for (const [index, measures] of ALL_MEASURES.entries()) {
+        const dimensions = ALL_GROUPINGS[(index + which) % (DIMENSIONS.length + 1)]!;
+        const after = await current(company, viewer, item.period, { dimensions, measures }, filter.current, { comparison: item.mode });
+        const expected = measures.map((key) => [key, Number(now![key]), Number(previous![key]), Number(now![key]) - Number(previous![key])]);
+        const received = measures.map((key) => { const line = after.totalsComparison?.[key]; return [key, line?.currentCents, line?.previousCents, line?.deltaCents]; });
+        const name = `${item.mode} ${item.period.from} | ${viewer.name} | ${filter.name} | ${dimensions.join('+') || 'total'}`;
+        found.push(...differs(name, JSON.stringify([item.before, expected]), JSON.stringify([after.comparison.period, received])));
+        compared += 1;
+      }
+      return found;
+    })));
+    expect((await differencesOf(tasks)).slice(0, 5)).toEqual([]);
+    expect(compared).toBe(3 * 8 * 9 * 7);
+    expect(withBoth).toBe(3 * 8 * 9);
+  }, 600_000);
+
+  it('exportação: todo agrupamento × todo filtro, com acesso e medidas em rodízio; primeira página e resto numa leitura', async () => {
+    const [company] = companies as [EstoqueScope];
+    const viewers = viewersOf(company);
+    const combinations = new Set<string>();
+    let withRest = 0;
+    const tasks = ALL_GROUPINGS.flatMap((dimensions, group) => Array.from({ length: 9 }, (_, which) => async () => {
+      const viewer = viewers[(group + which) % viewers.length]!;
+      const filter = userFiltersOf(company, viewer)[which]!;
+      const measures = ALL_MEASURES[(group + 2 * which) % ALL_MEASURES.length]!;
+      const before = await legacy(company, viewer, YEAR, { dimensions, measures: MEASURES, filters: filter.legacy });
+      const [total] = await legacy(company, viewer, YEAR, { dimensions: [], measures: MEASURES, filters: filter.legacy });
+      const after = await current(company, viewer, YEAR, { dimensions, measures }, filter.current, { forExport: true });
+      const name = `exportação | ${viewer.name} | ${filter.name} | ${dimensions.join('+') || 'total'} | ${measures.join('+')}`;
+      combinations.add(name);
+      if (before.length > EXPORT_PAGE) withRest += 1;
+      return [
+        ...(before.length === 0 ? [`${name}: sem linhas, não prova nada`] : []),
+        ...differs(name, pick(before, [...dimensions, ...measures]), pick(after.rows, [...dimensions, ...measures])),
+        ...differs(`total: ${name}`, pick([total!], measures), pick([after.totals], measures)),
+        ...differs(`conferência: ${name}`, measures.includes('faturamento_liquido') ? '[0]' : '[]', JSON.stringify(after.reconciliation.map((line) => line.differenceCents))),
+      ];
+    }));
+    expect((await differencesOf(tasks)).slice(0, 5)).toEqual([]);
+    expect(combinations.size).toBe(450);
+    expect(withRest).toBeGreaterThan(200);
+  }, 600_000);
+
+  it('ordenar por dia e por mês, nos dois sentidos, em todo agrupamento que tem data, com mais de uma página', async () => {
+    const [company] = companies as [EstoqueScope];
+    const [owner] = viewersOf(company) as [Viewer];
+    const long = { from: '2025-12-01', to: '2027-01-31' };
+    let compared = 0;
+    let pages = 0;
+    for (const dimensions of ALL_GROUPINGS) for (const key of dimensions.filter((item) => item === 'dia' || item === 'mes')) for (const direction of ['asc', 'desc'] as const) {
+      // Por mês cabe atravessar o ano dos dois lados (12/2025 e 01/2027); por dia o limite é de 366 dias.
+      const period = dimensions.includes('dia') ? YEAR : long;
+      for (const sort of [[{ key, direction }], [{ key, direction }, { key: 'faturamento_liquido', direction: 'desc' as const }]]) {
+        const name = `${dimensions.join('+')} por ${sort.map((item) => `${item.key} ${item.direction}`).join(', ')}`;
+        const before = await legacy(company, owner, period, { dimensions, measures: MEASURES, sort });
+        const after = await current(company, owner, period, { dimensions, measures: MEASURES, sort });
+        expect(asText(after.rows), name).toEqual(before);
+        // Sem depender do gabarito: a coluna sai na ordem do calendário.
+        const dates = after.rows.map((row) => String(row[key]));
+        const calendar = [...dates].sort();
+        expect(dates, name).toEqual(direction === 'asc' ? calendar : calendar.reverse());
+        expect(new Set(dates).size, name).toBeGreaterThan(2);
+        if (after.rows.length > 500) pages += 1;
+        compared += 1;
+      }
+    }
+    expect(compared).toBe(104);
+    expect(pages).toBeGreaterThan(0);
+
+    const june = { from: '2026-06-01', to: '2026-06-30' };
+    const days = async (direction: 'asc' | 'desc') => (await current(company, owner, june, { dimensions: ['dia'], measures: ['faturamento_liquido'], sort: [{ key: 'dia', direction }] })).rows
+      .map((row) => row.dia).filter((day) => ['2026-06-01', '2026-06-02', '2026-06-10'].includes(String(day)));
+    expect(await days('desc')).toEqual(['2026-06-10', '2026-06-02', '2026-06-01']);
+    expect(await days('asc')).toEqual(['2026-06-01', '2026-06-02', '2026-06-10']);
+    const months = async (direction: 'asc' | 'desc') => (await current(company, owner, long, { dimensions: ['mes'], measures: ['faturamento_liquido'], sort: [{ key: 'mes', direction }] })).rows.map((row) => row.mes);
+    expect(await months('desc')).toEqual(['2027-01', '2026-12', '2026-06', '2026-02', '2025-12']);
+    expect(await months('asc')).toEqual(['2025-12', '2026-02', '2026-06', '2026-12', '2027-01']);
+  }, 240_000);
+
+  it('"só os seus" em um canal só: cada canal segue a própria permissão, e o outro fica inteiro', async () => {
+    const [company] = companies as [EstoqueScope];
+    const byName = (name: string): Viewer => viewersOf(company).find((viewer) => viewer.name === name)!;
+    const channels = async (viewer: Viewer) => {
+      const { rows } = await current(company, viewer, YEAR, { dimensions: ['canal'], measures: MEASURES });
+      expect(rows.map((row) => row.canal), viewer.name).toEqual(['pdv', 'vendas']);
+      return { pdv: rows[0]!, vendas: rows[1]! };
+    };
+    const all = await channels(byName('todas as unidades'));
+    const own = await channels(byName('só os da Ana'));
+    expect(Number(own.vendas.faturamento_liquido)).toBeLessThan(Number(all.vendas.faturamento_liquido));
+    expect(Number(own.pdv.faturamento_liquido)).toBeLessThan(Number(all.pdv.faturamento_liquido));
+    expect(await channels(byName('Ana: só os dela em Vendas, caixa livre'))).toEqual({ vendas: own.vendas, pdv: all.pdv });
+    expect(await channels(byName('Ana: Vendas livre, só os dela no caixa'))).toEqual({ vendas: all.vendas, pdv: own.pdv });
+
+    // Contagem direta nas tabelas, sem o construtor nem o gabarito: de quem são as vendas que a Ana vê em cada canal.
+    await admin.query('BEGIN');
+    try {
+      await adminCompanyScope(admin, company, true);
+      await admin.query("SELECT set_config('dz23.business_unit_ids', $1, true)", [known.get(company.companyId)!.units.join(',')]);
+      const { rows: [direct] } = await admin.query<{ vendas: string; pdv: string }>(`SELECT
+        (SELECT count(*) FROM public.sales_documents AS d WHERE d.tenant_id = $1 AND d.company_id = $2 AND d.kind = 'venda' AND d.status = 'confirmada' AND d.deleted_at IS NULL AND d.origin <> 'pdv'
+            AND d.issue_date BETWEEN $3 AND $4 AND d.owner_id = 'u-ana')::text AS vendas,
+        (SELECT count(*) FROM public.pos_sales AS p JOIN public.pos_cash_registers AS r ON r.tenant_id = p.tenant_id AND r.company_id = p.company_id AND r.id = p.register_id
+          WHERE p.tenant_id = $1 AND p.company_id = $2 AND p.status = 'concluida' AND p.deleted_at IS NULL AND p.business_date BETWEEN $3 AND $4 AND r.created_by = 'u-ana')::text AS pdv`,
+      [company.tenantId, company.companyId, YEAR.from, YEAR.to]);
+      expect([String(own.vendas.vendas_quantidade), String(own.pdv.vendas_quantidade)]).toEqual([direct!.vendas, direct!.pdv]);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  }, 60_000);});

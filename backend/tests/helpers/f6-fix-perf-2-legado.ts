@@ -4,9 +4,10 @@ import type { SQL } from 'drizzle-orm';
 import type { DatabaseTransaction } from '../../api/src/database/connection/client.js';
 
 /*
- * F6 FIX-PERF-2: as consultas do conjunto `vendas_itens` e do financeiro dos indicadores como eram em 7a4a88734, copiadas sem mudar nada.
+ * F6 FIX-PERF-2: as consultas do conjunto `vendas_itens` e do financeiro dos indicadores com a MESMA LÓGICA de 7a4a88734, adaptadas para o teste.
  * Servem só de gabarito para o teste de equivalência e NÃO chamam o código do produto: os pedaços que vinham de funções (base sem espelhos,
- * meio-par em milésimos, recorte de unidade) estão escritos aqui, para uma mudança neles aparecer como diferença. O produto não usa este arquivo.
+ * meio-par em milésimos, recorte de unidade) estão escritos aqui, para uma mudança neles aparecer como diferença. Não é
+ * cópia literal: essas funções estão por extenso, não há paginação e o escopo de quem vê chega pronto. O produto não usa este arquivo.
  */
 
 export interface LegacyItemsScope {

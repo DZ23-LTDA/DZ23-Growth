@@ -54,7 +54,7 @@ const ESTOQUE_SEM_CUSTO = access([view('reports'), view('inventory'), view('sale
 
 const inScenario = (period: Period) => period.from === '2026-12-01';
 
-type Calls = Record<'sales' | 'cmv' | 'contracts' | 'turnover' | 'receivables' | 'settlements' | 'units', number>;
+type Calls = Record<'sales' | 'cmv' | 'contracts' | 'turnover' | 'receivables' | 'settlements' | 'bothSettlements' | 'units', number>;
 
 function scenario(overrides: Partial<{
   faturamentoCents: number; devolucoesCents: number; vendas: number; ticketMedioCents: number | null; cmvCents: number; salesPartial: boolean; salesRestricted: string[];
@@ -62,7 +62,7 @@ function scenario(overrides: Partial<{
   dueCents: number; overdueOpenCents: number; receivable: Array<{ days: number; valueCents: number }>; payable: Array<{ days: number; valueCents: number }>;
   advanceCents: number;
 }> = {}): { sources: KpiSources; calls: Calls; queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> } {
-  const calls: Calls = { sales: 0, cmv: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, units: 0 };
+  const calls: Calls = { sales: 0, cmv: 0, contracts: 0, turnover: 0, receivables: 0, settlements: 0, bothSettlements: 0, units: 0 };
   const queries: Array<KpisReceivablesQuery | KpisSettlementsQuery> = [];
   const o = {
     faturamentoCents: 62000, devolucoesCents: 0, vendas: 2, ticketMedioCents: 31000 as number | null, cmvCents: 3300, salesPartial: false, salesRestricted: [] as string[], units: [] as string[],
@@ -113,6 +113,21 @@ function scenario(overrides: Partial<{
     finance,
   };
   return { sources, calls, queries };
+}
+
+/** O mesmo cenário com a leitura conjunta das baixas (FIX-PERF-2), como o leitor de verdade; ela conta à parte da leitura de uma direção. */
+function jointScenario() {
+  const base = scenario({ advanceCents: 5000 });
+  const { settlements } = scenario({ advanceCents: 5000 }).sources.finance;
+  const joint: KpisReader = {
+    ...base.sources.finance,
+    async bothSettlements(tx, query) {
+      base.calls.bothSettlements += 1;
+      return { receber: await settlements(tx, { ...query, direction: 'receber' }), pagar: await settlements(tx, { ...query, direction: 'pagar' }) };
+    },
+  };
+  const directions = () => base.queries.flatMap((query) => ('direction' in query ? [query.direction] : []));
+  return { ...base, sources: { ...base.sources, finance: joint }, directions };
 }
 
 type Viewer = { access?: EffectiveAccess; units?: string[]; actorId?: string };
@@ -287,6 +302,63 @@ describe('F6-C6: indicadores (KPIs) com fórmula fechada', () => {
     expect(result.restricted).toEqual(expect.arrayContaining(['inadimplencia_bp', 'pmr_dias', 'pmp_dias']));
     expect(calls.receivables + calls.settlements).toBe(0);
     expect(result.partial).toBe(true);
+  });
+
+  describe('leitura conjunta de PMR e PMP: só para quem vê as duas direções inteiras', () => {
+    const checkedLabels = (lines: ReadonlyArray<{ label: string }>) => lines.map((line) => line.label.split(' do período')[0]);
+
+    it('quem vê as duas: uma leitura conjunta, nenhuma separada, e o mesmo resultado das leituras separadas', async () => {
+      const { sources, calls, directions } = jointScenario();
+      const result = await execute(sources, {}, { access: FINANCEIRO });
+      expect(result.totals).toMatchObject({ pmr_dias: 31, pmp_dias: 30 });
+      expect([calls.bothSettlements, calls.settlements, directions()]).toEqual([1, 0, []]);
+      const apart = await execute(scenario({ advanceCents: 5000 }).sources, {}, { access: FINANCEIRO });
+      expect(result).toEqual(apart);
+    });
+
+    it('só contas a receber: PMR aparece, PMP negado, e nada de contas a pagar é lido', async () => {
+      const { sources, calls, directions } = jointScenario();
+      const result = await execute(sources, {}, { access: access([view('reports'), view('finance_receivables')]) });
+      expect(result.totals).toMatchObject({ pmr_dias: 31, inadimplencia_bp: 1500, pmp_dias: null });
+      expect(rowOf(result.rows, 'pmp_dias')).toMatchObject({ valorDias: null, situacao: 'sem_acesso', fontesSemAcesso: ['finance_payables'] });
+      expect(result.restricted).toEqual(expect.arrayContaining(['pmp_dias', 'finance_payables']));
+      expect(result.restricted).not.toContain('pmr_dias');
+      expect([calls.bothSettlements, directions()]).toEqual([0, ['receber']]);
+      expect(checkedLabels(result.reconciliation)).toEqual(['Baixas a receber']);
+      expect(result.limitations.join(' ')).not.toMatch(/baixa\(s\) a pagar/u);
+    });
+
+    it('só contas a pagar: PMP aparece, PMR e inadimplência negados, e nada de contas a receber é lido', async () => {
+      const { sources, calls, directions } = jointScenario();
+      const result = await execute(sources, {}, { access: access([view('reports'), view('finance_payables')]) });
+      expect(result.totals).toMatchObject({ pmr_dias: null, inadimplencia_bp: null, pmp_dias: 30 });
+      expect(rowOf(result.rows, 'pmr_dias')).toMatchObject({ valorDias: null, situacao: 'sem_acesso', fontesSemAcesso: ['finance_receivables'] });
+      expect(result.restricted).toEqual(expect.arrayContaining(['pmr_dias', 'inadimplencia_bp', 'finance_receivables']));
+      expect(result.restricted).not.toContain('pmp_dias');
+      expect([calls.bothSettlements, calls.receivables, directions()]).toEqual([0, 0, ['pagar']]);
+      expect(checkedLabels(result.reconciliation)).toEqual(['Baixas a pagar']);
+      expect(result.limitations.join(' ')).not.toMatch(/baixa\(s\) a receber/u);
+    });
+
+    it('"só os seus" em uma das direções: ela sai parcial e sem leitura; a outra é lida sozinha', async () => {
+      for (const [mine, free, hidden, shown, direction] of [['finance_payables', 'finance_receivables', 'pmp_dias', 'pmr_dias', 'receber'], ['finance_receivables', 'finance_payables', 'pmr_dias', 'pmp_dias', 'pagar']] as const) {
+        const { sources, calls, directions } = jointScenario();
+        const result = await execute(sources, {}, { access: access([view('reports'), view(free), view(mine, true)]) });
+        expect(rowOf(result.rows, hidden)).toMatchObject({ valorDias: null, situacao: 'parcial_pelo_acesso' });
+        expect(rowOf(result.rows, shown).situacao).toBe('calculado');
+        expect([calls.bothSettlements, directions()]).toEqual([0, [direction]]);
+      }
+    });
+
+    it('restrito a centro de custo ou a conta bancária: nenhuma leitura de baixas, conjunta ou separada', async () => {
+      const grants = [view('reports'), view('finance_receivables'), view('finance_payables')];
+      for (const scopes of [{ bankAccountIds: 'all', costCenterIds: ['cc1'] }, { bankAccountIds: ['b1'], costCenterIds: 'all' }] satisfies Array<EffectiveAccess['scopes']>) {
+        const { sources, calls } = jointScenario();
+        const result = await execute(sources, {}, { access: access(grants, scopes) });
+        expect(result.totals).toMatchObject({ pmr_dias: null, pmp_dias: null, inadimplencia_bp: null });
+        expect([calls.bothSettlements, calls.settlements, calls.receivables]).toEqual([0, 0, 0]);
+      }
+    });
   });
 
   it('giro indisponível na F5-B7 (contagem cega, razão sem fechar): null com situação indisponível', async () => {
