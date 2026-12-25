@@ -31,6 +31,9 @@ const upFix = readFileSync(new URL('20270101001810_f7_despacho_seguranca.sql', s
 const downFix = readFileSync(new URL('down/20270101001810_f7_despacho_seguranca.sql', scripts), 'utf8');
 const upTrail = readFileSync(new URL('20270101001820_f7_origem_trilhas.sql', scripts), 'utf8');
 const downTrail = readFileSync(new URL('down/20270101001820_f7_origem_trilhas.sql', scripts), 'utf8');
+/** A F7-K4 aponta para as conexões: na volta, sai antes; na ida, entra depois. */
+const upActions = readFileSync(new URL('20270101001210_f7_acoes_conexao.sql', scripts), 'utf8');
+const downActions = readFileSync(new URL('down/20270101001210_f7_acoes_conexao.sql', scripts), 'utf8');
 const TRAILS = ['audit_trail', 'inbox_audit_events', 'fiscal_audit_events', 'oauth_audit_events'];
 const TABLES = ['connection_daily_usage', 'connection_permissions', 'connection_company_settings'];
 const API = 'https://api.sintetico.exemplo/api/v1';
@@ -242,7 +245,8 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
 
   it('SEG2-1: o estado gravado da operação responde pelo que houve, e a empresa B não o vê', async () => {
     const id = await grant();
-    const stateOf = (operationId: string, scope = A) => databases[1].withTenantScope(scope, (tx) => readOperationState(tx, { ...scope, operationId }));
+    const neighbour = await grant();
+    const stateOf = (operationId: string, scope = A, connectionId = id) => databases[1].withTenantScope(scope, (tx) => readOperationState(tx, { ...scope, connectionId, operationId }));
     const states: Record<string, unknown> = {};
     for (const outcome of ['concluida', 'falhou', 'incerta'] as const) {
       const request = input(id, 100);
@@ -252,6 +256,8 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
       expect(await stateOf(request.operationId, B)).toBeNull();
       await settle(request.operationId, outcome);
       states[outcome] = await stateOf(request.operationId);
+      // F7-K4: outra conexão da mesma empresa não fez nada com este número.
+      expect(await stateOf(request.operationId, A, neighbour)).toBeNull();
     }
     expect(states).toEqual({ concluida: 'aconteceu', falhou: 'nao_aconteceu', incerta: 'incerto' });
     // Aberta há mais de 10 minutos: quem ia dizer caiu, ninguém sabe.
@@ -315,6 +321,22 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
     }
     expect(await spent()).toBe(100_000);
     expect(await codeOf(databases[0].withTenantScope(A, (tx) => tx.execute(sql`UPDATE public.connection_daily_usage SET request_hash = ${other} WHERE operation_id = ${request.operationId}::uuid`)))).toBe('42501');
+  });
+
+  it('F7-K4: com o mesmo pedido, o registro que mudou não esconde o resultado: terminada diz que terminou, em curso diz que está em curso', async () => {
+    const id = await grant();
+    const request = input(id, 100_000, { requestHash: 'c'.repeat(64) });
+    const changed = [{ ...request, amountCents: 90_000 }, { ...request, items: 3 }];
+    await reserve(request);
+    for (const again of changed) expect(await codeOf(reserve(again))).toBe('CONNECTION_USAGE_RUNNING');
+    // Não se sabe o que houve, e o valor novo não foi reservado: não roda.
+    await settle(request.operationId, 'incerta');
+    for (const again of changed) expect(await codeOf(reserve(again))).toBe('CONNECTION_USAGE_CONFLICT');
+    const undone = { ...request, operationId: randomUUID() };
+    await reserve(undone);
+    await settle(undone.operationId, 'falhou');
+    expect(await codeOf(reserve({ ...undone, amountCents: 90_000 }))).toBe('CONNECTION_USAGE_CLOSED');
+    expect(await spent()).toBe(100_000);
   });
 
   it('o dia vira à meia-noite da empresa (Manaus, 04:00 UTC), e a devolução volta para o dia da reserva', async () => {
@@ -546,9 +568,11 @@ describeWithDatabase('F7-K2: o que cada conexão pode, no Postgres real', () => 
       await clearTrails();
       await admin.query(downTrail);
       await admin.query(downFix);
+      await admin.query(downActions);
       await admin.query(downSql);
       expect((await admin.query("SELECT to_regclass('public.connection_permissions') AS t, to_regproc('dz23_private.connection_daily_usage_guard') AS f")).rows).toEqual([{ t: null, f: null }]);
       await admin.query(upSql);
+      await admin.query(upActions);
       await admin.query(upFix);
       await admin.query(upTrail);
       expect(await shape()).toEqual(before);

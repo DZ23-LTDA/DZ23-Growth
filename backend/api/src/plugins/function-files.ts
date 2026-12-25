@@ -44,7 +44,7 @@ const schema = {
   tags: ['webhooks'], summary: 'Arquivo entregue a uma IA conectada (público, link cifrado de poucos minutos)',
   description: 'Confere o link e, a cada pedido, a conexão e a pessoa que a autorizou. Conexão pausada ou desligada: o link para de valer na hora. Qualquer falha é o mesmo 404. 30/min por IP.',
   querystring: { type: 'object', properties: { t: { type: 'string' } } },
-  response: { 200: { description: 'O arquivo', type: 'string', format: 'binary' }, 404: notFound },
+  response: { 200: { description: 'O arquivo, no tipo dele', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } }, 404: notFound },
 } as const;
 
 /** B2: a mesma decisão que o inventário registra para a rota da função. Rota de "uma destas permissões" lista mais de uma: basta uma. */

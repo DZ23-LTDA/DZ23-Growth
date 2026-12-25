@@ -410,12 +410,15 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
     const refusals: [string, () => Promise<unknown>, string][] = [
       ['outro conteúdo', () => dispatch('beto', ACTION.key, { body: { ...body, name: 'Outro SINTETICO' } }, more()), 'FUNCTION_KEY_REUSED'],
       ['campo que não existe', () => dispatch('beto', ACTION.key, { body: { ...body, outro: 1 } }, more()), 'FUNCTION_INPUT_INVALID'],
-      ['chave de outra conexão', () => dispatch('ana', ACTION.key, { body }, more()), 'FUNCTION_KEY_REUSED'],
       ['sem vaga', () => via({ maxPerConnection: 0 }), 'FUNCTION_BUSY'],
       ['cancelada', () => dispatch('beto', ACTION.key, { body }, more({ signal: AbortSignal.abort() })), 'FUNCTION_CANCELED'],
       ['pausada', async () => { await pause(admin, connections.beto!, true); try { return await dispatch('beto', ACTION.key, { body }, more()); } finally { await pause(admin, connections.beto!, false); } }, 'FUNCTION_CONNECTION_REFUSED'],
     ];
     for (const [what, attempt, code] of refusals) expect(await failure(attempt()), what).toMatchObject({ code, outcome: 'aconteceu' });
+    // F7-K4: a resposta é sobre a operação de QUEM pergunta. O número é da conexão do Beto; a da Ana não fez nada com ele, e dizer "aconteceu" a
+    // faria acreditar numa ação que não existe. A recusa continua, e a do Beto continua dizendo que aconteceu.
+    expect(await failure(dispatch('ana', ACTION.key, { body }, more()))).toMatchObject({ code: 'FUNCTION_KEY_REUSED', outcome: 'nao_aconteceu' });
+    expect(await companyRows(admin, A, 'SELECT connection_id::text AS c, status FROM public.connection_daily_usage WHERE operation_id = $1', operation)).toEqual([{ c: connections.beto, status: 'concluida' }]);
     // Mesmo pedido, com o registro relido valendo outra coisa: é repetição.
     expect(await dispatch('beto', ACTION.key, { body }, more({ before: { cents: 999 } }))).toMatchObject({ outcome: 'aconteceu' });
     // 4xx na repetição: a pessoa foi bloqueada depois.
@@ -668,7 +671,9 @@ describeWithDatabase('F7-K3: o despacho responde igual à tela, com o app inteir
       return { ...(Object.keys(params).length > 0 ? { params } : {}), ...(query ? { query } : {}), ...(body ? { body } : {}) };
     };
 
-    const tables = (await admin.query<{ name: string }>("SELECT c.relname AS name FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'company_id' AND NOT a.attisdropped WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' ORDER BY 1")).rows.map((row) => row.name);
+    const tables = (await admin.query<{ name: string }>("SELECT c.relname AS name FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'company_id' AND NOT a.attisdropped WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' ORDER BY 1")).rows.map((row) => row.name)
+      // F7-K4 (T9): o DESPACHO conta quantas linhas a conexão leu, depois da consulta. É a única tabela que cresce; todas as outras seguem conferidas.
+      .filter((name) => name !== 'connection_reads');
     const countsOf = async (scope: EstoqueScope) => companyRows(admin, scope, tables.map((name) => `SELECT '${name}' AS name, count(*)::int AS n FROM public.${name} WHERE company_id::text = '${scope.companyId}'`).join(' UNION ALL '));
 
     const outcome: Record<string, Record<string, string>> = {};

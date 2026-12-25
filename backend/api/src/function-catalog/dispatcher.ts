@@ -11,7 +11,7 @@
  * Resultado da ação: 2xx/3xx = concluída; 4xx = a tela recusou, nada aconteceu, o limite volta; 5xx, queda, cancelamento ou tempo esgotado =
  * incerta: o limite fica gasto e ninguém repete sozinho.
  *
- * `outcome` responde pela OPERAÇÃO, e não por esta chamada (SEG2-1): é lido do que está gravado para o número dela, depois de tudo. Uma repetição
+ * `outcome` responde pela OPERAÇÃO desta conexão, e não por esta chamada (SEG2-1): é lido do que está gravado para o número dela, depois de tudo. Uma repetição
  * recusada (conteúdo diferente, conexão pausada, sem vaga, 4xx) continua dizendo `aconteceu` se a primeira vez aconteceu.
  *
  * Consulta não grava (SEG2-2): o banco fica somente leitura enquanto ela roda. Arquivo sai por link do DZ23, que confere a conexão a cada
@@ -29,6 +29,7 @@ import { runReadOnly } from '../database/read-only.js';
 import { recordDownloads } from '../storage/signed-url/download-recorder.js';
 import { AUDITED_READS } from './audited-reads.js';
 import { withDispatchTicket } from './dispatch-context.js';
+import { foreignSource, recordRead, rowsIn } from './external-text-guard.js';
 import { fieldIsList, fieldNamesOf, isRecord, toContractSchema } from './json-schema.js';
 import { KEYED_ROUTES } from './keyed-routes.js';
 import { withPrivateLinks } from './private-links.js';
@@ -121,6 +122,8 @@ export interface DispatchUsagePort {
   settle(connection: ConnectionRef, operationId: string, outcome: UsageOutcome, items?: number): Promise<void>;
   /** O que está gravado para a operação; `null` = nunca foi reservada. */
   state(connection: ConnectionRef, operationId: string): Promise<OperationState | null>;
+  /** Consulta: conta as linhas e marca o texto de fora ANTES de a resposta sair (F7-K4, T7 e T9). `false` = passou do teto do dia. */
+  read?(connection: ConnectionRef, read: { rows: number; source: string | null }): Promise<boolean>;
 }
 
 export interface DispatchFile { tenantId: string; companyId: string; name: string; type: string; body: Buffer }
@@ -200,7 +203,7 @@ const SHORT_LINK = 'Os links de arquivo desta resposta valem no máximo 5 minuto
 const invalid = (detail: string): DispatchError => new DispatchError('FUNCTION_INPUT_INVALID', { message: `${FAILURES.FUNCTION_INPUT_INVALID[1]} ${detail}` });
 
 interface Answer { status: number; headers: Record<string, unknown>; body: Buffer; /** Consulta: o que ela tentou gravar. */ blocked?: readonly string[] }
-interface ScreenCall { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; url: string; headers: Record<string, string>; payload?: string }
+export interface ScreenCall { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; url: string; headers: Record<string, string>; payload?: string }
 
 export function createFunctionDispatcher(app: FastifyInstance, options: FunctionDispatcherOptions): FunctionDispatcher {
   const { inventory = ROUTE_ACCESS_INVENTORY, keyedRoutes = KEYED_ROUTES, maxPerConnection = 10, maxPerCompany = 40, maxHoldMs = 5 * 60_000, timeoutMs = 30_000, maxRows = 100, maxBytes = 256 * 1024 } = options;
@@ -295,7 +298,7 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     if (isRead(card) || !companyId || !UUID.test(idempotencyKey)) return attempt(request);
 
     const connection: ConnectionRef = { tenantId, companyId, connectionId: principal.grantId, tokenScopes: principal.scopes };
-    const place = `${tenantId}:${companyId}:${idempotencyKey.toLowerCase()}`;
+    const place = `${tenantId}:${companyId}:${principal.grantId}:${idempotencyKey.toLowerCase()}`;
     acting.set(place, (acting.get(place) ?? 0) + 1);
     try {
       const result = await attempt(request);
@@ -343,8 +346,7 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
   const perform = async ({ principal, card, input, idempotencyKey, signal, before, items }: DispatchRequest, connection: ConnectionRef, track: (work: Promise<Answer>) => Promise<Answer>): Promise<DispatchResult> => {
     const read = isRead(card);
     if (!read && !UUID.test(idempotencyKey ?? '')) throw new DispatchError('FUNCTION_KEY_REQUIRED');
-    const call = screenCall(card, input, read ? undefined : idempotencyKey);
-    if (!read && card.countItems === 'um' && hasLongList(input, -1)) throw invalid('Esta função mexe em um registro por vez: não envie lista.');
+    const call = read ? screenCall(card, input, undefined) : actionCall(card, input, idempotencyKey!);
     const gate = allowed(connection, card).then((answer) => { assertAllowed(answer); return answer.status === 'ok' ? answer.connectionName : undefined; });
     // Quem espera por ela é a rota ou a linha seguinte; se o pedido for cancelado antes, a recusa não fica solta.
     gate.catch(() => undefined);
@@ -358,7 +360,9 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
       }
       // Pausada enquanto a consulta rodava: o que ela leu não sai.
       assertAllowed(await allowed(connection, card));
-      return present(answer, card, connection);
+      const result = await present(answer, card, connection);
+      if (answer.status < 400) await countRead(connection, card, input, answer, result);
+      return result;
     }
 
     await gate;
@@ -387,6 +391,23 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     const result = await present(answer, card, connection);
     if (touched <= planned) return result;
     return { ...result, notice: [`A ação mexeu em ${touched} itens, e o previsto era ${planned}. O limite do dia contou ${touched}.`, result.notice].filter(Boolean).join(' ') };
+  };
+
+  /** Sem conseguir registrar, a resposta não sai: a trava do texto de fora não pode depender de sorte. */
+  const countRead = async (connection: ConnectionRef, card: FunctionCard, input: unknown, answer: Answer, result: DispatchResult): Promise<void> => {
+    if (!usage.read) return;
+    const file = isRecord(result.data) && isRecord(result.data.arquivo) && result.data.arquivo.tamanho === answer.body.length;
+    // Planilha em texto conta por linha; arquivo que não dá para contar (PDF, Excel), uma linha por KB.
+    const text = /^text\//iu.test(String(answer.headers['content-type'] ?? ''));
+    const rows = file ? Math.max(1, text ? answer.body.toString('latin1').split('\n').length - 1 : Math.ceil(answer.body.length / 1024)) : rowsIn(result.data);
+    let inside: boolean;
+    try {
+      inside = await usage.read(connection, { rows, source: foreignSource(card, input) });
+    } catch (cause) {
+      app.log.error({ event: 'function_dispatch_read_not_counted', functionKey: card.key, connectionId: connection.connectionId, err: cause }, 'a leitura da conexão não foi registrada; a resposta não saiu');
+      throw new DispatchError('FUNCTION_ACCESS_UNAVAILABLE', { cause });
+    }
+    if (!inside) throw new DispatchError('FUNCTION_CONNECTION_REFUSED', { message: 'Esta conexão já leu o máximo de linhas de hoje. Use a tela do DZ23 ou espere até amanhã.', reason: 'leituras_do_dia' });
   };
 
   const reserve = async (request: ReservationInput): Promise<boolean> => {
@@ -423,7 +444,7 @@ function storagePlace(app: FastifyInstance): PrivateLinkContext['storage'] {
 }
 
 /** O pedido da tela, só com o que a ficha declara. O método e o molde vêm da ficha; a IA só preenche valores. */
-function screenCall(card: FunctionCard, input: unknown, operationId: string | undefined): ScreenCall {
+export function screenCall(card: FunctionCard, input: unknown, operationId: string | undefined): ScreenCall {
   const [, method, path = ''] = ROUTE.exec(card.route)!;
   if (!isRecord(input)) throw invalid('Envie um objeto com os campos da função.');
   const extra = Object.keys(input).filter((name) => !['params', 'query', 'body'].includes(name));
@@ -491,7 +512,7 @@ function hashOf({ method, url, headers, payload }: ScreenCall): string {
 }
 
 /** O valor vem da ficha, com o registro relido. Ficha que não sabe dizer: `null`, e a pessoa confirma na tela. */
-function amountOf(card: FunctionCard, input: unknown, before: unknown): number | 'sem_valor' | null {
+export function amountOf(card: FunctionCard, input: unknown, before: unknown): number | 'sem_valor' | null {
   if (card.amountCents === 'sem_valor') return 'sem_valor';
   try {
     const cents = card.amountCents?.(input, before);
@@ -501,8 +522,15 @@ function amountOf(card: FunctionCard, input: unknown, before: unknown): number |
   }
 }
 
+/** O pedido de uma ação. O preparo também o monta: o que o despacho recusaria não chega a ser oferecido à pessoa. */
+export function actionCall(card: FunctionCard, input: unknown, operationId: string): ScreenCall {
+  const call = screenCall(card, input, operationId);
+  if (card.countItems === 'um' && hasLongList(input, -1)) throw invalid('Esta função mexe em um registro por vez: não envie lista.');
+  return call;
+}
+
 /** Ficha que não sabe contar não vira "um item": a pessoa confirma na tela. */
-function countOf(card: FunctionCard, input: unknown, before: unknown, atLeast = 1): number {
+export function countOf(card: FunctionCard, input: unknown, before: unknown, atLeast = 1): number {
   let count: number | undefined;
   try {
     count = card.countItems === 'um' ? 1 : card.countItems?.(input, before);
@@ -587,12 +615,13 @@ function fileNameOf(disposition: string): string {
   return name.replace(/[\p{C}/\\:]/gu, '').replace(/\.{2,}/gu, '.').slice(0, 150) || 'arquivo';
 }
 
-function databaseUsage(app: FastifyInstance): DispatchUsagePort {
+export function databaseUsage(app: FastifyInstance): Required<DispatchUsagePort> {
   const scopeOf = ({ tenantId, companyId }: ConnectionRef) => ({ tenantId, companyId });
   return {
     check: (connection, card) => app.database.withTenantScope(scopeOf(connection), (tx) => checkConnection(tx, connection, card)),
     reserve: (input) => app.database.withTenantScope(scopeOf(input), (tx) => reserveUsage(tx, input)),
     settle: async (connection, operationId, outcome, items) => { await app.database.withTenantScope(scopeOf(connection), (tx) => settleUsage(tx, { ...scopeOf(connection), operationId, outcome, ...(items === undefined ? {} : { items }) })); },
-    state: (connection, operationId) => app.database.withTenantScope(scopeOf(connection), (tx) => readOperationState(tx, { ...scopeOf(connection), operationId })),
+    state: (connection, operationId) => app.database.withTenantScope(scopeOf(connection), (tx) => readOperationState(tx, { ...scopeOf(connection), connectionId: connection.connectionId, operationId })),
+    read: (connection, read) => recordRead((work) => app.database.withTenantScope(scopeOf(connection), work), connection, read),
   };
 }

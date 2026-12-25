@@ -27,6 +27,15 @@ const operations = new Map(Object.entries(artifact.paths).flatMap(([path, item])
 const bodyOf = (key: string, media = 'application/json') => operations.get(key)?.requestBody?.content?.[media]?.schema;
 
 describe('PONTOS-W2: corpo declarado na documentação da API', () => {
+  it('F7-K4: o link de arquivo é documentado como arquivo, e a confirmação declara o corpo exato', () => {
+    const file = artifact.paths['/api/public/function-files']!.get as { responses?: Record<string, { content?: object }> };
+    expect(Object.keys(file.responses!['200']!.content!)).toEqual(['application/octet-stream']);
+    expect(bodyOf('post /api/connection-operations/{id}/confirm')?.required?.sort()).toEqual(['previewHash', 'resumo', 'valorCents']);
+    const limited = Object.values(artifact.paths).flatMap((item) => Object.values(item)).flatMap((operation) => (operation as { responses?: Record<string, { headers?: object }> }).responses?.['429'] ?? []);
+    expect(limited.length).toBeGreaterThan(20);
+    expect(limited.filter(({ headers }) => !headers || !('Retry-After' in headers))).toEqual([]);
+  });
+
   it('toda rota de escrita da onda 2 declara o corpo; as sem corpo estão na lista', () => {
     const watched = [...operations.keys()].filter((key) => AREAS.test(key.split(' ')[1]!) || OTHERS.includes(key));
     expect(watched.length).toBeGreaterThanOrEqual(27);

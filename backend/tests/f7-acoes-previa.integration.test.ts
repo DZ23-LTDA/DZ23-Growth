@@ -26,6 +26,8 @@ const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_I
 const scripts = new URL('../api/src/database/migration/scripts/', import.meta.url);
 const upSql = readFileSync(new URL('20270101000900_f7_acoes_previa.sql', scripts), 'utf8');
 const downSql = readFileSync(new URL('down/20270101000900_f7_acoes_previa.sql', scripts), 'utf8');
+/** A F7-K4 põe o pedido de conexão na mesma tabela: na volta, sai antes; na ida, entra depois. */
+const k4 = (path: string) => readFileSync(new URL(`${path}20270101001210_f7_acoes_conexao.sql`, scripts), 'utf8');
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 
 /** Vê, pede e aprova tudo, menos vendas. */
@@ -381,9 +383,11 @@ describeWithDatabase('F7-C5: ações com prévia no Postgres real', () => {
       await admin.query('ALTER TABLE public.agent_tool_operations NO FORCE ROW LEVEL SECURITY');
       await admin.query('UPDATE public.agent_tool_operations SET preview_hash = NULL, preview_envelope = NULL');
       await admin.query('ALTER TABLE public.agent_tool_operations FORCE ROW LEVEL SECURITY');
+      await admin.query(k4('down/'));
       await admin.query(downSql);
       expect((await shape()).map((column) => column.column_name)).not.toContain('preview_hash');
       await admin.query(upSql);
+      await admin.query(k4(''));
       expect(await shape()).toEqual(before);
     } finally {
       await admin.query('ROLLBACK');

@@ -12,6 +12,7 @@ import { type LedgerSqlClient, PostgresStockLedgerRepository, StockLedgerService
 import { DrizzlePartiesRepository } from '../api/src/parties/parties.repository.js';
 import { buildTestApp } from './helpers/app.js';
 import { adminCompanyScope, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
+import { wipeTenant } from './helpers/f7-consultas-dados.js';
 import { MATRIZ } from './helpers/fiscal-cenarios.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 import { NFE_RULE, NOW, salesFiscalHarness } from './helpers/sales-fiscal-harness.js';
@@ -89,7 +90,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       return { status: response.status, data: json.data ?? {}, code: json.error?.code };
     };
   });
-  afterAll(async () => { await context?.close().catch(() => undefined); await admin.end(); });
+  // O estabelecimento tem número fixo no cálculo de teste: sem limpar, `f7-confirmacao-nota` não consegue criar o dele no mesmo banco.
+  afterAll(async () => { await context?.close().catch(() => undefined); const left = scope ? await wipeTenant(admin, [scope]) : []; await admin.end(); expect(left).toEqual([]); });
 
   const keyOf = async (action: string) => (await call('GET', `${base}/panel`)).data.actions?.[action]?.key;
   const sell = async (issueDate: string) => {

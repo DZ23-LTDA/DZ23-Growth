@@ -280,6 +280,10 @@ const REASONS: readonly { reason: string; routes: readonly string[] }[] = [
     'POST /api/connections/:id/pause',
     'POST /api/connections/:id/resume',
   ] },
+  { reason: 'Só a sessão de uma pessoa abre e confirma na tela o que uma IA preparou.', routes: [
+    'GET /api/connection-operations/:id',
+    'POST /api/connection-operations/:id/confirm',
+  ] },
   { reason: 'Passo da própria autorização da conexão.', routes: [
     'GET /api/oauth/consent',
   ] },

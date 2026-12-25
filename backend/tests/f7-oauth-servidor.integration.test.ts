@@ -27,7 +27,9 @@ const upSql = readFileSync(new URL('20270101000300_f7_oauth_servidor.sql', scrip
 const downSql = readFileSync(new URL('down/20270101000300_f7_oauth_servidor.sql', scripts), 'utf8');
 /** A F7-K2 guarda o que cada autorização pode: na volta, sai antes; na ida, entra depois. */
 const k2 = (path: string) => readFileSync(new URL(`${path}20270101001200_f7_conexoes_permissoes.sql`, scripts), 'utf8');
-const CONNECTIONS = ['connection_daily_usage', 'connection_permissions', 'connection_company_settings'];
+/** E a F7-K4, que aponta para as conexões. */
+const k4 = (path: string) => readFileSync(new URL(`${path}20270101001210_f7_acoes_conexao.sql`, scripts), 'utf8');
+const CONNECTIONS = ['connection_reads', 'connection_daily_usage', 'connection_permissions', 'connection_company_settings'];
 const TABLES = ['oauth_audit_events', 'oauth_tokens', 'oauth_codes', 'oauth_grants', 'oauth_clients'];
 
 const ISSUER = 'https://api.sintetico.exemplo';
@@ -382,11 +384,13 @@ describeWithDatabase('F7-A5: servidor OAuth no Postgres real', () => {
       for (const table of [...CONNECTIONS, ...TABLES]) await admin.query(`DELETE FROM public.${table}`);
       await admin.query('ALTER TABLE public.oauth_audit_events ENABLE TRIGGER USER');
       const exists = async () => (await admin.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_catalog.pg_class WHERE relname LIKE 'oauth\\_%' AND relkind = 'r'")).rows[0]!.n;
+      await admin.query(k4('down/'));
       await admin.query(k2('down/'));
       await admin.query(downSql);
       expect(await exists()).toBe(0);
       await admin.query(upSql);
       await admin.query(k2(''));
+      await admin.query(k4(''));
       expect(await exists()).toBe(5);
     } finally {
       await admin.query('ROLLBACK');

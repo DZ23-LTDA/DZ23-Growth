@@ -75,6 +75,8 @@ function mergeDeclaredResponses(declared: Record<number, unknown>, existing: Rec
   return merged;
 }
 
+const RETRY_AFTER = { 'Retry-After': { description: 'Segundos até poder tentar de novo.', schema: { type: 'integer', minimum: 0 } } };
+
 export function enrichOpenApiDocument(document: OpenApiDocument): OpenApiDocument {
   const paths = document.paths ?? {};
   for (const pathItemValue of Object.values(paths)) {
@@ -87,6 +89,12 @@ export function enrichOpenApiDocument(document: OpenApiDocument): OpenApiDocumen
       // Response" que o swagger põe quando a rota não declara nada.
       if (!Object.keys(responses).some((status) => /^2\d\d$/u.test(status))) {
         responses = { 200: { description: 'Default Response' }, ...responses };
+        operation.responses = responses;
+      }
+      // PEND-204: todo limite diz quando tentar de novo, e o contrato conta isso num lugar só.
+      if (isRecord(responses[429])) {
+        const limited = responses[429];
+        responses = { ...responses, 429: { ...limited, headers: { ...RETRY_AFTER, ...(isRecord(limited.headers) ? limited.headers : {}) } } };
         operation.responses = responses;
       }
       if (!('default' in responses)) {

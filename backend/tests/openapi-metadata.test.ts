@@ -62,6 +62,13 @@ describe('OpenAPI document metadata enrichment', () => {
     });
   });
 
+  it('PEND-204: toda resposta 429 declara Retry-After, sem perder o que a rota já dizia', () => {
+    const document = { paths: { '/api/x': { get: { responses: { 200: { description: 'ok' }, 429: { description: 'limite', headers: { 'X-Outro': { description: 'x' } } } } } } } };
+    const { responses } = (enrichOpenApiDocument(document).paths?.['/api/x'] as { get: { responses: Record<number, { headers?: Record<string, unknown> }> } }).get;
+    expect(responses[429]).toMatchObject({ description: 'limite', headers: { 'X-Outro': { description: 'x' }, 'Retry-After': { schema: { type: 'integer' } } } });
+    expect(responses[200]!.headers).toBeUndefined();
+  });
+
   it('preserves an explicitly documented default response', () => {
     const explicit = { description: 'Provider-specific failure' };
     const document = { paths: { '/api/provider': { post: { responses: { default: explicit } } } } };

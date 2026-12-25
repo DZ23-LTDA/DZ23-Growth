@@ -831,6 +831,21 @@ describe('F7-FIX-SEG-2: o que aconteceu, o que é consulta e quantos itens', () 
     expect(await early.run(LISTA)).not.toHaveProperty('outcome');
   });
 
+  it('F7-K4: a ação em curso de uma conexão não vira "em andamento" na resposta de outra que mandou o mesmo número', async () => {
+    const t = await setup({ maxPerConnection: 1 });
+    const key = randomUUID();
+    const body = { body: { total: 1 } };
+    const first = t.run(action('POST /api/lenta'), { input: {}, idempotencyKey: key });
+    await vi.waitFor(() => { expect(t.hits).toHaveLength(1); });
+    t.state.recorded.clear();
+    const neighbour = t.principal('beto', { grantId: '33333333-3333-4333-8333-333333333333' });
+    t.state.reservation = { status: 'recusado', reason: 'conexao_encerrada', message: 'SINTETICO' } as never;
+    expect(await t.failure(t.run(NOVA, { input: body, idempotencyKey: key, principal: neighbour }))).toMatchObject({ code: 'FUNCTION_CONNECTION_REFUSED', outcome: 'nao_aconteceu' });
+    expect(await t.failure(t.run(NOVA, { input: body, idempotencyKey: key }))).toMatchObject({ code: 'FUNCTION_BUSY', outcome: 'em_andamento' });
+    t.gate.release();
+    await first;
+  });
+
   it('SEG2-2: a consulta roda com o banco em somente leitura, a ação não; a que tentou gravar e quebrou pede a tela', async () => {
     const t = await setup();
     await t.run(LISTA);

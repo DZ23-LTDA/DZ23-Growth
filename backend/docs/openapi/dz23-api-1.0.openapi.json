@@ -2777,6 +2777,118 @@
         }
       }
     },
+    "/api/connection-operations/{id}": {
+      "get": {
+        "summary": "Pedido preparado por uma IA",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "O que vai acontecer, o valor e por que precisa do toque. Só a pessoa que pediu, na mesma empresa. Outro caso → 404.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-sem-filtros": true,
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/connection-operations/{id}/confirm": {
+      "post": {
+        "summary": "Confirma o pedido de uma IA",
+        "tags": [
+          "OAuth"
+        ],
+        "description": "Corpo { resumo, valorCents, previewHash }, iguais aos da prévia. Executa uma vez só, com a sua sessão. Se o registro mudou, nada é feito e volta a prévia nova. Mudança de acesso, chave ou certificado exige ter entrado no DZ23 há no máximo 15 minutos.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "resumo": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "valorCents": {
+                    "nullable": true,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "previewHash": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "resumo",
+                  "valorCents",
+                  "previewHash"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/public/function-files": {
       "get": {
         "summary": "Arquivo entregue a uma IA conectada (público, link cifrado de poucos minutos)",
@@ -2796,11 +2908,10 @@
         ],
         "responses": {
           "200": {
-            "description": "O arquivo",
+            "description": "O arquivo, no tipo dele",
             "content": {
-              "application/json": {
+              "application/octet-stream": {
                 "schema": {
-                  "description": "O arquivo",
                   "type": "string",
                   "format": "binary"
                 }
@@ -13114,6 +13225,15 @@
                   "description": "Limite de análises por hora (da empresa ou da conexão). Retry-After diz quando tentar de novo."
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -16978,6 +17098,15 @@
                   "additionalProperties": true
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -17133,6 +17262,15 @@
                   "additionalProperties": true
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -17276,6 +17414,15 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -17428,6 +17575,15 @@
                   "additionalProperties": true
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -17555,6 +17711,15 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -17706,6 +17871,15 @@
                   "additionalProperties": true
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -17833,6 +18007,15 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -17975,6 +18158,15 @@
                   "additionalProperties": true
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -18080,6 +18272,15 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -18189,6 +18390,15 @@
                   "additionalProperties": true
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -18294,6 +18504,15 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -18427,6 +18646,15 @@
                   "additionalProperties": true
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -18545,6 +18773,15 @@
                   "additionalProperties": true
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "default": {
@@ -18657,6 +18894,15 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -18791,6 +19037,15 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -22477,6 +22732,15 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "502": {
@@ -22928,6 +23192,15 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "502": {
@@ -23364,6 +23637,15 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "502": {
@@ -23798,6 +24080,15 @@
                       "type": "string"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -24239,6 +24530,15 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "502": {
@@ -24675,6 +24975,15 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "502": {
@@ -25109,6 +25418,15 @@
                       "type": "string"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -56418,6 +56736,15 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "502": {
@@ -56675,6 +57002,15 @@
                       "format": "date-time"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -56958,6 +57294,15 @@
                       "format": "date-time"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -84210,6 +84555,15 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           },
           "503": {
@@ -87118,6 +87472,15 @@
                   "description": "429: muitas tentativas; aguarde",
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -116312,6 +116675,15 @@
                   "description": "429: muitas tentativas",
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
@@ -160666,6 +161038,15 @@
                       "format": "date-time"
                     }
                   }
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos até poder tentar de novo.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }

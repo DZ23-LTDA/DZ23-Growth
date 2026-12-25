@@ -34,7 +34,14 @@ export interface ActionPreview {
 /** Destinatário sempre lido do cadastro, nunca do que a IA mandou. */
 export interface Recipient { recordId: string; name: string; channel: 'email' | 'whatsapp' | 'link' }
 
-export type FunctionPreview = { kind: 'rota'; route: string } | { kind: 'registro'; route: string } | { kind: 'entrada' };
+/**
+ * De onde sai o "antes": `registro` lê o registro pela rota de ver; `rota` pede a prévia à rota da tela; `entrada` não lê nada. Sem `input`, a
+ * leitura leva só os `params` da ação. `query` e `body` são os esquemas do que `input` devolve (F7-K4).
+ */
+export type FunctionPreview = { kind: 'rota' | 'registro'; route: string; query?: ZodType; body?: ZodType; input?(input: unknown): unknown } | { kind: 'entrada' };
+
+/** O que a consulta do resultado disse (F7-K4). Só diga `aconteceu` ou `nao_aconteceu` com a prova da rota; na dúvida, `incerto`. */
+export type OutcomeVerdict = 'aconteceu' | 'nao_aconteceu' | 'incerto';
 
 /** O que o contrato da rota ainda não descreve. Fica na lista de pendências, para a ficha não nascer muda. */
 export type FieldGapKind = 'fora_do_contrato' | 'filtros_so_em_texto' | 'filtros_nao_declarados' | 'corpo' | 'resposta';
@@ -62,6 +69,7 @@ export interface FunctionCard {
   /** A resposta pode trazer texto escrito por gente de fora. */
   foreignText: boolean;
   preview?: FunctionPreview;
+  /** `before`: o `data` da resposta da rota da prévia; `null` quando a prévia é a própria entrada. Nome vindo do cadastro vai com `quoted` (T8). */
   describe?(input: unknown, before: unknown): ActionPreview;
   /** Toda ação diz: a conta em centavos inteiros, ou 'sem_valor' escrito. `input` é a entrada inteira: `{ params, query, body }`. */
   amountCents?: ((input: unknown, before: unknown) => number) | 'sem_valor';
@@ -76,8 +84,11 @@ export interface FunctionCard {
   /** Obrigatório quando `countItems` é uma conta. */
   maxItems?: number;
   retry: { kind: 'chave'; field: string } | { kind: 'unica' };
-  /** Onde consultar quando o resultado é incerto. */
-  outcome?: { route: string };
+  /** F7-K4: campos do corpo que o servidor preenche com o registro lido agora (o `previewHash` da nota). A IA não os manda. */
+  fromBefore?(input: unknown, before: unknown): Record<string, unknown>;
+  /** Onde consultar quando o resultado é incerto. Recebe os `params` da ação. Sem `judge`, continua incerto até uma pessoa conferir. */
+  /** `answered`: a rota respondeu bem, mas o fim depende de fora (a nota que a SEFAZ ainda não respondeu). Sem ele, 2xx é o fim. */
+  outcome?: { route: string; answered?(answer: unknown): OutcomeVerdict; judge?(answer: unknown, context: { input: unknown; operationId: string }): OutcomeVerdict };
   /** Chave da ficha que desfaz. */
   undo?: string;
   /** Pode aparecer na vitrine publicada (B). */

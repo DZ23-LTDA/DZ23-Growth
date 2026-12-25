@@ -86,6 +86,7 @@ import { registerLoggerPlugin } from './plugins/logger.js';
 import { registerDelegatedAuthPlugin } from './plugins/delegated-auth.js';
 import { registerOAuthClientRoutes } from './plugins/oauth-clients.js';
 import { registerConnectionPermissionRoutes } from './plugins/connection-permissions.js';
+import { registerConnectionOperationRoutes } from './plugins/connection-operations.js';
 import { registerOAuthServerRoutes, type OAuthServerPluginDependencies } from './plugins/oauth-server.js';
 import { registerPublicAuthRoutes } from './plugins/public-auth.js';
 import { registerPublicAuthTotpRoutes } from './plugins/public-auth-totp.js';
@@ -588,6 +589,8 @@ export async function buildApp(
   await registerOAuthClientRoutes(app);
   // F7-K2: o que cada conexão pode (grupos, limites e pausa). Só sessão de pessoa.
   await registerConnectionPermissionRoutes(app);
+  // F7-K4: o pedido que uma IA preparou, para a pessoa conferir e confirmar no DZ23. Só sessão de pessoa.
+  await registerConnectionOperationRoutes(app);
   // F7-FIX-SEG-2: o arquivo que uma função entregou a uma IA, com a conexão conferida a cada download.
   await registerFunctionFileRoutes(app);
   await registerPublicWorkspaceRecordRoutes(app, config);

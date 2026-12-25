@@ -93,12 +93,16 @@ export async function reserveUsage(tx: DatabaseTransaction, input: ReservationIn
       created_at > pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${RUNNING_MINUTES}) AS recent FROM public.connection_daily_usage
     WHERE tenant_id = ${input.tenantId} AND company_id = ${input.companyId} AND operation_id = ${input.operationId}::uuid`);
   if (existing) {
-    const sameRequest = existing.connection_id === state.id && existing.function_key === input.card.key && (existing.request_hash ?? null) === (input.requestHash ?? null);
+    const conflict = () => new ConnectionUsageError('CONNECTION_USAGE_CONFLICT', 'a operação já reservou outra coisa.');
     const sameMeasure = integerOf(existing.amount_cents) === usage.cents && integerOf(existing.items) === usage.items;
-    // Com o mesmo conteúdo, o valor só muda se o registro relido mudou, e a própria ação pode ter feito isso.
-    if (!sameRequest || (!sameMeasure && !(input.requestHash && existing.status === 'concluida'))) throw new ConnectionUsageError('CONNECTION_USAGE_CONFLICT', 'a operação já reservou outra coisa.');
+    if (existing.connection_id !== state.id || existing.function_key !== input.card.key || (existing.request_hash ?? null) !== (input.requestHash ?? null)) throw conflict();
+    // Sem o resumo do conteúdo, só a medida diz se o pedido é o mesmo.
+    if (!input.requestHash && !sameMeasure) throw conflict();
+    // Mesmo pedido: primeiro o que já se sabe dele (F7-K4). O registro relido ter mudado não apaga que terminou, nem que está em curso.
     if (existing.status === 'devolvida') throw new ConnectionUsageError('CONNECTION_USAGE_CLOSED', 'a operação já foi devolvida.');
     if (existing.status === 'reservada' && existing.recent === true) throw new ConnectionUsageError('CONNECTION_USAGE_RUNNING', 'a primeira vez ainda não disse o resultado.');
+    // Com o mesmo conteúdo, o valor só muda se o registro relido mudou, e a própria ação pode ter feito isso. Sem saber se fez, o valor novo não vale.
+    if (!sameMeasure && existing.status !== 'concluida') throw conflict();
     return { status: 'ok', day: String(existing.day), replayed: true };
   }
 
@@ -111,10 +115,13 @@ export async function reserveUsage(tx: DatabaseTransaction, input: ReservationIn
   return { status: 'ok', day, replayed: false };
 }
 
-/** SEG2-1: o que está gravado para esta operação; `null` = nunca foi reservada. Reservada sem resultado há mais de 10 minutos: quem rodava caiu. */
-export async function readOperationState(tx: DatabaseTransaction, input: ConnectionScope & { operationId: string }): Promise<OperationState | null> {
+/**
+ * SEG2-1: o que está gravado para esta operação DESTA conexão; `null` = ela nunca reservou. O mesmo número usado por outra conexão da empresa não
+ * diz nada sobre esta (F7-K4). Reservada sem resultado há mais de 10 minutos: quem rodava caiu.
+ */
+export async function readOperationState(tx: DatabaseTransaction, input: ConnectionScope & { connectionId: string; operationId: string }): Promise<OperationState | null> {
   const [row] = await rowsOf(tx, sql`SELECT status, created_at > pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${RUNNING_MINUTES}) AS recent FROM public.connection_daily_usage
-    WHERE tenant_id = ${input.tenantId} AND company_id = ${input.companyId} AND operation_id = ${input.operationId}::uuid`);
+    WHERE tenant_id = ${input.tenantId} AND company_id = ${input.companyId} AND connection_id = ${input.connectionId}::uuid AND operation_id = ${input.operationId}::uuid`);
   if (!row) return null;
   if (row.status === 'concluida') return 'aconteceu';
   if (row.status === 'devolvida') return 'nao_aconteceu';

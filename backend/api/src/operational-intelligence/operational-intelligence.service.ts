@@ -211,7 +211,7 @@ export class OperationalIntelligenceService {
       includeActivity ? client.select().from(workspaceActivityEvents).where(and(...activityConditions)).orderBy(desc(workspaceActivityEvents.occurredAt)).limit(limit).execute() : [],
       client.select().from(agentToolOperations).where(and(
         eq(agentToolOperations.tenantId, scope.tenantId),
-        eq(agentToolOperations.companyId, scope.companyId),
+        eq(agentToolOperations.companyId, scope.companyId), isNull(agentToolOperations.connectionId),
       )).orderBy(desc(agentToolOperations.createdAt)).limit(limit).execute(),
       includeDocuments ? client.select().from(documentAuditEvents).where(and(
         eq(documentAuditEvents.tenantId, scope.tenantId), eq(documentAuditEvents.companyId, scope.companyId),
@@ -299,7 +299,7 @@ export class OperationalIntelligenceService {
       )).orderBy(desc(workspaceRecords.updatedAt)).limit(5_000).execute(),
       client.select().from(agentToolOperations).where(and(
         eq(agentToolOperations.tenantId, scope.tenantId),
-        eq(agentToolOperations.companyId, scope.companyId),
+        eq(agentToolOperations.companyId, scope.companyId), isNull(agentToolOperations.connectionId),
       )).orderBy(desc(agentToolOperations.createdAt)).limit(1_000).execute(),
       // F2-I2: funil (C7) — oportunidades abertas sem atualização há 3 dias, fora da demonstração.
       visibility.sales ? client.select().from(crmOpportunities).where(and(

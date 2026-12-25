@@ -1,4 +1,4 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 import type { EncryptedCredentialEnvelope } from '../integration-connections/integration-connection.types.js';
 
@@ -52,6 +52,9 @@ export const agentToolOperations = pgTable('agent_tool_operations', {
   outputHash: text('output_hash'), outputEnvelope: jsonb('output_envelope').$type<EncryptedCredentialEnvelope>(), approvedBy: text('approved_by'), approvedAt: timestamp('approved_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }), errorCode: text('error_code'), costUnits: integer('cost_units').notNull(), createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
   startedAt: timestamp('started_at', { withTimezone: true }), completedAt: timestamp('completed_at', { withTimezone: true }),
+  // F7-K4: preenchidas = pedido de uma conexão de IA, de `function-catalog/connection-operation.repository.ts`. Aqui a C5 só lê e muda as sem conexão.
+  connectionId: uuid('connection_id'), functionKey: text('function_key'), recordFingerprint: text('record_fingerprint'), amountCents: bigint('amount_cents', { mode: 'number' }),
+  needsScreen: boolean('needs_screen').notNull().default(false), touchReason: text('touch_reason'),
 }, (table) => [
   uniqueIndex('uq_agent_tool_operations_idempotency').on(table.tenantId, table.companyId, table.idempotencyKey),
   index('idx_agent_tool_operations_queue').on(table.tenantId, table.companyId, table.status, table.createdAt),
