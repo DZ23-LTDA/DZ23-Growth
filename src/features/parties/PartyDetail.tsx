@@ -2,6 +2,7 @@ import { Pencil, ShieldAlert, Trash2 } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DemoBadge } from "@/components/ds/DemoBadge";
 import { MetricValue } from "@/components/ds/MetricValue";
 import { RecordHistory } from "@/components/ds/RecordHistory";
@@ -93,6 +94,7 @@ function MoneyMetric({ query, section, cents, source, zeroNote }: {
 }
 
 function SummaryTab({ query }: { query: SummaryQuery }) {
+  const companyZone = useCompanyZone();
   const data = query.data;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -119,7 +121,7 @@ function SummaryTab({ query }: { query: SummaryQuery }) {
         {data && data.restricted.includes("sales") ? <RestrictedNote /> : null}
         {data && !data.restricted.includes("sales") ? (
           <p className="text-2xl font-semibold tabular-nums text-foreground">
-            {data.lastSaleAt ? formatDateBR(data.lastSaleAt) : <span className="text-base font-medium">Nenhuma compra ainda</span>}
+            {data.lastSaleAt ? formatDateBR(data.lastSaleAt, companyZone) : <span className="text-base font-medium">Nenhuma compra ainda</span>}
           </p>
         ) : null}
       </MetricCard>
@@ -133,6 +135,7 @@ function SummaryTab({ query }: { query: SummaryQuery }) {
 }
 
 function SalesTab({ partyId, allowed }: { partyId: string; allowed: boolean }) {
+  const companyZone = useCompanyZone();
   const sales = usePartySales(partyId, allowed);
   if (!allowed) {
     return <p className="text-sm text-muted-foreground">Seu perfil não inclui vendas. Peça a quem administra a empresa para liberar.</p>;
@@ -153,7 +156,7 @@ function SalesTab({ partyId, allowed }: { partyId: string; allowed: boolean }) {
         <li key={doc.id} className="flex flex-wrap items-baseline justify-between gap-2 rounded-md border border-border p-3 text-sm">
           <span className="font-medium text-foreground">{SALES_KIND_LABELS[doc.kind] ?? "Documento"} nº {doc.number}</span>
           <span className="tabular-nums text-foreground">{formatCents(doc.totals.totalCents)}</span>
-          <span className="w-full text-muted-foreground">{formatDateBR(doc.issueDate)} · {salesStatusLabel(doc.status)}</span>
+          <span className="w-full text-muted-foreground">{formatDateBR(doc.issueDate, companyZone)} · {salesStatusLabel(doc.status)}</span>
         </li>
       ))}
     </ul>
@@ -175,6 +178,7 @@ function messageOf(error: unknown, fallback: string): string {
  * respeita o próprio acesso; sem acesso, explica — nunca mostra zero no lugar.
  */
 export function PartyDetail({ partyId, open, onOpenChange, onEdit, onDeleted }: PartyDetailProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const partyQuery = useParty(open ? partyId : null);
   const party = partyQuery.data;
@@ -231,7 +235,7 @@ export function PartyDetail({ partyId, open, onOpenChange, onEdit, onDeleted }: 
             <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <p>
               Cadastro anonimizado a pedido do titular (LGPD). Os dados pessoais foram apagados; o mínimo que a lei manda
-              guardar fica nas vendas e títulos{party.retentionUntil ? ` até ${formatDateBR(party.retentionUntil)}` : ""}.
+              guardar fica nas vendas e títulos{party.retentionUntil ? ` até ${formatDateBR(party.retentionUntil, companyZone)}` : ""}.
             </p>
           </div>
         ) : null}

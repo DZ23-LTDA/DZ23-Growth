@@ -210,6 +210,8 @@ export function financeRoutes(server: FakeFinance): ApiRoutes {
       }
       if (/^\/api\/finance\/documents\/[^/]+$/u.test(path)) return ok({ document: server.detail });
       if (path.endsWith("/amount-due")) return ok({ amountDue: server.amountDue });
+      // FUSO-TELAS: o "hoje" das telas vem do fuso da empresa (`useBusinessDay`); a empresa dos testes está em Brasília.
+      if (/^\/api\/companies\/[^/]+\/settings$/u.test(path)) return ok({ tenantId: "ws-a", companyId: "empresa-a", businessTimezone: "America/Sao_Paulo" });
       if (path === "/api/finance/categories") return ok({ items: CATEGORIES });
       if (path === "/api/finance/cost-centers") return ok({ items: COST_CENTERS });
       if (path === "/api/finance/bank-accounts") return ok({ items: BANK_ACCOUNTS });

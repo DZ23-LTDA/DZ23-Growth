@@ -16,9 +16,12 @@ import { buildReportResult, metricLookupOf, postgresReportReadExecutor, reportFi
 import { postgresRequesterAccess } from '../api/src/reports/export/export-jobs.js';
 import { postgresReportExportBackend } from '../api/src/reports/export/export.repository.js';
 import { ReportExportService } from '../api/src/reports/export/export.service.js';
+import { cmvReport } from '../api/src/reports/library/cmv.report.js';
+import { inventoryReport } from '../api/src/reports/library/inventory.report.js';
 import { RESERVATION_STALE_MS, ScheduledDeliveryRunner } from '../api/src/reports/schedules/delivery.job.js';
 import { createReportEmailResolver } from '../api/src/reports/schedules/report-email.js';
 import { readReportsEmailEnv } from '../api/src/reports/schedules/schedule-env.js';
+import { workerModuleEnabled } from '../api/src/reports/schedules/module-enabled.js';
 import { postgresReportScheduleBackend } from '../api/src/reports/schedules/schedule.repository.js';
 import { ReportScheduleService } from '../api/src/reports/schedules/schedule.service.js';
 import { startMessagesSimulator } from '../scripts/simuladores/mensagens-simulador.js';
@@ -72,6 +75,12 @@ const RELATORIO: LibraryReport<z.infer<typeof filtros>, { id: string; codigo: st
   },
 };
 
+/** FIX-F6-RISCO: as mesmas linhas, com o portão VERDADEIRO dos relatórios de estoque e de CMV. */
+const comPortaoDe = (chave: string, portao: typeof RELATORIO.access): typeof RELATORIO => ({
+  ...RELATORIO, key: chave, access: portao, run: async (ctx, f) => ({ ...(await RELATORIO.run(ctx, f)), reportKey: chave }),
+});
+const RELATORIOS = [RELATORIO, comPortaoDe('sintetico_estoque', inventoryReport.access), comPortaoDe('sintetico_cmv', cmvReport.access)];
+
 type PgError = { code?: string; message?: string };
 const errorOf = async (promise: Promise<unknown>): Promise<PgError> => promise.then(() => ({ code: 'NO_ERROR' }), (error: unknown) => error as PgError);
 
@@ -84,7 +93,7 @@ describeWithDatabase('F6-E1: envios agendados no Postgres real (dz23_app, RLS fo
   let tenantId = '';
   let A: EstoqueScope;
   let B: EstoqueScope;
-  const users = { dono: randomUUID(), leitura: randomUUID(), vendas: randomUUID() };
+  const users = { dono: randomUUID(), leitura: randomUUID(), vendas: randomUUID(), estoqueMeus: randomUUID() };
   const objects = new Map<string, Uint8Array>();
   const clock = { now: SEGUNDA };
 
@@ -101,13 +110,13 @@ describeWithDatabase('F6-E1: envios agendados no Postgres real (dz23_app, RLS fo
       await app.query('ROLLBACK').catch(() => undefined);
     }
   };
-  const service = () => new ReportScheduleService<unknown>({ backend: postgresReportScheduleBackend(database), reports: [RELATORIO], clock: () => clock.now });
-  function runner(email?: ReportEmailResolver) {
+  const service = () => new ReportScheduleService<unknown>({ backend: postgresReportScheduleBackend(database), reports: RELATORIOS, clock: () => clock.now });
+  function runner(email?: ReportEmailResolver, moduleEnabled?: (scope: { tenantId: string; companyId: string }) => Promise<boolean>) {
     const exportsBackend = postgresReportExportBackend(database);
     return new ScheduledDeliveryRunner<unknown>({
-      backend: postgresReportScheduleBackend(database), reports: [RELATORIO], publicBaseUrl: 'http://localhost:5173', clock: () => clock.now,
+      backend: postgresReportScheduleBackend(database), reports: RELATORIOS, publicBaseUrl: 'http://localhost:5173', clock: () => clock.now,
       exports: new ReportExportService<unknown>({
-        backend: exportsBackend, executor: postgresReportReadExecutor(database), reports: [RELATORIO], metricLookup: lookup, clock: () => clock.now,
+        backend: exportsBackend, executor: postgresReportReadExecutor(database), reports: RELATORIOS, metricLookup: lookup, clock: () => clock.now,
         storage: {
           async putObject(input) { objects.set(input.key, input.body); }, async deleteObject(key) { objects.delete(key); },
           async createSignedDownloadUrl(input) { return `https://x.test/${input.key}`; },
@@ -115,14 +124,15 @@ describeWithDatabase('F6-E1: envios agendados no Postgres real (dz23_app, RLS fo
       }),
       requesterAccess: postgresRequesterAccess(exportsBackend, new AccessService(new DatabaseAccessRepository(database))),
       email: email ?? createReportEmailResolver({ env: readReportsEmailEnv({ NODE_ENV: 'test', REPORTS_EMAIL_PROVIDER: 'simulador', MESSAGES_SIMULATOR_URL: simulator.url }) }),
+      ...(moduleEnabled ? { moduleEnabled } : {}),
     });
   }
   const rodar = (email?: ReportEmailResolver) => runner(email).run({ scope: { ...A, timeZone: TZ }, now: clock.now, audit: audit() });
 
-  async function agendar(recipients: string[]): Promise<string> {
+  async function agendar(recipients: string[], reportKey = 'sintetico_unidades'): Promise<string> {
     clock.now = new Date('2026-12-20T12:00:00.000Z');
     const { schedule } = await service().create(donoCtx(), {
-      name: `Unidades ${randomUUID().slice(0, 8)} SINTETICO`, source: { kind: 'biblioteca', reportKey: 'sintetico_unidades' }, format: 'csv', filters: { preset: 'mes_atual' },
+      name: `Unidades ${randomUUID().slice(0, 8)} SINTETICO`, source: { kind: 'biblioteca', reportKey }, format: 'csv', filters: { preset: 'mes_atual' },
       frequency: 'semanal', weekday: 1, localTime: '08:00', recipients,
     });
     const { previewHash } = await service().authorizationPreview(donoCtx(), schedule.id);
@@ -249,6 +259,29 @@ describeWithDatabase('F6-E1: envios agendados no Postgres real (dz23_app, RLS fo
     expect((await admin.query('SELECT next_occurrence_at FROM public.report_schedules WHERE id = $1', [id])).rows[0].next_occurrence_at.toISOString()).toBe('2026-12-28T11:00:00.000Z');
   });
 
+  it('FIX-F6-RISCO: destinatário com "estoque: só os seus" (perfil gravado no banco) → sem_acesso no estoque e no CMV; com o acesso inteiro, recebe', async () => {
+    const perfil = randomUUID();
+    await admin.query("INSERT INTO public.users (id, email, name, status) VALUES ($1, $2, 'Estoque só os seus SINTETICO', 'active')", [users.estoqueMeus, `e1-${users.estoqueMeus}@exemplo.test`]);
+    await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false)", [A.tenantId, A.companyId]);
+    await admin.query("INSERT INTO public.access_profiles (id, tenant_id, company_id, name, is_system) VALUES ($1, $2, $3, 'Estoque só os seus SINTETICO', false)", [perfil, A.tenantId, A.companyId]);
+    await admin.query(`INSERT INTO public.access_profile_grants (tenant_id, company_id, profile_id, resource, actions, own_only)
+      VALUES ($1, $2, $3, 'reports', '{view}', false), ($1, $2, $3, 'inventory', '{view,edit}', true)`, [A.tenantId, A.companyId, perfil]);
+    await admin.query("INSERT INTO public.company_memberships (id, tenant_id, company_id, user_id, role, status, access_profile_id) VALUES ($1, $2, $3, $4, 'operator', 'active', $5)", [randomUUID(), A.tenantId, A.companyId, users.estoqueMeus, perfil]);
+    const email = `e1-${users.estoqueMeus}@exemplo.test`;
+    for (const chave of ['sintetico_estoque', 'sintetico_cmv']) {
+      const id = await agendar([users.estoqueMeus], chave);
+      const antes = simulator.sent.email.length;
+      await rodar();
+      expect(await entregas(id), chave).toMatchObject([{ recipient_user_id: users.estoqueMeus, status: 'pulada', reason: 'sem_acesso' }]);
+      expect(simulator.sent.email.slice(antes).map((item) => item.to), chave).not.toContain(email);
+    }
+    // Contraprova: a mesma pessoa, com o estoque inteiro, recebe.
+    await admin.query("UPDATE public.access_profile_grants SET own_only = false WHERE profile_id = $1 AND resource = 'inventory'", [perfil]);
+    const inteiro = await agendar([users.estoqueMeus], 'sintetico_estoque');
+    await rodar();
+    expect(await entregas(inteiro)).toMatchObject([{ recipient_user_id: users.estoqueMeus, status: 'enviada' }]);
+  });
+
   it('a reserva está confirmada (visível a outra conexão) quando o provedor é chamado; queda no meio → incerta, sem reenvio', async () => {
     const id = await agendar([users.dono]);
     const seen: number[] = [];
@@ -314,6 +347,32 @@ describeWithDatabase('F6-E1: envios agendados no Postgres real (dz23_app, RLS fo
     }
     expect((await admin.query('SELECT status, suspended_reason FROM public.report_schedules WHERE id = $1', [id])).rows[0]).toEqual({ status: 'suspenso', suspended_reason: 'dono_fora_da_empresa' });
     expect((await admin.query("SELECT count(*)::int AS n FROM public.audit_trail WHERE action = 'reports.schedule.suspended' AND record_id = $1", [id])).rows[0].n).toBe(1);
+  });
+
+  it('FIX-F6-W5: módulo desligado na empresa (registro do banco, sem Fastify) → suspenso, nenhum e-mail; ligado de novo e autorizado → sai', async () => {
+    // Módulo sem chave de plano: a resposta vem só do registro da empresa.
+    const perguntar = workerModuleEnabled(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl })), database);
+    const estoque = () => perguntar(A, 'documents');
+    expect(await estoque()).toBe(true);
+    // Sem licença gravada, um módulo do plano fica fechado, como na API.
+    expect(await perguntar(A, 'contracts')).toBe(false);
+    const id = await agendar([users.dono]);
+    const before = simulator.sent.email.length;
+    const record = randomUUID();
+    await admin.query(`INSERT INTO public.workspace_records (id, tenant_id, company_id, resource, data) VALUES ($1, $2, $3, 'modules', '{"recordType":"module_state","moduleId":"documents","enabled":false}'::jsonb)`, [record, A.tenantId, A.companyId]);
+    try {
+      expect(await estoque()).toBe(false);
+      expect(await perguntar(B, 'documents')).toBe(true);
+      expect(await runner(undefined, estoque).run({ scope: { ...A, timeZone: TZ }, now: clock.now, audit: audit() })).toMatchObject({ suspended: 1, sent: 0 });
+      expect((await admin.query('SELECT status, suspended_reason FROM public.report_schedules WHERE id = $1', [id])).rows[0]).toEqual({ status: 'suspenso', suspended_reason: 'modulo_desligado' });
+      expect(simulator.sent.email).toHaveLength(before);
+    } finally {
+      await admin.query('DELETE FROM public.workspace_records WHERE id = $1', [record]);
+    }
+    const { previewHash } = await service().authorizationPreview(donoCtx(), id);
+    await service().authorize(donoCtx(), id, { previewHash });
+    clock.now = new Date('2026-12-28T11:00:00.000Z');
+    expect(await runner(undefined, estoque).run({ scope: { ...A, timeZone: TZ }, now: clock.now, audit: audit() })).toMatchObject({ suspended: 0, sent: 1 });
   });
 
   it('ciclo up → down → up da 20261222000500 numa transação desfeita; o down recusa com reserva gravada', async () => {

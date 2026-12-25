@@ -4,11 +4,9 @@
  * - Dinheiro soma em centavos inteiros (`bigint`); reais só na hora de mostrar (`centsToReais`).
  * - "Receita (pago)" é só conta a RECEBER paga; "despesas pagas" é só conta a PAGAR paga.
  * - O período do que foi pago usa a data real do pagamento (`paidAt`, que vem do `paidOn` da API: a última baixa
- *   não estornada), comparada como data no dia da empresa (Brasília, `hojeLocal`), não o vencimento.
+ *   não estornada), comparada como data no dia da empresa (`today`, de `useBusinessDay`), não o vencimento.
  * - Em aberto e vencido usam o que FALTA pagar (`openCents`), então a parcial entra só pelo saldo.
  */
-import { hojeLocal } from "@/lib/date-br";
-
 import type { Invoice } from "./invoice-view";
 
 const DAY_MS = 86_400_000;
@@ -31,15 +29,17 @@ function daysBefore(today: string, days: number): string {
 }
 
 /** Paga dentro dos últimos `days` dias (inclusive), pela data do pagamento. Sem `days`: qualquer data. */
-export function paidWithin(row: Pick<Invoice, "status" | "paidAt">, days: number | null, today: string = hojeLocal()): boolean {
+export function paidWithin(row: Pick<Invoice, "status" | "paidAt">, days: number | null, today: string): boolean {
   if (row.status !== "paga" || !row.paidAt) return false;
   const paidOn = row.paidAt.slice(0, 10);
   if (days === null) return true;
+  // Sem o dia da empresa (fuso ainda sem leitura) não há janela de dias: nada é contado como "dentro".
+  if (!today) return false;
   return paidOn <= today && paidOn >= daysBefore(today, days);
 }
 
 /** Linha do período: paga pela data do pagamento; as outras pela criação do título. */
-export function invoiceInPeriod(row: Invoice, days: number | null, today: string = hojeLocal(), now: Date = new Date()): boolean {
+export function invoiceInPeriod(row: Invoice, days: number | null, today: string, now: Date = new Date()): boolean {
   if (row.status === "paga") return paidWithin(row, days, today);
   if (days === null) return true;
   const created = new Date(row.createdAt).getTime();
@@ -62,8 +62,8 @@ export function isOverdue(row: Pick<Invoice, "status">): boolean {
   return row.status === "vencida";
 }
 
-export function summarizeInvoices(rows: readonly Invoice[], options: { days: number | null; today?: string; now?: Date }): InvoiceSummary {
-  const today = options.today ?? hojeLocal();
+export function summarizeInvoices(rows: readonly Invoice[], options: { days: number | null; today: string; now?: Date }): InvoiceSummary {
+  const { today } = options;
   const receivable = rows.filter((row) => !isPayable(row));
   const payable = rows.filter(isPayable);
   const openReceivable = receivable.filter((row) => row.status === "aberta" || row.status === "vencida");

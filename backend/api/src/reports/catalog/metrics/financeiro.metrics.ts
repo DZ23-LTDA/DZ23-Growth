@@ -1,3 +1,4 @@
+import { CARD_BALANCE_NOTE, CARD_NOTE, OFFLINE_NOTE } from '../../../../../shared/src/report-metric-texts.js';
 import type { MetricDefinition } from '../../../../../shared/src/report-metric.types.js';
 
 /*
@@ -23,11 +24,11 @@ const DRE_TABLES = ['fin_ledger_entries', 'fin_categories', 'fin_allocations', '
 const CASH_TABLES = ['fin_ledger_entries', 'fin_documents', 'fin_installments', 'fin_allocations', 'fin_bank_accounts'];
 const PLANNED_TABLES = ['fin_installments', 'fin_documents', 'fin_allocations'];
 
-const GERENCIAL = 'DRE gerencial, não contábil: a demonstração contábil (com plano de contas e partidas dobradas) é da F8.';
+const GERENCIAL = 'DRE gerencial, não contábil: não substitui a demonstração contábil, feita com plano de contas e partidas dobradas.';
 const NO_UNIT = 'Sem unidade de negócio: o financeiro soma a empresa inteira ou os centros de custo e as contas que o seu perfil vê (aí o relatório vem marcado como parcial).';
 const DRE_MONTHS = 'A DRE é por mês inteiro: o período começa no dia 1 e termina no último dia do mês (até 24 meses), como na tela do Financeiro.';
-const DRE_SOURCE = 'Mesmo número da DRE do Financeiro (GET /api/finance/dre): a biblioteca chama o mesmo serviço, com o mesmo perfil.';
-const CASH_SOURCE = 'Mesmo número do fluxo de caixa do Financeiro (GET /api/finance/cash-flow): a biblioteca chama o mesmo serviço, com o mesmo perfil.';
+const DRE_SOURCE = 'Mesmo número da DRE do Financeiro: a mesma conta, com o mesmo perfil de acesso.';
+const CASH_SOURCE = 'Mesmo número do fluxo de caixa do Financeiro: a mesma conta, com o mesmo perfil de acesso.';
 const CASH_SCOPE = 'O que o perfil não vê (conta fora do escopo, centro de custo restrito, "só os seus" ou uma direção sem acesso) fica de fora e o relatório vem marcado como parcial.';
 
 export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDefinition[]>([
@@ -44,8 +45,10 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
     refresh: 'tempo_real_na_consulta',
     limitations: [
       GERENCIAL,
-      'Só na base competência (quando o fato aconteceu); dinheiro que entrou é outra métrica (entradas de caixa da DRE).',
+      'Só na base competência (quando o fato aconteceu); o que foi recebido é outra métrica (entradas de caixa da DRE).',
+      OFFLINE_NOTE,
       'Modelo sem linha de receita bruta → o total vem sem valor (sem base), nunca 0.',
+      'Em modelo de DRE personalizado, a categoria que tem linha própria sai da linha do grupo: o valor dela não entra neste total.',
       DRE_MONTHS,
       NO_UNIT,
       DRE_SOURCE,
@@ -69,6 +72,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
     limitations: [
       GERENCIAL,
       'Base escolhida na consulta (competência ou caixa); o relatório informa a base usada.',
+      `Na base caixa: ${CARD_NOTE}`,
       'Investimentos e retiradas dos sócios ficam fora do resultado; transferência entre contas não tem categoria e fica fora da DRE.',
       'Conferido com a soma do razão financeiro no bloco de conferência do relatório.',
       DRE_MONTHS,
@@ -92,7 +96,8 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
     refresh: 'tempo_real_na_consulta',
     limitations: [
       GERENCIAL,
-      'Só na base caixa (quando o dinheiro entrou); não é a receita por competência.',
+      'Só na base caixa (a data do recebimento registrada no financeiro); não é a receita por competência.',
+      CARD_NOTE,
       'Investimentos, retiradas e transferências entre contas ficam fora.',
       DRE_MONTHS,
       NO_UNIT,
@@ -127,7 +132,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
   },
   {
     key: 'fluxo_entradas_realizadas',
-    label: 'Entradas realizadas no fluxo de caixa',
+    label: 'Entradas realizadas',
     unit: 'centavos',
     basis: 'caixa',
     origin: {
@@ -137,6 +142,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
     formula: 'Σ das linhas de caixa do razão financeiro no período, nas contas do relatório: títulos a receber (com o sinal do razão: estorno abate), lançamentos avulsos positivos e o líquido positivo das transferências.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
+      CARD_NOTE,
       'Transferência entre duas contas do relatório se anula; com uma conta filtrada, aparece como entrada ou saída.',
       CASH_SCOPE,
       NO_UNIT,
@@ -148,7 +154,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
   },
   {
     key: 'fluxo_saidas_realizadas',
-    label: 'Saídas realizadas no fluxo de caixa',
+    label: 'Saídas realizadas',
     unit: 'centavos',
     basis: 'caixa',
     origin: {
@@ -169,7 +175,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
   },
   {
     key: 'fluxo_previsto_entradas',
-    label: 'Entradas previstas no fluxo de caixa',
+    label: 'Entradas previstas',
     unit: 'centavos',
     basis: 'caixa',
     origin: {
@@ -191,7 +197,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
   },
   {
     key: 'fluxo_previsto_saidas',
-    label: 'Saídas previstas no fluxo de caixa',
+    label: 'Saídas previstas',
     unit: 'centavos',
     basis: 'caixa',
     origin: {
@@ -213,7 +219,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
   },
   {
     key: 'saldo_contas',
-    label: 'Saldo das contas no fim do período',
+    label: 'Saldo final realizado',
     unit: 'centavos',
     basis: 'posicao',
     origin: {
@@ -224,6 +230,7 @@ export const FINANCE_METRICS: readonly MetricDefinition[] = Object.freeze<Metric
     refresh: 'tempo_real_na_consulta',
     limitations: [
       'Só o realizado: o previsto não entra no saldo (o saldo projetado aparece por período nas linhas do relatório).',
+      CARD_BALANCE_NOTE,
       'Conta aberta depois do fim do período não entra; conta aberta dentro do período entra a partir da data de abertura.',
       CASH_SCOPE,
       NO_UNIT,

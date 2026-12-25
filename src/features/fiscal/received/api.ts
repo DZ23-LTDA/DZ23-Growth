@@ -24,6 +24,8 @@ export type ManifestKind = (typeof MANIFEST_KINDS)[number];
 export interface ReceivedNote {
   id: string;
   establishmentId: string;
+  /** Fuso do estabelecimento da nota (FIX-F6-FINAL): a hora dela é a de lá. */
+  timeZone?: string | null;
   providerId: string;
   environment: FiscalEnvironment;
   model: ReceivedModel;
@@ -34,6 +36,8 @@ export interface ReceivedNote {
   recipientCnpj: string | null;
   /** `null` = o emissor não informou o valor (a nota não vira conta a pagar). */
   totalCents: number | null;
+  /** FIX-CUSTO-2027: o que o fornecedor cobra na nota de 2027 em diante (com CBS e IBS); ausente = vale o `totalCents`. */
+  amountDue?: { source: "vnftot" | "calculado"; cents: number };
   issuedAt: string | null;
   providerStatus: ReceivedProviderStatus;
   payloadKind: "resumo" | "completo";

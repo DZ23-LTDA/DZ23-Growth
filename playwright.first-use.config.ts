@@ -24,7 +24,7 @@ process.env.E2E_FIRST_USE = "1";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /first-use\.spec\.ts$/u,
+  testMatch: /first-use(-recargas)?\.spec\.ts$/u,
   timeout: 240_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,

@@ -185,7 +185,7 @@ export async function handleQuoteStatus(request: FastifyRequest, dependencies: S
   const id = idOf(request);
   const body = quoteStatusBodySchema.parse(request.body);
   await visibleDocument(dependencies, scope, id, actorId, access);
-  const updated = await dependencies.service.setQuoteStatus(salesContext, id, body.status, body.reason);
+  const updated = await dependencies.service.setQuoteStatus(salesContext, id, body.status, body.reason, body.version);
   return successResponse(salesDocumentForViewer(updated, costVisible), request.id);
 }
 

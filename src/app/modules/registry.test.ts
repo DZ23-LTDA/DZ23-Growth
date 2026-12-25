@@ -102,14 +102,16 @@ describe("registro único de módulos", () => {
   });
 
   it("compara fases pelo número, não pela string", () => {
+    // F6-J1: virada para a F6 — os Relatórios ganham biblioteca, visões, exportações e envios nas abas (nenhum item novo no menu), e o sino passa a avisar de relatório.
     // F5-J1: virada de fase — compras, estoque, caixa, OS e agenda ganham destaque por ramo, os atalhos "Novo pedido de compra" e "Nova OS" e as quatro missões da F5.
-    expect(CURRENT_PHASE).toBe("F5");
+    expect(CURRENT_PHASE).toBe("F6");
     expect(isAvailable("F1")).toBe(true);
     expect(isAvailable("F2")).toBe(true);
     expect(isAvailable("F3")).toBe(true);
     expect(isAvailable("F4")).toBe(true);
     expect(isAvailable("F5")).toBe(true);
-    expect(isAvailable("F6")).toBe(false);
+    expect(isAvailable("F6")).toBe(true);
+    expect(isAvailable("F7")).toBe(false);
     expect(isAvailable("F10")).toBe(false);
   });
 

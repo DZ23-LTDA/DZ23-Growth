@@ -113,7 +113,7 @@ describe('aviso de código fiscal fora de vigência no catálogo (F4-B6)', () =>
   it('editar o preço de item com código vencido salva e mantém o aviso; trocar por código inexistente recusa', async () => {
     const { service, ctx } = setup({ rows: [row('ncm', '10063021', { validTo: '2026-06-30' })] });
     const { item } = await service.create(ctx, product({ ncm: '10063021' }), key());
-    const edited = await service.update(ctx, item.id, { salePriceCents: 3190 });
+    const edited = await service.update(ctx, item.id, { salePriceCents: 3190, version: item.version });
     expect(edited.item.salePriceCents).toBe(3190);
     expect(edited.warnings.map((warning) => warning.code)).toEqual(['FISCAL_CODE_NOT_VALID_ON']);
     await expect(service.update(ctx, item.id, { fiscal: { ncm: '99999999' } })).rejects.toMatchObject({ code: 'FISCAL_CODE_UNKNOWN' });

@@ -11,6 +11,7 @@ import {
 } from '../api/src/reports/export/export-jobs.js';
 import { ReportExportService } from '../api/src/reports/export/export.service.js';
 import { InMemoryReportExportBackend } from '../api/src/reports/export/in-memory-export.repository.js';
+import { REPORTS_RECONCILIATION_JOB } from '../api/src/reports/reconciliation/index.js';
 import { SCHEDULED_DELIVERIES_EVERY_MS, SCHEDULED_DELIVERIES_JOB } from '../api/src/reports/schedules/delivery.job.js';
 import { FINANCE_JOBS } from '../api/src/scheduler/finance-jobs.js';
 import { isFinanceJobDegraded } from '../api/src/scheduler/finance-job-degraded.js';
@@ -89,8 +90,8 @@ function contados(calls: string[]): ReportsJob[] {
 }
 
 describe('F6-D2: rotinas do worker de relatórios', () => {
-  it('as três rotinas, com nome e horário, sem colidir com as do financeiro, do fiscal e de operações', () => {
-    expect(REPORTS_JOBS.map((job) => job.name)).toEqual([REPORTS_PENDING_EXPORTS_JOB, REPORTS_EXPORT_CLEANUP_JOB, SCHEDULED_DELIVERIES_JOB]);
+  it('as quatro rotinas, com nome e horário, sem colidir com as do financeiro, do fiscal e de operações', () => {
+    expect(REPORTS_JOBS.map((job) => job.name)).toEqual([REPORTS_PENDING_EXPORTS_JOB, REPORTS_EXPORT_CLEANUP_JOB, SCHEDULED_DELIVERIES_JOB, REPORTS_RECONCILIATION_JOB]);
     expect(REPORTS_PENDING_EXPORTS_JOB).toBe('exportacoes-pendentes');
     expect(REPORTS_EXPORT_CLEANUP_JOB).toBe('limpeza-exportacoes');
     expect(SCHEDULED_DELIVERIES_JOB).toBe('envio-agendado-relatorios');
@@ -244,5 +245,15 @@ describe('F6-D2: cartão de saúde "Rotinas de relatórios"', () => {
     expect(empty.nextAction?.('real', none)).toContain('npm run worker:relatorios');
     const ok = await reportsWorkerHealthEntry({ env, workerRows: async () => [row('exportacoes-pendentes', 0)] }).check(scope);
     expect(ok.status).toBe('ok');
+  });
+
+  it('F6-H1: a conferência é diária e degrada na primeira falha, mesmo com outra rotina falhando mais vezes; as outras seguem em três', async () => {
+    const scope = { tenantId: A.tenantId, companyId: A.companyId };
+    const check = (rows: StoredProviderHealth[]) => reportsWorkerHealthEntry({ env, workerRows: async () => rows }).check(scope);
+    const divergent = await check([row('exportacoes-pendentes', 2), row('conferencia-relatorios', 1)]);
+    expect(divergent.status).toBe('degradado');
+    expect(divergent.message).toContain('conferencia-relatorios');
+    expect((await check([row('exportacoes-pendentes', 2), row('conferencia-relatorios', 0)])).status).toBe('ok');
+    expect(reportsWorkerHealthEntry({ env }).fromStored?.([row('conferencia-relatorios', 1)])?.health.status).toBe('degradado');
   });
 });

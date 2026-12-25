@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { and, asc, desc, eq, gte, inArray, isNull, lte, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, lte, notInArray, sql } from 'drizzle-orm';
 
 import { toCents } from '../../../shared/src/money.js';
 import { DEFAULT_SALES_SETTINGS, SALES_CANCELLED_STATUSES } from '../../../shared/src/sales.js';
+import { versionOf } from '../database/row-version.js';
 import { escapeLikePattern } from '../search/search-text.js';
 
 import { SalesError } from './sales.errors.js';
@@ -58,6 +59,8 @@ import type {
 } from './sales.types.js';
 
 const CANCELLED = [...SALES_CANCELLED_STATUSES] as string[];
+/** FIX-REV-E: a versão que a tela lê e devolve (microssegundos do banco). */
+const DOCUMENT_COLUMNS = { ...getTableColumns(salesDocuments), version: versionOf(salesDocuments.updatedAt) };
 
 /** Recusa do banco → erro de domínio (restrição pelo nome; gatilhos pela mensagem). */
 const CONSTRAINT_ERRORS: Record<string, SalesErrorCode> = {
@@ -205,6 +208,7 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
       const [{ total } = { total: 0 }] = await t.select({ total: sql<number>`pg_catalog.count(*)::int` }).from(salesDocuments).where(where);
       const rows = await t.select({
         doc: salesDocuments,
+        version: DOCUMENT_COLUMNS.version,
         // Correlação escrita por extenso: dentro do sql`` o Drizzle não qualifica a coluna com a tabela.
         itemCount: sql<number>`(SELECT pg_catalog.count(*)::int FROM public.sales_document_items AS line WHERE line.tenant_id = "sales_documents"."tenant_id" AND line.company_id = "sales_documents"."company_id" AND line.document_id = "sales_documents"."id")`,
       }).from(salesDocuments)
@@ -214,7 +218,7 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
         .offset((page - 1) * pageSize);
       return {
         total: Number(total),
-        items: rows.map(({ doc, itemCount }): SalesDocumentSummary => ({ ...headerFromRow(doc), itemCount: Number(itemCount) })),
+        items: rows.map(({ doc, version, itemCount }): SalesDocumentSummary => ({ ...headerFromRow({ ...doc, version }), itemCount: Number(itemCount) })),
       };
     });
   }
@@ -307,7 +311,7 @@ export class DrizzleSalesRepository implements SalesRepository<DatabaseTransacti
   }
 
   private async load(tx: DatabaseTransaction, scope: SalesScope, id: string, lock: boolean): Promise<DocumentMeta | null> {
-    const query = tx.select().from(salesDocuments)
+    const query = tx.select(DOCUMENT_COLUMNS).from(salesDocuments)
       .where(and(
         eq(salesDocuments.tenantId, scope.tenantId),
         eq(salesDocuments.companyId, scope.companyId),
@@ -443,7 +447,7 @@ function itemColumns(scope: SalesScope, documentId: string, item: PreparedSalesI
   };
 }
 
-function headerFromRow(row: SalesDocumentRow): Omit<SalesDocument, 'items' | 'installments'> {
+function headerFromRow(row: SalesDocumentRow & { version: string }): Omit<SalesDocument, 'items' | 'installments'> {
   const totals = {
     itemsCents: toCents(row.itemsTotal),
     discountCents: toCents(row.discount),
@@ -486,6 +490,8 @@ function headerFromRow(row: SalesDocumentRow): Omit<SalesDocument, 'items' | 'in
     isDemo: row.isDemo,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    version: row.version,
+    updatedBy: row.updatedBy,
   });
 }
 

@@ -11,6 +11,10 @@ import { FieldError, NativeSelect } from "@/features/catalog/fields";
 import { parseMoneyCents, parseQuantity } from "@/features/sales/sales-form.schema";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
+
+import { dayForSave } from "../day";
 import { useFiscalEstablishments } from "../hooks";
 
 import {
@@ -24,8 +28,8 @@ import {
   type TransportErrorInfo,
 } from "./api";
 import { useDrivers, usePartyOptions, useSaveManifest, useVehicles } from "./hooks";
-import { UFS, centsToInput, ibgeOf, invalidKeys, parseKeys, todayBr } from "./labels";
-import { TransportProblemAlert } from "./shared";
+import { UFS, centsToInput, ibgeOf, invalidKeys, parseKeys } from "./labels";
+import { PersonField, TransportProblemAlert } from "./shared";
 
 export interface ManifestFormProps {
   open: boolean;
@@ -66,7 +70,7 @@ interface Values {
   factDate: string;
 }
 
-function initialValues(manifest: Manifest | null | undefined, emitterType: ManifestEmitterType): Values {
+function initialValues(manifest: Manifest | null | undefined, emitterType: ManifestEmitterType, today: string): Values {
   const insurance = manifest?.insurance[0];
   return {
     establishmentId: manifest?.establishmentId ?? "",
@@ -94,7 +98,7 @@ function initialValues(manifest: Manifest | null | undefined, emitterType: Manif
     weight: manifest?.cargo.quantityDec ?? "",
     unit: manifest?.cargo.unit ?? "KG",
     product: manifest?.cargo.predominantProduct ?? "",
-    factDate: manifest?.factDate ?? todayBr(),
+    factDate: manifest?.factDate ?? today,
   };
 }
 
@@ -106,7 +110,7 @@ type Errors = Partial<Record<string, string>>;
  * A chave de idempotência é a mesma para o mesmo conteúdo (rede que caiu, clique duplo).
  */
 export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType = "carga_propria" }: ManifestFormProps) {
-  const [values, setValues] = useState<Values>(() => initialValues(manifest, defaultEmitterType));
+  const [values, setValues] = useState<Values>(() => initialValues(manifest, defaultEmitterType, ""));
   const [errors, setErrors] = useState<Errors>({});
   const [problem, setProblem] = useState<TransportErrorInfo | null>(null);
   const [keeper] = useState(() => createIdempotencyKeeper("manifesto"));
@@ -122,6 +126,10 @@ export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType 
 
   const active = (establishments.data ?? []).filter((item) => item.active);
   const establishmentId = values.establishmentId || (active.length === 1 ? active[0]!.id : "");
+  // FUSO-3: a data do fato nasce no dia do ESTABELECIMENTO escolhido e acompanha a troca dele e a virada do dia até a pessoa mudá-la
+  // (nunca em edição). Com mais de um estabelecimento e nenhum escolhido, ainda não há dia a sugerir.
+  const day = useBusinessDay({ timeZone: active.find((item) => item.id === establishmentId)?.timeZone });
+  useSeedDays(day, setValues, ["factDate"], { enabled: !manifest });
   const provider = values.emitterType === "prestador_servico";
   const docModel = provider ? "cte" : "nfe";
   const docLabel = provider ? "CT-e" : "NF-e";
@@ -183,7 +191,7 @@ export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType 
       contractorPartyIds: values.contractorId ? [values.contractorId, ...(manifest?.contractorPartyIds.slice(1) ?? [])] : [],
       cargo: { valueCents: cargoValue, quantityDec: quantity, unit: values.unit, predominantProduct: values.product.trim() || null, cargoType: manifest?.cargo.cargoType ?? null, ncm: manifest?.cargo.ncm ?? null },
       insurance,
-      factDate: values.factDate,
+      factDate: manifest ? values.factDate : dayForSave(values.factDate, day),
     };
 
     busyRef.current = true;
@@ -371,12 +379,7 @@ export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType 
           {provider ? (
             <fieldset className="grid gap-3 sm:grid-cols-2">
               <legend className="mb-1 font-semibold">Contratante e seguro</legend>
-              <Field label="Contratante">
-                <NativeSelect value={values.contractorId} onChange={(event) => patch({ contractorId: event.target.value })}>
-                  <option value="">Escolha a pessoa</option>
-                  {(parties.data ?? []).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                </NativeSelect>
-              </Field>
+              <PersonField label="Contratante" value={values.contractorId} onChange={(contractorId) => patch({ contractorId })} people={parties.data} />
               <Field label="Responsável pelo seguro">
                 <NativeSelect value={values.insuranceResponsible} onChange={(event) => patch({ insuranceResponsible: event.target.value as ManifestInsuranceResponsible })}>
                   <option value="emitente">Emitente do MDF-e</option>
@@ -395,6 +398,7 @@ export function ManifestForm({ open, onOpenChange, manifest, defaultEmitterType 
 
           <div className="max-w-xs">
             <Field label="Data do fato"><Input type="date" value={values.factDate} onChange={(event) => patch({ factDate: event.target.value })} /></Field>
+            {manifest ? null : <BusinessDayNotice day={day} />}
           </div>
 
           {problem ? <TransportProblemAlert info={problem} /> : null}

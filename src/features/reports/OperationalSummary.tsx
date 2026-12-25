@@ -8,14 +8,15 @@ import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModules
 import { SalesReportSection } from "@/features/sales-reports/SalesReportSection";
 import { ApiError } from "@/lib/http/ApiError";
 
-import type { OperationalBlockKey, OperationalSummary as OperationalSummaryData, PeriodPreset } from "./api";
+import type { OperationalBlockKey, OperationalSummary as OperationalSummaryData, SummaryPreset } from "./api";
 import { formatBp, formatCents, formatDateBR, formatInstant, formatInteger } from "./format";
 import { useOperationalSummary } from "./hooks";
 import { MetricInfoButton, MetricInfoPanel } from "./MetricInfoPanel";
-import { PERIOD_PRESET_LABELS } from "./PeriodPicker";
+import { SUMMARY_PERIOD_LABELS } from "./PeriodPicker";
+import { BLOCK_REPORT, SUMMARY_REPORT, SummaryActions } from "./SummaryActions";
 
 const SELECT_CLASS = "flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-const SUMMARY_PRESETS = PERIOD_PRESET_LABELS.filter(([preset]) => preset !== "personalizado");
+const DEFAULT_PRESET: SummaryPreset = "ultimos_30_dias";
 
 interface Card { label: string; metricKey: string; text: string }
 interface ShownBlock { key: OperationalBlockKey; title: string; /** `null` = a pessoa não vê a fonte (restrito). */ cards: Card[] | null }
@@ -33,34 +34,44 @@ function shownBlocks(blocks: OperationalSummaryData["blocks"]): ShownBlock[] {
     if (key in blocks) out.push({ key, title, cards: value ? build(value) : null });
   };
   add("financeiro", "Financeiro", blocks.financeiro, (b) => [
-    { label: "Recebido", metricKey: "operacional_recebido", text: money(b.receivedCents) },
-    { label: "A receber em aberto", metricKey: "operacional_contas_a_receber_em_aberto", text: money(b.openCents) },
-    { label: "Vencido", metricKey: "operacional_contas_a_receber_vencidas", text: money(b.overdueCents) },
+    { label: "Recebido no período", metricKey: "operacional_recebido", text: money(b.receivedCents) },
+    { label: "Contas a receber em aberto", metricKey: "operacional_contas_a_receber_em_aberto", text: money(b.openCents) },
+    { label: "Contas a receber vencidas", metricKey: "operacional_contas_a_receber_vencidas", text: money(b.overdueCents) },
+    { label: "Faturas no período", metricKey: "operacional_faturas_periodo", text: formatInteger(b.periodTitlesCount) },
   ]);
   add("crm", "Funil de vendas", blocks.crm, (b) => [
     { label: "Oportunidades abertas", metricKey: "operacional_oportunidades_abertas", text: formatInteger(b.openCount) },
     { label: "Valor do funil aberto", metricKey: "operacional_funil_aberto", text: money(b.openValueCents) },
-    { label: "Ganhas", metricKey: "operacional_oportunidades_ganhas", text: formatInteger(b.wonCount) },
-    { label: "Perdidas", metricKey: "operacional_oportunidades_perdidas", text: formatInteger(b.lostCount) },
-    { label: "Conversão", metricKey: "operacional_conversao_crm_bp", text: formatBp(b.conversionBp) },
+    { label: "Oportunidades ganhas no período", metricKey: "operacional_oportunidades_ganhas", text: formatInteger(b.wonCount) },
+    { label: "Oportunidades perdidas no período", metricKey: "operacional_oportunidades_perdidas", text: formatInteger(b.lostCount) },
+    { label: "Conversão do funil no período", metricKey: "operacional_conversao_crm_bp", text: formatBp(b.conversionBp) },
   ]);
   add("caixa", "Caixa (PDV)", blocks.caixa, (b) => [
-    { label: "Vendas do caixa", metricKey: "operacional_caixa_vendas", text: money(b.salesCents) },
-    { label: "Vendas do caixa (quantidade)", metricKey: "operacional_caixa_vendas_quantidade", text: formatInteger(b.salesCount) },
+    { label: "Vendas do caixa no período", metricKey: "operacional_caixa_vendas", text: money(b.salesCents) },
+    { label: "Quantidade de vendas do caixa no período", metricKey: "operacional_caixa_vendas_quantidade", text: formatInteger(b.salesCount) },
   ]);
   add("clientes", "Clientes", blocks.clientes, (b) => [
-    { label: "Clientes", metricKey: "operacional_clientes_cadastrados", text: formatInteger(b.totalCount) },
+    { label: "Clientes cadastrados", metricKey: "operacional_clientes_cadastrados", text: formatInteger(b.totalCount) },
     { label: "Clientes novos no período", metricKey: "operacional_clientes_novos", text: formatInteger(b.newCount) },
   ]);
   add("tarefas", "Tarefas", blocks.tarefas, (b) => [
+    { label: "Total de tarefas", metricKey: "operacional_tarefas_total", text: formatInteger(b.totalCount) },
     { label: "Tarefas abertas", metricKey: "operacional_tarefas_abertas", text: formatInteger(b.openCount) },
+    { label: "Tarefas concluídas", metricKey: "operacional_tarefas_concluidas", text: formatInteger(b.doneCount) },
     { label: "Tarefas atrasadas", metricKey: "operacional_tarefas_atrasadas", text: formatInteger(b.overdueCount) },
+    { label: "Tarefas de alta prioridade", metricKey: "operacional_tarefas_alta_prioridade", text: formatInteger(b.highPriorityCount) },
   ]);
   add("produtos", "Produtos e serviços", blocks.produtos, (b) => [
-    { label: "Produtos e serviços ativos", metricKey: "operacional_produtos_ativos", text: formatInteger(b.activeCount) },
+    { label: "Itens no catálogo", metricKey: "operacional_catalogo_itens", text: formatInteger(b.totalCount) },
+    { label: "Itens ativos (produtos, serviços e kits)", metricKey: "operacional_produtos_ativos", text: formatInteger(b.activeCount) },
+    { label: "Produtos no catálogo", metricKey: "operacional_catalogo_produtos", text: formatInteger(b.productsCount) },
+    { label: "Serviços no catálogo", metricKey: "operacional_catalogo_servicos", text: formatInteger(b.servicesCount) },
   ]);
   add("conversas", "Atendimentos", blocks.conversas, (b) => [
+    { label: "Total de atendimentos", metricKey: "operacional_conversas_total", text: formatInteger(b.totalCount) },
     { label: "Atendimentos pendentes", metricKey: "operacional_conversas_pendentes", text: formatInteger(b.pendingCount) },
+    { label: "Atendimentos com SLA estourado", metricKey: "operacional_conversas_atrasadas", text: formatInteger(b.overdueCount) },
+    { label: "Atendimentos resolvidos", metricKey: "operacional_conversas_resolvidas", text: formatInteger(b.resolvedCount) },
   ]);
   return out;
 }
@@ -77,17 +88,20 @@ function SummaryCard({ label, children, info }: { label: string; children: React
   );
 }
 
-function Block({ title, children }: { title: string; children: ReactNode }) {
+function Block({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <h3 id={id} className="text-sm font-semibold text-foreground">{title}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-x-4">
+        <h3 id={id} className="text-sm font-semibold text-foreground">{title}</h3>
+        {actions}
+      </div>
       {children}
     </section>
   );
 }
 
-function SummaryBody({ summary, onInfo }: { summary: OperationalSummaryData; onInfo: (key: string) => void }) {
+function SummaryBody({ summary, stale, onInfo }: { summary: OperationalSummaryData; stale: boolean; onInfo: (key: string) => void }) {
   const shown = shownBlocks(summary.blocks);
   if (shown.length === 0) {
     return (
@@ -98,6 +112,8 @@ function SummaryBody({ summary, onInfo }: { summary: OperationalSummaryData; onI
   }
   return (
     <div className="space-y-4">
+      <SummaryActions reportKey={SUMMARY_REPORT} name="Resumo da empresa" period={summary.period} disabled={stale}
+        filters={{ blocos: shown.flatMap((block) => (block.cards === null ? [] : [block.key])).join(",") }} />
       {summary.partial ? (
         <div role="status" className="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm">
           <p className="font-medium text-foreground">Parte dos dados não aparece pelo seu acesso.</p>
@@ -114,8 +130,10 @@ function SummaryBody({ summary, onInfo }: { summary: OperationalSummaryData; onI
             </Block>
           );
         }
+        const reportKey = BLOCK_REPORT[block.key];
         return (
-          <Block key={block.key} title={block.title}>
+          <Block key={block.key} title={block.title}
+            actions={reportKey ? <SummaryActions list reportKey={reportKey} name={block.title} period={summary.period} disabled={stale} /> : null}>
             <div data-testid="resumo-grade" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {block.cards.map((card) => (
                 <SummaryCard key={card.metricKey} label={card.label} info={<MetricInfoButton metricKey={card.metricKey} label={card.label} onOpen={onInfo} />}>
@@ -127,7 +145,7 @@ function SummaryBody({ summary, onInfo }: { summary: OperationalSummaryData; onI
         );
       })}
       <p data-testid="resumo-meta" className="text-xs text-muted-foreground">
-        Período {formatDateBR(summary.period.from)} a {formatDateBR(summary.period.to)} · fuso {summary.timeZone} · Atualizado em {formatInstant(summary.generatedAt, summary.timeZone)} · dados até {formatInstant(summary.dataAsOf, summary.timeZone)}
+        {summary.allTime ? "Todo o período, de" : "Período"} {formatDateBR(summary.period.from)} a {formatDateBR(summary.period.to)} · fuso {summary.timeZone} · Atualizado em {formatInstant(summary.generatedAt, summary.timeZone)} · dados até {formatInstant(summary.dataAsOf, summary.timeZone)}
       </p>
       {summary.limitations.length > 0 ? (
         <details className="rounded-lg border p-3 text-sm">
@@ -144,24 +162,28 @@ function SummaryBody({ summary, onInfo }: { summary: OperationalSummaryData; onI
 /**
  * Resumo operacional (REQ-F6-009, 038, 041): vem pronto da rota `/api/reports/indicators/operational-summary`, calculado no
  * servidor com o acesso de quem vê. Bloco ausente = módulo desligado; bloco restrito = a pessoa não vê a fonte (o motivo, nunca
- * zero). Sem nenhuma das sete fontes o servidor responde 403 e só ESTE bloco mostra "sem permissão": a biblioteca segue útil.
+ * zero). Cada área traz CSV, Imprimir e a lista, e o cabeçalho exporta o resumo inteiro (R-F6-33). Sem nenhuma das sete fontes o servidor responde 403 e só ESTE bloco mostra "sem permissão": a biblioteca segue útil.
  */
 export function OperationalSummary() {
   const headingId = useId();
   const periodId = useId();
-  const [preset, setPreset] = useState<PeriodPreset>("ultimos_30_dias");
+  const [preset, setPreset] = useState<SummaryPreset>(DEFAULT_PRESET);
   const [infoKey, setInfoKey] = useState<string | null>(null);
   const query = useOperationalSummary(preset);
 
   let body: ReactNode;
   if (query.isError && !query.data) {
-    body = query.error instanceof ApiError && query.error.httpStatus === 403
+    const status = query.error instanceof ApiError ? query.error.httpStatus : undefined;
+    body = status === 403
       ? <ScreenState kind="forbidden" headingLevel="h2" />
+      : status === 503 && preset !== DEFAULT_PRESET
+      // Muito dado para o período: o servidor para no limite de tempo e a pessoa volta para um período que cabe.
+      ? <ScreenState kind="error" headingLevel="h2" title="Este período tem dados demais para somar agora" description={query.error.message} action={{ label: "Ver os últimos 30 dias", onClick: () => setPreset(DEFAULT_PRESET) }} />
       : <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar o resumo" description="Confira a internet e tente de novo." action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />;
   } else if (!query.data) {
     body = <div role="status" aria-busy="true" aria-label="Carregando o resumo" className="space-y-2"><span className="sr-only">Carregando…</span><Skeleton className="h-20 w-full" /><Skeleton className="h-20 w-full" /></div>;
   } else {
-    body = <div aria-busy={query.isPlaceholderData} className={query.isPlaceholderData ? "opacity-70" : undefined}><SummaryBody summary={query.data} onInfo={setInfoKey} /></div>;
+    body = <div aria-busy={query.isPlaceholderData} className={query.isPlaceholderData ? "opacity-70" : undefined}><SummaryBody summary={query.data} stale={query.isPlaceholderData} onInfo={setInfoKey} /></div>;
   }
 
   return (
@@ -173,8 +195,8 @@ export function OperationalSummary() {
         </div>
         <div className="w-full space-y-1 sm:w-56">
           <Label htmlFor={periodId} className="text-xs text-muted-foreground">Período</Label>
-          <select id={periodId} value={preset} className={SELECT_CLASS} onChange={(event) => setPreset(event.target.value as PeriodPreset)}>
-            {SUMMARY_PRESETS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          <select id={periodId} value={preset} className={SELECT_CLASS} onChange={(event) => setPreset(event.target.value as SummaryPreset)}>
+            {SUMMARY_PERIOD_LABELS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </div>
       </div>

@@ -4,6 +4,8 @@ import { contractsReport } from './contracts.report.js';
 import { dreReport } from './dre.report.js';
 import { inventoryReport } from './inventory.report.js';
 import { kpisReport } from './kpis.report.js';
+import { operationalLists } from './operational-lists.report.js';
+import { operationalSummaryReport } from './operational-summary.report.js';
 import { purchasesReport } from './purchases.report.js';
 import { salesReport } from './sales.report.js';
 import { stockMovementsReport } from './stock-movements.report.js';
@@ -28,5 +30,7 @@ export const REPORTS_LIBRARY: readonly AnyLibraryReport[] = Object.freeze<AnyLib
   inventoryReport,
   stockMovementsReport,
   kpisReport,
+  operationalSummaryReport,
+  ...operationalLists,
   // cada tarefa C* entrega a sua linha, ex.: purchasesReport,
 ]);

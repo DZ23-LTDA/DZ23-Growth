@@ -3,11 +3,13 @@ import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { MetricValue } from "@/components/ds/MetricValue";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 import { ApiError } from "@/lib/http/ApiError";
 import { formatBRL, fromCents } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -30,7 +32,12 @@ import { useSalesReportQuery } from "./hooks";
 
 const brl = (cents: number) => formatBRL(fromCents(cents));
 const INT = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
-const TIME = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+/** Hora do relatório no relógio da EMPRESA (FUSO-TELAS); sem o fuso lido a hora não é mostrada. */
+function generatedAtText(iso: string, timeZone: string | null): string {
+  if (timeZone === null) return "";
+  const text = new Intl.DateTimeFormat("pt-BR", { timeZone, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  return ` · gerado às ${text}`;
+}
 
 /** Até aqui o gráfico desenha tudo; acima disso (dia num período longo) a tabela fala sozinha. */
 const CHART_TIME_LIMIT = 62;
@@ -175,6 +182,7 @@ function GroupsTable({ report }: { report: SalesReport }) {
 }
 
 function ReportBody({ report }: { report: SalesReport }) {
+  const { timeZone } = useBusinessDay();
   const titleId = useId();
   const { totals } = report;
   return (
@@ -194,7 +202,7 @@ function ReportBody({ report }: { report: SalesReport }) {
         <div className="rounded-lg border border-dashed border-border p-4 text-sm">
           <p className="font-medium text-foreground">Nenhuma venda confirmada neste período</p>
           <p className="mt-1 text-muted-foreground">Só entram vendas confirmadas (orçamentos e canceladas ficam de fora). Mude o período ou registre uma venda.</p>
-          <Link to={SALES_PATH} className="mt-2 inline-flex min-h-6 items-center text-sm font-medium text-primary underline underline-offset-4">Ir para Vendas</Link>
+          <Link to={SALES_PATH} className="mt-2 inline-flex min-h-[24px] items-center text-sm font-medium text-primary underline underline-offset-4">Ir para Vendas</Link>
         </div>
       ) : (
         <div className="space-y-3">
@@ -204,7 +212,7 @@ function ReportBody({ report }: { report: SalesReport }) {
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        Período {report.from.split("-").reverse().join("/")} a {report.to.split("-").reverse().join("/")} · gerado às {TIME.format(new Date(report.generatedAt))}
+        Período {report.from.split("-").reverse().join("/")} a {report.to.split("-").reverse().join("/")}{generatedAtText(report.generatedAt, timeZone)}
       </p>
     </div>
   );
@@ -230,14 +238,20 @@ export function SalesReportSection({ initialPeriod }: { initialPeriod?: { from: 
   const fromId = useId();
   const toId = useId();
   const groupId = useId();
-  const [defaults] = useState(() => initialPeriod ?? monthToDate());
-  const [from, setFrom] = useState(defaults.from);
-  const [to, setTo] = useState(defaults.to);
+  // FUSO-TELAS: sem escolha da pessoa, o período é do dia 1 do mês até hoje NO DIA DA EMPRESA (segue a virada do dia e do mês).
+  // Enquanto o fuso carrega ou se deu erro não há período sugerido: a pessoa escolhe as datas.
+  const day = useBusinessDay();
+  const suggested = day.timeZone === null ? null : monthToDate(new Date(), day.timeZone);
+  const [fromChosen, setFromChosen] = useState<string | null>(initialPeriod?.from ?? null);
+  const [toChosen, setToChosen] = useState<string | null>(initialPeriod?.to ?? null);
+  const from = fromChosen ?? suggested?.from ?? "";
+  const to = toChosen ?? suggested?.to ?? "";
+  const waitingDay = (fromChosen === null || toChosen === null) && day.state === "loading";
   const [groupBy, setGroupBy] = useState<SalesReportGroupBy>("dia");
   const [downloading, setDownloading] = useState(false);
 
-  const errors = validatePeriod(from, to);
-  const valid = !errors.from && !errors.to;
+  const errors = waitingDay ? {} : validatePeriod(from, to);
+  const valid = !waitingDay && !errors.from && !errors.to;
   const params = useMemo<SalesReportParams>(() => ({ from, to, groupBy }), [from, to, groupBy]);
 
   const query = useSalesReportQuery(params, valid);
@@ -298,13 +312,13 @@ export function SalesReportSection({ initialPeriod }: { initialPeriod?: { from: 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(3,minmax(0,12rem))]">
         <div className="space-y-1">
           <Label htmlFor={fromId} className="text-xs text-muted-foreground">De</Label>
-          <Input id={fromId} type="date" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)}
+          <Input id={fromId} type="date" value={from} max={to || undefined} onChange={(event) => setFromChosen(event.target.value)}
             aria-invalid={errors.from ? true : undefined} aria-describedby={errors.from ? `${fromId}-erro` : undefined} className="h-9" />
           {errors.from ? <p id={`${fromId}-erro`} className="text-xs text-danger">{errors.from}</p> : null}
         </div>
         <div className="space-y-1">
           <Label htmlFor={toId} className="text-xs text-muted-foreground">Até</Label>
-          <Input id={toId} type="date" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)}
+          <Input id={toId} type="date" value={to} min={from || undefined} onChange={(event) => setToChosen(event.target.value)}
             aria-invalid={errors.to ? true : undefined} aria-describedby={errors.to ? `${toId}-erro` : undefined} className="h-9" />
           {errors.to ? <p id={`${toId}-erro`} className="text-xs text-danger">{errors.to}</p> : null}
         </div>
@@ -320,6 +334,8 @@ export function SalesReportSection({ initialPeriod }: { initialPeriod?: { from: 
           </select>
         </div>
       </div>
+
+      {fromChosen === null || toChosen === null ? <BusinessDayNotice day={day} /> : null}
 
       {body}
     </section>

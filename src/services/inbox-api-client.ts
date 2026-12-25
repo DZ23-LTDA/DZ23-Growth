@@ -61,7 +61,7 @@ export type InboxBusinessHourConfig = {
   closesAt: string;
 };
 export type InboxHolidayConfig = { id: string; queueId: string; holidayDate: string; name: string };
-export type InboxAuditConfig = { id: string; actorId: string; action: string; createdAt: string };
+export type InboxAuditConfig = { id: string; actorId: string; action: string; createdAt: string; metadata?: Record<string, unknown> };
 export type InboxIntelligence = {
   intent: string; urgency: "low" | "normal" | "high" | "critical"; sentiment: "negative" | "neutral" | "positive";
   summary: string; suggestedReply: string; action: "suggest" | "handoff"; approvalRequired: boolean;
@@ -228,7 +228,8 @@ export const InboxApiClient = {
     name: string;
     routingMode: InboxQueueConfig["routingMode"];
     maxConcurrentPerAgent: number;
-    timezone: string;
+    /** Sem fuso, o servidor usa o da empresa (FUSO-3). */
+    timezone?: string;
   }) {
     return (
       await api.post<Envelope<InboxQueueConfig>>(

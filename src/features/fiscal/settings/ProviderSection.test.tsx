@@ -25,7 +25,7 @@ const activations = () => fake.writes.filter((write) => write.path === `/api/fis
 const previews = () => fake.writes.filter((write) => write.path === `/api/fiscal/profile/${ESTAB_MATRIZ}/activation/preview`);
 
 function renderSection() {
-  return renderFiscal(<ProviderSection establishment={{ id: ESTAB_MATRIZ, name: "Matriz" }} />, "/dashboard/configuracoes/fiscal");
+  return renderFiscal(<ProviderSection establishment={{ id: ESTAB_MATRIZ, name: "Matriz", timeZone: "America/Sao_Paulo" }} />, "/dashboard/configuracoes/fiscal");
 }
 
 async function openSwitch(user: ReturnType<typeof userEvent.setup>, name = "Trocar para produção") {

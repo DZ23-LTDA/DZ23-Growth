@@ -59,6 +59,14 @@ describe("buildAvailabilityNotice", () => {
     expect(notice?.title).toMatch(/não foi possível carregar/i);
   });
 
+  it("J2-D13: a área que o Início mostra fora do resumo entra na faixa, mesmo com o resumo inteiro", () => {
+    expect(buildAvailabilityNotice(summary([ok("contacts")], "available"), ["Agenda"])).toMatchObject({ tone: "permission", title: "Você não tem acesso a Agenda", deniedResources: [] });
+    const both = buildAvailabilityNotice(summary([denied("finance"), broken("whatsapp")]), ["Agenda", "Estoque"]);
+    expect(both?.detail).toMatch(/^Financeiro, Agenda, Estoque ficam fora do painel.*não foi possível carregar: Atendimento\.$/u);
+    // Parcial sem motivo por área: a falha continua dita, ao lado da falta de acesso.
+    expect(buildAvailabilityNotice(summary([]), ["Agenda"])?.detail).toContain("Não foi possível carregar alguns indicadores");
+  });
+
   it("says nothing when everything the owner may see was delivered", () => {
     expect(buildAvailabilityNotice(summary([ok("contacts")], "available"))).toBeNull();
     expect(buildAvailabilityNotice(undefined)).toBeNull();

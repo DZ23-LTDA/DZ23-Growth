@@ -20,7 +20,7 @@ export const transportKeys = {
   vehicles: (companyId: string, kind: Vehicle["kind"] | undefined, active: boolean | undefined, establishmentId: string | undefined) =>
     ["fiscal", companyId, "transport", "vehicles", kind ?? "todos", active ?? "todos", establishmentId ?? "todos"] as const,
   drivers: (companyId: string) => ["fiscal", companyId, "transport", "drivers"] as const,
-  parties: (companyId: string) => ["fiscal", companyId, "transport", "parties"] as const,
+  parties: (companyId: string, roles: readonly string[] = []) => ["fiscal", companyId, "transport", "parties", ...roles] as const,
   carrier: (companyId: string, establishmentId: string) => ["fiscal", companyId, "transport", "carrier", establishmentId] as const,
   originDocuments: (companyId: string, kind: string, id: string, type: FiscalDocumentModel | undefined) => ["fiscal", companyId, "transport", "origin-documents", kind, id, type ?? "todos"] as const,
 };

@@ -157,13 +157,13 @@ describe("snapshots a partir das respostas do servidor", () => {
 
 describe("textos do cartão", () => {
   it("último teste mostra data e resultado, ou diz que nunca testou", () => {
-    expect(describeLastTest(undefined)).toBe("Nunca testada");
-    expect(describeLastTest({ source: "servidor", status: "pending_verification" })).toBe("Aguardando verificação");
-    expect(describeLastTest({ source: "servidor", status: "connected", lastTest: { at: "2026-12-01T10:00:00.000Z", ok: true } }))
+    expect(describeLastTest(undefined, "America/Sao_Paulo")).toBe("Nunca testada");
+    expect(describeLastTest({ source: "servidor", status: "pending_verification" }, "America/Sao_Paulo")).toBe("Aguardando verificação");
+    expect(describeLastTest({ source: "servidor", status: "connected", lastTest: { at: "2026-12-01T10:00:00.000Z", ok: true } }, "America/Sao_Paulo"))
       .toMatch(/^\d{2}\/\d{2}\/2026,? \d{2}:\d{2} · sucesso$/);
-    expect(describeLastTest({ source: "servidor", status: "error", lastTest: { at: "2026-12-01T10:00:00.000Z", ok: false } }))
+    expect(describeLastTest({ source: "servidor", status: "error", lastTest: { at: "2026-12-01T10:00:00.000Z", ok: false } }, "America/Sao_Paulo"))
       .toMatch(/· falhou$/);
-    expect(describeLastTest({ source: "servidor", status: "connected", lastTest: { at: "x", ok: true } })).toBe("Data desconhecida · sucesso");
+    expect(describeLastTest({ source: "servidor", status: "connected", lastTest: { at: "x", ok: true } }, "America/Sao_Paulo")).toBe("Data desconhecida · sucesso");
   });
 
   it("escopo em português, com padrão honesto", () => {

@@ -1,7 +1,7 @@
 /**
  * F2-G3 — cliente das APIs que o formulário único usa: vendas (`/api/sales/documents`, F2-C4 +
  * FIX6), preços e configurações (`/api/pricing/unit-price`, `/api/price-lists`, `/api/salespeople`,
- * `/api/sales/settings`, F2-C3), contratos (`/api/sales/contracts`, F2-D3), pessoas
+ * `/api/sales/rules`, R-F6-73), contratos (`/api/sales/contracts`, F2-D3), pessoas
  * (`/api/parties`, F2-B3) e catálogo (`/api/catalog/items`, F2-B4, pelo cliente do G2).
  *
  * Dinheiro sempre em centavos inteiros (`…Cents`); percentuais em pontos-base; quantidade em texto
@@ -18,7 +18,7 @@ import {
   type SalesDiscount,
   type SalesDocument,
   type SalesInstallment,
-  type SalesSettings,
+  type SalesRules,
 } from "../../../backend/shared/src/sales";
 
 export type { SalesDocument } from "../../../backend/shared/src/sales";
@@ -80,6 +80,7 @@ export interface RecurringContractResult {
   number: number;
   status: string;
   amountCents?: number;
+  version: string;
 }
 
 export interface CustomerOption {
@@ -105,8 +106,8 @@ export interface NamedOption {
   active?: boolean;
 }
 
-export type SalesSettingsView = SalesSettings & {
-  /** Falso quando o perfil não lê as configurações (só `settings.edit` lê): valem os padrões. */
+export type SalesSettingsView = SalesRules & {
+  /** Falso quando o perfil não vê vendas: valem os padrões. */
   known: boolean;
 };
 
@@ -126,10 +127,16 @@ export async function createSalesDocument(body: SalesDocumentBody, idempotencyKe
 /** PATCH: campo ausente não muda; `null` limpa o opcional (F2-G5, edição com o mesmo formulário). */
 export type SalesDocumentPatch = {
   [K in Exclude<keyof SalesDocumentBody, "kind" | "overrideCreditLimit">]?: SalesDocumentBody[K] | null;
+} & {
+  /** FIX-REV-E: a versão do documento que a pessoa leu; sem ela o servidor recusa mudança de valor (400). */
+  version?: string;
 };
 
+/** A tela que chama mostra a recusa no lugar certo (com o que vale agora): sem o segundo aviso, geral, no canto (J2-D12). */
+const OWN_NOTICE = { skipGlobalErrorHandler: true } as const;
+
 export async function updateSalesDocument(id: string, patch: SalesDocumentPatch): Promise<SalesDocument> {
-  return unwrap<SalesDocument>(await api.patch(`/api/sales/documents/${encodeURIComponent(id)}`, patch));
+  return unwrap<SalesDocument>(await api.patch(`/api/sales/documents/${encodeURIComponent(id)}`, patch, OWN_NOTICE));
 }
 
 /* ------------------------------ página Vendas (F2-G5) ------------------------------ */
@@ -208,18 +215,20 @@ export interface ConvertInput {
   to: "venda" | "pedido";
   idempotencyKey: string;
   overrideCreditLimit?: boolean;
+  /** FIX-REV-E: a versão mostrada na tela: o documento mudou no meio → 409 e nada nasce com valor que a pessoa não viu. */
+  version: string;
 }
 
 /** Orçamento → venda ou pedido (1 clique). Repetir devolve o mesmo documento (C4 + FIX6). */
 export async function convertSalesDocument(id: string, input: ConvertInput): Promise<SalesDocument> {
-  const body = { to: input.to, idempotencyKey: input.idempotencyKey, ...(input.overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
-  return unwrap<SalesDocument>(await api.post(docPath(id, "/convert"), body, { idempotencyKey: input.idempotencyKey }));
+  const body = { to: input.to, idempotencyKey: input.idempotencyKey, version: input.version, ...(input.overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+  return unwrap<SalesDocument>(await api.post(docPath(id, "/convert"), body, { idempotencyKey: input.idempotencyKey, ...OWN_NOTICE }));
 }
 
 /** Pedido aberto → venda confirmada. Faturar de novo devolve a mesma venda. */
 export async function invoiceSalesOrder(id: string, input: Omit<ConvertInput, "to">): Promise<SalesDocument> {
-  const body = { idempotencyKey: input.idempotencyKey, ...(input.overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
-  return unwrap<SalesDocument>(await api.post(docPath(id, "/invoice"), body, { idempotencyKey: input.idempotencyKey }));
+  const body = { idempotencyKey: input.idempotencyKey, version: input.version, ...(input.overrideCreditLimit ? { overrideCreditLimit: true } : {}) };
+  return unwrap<SalesDocument>(await api.post(docPath(id, "/invoice"), body, { idempotencyKey: input.idempotencyKey, ...OWN_NOTICE }));
 }
 
 /** Cancela venda ou pedido; repetir devolve o documento já cancelado (FIX6). */
@@ -268,6 +277,8 @@ export interface ContractSummary {
   ownerId: string;
   createdAt: string;
   updatedAt: string;
+  /** FIX-REV-D: vai de volta em toda alteração; se o contrato mudou desde esta leitura, o servidor recusa (409 CONTRACT_CHANGED). */
+  version: string;
 }
 
 export interface ContractPreviewEntry {
@@ -305,7 +316,16 @@ export interface ContractAdjustmentRecord {
   beforeCents: number;
   afterCents?: number;
   status: "proposto" | "aplicado" | "recusado" | "adiado";
+  /** Por que foi adiado (só no `adiado`); ausente quando o servidor não sabe dizer. */
+  deferReason?: "aviso_curto" | "indice_nao_publicado";
   note?: string;
+  version: string;
+}
+
+/** As versões que a pessoa estava vendo do contrato e do reajuste. */
+export interface AdjustmentVersions {
+  version: string;
+  adjustmentVersion: string;
 }
 
 const contractPath = (id: string, action = "") => `/api/sales/contracts/${encodeURIComponent(id)}${action}`;
@@ -328,16 +348,16 @@ export async function listContractAdjustments(id: string): Promise<ContractAdjus
   return unwrap<{ items: ContractAdjustmentRecord[] }>(await api.get(contractPath(id, "/adjustments"))).items;
 }
 
-export async function rejectContractAdjustment(id: string, adjustmentId: string): Promise<ContractAdjustmentRecord> {
-  return unwrap<ContractAdjustmentRecord>(await api.post(contractPath(id, `/adjustments/${encodeURIComponent(adjustmentId)}/reject`), {}));
+export async function rejectContractAdjustment(id: string, adjustmentId: string, versions: AdjustmentVersions): Promise<ContractAdjustmentRecord> {
+  return unwrap<ContractAdjustmentRecord>(await api.post(contractPath(id, `/adjustments/${encodeURIComponent(adjustmentId)}/reject`), versions, OWN_NOTICE));
 }
 
-export async function editContractAdjustment(id: string, adjustmentId: string, percentBp: number): Promise<ContractAdjustmentRecord> {
-  return unwrap<ContractAdjustmentRecord>(await api.post(contractPath(id, `/adjustments/${encodeURIComponent(adjustmentId)}/edit`), { percentBp }));
+export async function editContractAdjustment(id: string, adjustmentId: string, percentBp: number, versions: AdjustmentVersions): Promise<ContractAdjustmentRecord> {
+  return unwrap<ContractAdjustmentRecord>(await api.post(contractPath(id, `/adjustments/${encodeURIComponent(adjustmentId)}/edit`), { percentBp, ...versions }, OWN_NOTICE));
 }
 
-export async function setQuoteStatus(id: string, status: "enviado" | "aprovado" | "recusado"): Promise<SalesDocument> {
-  return unwrap<SalesDocument>(await api.post(`/api/sales/documents/${encodeURIComponent(id)}/status`, { status }));
+export async function setQuoteStatus(id: string, status: "enviado" | "aprovado" | "recusado", version: string): Promise<SalesDocument> {
+  return unwrap<SalesDocument>(await api.post(`/api/sales/documents/${encodeURIComponent(id)}/status`, { status, version }, OWN_NOTICE));
 }
 
 /* ---------------------------------- contratos ---------------------------------- */
@@ -346,8 +366,8 @@ export async function createContract(body: ContractBody, idempotencyKey: string)
   return unwrap<RecurringContractResult>(await api.post("/api/sales/contracts", { ...body, idempotencyKey }, { idempotencyKey }));
 }
 
-export async function activateContract(id: string): Promise<RecurringContractResult> {
-  return unwrap<RecurringContractResult>(await api.post(`/api/sales/contracts/${encodeURIComponent(id)}/activate`, {}));
+export async function activateContract(id: string, version: string): Promise<RecurringContractResult> {
+  return unwrap<RecurringContractResult>(await api.post(`/api/sales/contracts/${encodeURIComponent(id)}/activate`, { version }, OWN_NOTICE));
 }
 
 /* ---------------------------------- preços e configurações ---------------------------------- */
@@ -372,13 +392,13 @@ export async function listSalespeople(): Promise<NamedOption[]> {
   return itemsOf<NamedOption>(unwrap<unknown>(await api.get("/api/salespeople", { query: { active: "true" } })));
 }
 
-/** Configurações de venda. Sem permissão para ler (403), valem os padrões: o servidor confere de novo. */
+/** R-F6-73: as regras que a venda usa, abertas a quem vê vendas. Sem permissão (403), valem os padrões: o servidor confere de novo. */
 export async function getSalesSettings(): Promise<SalesSettingsView> {
   try {
-    const result = unwrap<{ settings: SalesSettings }>(await api.get("/api/sales/settings"));
-    return { ...DEFAULT_SALES_SETTINGS, ...result.settings, known: true };
+    const { rules } = unwrap<{ rules: SalesRules }>(await api.get("/api/sales/rules"));
+    return { ...rules, known: true };
   } catch (error) {
-    if (ApiError.from(error).code === "forbidden") return { ...DEFAULT_SALES_SETTINGS, known: false };
+    if (ApiError.from(error).code === "forbidden") return { maxDiscountBp: DEFAULT_SALES_SETTINGS.maxDiscountBp, defaultValidityDays: DEFAULT_SALES_SETTINGS.defaultValidityDays, known: false };
     throw error;
   }
 }

@@ -217,6 +217,28 @@
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
+
+  /* Alvo de toque mínimo de 24×24 px (WCAG 2.2, 2.5.8). Medidas em px porque a fonte raiz é
+     14 ou 15 px conforme a densidade: h-6 / min-h-6 dão só 21 ou 22,5 px. */
+
+  /* Link de texto e <summary>: a área clicável cresce 5 px em cima e embaixo e a margem negativa
+     devolve o espaço, então o desenho não muda. Quem já define altura, padding vertical ou margem
+     própria fica de fora. */
+  :is(a[href], button)[class*="underline"],
+  summary {
+    &:not([class*="h-"], [class*="py-"], [class^="p-"], [class*=" p-"], [class*="m-"], [class*="mt-"], [class*="mb-"], [class*="my-"]) {
+      padding-block: 5px;
+      margin-block: -5px;
+    }
+  }
+
+  /* Caixa, opção e chave com rótulo: o rótulo também liga o controle, então ele completa o alvo. */
+  label:has(> :is(input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="radio"], [role="switch"])),
+  :is(input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="radio"], [role="switch"]) + label,
+  :is(input[type="checkbox"], [role="checkbox"]) + div > label {
+    min-height: 24px;
+    align-content: center;
+  }
 }
 
 @layer components {
@@ -232,6 +254,15 @@
   .ux-touch-target {
     min-height: var(--ux-touch-target);
     min-width: var(--ux-touch-target);
+  }
+
+  .ux-caixa-alvo {
+    display: inline-grid;
+    flex-shrink: 0;
+    place-items: center;
+    min-width: 24px;
+    min-height: 24px;
+    cursor: pointer;
   }
 
   .ux-mobile-stack {

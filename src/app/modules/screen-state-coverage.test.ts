@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AuthContext, type AuthContextValue } from "@/contexts/auth-context";
 import { TenantContext } from "@/contexts/tenant-context";
+import { financeSettingsKeys } from "@/features/finance-settings/keys";
 import { useAuthStore } from "@/stores/authStore";
 import { useInboxStore } from "@/stores/inboxStore";
 import { fakeAccess } from "@/test/access";
@@ -213,6 +214,8 @@ async function renderScreen(target: Screen, situation: Situation) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } },
   });
+  // FUSO-TELAS: as telas que contam o dia leem o fuso da empresa; a empresa A do teste está em Brasília (fuso já lido, só o arranjo).
+  queryClient.setQueryData(financeSettingsKeys.timezone(tenant.company.id), { businessTimezone: "America/Sao_Paulo" });
   return render(
     h(QueryClientProvider, { client: queryClient },
       h(AuthContext.Provider, { value: auth },

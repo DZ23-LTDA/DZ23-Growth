@@ -22,7 +22,7 @@ import type { Appointment } from '../../appointments/appointment.types.js';
 import type { DatabaseTransaction } from '../../database/index.js';
 import type { InventoryScope, LedgerLocationRow, LedgerProductRow } from '../../inventory/ledger/index.js';
 import type { LedgerReservationRow, LocationBalanceRow, ReturnedTotals } from '../../inventory/ledger/stock-ledger.repository.js';
-import type { PriceList } from '../../pricing/pricing.types.js';
+import type { PriceListRule } from '../../pricing/pricing.types.js';
 import type { ServiceOrderExecutionHooks } from '../orders/order.repository.js';
 import type {
   ConsumedMovementRow, ExecutionReads, ExecutionRepository, LaborEntryRow, LaborPriceSource, LaborRate, PartMovementRow, ServiceOrderExecutionDeps,
@@ -192,7 +192,7 @@ export class PostgresExecutionRepository implements ExecutionRepository<Tx> {
     const [party] = UUID.test(input.customerPartyId) ? await rowsOf<Record<string, unknown>>(tx, sql`
       SELECT p.default_price_list_id::text AS list_id FROM public.parties AS p
        WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.id = ${input.customerPartyId}::uuid`) : [];
-    let priceList: PriceList | null = null;
+    let priceList: PriceListRule | null = null;
     const listId = text(party?.list_id);
     if (listId) {
       const [list] = await rowsOf<Record<string, unknown>>(tx, sql`
@@ -205,9 +205,9 @@ export class PostgresExecutionRepository implements ExecutionRepository<Tx> {
            WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.price_list_id = ${listId}::uuid AND i.item_id = ${input.serviceProductId}::uuid
            ORDER BY i.variant_id NULLS FIRST, i.id`);
         priceList = {
-          id: String(list.id), name: String(list.name), kind: String(list.kind) as PriceList['kind'],
+          id: String(list.id), name: String(list.name), kind: String(list.kind) as PriceListRule['kind'],
           ...(list.adjustment_bp === null ? {} : { adjustmentBp: toInteger(list.adjustment_bp) }),
-          appliesTo: String(list.applies_to) as PriceList['appliesTo'],
+          appliesTo: String(list.applies_to) as PriceListRule['appliesTo'],
           ...(list.valid_from ? { validFrom: String(list.valid_from) } : {}), ...(list.valid_to ? { validTo: String(list.valid_to) } : {}),
           active: list.active === true,
           items: entries.map((entry) => ({ itemId: String(entry.item_id), ...(entry.variant_id ? { variantId: String(entry.variant_id) } : {}), priceCents: cents(entry.price) })),

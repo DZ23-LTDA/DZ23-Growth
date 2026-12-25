@@ -1,3 +1,5 @@
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { AlertCircle, ArrowRight, Bot, CheckCircle2, Clock3, FilterX, History, Lightbulb, RefreshCw, Search, ShieldCheck } from "lucide-react";
@@ -30,6 +32,7 @@ const timelineResources = Object.entries(resourceLabel).sort(([, left], [, right
 const priorityLabel: Record<NextBestAction["priority"], string> = { critical: "Crítica", high: "Alta", medium: "Média" };
 
 export function OperationalIntelligencePage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Inteligência Operacional");
   const [resource, setResource] = useState("all");
   const [recordDraft, setRecordDraft] = useState("");
@@ -69,7 +72,7 @@ export function OperationalIntelligencePage() {
             <Button type="button" variant="ghost" disabled={resource === "all" && !recordId && !recordDraft} onClick={() => { setResource("all"); setRecordDraft(""); setRecordId(""); }}><FilterX className="mr-2 h-4 w-4" />Limpar filtros</Button>
           </CardContent>
         </Card>
-        <Card><CardContent className="max-h-[min(60vh,720px)] overflow-y-auto p-0">{!timelineQuery.isLoading && !failed && (timelineQuery.data?.length ?? 0) === 0 ? <div className="p-6"><EmptyState icon={History} title="Nenhuma atividade registrada" description={resource !== "all" || recordId ? "Nenhum evento corresponde aos filtros desta empresa." : "Novas ações dos módulos aparecerão aqui automaticamente."} /></div> : <ol className="divide-y">{timelineQuery.data?.map((event) => <li key={event.id} className="flex gap-3 p-4"><div className="mt-0.5 rounded-full bg-muted p-2">{event.source === "sofia" ? <Bot className="h-4 w-4" /> : <Clock3 className="h-4 w-4" />}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{event.title}</p><Badge variant="outline">{resourceLabel[event.resource] ?? event.resource}</Badge><Badge variant="secondary">{actionLabel[event.action] ?? event.action}</Badge>{event.direction ? <Badge variant="outline">{directionLabel[event.direction]}</Badge> : null}</div>{event.status ? <p className="mt-1 text-xs text-muted-foreground">Status: {event.status}</p> : null}<p className="mt-1 truncate text-xs text-muted-foreground" title={event.recordId}>Registro: {event.recordId}</p><time className="mt-1 block text-xs text-muted-foreground" dateTime={event.occurredAt}>{new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(event.occurredAt))}</time></div></li>)}</ol>}</CardContent></Card>
+        <Card><CardContent className="max-h-[min(60vh,720px)] overflow-y-auto p-0">{!timelineQuery.isLoading && !failed && (timelineQuery.data?.length ?? 0) === 0 ? <div className="p-6"><EmptyState icon={History} title="Nenhuma atividade registrada" description={resource !== "all" || recordId ? "Nenhum evento corresponde aos filtros desta empresa." : "Novas ações dos módulos aparecerão aqui automaticamente."} /></div> : <ol className="divide-y">{timelineQuery.data?.map((event) => <li key={event.id} className="flex gap-3 p-4"><div className="mt-0.5 rounded-full bg-muted p-2">{event.source === "sofia" ? <Bot className="h-4 w-4" /> : <Clock3 className="h-4 w-4" />}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="font-medium">{event.title}</p><Badge variant="outline">{resourceLabel[event.resource] ?? event.resource}</Badge><Badge variant="secondary">{actionLabel[event.action] ?? event.action}</Badge>{event.direction ? <Badge variant="outline">{directionLabel[event.direction]}</Badge> : null}</div>{event.status ? <p className="mt-1 text-xs text-muted-foreground">Status: {event.status}</p> : null}<p className="mt-1 truncate text-xs text-muted-foreground" title={event.recordId}>Registro: {event.recordId}</p><time className="mt-1 block text-xs text-muted-foreground" dateTime={event.occurredAt}>{formatInstant(event.occurredAt, companyZone, "curto")}</time></div></li>)}</ol>}</CardContent></Card>
       </section>
     </div>
   );

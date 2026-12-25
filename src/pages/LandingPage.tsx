@@ -34,6 +34,8 @@ import {
   Settings,
   Plug,
 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { SofiaMascot } from "@/components/sofia/SofiaMascot";
 import { SofiaSalesAssistant } from "@/components/marketing/SofiaSalesAssistant";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -536,6 +538,7 @@ import {
 import { PERGUNTAS_FREQUENTES } from "@/config/faq";
 
 export function LandingPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("DZ23 — Gestão da sua empresa");
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -949,7 +952,7 @@ export function LandingPage() {
             </nav>
           </div>
         </div>
-        <div className="border-t border-black/5 px-6 pb-24 pt-5 text-center text-xs text-bolten-ink/70 sm:py-5">© {new Date().getFullYear()} DZ23. Todos os direitos reservados.</div>
+        <div className="border-t border-black/5 px-6 pb-24 pt-5 text-center text-xs text-bolten-ink/70 sm:py-5">© {formatInstant(new Date(), companyZone, "data").slice(-4)} DZ23. Todos os direitos reservados.</div>
       </footer>
       <SofiaSalesAssistant />
     </div>

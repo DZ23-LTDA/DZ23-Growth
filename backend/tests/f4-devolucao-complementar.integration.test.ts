@@ -169,6 +169,17 @@ describeWithDatabase('F4-E4: devolução e complementar no PostgreSQL', () => {
     await expect(env.returnOf(original.id, '2')).resolves.toMatchObject({ document: { status: 'autorizada' } });
   });
 
+  it('FIX-F6-RISCO: duas devoluções de 3 (de 5) ao mesmo tempo, com chaves diferentes → uma nota só; a outra é recusada pelo saldo', async () => {
+    const env = setup(companyA);
+    const original = await env.issueOriginal();
+    const results = await Promise.allSettled([env.returnOf(original.id, '3'), env.returnOf(original.id, '3')]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ code: 'FISCAL_RETURN_EXCEEDS_ORIGINAL' });
+    const notes = await admin.query("SELECT count(*)::int AS n FROM fiscal_documents WHERE referenced_document_id = $1::uuid AND canonical_status = 'autorizada'", [original.id]);
+    expect(notes.rows).toEqual([{ n: 1 }]);
+    expect(env.finance.calls).toHaveLength(1);
+  });
+
   it('junção H3+E4: a devolução autorizada grava fiscal.document.returned (ligado à original) uma vez, junto com a nota', async () => {
     const env = setup(companyA);
     const original = await env.issueOriginal();

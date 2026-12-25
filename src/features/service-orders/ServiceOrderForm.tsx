@@ -7,6 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
+import { RestrictedField } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { SearchPicker } from "@/features/sales/SearchPicker";
 
 import { EDITABLE_STATUSES, serviceOrderErrorInfo, type ServiceOrder, type ServiceOrderBody, type ServiceOrderDetail } from "./api";
@@ -53,6 +55,7 @@ export function ServiceOrderForm({ open, onOpenChange, order, onSaved }: Service
 }
 
 function FormBody({ order, onClose, onSaved }: { order: ServiceOrderFormProps["order"]; onClose: () => void; onSaved?: (order: ServiceOrder) => void }) {
+  const { can } = useAccess();
   const editing = order !== undefined;
   const locked = order !== undefined && !EDITABLE_STATUSES.includes(order.status);
   const names = useCustomerNames(order ? [order.customerPartyId] : []);
@@ -135,7 +138,7 @@ function FormBody({ order, onClose, onSaved }: { order: ServiceOrderFormProps["o
   return (
     <>
       <div className="space-y-4">
-        <SearchPicker
+        {can("customers") ? <SearchPicker
           label="Cliente"
           value={shownCustomer}
           chosen={customerId !== null}
@@ -145,7 +148,7 @@ function FormBody({ order, onClose, onSaved }: { order: ServiceOrderFormProps["o
           listLabel="Clientes encontrados"
           placeholder="Digite o nome do cliente"
           {...(fieldErrors.customer ? { error: fieldErrors.customer } : {})}
-        />
+        /> : <RestrictedField label="Cliente" what={editing ? "você não vê os clientes; o da OS fica como está" : "você não vê os clientes, e a OS precisa de um"} error={fieldErrors.customer} />}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Equipamento">
             <Input value={equipment} maxLength={200} onChange={(event) => setEquipment(event.target.value)} />

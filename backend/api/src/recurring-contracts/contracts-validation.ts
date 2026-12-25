@@ -106,7 +106,7 @@ export function validateItems(items: readonly ContractItemInput[]): void {
 }
 
 /** Cabeçalho completo do contrato (sem os itens). */
-export function validateContract(contract: Omit<RecurringContract, 'items' | 'createdAt' | 'updatedAt' | 'createdBy' | 'updatedBy'>): void {
+export function validateContract(contract: Omit<RecurringContract, 'items' | 'createdAt' | 'updatedAt' | 'version' | 'createdBy' | 'updatedBy'>): void {
   check(isUuid(contract.id), 'CONTRACT_INVALID');
   check(Number.isInteger(contract.number) && contract.number >= 1 && contract.number <= MAX_CONTRACT_NUMBER, 'CONTRACT_INVALID');
   check(isUuid(contract.partyId), 'CONTRACT_INVALID');
@@ -185,7 +185,7 @@ export function validateBilling(billing: Omit<ContractBilling, 'createdAt' | 'up
   check(oneOf(CONTRACT_BILLING_STATUSES, billing.status), 'CONTRACT_BILLING_INVALID');
 }
 
-export function validateAdjustment(adjustment: Omit<ContractAdjustmentRecord, 'createdAt' | 'updatedAt'>): void {
+export function validateAdjustment(adjustment: Omit<ContractAdjustmentRecord, 'createdAt' | 'updatedAt' | 'version'>): void {
   check(isUuid(adjustment.id) && isUuid(adjustment.contractId), 'CONTRACT_ADJUSTMENT_INVALID');
   check(isValidCompetence(adjustment.competence), 'CONTRACT_ADJUSTMENT_INVALID');
   check(oneOf(ADJUSTMENT_MODES, adjustment.mode), 'CONTRACT_ADJUSTMENT_INVALID');

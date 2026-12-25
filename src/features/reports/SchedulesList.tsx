@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/http/ApiError";
 
 import { listReportLibrary } from "./api";
-import { FALLBACK_TIME_ZONE } from "./api-exports";
+import { NO_SOURCE_TEXT } from "./api-builder";
+import { libraryTitle, loadErrorDescription } from "./api-exports";
 import {
   closeSchedule, frequencyText, listSchedules, pauseSchedule, resumeSchedule, scheduleStatusText, schedulesKeys, useReportMembers, useReportsPermissions,
   type ReportSchedule,
@@ -46,8 +47,8 @@ function StatusCell({ schedule }: { schedule: ReportSchedule }) {
 /**
  * F6-F3 (REQ-F6-018, 019, 022) — aba "Envios agendados": os relatórios que saem por e-mail em dias e horas combinados. Cada envio
  * mostra a situação do servidor (Aguardando autorização, Ativo, Pausado, Suspenso, Encerrado) e, se foi suspenso, o motivo e o que
- * fazer. "Autorizar" só aparece para quem pode autorizar (dono e administrador); criar, editar, pausar e encerrar seguem o perfil
- * (o servidor confere de novo). O dono do envio suspenso é avisado no alto desta aba e no sino. Nada é calculado aqui: as datas e
+ * fazer. Cada botão só aparece quando o servidor diz, em `capabilities`, que aceita aquela ação desta pessoa agora (perfil, papel na
+ * empresa, dono do envio e acesso ao relatório); a tela não repete a regra. O dono do envio suspenso é avisado no alto desta aba e no sino. Nada é calculado aqui: as datas e
  * horas vêm prontas e só são escritas no fuso da empresa, com o fuso indicado.
  */
 export function SchedulesList() {
@@ -83,31 +84,33 @@ export function SchedulesList() {
     return <ScreenState kind="forbidden" headingLevel="h2" description="Para ver os envios agendados é preciso ter acesso a Relatórios. Peça acesso a quem administra a empresa." />;
   }
 
-  const titles = new Map((library.data ?? []).map((report) => [report.key, report.title] as const));
-  const reportOf = (schedule: ReportSchedule): string => (schedule.source.kind === "biblioteca" ? titles.get(schedule.source.reportKey) ?? schedule.source.reportKey : "Relatório personalizado");
+  const reportOf = (schedule: ReportSchedule): string => (schedule.source.kind === "biblioteca" ? libraryTitle(library.data, schedule.source.reportKey) : "Relatório personalizado");
   const recipientsOf = (schedule: ReportSchedule): string => {
     if (!members.ready || members.failed) return `${schedule.recipients.length} ${schedule.recipients.length === 1 ? "pessoa" : "pessoas"}`;
     return schedule.recipients.map((id) => members.nameOf(id) ?? "Pessoa da empresa").join(", ");
   };
 
-  const items = list.data ?? [];
+  const items = list.data?.items ?? [];
+  const canCreate = list.data?.capabilities.create ?? false;
+  /** Cria envio, mas só de relatório personalizado: nenhum relatório da biblioteca abre para esta pessoa. */
+  const onlyPersonalized = canCreate && library.data?.length === 0;
   const suspendedMine = items.filter((schedule) => schedule.status === "suspenso" && schedule.isMine);
   const zones = [...new Set(items.map((schedule) => schedule.timeZone))];
 
   const actions = (schedule: ReportSchedule) => {
-    const open = schedule.status !== "encerrado";
+    const can = schedule.capabilities;
     const buttons: Array<{ key: string; label: string; onClick: () => void }> = [];
-    if (permissions.authorize && (schedule.status === "aguardando_autorizacao" || schedule.status === "suspenso")) {
+    if (can.authorize) {
       buttons.push({ key: "autorizar", label: "Autorizar", onClick: () => setPanel({ kind: "authorize", schedule }) });
     }
-    if (open && permissions.canEdit(schedule)) buttons.push({ key: "editar", label: "Editar", onClick: () => setPanel({ kind: "edit", schedule }) });
-    if (schedule.status === "ativo" && permissions.canOperate(schedule)) {
+    if (can.edit) buttons.push({ key: "editar", label: "Editar", onClick: () => setPanel({ kind: "edit", schedule }) });
+    if (can.pause) {
       buttons.push({ key: "pausar", label: "Pausar", onClick: () => void run(() => pauseSchedule(schedule.id), "Envio pausado. Nada sai até você retomar.") });
     }
-    if (schedule.status === "pausado" && permissions.canOperate(schedule)) {
+    if (can.resume) {
       buttons.push({ key: "retomar", label: "Retomar", onClick: () => void run(() => resumeSchedule(schedule.id), "Envio retomado. O que venceu durante a pausa não é enviado.") });
     }
-    if (open && permissions.canClose(schedule)) buttons.push({ key: "encerrar", label: "Encerrar", onClick: () => setToClose(schedule) });
+    if (can.close) buttons.push({ key: "encerrar", label: "Encerrar", onClick: () => setToClose(schedule) });
     buttons.push({ key: "entregas", label: "Entregas", onClick: () => setPanel({ kind: "deliveries", schedule }) });
     return (
       <div className="flex flex-wrap gap-2">
@@ -135,8 +138,7 @@ export function SchedulesList() {
   if (list.isPending) {
     body = <ScreenState kind="loading" title="Carregando os envios agendados…" />;
   } else if (list.isError) {
-    const message = list.error instanceof ApiError && list.error.code === "network" ? "Confira a internet e tente de novo." : undefined;
-    body = <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar os envios agendados" {...(message ? { description: message } : {})} action={{ label: "Tentar de novo", onClick: () => void list.refetch() }} />;
+    body = <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar os envios agendados" {...loadErrorDescription(list.error)} action={{ label: "Tentar de novo", onClick: () => void list.refetch() }} />;
   } else {
     body = (
       <>
@@ -151,13 +153,13 @@ export function SchedulesList() {
               kind="empty"
               headingLevel="h2"
               title="Nenhum envio agendado"
-              description={permissions.create
+              description={canCreate
                 ? "Escolha um relatório, o dia e a hora e quem recebe. O envio só começa depois de autorizado pelo dono ou por um administrador."
                 : "Quando alguém agendar um relatório para você, ele aparece aqui."}
             />
           )}
         />
-        {items.length > 0 ? <p className="text-xs text-muted-foreground">Horários no fuso {zones.length > 0 ? zones.join(" e ") : FALLBACK_TIME_ZONE}.</p> : null}
+        {items.length > 0 ? <p className="text-xs text-muted-foreground">Horários no fuso {zones.join(" e ")}.</p> : null}
       </>
     );
   }
@@ -171,12 +173,15 @@ export function SchedulesList() {
             Relatórios enviados por e-mail em dias e horas combinados. Ninguém recebe nada antes de o dono ou um administrador autorizar. O e-mail leva só o link; o arquivo é gerado com o acesso de cada pessoa.
           </p>
         </div>
-        {permissions.create ? (
+        {canCreate && !onlyPersonalized ? (
           <Button type="button" className="h-11 w-full sm:w-auto" onClick={() => setPanel({ kind: "new" })}>
             <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Novo envio
           </Button>
         ) : null}
       </div>
+
+      {list.data?.createBlocked === "sem_fonte" ? <p className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">{NO_SOURCE_TEXT}</p> : null}
+      {onlyPersonalized ? <p className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">Para agendar um relatório personalizado, abra-o em Meus relatórios e use “Agendar envio”.</p> : null}
 
       {suspendedMine.length > 0 ? (
         <div role="alert" className="space-y-2 rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm">

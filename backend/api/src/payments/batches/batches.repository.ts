@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
+import { versionAfter, versionOf } from '../../database/row-version.js';
+
 import type { SQL } from 'drizzle-orm';
 import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
@@ -101,6 +103,11 @@ export interface StoredApprovalPolicy extends ApprovalPolicy {
   id: string;
 }
 
+/** FIX-REV-E: a versão do conjunto de faixas (são trocadas todas juntas). `changedBy`: quem gravou as que valem. */
+export interface ApprovalPoliciesVersion { version: string; changedBy: string | null }
+/** Empresa que nunca gravou faixa (vale o padrão do DZ23). */
+export const NO_POLICIES_VERSION = '1970-01-01T00:00:00.000000Z';
+
 export interface NewBatch {
   id: string;
   bankAccountId: string;
@@ -164,7 +171,8 @@ export interface PaymentBatchesRepository<Tx = unknown> {
   claimItem(tx: Tx, scope: FinanceScope, id: string, input: { now: Date; staleBefore: Date; provider: string; actorId: string }): Promise<ClaimedBatchItem | null>;
   /** Itens ATIVOS destas parcelas (em qualquer lote da empresa). */
   activeItemsFor(tx: Tx, scope: FinanceScope, installmentIds: readonly string[]): Promise<BatchItemRow[]>;
-  findItemByProviderPayment(tx: Tx, scope: FinanceScope, providerPaymentId: string): Promise<BatchItemRow | null>;
+  /** Sem trava: diz de que lote é o pagamento. Quem vai gravar trava o LOTE e relê o item com `lock` (ordem lote → item). */
+  findItemByProviderPayment(tx: Tx, scope: FinanceScope, providerPaymentId: string, options?: { lock?: boolean }): Promise<BatchItemRow | null>;
   /**
    * F3-FIX3 (E8): itens 'agendado' com id do parceiro cujo lote tem data de pagamento até `dueBy` (o parceiro
    * já pode ter executado): os mais antigos primeiro (por `updated_at`), no máximo `limit`.
@@ -173,6 +181,9 @@ export interface PaymentBatchesRepository<Tx = unknown> {
   insertApproval(tx: Tx, scope: FinanceScope, row: Omit<ApprovalRow, 'decidedAt'>): Promise<void>;
   listApprovals(tx: Tx, scope: FinanceScope, batchId: string): Promise<ApprovalRow[]>;
   listPolicies(tx: Tx, scope: FinanceScope): Promise<StoredApprovalPolicy[]>;
+  /** Uma troca de cada vez por empresa: não há linha para travar quando ainda não existe faixa. Vale até o fim da transação. */
+  lockPolicies(tx: Tx, scope: FinanceScope): Promise<void>;
+  policiesVersion(tx: Tx, scope: FinanceScope): Promise<ApprovalPoliciesVersion>;
   replacePolicies(tx: Tx, scope: FinanceScope, policies: readonly ApprovalPolicy[], actorId: string): Promise<StoredApprovalPolicy[]>;
 }
 
@@ -192,6 +203,7 @@ export class InMemoryPaymentBatchesRepository implements PaymentBatchesRepositor
   private readonly items = new Map<string, BatchItemRow & { scope: FinanceScope }>();
   private readonly approvals: Array<ApprovalRow & { scope: FinanceScope }> = [];
   private readonly policies = new Map<string, Array<StoredApprovalPolicy & { active: boolean }>>();
+  private readonly policyVersions = new Map<string, ApprovalPoliciesVersion>();
   private readonly now: () => Date;
 
   constructor(options: { now?: () => Date } = {}) {
@@ -320,7 +332,17 @@ export class InMemoryPaymentBatchesRepository implements PaymentBatchesRepositor
       .map(({ active: _active, ...policy }) => ({ ...policy })).sort((left, right) => left.minCents - right.minCents);
   }
 
-  async replacePolicies(_tx: unknown, scope: FinanceScope, policies: readonly ApprovalPolicy[]): Promise<StoredApprovalPolicy[]> {
+  async lockPolicies(): Promise<void> {
+    // A memória roda uma transação por vez.
+  }
+
+  async policiesVersion(_tx: unknown, scope: FinanceScope): Promise<ApprovalPoliciesVersion> {
+    return this.policyVersions.get(key(scope, '')) ?? { version: NO_POLICIES_VERSION, changedBy: null };
+  }
+
+  async replacePolicies(_tx: unknown, scope: FinanceScope, policies: readonly ApprovalPolicy[], actorId: string): Promise<StoredApprovalPolicy[]> {
+    const { version } = await this.policiesVersion(undefined, scope);
+    this.policyVersions.set(key(scope, ''), { version: versionAfter(this.now().toISOString(), version), changedBy: actorId });
     const list = this.policies.get(key(scope, '')) ?? [];
     for (const policy of list) policy.active = false;
     list.push(...policies.map((policy) => ({ ...policy, id: randomUUID(), active: true })));
@@ -571,11 +593,11 @@ export class DrizzlePaymentBatchesRepository implements PaymentBatchesRepository
     return rows.map(toItem);
   }
 
-  async findItemByProviderPayment(tx: DatabaseTransaction, scope: FinanceScope, providerPaymentId: string): Promise<BatchItemRow | null> {
+  async findItemByProviderPayment(tx: DatabaseTransaction, scope: FinanceScope, providerPaymentId: string, options: { lock?: boolean } = {}): Promise<BatchItemRow | null> {
     const rows = (await tx.execute(sql`
       SELECT ${ITEM_COLUMNS} FROM public.fin_payment_batch_items AS i
        WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND i.provider_payment_id = ${providerPaymentId}
-       LIMIT 1 FOR UPDATE
+       LIMIT 1 ${options.lock ? sql`FOR UPDATE` : sql``}
     `)).rows as ItemDbRow[];
     return rows[0] ? toItem(rows[0]) : null;
   }
@@ -625,6 +647,20 @@ export class DrizzlePaymentBatchesRepository implements PaymentBatchesRepository
     `)).rows as Array<{ id: string; min_cents: string; max_cents: string | null; required_approvals: number }>;
     return rows.map((row) => ({ id: row.id, minCents: Number(row.min_cents), maxCents: row.max_cents === null ? null : Number(row.max_cents),
       requiredApprovals: Number(row.required_approvals) }));
+  }
+
+  async lockPolicies(tx: DatabaseTransaction, scope: FinanceScope): Promise<void> {
+    await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`fin_approval_policies|${scope.tenantId}|${scope.companyId}`}, 0))`);
+  }
+
+  async policiesVersion(tx: DatabaseTransaction, scope: FinanceScope): Promise<ApprovalPoliciesVersion> {
+    const rows = (await tx.execute(sql`
+      SELECT ${versionOf(sql.raw('p.updated_at'))} AS version, p.created_by
+        FROM public.fin_approval_policies AS p
+       WHERE p.tenant_id = ${scope.tenantId} AND p.company_id = ${scope.companyId} AND p.active
+       ORDER BY p.updated_at DESC, p.id LIMIT 1
+    `)).rows as Array<{ version: string; created_by: string }>;
+    return rows[0] ? { version: rows[0].version, changedBy: rows[0].created_by } : { version: NO_POLICIES_VERSION, changedBy: null };
   }
 
   async replacePolicies(tx: DatabaseTransaction, scope: FinanceScope, policies: readonly ApprovalPolicy[], actorId: string): Promise<StoredApprovalPolicy[]> {

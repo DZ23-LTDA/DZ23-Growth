@@ -58,6 +58,15 @@ describe('OpenAPI da biblioteca: um só comportamento para o perfil sem relatór
     expect(documented.description).not.toMatch(/nenhum relatório/u);
   });
 
+  it('FIX-W10: a continuação da lista não promete o que não faz e diz como continuar', async () => {
+    const { description } = (await routeSchemas()).get('/api/reports/library/:key')!;
+    expect(description).not.toMatch(/nem pular/u);
+    expect(description).not.toMatch(/Mude só page e pageSize/u);
+    expect(description).toContain('nenhuma linha se repete');
+    expect(description).toContain('linha criada ou alterada depois de a lista ser aberta pode não aparecer até voltar à primeira página');
+    expect(description).toContain('envie em cursor o page.nextCursor recebido e mantenha o período e os filtros');
+  });
+
   it('executar e catálogo continuam documentando o 403 do perfil (inalterado)', async () => {
     const schemas = await routeSchemas();
     for (const url of ['/api/reports/library/:key', '/api/reports/metrics', '/api/reports/metrics/:key']) {

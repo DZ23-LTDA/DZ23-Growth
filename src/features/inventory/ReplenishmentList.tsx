@@ -57,7 +57,7 @@ export function ReplenishmentList({ filters }: { filters: AnalyticsFilters }) {
     ...(canBuy ? [{
       id: "incluir", header: "No pedido",
       cell: (row: ReplenishmentItem) => (row.status === "comprar" && (row.suggestedMilli ?? 0) > 0 ? (
-        <input type="checkbox" className="h-4 w-4" aria-label={`Incluir ${row.productName} no pedido`} checked={!left.has(row.productId)} onChange={() => toggle(row.productId)} />
+        <label className="ux-caixa-alvo"><input type="checkbox" className="h-4 w-4" aria-label={`Incluir ${row.productName} no pedido`} checked={!left.has(row.productId)} onChange={() => toggle(row.productId)} /></label>
       ) : null),
     } satisfies DataTableColumn<ReplenishmentItem>] : []),
     { id: "produto", header: "Produto", cell: (row) => row.productName },

@@ -14,6 +14,7 @@ import {
   getClosingPreview,
   getCurrentShift,
   getOfflineResolvePreview,
+  getReceipt,
   getSaleCancelPreview,
   getShift,
   getShiftHistory,
@@ -27,6 +28,7 @@ import {
   openShift,
   previewSale,
   registerCashMovement,
+  registerReceiptPrint,
   reopenShift,
   reverseOfflineSale,
   startClosing,
@@ -34,7 +36,9 @@ import {
   updatePosSettings,
   updateTerminal,
   type InformedLine,
+  type PosReceipt,
   type PosSettingsInput,
+  type ReceiptPaper,
   type SaleItemInput,
 } from "./api";
 import { posKeys } from "./keys";
@@ -101,6 +105,43 @@ export function useShiftSales(shiftId: string | null) {
 export function useSaleCancelPreview(saleId: string | null, nonce: number) {
   const companyId = usePosCompanyId();
   return useQuery({ queryKey: posKeys.cancelPreview(companyId, saleId ?? "", nonce), queryFn: () => getSaleCancelPreview(saleId as string), enabled: saleId !== null, ...PREVIEW_OPTIONS });
+}
+
+/** De onde vem o comprovante: do servidor, ou deste aparelho enquanto a venda não foi enviada. */
+export type ReceiptSource = { kind: "venda"; saleId: string } | { kind: "aparelho"; clientSaleId: string };
+type ReceiptView = PosReceipt & { pendingSend?: boolean };
+
+const receiptKeyOf = (companyId: string, source: ReceiptSource) => posKeys.receipt(companyId, source.kind === "venda" ? source.saleId : `aparelho:${source.clientSaleId}`);
+
+/** FIX-F6-FINAL: o comprovante. O do aparelho lê do IndexedDB: roda também sem internet. */
+export function useReceipt(source: ReceiptSource) {
+  const companyId = usePosCompanyId();
+  return useQuery<ReceiptView | null>({
+    queryKey: receiptKeyOf(companyId, source),
+    queryFn: () => (source.kind === "venda" ? getReceipt(source.saleId) : posService.offline.deviceReceipt(source.clientSaleId)),
+    networkMode: source.kind === "aparelho" ? "always" : "online",
+    retry: false,
+    staleTime: 0,
+  });
+}
+
+/** Registra a via antes de imprimir e deixa a tela com a contagem nova. */
+export function useRegisterReceiptPrint(source: ReceiptSource) {
+  const client = useQueryClient();
+  const companyId = usePosCompanyId();
+  return async (printId: string, paper: ReceiptPaper): Promise<{ copy: number; receipt: ReceiptView | null }> => {
+    const key = receiptKeyOf(companyId, source);
+    if (source.kind === "venda") {
+      const { copy, receipt } = await registerReceiptPrint(source.saleId, { printId, paper });
+      client.setQueryData(key, receipt);
+      return { copy, receipt };
+    }
+    const copy = await posService.offline.registerDevicePrint(source.clientSaleId, printId, paper);
+    const receipt = client.getQueryData<ReceiptView | null>(key) ?? null;
+    const updated = receipt && { ...receipt, prints: Math.max(receipt.prints, copy) };
+    client.setQueryData(key, updated);
+    return { copy, receipt: updated };
+  };
 }
 
 export function useTefConnection(enabled = true) {

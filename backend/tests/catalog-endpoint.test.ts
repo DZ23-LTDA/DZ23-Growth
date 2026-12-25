@@ -178,7 +178,7 @@ function product(overrides: Record<string, unknown> = {}) {
 async function create(app: FastifyInstance, overrides: Record<string, unknown> = {}, actor = 'dono') {
   const response = await call(app, actor, 'POST', '/api/catalog/items', product(overrides));
   expect(response.status, JSON.stringify(response.body)).toBe(201);
-  return response.body.data.item as { id: string; sku: string; salePriceCents: number; fiscal: Record<string, unknown> };
+  return response.body.data.item as { id: string; version: string; sku: string; salePriceCents: number; fiscal: Record<string, unknown> };
 }
 
 describe('F2-B4: acesso decidido pelo perfil antes do corpo', () => {
@@ -207,7 +207,7 @@ describe('F2-B4: acesso decidido pelo perfil antes do corpo', () => {
   it('comprador (produtos: ver, criar, editar) cria e edita, mas não exclui', async () => {
     const { app } = await buildFixture();
     const item = await create(app, {}, 'comprador');
-    expect((await call(app, 'comprador', 'PATCH', `/api/catalog/items/${item.id}`, { salePriceCents: 3190 })).status).toBe(200);
+    expect((await call(app, 'comprador', 'PATCH', `/api/catalog/items/${item.id}`, { salePriceCents: 3190, version: item.version })).status).toBe(200);
     expect((await call(app, 'comprador', 'DELETE', `/api/catalog/items/${item.id}`)).body.error?.code).toBe('ACCESS_ACTION_DENIED');
   });
 
@@ -313,7 +313,7 @@ describe('F2-B4: códigos fiscais conferidos contra as tabelas oficiais (A5)', (
     const { app, fiscalRepository } = await buildFixture();
     const item = await create(app);
     fiscalRepository.rows = fiscalRepository.rows.map((row) => (row.type === 'ncm' && row.code === KNOWN.ncm ? { ...row, validTo: '2026-06-30' } : row));
-    const price = await call(app, 'dono', 'PATCH', `/api/catalog/items/${item.id}`, { salePriceCents: 3190 });
+    const price = await call(app, 'dono', 'PATCH', `/api/catalog/items/${item.id}`, { salePriceCents: 3190, version: item.version });
     expect(price.status, JSON.stringify(price.body)).toBe(200);
     expect(price.body.data.item.salePriceCents).toBe(3190);
     const ncm = await call(app, 'dono', 'PATCH', `/api/catalog/items/${item.id}`, { fiscal: { ncm: '99999999' } });
@@ -415,10 +415,23 @@ describe('F2-B4: itens', () => {
     expect(store.rows.filter((row) => row.action === 'catalog.item.duplicate')).toHaveLength(2);
   });
 
+  it('FIX-REV-E: preço sem versão → 400; com a versão velha → 409 que diz quem mudou e o preço de agora; só a descrição não mexe no preço', async () => {
+    const { app, repository } = await buildFixture();
+    const item = await create(app);
+    const url = `/api/catalog/items/${item.id}`;
+    expect((await call(app, 'dono', 'PATCH', url, { salePriceCents: 1 })).body.error?.code).toBe('CATALOG_VERSION_REQUIRED');
+    const raised = await call(app, 'comprador', 'PATCH', url, { salePriceCents: 3190, version: item.version });
+    const stale = await call(app, 'dono', 'PATCH', url, { salePriceCents: 2990, version: item.version });
+    expect([stale.status, stale.body.error?.code]).toEqual([409, 'CATALOG_ITEM_CHANGED']);
+    expect(stale.body.error?.details).toMatchObject({ changedBy: 'outra_pessoa', current: { salePriceCents: 3190, version: raised.body.data.item.version } });
+    expect((await call(app, 'dono', 'PATCH', url, { description: 'Só a descrição' })).status).toBe(200);
+    expect((await repository.get(scopeA, item.id))?.salePriceCents).toBe(3190);
+  });
+
   it('auditoria na mesma transação: grava catalog.item.create/update/delete; falha da trilha → 503 e nada gravado', async () => {
     const { app, store } = await buildFixture();
     const item = await create(app);
-    await call(app, 'dono', 'PATCH', `/api/catalog/items/${item.id}`, { salePriceCents: 3990 });
+    await call(app, 'dono', 'PATCH', `/api/catalog/items/${item.id}`, { salePriceCents: 3990, version: item.version });
     await call(app, 'dono', 'DELETE', `/api/catalog/items/${item.id}`);
     expect(store.rows.map((row) => [row.action, row.resource, row.recordId])).toEqual([
       ['catalog.item.create', 'catalog_items', item.id],
@@ -500,7 +513,7 @@ describe('F2-B4: reajuste de preço em lote', () => {
     const arroz = await create(app, { salePriceCents: 990 });
     const other = await create(app, { salePriceCents: 100 });
     const preview = await call(app, 'dono', 'POST', '/api/catalog/price-adjustments/preview', { filter: {}, mode: 'somar', value: 10, rounding: 'nenhum' });
-    await call(app, 'dono', 'PATCH', `/api/catalog/items/${arroz.id}`, { salePriceCents: 1000 });
+    await call(app, 'dono', 'PATCH', `/api/catalog/items/${arroz.id}`, { salePriceCents: 1000, version: arroz.version });
     const response = await call(app, 'dono', 'POST', '/api/catalog/price-adjustments', { previewToken: preview.body.data.previewToken, idempotencyKey: key() });
     expect(response.status).toBe(409);
     expect(response.body.error?.code).toBe('PRICE_ADJUSTMENT_STALE');
@@ -571,7 +584,7 @@ describe('F2-FIX2: catálogo', () => {
     expect(created.body.data.warnings).toEqual([expect.objectContaining({ code: 'FISCAL_WARNINGS_UNAVAILABLE', severity: 'warning' })]);
 
     // PATCH sem código fiscal novo: grava e responde 200 mesmo com a tabela fora do ar.
-    const patched = await call(app, 'dono', 'PATCH', `/api/catalog/items/${id}`, { salePriceCents: 4990 });
+    const patched = await call(app, 'dono', 'PATCH', `/api/catalog/items/${id}`, { salePriceCents: 4990, version: created.body.data.item.version });
     expect(patched.status, JSON.stringify(patched.body)).toBe(200);
     expect(patched.body.data.item.salePriceCents).toBe(4990);
     expect((await repository.get(scopeA, id))?.salePriceCents).toBe(4990);
@@ -628,7 +641,7 @@ describe('F2-FIX2: catálogo', () => {
     });
 
     steal();
-    const patched = await call(app, 'proprio', 'PATCH', `/api/catalog/items/${mine.id}`, { salePriceCents: 1 });
+    const patched = await call(app, 'proprio', 'PATCH', `/api/catalog/items/${mine.id}`, { salePriceCents: 1, version: mine.version });
     expect(patched.status, JSON.stringify(patched.body)).toBe(403);
     expect(patched.body.error?.code).toBe('ACCESS_OWN_ONLY');
     expect((await original(scopeA, mine.id))?.salePriceCents).toBe(2990);
@@ -674,13 +687,13 @@ describe('F2-FIX15: variação em uso e ciclo de categoria pela API', () => {
       format: 'com_variacao', variants: [{ attributes: { Cor: 'Azul' }, sku: `AZ-${++keySequence}` }, { attributes: { Cor: 'Preta' }, sku: `PR-${++keySequence}` }],
     }));
     expect(created.status, JSON.stringify(created.body)).toBe(201);
-    const item = created.body.data.item as { id: string; variants: Array<{ id: string; attributes: Record<string, string>; sku: string }> };
+    const item = created.body.data.item as { id: string; version: string; variants: Array<{ id: string; attributes: Record<string, string>; sku: string }> };
     const [blue, black] = item.variants;
     const kit = await call(app, 'dono', 'POST', '/api/catalog/items', product({
       type: 'kit', kit: { pricing: 'fixo', components: [{ componentItemId: item.id, componentVariantId: blue!.id, quantity: '1', unitPriceCents: 2990 }] },
     }));
     expect(kit.status, JSON.stringify(kit.body)).toBe(201);
-    const response = await call(app, 'dono', 'PATCH', `/api/catalog/items/${item.id}`, { variants: [{ id: black!.id, attributes: black!.attributes, sku: black!.sku }] });
+    const response = await call(app, 'dono', 'PATCH', `/api/catalog/items/${item.id}`, { variants: [{ id: black!.id, attributes: black!.attributes, sku: black!.sku }], version: item.version });
     expect(response.status).toBe(409);
     expect(response.body.error).toMatchObject({
       code: 'VARIANT_IN_USE',

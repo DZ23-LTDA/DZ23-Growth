@@ -114,6 +114,18 @@ describe("ServiceOrderForm — abrir e editar a OS (F5-E5)", () => {
     expect(opens()).toHaveLength(0);
   });
 
+  it("perfil sem clientes e sem produtos: a falta aparece junto do motivo e nada é enviado", async () => {
+    mocks.access.options = { deny: ["customers", "products"] };
+    const user = userEvent.setup();
+    renderNew();
+    await user.type(screen.getByLabelText("Problema relatado"), "Tela não acende");
+    await user.click(screen.getByRole("button", { name: "Adicionar item" }));
+    await user.click(screen.getByRole("button", { name: "Abrir OS" }));
+    expect(screen.getByRole("group", { name: "Cliente" })).toHaveAccessibleDescription("Escolha o cliente.");
+    expect(screen.getByRole("group", { name: "Serviço do catálogo" })).toHaveAccessibleDescription("Escolha o serviço no catálogo: a venda e a nota precisam dele.");
+    expect(opens()).toHaveLength(0);
+  });
+
   it("mostra o erro do servidor e mantém o que a pessoa digitou", async () => {
     const user = userEvent.setup();
     fake.forced.set("POST /api/service-orders", () => { throw apiError(422, "SERVICE_ORDER_CUSTOMER_NOT_FOUND", "O cliente não é um cadastro ativo desta empresa. Escolha outro cliente."); });

@@ -1,6 +1,7 @@
 import { Loader2 } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +25,7 @@ interface FieldErrors {
  * (que o guardaria no cache de envios).
  */
 export function NfceCscSection({ establishment }: { establishment: SectionEstablishment }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("fiscal_setup", "edit");
   const status = useCertificateView(establishment.id);
@@ -35,7 +37,7 @@ export function NfceCscSection({ establishment }: { establishment: SectionEstabl
       {status.data ? (
         <>
           {status.data.nfceCsc ? (
-            <p className="text-sm">CSC configurado (identificador {status.data.nfceCsc.cscId}), atualizado em {dateOnly(status.data.nfceCsc.updatedAt)}.</p>
+            <p className="text-sm">CSC configurado (identificador {status.data.nfceCsc.cscId}), atualizado em {dateOnly(status.data.nfceCsc.updatedAt, companyZone)}.</p>
           ) : (
             <p className="text-sm">CSC ainda não configurado para {establishment.name}.</p>
           )}

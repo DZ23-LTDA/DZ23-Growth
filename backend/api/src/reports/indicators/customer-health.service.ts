@@ -20,7 +20,8 @@ import type {
  *   - financeiro: 80 − 25 por parcela a receber vencida + 5 por paga (até 20);
  *   - atendimento: 85 − 30 por conversa aberta com prazo de resposta passado − 5 por conversa aberta além da segunda;
  *   - recência: 100 − 2 por dia desde a última conversa; sem conversa, 90 − 0,5 por dia desde o cadastro; menos 10 por
- *     tarefa atrasada do cliente (dia da empresa).
+ *     tarefa atrasada do cliente (dia da empresa). FIX-REV-B M4: se há na caixa conversa que pode ser dele, mas sem ligação certa,
+ *     o fator fica sem dado (não se tira ponto por uma falta de contato que não se sabe se existe).
  * Fator sem dado vale 50 (neutro) e a limitação diz isso. Pontuação = Σ (fator × peso) ÷ Σ pesos, com pesos inteiros da
  * empresa, pela NBR 5891. O ajuste manual da empresa vale no lugar da conta, que continua à mostra.
  */
@@ -164,13 +165,14 @@ export interface CustomerHealthResult {
 
 const CLOSED_TASK_STATUSES: ReadonlySet<string> = new Set(['done', 'closed', 'completed', 'concluida', 'concluída', 'concluido', 'concluído']);
 const lower = (value: unknown): string => (typeof value === 'string' ? value.trim().toLocaleLowerCase('pt-BR') : '');
-const isOpenConversation = (row: HealthConversationRecord): boolean => !/resolv|closed/u.test(lower(row.status));
+const isOpenConversation = (row: HealthConversationRecord): boolean => !/resolv|closed|fechad/u.test(lower(row.status));
 const searchable = (value: string): string => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR').trim();
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
-function groupBy<T extends { customerId: string }>(rows: readonly T[]): Map<string, T[]> {
+function groupBy<T extends { customerId: string | null }>(rows: readonly T[]): Map<string, T[]> {
   const groups = new Map<string, T[]>();
   for (const row of rows) {
+    if (row.customerId === null) continue;
     const group = groups.get(row.customerId);
     if (group) group.push(row);
     else groups.set(row.customerId, [row]);
@@ -183,13 +185,15 @@ interface CustomerFacts {
   deals: HealthDeals | undefined;
   receivables: HealthReceivables | undefined;
   conversations: readonly HealthConversationRecord[];
+  /** Há conversa na caixa que pode ser deste cliente, sem ligação certa. */
+  uncertainConversation: boolean;
   tasks: readonly HealthTaskRecord[];
 }
 type Measure = { value: number; neutral: boolean; detail: string };
 const NO_DATA: Measure = Object.freeze({ value: NEUTRAL, neutral: true, detail: 'Sem dado' });
 
 function measure(facts: CustomerFacts, clock: { today: BusinessDate; nowMs: number; timeZone: string }): Record<HealthFactorKey, Measure> {
-  const { customer, deals, receivables, conversations, tasks } = facts;
+  const { customer, deals, receivables, conversations, uncertainConversation, tasks } = facts;
   const { nowMs } = clock;
   const lastConversationMs = conversations.reduce<number | null>((last, row) => (last === null || row.updatedAtMs > last ? row.updatedAtMs : last), null);
 
@@ -211,7 +215,8 @@ function measure(facts: CustomerFacts, clock: { today: BusinessDate; nowMs: numb
   if (conversations.length > 0) {
     const open = conversations.filter(isOpenConversation);
     // Conversa sem prazo gravado não conta como atraso (a regra do Início): não se inventa um prazo.
-    const late = open.filter((row) => typeof row.slaDueAt === 'string' && Date.parse(row.slaDueAt) < nowMs).length;
+    // FIX-F6-W5: hora sem fuso escrito é a da empresa e só o dia vence quando ele acaba, como nas tarefas (nunca o fuso do servidor).
+    const late = open.filter((row) => isTaskOverdue(row.slaDueAt, clock)).length;
     atendimento = { value: clamp(85 - late * 30 - Math.max(0, open.length - 2) * 5), neutral: false, detail: plural(late, 'conversa fora do prazo', 'conversas fora do prazo') };
   }
 
@@ -220,6 +225,8 @@ function measure(facts: CustomerFacts, clock: { today: BusinessDate; nowMs: numb
   if (lastConversationMs !== null) {
     const age = nowMs - lastConversationMs;
     recencia = { value: clamp(roundRatio(100 * DAY_MS - 2 * age, DAY_MS)), neutral: false, detail: `Última conversa há ${plural(Math.max(0, Math.floor(age / DAY_MS)), 'dia', 'dias')}` };
+  } else if (uncertainConversation) {
+    recencia = { ...NO_DATA, detail: 'Há conversa na caixa de entrada que pode ser deste cliente, sem ligação certa' };
   } else if (customer.createdAtMs !== null) {
     const age = nowMs - customer.createdAtMs;
     recencia = { value: clamp(roundRatio(180 * DAY_MS - age, 2 * DAY_MS)), neutral: false, detail: 'Sem conversa registrada: conta desde a data de cadastro' };
@@ -291,13 +298,17 @@ export async function customerHealth(input: CustomerHealthInput): Promise<Custom
   const dealsBy = new Map(deals.map((row) => [row.customerId, row]));
   const receivablesBy = new Map(receivables.map((row) => [row.customerId, row]));
   const conversationsBy = groupBy(conversations);
+  const doubts = conversations.filter((row) => row.customerId === null);
+  const doubtfulCustomers = new Set(doubts.flatMap((row) => row.candidateIds ?? []));
+  const strangers = doubts.some((row) => (row.candidateIds ?? []).length === 0);
   const tasksBy = groupBy(tasks);
   const factorRestricted = (key: HealthFactorKey): boolean => FACTOR_SOURCES[key].some((source) => restricted.includes(source));
 
   const all = customers.map((customer): CustomerHealthItem => {
     const measured = measure({
       customer, deals: dealsBy.get(customer.id), receivables: receivablesBy.get(customer.id),
-      conversations: conversationsBy.get(customer.id) ?? [], tasks: tasksBy.get(customer.id) ?? [],
+      conversations: conversationsBy.get(customer.id) ?? [],
+      uncertainConversation: doubtfulCustomers.has(customer.id) || (strangers && customer.hasPhone === false), tasks: tasksBy.get(customer.id) ?? [],
     }, clock);
     const factors = HEALTH_FACTORS.map((key): CustomerHealthFactor => {
       const outOfReach = factorRestricted(key);
@@ -326,7 +337,7 @@ export async function customerHealth(input: CustomerHealthInput): Promise<Custom
   const limitations = [
     'Estimativa. Atendimento medido pelo prazo de resposta das conversas; o DZ23 não tem NPS.',
     'Fator sem dado vale 50 (neutro).',
-    'Só contam conversas e tarefas ligadas ao cadastro do cliente; conversa sem prazo de resposta gravado não conta como atrasada.',
+    'Só contam conversas e tarefas ligadas ao cadastro do cliente. A conversa da caixa de entrada é do cliente quando o telefone é idêntico e está em um cadastro só; na dúvida, ela não conta nem tira ponto. Conversa sem prazo de resposta gravado não conta como atrasada.',
     'Registros de demonstração não entram.',
   ];
   if (settings.zeroWeights) limitations.push('Todos os pesos da empresa estão em zero: a conta usa os pesos padrão.');

@@ -63,16 +63,16 @@ describe("cliente da agenda: rotas novas (F5-O8, Lote D)", () => {
 /** F5-E6 — datas da agenda sempre no horário de Brasília (UTC−3), não no do aparelho. */
 describe("datas da agenda no horário de Brasília (F5-E6)", () => {
   it("instante → hora e dia de Brasília, inclusive perto da meia-noite", () => {
-    expect(timeBr("2026-12-15T12:00:00.000Z")).toBe("09:00");
-    expect(dayOf("2026-12-16T02:30:00.000Z")).toBe("2026-12-15");
-    expect(timeBr("2026-12-16T02:30:00.000Z")).toBe("23:30");
+    expect(timeBr("2026-12-15T12:00:00.000Z", "America/Sao_Paulo")).toBe("09:00");
+    expect(dayOf("2026-12-16T02:30:00.000Z", "America/Sao_Paulo")).toBe("2026-12-15");
+    expect(timeBr("2026-12-16T02:30:00.000Z", "America/Sao_Paulo")).toBe("23:30");
   });
 
   it("campo de data e hora lido como Brasília → instante, e o caminho de volta", () => {
-    expect(brLocalToIso("2026-12-31T08:00")).toBe("2026-12-31T11:00:00.000Z");
-    expect(isoToBrLocal("2026-12-31T11:00:00.000Z")).toBe("2026-12-31T08:00");
-    expect(brLocalToIso("2026-12-31T25:00")).toBeNull();
-    expect(brLocalToIso("")).toBeNull();
+    expect(brLocalToIso("2026-12-31T08:00", "America/Sao_Paulo")).toBe("2026-12-31T11:00:00.000Z");
+    expect(isoToBrLocal("2026-12-31T11:00:00.000Z", "America/Sao_Paulo")).toBe("2026-12-31T08:00");
+    expect(brLocalToIso("2026-12-31T25:00", "America/Sao_Paulo")).toBeNull();
+    expect(brLocalToIso("", "America/Sao_Paulo")).toBeNull();
   });
 
   it("semana de domingo a sábado e nomes dos dias", () => {
@@ -90,16 +90,14 @@ describe("datas da agenda no horário de Brasília (F5-E6)", () => {
   });
 
   it("conflito do servidor dito com o nome e o horário de Brasília", () => {
-    expect(conflictText("Lucas", { startsAt: "2026-12-15T12:00:00.000Z", endsAt: "2026-12-15T13:00:00.000Z" })).toBe("Lucas já tem atendimento das 09:00 às 10:00.");
-    expect(conflictText("Lucas", { startsAt: "2026-12-15T23:00:00.000Z", endsAt: "2026-12-16T04:00:00.000Z" })).toBe("Lucas já tem atendimento das 20:00 às 16/12/2026 01:00.");
-    expect(conflictText("Lucas", null)).toBe("Lucas já tem atendimento neste horário.");
+    expect(conflictText("Lucas", { startsAt: "2026-12-15T12:00:00.000Z", endsAt: "2026-12-15T13:00:00.000Z" }, "America/Sao_Paulo")).toBe("Lucas já tem atendimento das 09:00 às 10:00.");
+    expect(conflictText("Lucas", { startsAt: "2026-12-15T23:00:00.000Z", endsAt: "2026-12-16T04:00:00.000Z" }, "America/Sao_Paulo")).toBe("Lucas já tem atendimento das 20:00 às 16/12/2026 01:00.");
+    expect(conflictText("Lucas", null, "America/Sao_Paulo")).toBe("Lucas já tem atendimento neste horário.");
   });
 
-  it("(asserção mantida do teste antigo) o campo datetime-local genérico continua mostrando o instante na hora do aparelho", () => {
-    const instant = new Date("2026-08-13T21:00:00.000Z");
-    const pad = (value: number) => String(value).padStart(2, "0");
-    expect(toLocalDateTimeInput(instant.toISOString())).toBe(
-      `${instant.getFullYear()}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())}T${pad(instant.getHours())}:${pad(instant.getMinutes())}`,
-    );
+  it("(asserção do teste antigo) o campo datetime-local genérico mostra o instante na hora do fuso pedido", () => {
+    // Fuso fixo: o da máquina muda de um computador para outro (no CI é "UTC", que não é fuso de empresa).
+    expect(toLocalDateTimeInput("2026-08-13T21:00:00.000Z", "America/Sao_Paulo")).toBe("2026-08-13T18:00");
+    expect(toLocalDateTimeInput("2026-08-13T21:00:00.000Z", "America/Rio_Branco")).toBe("2026-08-13T16:00");
   });
 });

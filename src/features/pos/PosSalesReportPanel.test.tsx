@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
 import { expectNoAxeViolations } from "@/test/axe";
+import type { FakeAccessOptions } from "@/test/access";
 import { setViewport } from "@/test/parties";
 
 import type { PosSalesReport } from "./reports-api";
@@ -11,6 +12,11 @@ import { PosSalesReportPanel } from "./PosSalesReportPanel";
 import { SHIFT, TERMINAL, TERMINAL_2, apiError, fakeApi, makeTerminal, networkError, renderPos } from "./test-utils";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(accessState.options) };
+});
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 
 /*
@@ -40,16 +46,27 @@ function report(overrides: Partial<PosSalesReport> = {}): PosSalesReport {
   };
 }
 
+/** Vendas uma a uma: o relatório `vendas_do_caixa` da biblioteca (FIX-L1), com os itens de cada venda contados no servidor. */
+const listResult = (rows: Array<Record<string, unknown>>, total = rows.length) => ({ success: true, data: { report: {
+  reportKey: "vendas_do_caixa", title: "Vendas do caixa, uma a uma", period: PERIOD, comparison: { mode: "nenhuma", period: null },
+  columns: [{ key: "data", label: "Data", kind: "data" }, { key: "itens", label: "Itens", kind: "inteiro" }, { key: "totalCents", label: "Total", kind: "centavos" }, { key: "vendedor", label: "Vendedor", kind: "texto" }],
+  rows, page: { page: 1, pageSize: 8, total }, totals: {}, totalsComparison: null, reconciliation: [], metrics: [], metricBases: {}, partial: false, restricted: [], limitations: [],
+  generatedAt: "2026-12-19T20:00:00.000Z", dataAsOf: "2026-12-19T20:00:00.000Z", timeZone: "America/Sao_Paulo",
+} } });
+let salesList: () => unknown;
 let answer: () => unknown;
 const reportCalls = () => mockedApi.get.mock.calls.filter(([path]) => path === "/api/pos/v2/reports/sales");
 
 beforeEach(() => {
+  accessState.options = {};
   for (const fn of Object.values(mockedApi)) fn.mockReset();
   answer = () => ({ success: true, data: report() });
+  salesList = () => listResult([{ data: "2026-12-18", itens: 3, totalCents: 6055, vendedor: "Ana SINTETICO" }, { data: "2026-12-10", itens: 1, totalCents: 1310, vendedor: null }]);
   mockedApi.get.mockImplementation(async (path: string) => {
     if (path === "/api/pos/v2/terminals") return { success: true, data: { items: [makeTerminal({ id: TERMINAL, name: "Caixa 1" }), makeTerminal({ id: TERMINAL_2, name: "Caixa 2", code: "CX2" })] } };
     if (path === "/api/pos/v2/reports/sales") return answer();
     if (path === "/api/pos/v2/reports/sales.csv") return new Blob(["\uFEFFData;Venda\r\n"], { type: "text/csv" });
+    if (path === "/api/reports/library/vendas_do_caixa") return salesList();
     throw new Error(`chamada inesperada: GET ${path}`);
   });
   setViewport(1280);
@@ -116,6 +133,7 @@ describe("PosSalesReportPanel — relatório de vendas do caixa vindo do servido
   });
 
   it("vazio: zero real do servidor com explicação (sem tabelas vazias)", async () => {
+    salesList = () => listResult([]);
     answer = () => ({ success: true, data: report({
       totals: { salesCount: 0, totalCents: 0, discountCents: 0, averageTicketCents: 0, canceledCount: 0, canceledTotalCents: 0 },
       byPayment: [], bySeller: [], byProduct: { count: 0, limit: 100, items: [] },
@@ -216,7 +234,8 @@ describe("PosSalesReportPanel — relatório de vendas do caixa vindo do servido
     mockedApi.get.mockImplementation(async (path: string) => {
       if (path === "/api/pos/v2/terminals") return { success: true, data: { items: [makeTerminal({ id: TERMINAL, name: "Caixa 1" }), makeTerminal({ id: TERMINAL_2, name: "Caixa 2", code: "CX2", active: false })] } };
       if (path === "/api/pos/v2/reports/sales") return answer();
-      throw new Error(`chamada inesperada: GET ${path}`);
+      if (path === "/api/reports/library/vendas_do_caixa") return salesList();
+    throw new Error(`chamada inesperada: GET ${path}`);
     });
     await client.invalidateQueries();
     await waitFor(() => expect(mockedApi.get.mock.calls.filter(([path]) => path === "/api/pos/v2/terminals").length).toBeGreaterThan(1));
@@ -267,5 +286,48 @@ describe("PosSalesReportPanel — relatório de vendas do caixa vindo do servido
     expect(screen.getByRole("button", { name: "Exportar CSV" }).className).toMatch(/\bh-11\b/u);
     for (const table of screen.getAllByRole("table")) expect(table.parentElement!.className).toMatch(/\boverflow-x-auto\b/u);
     await expectNoAxeViolations(container);
+  });
+});
+
+describe("PosSalesReportPanel — vendas uma a uma (FIX-L1, R-F6-33: a coluna Itens da tela antiga)", () => {
+  const listCalls = () => mockedApi.get.mock.calls.filter(([path]) => path === "/api/reports/library/vendas_do_caixa");
+
+  it("mostra Data, Itens, Total e Vendedor de cada venda, como o servidor contou", async () => {
+    const { container } = renderPos(<PosSalesReportPanel initialPeriod={PERIOD} />);
+    const table = await screen.findByRole("table", { name: "Vendas, uma a uma" });
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Data", "Itens", "Total", "Vendedor"]);
+    expect(within(table).getByRole("row", { name: /18\/12\/2026/u })).toHaveTextContent(/18\/12\/20263R\$\s*60,55Ana SINTETICO/u);
+    expect(within(table).getByRole("row", { name: /10\/12\/2026/u })).toHaveTextContent(/10\/12\/20261R\$\s*13,10—/u);
+    expect(listCalls()[0]![1]).toMatchObject({ query: { preset: "personalizado", from: "2026-12-01", to: "2026-12-19", page: "1", pageSize: "8" } });
+    await expectNoAxeViolations(container);
+  });
+
+  it("os filtros da tela valem também para a lista, e com mais vendas ela diz quantas faltam", async () => {
+    salesList = () => listResult([{ data: "2026-12-18", itens: 3, totalCents: 6055, vendedor: "Ana SINTETICO" }], 1234);
+    const user = userEvent.setup();
+    renderPos(<PosSalesReportPanel initialPeriod={PERIOD} currentShiftId={SHIFT} />);
+    expect(await screen.findByText(/Mostrando 1 de 1\.234 vendas/u)).toBeInTheDocument();
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Terminal" }), TERMINAL_2);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Vendedor" }), "u-beto");
+    await user.click(screen.getByRole("checkbox", { name: "Só o turno aberto agora" }));
+    await waitFor(() => expect(listCalls().at(-1)![1]).toMatchObject({ query: { terminalId: TERMINAL_2, vendedorId: "u-beto", turnoId: SHIFT } }));
+  });
+
+  it("FIX-J2: quem não vê os relatórios não pede a lista e lê o motivo; o resto do relatório continua", async () => {
+    accessState.options = { deny: ["reports"] };
+    renderPos(<PosSalesReportPanel initialPeriod={PERIOD} />);
+    expect(await screen.findByRole("group", { name: "Vendas válidas" })).toBeInTheDocument();
+    expect(screen.getByText(/Restrito ao seu perfil: você não vê os relatórios/u)).toBeInTheDocument();
+    expect(listCalls()).toEqual([]);
+  });
+
+  it("falha só na lista: o resto do relatório continua na tela e a lista oferece tentar de novo", async () => {
+    salesList = () => { throw apiError(500, "INTERNAL_ERROR", "falhou"); };
+    renderPos(<PosSalesReportPanel initialPeriod={PERIOD} />);
+    expect(await screen.findByRole("group", { name: "Vendas válidas" })).toBeInTheDocument();
+    expect(await screen.findByText("Não foi possível carregar as vendas uma a uma.")).toBeInTheDocument();
+    salesList = () => listResult([{ data: "2026-12-18", itens: 3, totalCents: 6055, vendedor: "Ana SINTETICO" }]);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Carregar as vendas de novo" }));
+    expect(await screen.findByRole("table", { name: "Vendas, uma a uma" })).toBeInTheDocument();
   });
 });

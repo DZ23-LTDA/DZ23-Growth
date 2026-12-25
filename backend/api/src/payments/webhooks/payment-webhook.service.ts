@@ -790,11 +790,15 @@ export class PaymentWebhookService<Tx = unknown> {
     const scope = await this.chargeScope(event, context);
     if (!scope) return this.ignore(context, event.eventId, 'CHARGE_UNKNOWN');
     return this.deps.transaction(scope, async (tx) => {
-      const charge = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
-      if (!charge) {
+      const seen = await this.deps.repository.findCharge(tx, scope, this.lookupOf(event, context));
+      if (!seen) {
         await this.deps.events.finishInTransaction(tx, context.key, event.eventId, 'ignorado', 'CHARGE_UNKNOWN', scope);
         return 'ignorado';
       }
+      // FIX-F6-RISCO: como no pagamento, trava a parcela e relê a cobrança. O estorno que chega junto com o pagamento espera por
+      // ele e registra o que foi PAGO (e a tarifa que ele gravou), não o valor original da cobrança.
+      await this.deps.ledger.installment(tx, scope, seen.installmentId);
+      const charge = (await this.deps.repository.findCharge(tx, scope, { chargeId: seen.id }))!;
       const { paidOn, paidAtIso } = paymentDay(event.occurredAt, await this.zoneOf(tx, scope));
       await this.unapplied(tx, scope, {
         chargeId: charge.id, installmentId: charge.installmentId, provider: context.key, providerChargeId: charge.providerChargeId ?? event.providerChargeId,

@@ -2,6 +2,8 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { useContext } from "react";
 
 import { TenantContext } from "@/contexts/tenant-context";
+import { useAccess } from "@/features/access/useAccess";
+import { useParty } from "@/features/parties/hooks";
 import { keepWithinCompany } from "@/features/keep-within-company";
 
 import {
@@ -92,9 +94,9 @@ export function useAmountDueMany(installmentIds: readonly string[], payDate: str
   });
 }
 
-export function useCategories() {
+export function useCategories(options: { enabled?: boolean } = {}) {
   const companyId = useFinanceCompanyId();
-  return useQuery({ queryKey: financeKeys.categories(companyId), queryFn: listCategories, staleTime: 60_000 });
+  return useQuery({ queryKey: financeKeys.categories(companyId), queryFn: listCategories, staleTime: 60_000, enabled: options.enabled ?? true });
 }
 
 export function useCostCenters() {
@@ -102,9 +104,17 @@ export function useCostCenters() {
   return useQuery({ queryKey: financeKeys.costCenters(companyId), queryFn: listCostCenters, staleTime: 60_000 });
 }
 
+/** FIX-J2: quem não vê contas bancárias não pede a lista (403); a tela mostra o motivo no lugar do campo. */
 export function useBankAccounts() {
   const companyId = useFinanceCompanyId();
-  return useQuery({ queryKey: financeKeys.bankAccounts(companyId), queryFn: listBankAccounts, staleTime: 60_000 });
+  const { can } = useAccess();
+  return useQuery({ queryKey: financeKeys.bankAccounts(companyId), queryFn: listBankAccounts, staleTime: 60_000, enabled: can("bank_accounts") });
+}
+
+/** Pessoa do título. FIX-J2: só para quem vê clientes ou fornecedores (a rota aceita qualquer um dos dois). */
+export function useTitleParty(id: string | null) {
+  const { can } = useAccess();
+  return useParty(can("customers") || can("suppliers") ? id : null);
 }
 
 export function useFinanceSettings() {
@@ -112,14 +122,18 @@ export function useFinanceSettings() {
   return useQuery({ queryKey: financeKeys.settings(companyId), queryFn: getFinanceSettings, staleTime: 60_000 });
 }
 
-/** Busca de pessoas só com 2 caracteres ou mais. */
+/** Quem se busca em cada direção: cliente na conta a receber, fornecedor na conta a pagar. */
+export const partyResource = (direction: FinanceDirection) => (direction === "receber" ? "customers" : "suppliers");
+
+/** Busca de pessoas só com 2 caracteres ou mais (e só para quem vê o cadastro dela). */
 export function usePartySearch(direction: FinanceDirection, q: string) {
   const companyId = useFinanceCompanyId();
   const term = q.trim();
+  const { can } = useAccess();
   return useQuery({
     queryKey: financeKeys.parties(companyId, direction, term),
     queryFn: () => searchParties(direction, term),
-    enabled: term.length >= 2,
+    enabled: can(partyResource(direction)) && term.length >= 2,
     staleTime: 30_000,
   });
 }

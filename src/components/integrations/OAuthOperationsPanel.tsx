@@ -6,6 +6,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { formatInstant, localInputToIso, type InstantZone } from "@/lib/instante";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,6 +56,7 @@ function CalendarWorkspace({
   name: string;
   nested?: boolean;
 }) {
+  const companyZone = useCompanyZone();
   const events = useOAuthCalendarEvents(provider, true);
   const createEvent = useCreateOAuthCalendarEvent(provider);
   const draft = useDraftForm({ formKey: `agenda:${provider}:novo-compromisso`, initial: EMPTY_EVENT });
@@ -61,16 +64,23 @@ function CalendarWorkspace({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (new Date(form.endAt) <= new Date(form.startAt)) {
+    // FUSO-3: a hora digitada é a da empresa, e o conector recebe o mesmo fuso.
+    const startAt = localInputToIso(form.startAt, companyZone);
+    const endAt = localInputToIso(form.endAt, companyZone);
+    if (companyZone === null || startAt === null || endAt === null) {
+      toast.error("Não consegui ler o fuso horário da empresa. Atualize a página e tente de novo.");
+      return;
+    }
+    if (endAt <= startAt) {
       toast.error("O término precisa ser depois do início.");
       return;
     }
     try {
       await createEvent.mutateAsync({
         title: form.title.trim(),
-        startAt: new Date(form.startAt).toISOString(),
-        endAt: new Date(form.endAt).toISOString(),
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        startAt,
+        endAt,
+        timeZone: companyZone,
         ...(form.location.trim() ? { location: form.location.trim() } : {}),
         ...(form.description.trim() ? { description: form.description.trim() } : {}),
       });
@@ -116,7 +126,7 @@ function CalendarWorkspace({
             key={item.id}
             title={item.title || "Compromisso sem título"}
             detail={item.startAt && item.endAt
-              ? `${dateTime(item.startAt)} – ${dateTime(item.endAt)}`
+              ? `${dateTime(item.startAt, companyZone)} – ${dateTime(item.endAt, companyZone)}`
               : "Horário não informado"}
             url={item.webUrl ?? item.htmlLink}
           />
@@ -265,9 +275,6 @@ function ActionButton({
   );
 }
 
-function dateTime(value: string) {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime())
-    ? value
-    : parsed.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+function dateTime(value: string, zone: InstantZone) {
+  return formatInstant(value, zone, "curto", value);
 }

@@ -1,3 +1,4 @@
+import { formatDayOrInstant, type InstantZone } from "@/lib/instante";
 import type { Task } from "@/types/sofia";
 
 export type TaskStatusBucket = "open" | "in_progress" | "done";
@@ -30,11 +31,11 @@ export function nextTaskStatus(task: Task): Task["status"] {
   return getStatusBucket(task.status) === "done" ? "Pendente" : "Concluída";
 }
 
-export function getTaskDetailLines(task: Task): string[] {
+export function getTaskDetailLines(task: Task, zone: InstantZone): string[] {
   const lines: string[] = [];
   const owner = task.owner || task.createdByAgent;
 
-  lines.push(`${task.dueAt ? new Date(task.dueAt).toLocaleString("pt-BR") : "Sem prazo"} · ${owner || "Sem responsavel"}`);
+  lines.push(`${task.dueAt ? formatDayOrInstant(task.dueAt, zone, "completo") : "Sem prazo"} · ${owner || "Sem responsavel"}`);
 
   if (task.contactName || task.contactWaId) {
     lines.push(`Contato: ${task.contactName ?? task.contactWaId}`);

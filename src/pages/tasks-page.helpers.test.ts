@@ -31,8 +31,8 @@ describe("tasks page helpers", () => {
       ownerLabel: "sofia",
       sourceLabel: "Sofia · comercial",
     });
-    expect(getTaskDetailLines(task)).toContain("Contato: Maria");
-    expect(getTaskDetailLines(task)).toContain("Proxima acao: review and follow up");
+    expect(getTaskDetailLines(task, "America/Sao_Paulo")).toContain("Contato: Maria");
+    expect(getTaskDetailLines(task, "America/Sao_Paulo")).toContain("Proxima acao: review and follow up");
   });
 
   it("normalizes human handoff tasks as high-priority Sofia work", () => {
@@ -52,7 +52,7 @@ describe("tasks page helpers", () => {
       priorityLabel: "Alta",
       sourceLabel: "Sofia · humano",
     });
-    expect(getTaskDetailLines(task)).toContain("Motivo: requested human");
+    expect(getTaskDetailLines(task, "America/Sao_Paulo")).toContain("Motivo: requested human");
   });
 
   it("keeps manual task toggle semantics compatible with local labels", () => {

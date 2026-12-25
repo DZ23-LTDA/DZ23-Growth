@@ -2,7 +2,7 @@
  * R27-A5 — "Simples por fora": a pergunta de CBS e IBS dentro ou fora da guia, na seção do regime.
  * O servidor é falso (o mesmo das outras seções) e grava como o real: guarda a opção, confere a versão vista e responde o estado da trava.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -46,7 +46,7 @@ function emulateRegimeServer(options: { gate?: Promise<void>; fail?: () => never
 }
 
 function renderSection() {
-  return renderFiscal(<RegimeSection establishment={{ id: ESTAB_MATRIZ, name: "Matriz" }} />, "/dashboard/configuracoes/fiscal");
+  return renderFiscal(<RegimeSection establishment={{ id: ESTAB_MATRIZ, name: "Matriz", timeZone: "America/Sao_Paulo" }} />, "/dashboard/configuracoes/fiscal");
 }
 
 const QUESTION = "Sua empresa optou por pagar CBS e IBS fora da guia do Simples?";
@@ -169,6 +169,28 @@ describe("R27-A5 — vigência por semestre", () => {
     expect(options[0]).toHaveAccessibleName("2º semestre de 2027 (a partir de 01/07/2027)");
     expect(options[0]).toHaveAccessibleDescription("já em vigor");
     expect(options.map((option) => option.value)).not.toContain("2027-01-01");
+  });
+
+  it("JUNCAO-F6-R27: o semestre em curso é o do fuso do ESTABELECIMENTO, e a virada com a tela aberta troca o semestre sem perder o digitado", async () => {
+    const user = userEvent.setup();
+    // 30/06/2027 23h30 em Manaus; em Brasília já é 01/07/2027 00h30.
+    vi.setSystemTime(new Date("2027-07-01T03:30:00.000Z"));
+    renderFiscal(<RegimeSection establishment={{ id: ESTAB_MATRIZ, name: "Matriz", timeZone: "America/Manaus" }} />, "/dashboard/configuracoes/fiscal");
+    await screen.findByRole("group", { name: QUESTION });
+    expect(semesters()[0]!.value).toBe("2027-01-01");
+    expect(semesters()[0]).toBeChecked();
+    await user.click(radio(SIM));
+    await user.type(screen.getByLabelText("Observação (opcional)"), "conferido SINTETICO");
+    // Uma hora depois já é 01/07/2027 em Manaus: a tela volta a ficar em foco e refaz a conta do dia.
+    vi.setSystemTime(new Date("2027-07-01T04:30:00.000Z"));
+    fireEvent.focus(window);
+    await waitFor(() => expect(semesters()[0]!.value).toBe("2027-07-01"));
+    expect(semesters()[0]).toBeChecked();
+    expect(screen.getByLabelText("Observação (opcional)")).toHaveValue("conferido SINTETICO");
+    await user.click(screen.getByRole("checkbox", { name: ENTENDI }));
+    await user.click(screen.getByRole("button", { name: "Registrar opção" }));
+    await waitFor(() => expect(optionWrites()).toHaveLength(1));
+    expect(optionWrites()[0]!.body).toMatchObject({ validFrom: "2027-07-01", ibsCbsRegime: "simples_hibrido" });
   });
 
   it("semestre depois de 2027: avisa que a regra não está confirmada, sem bloquear", async () => {

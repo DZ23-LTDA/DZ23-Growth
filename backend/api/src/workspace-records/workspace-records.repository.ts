@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { and, count, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 
+import { COMPANY_LAYOUT_TYPE, PERSONAL_LAYOUT_TYPE, companyLayoutWithOnboarding, companyLayoutWithoutOwner, layoutForPerson, personalLayoutData, personalLayoutExport } from './personal-layout.js';
 import { workspaceRecords } from './workspace-records.schema.js';
+import type { StoredLayout, WorkspaceLayout } from './personal-layout.js';
 import type { DatabaseService, DatabaseTransaction } from '../database/index.js';
 import type { SQL } from 'drizzle-orm';
 import type { WorkspaceRecordRow } from './workspace-records.schema.js';
@@ -48,6 +50,8 @@ type UpdateBuilder<TRow> = {
     where(condition: unknown): ReturningExecutor<TRow>;
   };
 };
+
+type LayoutScope = { tenantId: string; companyId: string; userId: string };
 
 type WorkspaceRecordDrizzleClient = {
   select(selection?: Record<string, unknown>): SelectBuilder;
@@ -109,6 +113,7 @@ export class WorkspaceRecordsRepository {
         eq(workspaceRecords.companyId, input.companyId),
         eq(workspaceRecords.resource, input.resource),
         isNull(workspaceRecords.deletedAt),
+        notPersonalLayout(),
       ))
       .orderBy(desc(workspaceRecords.updatedAt))
       .execute() as Promise<WorkspaceRecordRow[]>);
@@ -131,6 +136,7 @@ export class WorkspaceRecordsRepository {
           eq(sql<string>`${workspaceRecords.data}->>'recordType'`, input.recordType),
           eq(sql<string>`${workspaceRecords.data}->>'idempotencyKey'`, input.idempotencyKey),
           isNull(workspaceRecords.deletedAt),
+        notPersonalLayout(),
         ))
         .orderBy(desc(workspaceRecords.updatedAt))
         .execute() as Promise<WorkspaceRecordRow[]>);
@@ -227,6 +233,7 @@ export class WorkspaceRecordsRepository {
         eq(workspaceRecords.id, input.id), eq(workspaceRecords.tenantId, input.tenantId),
         eq(workspaceRecords.companyId, input.companyId), eq(workspaceRecords.resource, input.resource),
         isNull(workspaceRecords.deletedAt),
+        notPersonalLayout(),
       )).returning();
       if (!rows[0]) return undefined;
       const record = toFrontendRecord(rows[0]);
@@ -244,6 +251,7 @@ export class WorkspaceRecordsRepository {
         eq(workspaceRecords.id, input.id), eq(workspaceRecords.tenantId, input.tenantId),
         eq(workspaceRecords.companyId, input.companyId), eq(workspaceRecords.resource, input.resource),
         isNull(workspaceRecords.deletedAt),
+        notPersonalLayout(),
       )).returning();
       if (!rows[0]) return false;
       await input.afterWrite?.(toFrontendRecord(current), tx);
@@ -266,6 +274,7 @@ export class WorkspaceRecordsRepository {
         eq(workspaceRecords.resource, input.resource),
         businessUnitCondition(input.businessUnitIds),
         isNull(workspaceRecords.deletedAt),
+        notPersonalLayout(),
       )).returning();
       if (rows.length > 0) await input.afterWrite?.(rows.map(toFrontendRecord), tx);
       return rows.length;
@@ -287,6 +296,7 @@ export class WorkspaceRecordsRepository {
         eq(workspaceRecords.resource, input.resource),
         businessUnitCondition(input.businessUnitIds),
         isNull(workspaceRecords.deletedAt),
+        notPersonalLayout(),
       )).returning();
       // F1-D3: exclusão lógica (deleted_at); a trilha recebe o registro como estava.
       if (rows.length > 0) await input.afterWrite?.(rows.map(toFrontendRecord), tx);
@@ -300,6 +310,52 @@ export class WorkspaceRecordsRepository {
       FROM dz23_private.list_active_automation_scopes()
     `);
     return result.rows.map((row) => ({ tenantId: row.tenant_id, companyId: row.company_id }));
+  }
+
+  /** Favoritos, recentes e preferências desta pessoa nesta empresa (personal-layout.ts). */
+  async readLayout(input: LayoutScope): Promise<WorkspaceLayout> {
+    return this.database.withTenantScope(input, async (tx) => {
+      const { personal, company } = await layoutRows(tx, input);
+      return layoutForPerson(input.userId, personal, company);
+    });
+  }
+
+  /**
+   * Grava só o registro desta pessoa. canWriteCompany: quem grava dados da empresa também muda o cadastro inicial (initialOnboarding);
+   * para os demais essa parte é ignorada. A trava é da empresa: duas telas gravando juntas não criam dois registros nem perdem o cadastro inicial.
+   */
+  async saveLayout(input: LayoutScope & { patch: Partial<WorkspaceLayout>; canWriteCompany: boolean }): Promise<WorkspaceLayout> {
+    return this.database.withTenantScope(input, async (tx) => {
+      await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${layoutLock(input)}, 0))`);
+      const { personal, company } = await layoutRows(tx, input);
+      const current = layoutForPerson(input.userId, personal, company);
+      await this.writeLayout(tx, input, personal?.id, personalLayoutData(input.userId, current, input.patch));
+      const companyData = input.canWriteCompany ? companyLayoutWithOnboarding(company, input.patch) : undefined;
+      if (companyData) await this.writeLayout(tx, input, company?.id, companyData);
+      const saved = await layoutRows(tx, input);
+      return layoutForPerson(input.userId, saved.personal, saved.company);
+    });
+  }
+
+  /** LGPD: os atalhos guardados desta pessoa nesta empresa, para a exportação dos dados dela. */
+  async exportLayout(input: LayoutScope): Promise<WorkspaceLayout | undefined> {
+    return this.database.withTenantScope(input, async (tx) => {
+      const { personal, company } = await layoutRows(tx, input);
+      return personalLayoutExport(input.userId, personal, company);
+    });
+  }
+
+  private async writeLayout(tx: DatabaseTransaction, input: LayoutScope, id: string | undefined, data: WorkspaceRecordData): Promise<void> {
+    const now = new Date();
+    if (id === undefined) {
+      await tx.insert(workspaceRecords).values({
+        id: randomUUID(), tenantId: input.tenantId, companyId: input.companyId, resource: 'modules', data, createdBy: input.userId, updatedBy: input.userId, createdAt: now, updatedAt: now,
+      }).returning();
+      return;
+    }
+    await tx.update(workspaceRecords).set({ data, updatedBy: input.userId, updatedAt: now }).where(and(
+      eq(workspaceRecords.id, id), eq(workspaceRecords.tenantId, input.tenantId), eq(workspaceRecords.companyId, input.companyId), eq(workspaceRecords.resource, 'modules'),
+    )).returning();
   }
 
   private async scopedRows(input: WorkspaceRecordListInput): Promise<WorkspaceRecordRow[]> {
@@ -323,6 +379,7 @@ export class WorkspaceRecordsRepository {
         eq(workspaceRecords.companyId, input.companyId),
         eq(workspaceRecords.resource, input.resource),
         isNull(workspaceRecords.deletedAt),
+        notPersonalLayout(),
         recordTypeCondition,
         queryCondition,
         unitCondition,
@@ -345,6 +402,7 @@ export class WorkspaceRecordsRepository {
         eq(workspaceRecords.companyId, input.companyId),
         eq(workspaceRecords.resource, input.resource),
         isNull(workspaceRecords.deletedAt),
+        notPersonalLayout(),
       ))
       .orderBy(desc(workspaceRecords.updatedAt));
     const rows = await (lockForUpdate ? query.for('update') : query).execute() as WorkspaceRecordRow[];
@@ -355,6 +413,50 @@ export class WorkspaceRecordsRepository {
   private client(transaction?: DatabaseTransaction): WorkspaceRecordDrizzleClient {
     return (transaction ?? this.database.getClient()) as unknown as WorkspaceRecordDrizzleClient;
   }
+}
+
+async function layoutRows(tx: DatabaseTransaction, input: LayoutScope): Promise<{ personal?: StoredLayout & { id: string }; company?: StoredLayout & { id: string } }> {
+  const rows = await (tx as unknown as WorkspaceRecordDrizzleClient).select().from(workspaceRecords).where(and(
+    eq(workspaceRecords.tenantId, input.tenantId),
+    eq(workspaceRecords.companyId, input.companyId),
+    eq(workspaceRecords.resource, 'modules'),
+    isNull(workspaceRecords.deletedAt),
+    or(
+      eq(sql<string>`${workspaceRecords.data}->>'recordType'`, COMPANY_LAYOUT_TYPE),
+      // Autor conferido: um registro criado por outra pessoa em nome desta não vale.
+      and(eq(sql<string>`${workspaceRecords.data}->>'recordType'`, PERSONAL_LAYOUT_TYPE), eq(sql<string>`${workspaceRecords.data}->>'userId'`, input.userId), eq(workspaceRecords.createdBy, input.userId)),
+    ),
+  )).orderBy(desc(workspaceRecords.updatedAt)).execute() as WorkspaceRecordRow[];
+  const stored = (type: string) => {
+    const row = rows.find((item) => (item.data as WorkspaceRecordData).recordType === type);
+    return row ? { id: row.id, data: row.data as WorkspaceRecordData, createdBy: row.createdBy ?? null, updatedBy: row.updatedBy ?? null } : undefined;
+  };
+  const personal = stored(PERSONAL_LAYOUT_TYPE);
+  const company = stored(COMPANY_LAYOUT_TYPE);
+  return { ...(personal ? { personal } : {}), ...(company ? { company } : {}) };
+}
+
+/**
+ * LGPD: a pessoa saiu da empresa. Na transação que muda o vínculo, os atalhos dela são apagados de verdade: fica só a casca do registro
+ * (sem conteúdo e sem de quem era), para a linha do tempo da empresa continuar sabendo que aquilo era menu de alguém e não mostrar.
+ */
+export async function eraseLayoutOfPerson(tx: DatabaseTransaction, input: LayoutScope): Promise<void> {
+  await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${layoutLock(input)}, 0))`);
+  const now = new Date();
+  await tx.update(workspaceRecords).set({ data: { recordType: PERSONAL_LAYOUT_TYPE }, createdBy: null, updatedBy: null, updatedAt: now, deletedAt: now }).where(and(
+    eq(workspaceRecords.tenantId, input.tenantId), eq(workspaceRecords.companyId, input.companyId), eq(workspaceRecords.resource, 'modules'),
+    eq(sql<string>`${workspaceRecords.data}->>'recordType'`, PERSONAL_LAYOUT_TYPE), eq(sql<string>`${workspaceRecords.data}->>'userId'`, input.userId),
+  ));
+  const { company } = await layoutRows(tx, input);
+  const cleaned = companyLayoutWithoutOwner(input.userId, company);
+  if (company && cleaned) await tx.update(workspaceRecords).set({ data: cleaned, updatedAt: now }).where(and(eq(workspaceRecords.id, company.id), eq(workspaceRecords.tenantId, input.tenantId), eq(workspaceRecords.companyId, input.companyId)));
+}
+
+const layoutLock = (input: LayoutScope): string => `dz23:workspace_layout:${input.tenantId}:${input.companyId}`;
+
+/** O registro de atalhos de uma pessoa não é registro da empresa: nenhuma rota de registros o lista, lê, muda ou apaga (J2-D3). */
+function notPersonalLayout(): SQL {
+  return sql`${workspaceRecords.data}->>'recordType' IS DISTINCT FROM ${PERSONAL_LAYOUT_TYPE}`;
 }
 
 function businessUnitCondition(ids: string[] | undefined): SQL | undefined {

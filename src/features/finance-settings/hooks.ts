@@ -4,6 +4,7 @@ import { useContext } from "react";
 import { TenantContext } from "@/contexts/tenant-context";
 import { financeKeys } from "@/features/finance/keys";
 import { keepWithinCompany } from "@/features/keep-within-company";
+import { useSignedOut } from "@/hooks/useSignedOut";
 import { CompanySettingsApiClient } from "@/services/company-settings.service";
 
 import {
@@ -26,8 +27,8 @@ import {
   updateSettings,
   type ApprovalPolicy,
   type CategoryBody,
-  type DunningPolicy,
   type FinanceSettingsPatch,
+  type SavedDunningPolicy,
 } from "./api";
 import { financeSettingsKeys } from "./keys";
 
@@ -79,13 +80,16 @@ export function useLegacyReport(enabled: boolean) {
  * Fuso da empresa (só leitura). A rota `GET /api/companies/:id/settings` é de qualquer membro (só o `PATCH` pede
  * `settings.edit`), então quem chama pode passar `enabled = true` sem checar permissão. Erro ou resposta sem fuso
  * deixam `data` vazio: quem chama cai no texto genérico (régua) ou em Brasília (relatórios, saúde do cliente).
+ * Depois de sair não pergunta nada: esta leitura fica no provedor do app inteiro (J2-D2).
  */
 export function useCompanyTimezone(enabled: boolean) {
   const companyId = useFinanceSettingsCompanyId();
+  const signedOut = useSignedOut();
   return useQuery({
     queryKey: financeSettingsKeys.timezone(companyId),
-    queryFn: async () => (await CompanySettingsApiClient.get(companyId)).businessTimezone ?? null,
-    enabled: enabled && companyId !== "",
+    queryFn: () => CompanySettingsApiClient.get(companyId),
+    select: (settings) => settings.businessTimezone ?? null,
+    enabled: enabled && companyId !== "" && !signedOut,
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -164,12 +168,43 @@ export function useSaveDefaults() {
   return useMutation({ mutationFn: (patch: FinanceSettingsPatch) => updateSettings(patch), onSuccess: () => refresh("settings") });
 }
 
+/** FIX-REV-E: a régua gravada (com a versão nova) entra no cache antes de a tela voltar a ler dele. */
 export function useSaveDunningPolicy() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
   const refresh = useRefresh();
-  return useMutation({ mutationFn: (policy: DunningPolicy) => putDunningPolicy(policy), onSuccess: () => refresh("dunning") });
+  return useMutation({
+    mutationFn: (policy: SavedDunningPolicy) => putDunningPolicy(policy),
+    onSuccess: (saved) => {
+      client.setQueryData(financeSettingsKeys.dunning(companyId), saved);
+      refresh("dunning");
+    },
+  });
+}
+
+/** Relê do servidor (nunca do cache) depois de um 409. */
+export function useReloadDunningPolicy() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
+  return () => client.fetchQuery({ queryKey: financeSettingsKeys.dunning(companyId), queryFn: getDunningPolicy, staleTime: 0 });
 }
 
 export function useSaveApprovalPolicies() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
   const refresh = useRefresh();
-  return useMutation({ mutationFn: (policies: ApprovalPolicy[]) => putApprovalPolicies(policies), onSuccess: () => refresh("approvals") });
+  return useMutation({
+    mutationFn: ({ policies, version }: { policies: ApprovalPolicy[]; version?: string }) => putApprovalPolicies(policies, version),
+    onSuccess: (saved) => {
+      client.setQueryData(financeSettingsKeys.approvals(companyId), saved);
+      refresh("approvals");
+    },
+  });
+}
+
+/** Relê do servidor (nunca do cache) depois de um 409. */
+export function useReloadApprovalPolicies() {
+  const client = useQueryClient();
+  const companyId = useFinanceSettingsCompanyId();
+  return () => client.fetchQuery({ queryKey: financeSettingsKeys.approvals(companyId), queryFn: getApprovalPolicies, staleTime: 0 });
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useScreenState } from "@/components/ds/useScreenState";
@@ -25,6 +26,7 @@ export interface QuotationsListProps {
 
 /** F5-F1 — cotações: quantos fornecedores já responderam e a situação (tudo do servidor), com a página do servidor (P-d). */
 export function QuotationsList({ onOpen, onNew }: QuotationsListProps) {
+  const companyZone = useCompanyZone();
   const [status, setStatusValue] = useState<QuotationStatus | undefined>(undefined);
   const [pageNumber, setPageNumber] = useState(1);
   const query = useQuotations(status, { offset: (pageNumber - 1) * PAGE_SIZE });
@@ -46,9 +48,9 @@ export function QuotationsList({ onOpen, onNew }: QuotationsListProps) {
         return <span title={quotation.suppliers.map((supplier) => nameOf(supplier.supplierPartyId)).join(", ")}>{`${answered} de ${quotation.suppliers.length} responderam`}</span>;
       },
     },
-    { id: "due", header: "Responder até", cell: (quotation) => formatDateBR(quotation.dueOn) },
+    { id: "due", header: "Responder até", cell: (quotation) => formatDateBR(quotation.dueOn, companyZone) },
     { id: "status", header: "Situação", cell: (quotation) => <QuotationStatusBadge status={quotation.status} /> },
-    { id: "open", header: "Abrir", cell: (quotation) => <Button type="button" size="sm" variant="outline" onClick={() => onOpen(quotation)} aria-label={`Abrir a cotação de ${formatDateBR(quotation.dueOn)}`}>Abrir</Button> },
+    { id: "open", header: "Abrir", cell: (quotation) => <Button type="button" size="sm" variant="outline" onClick={() => onOpen(quotation)} aria-label={`Abrir a cotação de ${formatDateBR(quotation.dueOn, companyZone)}`}>Abrir</Button> },
   ];
 
   return (

@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 import { inventoryErrorInfo, type BillOfMaterials, type BomBody } from "./api";
-import { todayInSaoPaulo } from "./format";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDayField } from "@/hooks/useBusinessDay";
 import { useCreateBom, useProductNames, useProductUnits } from "./hooks";
 import { useAttemptKey } from "./idempotency";
 import { factorText, machineFactor } from "./indicators-format";
@@ -38,7 +39,9 @@ export function BomEditor({ open, onOpenChange, base }: BomEditorProps) {
   const create = useCreateBom();
   const key = useAttemptKey("ficha-tecnica");
   const [product, setProduct] = useState<ProductChoice | null>(base ? { id: base.productId, name: productName(base.productId) } : null);
-  const [validFrom, setValidFrom] = useState(todayInSaoPaulo());
+  // FUSO-TELAS: a versão nasce valendo a partir de "hoje" NO DIA DA EMPRESA (segue a virada do dia até a pessoa escolher outro).
+  const validFromField = useBusinessDayField();
+  const { value: validFrom, set: setValidFrom, day } = validFromField;
   const [notes, setNotes] = useState(base?.notes ?? "");
   const [lines, setLines] = useState<ComponentLine[]>(
     base && base.items.length > 0
@@ -55,7 +58,8 @@ export function BomEditor({ open, onOpenChange, base }: BomEditorProps) {
     if (create.isPending) return;
     setProblem(null);
     if (!product) return setProblem("Escolha o produto pronto da ficha técnica.");
-    if (!/^\d{4}-\d{2}-\d{2}$/u.test(validFrom)) return setProblem("Escolha a data em que a versão começa a valer.");
+    const validFromNow = validFromField.current();
+    if (!/^\d{4}-\d{2}-\d{2}$/u.test(validFromNow)) return setProblem("Escolha a data em que a versão começa a valer.");
     const items: BomBody["items"] = [];
     for (const [index, line] of lines.entries()) {
       const where = lines.length > 1 ? ` (componente ${index + 1})` : "";
@@ -64,7 +68,7 @@ export function BomEditor({ open, onOpenChange, base }: BomEditorProps) {
       if ("error" in parsed) return setProblem(`${parsed.error}${where}`);
       items.push({ productId: line.product.id, quantity: parsed.value });
     }
-    const body = { productId: product.id, validFrom, items, ...(notes.trim() ? { notes: notes.trim() } : {}) };
+    const body = { productId: product.id, validFrom: validFromNow, items, ...(notes.trim() ? { notes: notes.trim() } : {}) };
     create.mutate({ idempotencyKey: key.keyFor(JSON.stringify(body)), ...body }, {
       onSuccess: (bom) => { key.reset(); toast.success(`Ficha técnica salva: versão ${bom.version}.`); onOpenChange(false); },
       onError: (error) => setProblem(inventoryErrorInfo(error).message),
@@ -92,8 +96,9 @@ export function BomEditor({ open, onOpenChange, base }: BomEditorProps) {
           </div>
         ) : <ProductPicker label="Produto pronto" value={product} onChange={setProduct} />}
         <Field label="Vale a partir de">
-          <Input type="date" value={validFrom} min={todayInSaoPaulo()} onChange={(event) => setValidFrom(event.target.value)} />
+          <Input type="date" value={validFrom} min={day.today || undefined} onChange={(event) => setValidFrom(event.target.value)} />
         </Field>
+        <BusinessDayNotice day={day} />
         {lines.map((line, index) => (
           <fieldset key={line.key} className="space-y-3 rounded-md border border-border p-3">
             <legend className="px-1 text-sm font-medium">{lines.length > 1 ? `Componente ${index + 1}` : "Componente"}</legend>

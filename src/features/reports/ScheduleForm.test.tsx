@@ -89,6 +89,52 @@ describe("ScheduleForm — criar e editar um envio agendado (REQ-F6-018)", () =>
     expect(Array.from(screen.getByLabelText("Formato").querySelectorAll("option")).map((option) => option.textContent)).toEqual(["CSV", "Excel"]);
   });
 
+  it("J2-D26: sem nenhum relatório escolhido, \"Salvar envio\" fica desligado e nada é gravado, nem com Enter", async () => {
+    listReportLibrary.mockResolvedValue([]);
+    mount();
+    const user = userEvent.setup();
+    const name = await field("Nome do envio");
+    await user.type(name, "Envio sem relatório SINTETICO");
+    await user.click(await within(await screen.findByRole("group", { name: "Quem recebe" })).findByRole("checkbox", { name: /Ana/u }));
+    expect(screen.getByLabelText("Relatório")).toHaveDisplayValue("Nenhum relatório disponível");
+    expect(screen.getByRole("button", { name: "Salvar envio" })).toBeDisabled();
+    fireEvent.submit(name.closest("form")!);
+    expect(createSchedule).not.toHaveBeenCalled();
+    await expectNoAxeViolations(document.body);
+  });
+
+  it("J2-D26: rascunho de um relatório que saiu da biblioteca da pessoa pede outro antes de salvar", async () => {
+    const first = mount();
+    const user = userEvent.setup();
+    await user.type(await field("Nome do envio"), "Rascunho SINTETICO");
+    await user.selectOptions(screen.getByLabelText("Relatório"), "dre_gerencial");
+    await waitFor(() => expect(Object.values({ ...window.localStorage, ...window.sessionStorage }).join("")).toContain("dre_gerencial"), { timeout: 5_000 });
+    first.unmount();
+    listReportLibrary.mockResolvedValue([{ key: "vendas", title: "Vendas por canal", module: "crm" }]);
+    mount();
+    const report = await screen.findByLabelText("Relatório");
+    await waitFor(() => expect(report).toHaveDisplayValue("Escolha um relatório"));
+    expect(screen.getByRole("button", { name: "Salvar envio" })).toBeDisabled();
+    await user.selectOptions(report, "vendas");
+    expect(screen.getByRole("button", { name: "Salvar envio" })).toBeEnabled();
+  });
+
+  it("editar o envio de um relatório personalizado continua ligado; o de um relatório sem acesso nunca mostra a chave interna", async () => {
+    const custom = mount(makeSchedule({ source: { kind: "personalizado", definitionId: "d1d1d1d1-1111-4111-8111-111111111111", definitionVersion: 1 } }));
+    await field("Nome do envio");
+    expect(screen.getByRole("button", { name: "Salvar envio" })).toBeEnabled();
+    custom.unmount();
+    mount(makeSchedule({ source: { kind: "biblioteca", reportKey: "relatorio_interno" } }));
+    await field("Nome do envio");
+    expect(screen.getByText("Relatório sem acesso")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("relatorio_interno");
+  });
+
+  it("diz onde se agenda um relatório personalizado", async () => {
+    mount();
+    expect(await screen.findByLabelText("Relatório")).toHaveAccessibleDescription("Para enviar um relatório personalizado, abra-o em Meus relatórios e use “Agendar envio”.");
+  });
+
   it("quando a junção do PDF põe a linha na lista de formatos, o PDF aparece como opção", async () => {
     formats.list = [...formats.list, { format: "pdf", label: "Exportar PDF" }];
     mount();
@@ -194,6 +240,26 @@ describe("ScheduleForm — criar e editar um envio agendado (REQ-F6-018)", () =>
     await waitFor(() => expect(editSchedule).toHaveBeenCalledTimes(1));
     expect(editSchedule).toHaveBeenCalledWith("11111111-1111-4111-8111-111111111111", 3, expect.objectContaining({ name: "Vendas semanais SINTETICO", recipients: ["u-ana", "u-carla"], frequency: "semanal", weekday: 1 }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("volta a aguardar autorização")));
+  });
+
+  it("FIX-F6-W5: editar não apaga os filtros que a tela não mostra (produto, depósito); o envio não fica mais largo calado", async () => {
+    const filters = { preset: "mes_anterior", granularity: "dia", tipo: "saida", produtoIds: ["p-1", "p-2"], depositoIds: "d-1" };
+    mount(makeSchedule({ source: { kind: "biblioteca", reportKey: "movimentacoes_estoque" }, filters }));
+    const user = userEvent.setup();
+    expect(await screen.findByText(/Este envio tem filtros que esta tela não mostra/u)).toBeInTheDocument();
+    await user.selectOptions(await field("Tipo"), "entrada");
+    await user.click(screen.getByRole("button", { name: "Salvar envio" }));
+    await waitFor(() => expect(editSchedule).toHaveBeenCalledTimes(1));
+    expect(editSchedule.mock.calls[0]?.[2]).toMatchObject({ filters: { preset: "mes_anterior", granularity: "dia", tipo: "entrada", produtoIds: ["p-1", "p-2"], depositoIds: "d-1" } });
+  });
+
+  it("FIX-F6-W5: envio com datas fixas (criado pela API) mantém as datas e diz quais são", async () => {
+    mount(makeSchedule({ filters: { preset: "personalizado", from: "2026-01-01", to: "2026-01-31", canal: "todos", agruparPor: "canal" } }));
+    const period = await field("Período de cada envio");
+    expect(period).toHaveDisplayValue("Datas fixas: 01/01/2026 a 31/01/2026");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Salvar envio" }));
+    await waitFor(() => expect(editSchedule).toHaveBeenCalledTimes(1));
+    expect(editSchedule.mock.calls[0]?.[2]).toMatchObject({ filters: { preset: "personalizado", from: "2026-01-01", to: "2026-01-31" } });
   });
 
   it("editar com a versão velha (409): mostra a mensagem do servidor e pede para recarregar", async () => {

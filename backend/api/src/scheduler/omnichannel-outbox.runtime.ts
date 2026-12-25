@@ -50,6 +50,7 @@ import { z } from 'zod';
 
 import { loadOmnichannelWorkerEnvironment } from '../config/env.js';
 import { sanitizeLogErrorMessage } from '../core/log-error-serializer.js';
+import { connectionLossCode, guardPool } from '../database/pool/pool-errors.js';
 
 import {
   ALL_TENANTS_OUTBOX_SCOPE,
@@ -406,7 +407,7 @@ export async function runOmnichannelOutboxWorkerFromProcess(): Promise<void> {
   const logger = createOmnichannelWorkerLogger();
   try {
     const settings = readOmnichannelWorkerSettings(loadOmnichannelWorkerEnvironment());
-    const pool = new Pool({
+    const pool = guardPool(new Pool({
       connectionString: settings.databaseUrl,
       max: 2,
       min: 0,
@@ -414,8 +415,7 @@ export async function runOmnichannelOutboxWorkerFromProcess(): Promise<void> {
       statement_timeout: settings.statementTimeoutMs,
       application_name: 'dz23-worker-omnichannel',
       ssl: settings.databaseSsl ? { rejectUnauthorized: true } : false,
-    });
-    pool.on('error', (error) => logger.error({ event: 'database.pool_error', ...errorSummary(error) }, 'idle database client failed'));
+    }), (error) => logger.error({ event: 'database.pool_error', code: connectionLossCode(error) }, 'database client failed'));
     const handle = await startOmnichannelOutboxWorker({ settings, pool, logger, exit: (code) => process.exit(code) });
     const shutdown = (signal: string) => {
       logger.info({ event: 'worker.stopping', signal }, 'worker stopping');

@@ -24,7 +24,7 @@ let fake: FakeSettings;
 const regimeWrites = () => fake.writes.filter((write) => write.path === `/api/fiscal/profile/${ESTAB_MATRIZ}/regime`);
 
 function renderSection() {
-  return renderFiscal(<RegimeSection establishment={{ id: ESTAB_MATRIZ, name: "Matriz" }} />, "/dashboard/configuracoes/fiscal");
+  return renderFiscal(<RegimeSection establishment={{ id: ESTAB_MATRIZ, name: "Matriz", timeZone: "America/Sao_Paulo" }} />, "/dashboard/configuracoes/fiscal");
 }
 
 async function fillAndSubmit(user: ReturnType<typeof userEvent.setup>, regime: string, validFrom: string, reason: string) {

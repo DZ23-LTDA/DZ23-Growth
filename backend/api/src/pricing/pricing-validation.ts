@@ -14,7 +14,7 @@ import {
 
 import type {
   CommissionRule,
-  PriceList,
+  PriceListRule,
   PriceListItem,
   PricingErrorCode,
   Salesperson,
@@ -69,7 +69,7 @@ function optionalUuid(value: string | undefined, code: PricingErrorCode): void {
   check(value === undefined || isUuid(value), code);
 }
 
-export function validatePriceListHeader(list: Omit<PriceList, 'items'>): void {
+export function validatePriceListHeader(list: Omit<PriceListRule, 'items'>): void {
   check(isUuid(list.id), 'PRICING_ID_INVALID');
   check(typeof list.name === 'string' && text(list.name, 1, 120), 'PRICE_LIST_INVALID');
   check((PRICE_LIST_KINDS as readonly string[]).includes(list.kind), 'PRICE_LIST_INVALID');

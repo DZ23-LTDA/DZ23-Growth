@@ -186,6 +186,41 @@ describeWithDatabase('FIX-O10C: devolução de peça × faturamento e depósito 
     expect((await module.orders.get(ctx(), order.id)).status).toBe('concluida');
   });
 
+  it('FIX-F6-RISCO: devolver a peça × faturar ao mesmo tempo (8 rodadas) → a venda sai com o que ficou com o cliente, nunca com peça devolvida', async () => {
+    const seen = new Set<string>();
+    for (let round = 0; round < 8; round += 1) {
+      await entry(piece, location, 2_000, 2_000);
+      const { order } = await module.orders.open(ctx(), { customerPartyId: customer, technicianMemberId: 'tecnico-1', reportedIssue: 'SINTETICO', items: items() }, key('abrir-corrida'));
+      for (const to of ['em_execucao', 'aguardando_aceite', 'concluida'] as const) await module.orders.transition(ctx(), order.id, to);
+      const preview = await billing.preview(ctx('financeiro-1'), order.id);
+      const give = () => execution.parts.returnPart(ctx(), order.id, { itemId: order.items.find((item) => item.kind === 'peca')!.id, qtyMilli: 1000, reason: 'Sobra SINTETICO', idempotencyKey: key('dev-corrida') }, true);
+      const bill = () => billing.bill(ctx('financeiro-1'), order.id, { previewHash: preview.previewHash, idempotencyKey: key('fat-corrida') });
+      const code = (promise: Promise<unknown>) => promise.then(() => 'ok', (error: { code?: string; message?: string }) => String(error.code ?? error.message));
+      const pair = round % 2 === 0 ? await Promise.all([code(give()), code(bill())]) : (await Promise.all([code(bill()), code(give())])).reverse();
+      seen.add(pair.join('|'));
+      // Uma das duas perde: ou a devolução entra e a prévia do faturamento fica velha, ou a OS já faturada recusa a devolução.
+      expect(pair.filter((value) => value === 'ok'), pair.join('|')).toHaveLength(1);
+      const [net] = await rows<{ qty: string }>("SELECT (-sum(quantity))::text AS qty FROM public.inventory_stock_movements WHERE tenant_id = $1 AND company_id = $2 AND origin_id = $3 AND product_id = $4::uuid",
+        [scope.tenantId, scope.companyId, order.id, piece]);
+      expect(Number(net!.qty)).toBe(pair[0] === 'ok' ? 1 : 2);
+    }
+    expect([...seen].every((value) => /^(ok\|SERVICE_ORDER_PREVIEW_STALE|SERVICE_ORDER_[A-Z_]+\|ok)$/u.test(value)), [...seen].join(' ; ')).toBe(true);
+  }, 120_000);
+
+  it('FIX-F6-RISCO: faturar duas vezes ao mesmo tempo com chaves diferentes → uma venda só', async () => {
+    await entry(piece, location, 2_000, 2_000);
+    const { order } = await module.orders.open(ctx(), { customerPartyId: customer, technicianMemberId: 'tecnico-1', reportedIssue: 'SINTETICO', items: items() }, key('abrir-duplo'));
+    for (const to of ['em_execucao', 'aguardando_aceite', 'concluida'] as const) await module.orders.transition(ctx(), order.id, to);
+    const preview = await billing.preview(ctx('financeiro-1'), order.id);
+    const countSales = async () => (await rows<{ n: number }>("SELECT count(*)::int AS n FROM public.sales_documents WHERE company_id = $1 AND kind = 'venda'", [scope.companyId]))[0]!.n;
+    const salesBefore = await countSales();
+    const results = await Promise.allSettled([0, 1].map(() => billing.bill(ctx('financeiro-1'), order.id, { previewHash: preview.previewHash, idempotencyKey: key('fat-duplo') })));
+    const saleIds = new Set(results.flatMap((result) => (result.status === 'fulfilled' ? [result.value.sale.id] : [])));
+    expect(saleIds.size).toBe(1);
+    expect(await rows("SELECT count(*)::int AS n FROM public.fin_documents WHERE company_id = $1 AND origin = 'venda' AND origin_ref = $2", [scope.companyId, [...saleIds][0]])).toEqual([{ n: 1 }]);
+    expect(await countSales()).toBe(salesBefore + 1);
+  });
+
   it('1B-B-03: Agenda recusa cancelar/remarcar a visita da OS agendada (409); a OS remarca e o cancelamento da OS desmarca', async () => {
     const { order } = await module.orders.open(ctx(), { customerPartyId: customer, technicianMemberId: null, reportedIssue: 'Instalação SINTETICO' }, key('abrir-ag'));
     const agendaCtx = { ...ctx(), ownOnly: false, unitIds: null };

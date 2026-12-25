@@ -466,7 +466,7 @@ describe('API foundation', () => {
   });
 
   it('isolates valid authenticated sessions while preserving the global limit', async () => {
-    const context = await buildTestApp({ RATE_LIMIT_MAX: '1' });
+    const context = await buildTestApp({ RATE_LIMIT_MAX: '1', RATE_LIMIT_SESSION_MAX: '1' });
     const issuer = new JwtTokenIssuer(createJwtAuthConfig(context.config));
     const createToken = async (userId: string) => {
       const session = await context.sessions.createSession({

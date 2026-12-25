@@ -175,6 +175,10 @@ export interface SalesDocument {
   isDemo: boolean;
   createdAt: string;
   updatedAt: string;
+  /** FIX-REV-E: a versão lida (microssegundos do banco); volta em `version` ao salvar. Não é o `updatedAt`. */
+  version: string;
+  /** Quem gravou por último (para o 409 dizer quem mudou). */
+  updatedBy?: string;
 }
 
 export interface SalesDocumentEvent {
@@ -200,6 +204,9 @@ export interface SalesSettings {
   /** R27: base da comissão. Ausente = `combinado`. */
   commissionTaxBase?: CommissionTaxBase;
 }
+
+/** R-F6-73: a parte das configurações que o formulário de venda e o PDF do orçamento usam, aberta a quem vê vendas (sem a numeração). */
+export type SalesRules = Pick<SalesSettings, 'maxDiscountBp' | 'defaultValidityDays' | 'quoteFooter'>;
 
 export const DEFAULT_SALES_SETTINGS: Readonly<SalesSettings> = Object.freeze({
   maxDiscountBp: 10000,

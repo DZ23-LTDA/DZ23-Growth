@@ -79,6 +79,15 @@ describe("ReturnDialog — devolução de compra (F5-F1)", () => {
     expect(server.last("POST", /returns\/preview$/u)?.arg).toEqual({ receiptId: RECEIPT.id, lines: [{ receiptLineId: LINE_ID, qtyMilli: 2000 }] });
   });
 
+  it("FIX-REV-B M2: a prévia mostra o aviso do servidor quando a conta não fecha com a devolução", async () => {
+    const message = "Quando tudo for devolvido, R$ 26,50 continuam em aberto. Confirme com o fornecedor.";
+    server.returnPreview = previewOf({ finance: { ...previewOf().finance, notices: [{ kind: "sobra_em_aberto", cents: 2650, message }] } });
+    renderPurchases(<ReturnDialog receiptId={RECEIPT.id} onOpenChange={vi.fn()} />);
+    const section = await (await openPreview()).findByLabelText("Prévia da devolução");
+    expect(within(section).getByRole("note", { name: "Conta do fornecedor" })).toHaveTextContent(message);
+    expect(within(section).getByRole("button", { name: "Confirmar devolução" })).toBeEnabled();
+  });
+
   it("valor derivado aparece como estimado e o resultado mostra o real", async () => {
     server.returnConfirm = { purchaseReturn: RETURNED, replayed: false, fiscalNote: previewOf().fiscalNote };
     renderPurchases(<ReturnDialog receiptId={RECEIPT.id} onOpenChange={vi.fn()} />);

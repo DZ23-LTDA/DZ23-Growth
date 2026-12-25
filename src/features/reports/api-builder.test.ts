@@ -5,12 +5,12 @@ import { apiError, ok } from "@/test/parties";
 
 import type { ReportQuery } from "./api";
 import {
-  archiveDefinition, archiveView, builderErrorMessage, canShareWithCompany, createDefinition, createView, getDefinition, isReadOnlyProfile,
+  archiveDefinition, archiveView, builderErrorMessage, createDefinition, createView, getDefinition,
   libraryViewFilters, listDatasets, listDefinitions, listViews, previewDefinition, previewDefinitionShare, previewViewShare, runDefinition,
   runView, serverCodeOf, shareDefinition, shareView, updateDefinition, updateView,
 } from "./api-builder";
 import {
-  ACCESS_ADMIN, ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_SOMENTE_LEITURA, ACCESS_VENDEDORA, DATASET_VENDAS_ITENS, DEFINICAO_PADRAO, builderResult, definitionView, savedView,
+  DATASET_VENDAS_ITENS, DEFINICAO_PADRAO, builderResult, definitionView, savedView,
 } from "./test-utils-builder";
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }));
@@ -45,8 +45,8 @@ describe("api-builder — o que a tela pede ao servidor (rotas da D1)", () => {
   });
 
   it("lista, abre, altera (com a versão que a pessoa viu) e arquiva", async () => {
-    http.get.mockResolvedValueOnce(ok({ items: [definitionView()] }));
-    expect(await listDefinitions()).toHaveLength(1);
+    http.get.mockResolvedValueOnce(ok({ items: [definitionView()], capabilities: { create: true, saveView: true } }));
+    expect((await listDefinitions()).items).toHaveLength(1);
     http.get.mockResolvedValueOnce(ok({ definition: definitionView() }));
     await getDefinition("d1d1d1d1-1111-4111-8111-111111111111");
     expect(http.get).toHaveBeenLastCalledWith("/api/reports/definitions/d1d1d1d1-1111-4111-8111-111111111111", expect.anything());
@@ -88,8 +88,8 @@ describe("api-builder — o que a tela pede ao servidor (rotas da D1)", () => {
     await createView({ name: "Vendas do mês SINTETICO", target: { kind: "biblioteca", reportKey: "vendas" }, filters: { preset: "mes_atual" }, comparison: "nenhuma", idempotencyKey: KEY });
     expect(http.post).toHaveBeenCalledWith("/api/reports/views", { name: "Vendas do mês SINTETICO", target: { kind: "biblioteca", reportKey: "vendas" }, filters: { preset: "mes_atual" }, comparison: "nenhuma", idempotencyKey: KEY }, expect.anything());
 
-    http.get.mockResolvedValueOnce(ok({ items: [savedView()] }));
-    expect(await listViews()).toHaveLength(1);
+    http.get.mockResolvedValueOnce(ok({ items: [savedView()], capabilities: { create: true, saveView: true } }));
+    expect((await listViews()).items).toHaveLength(1);
 
     http.get.mockResolvedValueOnce(ok({ view: savedView(), report: builderResult() }));
     await runView("a1a1a1a1-1111-4111-8111-111111111111", 1);
@@ -125,27 +125,42 @@ describe("erros do servidor", () => {
   });
 });
 
-describe("quem vê o quê (só um espelho do servidor: o servidor decide)", () => {
-  it("só dono e administrador veem 'Compartilhar com a empresa' (R-F6-01)", () => {
-    expect(canShareWithCompany(ACCESS_DONO)).toBe(true);
-    expect(canShareWithCompany(ACCESS_ADMIN)).toBe(true);
-    expect(canShareWithCompany(ACCESS_FINANCEIRO)).toBe(false);
-    expect(canShareWithCompany(ACCESS_VENDEDORA)).toBe(false);
-    expect(canShareWithCompany(ACCESS_SOMENTE_LEITURA)).toBe(false);
-    expect(canShareWithCompany(null)).toBe(false);
+describe("quem vê o quê: o servidor diz em `capabilities` (JUNCAO-W6)", () => {
+  const LISTA = { create: true, saveView: false };
+  it.each([["relatórios", listDefinitions, definitionView()], ["visões", listViews, savedView()]] as const)("%s: item e lista trazem o que a pessoa pode, sem a tela refazer a regra", async (_nome, list, item) => {
+    const capabilities = { open: false, edit: false, archive: true, share: false };
+    http.get.mockResolvedValueOnce(ok({ items: [{ ...item, capabilities }], capabilities: LISTA }));
+    expect(await list()).toMatchObject({ items: [{ capabilities }], capabilities: LISTA });
   });
 
-  it("perfil só-leitura (nenhuma ação além de ver, em nenhum recurso) não grava; quem tem qualquer escrita, sim (o `membership.role` do navegador não serve: o mapeamento joga 'financeiro' e 'contador' em 'viewer')", () => {
-    expect(isReadOnlyProfile(ACCESS_SOMENTE_LEITURA)).toBe(true);
-    expect(isReadOnlyProfile(ACCESS_DONO)).toBe(false);
-    expect(isReadOnlyProfile(ACCESS_ADMIN)).toBe(false);
-    expect(isReadOnlyProfile(ACCESS_FINANCEIRO)).toBe(false);
-    expect(isReadOnlyProfile(ACCESS_VENDEDORA)).toBe(false);
-    expect(isReadOnlyProfile({ ...ACCESS_SOMENTE_LEITURA, grants: [] })).toBe(true);
-    expect(isReadOnlyProfile(null)).toBe(true);
+  it.each([["relatórios", listDefinitions, definitionView()], ["visões", listViews, savedView()]] as const)("%s: sem `capabilities` (ou com outra coisa no lugar) é resposta inválida, nunca permissão chutada", async (_nome, list, item) => {
+    for (const body of [
+      { items: [item] },
+      { items: [item], capabilities: { create: "sim", saveView: true } },
+      { items: [{ ...item, capabilities: undefined }], capabilities: LISTA },
+      { items: [{ ...item, capabilities: { open: true, edit: true, archive: true } }], capabilities: LISTA },
+      { items: [{ ...item, capabilities: { edit: true, archive: true, share: true } }], capabilities: LISTA },
+      { items: [{ ...item, capabilities: { open: true, edit: 1, archive: true, share: true } }], capabilities: LISTA },
+    ]) {
+      http.get.mockResolvedValueOnce(ok(body));
+      await expect(list()).rejects.toMatchObject({ code: "parse" });
+    }
   });
 });
+describe("403 do servidor: mensagem clara com a próxima ação", () => {
+  it("papel da empresa sem gravação (AUTH_PERMISSION_DENIED), sem texto do servidor ou com texto técnico: fala do papel e diz a quem pedir", () => {
+    const text = builderErrorMessage(apiError(403, "AUTH_PERMISSION_DENIED", ""));
+    expect(text).toMatch(/papel/iu);
+    expect(text).toMatch(/quem administra/iu);
+    expect(builderErrorMessage(apiError(403, "AUTH_PERMISSION_DENIED", "Permission denied"))).toBe(text);
+  });
 
+  it("'só os seus' (ACCESS_OWN_ONLY) e qualquer outro 403 sem mensagem têm texto próprio; com mensagem em português do servidor, vale a dele", () => {
+    expect(builderErrorMessage(apiError(403, "ACCESS_OWN_ONLY", ""))).toMatch(/seus próprios/iu);
+    expect(builderErrorMessage(apiError(403, "ACCESS_DENIED", ""))).toMatch(/permissão/iu);
+    expect(builderErrorMessage(apiError(403, "REPORT_DATASET_DENIED", "Seu perfil não vê as vendas. Peça acesso."))).toBe("Seu perfil não vê as vendas. Peça acesso.");
+  });
+});
 describe("filtros da visão da biblioteca", () => {
   const query = (overrides: Partial<ReportQuery> = {}): ReportQuery => ({ preset: "mes_atual", from: "", to: "", comparison: "nenhuma", page: 1, pageSize: 50, filters: { canal: "todos", agruparPor: "canal" }, ...overrides });
 

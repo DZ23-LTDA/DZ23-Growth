@@ -8,11 +8,14 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { NativeSelect } from "@/features/catalog/fields";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
+
 import { useFiscalEstablishments } from "../hooks";
 import type { TransportErrorInfo } from "../transport/api";
 import { usePartyOptions } from "../transport/hooks";
-import { centsToInput, digitsOnly, todayBr } from "../transport/labels";
-import { FIELD_ERROR_CLASS, TransportProblemAlert } from "../transport/shared";
+import { centsToInput, digitsOnly } from "../transport/labels";
+import { FIELD_ERROR_CLASS, PersonField, TransportProblemAlert } from "../transport/shared";
 
 import {
   DCE_EMITTER_ROLES, DCE_MODE_LABEL, DCE_ROLE_LABEL, DCE_TRANSPORT_MODES, dceErrorInfo, parseMoneyToCents, parseQuantity,
@@ -52,7 +55,12 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
   const [role, setRole] = useState<DceEmitterRole>(declaration?.emitterRole ?? "proprio");
   const [senderId, setSenderId] = useState(declaration?.senderPartyId ?? "");
   const [recipientId, setRecipientId] = useState(declaration?.recipientPartyId ?? "");
-  const [factDate, setFactDate] = useState(declaration?.factDate ?? todayBr());
+  // FUSO-3: a data do fato nasce no dia do ESTABELECIMENTO que emite e acompanha a troca dele e a virada do dia até a pessoa escolher a dela;
+  // declaração já gravada mantém a data.
+  const chosenEstablishment = establishmentId || active[0]?.id || "";
+  const day = useBusinessDay({ timeZone: active.find((item) => item.id === chosenEstablishment)?.timeZone });
+  const [chosenFactDate, setFactDate] = useState<string | null>(declaration?.factDate ?? null);
+  const factDate = chosenFactDate ?? day.today;
   const [items, setItems] = useState<ItemDraft[]>(declaration
     ? declaration.items.map((item) => ({ description: item.description, ncm: item.ncm ?? "", quantity: item.quantityDec, value: centsToInput(item.unitValueCents) }))
     : [emptyItem()]);
@@ -64,7 +72,6 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
   const [problem, setProblem] = useState<TransportErrorInfo | null>(null);
   if (!open) return null;
 
-  const chosenEstablishment = establishmentId || active[0]?.id || "";
   const setItem = (index: number, patch: Partial<ItemDraft>) => setItems((current) => current.map((item, position) => (position === index ? { ...item, ...patch } : item)));
 
   const submit = async (event: FormEvent) => {
@@ -95,7 +102,7 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
       emitterRole: role,
       senderPartyId: role === "proprio" ? null : senderId,
       recipientPartyId: recipientId,
-      factDate,
+      factDate: chosenFactDate ?? day.todayNow(),
       items: built,
       transport: { mode, carrierCnpj: mode === "transportadora" ? digitsOnly(carrierCnpj) : null },
       additionalInfo: info.trim() === "" ? null : info.trim(),
@@ -141,26 +148,16 @@ export function DceForm({ open, onOpenChange, declaration, onSaved }: DceFormPro
             </Field>
             {role !== "proprio" ? (
               <div className="space-y-1">
-                <Field label="Remetente">
-                  <NativeSelect value={senderId} onChange={(event) => setSenderId(event.target.value)} aria-invalid={invalid("sender")}>
-                    <option value="">Escolha a pessoa</option>
-                    {(parties.data ?? []).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                  </NativeSelect>
-                </Field>
+                <PersonField label="Remetente" value={senderId} onChange={setSenderId} people={parties.data} invalid={Boolean(errors.sender)} />
                 {error("sender")}
               </div>
             ) : null}
             <div className="space-y-1">
-              <Field label="Destinatário">
-                <NativeSelect value={recipientId} onChange={(event) => setRecipientId(event.target.value)} aria-invalid={invalid("recipient")}>
-                  <option value="">Escolha a pessoa</option>
-                  {(parties.data ?? []).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                </NativeSelect>
-              </Field>
+              <PersonField label="Destinatário" value={recipientId} onChange={setRecipientId} people={parties.data} invalid={Boolean(errors.recipient)} />
               {error("recipient")}
             </div>
             <div className="space-y-1">
-              <Field label="Data do fato"><Input type="date" value={factDate} onChange={(event) => setFactDate(event.target.value)} aria-invalid={invalid("factDate")} /></Field>
+              <BusinessDayNotice day={day} /><Field label="Data do fato"><Input type="date" value={factDate} onChange={(event) => setFactDate(event.target.value)} aria-invalid={invalid("factDate")} /></Field>
               {error("factDate")}
             </div>
           </div>

@@ -10,7 +10,7 @@ import {
   updatePriceListBodySchema,
   updateSalespersonBodySchema,
 } from '../api/src/routes/pricing/pricing.schemas.js';
-import { todayInBrazil } from '../api/src/sales/sales.service.js';
+import { businessToday } from '../shared/src/business-date.js';
 
 /*
  * F2-FIX6 item 7 (MÉDIO, auditoria DeepSeek da onda 3): dinheiro e percentual de preços, vendedores,
@@ -66,7 +66,7 @@ describe('F2-FIX6 item 7: limites nos schemas de preços', () => {
 
 describe('F2-FIX6 BAIXO: "hoje" do preço efetivo no fuso de Brasília', () => {
   it('23h de 01/12 em Brasília (02h UTC do dia 02) ainda é 2026-12-01', () => {
-    expect(todayInBrazil(new Date('2026-12-02T02:00:00.000Z'))).toBe('2026-12-01');
+    expect(businessToday(new Date('2026-12-02T02:00:00.000Z'))).toBe('2026-12-01');
   });
 });
 

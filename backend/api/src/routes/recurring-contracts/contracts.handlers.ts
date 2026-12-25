@@ -9,7 +9,7 @@ import {
   companyQuerySchema,
   contractIdParamsSchema,
   createContractBodySchema,
-  emptyBodySchema,
+  transitionBodySchema,
   endContractBodySchema,
   listContractsQuerySchema,
   previewQuerySchema,
@@ -188,16 +188,16 @@ export function transitionHandler(action: TransitionAction) {
   return async (request: FastifyRequest, dependencies: ContractsRouteDependencies) => {
     const { scope, actorId, access, contractsContext } = await prepare(request, dependencies, 'workspace:data:write');
     const id = idOf(request);
-    emptyBodySchema.parse(request.body ?? {});
+    const body = exact(transitionBodySchema.parse(request.body ?? {}));
     await visibleContract(dependencies, scope, id, actorId, access);
-    return successResponse(await dependencies.service[action](contractsContext, id), request.id);
+    return successResponse(await dependencies.service[action](contractsContext, id, body), request.id);
   };
 }
 
 export async function handleEndContract(request: FastifyRequest, dependencies: ContractsRouteDependencies) {
   const { scope, actorId, access, contractsContext } = await prepare(request, dependencies, 'workspace:data:write');
   const id = idOf(request);
-  const body = endContractBodySchema.parse(request.body);
+  const body = exact(endContractBodySchema.parse(request.body));
   await visibleContract(dependencies, scope, id, actorId, access);
   return successResponse(await dependencies.service.end(contractsContext, id, body), request.id);
 }

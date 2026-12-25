@@ -9,7 +9,7 @@ import type { MembershipRole } from "@/types/tenant";
 
 import { LIBRARY_COMPLETA, SINTETICO_METRIC, sinteticoResult } from "./test-utils";
 import {
-  ACCESS_ADMIN, ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_SOMENTE_LEITURA, ACCESS_VENDEDORA, builderResult, definitionView, renderBuilder, savedView, serveApi,
+  ACCESS_ADMIN, ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_PERSONALIZADO, ACCESS_SOMENTE_LEITURA, ACCESS_VENDEDORA, READ_PERMISSIONS, builderResult, definitionView, renderBuilder, savedView, serveApi, setServerPermissions, setServerProfile,
   type FakeCall, type FakeHandler,
 } from "./test-utils-builder";
 
@@ -52,6 +52,7 @@ const callsTo = (method: string, path: string) => calls.filter((call) => call.me
 
 function open(role: MembershipRole = "owner", access: EffectiveAccess | null = ACCESS_DONO) {
   profile = access;
+  setServerProfile(access);
   return renderBuilder(<SavedViews />, { role });
 }
 
@@ -59,6 +60,7 @@ beforeEach(() => {
   Object.values(http).forEach((fn) => fn.mockReset());
   Object.values(toast).forEach((fn) => fn.mockReset());
   profile = ACCESS_DONO;
+  setServerProfile(ACCESS_DONO);
   items = [MINE, SHARED, CUSTOM];
   setViewport(1280);
   window.localStorage.clear();
@@ -120,6 +122,29 @@ describe("SavedViews — abrir uma visão (sempre com o acesso de quem abre)", (
     expect(screen.queryByRole("status", { name: "Visão compartilhada" })).toBeNull();
   });
 
+  it("F6-FECHO-REQ: a lista da visão avança pela última linha vista (cursor) e volta; cursor vencido leva de volta à primeira página", async () => {
+    let stale = false;
+    serve({ "GET /api/reports/views/:id/run": ({ query }) => {
+      if (stale && query?.cursor) throw apiError(400, "REPORT_CURSOR_INVALID", "Esta continuação não vale mais SINTETICO.");
+      const page = Number(query?.page);
+      return { view: MINE, report: sinteticoResult({ page: { page, pageSize: 50, total: 120, nextCursor: page < 3 ? `cursor-${page}` : null } }) };
+    } });
+    open();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: `Abrir ${MINE.name}` }));
+    const last = () => callsTo("GET", `/api/reports/views/${MINE.id}/run`).at(-1)!.query;
+    await screen.findByText("Página 1 de 3");
+    expect(last()).toEqual({ page: "1", pageSize: "50" });
+    await user.click(screen.getByRole("button", { name: "Próxima página" }));
+    await screen.findByText("Página 2 de 3");
+    expect(last()).toEqual({ page: "2", pageSize: "50", cursor: "cursor-1" });
+    stale = true;
+    await user.click(screen.getByRole("button", { name: "Próxima página" }));
+    expect(await screen.findByText("Esta continuação não vale mais SINTETICO.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Voltar à primeira página" }));
+    expect(await screen.findByText("Página 1 de 3")).toBeInTheDocument();
+  });
+
   it("visão de relatório personalizado abre o relatório do servidor", async () => {
     serve({ "GET /api/reports/views/:id/run": () => ({ view: CUSTOM, report: builderResult() }) });
     open();
@@ -151,9 +176,9 @@ describe("SavedViews — quem vê os botões", () => {
   it("dono compartilha a privada dele; o diálogo de prévia abre", async () => {
     serve({ "POST /api/reports/views/:id/share/preview": () => ({ preview: { viewId: MINE.id, version: 1, name: MINE.name, target: MINE.target, filters: MINE.filters, comparison: "nenhuma", audience: "empresa", notice: "n" }, previewHash: "c".repeat(64) }) });
     open();
-    await userEvent.setup().click(await screen.findByRole("button", { name: `Compartilhar ${MINE.name} com a empresa` }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: `Compartilhar com a empresa: ${MINE.name}` }));
     expect(await screen.findByRole("dialog", { name: "Compartilhar com a empresa" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: `Compartilhar ${SHARED.name} com a empresa` })).toBeNull();
+    expect(screen.queryByRole("button", { name: `Compartilhar com a empresa: ${SHARED.name}` })).toBeNull();
   });
 
   it("financeiro NÃO vê 'Compartilhar com a empresa' (R-F6-01), mas edita e arquiva a própria visão", async () => {
@@ -181,8 +206,18 @@ describe("SavedViews — quem vê os botões", () => {
     expect(screen.getByRole("button", { name: `Abrir ${SHARED.name}` })).toBeInTheDocument();
   });
 
+  it("perfil PERSONALIZADO com editar e excluir, mas o servidor informa papel só de leitura: nenhum botão de escrita nas visões", async () => {
+    serve();
+    setServerPermissions(READ_PERMISSIONS);
+    open("owner", ACCESS_PERSONALIZADO);
+    await screen.findByText(MINE.name);
+    for (const label of [/^Editar /u, /^Arquivar /u, /com a empresa$/u]) expect(screen.queryByRole("button", { name: label })).toBeNull();
+    expect(screen.getByRole("button", { name: `Abrir ${SHARED.name}` })).toBeInTheDocument();
+  });
+
   it("perfil só-leitura: só abre; nenhum botão de escrita que daria erro", async () => {
     serve();
+    setServerPermissions(READ_PERMISSIONS);
     open("viewer", ACCESS_SOMENTE_LEITURA);
     await screen.findByText(MINE.name);
     for (const label of [/^Editar /u, /^Arquivar /u, /com a empresa$/u]) expect(screen.queryByRole("button", { name: label })).toBeNull();

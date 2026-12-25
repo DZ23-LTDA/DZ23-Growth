@@ -8,6 +8,8 @@ import {
   issuesToFieldErrors,
   kitTotalCents,
   moneyInputToCents,
+  catalogDifferences,
+  changedCatalogPatch,
   normalizeQuantity,
   splitAttributeValues,
   toCatalogPayload,
@@ -31,7 +33,38 @@ const ITEM: CatalogItem = {
   isDemo: false,
   createdAt: "2026-12-01T10:00:00.000Z",
   updatedAt: "2026-12-01T10:00:00.000Z",
+  version: "v1",
 };
+
+describe("edição sem passar por cima do que mudou (FIX-REV-E)", () => {
+  const simple: CatalogItem = { ...ITEM, format: "simples", variants: [], costPriceCents: 2000, description: "Malha" };
+
+  it("mudou só a descrição: preço, custo e o resto não vão", () => {
+    const opened = formFromItem(simple);
+    expect(changedCatalogPatch({ ...opened, description: "Malha fina" }, opened)).toEqual({ description: "Malha fina" });
+  });
+
+  it("nada mudou: vai só o nome, igual; campo apagado vai vazio; lote e validade vão juntos", () => {
+    const opened = formFromItem(simple);
+    expect(changedCatalogPatch(opened, opened)).toEqual({ name: "Camiseta" });
+    expect(changedCatalogPatch({ ...opened, description: " " }, opened)).toEqual({ description: "" });
+    expect(changedCatalogPatch({ ...opened, tracksLots: true }, opened)).toEqual({ tracksLots: true, tracksExpiry: false });
+  });
+
+  it("mudar o preço de uma variação leva a grade inteira e não apaga o custo gravado das variações", () => {
+    const opened = formFromItem({ ...ITEM, variants: [{ ...ITEM.variants[0]!, costPriceCents: 2100 }] });
+    const patch = changedCatalogPatch({ ...opened, variants: opened.variants.map((row) => ({ ...row, price: "60,00" })) }, opened);
+    expect(Object.keys(patch).sort()).toEqual(["format", "variants"]);
+    expect(patch.variants).toEqual([expect.objectContaining({ id: "v1", salePriceCents: 6000, costPriceCents: 2100 })]);
+  });
+
+  it("mostra o que vale agora ao lado do digitado, só no que a pessoa mexeu", () => {
+    const opened = formFromItem(simple);
+    const typed = { ...opened, price: "55,00" };
+    const rows = catalogDifferences({ ...simple, salePriceCents: 5290, description: "Outra" }, typed, changedCatalogPatch(typed, opened), () => "x");
+    expect(rows.map((row) => [row.label, row.now.replace(/\s/gu, " "), row.typed.replace(/\s/gu, " ")])).toEqual([["Preço de venda", "R$ 52,90", "R$ 55,00"]]);
+  });
+});
 
 describe("valores digitados", () => {
   it("separa os valores do atributo por vírgula, Tab ou Enter, sem repetir", () => {

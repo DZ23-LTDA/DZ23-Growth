@@ -164,4 +164,21 @@ describe(`F3-E7: migração ${name}`, () => {
     expect(down.indexOf('DZ23_F3_REGUA_DOWN_HAS_PREFS')).toBeGreaterThan(0);
     expect(down.indexOf('DZ23_F3_REGUA_DOWN_HAS_PREFS')).toBeLessThan(down.indexOf('DROP '));
   });
+
+  it('F6-FIX-ABERTURA-FUSO: a 20261222000899 é esta função com só o dia trocado (fuso da empresa), e o down dela devolve esta, igual', () => {
+    const START = 'CREATE OR REPLACE FUNCTION dz23_private.f3_provision_finance_defaults(p_tenant_id text, p_company_id text) RETURNS void';
+    const next = '20261222000899_f6_abertura_da_conta_no_fuso.sql';
+    const here = block(sql, START, '$provision$;');
+    const there = block(read(resolve(scripts, next)), START, '$provision$;');
+    const lines = (text: string) => text.split('\n').filter((line) => !line.trim().startsWith('--'));
+    const [old, current] = [lines(here), lines(there)];
+    expect(old.filter((line) => !current.includes(line))).toEqual(["  v_today date := pg_catalog.timezone('America/Sao_Paulo', pg_catalog.now())::date;"]);
+    expect(current.filter((line) => !old.includes(line)).filter((line) => line !== '')).toEqual([
+      '  v_today date;',
+      '  SELECT (pg_catalog.now() AT TIME ZONE company.timezone)::date INTO STRICT v_today',
+      '    FROM public.companies AS company',
+      '   WHERE company.id::text = p_company_id AND company.tenant_id = p_tenant_id;',
+    ]);
+    expect(block(read(resolve(scripts, 'down', next)), START, '$provision$;')).toBe(here);
+  });
 });

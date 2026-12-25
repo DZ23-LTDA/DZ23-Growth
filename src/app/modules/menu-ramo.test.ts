@@ -124,7 +124,7 @@ describe("menu por ramo (decisão da dona, 08/12/2026)", () => {
   it("entrada nova com ramos = todos aparece em todos os ramos e some enquanto a fase não chega", () => {
     const base = MODULE_REGISTRY.find((entry) => entry.id === "financeiro")!;
     const novo: ModuleEntry = {
-      ...base, id: "modulo_novo" as ModuleId, path: "/dashboard/modulo-novo", label: "Módulo novo", menuBranches: BUSINESS_BRANCHES, availableFrom: "F6",
+      ...base, id: "modulo_novo" as ModuleId, path: "/dashboard/modulo-novo", label: "Módulo novo", menuBranches: BUSINESS_BRANCHES, availableFrom: "F7",
     };
     const registro = [...MODULE_REGISTRY, novo];
     expect(menuEntries(registro).map((entry) => entry.id)).not.toContain("modulo_novo");

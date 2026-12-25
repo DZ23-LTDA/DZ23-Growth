@@ -4,6 +4,7 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { AccessDeniedError, accessDeniedMessage, requireAccess } from '../access-control/require-access.js';
 import { AuditWriteError, auditHook, auditSinkOf, recordAuditMaybeInForeignTransaction } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { versionSchema } from '../database/row-version.js';
 import { DUNNING_CHANNELS, readDunningChannelsEnv } from '../dunning/channels/channel.port.js';
 import { createDunningChannelResolver } from '../dunning/dunning.job.js';
 import { DrizzleDunningRepository, DUNNING_MESSAGE_STATUSES } from '../dunning/dunning.repository.js';
@@ -77,7 +78,8 @@ const policyBody = z.object({
   whatsappTemplateName: z.string().trim().regex(/^[a-z0-9_]{1,512}$/u).nullable().optional(),
   whatsappTemplateLanguage: z.string().trim().regex(/^[a-z]{2,3}(?:_[A-Z]{2})?$/u).optional(),
   steps: z.array(stepBody).min(1).max(10).optional(),
-}).strict().refine((value) => Object.keys(value).length > 0, { message: 'Nada para alterar.' });
+  version: versionSchema('da régua').optional(),
+}).strict().refine(({ version: _version, ...value }) => Object.keys(value).length > 0, { message: 'Nada para alterar.' });
 const prefsBody = z.object({
   optedOut: z.boolean(),
   channels: z.array(channel).max(3).nullable().default(null),
@@ -119,6 +121,7 @@ const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'], 'O perfil não permite a ação, ou o registro é de outro dono ("só os seus")');
 const E404 = errorEnvelope(404, ['DUNNING_INSTALLMENT_NOT_FOUND', 'DUNNING_PARTY_NOT_FOUND'], 'Parcela a receber ou cliente inexistente, de outra empresa ou fora do escopo de centro de custo/conta do perfil');
 const E409 = errorEnvelope(409, ['DUNNING_INSTALLMENT_NOT_OPEN'], 'Parcela paga, cancelada ou renegociada');
+const E409_POLICY = errorEnvelope(409, ['DUNNING_POLICY_CHANGED'], 'A régua mudou desde a versão lida (nada gravado)');
 const E422 = errorEnvelope(422, ['DUNNING_POLICY_INVALID'], 'Régua inválida');
 const E503 = errorEnvelope(503, ['AUDIT_WRITE_FAILED'], 'A trilha não gravou (nada gravado)');
 const security = [{ bearerAuth: [] }];
@@ -131,7 +134,8 @@ const schemas = {
   putPolicy: { tags, security, summary: 'Altera a régua de cobrança',
     description: 'Corpo parcial { name?, active?, quietStart?, quietEnd? (dentro de 08:00–20:00), allowSunday?, whatsappTemplateName? (modelo aprovado na Meta, com {{1}} nome, {{2}} empresa, {{3}} valor, {{4}} vencimento, {{5}} link e o texto fixo "Para não receber mais estes lembretes, responda SAIR." — a resposta SAIR descadastra; null desliga o WhatsApp), '
       + 'whatsappTemplateLanguage?, steps? [{ offsetDays (−30 a 120, sem repetir), channels (email|sms|whatsapp), templateKey, attachCharge }] }. Passo tirado não some: as mensagens dele '
-      + 'que ainda não saíram são canceladas. Exige configurações do financeiro: editar.', response: { 200: ok('{ policy }'), 400: E400, 401: E401, 403: E403, 422: E422, 503: E503 } },
+      + 'que ainda não saíram são canceladas. version? (campo version da régua lida; se ela mudou desde então: 409 DUNNING_POLICY_CHANGED, com details.changedBy e details.current, e nada é gravado). '
+      + 'Exige configurações do financeiro: editar.', response: { 200: ok('{ policy }'), 400: E400, 401: E401, 403: E403, 409: E409_POLICY, 422: E422, 503: E503 } },
   installment: { tags, security, params, summary: 'Mensagens da régua de uma parcela a receber (sem o texto: só canal, situação, motivo e tentativas)',
     description: 'Exige cobranças: ver.', response: { 200: ok('{ installmentId, paused, status, messages }'), 400: E400, 401: E401, 403: E403, 404: E404 } },
   pause: { tags, security, params, summary: 'Pausa a régua desta parcela (nada é enviado enquanto pausada)',
@@ -294,7 +298,7 @@ export async function registerDunningRoutes(app: FastifyInstance, dependencies: 
   app.put('/api/finance/dunning-policy', { schema: schemas.putPolicy, config, preValidation: accessFirst('finance_setup', 'edit', 'workspace:data:write') }, async (request) => {
     const session = sessionOf(request, 'workspace:data:write');
     const body = policyBody.parse(request.body);
-    const input = Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined)) as DunningPolicyInput;
+    const input = Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined)) as DunningPolicyInput & { version?: string };
     return successResponse({ policy: await service.updatePolicy(await contextOf(request, session), session.scope, input) }, request.id);
   });
 

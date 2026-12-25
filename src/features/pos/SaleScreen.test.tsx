@@ -89,6 +89,27 @@ describe("SaleScreen — venda rápida por teclado com a prévia do servidor (F5
     expect(screen.queryByRole("list", { name: "Itens do carrinho" })).toBeNull();
   });
 
+  it("FIX-F6-FINAL: depois de vender, o comprovante abre pelo botão e por F9, sem tirar o caixa do leitor antes disso", async () => {
+    const user = userEvent.setup();
+    renderSale();
+    await user.keyboard("{F9}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await addPao(user);
+    await screen.findByText(/R\$\s*1,99/u, { selector: "[data-testid='total-venda']" });
+    await user.keyboard("{F4}");
+    await screen.findByRole("dialog", { name: "Pagamento" });
+    await user.keyboard("{Enter}");
+    const done = await screen.findByRole("status", { name: "Venda concluída" });
+    expect(screen.queryByRole("article", { name: "Comprovante da venda" })).toBeNull();
+    await user.click(within(done).getByRole("button", { name: "Ver comprovante (F9)" }));
+    expect(await screen.findByRole("article", { name: "Comprovante da venda" })).toBeInTheDocument();
+    expect(server.last("GET", /\/receipt$/u)?.path).toBe(`/api/pos/v2/sales/${server.sales[0]!.id}/receipt`);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("article", { name: "Comprovante da venda" })).toBeNull());
+    await user.keyboard("{F9}");
+    expect(await screen.findByRole("article", { name: "Comprovante da venda" })).toBeInTheDocument();
+  });
+
   it("F2 leva à busca, F8 tira o último item e Esc fecha o pagamento", async () => {
     const user = userEvent.setup();
     renderSale();
@@ -161,6 +182,26 @@ describe("SaleScreen — venda rápida por teclado com a prévia do servidor (F5
     expect(await screen.findByText(/a venda offline está desligada nesta empresa/u)).toBeInTheDocument();
     expect(screen.getByRole("list", { name: "Itens do carrinho" })).toBeInTheDocument();
     expect(server.all("POST", /\/api\/pos\/v2\/sales$/u)).toHaveLength(0);
+  });
+
+  it.each([1280, 390])("FIX-F6-FINAL: a recusa sem internet aparece junto do carrinho, não atrás dele (%i px)", async (width) => {
+    const user = userEvent.setup();
+    setViewport(width);
+    setNavigatorOnline(false);
+    mocks.service!.posService.offline.enqueue.mockRejectedValue(new OfflineBlockedError("POS_OFFLINE_DISABLED", "Sem internet: a venda offline está desligada nesta empresa. A venda não foi gravada; o carrinho continua na tela."));
+    renderSale();
+    await addPao(user);
+    if (width === 390) await user.click(await screen.findByRole("button", { name: /^Ver carrinho/u }));
+    const cart = await screen.findByRole(width === 390 ? "dialog" : "region", { name: "Carrinho" });
+    await user.click(within(cart).getByRole("button", { name: "Pagamento (F4)" }));
+    await user.click(within(await screen.findByRole("dialog", { name: "Pagamento" })).getByRole("button", { name: "Finalizar venda" }));
+    // getByRole ignora o que está escondido atrás da gaveta: é o que a pessoa (e o leitor de tela) alcança.
+    expect(await within(await screen.findByRole(width === 390 ? "dialog" : "region", { name: "Carrinho" })).findByRole("alert")).toHaveTextContent("A venda não foi gravada");
+    if (width === 390) {
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(screen.getByRole("alert")).toHaveTextContent("A venda não foi gravada");
+    }
   });
 
   it("sem internet com a venda offline ligada: vai para a fila em centavos e milésimos", async () => {

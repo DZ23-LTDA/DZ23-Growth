@@ -25,7 +25,7 @@ const BRANCHES = ["comercio", "servicos", "industria", "misto"] as const;
 const f5Of = (ids: readonly string[]) => ids.filter((id) => (F5_MISSIONS as readonly string[]).includes(id));
 
 describe("missões da F5 (F5-H3)", () => {
-  it("existem, valem a partir da F5, não são comuns e a fase atual é F5 (virada da J1)", () => {
+  it("existem, valem a partir da F5, não são comuns e continuam valendo na fase atual (F6, virada da F6-J1)", () => {
     for (const id of F5_MISSIONS) {
       expect(MISSION_IDS, id).toContain(id);
       expect(MISSION_AVAILABLE_FROM[id], id).toBe("F5");
@@ -33,7 +33,7 @@ describe("missões da F5 (F5-H3)", () => {
       expect(isAvailable(MISSION_AVAILABLE_FROM[id], "F5"), `${id} vale na F5`).toBe(true);
       expect(COMMON_MISSIONS, id).not.toContain(id);
     }
-    expect(MISSIONS_CURRENT_PHASE).toBe("F5");
+    expect(MISSIONS_CURRENT_PHASE).toBe("F6");
   });
 
   it("título, 'por que importa' em uma frase e botão, como as demais", () => {
@@ -74,7 +74,7 @@ describe("missões da F5 (F5-H3)", () => {
       expect(f5Of(missionSetFor(branch, "F5")), branch).toEqual(f5Of(MISSION_SETS[branch]));
     }
     expect(f5Of(missionSetFor(undefined, "F5"))).toEqual([]);
-    // F5-J1: com a virada, o perfil do ramo (fase atual F5) já as anuncia, cada uma só no ramo que usa a tela.
+    // F5-J1: com a virada, o perfil do ramo (da F5 em diante; hoje F6) já as anuncia, cada uma só no ramo que usa a tela.
     for (const profile of Object.values(BRANCH_PROFILES)) {
       const expected = profile.branch === "nao_definido" ? [] : f5Of(MISSION_SETS[profile.branch]);
       expect(f5Of(profile.missionSet), profile.branch).toEqual(expected);

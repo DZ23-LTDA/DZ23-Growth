@@ -123,7 +123,10 @@ export class InMemoryInboxRepository implements InboxRepository {
     patch: Partial<InboxQueue>,
     audit: InboxAuditEvent,
   ) {
-    return this.update(this.queues, scope, id, patch, audit);
+    // FIX-F6-FINAL: como no Postgres, a trilha guarda o fuso de antes e o de depois.
+    const before = this.queues.find((item) => scoped(item, scope) && item.id === id);
+    const event = patch.timezone === undefined || !before ? audit : { ...audit, metadata: { ...audit.metadata, timezoneBefore: before.timezone, timezoneAfter: patch.timezone } };
+    return this.update(this.queues, scope, id, patch, event);
   }
   async deleteQueue(scope: InboxScope, id: string, audit: InboxAuditEvent) {
     const value = this.queues.find((item) => scoped(item, scope) && item.id === id);

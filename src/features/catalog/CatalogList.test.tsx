@@ -35,7 +35,7 @@ vi.mock("sonner", () => ({ toast: mocks.toast }));
 function item(over: Partial<CatalogItem>): CatalogItem {
   return {
     id: "p1", type: "produto", format: "simples", name: "Arroz 5 kg", sku: "ARZ-5", unit: "UN", salePriceCents: 2990,
-    fiscal: { ncm: "10063021" }, variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", ...over,
+    fiscal: { ncm: "10063021" }, variants: [], kit: null, active: true, ownerId: "u", isDemo: false, createdAt: "", updatedAt: "", version: "v1", ...over,
   };
 }
 

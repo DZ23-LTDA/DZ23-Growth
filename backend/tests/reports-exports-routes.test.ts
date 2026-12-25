@@ -313,7 +313,7 @@ describe('F6-D2: lista, detalhe e download conferido', () => {
 
   it('a lista informa o fuso da empresa (JUNCAO-F6-W5)', async () => {
     const { send } = await montar({ timeZone: 'America/Manaus' });
-    expect(JSON.parse((await send('dono-1', 'GET', EXPORTS)).body).data).toEqual({ items: [], timeZone: 'America/Manaus' });
+    expect(JSON.parse((await send('dono-1', 'GET', EXPORTS)).body).data).toEqual({ items: [], timeZone: 'America/Manaus', capabilities: { seeAll: true } });
   });
 
   it('outro usuário da mesma empresa não vê nem baixa a minha (404); o dono (autorizar) vê na lista e baixa', async () => {

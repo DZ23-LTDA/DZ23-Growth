@@ -46,7 +46,10 @@ import type { Client } from 'pg';
  *   000300 e 000450 (pela 001800)  ← 002000 (FIX-O13C, H-01: CREATE OR REPLACE das duas funções da LGPD do PDV da 001800). Sai ANTES
  *                                    da 001800 (volta o texto da 001800; o down/ da 001800 depois apaga as funções). O down/ não
  *                                    recusa por dado.
- *   000350 (ordens de serviço, E1) ← 20261228000100 (R27-A3: a composição de preço aponta FK para a OS). É a mais nova: sai primeiro.
+ *   000500 (recebimentos, C2)      ← 20261222000870 (FIX-CUSTO-2027, F6: FK dos impostos da linha para o recebimento e a linha; colunas e
+ *                                    CHECK na devolução). É a mais nova: sai primeiro; 000200 e 000250 também (pela 000500). O down/
+ *                                    recusa com compra de nota de 2027 gravada: o dado sai antes, só na transação do teste.
+ *   000350 (ordens de serviço, E1) ← 20261228000100 (R27-A3: a composição de preço aponta FK para a OS). É a mais nova da lista da 000350: sai primeiro.
  */
 const scriptsDir = new URL('../../api/src/database/migration/scripts/', import.meta.url);
 
@@ -251,14 +254,43 @@ const PRICE_COMPOSITION: LaterDown = {
     ...['sales_documents', 'sales_contracts', 'price_lists', 'fiscal_documents'].map((table) => `ALTER TABLE public.${table} ENABLE TRIGGER USER`),
   ],
 };
+// FIX-CUSTO-2027 (F6): impostos da linha, valor devido da nota (FORCE RLS sem política do migrador: NO FORCE só nesta transação) e a parte
+// da conta na devolução.
+const PURCHASE_COST_2027: LaterDown = {
+  migration: '20261222000870_f6_custo_compra_2027.sql',
+  table: 'public.purchase_receipt_line_reform_taxes',
+  prepare: [
+    'DELETE FROM public.purchase_receipt_line_reform_taxes',
+    'ALTER TABLE public.fiscal_received_documents NO FORCE ROW LEVEL SECURITY', 'ALTER TABLE public.fiscal_received_documents DISABLE TRIGGER USER',
+    'UPDATE public.fiscal_received_documents SET amount_due_source = NULL, amount_due_cents = NULL WHERE amount_due_source IS NOT NULL',
+    'ALTER TABLE public.fiscal_received_documents ENABLE TRIGGER USER', 'ALTER TABLE public.fiscal_received_documents FORCE ROW LEVEL SECURITY',
+    ...['purchase_return_lines', 'purchase_returns'].map((table) => `ALTER TABLE public.${table} DISABLE TRIGGER USER`),
+    'UPDATE public.purchase_returns SET payable_value_cents = NULL, value_cents = payable_value_cents WHERE payable_value_cents IS NOT NULL',
+    'UPDATE public.purchase_return_lines SET payable_value_cents = NULL WHERE payable_value_cents IS NOT NULL',
+    ...['purchase_return_lines', 'purchase_returns'].map((table) => `ALTER TABLE public.${table} ENABLE TRIGGER USER`),
+  ],
+};
 // Ordem inversa do número dentro de cada lista (o down/ da mais nova primeiro).
+/** FIX-F6-RISCO: o dia gravado na venda do caixa (20261222000898) põe coluna NOT NULL e gatilho em pos_sales: sai antes de tudo do PDV. */
+const POS_BUSINESS_DATE: LaterDown = {
+  migration: '20261222000898_f6_dia_da_venda_do_caixa.sql',
+  table: 'public.pos_sales',
+  // O down recusa se há dia gravado num fuso anterior (testes que trocam o fuso da empresa); aqui a transação é desfeita.
+  prepare: [
+    'ALTER TABLE public.pos_sales DISABLE TRIGGER trg_pos_sales_business_date',
+    `UPDATE public.pos_sales AS s SET business_date = (s.created_at AT TIME ZONE COALESCE((SELECT c.timezone FROM public.companies AS c
+       WHERE c.tenant_id = s.tenant_id AND c.id::text = s.company_id), 'America/Sao_Paulo'))::date`,
+    'ALTER TABLE public.pos_sales ENABLE TRIGGER trg_pos_sales_business_date',
+  ],
+};
+
 const LATER_DOWNS: Record<'000200' | '000250' | '000300' | '000350' | '000450' | '000500' | '000850', readonly LaterDown[]> = {
-  '000200': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
-  '000250': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
-  '000300': [LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
+  '000200': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, TERMINAL_LOCATION_UNIT, RETURNS, PAYABLES, XML_ENTRY, PRODUCTION, COUNTS, TRANSFERS, EXPIRY_ALERTS, RECEIPTS, LEDGER_SUBTRANSACTION],
+  '000250': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY, RECEIPTS],
+  '000300': [POS_BUSINESS_DATE, LGPD_POS_CLIENT, LGPD_POS, TERMINAL_LOCATION_UNIT, CUT, POS_OFFLINE, SALE_V2, TEF, REFUND_EVENT],
   '000350': [PRICE_COMPOSITION, OS_BILLING, OS_EXECUTION, AGENDA],
   '000450': [LGPD_POS_CLIENT, LGPD_POS, POS_OFFLINE],
-  '000500': [NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
+  '000500': [PURCHASE_COST_2027, NOTE_ENTERED_BY_XML_GUARD, OPEN_NOTE_PAYABLE_GUARD, NOTE_RECEIPT_DISMISSALS, RETURNS, PAYABLES, XML_ENTRY],
   '000850': [OS_BILLING],
 };
 
@@ -315,6 +347,11 @@ async function applied(admin: Client, later: LaterDown): Promise<boolean> {
     return (await admin.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = 'dz23_private' AND p.proname IN ('f5_privacy_pos_consumer_texts', 'f5_anonymize_party_pos') AND pg_catalog.strpos(p.prosrc, 'pg_catalog.lower(pg_catalog.btrim(s.client_id))') > 0",
     )).rows[0]!.n === 2;
+  }
+  if (later === POS_BUSINESS_DATE) {
+    return (await admin.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'pos_sales' AND column_name = 'business_date'",
+    )).rows[0]!.n === 1;
   }
   if (later === LEDGER_SUBTRANSACTION) {
     return (await admin.query<{ n: number }>(

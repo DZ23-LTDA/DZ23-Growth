@@ -22,7 +22,7 @@ const NOTICE = "Compartilhar leva só a configuração: cada pessoa vê o relat�
 const definitionPreview = (overrides: Record<string, unknown> = {}) => ({
   preview: {
     definitionId: DEF_ID, version: 1, name: "Vendas por produto SINTETICO", description: null, dataset: "vendas_itens", datasetLabel: "Vendas por item",
-    dimensions: ["Produto"], measures: ["Faturamento líquido"], filters: ["Canais"], period: { preset: "mes_atual" }, comparison: "nenhuma", audience: "empresa", notice: NOTICE,
+    dimensions: ["Produto"], measures: ["Faturamento após descontos"], filters: ["Canais"], period: { preset: "mes_atual" }, comparison: "nenhuma", audience: "empresa", notice: NOTICE,
     ...overrides,
   },
   previewHash: "a".repeat(64),
@@ -52,7 +52,7 @@ describe("ShareConfirmDialog — a prévia vem antes, e a confirmação leva o p
     expect(await within(dialog).findByText("Vendas por produto SINTETICO")).toBeInTheDocument();
     expect(within(dialog).getByText(/Vendas por item/u)).toBeInTheDocument();
     expect(within(dialog).getByText(/Produto/u)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Faturamento líquido/u)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Faturamento após descontos/u)).toBeInTheDocument();
     expect(within(dialog).getByText(/Mês atual/u)).toBeInTheDocument();
     expect(within(dialog).getByText(/Toda a empresa/u)).toBeInTheDocument();
     expect(within(dialog).getByText(NOTICE)).toBeInTheDocument();

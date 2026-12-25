@@ -1,10 +1,11 @@
 import type { DragEvent } from "react";
 import { Link } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-import { BLOCKING_STATUSES, STATUS_LABELS, dayLabel, dayOf, longDayLabel, serviceOrderPath, timeBr, type Appointment } from "./api";
+import { BLOCKING_STATUSES, STATUS_LABELS, brasiliaRange, dayLabel, dayOf, longDayLabel, serviceOrderPath, timeBr, type Appointment } from "./api";
 import { DRAG_TYPE, useDropTarget } from "./hooks";
 
 const STATUS_CLASS: Record<Appointment["status"], string> = {
@@ -24,15 +25,17 @@ export interface CardProps {
   draggable: boolean;
 }
 
-/** Um agendamento: hora (Brasília), título, estado e, se houver, a OS ligada. */
+/** Um agendamento: hora da empresa (fora de Brasília, também a de Brasília), título, estado e, se houver, a OS ligada. */
 export function AppointmentCard({ appointment, professionalName, onOpen, draggable }: CardProps) {
+  const companyZone = useCompanyZone();
   const canDrag = draggable && BLOCKING_STATUSES.includes(appointment.status);
   const onDragStart = (event: DragEvent<HTMLElement>) => {
     event.dataTransfer.setData(DRAG_TYPE, appointment.id);
     event.dataTransfer.setData("text/plain", appointment.id);
     event.dataTransfer.effectAllowed = "move";
   };
-  const time = `${timeBr(appointment.startsAt)} às ${timeBr(appointment.endsAt)}`;
+  const time = `${timeBr(appointment.startsAt, companyZone)} às ${timeBr(appointment.endsAt, companyZone)}`;
+  const brasilia = brasiliaRange(appointment.startsAt, appointment.endsAt, companyZone);
   return (
     <article
       aria-label={`${time} — ${appointment.title}`}
@@ -47,6 +50,7 @@ export function AppointmentCard({ appointment, professionalName, onOpen, draggab
         onClick={() => onOpen(appointment)}
       >
         <span className="block text-xs font-medium tabular-nums text-muted-foreground">{time}</span>
+        {brasilia ? <span className="block text-xs tabular-nums text-muted-foreground">{`${brasilia} em Brasília`}</span> : null}
         <span className="block break-words font-medium">{appointment.title}</span>
         {professionalName ? <span className="block text-xs text-muted-foreground">{professionalName}</span> : null}
         <span className="block text-xs text-muted-foreground">{STATUS_LABELS[appointment.status]}</span>
@@ -77,6 +81,7 @@ export interface WeekGridProps {
 
 /** F5-E6 — visão semanal de UM profissional: um dia por coluna. */
 export function WeekGrid({ days, today, appointments, onOpen, onCreate, onDropOnDay }: WeekGridProps) {
+  const companyZone = useCompanyZone();
   return (
     <div className="grid gap-2 md:grid-cols-7">
       {days.map((date) => (
@@ -84,7 +89,7 @@ export function WeekGrid({ days, today, appointments, onOpen, onCreate, onDropOn
           key={date}
           date={date}
           today={date === today}
-          appointments={appointments.filter((item) => dayOf(item.startsAt) === date).sort(byStart)}
+          appointments={appointments.filter((item) => dayOf(item.startsAt, companyZone) === date).sort(byStart)}
           onOpen={onOpen}
           onCreate={onCreate}
           onDropOnDay={onDropOnDay}
@@ -121,10 +126,11 @@ export interface AgendaListProps {
 
 /** F5-E6 — celular (abaixo de 640 px): a mesma agenda em lista, por dia, sem rolagem lateral. */
 export function AgendaList({ days, appointments, nameOf, onOpen }: AgendaListProps) {
+  const companyZone = useCompanyZone();
   return (
     <ul aria-label="Agenda" className="space-y-4">
       {days.map((date) => {
-        const items = appointments.filter((item) => dayOf(item.startsAt) === date).sort(byStart);
+        const items = appointments.filter((item) => dayOf(item.startsAt, companyZone) === date).sort(byStart);
         return (
           <li key={date} className="space-y-2">
             <h3 className="text-sm font-semibold">{longDayLabel(date)}</h3>

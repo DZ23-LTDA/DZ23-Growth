@@ -8,7 +8,8 @@ import {
   MISSION_SETS,
   missionSetFor,
 } from '../shared/src/onboarding-missions.js';
-import { computeMissions, emptyMissionFacts } from '../api/src/onboarding-missions/missions.service.js';
+import { emptyMissionFacts } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 
 import type { MissionContext } from '../api/src/onboarding-missions/missions.service.js';
 
@@ -20,11 +21,11 @@ import type { MissionContext } from '../api/src/onboarding-missions/missions.ser
 const context = (overrides: Partial<MissionContext> = {}): MissionContext => ({ branch: 'comercio', facts: emptyMissionFacts(), dismissed: [], ...overrides });
 
 describe('F4-PEND-SRV item 3: missão emissao_notas', () => {
-  it('existe, vale a partir da F4, sem módulo, no fim do conjunto de todo ramo e fora das comuns', () => {
+  it('existe, vale a partir da F4, sem módulo, no fim do conjunto de todo ramo (depois dela só a da F6) e fora das comuns', () => {
     expect(MISSION_IDS).toContain('emissao_notas');
     expect(MISSION_AVAILABLE_FROM.emissao_notas).toBe('F4');
     expect(MISSION_MODULE.emissao_notas).toBeNull();
-    for (const branch of ['comercio', 'servicos', 'industria', 'misto'] as const) expect(MISSION_SETS[branch].at(-1), branch).toBe('emissao_notas');
+    for (const branch of ['comercio', 'servicos', 'industria', 'misto'] as const) expect(MISSION_SETS[branch].slice(-2), branch).toEqual(['emissao_notas', 'primeira_visao_relatorio']);
     expect(COMMON_MISSIONS).not.toContain('emissao_notas');
   });
 

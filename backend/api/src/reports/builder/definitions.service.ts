@@ -111,9 +111,12 @@ export function reportsActsOnAnyOwner(scope: Pick<ReportScope, 'actorId' | 'acce
 }
 
 /** "Só os seus" para editar e arquivar: o próprio item com a ação, ou qualquer item sem "só os seus". */
+export function reportsTouchAllowed(scope: Pick<ReportScope, 'actorId' | 'access'>, ownerId: string, action: AccessAction): boolean {
+  return (ownerId === scope.actorId && reportsActionAllowed(scope, action)) || reportsActsOnAnyOwner(scope, action);
+}
+
 export function assertReportsTouch(scope: Pick<ReportScope, 'actorId' | 'access'>, ownerId: string, action: AccessAction): void {
-  if (ownerId === scope.actorId && reportsActionAllowed(scope, action)) return;
-  if (reportsActsOnAnyOwner(scope, action)) return;
+  if (reportsTouchAllowed(scope, ownerId, action)) return;
   const code = reportsActionAllowed(scope, action) ? 'ACCESS_OWN_ONLY' : 'ACCESS_ACTION_DENIED';
   throw new AccessDeniedError(code, accessDeniedMessage(code, { resource: 'reports', action }));
 }
@@ -123,6 +126,40 @@ export function assertReportsShare(scope: Pick<ReportScope, 'actorId' | 'access'
   if (reportsActsOnAnyOwner(scope, 'edit')) return;
   if (reportsActionAllowed(scope, 'edit')) throw new AccessDeniedError('ACCESS_OWN_ONLY', SHARE_MESSAGE);
   throw new AccessDeniedError('ACCESS_ACTION_DENIED', SHARE_MESSAGE);
+}
+
+/**
+ * O que a pessoa pode fazer, dito PELO SERVIDOR com as mesmas regras das rotas (JUNCAO-W6, F2B): a tela só mostra o botão que vier `true`.
+ * `canWrite` é o RBAC de gravação da empresa, que toda rota de escrita exige antes do perfil. As rotas conferem tudo de novo.
+ */
+export interface ReportItemCapabilities { open: boolean; edit: boolean; archive: boolean; share: boolean }
+export interface ReportListCapabilities { create: boolean; saveView: boolean }
+/** `canWrite`: o papel grava na empresa. `opens`: a pessoa abre os dados do item (`openChecker`), a mesma conferência de executar e exportar. */
+export interface ReportItemFacts { canWrite: boolean; opens: boolean }
+
+/**
+ * F6-FIX-EXPORTA (J2-D25): sem acesso aos dados, a tela não oferece abrir, editar nem compartilhar; arquivar continua, porque o autor precisa
+ * poder tirar da lista o que é dele. É só o que se OFERECE: as respostas das rotas não mudam.
+ */
+export function definitionCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, item: { ownerId: string; archivedAt: string | null }, facts: ReportItemFacts): ReportItemCapabilities {
+  const open = facts.opens && item.archivedAt === null;
+  const active = facts.canWrite && item.archivedAt === null;
+  return {
+    open,
+    edit: open && active && reportsTouchAllowed(scope, item.ownerId, 'edit'),
+    archive: active && reportsTouchAllowed(scope, item.ownerId, 'delete'),
+    share: open && active && reportsActsOnAnyOwner(scope, 'edit'),
+  };
+}
+
+/** Por que a lista não oferece "criar" a quem poderia criar: nenhuma fonte de dados ao alcance da pessoa (J2-D26). */
+export type ReportCreateBlocked = 'sem_fonte';
+
+/** "Criar" exige ao menos uma fonte; o motivo só sai para quem criaria se tivesse uma. */
+export async function reportListCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, canWrite: boolean, hasSource: () => Promise<boolean>): Promise<{ capabilities: ReportListCapabilities; createBlocked?: ReportCreateBlocked }> {
+  const mayCreate = canWrite && reportsActionAllowed(scope, 'create');
+  const create = mayCreate && await hasSource();
+  return { capabilities: { create, saveView: canWrite && reportsActionAllowed(scope, 'view') }, ...(mayCreate && !create ? { createBlocked: 'sem_fonte' as const } : {}) };
 }
 
 /** Item que a pessoa pode ABRIR: o próprio, o da empresa, ou qualquer um para quem edita qualquer um. Sem passar o dono. */
@@ -146,8 +183,26 @@ const editBody = z.strictObject({ expectedVersion: z.number().int().min(1), name
 const shareBody = z.strictObject({ previewHash: PREVIEW_HASH });
 const previewBody = z.strictObject({ definition: DEFINITION_OBJECT, page: z.union([z.number(), z.string()]).optional(), pageSize: z.union([z.number(), z.string()]).optional() });
 
+/** FIX-REV-C 1B-4: o caminho do primeiro texto que o Postgres não grava (caractere nulo ou metade de par UTF-16), ou null. */
+export function unstorableTextPath(raw: unknown): string[] | null {
+  const unstorable = /\0|\p{Surrogate}/u;
+  const pending: Array<{ value: unknown; path: string[] }> = [{ value: raw, path: [] }];
+  while (pending.length > 0) {
+    const { value, path } = pending.pop()!;
+    if (typeof value === 'string' && unstorable.test(value)) return path;
+    if (typeof value !== 'object' || value === null) continue;
+    for (const [key, item] of Object.entries(value)) {
+      if (unstorable.test(key)) return path;
+      pending.push({ value: item, path: [...path, key] });
+    }
+  }
+  return null;
+}
+
 /** Valida o corpo: inválido → 400 REPORT_REQUEST_INVALID só com caminho e código (nunca o valor). */
 export function parseRequest<T>(schema: z.ZodType<T>, raw: unknown): T {
+  const bad = unstorableTextPath(raw);
+  if (bad !== null) throw new ReportBuilderServiceError('REPORT_REQUEST_INVALID', { issues: [{ path: bad.join('.').slice(0, 80), code: 'invalid_text' }] });
   const parsed = schema.safeParse(raw ?? {});
   if (parsed.success) return parsed.data;
   const issues = parsed.error.issues.slice(0, 10).map((issue) => ({ path: issue.path.map(String).join('.').slice(0, 80), code: issue.code }));
@@ -267,9 +322,43 @@ export class ReportDefinitionsService<Tx> {
     }
   }
 
-  /** Os conjuntos cujo acesso a pessoa tem (o módulo ligado é filtrado na rota). Nada de SQL na resposta. */
+  /** Os conjuntos cujo acesso a pessoa tem (o módulo ligado é conferido em `availableDatasets`). Nada de SQL na resposta. */
   datasetsFor(scope: ReportScope): DatasetSummary[] {
     return this.datasets.filter((dataset) => dataset.access(scope.actorId, scope.access).allowed).map(summaryOf);
+  }
+
+  /** Os conjuntos que a pessoa pode usar agora: com acesso e com o módulo ligado na empresa. */
+  async availableDatasets(scope: ReportScope): Promise<DatasetSummary[]> {
+    const available: DatasetSummary[] = [];
+    for (const summary of this.datasetsFor(scope)) {
+      const dataset = this.datasets.find((candidate) => candidate.key === summary.key);
+      if (dataset && (!this.datasetEnabled || await this.datasetEnabled(scope, dataset))) available.push(summary);
+    }
+    return available;
+  }
+
+  /**
+   * A pessoa abre os dados desta definição agora? Pergunta à MESMA conferência de executar (`compileDefinition`: conjunto, medida restrita,
+   * filtro fora do escopo) e ao módulo, sem consultar o relatório. Só recusa de ACESSO é "não"; período ou outro problema da definição continua
+   * abrindo, e a rota explica. O módulo de cada conjunto é lido uma vez por conferente (um por pedido).
+   */
+  openChecker(scope: ReportScope): (definition: Record<string, unknown>) => Promise<boolean> {
+    const enabled = new Map<string, Promise<boolean>>();
+    return async (definition) => {
+      const dataset = this.datasets.find((candidate) => candidate.key === definition.dataset);
+      if (!dataset) return false;
+      try {
+        compileDefinition(dataset, definition, scope);
+      } catch (error) {
+        const status = (error as { statusCode?: unknown })?.statusCode;
+        if (status === 403) return false;
+        if (typeof status !== 'number' || status >= 500) throw error;
+      }
+      if (!this.datasetEnabled) return true;
+      const known = enabled.get(dataset.key) ?? this.datasetEnabled(scope, dataset);
+      enabled.set(dataset.key, known);
+      return known;
+    };
   }
 
   /** O conjunto declarado na definição (chave da lista fechada; desconhecido → 400 REPORT_DEFINITION_INVALID). */

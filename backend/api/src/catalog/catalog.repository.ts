@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 
+import { versionOf } from '../database/row-version.js';
 import { escapeLikePattern } from '../search/search-text.js';
 import { CatalogError } from './catalog.errors.js';
 import {
@@ -469,7 +470,8 @@ export class DrizzleCatalogRepository implements CatalogRepository<DatabaseTrans
       SELECT id::text AS id, type, format, name, sku, gtin, unit, sale_price::text AS sale_price, cost_price::text AS cost_price,
              category_id::text AS category_id, description, ncm, cest, origin, nbs, cclasstrib, ind_op, service_code_lc116, ctribnac,
              gross_weight_kg::text AS gross_weight_kg, net_weight_kg::text AS net_weight_kg, kit_pricing, active, owner_id,
-             import_batch_id::text AS import_batch_id, is_demo, tracks_lots, tracks_expiry, created_at, updated_at
+             import_batch_id::text AS import_batch_id, is_demo, tracks_lots, tracks_expiry, created_at, updated_at,
+             updated_by, ${versionOf(sql`updated_at`)} AS version
         FROM public.catalog_items
        WHERE ${scopeFilter} AND deleted_at IS NULL AND id IN (${idList})
     `);
@@ -770,6 +772,8 @@ function toItem(row: Row, variantRows: readonly Row[], componentRows: readonly R
     isDemo: row.is_demo === true,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
+    version: String(row.version),
+    ...(row.updated_by ? { updatedBy: String(row.updated_by) } : {}),
   };
 }
 

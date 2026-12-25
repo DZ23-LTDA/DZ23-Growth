@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { useEstablishmentZone } from "@/features/fiscal/establishment-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -22,12 +24,13 @@ import {
 } from "./api";
 import { DivergencesPanel } from "./DivergencesPanel";
 import { BLIND_COUNT_HIDDEN, BlindCountNote } from "./BlindCountParts";
-import { formatAverageCost, formatCents, formatCentsOrDash, formatDateBR, formatQty } from "./format";
+import { formatAverageCost, formatCents, formatCentsOrDash, formatDateBR, formatQty, noteAmountText } from "./format";
 import { useConfirmXmlEntry, useOrders, useXmlEntryPreview, useXmlEntryStatus } from "./hooks";
 import { ItemMatchRow, type XmlChoiceDraft } from "./ItemMatchRow";
 import { useLocationNames, useProductNames } from "./lookups";
 import { OpenManualReceiptPanel } from "./OpenManualReceiptPanel";
 import { ActionError, EstimatedTag } from "./parts";
+import { ReformPanel } from "./ReformPanel";
 
 export interface XmlEntryWizardProps {
   /** A nota recebida (F4) que vai dar entrada; ausente = fechado. */
@@ -51,17 +54,19 @@ export function XmlEntryWizard({ note, onOpenChange }: XmlEntryWizardProps) {
 }
 
 function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void }) {
+  const noteZone = useEstablishmentZone(note);
   const [step, setStep] = useState(0);
   const [locationId, setLocationId] = useState("");
   const [orderId, setOrderId] = useState("");
   const [choices, setChoices] = useState<Record<number, XmlChoiceDraft>>({});
   const [accepted, setAccepted] = useState<ReadonlySet<string>>(new Set());
+  const [reviewed, setReviewed] = useState<ReadonlySet<string>>(new Set());
   const [nonce, setNonce] = useState(0);
   const [confirming, setConfirming] = useState(false);
   const [result, setResult] = useState<XmlEntryConfirmResult | null>(null);
   const status = useXmlEntryStatus(note.id);
   const { locations, canSee: seesLocations } = useLocationNames();
-  const { products, nameOf: productName } = useProductNames();
+  const { products, nameOf: productName, canSee: seesProducts } = useProductNames();
   const approved = useOrders({ status: "aprovado" });
   const partial = useOrders({ status: "parcialmente_recebido" });
   const orders = [...(approved.data?.items ?? []), ...(partial.data?.items ?? [])];
@@ -94,6 +99,7 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
       return { ...current, [line.xmlItem]: next };
     });
     setAccepted(new Set());
+    setReviewed(new Set());
   };
 
   const data = preview.data;
@@ -111,7 +117,7 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
       <dl className="rounded-md border border-border p-3 text-sm">
         <dt className="sr-only">Nota</dt>
         <dd className="font-medium">{note.issuerName ?? note.issuerCnpj}</dd>
-        <dd className="text-muted-foreground">{`${note.totalCents !== null ? formatCents(note.totalCents) : "Valor não informado"} · emitida em ${formatDateBR(note.issuedAt)}`}</dd>
+        <dd className="text-muted-foreground">{`${noteAmountText(note, "Valor não informado")} · emitida em ${formatDateBR(note.issuedAt, noteZone)}`}</dd>
       </dl>
 
       {result ? <ResultView result={result} productName={productName} /> : null}
@@ -162,7 +168,7 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
             <div className="space-y-4">
               <ul aria-label="Itens da nota" className="space-y-3">
                 {data.lines.map((line) => (
-                  <ItemMatchRow key={line.lineId} line={line} products={products} choice={choices[line.xmlItem]} costVisible={data.costVisible} onChange={(patch) => changeChoice(line, patch)} />
+                  <ItemMatchRow key={line.lineId} line={line} products={products} canPickProduct={seesProducts} choice={choices[line.xmlItem]} costVisible={data.costVisible} onChange={(patch) => changeChoice(line, patch)} />
                 ))}
               </ul>
               {data.unmatchedItems.length > 0 ? <p role="alert" className="text-sm font-medium text-danger">{`Falta escolher o produto de ${data.unmatchedItems.length === 1 ? "1 item" : `${data.unmatchedItems.length} itens`} da nota.`}</p> : null}
@@ -176,7 +182,9 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
             <ConfirmStep
               preview={data}
               accepted={accepted}
-              onToggle={(id, on) => setAccepted((current) => { const next = new Set(current); if (on) next.add(id); else next.delete(id); return next; })}
+              reviewed={reviewed}
+              onToggle={(id, on) => setAccepted((current) => toggled(current, id, on))}
+              onReview={(id, on) => setReviewed((current) => toggled(current, id, on))}
               productName={productName}
               unitOf={(id) => products.find((product) => product.id === id)?.unit}
               onBack={() => setStep(1)}
@@ -193,6 +201,7 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
           preview={data}
           input={input}
           accepted={accepted}
+          reviewed={reviewed}
           onOpenChange={setConfirming}
           onStale={() => { setConfirming(false); setNonce((value) => value + 1); }}
           onDone={(done) => { setResult(done); setConfirming(false); }}
@@ -204,10 +213,19 @@ function WizardBody({ note, onClose }: { note: ReceivedNote; onClose: () => void
   );
 }
 
-function ConfirmStep({ preview, accepted, onToggle, productName, unitOf, onBack, onConfirm, busy }: {
+function toggled(current: ReadonlySet<string>, id: string, on: boolean): ReadonlySet<string> {
+  const next = new Set(current);
+  if (on) next.add(id);
+  else next.delete(id);
+  return next;
+}
+
+function ConfirmStep({ preview, accepted, reviewed, onToggle, onReview, productName, unitOf, onBack, onConfirm, busy }: {
   preview: XmlEntryPreview;
   accepted: ReadonlySet<string>;
+  reviewed: ReadonlySet<string>;
   onToggle: (id: string, on: boolean) => void;
+  onReview: (id: string, on: boolean) => void;
   productName: (id: string) => string;
   unitOf: (id: string) => string | undefined;
   onBack: () => void;
@@ -216,6 +234,7 @@ function ConfirmStep({ preview, accepted, onToggle, productName, unitOf, onBack,
   busy: boolean;
 }) {
   const allAccepted = preview.pendingDivergenceIds.every((id) => accepted.has(id));
+  const allReviewed = (preview.reform?.pendingReviewIds ?? []).every((id) => reviewed.has(id));
   const columns: DataTableColumn<XmlPreviewLine>[] = [
     { id: "product", header: "Produto", cell: (line) => productName(line.chosen.productId ?? "") },
     { id: "qty", header: "Entra no estoque", cell: (line) => `${formatQty(line.qtyStockMilli)} ${unitOf(line.chosen.productId ?? "") ?? ""}`.trim() },
@@ -239,12 +258,14 @@ function ConfirmStep({ preview, accepted, onToggle, productName, unitOf, onBack,
       {preview.blindCountActive ? <BlindCountNote /> : null}
       {preview.totals ? <p className="text-sm">{`Total das mercadorias ${formatCents(preview.totals.goodsCents)} · custo total da entrada ${formatCents(preview.totals.totalCostCents)}`}</p> : null}
       <p className="rounded-md border border-border bg-muted p-3 text-sm">{payable}</p>
+      {preview.reform ? <ReformPanel reform={preview.reform} reviewed={reviewed} onReview={onReview} /> : null}
       <ManualReceiptsInReviewWarning preview={preview} />
       <DivergencesPanel divergences={preview.divergences} pendingIds={preview.pendingDivergenceIds} canAccept={preview.canAcceptDivergences} accepted={accepted} onToggle={onToggle} />
       {!allAccepted ? <p role="alert" className="text-xs font-medium text-danger">Há divergência sem aceite. Aceite cada uma para poder confirmar.</p> : null}
+      {!allReviewed ? <p role="alert" className="text-xs font-medium text-danger">Há ponto de imposto sem conferir. Marque cada um para poder confirmar.</p> : null}
       <div className="flex gap-2">
         <Button type="button" variant="ghost" onClick={onBack}>Voltar</Button>
-        <Button type="button" disabled={!allAccepted || !preview.readyToConfirm || busy} onClick={onConfirm}>Confirmar entrada no estoque</Button>
+        <Button type="button" disabled={!allAccepted || !allReviewed || !preview.readyToConfirm || busy} onClick={onConfirm}>Confirmar entrada no estoque</Button>
       </div>
     </section>
   );
@@ -258,6 +279,7 @@ const RECEIPT_IN_REVIEW_STATUS: Record<"rascunho" | "em_conferencia", string> = 
  * possível (pode ser outra compra); a recusa, se houver, é a do confirm do recebimento.
  */
 function ManualReceiptsInReviewWarning({ preview }: { preview: XmlEntryPreview }) {
+  const companyZone = useCompanyZone();
   const visible = preview.manualReceiptsInReview ?? [];
   const hidden = preview.hiddenManualReceiptsInReview ?? 0;
   if (visible.length === 0 && hidden === 0) return null;
@@ -272,7 +294,7 @@ function ManualReceiptsInReviewWarning({ preview }: { preview: XmlEntryPreview }
       {visible.length > 0 ? (
         <ul aria-label="Recebimentos manuais abertos do fornecedor" className="list-disc space-y-1 pl-5">
           {visible.map((item) => (
-            <li key={item.id}>{`Recebimento ${RECEIPT_IN_REVIEW_STATUS[item.status]}, aberto em ${formatDateBR(item.openedAt)}${item.purchaseOrderId ? " · com pedido" : " · sem pedido"}`}</li>
+            <li key={item.id}>{`Recebimento ${RECEIPT_IN_REVIEW_STATUS[item.status]}, aberto em ${formatDateBR(item.openedAt, companyZone)}${item.purchaseOrderId ? " · com pedido" : " · sem pedido"}`}</li>
           ))}
         </ul>
       ) : null}
@@ -281,11 +303,12 @@ function ManualReceiptsInReviewWarning({ preview }: { preview: XmlEntryPreview }
   );
 }
 
-function ConfirmDialog({ note, preview, input, accepted, onOpenChange, onStale, onDone }: {
+function ConfirmDialog({ note, preview, input, accepted, reviewed, onOpenChange, onStale, onDone }: {
   note: ReceivedNote;
   preview: XmlEntryPreview;
   input: { receivedDocumentId: string; locationId: string; purchaseOrderId: string | null; choices: XmlChoice[] } | null;
   accepted: ReadonlySet<string>;
+  reviewed: ReadonlySet<string>;
   onOpenChange: (open: boolean) => void;
   onStale: () => void;
   onDone: (result: XmlEntryConfirmResult) => void;
@@ -295,11 +318,13 @@ function ConfirmDialog({ note, preview, input, accepted, onOpenChange, onStale, 
   const [error, setError] = useState<PurchaseErrorInfo | null>(null);
   const acceptedIds = useMemo(() => [...accepted].filter((id) => preview.pendingDivergenceIds.includes(id)).sort(), [accepted, preview.pendingDivergenceIds]);
 
+  const reviewedIds = useMemo(() => (preview.reform?.pendingReviewIds ?? []).filter((id) => reviewed.has(id)).sort(), [reviewed, preview.reform]);
+
   const run = async () => {
     if (!input) return;
     setError(null);
     try {
-      const result = await confirm.mutateAsync({ ...input, previewHash: preview.previewHash, idempotencyKey: keeper.current.keyFor(`${preview.previewHash}|${acceptedIds.join(",")}`), acceptedDivergenceIds: acceptedIds });
+      const result = await confirm.mutateAsync({ ...input, previewHash: preview.previewHash, idempotencyKey: keeper.current.keyFor(`${preview.previewHash}|${[...acceptedIds, ...reviewedIds].join(",")}`), acceptedDivergenceIds: acceptedIds, ...(reviewedIds.length > 0 ? { acceptedReviewIds: reviewedIds } : {}) });
       keeper.current.reset();
       toast.success("Entrada confirmada no estoque.");
       onDone(result);
@@ -318,6 +343,7 @@ function ConfirmDialog({ note, preview, input, accepted, onOpenChange, onStale, 
         <ul className="list-disc space-y-1 pl-5 text-sm">
           <li>{`Estoque: entram ${preview.lines.length} ${preview.lines.length === 1 ? "item" : "itens"} no depósito escolhido.`}</li>
           <li>Custo: o custo médio de cada produto muda (valor estimado na prévia; o real aparece no resultado).</li>
+          {preview.reform?.amountDue && !preview.payable.existingDocumentId ? <li>{`Dinheiro: a conta a pagar será de ${formatCents(preview.reform.amountDue.cents)}.`}</li> : null}
           <li>{preview.payable.existingDocumentId ? "Dinheiro: a conta a pagar que a nota já tem é reaproveitada; nenhuma outra é criada." : "Dinheiro: o servidor cria ou liga a conta a pagar da compra."}</li>
           <li>Para desfazer: só pela devolução de compra, depois de confirmado. Cada nota entra uma vez só.</li>
         </ul>

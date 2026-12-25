@@ -1,6 +1,7 @@
 import { CheckCircle2 } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,6 +41,7 @@ interface FormErrors {
  * o servidor devolve o mesmo pedido em vez de abrir outro.
  */
 export function SubjectRequestForm({ partyId, defaultRequesterName = "", onCancel, onRegistered }: SubjectRequestFormProps) {
+  const companyZone = useCompanyZone();
   const baseId = useId();
   const ids = { name: `${baseId}-nome`, type: `${baseId}-tipo`, channel: `${baseId}-canal`, details: `${baseId}-detalhes` };
   const [requesterName, setRequesterName] = useState(defaultRequesterName);
@@ -61,7 +63,7 @@ export function SubjectRequestForm({ partyId, defaultRequesterName = "", onCance
           <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
           <div className="space-y-1">
             <p className="font-medium">Pedido registrado: protocolo {registered.protocol}.</p>
-            <p>Prazo de resposta ao titular: {formatDateBR(registered.dueAt)} (15 dias). Informe o protocolo a quem pediu.</p>
+            <p>Prazo de resposta ao titular: {formatDateBR(registered.dueAt, companyZone)} (15 dias). Informe o protocolo a quem pediu.</p>
           </div>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={onCancel}>Fechar</Button>

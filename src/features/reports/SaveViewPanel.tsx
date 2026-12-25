@@ -18,6 +18,7 @@ import {
   COMPARISON_LABELS, builderErrorMessage, customViewFilters, createView, libraryViewFilters, listViews, readCustomViewPeriod, readLibraryViewFilters, serverCodeOf,
   updateView, useBuilderAccess, useDefinitions, useRefreshBuilder, type SavedView, type ViewTarget,
 } from "./api-builder";
+import { libraryTitle } from "./api-exports";
 import { useReportLibrary } from "./hooks";
 import { PeriodPicker, WHOLE_MONTH_PRESETS, isPeriodValid, type PeriodValue } from "./PeriodPicker";
 import { ReportFilters, defaultFiltersFor, requiresWholeMonths } from "./ReportFilters";
@@ -127,7 +128,7 @@ export function SaveViewPanel(props: SaveViewPanelProps) {
 
   const reportKey = target.kind === "biblioteca" ? target.reportKey : null;
   const targetTitle = target.kind === "biblioteca"
-    ? (library.data?.find((item) => item.key === target.reportKey)?.title ?? target.reportKey)
+    ? libraryTitle(library.data, target.reportKey)
     : (props.definition?.name ?? definitions.data?.find((item) => item.id === target.definitionId)?.name ?? "Relatório personalizado");
   const wholeMonths = reportKey !== null && requiresWholeMonths(reportKey, values.filters);
   const shared = editing && view.visibility === "empresa";
@@ -190,7 +191,7 @@ export function SaveViewPanel(props: SaveViewPanelProps) {
   const latest = async (): Promise<SavedView | null> => {
     if (!editing) return null;
     try {
-      const found = (await listViews()).find((item) => item.id === view.id) ?? null;
+      const found = (await listViews()).items.find((item) => item.id === view.id) ?? null;
       if (!found) setFailure("Esta visão não existe mais ou deixou de aparecer para você. Feche este painel e abra a lista de novo.");
       return found;
     } catch (error) {

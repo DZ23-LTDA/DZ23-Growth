@@ -51,8 +51,11 @@ import { serviceOrderKeys } from "./keys";
 
 /** Id da empresa ativa (chave das consultas; o mesmo de Vendas e do catálogo). */
 export const useOsCompanyId = useSalesCompanyId;
-/** Nome do cliente pelo id (a OS guarda só o id). */
-export { usePartyNames as useCustomerNames };
+/** Nome do cliente pelo id (a OS guarda só o id). FIX-J2: sem ver clientes nem fornecedores, nenhum nome é pedido. */
+export function useCustomerNames(ids: readonly string[]): Map<string, string> {
+  const { can } = useAccess();
+  return usePartyNames(can("customers") || can("suppliers") ? ids : []);
+}
 
 export function useServiceOrders(params: ServiceOrderListParams, enabled: boolean) {
   const companyId = useOsCompanyId();
@@ -233,10 +236,11 @@ const optionOf = (item: CatalogItem): CatalogOption => ({ id: item.id, label: it
 function useCatalogSearch(kind: CatalogItemType, term: string) {
   const companyId = useOsCompanyId();
   const typed = term.trim();
+  const { can } = useAccess();
   return useQuery({
     queryKey: serviceOrderKeys.catalog(companyId, kind, typed),
     queryFn: async () => (await listCatalogItems({ type: kind, q: typed, active: true, pageSize: 20 })).items,
-    enabled: typed.length >= 2,
+    enabled: can("products") && typed.length >= 2,
     staleTime: 30_000,
     retry: false,
   });
@@ -253,6 +257,7 @@ export function usePartSearch(term: string) {
 }
 
 export function useCustomerOptions(term: string) {
-  const query = useCustomerSearch(term);
+  const { can } = useAccess();
+  const query = useCustomerSearch(can("customers") ? term : "");
   return { ...query, data: query.data?.map((customer): SearchPickerOption => ({ id: customer.id, label: customer.tradeName || customer.name })) };
 }

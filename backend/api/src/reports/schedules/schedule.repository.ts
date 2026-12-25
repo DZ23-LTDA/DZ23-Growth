@@ -111,6 +111,8 @@ export interface ReportScheduleRepository<Tx> {
   lock(tx: Tx, scope: CompanyScope, id: string): Promise<StoredSchedule | null>;
   /** Mais novos primeiro. `visibleTo`: só os dessa pessoa e aqueles de que ela é destinatária na versão atual. */
   list(tx: Tx, scope: CompanyScope, filter: { visibleTo?: string; limit: number }): Promise<StoredSchedule[]>;
+  /** FIX-REV-B (B7): os envios não encerrados de um relatório personalizado, de qualquer dono e versão. */
+  openByDefinition(tx: Tx, scope: CompanyScope, definitionId: string): Promise<StoredSchedule[]>;
   /** Grava as colunas editáveis de uma linha travada; versão nova grava a lista de destinatários dela. */
   save(tx: Tx, row: StoredSchedule, previousVersion: number): Promise<void>;
   addEvent(tx: Tx, scope: CompanyScope, event: StoredScheduleEvent): Promise<void>;
@@ -234,6 +236,14 @@ export class PostgresReportScheduleRepository implements ReportScheduleRepositor
        LIMIT ${filter.limit}
     `);
     return rowsOf(result).map(toSchedule);
+  }
+
+  async openByDefinition(tx: DatabaseTransaction, scope: CompanyScope, definitionId: string): Promise<StoredSchedule[]> {
+    return rowsOf(await tx.execute(sql`
+      SELECT ${SCHEDULE} FROM public.report_schedules AS s
+       WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND s.definition_id = ${definitionId}::uuid AND s.status <> 'encerrado'
+       ORDER BY s.created_at, s.id
+    `)).map(toSchedule);
   }
 
   async save(tx: DatabaseTransaction, row: StoredSchedule, previousVersion: number): Promise<void> {

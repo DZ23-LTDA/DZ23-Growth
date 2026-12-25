@@ -139,6 +139,15 @@ describe("Configurações › Fiscal (F4-I5)", () => {
     expect(mockedApi.get.mock.calls).toHaveLength(0);
   });
 
+  it("FIX-J2: quem não vê as notas fiscais não pede o ramo nem a frota, lê o motivo e continua com o CSC e o RNTRC", async () => {
+    mocks.access.options = { deny: ["fiscal"] };
+    renderPage();
+    expect(await screen.findByRole("region", { name: "CSC da NFC-e" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /RNTRC/u })).toBeInTheDocument();
+    expect(screen.getByText(/Restrito ao seu perfil: você não vê as notas fiscais/u)).toBeInTheDocument();
+    expect(getCalls(/\/fiscal\/v2\/(models|fleet|gas|telecom)/u)).toEqual([]);
+  });
+
   it("acesso ainda carregando: esqueleto, não a tela", async () => {
     mocks.access.options = { status: "loading" };
     renderPage();

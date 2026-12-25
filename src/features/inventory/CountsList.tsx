@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -134,12 +135,13 @@ function OpenCountDialog({ onOpenChange, onOpened }: { onOpenChange: (open: bool
 
 /** Inventário aprovado ou cancelado: o que foi contado e, para quem vê custo, os valores REAIS do ajuste. */
 function CountSummary({ count, costVisible }: { count: InventoryCount; costVisible: boolean }) {
+  const companyZone = useCompanyZone();
   const productName = useProductNames();
   const unitOf = useProductUnits();
   return (
     <div className="space-y-3 text-sm">
       {count.status === "cancelada" ? <p>{`Cancelado${count.cancelReason ? `: ${count.cancelReason}` : "."} Nada foi ajustado.`}</p> : null}
-      {count.status === "aprovada" ? <p>{`Aprovado em ${formatDateTimeBR(count.approvedAt)}. O estoque foi ajustado ao que foi contado.`}</p> : null}
+      {count.status === "aprovada" ? <p>{`Aprovado em ${formatDateTimeBR(count.approvedAt, companyZone)}. O estoque foi ajustado ao que foi contado.`}</p> : null}
       {count.status === "aprovada" && costVisible && typeof count.approvedShortageCents === "number" ? (
         <p className="tabular-nums">{`Falta lançada: ${formatMoney(count.approvedShortageCents)} · Sobra lançada: ${formatMoney(count.approvedSurplusCents ?? 0)}`}</p>
       ) : null}
@@ -172,6 +174,7 @@ function CountDetail({ countId }: { countId: string }) {
  * O link do extrato (`?contagem=<id>`) abre o inventário pelo id no servidor, esteja ele em que página for.
  */
 export function CountsList() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("inventory", "edit");
   const canDelete = can("inventory", "delete");
@@ -199,7 +202,7 @@ export function CountsList() {
   if (!data) return <QueryProblem query={query} loading="Carregando os inventários…" />;
 
   const columns: Array<DataTableColumn<InventoryCount>> = [
-    { id: "aberto", header: "Aberto em", cell: (row) => formatDateTimeBR(row.openedAt) },
+    { id: "aberto", header: "Aberto em", cell: (row) => formatDateTimeBR(row.openedAt, companyZone) },
     { id: "deposito", header: "Depósito", cell: (row) => locationLabel(row.locationId) },
     { id: "tipo", header: "Contagem", cell: (row) => (row.blind ? "Cega" : "Com saldo à vista") },
     {

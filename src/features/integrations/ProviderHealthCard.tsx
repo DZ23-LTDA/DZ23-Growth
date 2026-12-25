@@ -4,6 +4,7 @@ import { useId } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { ApiError } from "@/lib/http/ApiError";
 import { cn } from "@/lib/utils";
 import {
@@ -39,10 +40,11 @@ function checkErrorMessage(error: unknown): string {
  */
 export function ProviderHealthCard({ card, canCheck, now = new Date() }: { card: ResolvedProviderStatusCard; canCheck: boolean; now?: Date }) {
   const titleId = useId();
+  const companyZone = useCompanyZone();
   const check = useCheckProvider();
   const health = card.health;
   const healthKey = health?.status ?? "nao_verificado";
-  const lastSuccess = formatProviderDateTime(card.lastSuccessAt);
+  const lastSuccess = formatProviderDateTime(card.lastSuccessAt, companyZone);
   return (
     <article aria-labelledby={titleId} className="min-w-0">
       <Card className="h-full rounded-2xl border-border/80 bg-card shadow-sm">

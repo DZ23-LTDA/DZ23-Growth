@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Field } from "@/components/ds/Field";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { RestrictedField } from "@/features/access/Restricted";
 import { NativeSelect } from "@/features/catalog/fields";
 
 import type { XmlChoice, XmlPreviewLine } from "./api";
@@ -16,6 +17,8 @@ export type XmlChoiceDraft = Omit<XmlChoice, "productId"> & { productId?: string
 export interface ItemMatchRowProps {
   line: XmlPreviewLine;
   products: Array<{ id: string; name: string; unit: string }>;
+  /** FIX-J2: falso para quem não vê produtos (a sugestão do servidor continua valendo; só não dá para trocar). */
+  canPickProduct?: boolean;
   /** O que a pessoa já mudou neste item (vale a sugestão quando vazio). */
   choice: XmlChoiceDraft | undefined;
   costVisible: boolean;
@@ -27,7 +30,7 @@ export interface ItemMatchRowProps {
  * produto, o fator de conversão (CX = 12 UN) e se o vínculo fica salvo para as próximas notas. Quantidade do estoque e custo
  * são os do servidor (o custo médio é estimado).
  */
-export function ItemMatchRow({ line, products, choice, costVisible, onChange }: ItemMatchRowProps) {
+export function ItemMatchRow({ line, products, canPickProduct = true, choice, costVisible, onChange }: ItemMatchRowProps) {
   const chosenProductId = choice?.productId ?? line.chosen.productId ?? "";
   const factor4 = choice?.conversionFactor4 ?? line.chosen.conversionFactor4;
   const [factorText, setFactorText] = useState(formatFactor(factor4));
@@ -63,12 +66,12 @@ export function ItemMatchRow({ line, products, choice, costVisible, onChange }: 
           <span className="font-medium">Sugestão: </span>{MATCH_REASON_LABEL[line.suggestion.reason]}
         </p>
       </div>
-      <Field label={`Produto do item ${line.xmlItem}`}>
+      {canPickProduct ? <Field label={`Produto do item ${line.xmlItem}`}>
         <NativeSelect value={chosenProductId} onChange={(event) => { if (event.target.value) onChange({ productId: event.target.value }); }}>
           <option value="">Escolha o produto</option>
           {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
         </NativeSelect>
-      </Field>
+      </Field> : <RestrictedField label={`Produto do item ${line.xmlItem}`} what={chosenProductId ? "você não vê os produtos; vale o produto sugerido para este item" : "você não vê os produtos, e este item precisa de um"} />}
       <Field label={`Fator de conversão do item ${line.xmlItem}`}>
         <Input inputMode="decimal" value={factorText} aria-invalid={factorProblem ? true : undefined} onChange={(event) => setFactorText(event.target.value)} onBlur={commitFactor} />
       </Field>

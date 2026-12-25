@@ -244,7 +244,7 @@ describeWithDatabase('FUSO-EMPRESA: o dia de negócio é o da empresa (Postgres 
       for (const [day, cents] of [[ONTEM, VENDA_ANTES], [HOJE, VENDA_DEPOIS]] as const) {
         const channel = await runReport(salesReport, viewer, periodOf(day), engine());
         expect(channel.totals, day).toMatchObject({ faturamentoCents: cents, faturamentoPdvCents: cents, vendasPdv: 1 });
-        expect(channel.reconciliation.map((line) => line.differenceCents), day).toEqual([0, 0, 0]);
+        expect(channel.reconciliation.map((line) => line.differenceCents), day).toEqual([0, 0, 0, 0]);
         const built = await definitions.preview(viewer, { definition: { dataset: 'vendas_itens', dimensions: ['dia'], measures: ['faturamento_liquido'], period: { from: day, to: day } } });
         expect(built.rows, day).toEqual([{ dia: day, faturamento_liquido: cents }]);
         expect((await runReport(kpis, viewer, periodOf(day), engine())).totals.ticket_medio, day).toBe(cents);

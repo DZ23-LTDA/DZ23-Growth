@@ -93,12 +93,16 @@ export function parseReportsWorkerArgs(argv: readonly string[]): ReportsWorkerAr
 
 type JobState = { job: string; consecutiveFailures: number; lastSuccessAt: string | null; checkedAt: string | null };
 
-function summarize(states: readonly JobState[], checkedAt: string): ProviderHealth | null {
+/** Falhas seguidas até `degradado`, por rotina (padrão: 3). */
+export type DegradeAfter = Readonly<Record<string, number>>;
+
+function summarize(states: readonly JobState[], checkedAt: string, degradeAfter: DegradeAfter): ProviderHealth | null {
   if (states.length === 0) return null;
-  const worst = [...states].sort((left, right) => right.consecutiveFailures - left.consecutiveFailures || left.job.localeCompare(right.job))[0]!;
+  const degraded = (state: JobState) => state.consecutiveFailures >= (degradeAfter[state.job] ?? OPERATIONS_DEGRADE_AFTER_FAILURES);
+  const worst = [...states].sort((left, right) => Number(degraded(right)) - Number(degraded(left)) || right.consecutiveFailures - left.consecutiveFailures || left.job.localeCompare(right.job))[0]!;
   const latest = states.map((state) => state.checkedAt).filter((at): at is string => at !== null).sort().at(-1) ?? checkedAt;
-  if (worst.consecutiveFailures >= OPERATIONS_DEGRADE_AFTER_FAILURES) {
-    return { status: 'degradado', checkedAt: latest, latencyMs: null, message: `A rotina "${worst.job}" falhou ${worst.consecutiveFailures} vezes seguidas.` };
+  if (degraded(worst)) {
+    return { status: 'degradado', checkedAt: latest, latencyMs: null, message: `A rotina "${worst.job}" falhou ${worst.consecutiveFailures} vez(es) seguida(s).` };
   }
   if (worst.consecutiveFailures > 0) {
     return { status: 'ok', checkedAt: latest, latencyMs: null, message: `As rotinas rodam; "${worst.job}" falhou ${worst.consecutiveFailures} vez(es) e tenta de novo.` };
@@ -110,7 +114,7 @@ function summarize(states: readonly JobState[], checkedAt: string): ProviderHeal
  * Fábrica do cartão de saúde das rotinas de relatórios: lê as linhas `worker:<rotina>` que o worker grava por empresa (a mesma
  * função do financeiro) e, no mesmo processo, a memória do runtime. Mostra a PIOR rotina; 3 falhas seguidas → `degradado`.
  */
-export function createReportsWorkerHealthEntry(jobNames: () => readonly string[]): ProviderHealthEntryFactory {
+export function createReportsWorkerHealthEntry(jobNames: () => readonly string[], degradeAfter: DegradeAfter = {}): ProviderHealthEntryFactory {
   return (deps) => {
     const fromRows = (rows: readonly StoredProviderHealth[]): JobState[] => rows
       .filter((row) => row.providerId.startsWith(OPERATIONS_WORKER_HEALTH_PREFIX) && jobNames().includes(row.providerId.slice(OPERATIONS_WORKER_HEALTH_PREFIX.length)))
@@ -133,19 +137,19 @@ export function createReportsWorkerHealthEntry(jobNames: () => readonly string[]
             byJob.set(local.job, { job: local.job, consecutiveFailures: local.consecutiveFailures, lastSuccessAt: local.lastSuccessAt, checkedAt: local.lastFailureAt ?? local.lastSuccessAt });
           }
         }
-        return summarize([...byJob.values()], checkedAt)
+        return summarize([...byJob.values()], checkedAt, degradeAfter)
           ?? { status: 'nao_configurado', checkedAt, latencyMs: null, message: 'As rotinas de relatórios ainda não rodaram nesta empresa.' };
       },
       fromStored(rows) {
         const states = fromRows(rows);
-        const health = summarize(states, new Date(0).toISOString());
+        const health = summarize(states, new Date(0).toISOString(), degradeAfter);
         if (!health) return null;
         const successes = states.map((state) => state.lastSuccessAt).filter((at): at is string => at !== null).sort();
         return { health, lastSuccessAt: successes.length === states.length ? (successes[0] ?? null) : (successes.at(-1) ?? null) };
       },
       nextAction(mode, health) {
         if (mode === 'desligado') return 'Nenhuma rotina de relatórios ligada.';
-        if (health?.status === 'degradado') return 'Uma rotina de relatórios (exportações) está falhando seguidas vezes nesta empresa; avise o suporte do DZ23.';
+        if (health?.status === 'degradado') return 'Uma rotina de relatórios (exportações, envios ou conferência) está falhando nesta empresa; avise o suporte do DZ23.';
         if (!health || health.status === 'nao_configurado') return 'Confira se o worker de relatórios está rodando (npm run worker:relatorios).';
         return null;
       },

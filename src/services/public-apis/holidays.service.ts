@@ -17,7 +17,8 @@ interface ApiEnvelope<T> {
 }
 
 export async function listHolidays(year: number): Promise<HolidayInfo[]> {
-  const safeYear = Number.isFinite(year) ? Math.trunc(year) : new Date().getFullYear();
+  if (!Number.isFinite(year)) throw new Error(UNAVAILABLE);
+  const safeYear = Math.trunc(year);
   const cacheKey = `holidays:${safeYear}`;
   const cached = getCachedPublicApiResult<HolidayInfo[]>(cacheKey);
   if (cached) return cached;
@@ -38,17 +39,7 @@ export async function listHolidays(year: number): Promise<HolidayInfo[]> {
   return data;
 }
 
-export function isHoliday(date: Date, holidays: HolidayInfo[]): HolidayInfo | undefined {
-  const iso = date.toISOString().slice(0, 10);
-  return holidays.find((h) => h.date === iso);
-}
-
-export function nextBusinessDay(date: Date, holidays: HolidayInfo[]): Date {
-  const d = new Date(date);
-  for (let i = 0; i < 30; i++) {
-    const day = d.getDay();
-    if (day !== 0 && day !== 6 && !isHoliday(d, holidays)) return d;
-    d.setDate(d.getDate() + 1);
-  }
-  return d;
+/** Feriado é dia de calendário (AAAA-MM-DD): não passa por fuso. */
+export function isHoliday(day: string, holidays: HolidayInfo[]): HolidayInfo | undefined {
+  return holidays.find((h) => h.date === day);
 }

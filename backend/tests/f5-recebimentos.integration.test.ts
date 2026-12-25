@@ -430,10 +430,12 @@ describeWithDatabase('F5-C2: recebimento de compra no PostgreSQL (duas conexões
       "SELECT c.relname AS name FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'purchase\\_receipt%' ESCAPE '\\' ORDER BY 1",
     )).rows.map((row) => row.name);
     const all = ['purchase_receipt_divergences', 'purchase_receipt_lines', 'purchase_receipts'];
-    expect(await tables()).toEqual(all);
+    // FIX-CUSTO-2027: a 20261222000870 acrescenta a tabela dos impostos da linha (sai primeiro, pelo down/ dela).
+    const withReform = ['purchase_receipt_divergences', 'purchase_receipt_line_reform_taxes', 'purchase_receipt_lines', 'purchase_receipts'];
+    expect(await tables()).toEqual(withReform);
     // Junção O3 (guarda do FIX-F5-O2): o psql sem BEGIN roda cada comando na sua transação — o marcador numa, o resto noutra.
     expect(await runDownStatementByStatement(admin, downSql)).toMatchObject({ code: 'P0001', message: 'DZ23_F5_RECEBIMENTOS_DOWN_NOT_IN_TRANSACTION' });
-    expect(await tables()).toEqual(all);
+    expect(await tables()).toEqual(withReform);
     await admin.query('BEGIN');
     try {
       expect(await refusal(admin.query(downSql))).toMatchObject({ code: 'P0001', message: expect.stringMatching(/^DZ23_F5_RECEBIMENTOS_DOWN_HAS_ROWS:\d+$/u) });
@@ -443,7 +445,7 @@ describeWithDatabase('F5-C2: recebimento de compra no PostgreSQL (duas conexões
     await admin.query('BEGIN');
     try {
       // Junção F5 onda 4 (C3): o down/ da 000700 (FK para o recebimento, coluna e CHECK da linha) roda antes.
-      expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);
+      expect(await undoLaterF5Migrations(admin, '000500')).toEqual(['20261222000870_f6_custo_compra_2027.sql', '20261213001900_f5_nota_xml_x_recebimento_em_conferencia.sql', '20261213001600_f5_conta_da_nota_x_recebimento_manual.sql', '20261213001500_f5_nota_x_recebimento_manual.sql', '20261213000900_f5_devolucao_compra.sql', '20261213000800_f5_compra_a_pagar_e_custo.sql', '20261213000700_f5_entrada_por_xml.sql']);
       for (const table of RECEIPT_TABLES) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
       for (const table of RECEIPT_TABLES) await admin.query(`DELETE FROM public.${table}`);
       for (const table of RECEIPT_TABLES) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
@@ -458,7 +460,7 @@ describeWithDatabase('F5-C2: recebimento de compra no PostgreSQL (duas conexões
     } finally {
       await admin.query('ROLLBACK');
     }
-    expect(await tables()).toEqual(all);
+    expect(await tables()).toEqual(withReform);
     expect(await sql(A, 'SELECT count(*)::int AS n FROM public.purchase_receipts WHERE tenant_id = $1', [tenantId])).not.toEqual([{ n: 0 }]);
   });
 });

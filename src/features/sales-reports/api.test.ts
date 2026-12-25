@@ -90,9 +90,9 @@ describe("api do relatório de vendas (F2-G8)", () => {
   });
 
   it("período padrão: do dia 1 do mês até hoje (Brasília)", () => {
-    expect(monthToDate(new Date("2026-12-02T15:00:00.000Z"))).toEqual({ from: "2026-12-01", to: "2026-12-02" });
+    expect(monthToDate(new Date("2026-12-02T15:00:00.000Z"), "America/Sao_Paulo")).toEqual({ from: "2026-12-01", to: "2026-12-02" });
     // 23h30 de 30/11 em Brasília ainda é novembro (UTC já é dezembro).
-    expect(monthToDate(new Date("2026-12-01T02:30:00.000Z"))).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+    expect(monthToDate(new Date("2026-12-01T02:30:00.000Z"), "America/Sao_Paulo")).toEqual({ from: "2026-11-01", to: "2026-11-30" });
   });
 
   it("chaves levam a empresa: trocar de empresa não mostra o relatório da anterior", () => {

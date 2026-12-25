@@ -11,7 +11,7 @@ import { createIdempotencyKeeper } from "@/lib/idempotency";
 import { transportErrorInfo, type TransportErrorInfo, type Vehicle } from "../../transport/api";
 import { usePartyOptions, useSaveVehicle, useVehicles } from "../../transport/hooks";
 import { UFS } from "../../transport/labels";
-import { TransportProblemAlert } from "../../transport/shared";
+import { PersonField, TransportProblemAlert } from "../../transport/shared";
 import { ReadOnlyNote, SectionLoading, SectionProblem, SettingsSection, SuccessNote, type SectionEstablishment } from "../shared";
 import { FIELD_ERROR } from "../text";
 
@@ -219,12 +219,7 @@ function VehicleForm({ establishmentId }: { establishmentId: string }) {
         {ownership === "terceiro" ? (
           <>
             <div className="space-y-1">
-              <Field label="Proprietário (pessoa do cadastro)">
-                <NativeSelect value={ownerPartyId} onChange={(event) => setOwnerPartyId(event.target.value)} aria-invalid={errors.owner ? true : undefined}>
-                  <option value="">Escolha a pessoa</option>
-                  {(parties.data ?? []).map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                </NativeSelect>
-              </Field>
+              <PersonField label="Proprietário (pessoa do cadastro)" value={ownerPartyId} onChange={setOwnerPartyId} people={parties.data} invalid={Boolean(errors.owner)} />
               {error("owner")}
             </div>
             <div className="space-y-1">

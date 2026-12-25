@@ -65,6 +65,8 @@ export interface FiscalRejection {
 export interface FiscalDocumentV2 {
   id: string;
   establishmentId: string;
+  /** FIX-F6-FINAL: fuso do estabelecimento emitente, para a tela mostrar a hora da nota sem ler a configuração fiscal. Ausente em memória. */
+  timeZone?: string | null;
   providerId: FiscalProviderId;
   environment: FiscalEnvironment;
   authority: FiscalAuthority;

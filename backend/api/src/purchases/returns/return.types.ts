@@ -76,6 +76,20 @@ export interface PurchaseReturnPreviewLine {
   desiredValueCents?: number;
   estimatedValueCents?: number;
   estimatedCostDifferenceCents?: number;
+  /** FIX-CUSTO-2027: a parte da conta do fornecedor que volta (nota de 2027 em diante); ausente = o valor que sai do estoque. */
+  payableValueCents?: number;
+}
+
+/**
+ * FIX-REV-B M2 (R-F6-46): o que a devolução não consegue acertar sozinha na conta do fornecedor, com o valor e o que fazer.
+ * `sobra_em_aberto`: devolvendo tudo, a conta ainda fica com `cents` em aberto; `credito_menor`: a parte já paga volta `cents` a menos;
+ * `conta_renegociada`: a conta foi trocada por outra no Financeiro, que segue com `cents` em aberto; `nota_cobra_mais`: a nota ligada cobra
+ * `cents` a mais do que a conta. Produto em contagem cega para quem não aprova inventário: sem `cents`, com mensagem sem número.
+ */
+export interface PurchaseReturnFinanceNotice {
+  kind: 'sobra_em_aberto' | 'credito_menor' | 'conta_renegociada' | 'nota_cobra_mais';
+  cents?: number;
+  message: string;
 }
 
 export interface PurchaseReturnPreview {
@@ -94,6 +108,8 @@ export interface PurchaseReturnPreview {
     financeWired: boolean;
     estimatedAbatementCents?: number;
     estimatedSupplierCreditCents?: number;
+    /** FIX-REV-B M2: a conta não fecha com a devolução (nada é baixado por chute). Fora do hash; ausente = nada a avisar. */
+    notices?: PurchaseReturnFinanceNotice[];
   };
   fiscalNote: PurchaseReturnFiscalNote;
   /** FIX-O14A (R3-M-01): alguma linha saiu sem número por contagem cega ativa (os totais estimados saem junto quando é na empresa). */
@@ -112,6 +128,11 @@ export interface PurchaseReturnLine {
   valueCents: number;
   /** Desejado (custo da entrada) − efetivo, com sinal. */
   costDifferenceCents: number;
+  /**
+   * FIX-CUSTO-2027: quanto a linha volta na conta do fornecedor, proporcional ao que ele cobrou pela linha na entrada (`reform.payableCents`,
+   * com CBS e IBS; a última devolução leva o resto). null/ausente = nota de 2026 ou recebimento manual: a conta volta pelo `valueCents`.
+   */
+  payableValueCents?: number | null;
 }
 
 export interface PurchaseReturn {
@@ -124,6 +145,8 @@ export interface PurchaseReturn {
   reason: string | null;
   valueCents: number;
   costDifferenceCents: number;
+  /** FIX-CUSTO-2027: Σ das linhas (nota de 2027 em diante): o valor do abatimento e do crédito do fornecedor. null/ausente = `valueCents`. */
+  payableValueCents?: number | null;
   payableDocumentId: string | null;
   financeOutcome: PurchaseReturnFinanceOutcome | null;
   abatedCents: number;
@@ -163,7 +186,7 @@ export interface PurchaseReturnFinanceInput {
   /** Conta a pagar do recebimento (C4); null = o recebimento não tem conta (tudo vira crédito do fornecedor). */
   payableDocumentId: string | null;
   supplierPartyId: string;
-  /** Valor EFETIVO da devolução (o que saiu do estoque). */
+  /** Valor EFETIVO da devolução (o que saiu do estoque); na nota de 2027 em diante, a parte do que o fornecedor cobrou (FIX-CUSTO-2027). */
   amountCents: number;
 }
 
@@ -182,7 +205,19 @@ export interface PurchaseReturnFinanceResult {
 export interface PurchaseReturnFinancePort<Tx> {
   /** Estimativa da prévia, sem trava: o aberto da conta (0 se paga, cancelada ou inexistente). */
   openCents(tx: Tx, scope: PurchaseScope, payableDocumentId: string): Promise<number>;
+  /** FIX-REV-B M2: os fatos da conta para os avisos da prévia, sem trava. Ausente: sem aviso. */
+  accountFacts?(tx: Tx, scope: PurchaseScope, input: { payableDocumentId: string; receivedFiscalDocumentId: string | null }): Promise<PurchaseReturnAccountFacts>;
   record(tx: Tx, ctx: PurchaseActorContext, input: PurchaseReturnFinanceInput): Promise<PurchaseReturnFinanceResult>;
+}
+
+export interface PurchaseReturnAccountFacts {
+  openCents: number;
+  /** Parcelas que valem (sem as canceladas e renegociadas), menos os descontos já dados na baixa. */
+  totalCents: number;
+  /** Em aberto nas contas que nasceram da renegociação desta (0 = não foi renegociada, ou a nova já foi paga). */
+  renegotiatedOpenCents: number;
+  /** Quanto a nota ligada cobra, com CBS e IBS (nota de 2027 em diante já lida); null = não se sabe ou não se aplica. */
+  noteDueCents: number | null;
 }
 
 export type { PurchaseActorContext, PurchaseReadContext, PurchaseScope };

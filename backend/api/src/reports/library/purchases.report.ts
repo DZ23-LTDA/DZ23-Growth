@@ -100,7 +100,7 @@ const COLUMNS: readonly ReportColumn[] = Object.freeze([
 const METRIC_KEYS: readonly string[] = PURCHASES_METRICS.map((metric) => metric.key);
 
 const RECONCILIATION_LABEL = 'Entradas de mercadoria líquidas de devoluções × razão de estoque';
-const RECONCILIATION_SOURCE = 'Razão de estoque (inventory_stock_movements), tipos purchase_receipt e purchase_return, no período';
+const RECONCILIATION_SOURCE = 'Razão de estoque, compras e devoluções de compra, no período';
 
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Emissão do pedido = aprovação; entradas e devoluções pela data da confirmação; tudo no fuso da empresa.',

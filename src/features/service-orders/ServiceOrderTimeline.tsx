@@ -1,3 +1,4 @@
+import { useCompanyZone } from "@/contexts/company-zone";
 import { useServiceOrderEvents } from "./hooks";
 import { dateTimeBr } from "./format";
 import { STATUS_LABELS } from "./labels";
@@ -24,6 +25,7 @@ function titleOf(event: ServiceOrderEvent): string {
 
 /** F5-E5 — linha do tempo da OS: os eventos do servidor, do mais antigo ao mais novo, com motivo e horário de Brasília. */
 export function ServiceOrderTimeline({ orderId, enabled = true }: { orderId: string; enabled?: boolean }) {
+  const companyZone = useCompanyZone();
   const events = useServiceOrderEvents(orderId, enabled);
   return (
     <section aria-labelledby="os-linha-do-tempo" className="space-y-3 rounded-lg border border-border p-4">
@@ -37,7 +39,7 @@ export function ServiceOrderTimeline({ orderId, enabled = true }: { orderId: str
             <li key={event.seq} className="rounded-md border border-border p-2 text-sm">
               <p className="font-medium">{titleOf(event)}</p>
               {event.reason ? <p className="break-words text-muted-foreground">{event.reason}</p> : null}
-              <p className="text-xs text-muted-foreground">{dateTimeBr(event.occurredAt)}</p>
+              <p className="text-xs text-muted-foreground">{dateTimeBr(event.occurredAt, companyZone)}</p>
             </li>
           ))}
         </ol>

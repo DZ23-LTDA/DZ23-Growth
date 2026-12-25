@@ -3,7 +3,7 @@ import { adjustByBp } from '../../../shared/src/money.js';
 import { assertDate, isWithinValidity } from './pricing-validation.js';
 import { PricingError } from './pricing.types.js';
 
-import type { PriceList, PricingCatalogItem } from './pricing.types.js';
+import type { PriceListRule, PricingCatalogItem } from './pricing.types.js';
 
 export type UnitPriceSource = 'lista_item' | 'lista_percentual' | 'variacao' | 'item';
 
@@ -25,7 +25,7 @@ export type UnitPriceSource = 'lista_item' | 'lista_percentual' | 'variacao' | '
 export function resolveUnitPrice(input: {
   item: PricingCatalogItem;
   variantId?: string;
-  priceList?: PriceList | null;
+  priceList?: PriceListRule | null;
   on: string;
 }): { unitPriceCents: number; source: UnitPriceSource } {
   const { item, variantId, priceList, on } = input;
@@ -50,7 +50,7 @@ export function resolveUnitPrice(input: {
   return { unitPriceCents: item.salePriceCents, source: 'item' };
 }
 
-function listApplies(list: PriceList, item: PricingCatalogItem, on: string): boolean {
+function listApplies(list: PriceListRule, item: PricingCatalogItem, on: string): boolean {
   if (!list.active || !isWithinValidity(on, list.validFrom, list.validTo)) return false;
   if (list.appliesTo === 'todos') return true;
   return list.appliesTo === 'servicos' ? item.type === 'servico' : item.type !== 'servico';

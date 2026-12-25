@@ -59,6 +59,9 @@ const salesReport = {
 const getSalesReport = vi.hoisted(() => vi.fn());
 vi.mock("@/features/sales-reports/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/features/sales-reports/api")>()), getSalesReport }));
 
+// FUSO-TELAS: a seção "Vendas" sugere o período no dia da EMPRESA e lê o fuso dela; a empresa do teste está em Brasília (só o arranjo).
+vi.mock("@/services/company-settings.service", () => ({ CompanySettingsApiClient: { get: async () => ({ tenantId: "tenant-sintetico", companyId: "empresa-1", businessTimezone: "America/Sao_Paulo" }) } }));
+
 let allowed: AccessResource[] = [];
 let modules: Record<string, boolean> = {};
 vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
@@ -94,7 +97,7 @@ describe("Relatórios — hub (F6-F1)", () => {
   it("a visão geral lê o resumo operacional do servidor e nenhum hook ou leitura legada é chamado", async () => {
     allowed = [...FINANCEIRO, "sales", "inbox", "tasks", "products", "pos", "inventory"];
     page();
-    await screen.findByRole("group", { name: "Recebido" });
+    await screen.findByRole("group", { name: "Recebido no período" });
     expect(reportsApi.getOperationalSummary).toHaveBeenCalledWith(expect.objectContaining({ preset: "ultimos_30_dias" }));
     expect(legacyCalls()).toBe(0);
     expect(legacy.usePosSales).not.toHaveBeenCalled();
@@ -102,12 +105,12 @@ describe("Relatórios — hub (F6-F1)", () => {
     expect(legacy.summarizeInvoices).not.toHaveBeenCalled();
   });
 
-  it("financeiro: Recebido, A receber em aberto e Vencido vêm do servidor; 'Receita (pago)' não existe mais; sem aviso de total incompleto", async () => {
+  it("financeiro: Recebido no período, Contas a receber em aberto e Contas a receber vencidas vêm do servidor; 'Receita (pago)' não existe mais; sem aviso de total incompleto", async () => {
     page();
-    await screen.findByRole("group", { name: "Recebido" });
-    expect(screen.getByRole("group", { name: "Recebido" })).toHaveTextContent("R$ 300,00");
-    expect(screen.getByRole("group", { name: "A receber em aberto" })).toHaveTextContent("R$ 700,00");
-    expect(screen.getByRole("group", { name: "Vencido" })).toHaveTextContent("R$ 150,00");
+    await screen.findByRole("group", { name: "Recebido no período" });
+    expect(screen.getByRole("group", { name: "Recebido no período" })).toHaveTextContent("R$ 300,00");
+    expect(screen.getByRole("group", { name: "Contas a receber em aberto" })).toHaveTextContent("R$ 700,00");
+    expect(screen.getByRole("group", { name: "Contas a receber vencidas" })).toHaveTextContent("R$ 150,00");
     expect(screen.queryByText("Receita (pago)")).toBeNull();
     expect(screen.queryByTestId("invoice-truncated-notice")).toBeNull();
   });
@@ -142,7 +145,7 @@ describe("Relatórios — hub (F6-F1)", () => {
   it("F2-G8: quem não vê vendas (ou está sem o módulo CRM) não recebe a seção Vendas nem pede o relatório", async () => {
     allowed = FINANCEIRO;
     page();
-    await screen.findByRole("group", { name: "Recebido" });
+    await screen.findByRole("group", { name: "Recebido no período" });
     expect(screen.queryByRole("region", { name: "Vendas" })).toBeNull();
     expect(getSalesReport).not.toHaveBeenCalled();
   });
@@ -168,7 +171,7 @@ describe("Relatórios — hub (F6-F1)", () => {
   it("módulo de estoque: nenhuma quantidade (nem de contagem cega) é lida ou mostrada nesta página", async () => {
     allowed = [...FINANCEIRO, "inventory"];
     page();
-    await screen.findByRole("group", { name: "Recebido" });
+    await screen.findByRole("group", { name: "Recebido no período" });
     expect(screen.queryByText("Movimentações de estoque")).toBeNull();
     expect(screen.queryByText(/Oculto \(contagem cega\)/u)).toBeNull();
     expect(legacy.useInventoryMovements).not.toHaveBeenCalled();
@@ -178,7 +181,7 @@ describe("Relatórios — hub (F6-F1)", () => {
     const createObjectURL = vi.fn(() => "blob:x");
     Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
     page();
-    await screen.findByRole("group", { name: "Recebido" });
+    await screen.findByRole("group", { name: "Recebido no período" });
     expect(screen.queryByRole("button", { name: /^CSV$/u })).toBeNull();
     expect(createObjectURL).not.toHaveBeenCalled();
   });
@@ -187,13 +190,13 @@ describe("Relatórios — hub (F6-F1)", () => {
     expect(REPORT_TABS.map((tab) => tab.id)).toEqual(["visao-geral", "biblioteca", "meus-relatorios", "visoes-salvas", "exportacoes", "envios"]);
     page("/dashboard/relatorios?aba=biblioteca");
     expect(await screen.findByRole("tab", { name: "Biblioteca", selected: true })).toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "Recebido" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Recebido no período" })).toBeNull();
   });
 
   it("aba desconhecida na URL abre a visão geral", async () => {
     page("/dashboard/relatorios?aba=que-nao-existe");
     expect(await screen.findByRole("tab", { name: "Visão geral", selected: true })).toBeInTheDocument();
-    expect(await screen.findByRole("group", { name: "Recebido" })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "Recebido no período" })).toBeInTheDocument();
   });
 
   it("abrir um relatório da biblioteca mostra o visualizador e voltar traz a biblioteca de novo; o relatório fica na URL", async () => {
@@ -216,7 +219,7 @@ describe("Relatórios — hub (F6-F1)", () => {
     setViewport(390);
     allowed = [...FINANCEIRO, "sales"];
     const { container } = page();
-    await screen.findByRole("group", { name: "Recebido" });
+    await screen.findByRole("group", { name: "Recebido no período" });
     await waitFor(() => expect(getSalesReport).toHaveBeenCalled());
     await screen.findByRole("group", { name: "Valor líquido" });
     // A lista de abas (quebra linha) e as tabelas da seção Vendas (rolagem própria, da F2-G8) ficam de fora: a página em si não rola de lado.

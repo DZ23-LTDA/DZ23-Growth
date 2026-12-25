@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { lastDayOfMonth } from "@/features/finance-reports/format";
 
-import type { PeriodPreset } from "./api";
+import type { PeriodPreset, SummaryPreset } from "./api";
 
 export interface PeriodValue {
   preset: PeriodPreset;
@@ -21,6 +21,12 @@ export const PERIOD_PRESET_LABELS: ReadonlyArray<readonly [PeriodPreset, string]
   ["mes_atual", "Mês atual"], ["mes_anterior", "Mês anterior"], ["trimestre_atual", "Trimestre atual"], ["ano_atual", "Ano atual"],
   ["ano_anterior", "Ano anterior"], ["personalizado", "Personalizado"],
 ];
+
+/** Períodos do resumo da Visão geral: os prontos acima, mais os corridos da tela antiga (R-F6-33). Sem "Personalizado", como antes. */
+export const SUMMARY_PERIOD_LABELS: ReadonlyArray<readonly [SummaryPreset, string]> = PERIOD_PRESET_LABELS
+  .filter(([preset]) => preset !== "personalizado")
+  .flatMap((entry): ReadonlyArray<readonly [SummaryPreset, string]> => (entry[0] === "ultimos_30_dias" ? [entry, ["ultimos_90_dias", "Últimos 90 dias"], ["ultimo_ano", "Último ano (365 dias)"]] : [entry]))
+  .concat([["todo_o_periodo", "Todo o período"]]);
 
 /** Períodos que sempre cobrem meses inteiros (DRE e fluxo mensal, R-F6-13: o servidor recusa o resto com 422). */
 export const WHOLE_MONTH_PRESETS: readonly PeriodPreset[] = ["mes_anterior", "ano_anterior", "personalizado"];

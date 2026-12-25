@@ -105,7 +105,7 @@ export function LegacyMigrationNotice() {
         Cadastre de novo ou importe por planilha. O registro antigo continua guardado; nada foi apagado.
       </p>
       <details className="mt-2">
-        <summary className="min-h-6 cursor-pointer font-medium">Ver a lista</summary>
+        <summary className="cursor-pointer font-medium">Ver a lista</summary>
         <ul className="mt-2 space-y-1">
           {data.items.map((item) => (
             <li key={`${item.resource}:${item.id}`}>

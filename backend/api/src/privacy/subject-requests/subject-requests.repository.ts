@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
 import { toCents } from '../../../../shared/src/money.js';
+import { companyTimeZoneSql, readCompanyTimeZone } from '../../companies/business-time-zone.js';
 import { KEPT_LOST_REASONS_LIST, anonymizedLostReason, anonymizedSalesDocumentText, erasedContractTerms, redactPartyTraces } from './party-anonymizer.js';
 import { EMPTY_FINANCE_COUNTS, EMPTY_FINANCE_SNAPSHOT, EMPTY_FISCAL_COUNTS, EMPTY_FISCAL_SNAPSHOT, EMPTY_POS_COUNTS, privacyErrors } from './subject-requests.types.js';
 
@@ -146,6 +147,10 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
 
   auditTransaction(tx: DatabaseTransaction): DatabaseTransaction {
     return tx;
+  }
+
+  businessTimeZone(tx: DatabaseTransaction, scope: SubjectScope): Promise<string> {
+    return readCompanyTimeZone(tx, scope);
   }
 
   private read<T>(tx: DatabaseTransaction | undefined, scope: SubjectScope, work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
@@ -469,8 +474,8 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
          AND ${notRetained}
     `)).rows[0] as { total: number };
     const mandates = (await tx.execute(sql`
-      SELECT m.id::text AS id, GREATEST(m.start_date, m.end_date, (m.authorized_at AT TIME ZONE 'America/Sao_Paulo')::date,
-             (m.cancelled_at AT TIME ZONE 'America/Sao_Paulo')::date)::text AS fact_date
+      SELECT m.id::text AS id, GREATEST(m.start_date, m.end_date, dz23_private.privacy_business_date(m.tenant_id, m.company_id, m.authorized_at),
+             dz23_private.privacy_business_date(m.tenant_id, m.company_id, m.cancelled_at))::text AS fact_date
         FROM public.fin_pix_mandates m
        WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId} AND m.party_id = ${id}
        ORDER BY m.created_at, m.id
@@ -516,8 +521,10 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
   async fiscalOf(tx: DatabaseTransaction, scope: SubjectScope, partyId: string): Promise<FiscalSnapshot> {
     if (!UUID.test(partyId) || !UUID.test(scope.tenantId) || !UUID.test(scope.companyId)) return { ...EMPTY_FISCAL_SNAPSHOT, documents: [] };
     const rows = await tx.execute(sql`SELECT d.id::text AS id, d.canonical_status AS status,
-        COALESCE((d.authorized_at AT TIME ZONE 'America/Sao_Paulo')::date, d.fact_date)::text AS fact_date
+        -- FUSO-3: o dia da nota é o do relógio do estabelecimento emitente (regra do documento fiscal); sem ele, o da empresa.
+        COALESCE((d.authorized_at AT TIME ZONE COALESCE(e.time_zone, ${companyTimeZoneSql(scope)}))::date, d.fact_date)::text AS fact_date
         FROM public.fiscal_documents AS d
+        LEFT JOIN public.company_establishments AS e ON e.tenant_id = d.tenant_key AND e.company_id = d.company_key AND e.id = d.establishment_id
        WHERE d.tenant_id = ${scope.tenantId}::uuid AND d.company_id = ${scope.companyId}::uuid AND d.model_version = 2 AND d.recipient_party_id = ${partyId}::uuid
        ORDER BY d.fact_date, d.id`);
     const documents = (rows.rows as Array<{ id: string; status: string; fact_date: string }>).map((row) => ({ id: row.id, status: row.status, factDate: row.fact_date }));
@@ -643,7 +650,7 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
     await tx.execute(sql`SELECT pg_catalog.set_config('dz23.privacy_sales_redaction', '', true)`);
     // F2-FIX11: contratos. Com guarda (cobrança gerada): o texto fica com o nome e o documento trocados
     // pelo genérico. Sem guarda (ou que o plano não conhecia): termos só com o que não identifica e
-    // observações apagadas. Toda gravação recalcula a busca (search_text usa as observações).
+    // observações apagadas. O carimbo anda junto (FIX-REV-D): tela aberta antes não devolve o texto apagado. Toda gravação recalcula a busca (search_text usa as observações).
     const retainedContracts = new Set(apply.contracts.retainedIds);
     const contractRows = await tx.execute(sql`SELECT id::text AS id, terms, notes FROM public.sales_contracts WHERE ${by(scope)} AND party_id = ${id} ORDER BY number`);
     for (const row of contractRows.rows as Array<{ id: string; terms: unknown; notes: string | null }>) {
@@ -652,7 +659,8 @@ export class DrizzlePrivacySubjectsStore implements PrivacySubjectsStore<Databas
       const notes = retained && row.notes !== null ? redactPartyTraces(row.notes, traces, apply.anonymizedName) as string : null;
       await tx.execute(sql`
         UPDATE public.sales_contracts
-           SET terms = ${terms === null || terms === undefined ? null : JSON.stringify(terms)}::jsonb, notes = ${notes}, updated_by = ${apply.actorId}
+           SET terms = ${terms === null || terms === undefined ? null : JSON.stringify(terms)}::jsonb, notes = ${notes}, updated_by = ${apply.actorId},
+               updated_at = GREATEST(pg_catalog.now(), updated_at + interval '1 microsecond')
          WHERE ${by(scope)} AND id = ${row.id}::uuid
       `);
     }

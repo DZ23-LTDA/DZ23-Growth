@@ -5,6 +5,7 @@ import {
   Building2,
   CreditCard,
   KeyRound,
+  ListChecks,
   MessageCircle,
   PanelLeft,
   Shield,
@@ -23,6 +24,7 @@ import {
   Upload,
   SearchCheck,
 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
 import { SessionsSection } from "@/components/settings/SessionsSection";
 import { PasskeysSection } from "@/components/settings/PasskeysSection";
 import { SecurityActivitySection } from "@/components/settings/SecurityActivitySection";
@@ -34,7 +36,8 @@ import { ApiKeysSection } from "@/components/settings/ApiKeysSection";
 import { WebhooksSection } from "@/components/settings/WebhooksSection";
 import { BillingSection } from "@/components/settings/BillingSection";
 import { toast } from "sonner";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { financeSettingsKeys } from "@/features/finance-settings/keys";
 import { PageHeader } from "@/components/ds/PageHeader";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -73,6 +76,7 @@ import { useCompanyStore, type CompanyInfo } from "@/stores/companyStore";
 import { useAuthStore } from "@/stores/authStore";
 import { useTeamStore, type TeamMember, type TeamRole } from "@/stores/teamStore";
 import { usePreferencesStore } from "@/stores/preferencesStore";
+import { MissionsPanel } from "@/features/missions/MissionsPanel";
 import { ShortcutsPreference } from "@/features/new-record/ShortcutsPreference";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { useAccess } from "@/features/access/useAccess";
@@ -119,6 +123,8 @@ const DEFAULT_BUSINESS_TIMEZONE = "America/Sao_Paulo";
 
 const SECTIONS = [
   { id: "perfil", label: "Minha conta", icon: User, personal: true },
+  // R-F6-77: abre para toda pessoa da empresa; as missões que aparecem são só as que o acesso dela permite (o servidor filtra).
+  { id: "primeiros-passos", label: "Primeiros passos", icon: ListChecks, personal: true },
   { id: "empresa", label: "Dados da empresa", icon: Building2 },
   { id: "equipe", label: "Equipe", icon: Users },
   { id: "menu", label: "Menu", icon: PanelLeft },
@@ -141,7 +147,7 @@ const RELATED_SETTINGS = [
 ] as const;
 
 const SETTINGS_GROUPS = [
-  { label: "Minha conta", sections: ["perfil", "seguranca", "notificacoes", "preferencias", "pwa"] },
+  { label: "Minha conta", sections: ["perfil", "seguranca", "notificacoes", "preferencias", "pwa", "primeiros-passos"] },
   { label: "Conta e empresa", sections: ["empresa", "equipe", "menu"] },
   { label: "Atendimento e canais", sections: ["atendimento", "whatsapp"] },
   { label: "Sofia e automações", links: [
@@ -270,6 +276,7 @@ export function SettingsPage() {
               />)}
           {!blocked && <>
           {active === "perfil" && <PerfilSection />}
+          {active === "primeiros-passos" && <MissionsPanel showWhenComplete />}
           {active === "empresa" && <EmpresaSection />}
           {active === "equipe" && <EquipeSection />}
           {active === "menu" && <ModulesSettings />}
@@ -546,6 +553,7 @@ function EmpresaSection() {
   // F3-FIX-TELAS2 item 5: fuso de negócio da empresa. `loadedTimezone` é o que o servidor tem; só vai no PATCH se mudar.
   const [timezone, setTimezone] = useState(DEFAULT_BUSINESS_TIMEZONE);
   const [loadedTimezone, setLoadedTimezone] = useState<string>();
+  const queryClient = useQueryClient();
   const logoInput = useRef<HTMLInputElement>(null);
   const canUseApi = runtime.USE_REST_API && !!tenant.company.id;
   const cnpjLookup = useCnpjLookup((data) => setForm((current) => ({
@@ -661,6 +669,8 @@ function EmpresaSection() {
         ...(timezone !== (loadedTimezone ?? DEFAULT_BUSINESS_TIMEZONE) ? { businessTimezone: timezone } : {}),
       });
       setLoadedTimezone(saved.businessTimezone ?? timezone);
+      // FUSO-TELAS: o "hoje" das telas lê este fuso (`useBusinessDay`); trocou, as telas passam a usar o novo na hora.
+      void queryClient.invalidateQueries({ queryKey: financeSettingsKeys.timezone(tenant.company.id) });
       setTimezone(saved.businessTimezone ?? timezone);
       const next = mergeCompanySettings(savedCompany.name, form, saved);
       const auth = useAuthStore.getState();
@@ -1281,6 +1291,7 @@ function AtendimentoSection() {
 }
 
 function AtendimentoBackendSection() {
+  const companyZone = useCompanyZone();
   const { tenant } = useTenant();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1300,13 +1311,16 @@ function AtendimentoBackendSection() {
   }, [tenant.company.id]);
 
   const save = async () => {
+    // FUSO-3: sem fuso escolhido, o horário de atendimento vale no fuso da empresa (e é ele que fica gravado).
+    const timezone = useServiceSettingsStore.getState().timezone.trim() || companyZone;
+    if (!timezone) { toast.error("Não consegui ler o fuso horário da empresa. Escolha o fuso do atendimento ou tente de novo."); return; }
     setSaving(true);
     try {
       const service = useServiceSettingsStore.getState();
       await CompanySettingsApiClient.update(tenant.company.id, {
         inboxMode: useWhatsappStore.getState().mode,
         serviceSettings: {
-          hours: service.hours, timezone: service.timezone, autoAssign: service.autoAssign, queueOrder: service.queueOrder,
+          hours: service.hours, timezone, autoAssign: service.autoAssign, queueOrder: service.queueOrder,
           sla: service.sla, awayMessage: service.awayMessage, autoReplyOutside: service.autoReplyOutside,
           autoReplyFirstContact: service.autoReplyFirstContact, firstContactMessage: service.firstContactMessage,
           sectors: service.sectors, channels: service.channels, density: service.density,
@@ -1324,6 +1338,7 @@ function AtendimentoBackendSection() {
 }
 
 function AtendimentoLocalSection() {
+  const companyZone = useCompanyZone();
   const wa = useWhatsappStore();
   const svc = useServiceSettingsStore();
   const team = useTeamStore((s) => s.members);
@@ -1352,7 +1367,7 @@ function AtendimentoLocalSection() {
 
       <SettingsSection title="Horário de atendimento" description="Fora deste horário as regras de ausência são aplicadas.">
         <Field label="Fuso horário">
-          <Input value={svc.timezone} onChange={(e) => svc.setTimezone(e.target.value)} placeholder="America/Sao_Paulo" />
+          <Input value={svc.timezone || companyZone || ""} onChange={(e) => svc.setTimezone(e.target.value)} placeholder="Fuso da empresa" />
         </Field>
         <div className="space-y-2">
           {WEEKDAYS.map((d) => {

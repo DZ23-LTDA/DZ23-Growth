@@ -1,14 +1,15 @@
 import { Loader2 } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useBusinessDayField } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { dateBr } from "../format";
-import { todayBr } from "../transport/labels";
 import { FIELD_ERROR_CLASS, TransportProblemAlert } from "../transport/shared";
 
 import { normalizeDecimalText, readingErrorInfo, type GasReading, type GasUnit, type ReadingErrorInfo } from "./api";
@@ -46,7 +47,9 @@ export function ReadingDialog({ open, onOpenChange, unit, last }: ReadingDialogP
   const busyRef = useRef(false);
   const [previousReadOn, setPreviousReadOn] = useState(last?.readOn ?? "");
   const [previousDec, setPreviousDec] = useState(last?.currentDec ?? "");
-  const [readOn, setReadOn] = useState(todayBr());
+  // FUSO-TELAS: a data da leitura nasce no dia da EMPRESA e acompanha a virada do dia até a pessoa escolher a dela.
+  const readField = useBusinessDayField();
+  const readOn = readField.value;
   const [currentDec, setCurrentDec] = useState("");
   const [factor, setFactor] = useState("");
   const [nextReadOn, setNextReadOn] = useState("");
@@ -71,7 +74,7 @@ export function ReadingDialog({ open, onOpenChange, unit, last }: ReadingDialogP
     if (!nextReadOn) next.nextReadOn = "Informe a data prevista da próxima leitura.";
     setErrors(next);
     if (Object.keys(next).length > 0 || previous === null || current === null) return;
-    const body = { previousReadOn, previousDec: previous, readOn, currentDec: current, correctionFactorDec: correction, nextReadOn };
+    const body = { previousReadOn, previousDec: previous, readOn: readField.current(), currentDec: current, correctionFactorDec: correction, nextReadOn };
     setProblem(null);
     busyRef.current = true;
     try {
@@ -128,7 +131,8 @@ export function ReadingDialog({ open, onOpenChange, unit, last }: ReadingDialogP
                 {error("previousDec")}
               </div>
               <div className="space-y-1">
-                <Field label="Data da leitura"><Input type="date" value={readOn} onChange={(event) => setReadOn(event.target.value)} aria-invalid={invalid("readOn")} /></Field>
+                <Field label="Data da leitura"><Input type="date" value={readOn} onChange={(event) => readField.set(event.target.value)} aria-invalid={invalid("readOn")} /></Field>
+            <BusinessDayNotice day={readField.day} />
                 {error("readOn")}
               </div>
               <div className="space-y-1">

@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react";
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { MetricValue } from "@/components/ds/MetricValue";
 import { ScreenState } from "@/components/ds/ScreenState";
@@ -136,6 +137,7 @@ function ResolveItemDialog({ batchId, item, onOpenChange }: { batchId: string; i
  * total e conta antes de enviar. Quem decide de verdade é o servidor; a tela só evita o clique que já sabe que falha.
  */
 export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchApprovalProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const me = useAuthStore((state) => state.user?.id ?? null);
   const query = usePaymentBatch(batchId);
@@ -238,7 +240,7 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
 
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
           <dt className="text-muted-foreground">Pagamento em</dt>
-          <dd>{dayBr(batch.scheduledFor)}</dd>
+          <dd>{dayBr(batch.scheduledFor, companyZone)}</dd>
           <dt className="text-muted-foreground">Conta de saída</dt>
           <dd className="break-words">{account}</dd>
           {batch.description ? (<><dt className="text-muted-foreground">Descrição</dt><dd className="break-words">{batch.description}</dd></>) : null}
@@ -269,13 +271,13 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
                   <span className="shrink-0 font-semibold">{brl(item.amountCents)}</span>
                 </div>
                 <p className="break-words text-muted-foreground">
-                  {[item.partyName ? (item.description ?? `Parcela ${item.installmentNumber ?? item.line}`) : null, item.dueDate ? `vence em ${dayBr(item.dueDate)}` : null, `${METHOD_LABEL[item.method]} ${maskTarget(item.method, item.target)}`].filter(Boolean).join(" · ")}
+                  {[item.partyName ? (item.description ?? `Parcela ${item.installmentNumber ?? item.line}`) : null, item.dueDate ? `vence em ${dayBr(item.dueDate, companyZone)}` : null, `${METHOD_LABEL[item.method]} ${maskTarget(item.method, item.target)}`].filter(Boolean).join(" · ")}
                 </p>
                 {sentLike || item.status !== "pendente" ? <p><ItemStatusBadge status={item.status} /></p> : null}
                 {item.failureReason ? <p className="break-words text-muted-foreground">{item.failureReason}</p> : null}
                 {item.status === "cancelado" && item.cancelReason ? (
                   <p className="break-words text-muted-foreground">
-                    {`Cancelado por ${item.cancelledBy === me ? "você" : "outra pessoa"}${item.cancelledAt ? ` em ${dayTimeBr(item.cancelledAt)}` : ""}: ${item.cancelReason}`}
+                    {`Cancelado por ${item.cancelledBy === me ? "você" : "outra pessoa"}${item.cancelledAt ? ` em ${dayTimeBr(item.cancelledAt, companyZone)}` : ""}: ${item.cancelReason}`}
                   </p>
                 ) : null}
                 {item.status === "verificar" && canApprove ? (
@@ -296,7 +298,7 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
             <ul className="space-y-1 text-sm text-muted-foreground">
               {detail.approvals.map((row) => (
                 <li key={`${row.approverId}-${row.decidedAt}`}>
-                  {`${row.decision === "aprovado" ? "Aprovado" : "Recusado"} por ${row.approverId === me ? "você" : (row.approverName ?? "outra pessoa")} em ${dayTimeBr(row.decidedAt)}${row.reason ? `: ${row.reason}` : ""}`}
+                  {`${row.decision === "aprovado" ? "Aprovado" : "Recusado"} por ${row.approverId === me ? "você" : (row.approverName ?? "outra pessoa")} em ${dayTimeBr(row.decidedAt, companyZone)}${row.reason ? `: ${row.reason}` : ""}`}
                 </li>
               ))}
             </ul>
@@ -322,7 +324,7 @@ export function BatchApproval({ batchId, accountName, onClose, onEdit }: BatchAp
           error={dialogProblem}
           description={
             <>
-              <span className="block">{`Total ${total}, ${batch.itemsCount === 1 ? "1 item" : `${batch.itemsCount} itens`}, pagamento em ${dayBr(batch.scheduledFor)} pela conta ${account}.`}</span>
+              <span className="block">{`Total ${total}, ${batch.itemsCount === 1 ? "1 item" : `${batch.itemsCount} itens`}, pagamento em ${dayBr(batch.scheduledFor, companyZone)} pela conta ${account}.`}</span>
               <span className="block">Você aprova esta versão do lote. Se alguém mudar os itens depois, a aprovação some e o lote pede de novo.</span>
             </>
           }

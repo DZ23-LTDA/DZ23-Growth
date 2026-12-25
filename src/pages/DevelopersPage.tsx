@@ -1,5 +1,7 @@
 import { AlertCircle } from "lucide-react";
 import { useSearchParams } from "react-router";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePageTitle } from "@/hooks/usePageTitle";
@@ -33,6 +35,7 @@ function normalizeTab(value: string | null): DeveloperTab {
 }
 
 export function DevelopersPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("API & Desenvolvedores");
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = normalizeTab(searchParams.get("tab"));
@@ -83,7 +86,7 @@ export function DevelopersPage() {
         <Stat title="Webhooks ativos" value={(webhooks.data ?? []).filter((w) => w.active).length} />
         <Stat title="Requisicoes hoje" value={reqsToday} />
         <Stat title="Erros 24h" value={errors24} />
-        <Stat title="Ultimo evento" value={lastEvent ? new Date(lastEvent.createdAt).toLocaleTimeString() : "-"} />
+        <Stat title="Ultimo evento" value={lastEvent ? formatInstant(lastEvent.createdAt, companyZone, "hora-segundos") : "-"} />
       </div>
 
       <Tabs value={activeTab} onValueChange={handleTabChange}>

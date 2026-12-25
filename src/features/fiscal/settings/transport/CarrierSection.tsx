@@ -1,6 +1,7 @@
 import { Loader2 } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,6 +48,7 @@ function EmitterRntrcStatus({ settings, onRetry, retrying }: { settings: Carrier
  * de quem presta o serviço de transporte (emitente prestador) precisa dele — o MDF-e de carga própria sai sem RNTRC.
  */
 export function CarrierSection({ establishment }: { establishment: SectionEstablishment }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canEdit = can("fiscal_setup", "edit");
   const query = useCarrierSettings(establishment.id);
@@ -90,7 +92,7 @@ export function CarrierSection({ establishment }: { establishment: SectionEstabl
           {query.data.rntrc ? (
             <p>
               RNTRC cadastrado: <span className="font-medium tabular-nums">{query.data.rntrc}</span>
-              {query.data.updatedAt ? ` (alterado em ${dateTimeBr(query.data.updatedAt)}${query.data.updatedByName ? ` por ${query.data.updatedByName}` : ""})` : ""}.
+              {query.data.updatedAt ? ` (alterado em ${dateTimeBr(query.data.updatedAt, companyZone)}${query.data.updatedByName ? ` por ${query.data.updatedByName}` : ""})` : ""}.
             </p>
           ) : (
             <p>{`Nenhum RNTRC cadastrado para ${establishment.name}.`}</p>

@@ -80,7 +80,7 @@ const SALES: SalesDocument[] = [
 ];
 
 const POS_SALES: PosReportSaleRow[] = [{
-  id: 'a0000000-0000-4000-8000-0000000000f1', createdAt: '2026-12-06T15:00:00.000Z', status: 'concluida', ownerId: 'u-bruno', operator: 'Bruno SINTETICO',
+  id: 'a0000000-0000-4000-8000-0000000000f1', createdAt: '2026-12-06T15:00:00.000Z', businessDate: '2026-12-06', status: 'concluida', ownerId: 'u-bruno', operator: 'Bruno SINTETICO',
   vendor: null, clientId: null, terminalId: null, terminalName: 'Caixa SINTETICO', shiftId: 'a0000000-0000-4000-8000-0000000000aa', totalCents: 12000, discountCents: 0, changeCents: 0,
 }];
 const POS_ITEMS: PosReportItemRow[] = [{ saleId: POS_SALES[0]!.id, productId: P1, name: 'Parafuso SINTETICO', qtyMilli: 1000, unitPriceCents: 12000, discountCents: 0 }];
@@ -128,6 +128,7 @@ function memoryReaders(options: { sales?: SalesDocument[]; posSales?: PosReportS
     },
     posReader: () => posReader,
     companyUnitIds: async () => options.units ?? [],
+    posMirrorShiftCents: async () => 0,
   };
   return { reader, calls, salesReaders, posReader };
 }
@@ -160,8 +161,8 @@ describe('F6-C5: vendas consolidadas por canal — contagem única da venda do P
   it('por canal: Vendas 50000 (1 venda) e PDV 12000 (1 venda)', async () => {
     const result = await execute({ agruparPor: 'canal' });
     expect(result.rows).toEqual([
-      { chave: 'vendas', rotulo: 'Vendas', canal: 'vendas', vendas: 1, faturamentoCents: 50000 },
-      { chave: 'pdv', rotulo: 'PDV (caixa)', canal: 'pdv', vendas: 1, faturamentoCents: 12000 },
+      { chave: 'vendas', rotulo: 'Vendas', canal: 'vendas', vendas: 1, faturamentoCents: 50000, devolucoesCents: 0, faturamentoLiquidoCents: 50000 },
+      { chave: 'pdv', rotulo: 'PDV (caixa)', canal: 'pdv', vendas: 1, faturamentoCents: 12000, devolucoesCents: 0, faturamentoLiquidoCents: 12000 },
     ]);
     expect(result.totals).toMatchObject({ faturamentoVendasCents: 50000, vendasVendas: 1, faturamentoPdvCents: 12000, vendasPdv: 1 });
   });
@@ -180,8 +181,8 @@ describe('F6-C5: vendas consolidadas por canal — contagem única da venda do P
     const result = await execute();
     expect(result.totals.faturamentoCents).toBe(f2.totals.netCents);
     expect(result.reconciliation).toEqual([
-      expect.objectContaining({ reportCents: 62000, sourceCents: 62000, differenceCents: 0, label: expect.stringContaining('relatório de vendas (F2') }),
-      expect.objectContaining({ reportCents: 12000, sourceCents: 12000, differenceCents: 0, label: expect.stringContaining('relatório do caixa (F5-R1)') }),
+      expect.objectContaining({ reportCents: 62000, sourceCents: 62000, differenceCents: 0, label: expect.stringContaining('relatório de vendas (com') }),
+      expect.objectContaining({ reportCents: 12000, sourceCents: 12000, differenceCents: 0, label: expect.stringContaining('relatório do caixa') }),
       expect.objectContaining({ reportCents: 50000, sourceCents: 50000, differenceCents: 0, label: expect.stringContaining('menos as vendas do PDV espelhadas') }),
     ]);
   });
@@ -199,7 +200,7 @@ describe('F6-C5: vendas consolidadas por canal — contagem única da venda do P
   it('espelho do PDV sem a venda no caixa (pendência de sincronização ao contrário) aparece como diferença na conferência, nunca escondida', async () => {
     const result = await execute({}, {}, { posSales: [] });
     expect(result.totals.faturamentoCents).toBe(50000);
-    const consolidated = result.reconciliation.find((line) => line.label.includes('relatório de vendas (F2'));
+    const consolidated = result.reconciliation.find((line) => line.label.includes('relatório de vendas (com'));
     expect(consolidated).toMatchObject({ reportCents: 50000, sourceCents: 62000, differenceCents: -12000 });
   });
 
@@ -239,25 +240,25 @@ describe('F6-C5: vendas consolidadas por canal — contagem única da venda do P
   it('por dia: 05/12 Vendas 50000 e 06/12 PDV 12000 (a venda espelhada não duplica o dia)', async () => {
     const result = await execute({ agruparPor: 'dia' });
     expect(result.rows).toEqual([
-      { chave: '2026-12-05', rotulo: '05/12/2026', canal: 'vendas', vendas: 1, faturamentoCents: 50000 },
-      { chave: '2026-12-06', rotulo: '06/12/2026', canal: 'pdv', vendas: 1, faturamentoCents: 12000 },
+      { chave: '2026-12-05', rotulo: '05/12/2026', canal: 'vendas', vendas: 1, faturamentoCents: 50000, devolucoesCents: 0, faturamentoLiquidoCents: 50000 },
+      { chave: '2026-12-06', rotulo: '06/12/2026', canal: 'pdv', vendas: 1, faturamentoCents: 12000, devolucoesCents: 0, faturamentoLiquidoCents: 12000 },
     ]);
   });
 
   it('por item: cada canal com a sua linha; Σ linhas = faturamento sem frete', async () => {
     const result = await execute({ agruparPor: 'item' });
     expect(result.rows).toEqual([
-      { chave: `vendas:${P1}`, rotulo: 'Parafuso SINTETICO', canal: 'vendas', vendas: 1, faturamentoCents: 30000 },
-      { chave: `vendas:${P2}`, rotulo: 'Porca SINTETICO', canal: 'vendas', vendas: 1, faturamentoCents: 20000 },
-      { chave: `pdv:${P1}`, rotulo: 'Parafuso SINTETICO', canal: 'pdv', vendas: 1, faturamentoCents: 12000 },
+      { chave: `vendas:${P1}`, rotulo: 'Parafuso SINTETICO', canal: 'vendas', vendas: 1, faturamentoCents: 30000, devolucoesCents: null, faturamentoLiquidoCents: null },
+      { chave: `vendas:${P2}`, rotulo: 'Porca SINTETICO', canal: 'vendas', vendas: 1, faturamentoCents: 20000, devolucoesCents: null, faturamentoLiquidoCents: null },
+      { chave: `pdv:${P1}`, rotulo: 'Parafuso SINTETICO', canal: 'pdv', vendas: 1, faturamentoCents: 12000, devolucoesCents: null, faturamentoLiquidoCents: null },
     ]);
   });
 
   it('por vendedor: Ana (cadastro de vendedores) no canal Vendas; Bruno (quem abriu o turno) no canal PDV', async () => {
     const result = await execute({ agruparPor: 'vendedor' });
     expect(result.rows).toEqual([
-      { chave: `vendas:${SP_ANA}`, rotulo: 'Ana SINTETICO', canal: 'vendas', vendas: 1, faturamentoCents: 50000 },
-      { chave: 'pdv:u-bruno', rotulo: 'Bruno SINTETICO', canal: 'pdv', vendas: 1, faturamentoCents: 12000 },
+      { chave: `vendas:${SP_ANA}`, rotulo: 'Ana SINTETICO', canal: 'vendas', vendas: 1, faturamentoCents: 50000, devolucoesCents: 0, faturamentoLiquidoCents: 50000 },
+      { chave: 'pdv:u-bruno', rotulo: 'Bruno SINTETICO', canal: 'pdv', vendas: 1, faturamentoCents: 12000, devolucoesCents: 0, faturamentoLiquidoCents: 12000 },
     ]);
   });
 
@@ -281,9 +282,10 @@ describe('F6-C5: vendas consolidadas por canal — contagem única da venda do P
 
   it('envelope: métricas do catálogo com base emissão, colunas tipadas e o catálogo inteiro válido', async () => {
     const result = await execute();
-    expect(result.metrics).toEqual(['faturamento', 'vendas_quantidade', 'ticket_medio']);
-    expect(result.metricBases).toEqual({ faturamento: 'emissao', vendas_quantidade: 'emissao', ticket_medio: 'emissao' });
-    expect(result.columns.map((column) => [column.key, column.kind])).toEqual([['rotulo', 'texto'], ['canal', 'texto'], ['vendas', 'inteiro'], ['faturamentoCents', 'centavos']]);
+    expect(result.metrics).toEqual(['faturamento', 'devolucoes_vendas', 'faturamento_liquido_devolucoes', 'vendas_quantidade', 'ticket_medio']);
+    expect(result.metricBases).toEqual({ faturamento: 'emissao', devolucoes_vendas: 'emissao', faturamento_liquido_devolucoes: 'emissao', vendas_quantidade: 'emissao', ticket_medio: 'emissao' });
+    expect(result.columns.map((column) => [column.key, column.kind])).toEqual([['rotulo', 'texto'], ['canal', 'texto'], ['vendas', 'inteiro'], ['faturamentoCents', 'centavos'],
+      ['devolucoesCents', 'centavos'], ['faturamentoLiquidoCents', 'centavos']]);
     expect(validateCatalog([...METRIC_CATALOG.filter((metric) => !SALES_METRICS.some((own) => own.key === metric.key)), ...SALES_METRICS])).toEqual([]);
     expect(() => assertLibrary([salesReport as unknown as AnyLibraryReport])).not.toThrow();
   });

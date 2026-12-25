@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { buildSofiaSuggestions } from "@/ai/sofia/suggestions";
 import { useEffectiveModuleActiveMap } from "@/features/modules/workspaceModulesApi";
 import { useCreateTask, useFinance, useKnowledgeBase, useTasks } from "@/services/hooks";
+import { RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { usePartyClients } from "@/features/parties/lookups";
 import { useOpportunityOptions } from "@/features/crm/lookups";
@@ -27,10 +28,15 @@ export function SofiaSuggestionsPanel({ thread, dealId, onUseReply }: Props) {
   const { can } = useAccess();
   const { data: clients = [] } = usePartyClients("customer", { enabled: can("customers", "view") });
   const { data: deals = [] } = useOpportunityOptions({ enabled: can("sales", "view") });
-  const { data: tasksData = [] } = useTasks();
-  const { data: invoicesData = [] } = useFinance();
-  const { data: articlesData = [] } = useKnowledgeBase();
+  const { data: tasksData = [] } = useTasks({ enabled: can("tasks") });
+  const { data: invoicesData = [] } = useFinance({ enabled: can("finance_receivables") });
+  const { data: articlesData = [] } = useKnowledgeBase({ enabled: can("sofia") });
   const createTask = useCreateTask();
+  // FIX-J2: o que o perfil não vê não é pedido, e a sugestão diz com o que não contou.
+  const missing = [
+    can("customers") ? "" : "os clientes", can("sales") ? "" : "as oportunidades", can("tasks") ? "" : "as tarefas",
+    can("finance_receivables") ? "" : "as contas a receber", can("sofia") ? "" : "a Base de Conhecimento",
+  ].filter(Boolean);
   const aiActive = useEffectiveModuleActiveMap()["sofia-ai"] === true;
   const latestCustomerText = [...(thread?.messages ?? [])].reverse().find((message) => message.author === "customer")?.body;
   const intelligence = useQuery({
@@ -73,6 +79,8 @@ export function SofiaSuggestionsPanel({ thread, dealId, onUseReply }: Props) {
           {s.origin}
         </Badge>
       </div>
+
+      {missing.length > 0 && <RestrictedNote what={`você não vê ${missing.join(", ")}, então as sugestões não contam com isso`} />}
 
       {intelligence.isLoading && <p className="text-xs text-muted-foreground">Analisando a conversa no escopo desta empresa…</p>}
       {intelligence.data && (
@@ -132,7 +140,7 @@ export function SofiaSuggestionsPanel({ thread, dealId, onUseReply }: Props) {
       <section className="space-y-1">
         <p className="text-[11px] font-medium text-muted-foreground">Tarefa recomendada</p>
         <p className="text-xs">{s.recommendedTask.title}</p>
-        <Button
+        {can("tasks", "create") && <Button
           size="sm"
           variant="outline"
           className="h-7 w-full text-xs"
@@ -152,7 +160,7 @@ export function SofiaSuggestionsPanel({ thread, dealId, onUseReply }: Props) {
           }}
         >
           <ListChecks className="mr-1 h-3 w-3" /> Criar tarefa
-        </Button>
+        </Button>}
       </section>
     </div>
   );

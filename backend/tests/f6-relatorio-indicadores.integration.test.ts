@@ -38,7 +38,8 @@ import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
  *   - a receber, com vencimento no período: R1 30000 (pago), C1 15000 (vencido em aberto), D1 55000 (vence 21/12, ainda não
  *     vencido) = 100000; título cancelado G 7777 fora; baixas a receber do período: R1 30000 em 10 dias e R2 70000 em 40
  *     dias (R2 vence em 30/11, fora do vencimento do período); baixa estornada E 5000 fora; adiantamento F 8000 fora da média;
- *   - a pagar: P1 20000 em 15 dias e P2 20000 em 45 dias;
+ *     baixas SEM dinheiro (R-F6-84 b), fora da média: devolução de 50000 em 29 dias e retenção de 10000 no dia da emissão;
+ *   - a pagar: P1 20000 em 15 dias e P2 20000 em 45 dias; devolução de compra de 40000 no dia da emissão, fora da média;
  *   - contrato mensal ativo de R$ 300,00 → 30000.
  *   Esperado: ticket 31000, margem 9468 bp, inadimplência 1500 bp, PMR 31, PMP 30.
  *   Empresa B (mesmo inquilino): um título a receber vencido de 5000 e nada mais — nunca aparece na A.
@@ -153,14 +154,14 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
     return installmentId;
   }
 
-  async function settle(scope: EstoqueScope, installmentId: string, paidOn: string, cents: number, reversalOf?: string): Promise<string> {
+  async function settle(scope: EstoqueScope, installmentId: string, paidOn: string, cents: number, reversalOf?: string, noCash?: 'devolucao' | 'retencao'): Promise<string> {
     const id = randomUUID();
     await adminCompanyScope(admin, scope);
     await admin.query(`INSERT INTO public.fin_settlements (id, tenant_id, company_id, installment_id, kind, reversal_of, paid_on, bank_account_id, principal_cents, total_cents,
         method, source, reason, created_by)
-      VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8, $9, $9, 'pix', 'manual', $10, 'teste:f6c6')`,
-    [id, scope.tenantId, scope.companyId, installmentId, reversalOf ? 'estorno' : 'baixa', reversalOf ?? null, paidOn, scope === A ? ids.bankA : ids.bankB, cents,
-      reversalOf ? 'Estorno SINTETICO F6-C6' : null]);
+      VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8, $9, $9, $11, $12, $10, 'teste:f6c6')`,
+    [id, scope.tenantId, scope.companyId, installmentId, reversalOf ? 'estorno' : 'baixa', reversalOf ?? null, paidOn, noCash ? null : scope === A ? ids.bankA : ids.bankB, cents,
+      reversalOf ? 'Estorno SINTETICO F6-C6' : null, noCash ? 'outro' : 'pix', noCash ?? 'manual']);
     return id;
   }
 
@@ -254,6 +255,12 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
     const p2 = await title(A, { direction: 'pagar', competence: '2026-10-31', due: '2026-12-15', cents: 20000 });
     await settle(A, p2, '2026-12-15', 20000); // 45 dias
 
+    // Baixas sem dinheiro (devolução e retenção), com vencimento fora do período para não mexer na inadimplência. Se entrassem,
+    // o PMR seria (3.100.000 + 50000 × 29) ÷ 160.000 = 28 e o PMP 1.200.000 ÷ 80.000 = 15.
+    await settle(A, await title(A, { direction: 'receber', competence: '2026-11-21', due: '2027-01-10', cents: 50000 }), '2026-12-20', 50000, undefined, 'devolucao');
+    await settle(A, await title(A, { direction: 'receber', competence: '2026-12-01', due: '2027-01-10', cents: 10000 }), '2026-12-01', 10000, undefined, 'retencao');
+    await settle(A, await title(A, { direction: 'pagar', competence: '2026-12-10', due: '2027-01-10', cents: 40000 }), '2026-12-10', 40000, undefined, 'devolucao');
+
     // Empresa B: um título vencido em aberto.
     await title(B, { direction: 'receber', competence: '2026-11-01', due: '2026-12-05', cents: 5000 });
 
@@ -300,7 +307,7 @@ describeWithDatabase('F6-C6: indicadores no PostgreSQL', () => {
     const result = await run(A);
     expect(result.totals.ticket_medio).toBe(sales.totals.ticketMedioCents);
     expect(result.reconciliation.map((line) => [line.reportCents, line.sourceCents, line.differenceCents])).toEqual([
-      [62000, 62000, 0], [3300, 3300, 0], [108000, 108000, 0], [40000, 40000, 0],
+      [0, 0, 0], [108000, 108000, 0], [40000, 40000, 0],
     ]);
     expect(result.limitations.join(' ')).toMatch(/1 baixa\(s\) a receber paga\(s\) antes da emissão/u);
   });

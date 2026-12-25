@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { CARD_BALANCE_NOTE, CARD_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { assertSafeCents, sumCents } from '../../../../shared/src/money.js';
 import { decideAccess } from '../../access-control/access-policy.js';
 import { CashFlowService, MAX_CASH_FLOW_ACCOUNTS, PostgresCashFlowRepository } from '../../finance/cash-flow/index.js';
@@ -78,6 +79,8 @@ const METRIC_KEYS = ['fluxo_entradas_realizadas', 'fluxo_saidas_realizadas', 'fl
 const LIMITATIONS: readonly string[] = Object.freeze([
   'Mesmos números do fluxo de caixa do Financeiro: a biblioteca chama o mesmo serviço, com o mesmo perfil.',
   'Realizado = linhas de caixa do razão financeiro; previsto = parcelas em aberto pelo vencimento ajustado ao próximo dia útil.',
+  CARD_NOTE,
+  `No saldo final realizado: ${CARD_BALANCE_NOTE}`,
   'Parcela vencida antes de hoje não entra no previsto (aparece como vencida na tela do fluxo de caixa do Financeiro).',
   'Transferência entre contas do relatório se anula; com uma conta filtrada, aparece como entrada ou saída.',
   'Sem unidade de negócio: o financeiro soma a empresa inteira ou as contas, os centros de custo e os títulos que o seu perfil vê.',
@@ -167,7 +170,7 @@ export function createCashFlowReport<Tx>(source: CashFlowReadSource<Tx>): Librar
           reportCents: net,
           sourceCents: report.ledgerCheck.ledgerCashCents,
           differenceCents: assertSafeCents(net - report.ledgerCheck.ledgerCashCents),
-          source: 'Razão financeiro (fin_ledger_entries), linhas de caixa visíveis nas contas do relatório, no período',
+          source: 'Razão financeiro, linhas de caixa visíveis nas contas do relatório, no período',
         }],
         metrics: [...METRIC_KEYS],
         partial: report.partial,

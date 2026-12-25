@@ -160,7 +160,7 @@ describe('F6-C2: relatório de CMV', () => {
     const result = await execute(scenarioReader());
     expect(result.reconciliation).toHaveLength(1);
     expect(result.reconciliation[0]).toMatchObject({ reportCents: 3300, sourceCents: 3300, differenceCents: 0 });
-    expect(result.reconciliation[0]!.source).toMatch(/accounting_events/u);
+    expect(result.reconciliation[0]!.source).toMatch(/Lançamentos contábeis do estoque/u);
   });
 
   it('diferença na conferência aparece (nunca escondida)', async () => {
@@ -271,7 +271,7 @@ describe('F6-C2: métricas de CMV no catálogo', () => {
     }
     // A fórmula e a limitação do plano estão escritas.
     expect(cmv.formula).toMatch(/Σ valor das saídas por venda, PDV e OS − Σ valor dos estornos/u);
-    expect(cmv.limitations.join(' ')).toMatch(/classificação contábil do CMV é da F8/u);
+    expect(cmv.limitations.join(' ')).toMatch(/não a classificação contábil do CMV/u);
   });
 });
 

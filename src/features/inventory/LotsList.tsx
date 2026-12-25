@@ -1,14 +1,16 @@
 import { useState } from "react";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { DataTable, type DataTableColumn } from "@/components/ds/DataTable";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useAccess } from "@/features/access/useAccess";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 
 import type { LotRow } from "./api";
-import { LOT_URGENCY_LABELS, addDays, blindQty, formatDay, lotUrgency, todayInSaoPaulo, type LotUrgency } from "./format";
+import { LOT_URGENCY_LABELS, addDays, blindQty, formatDay, lotUrgency, type LotUrgency } from "./format";
 import { HoldDialog, type HoldInitial } from "./HoldDialog";
 import { useLocations, useLots, useProductUnits } from "./hooks";
 import { NativeSelect, Pager, ProductPicker, QueryProblem, type ProductChoice } from "./parts";
@@ -40,7 +42,9 @@ const URGENCY_CLASS: Readonly<Record<LotUrgency, string>> = {
 export function LotsList({ today }: { today?: string }) {
   const { can } = useAccess();
   const canBlock = can("inventory", "edit");
-  const todayDate = today ?? todayInSaoPaulo();
+  // FUSO-TELAS: o "hoje" das faixas de validade é o da empresa; sem fuso lido não há faixa de dias (só o "Vencido" que o servidor diz).
+  const day = useBusinessDay();
+  const todayDate = today ?? day.today;
   const [product, setProduct] = useState<ProductChoice | null>(null);
   const [locationId, setLocationId] = useState("");
   const [window, setWindow] = useState<Window>("");
@@ -69,11 +73,11 @@ export function LotsList({ today }: { today?: string }) {
     {
       id: "validade", header: "Validade",
       cell: (row) => {
-        const urgency = lotUrgency(row.expiresOn, row.expired, todayDate);
+        const urgency = todayDate === "" ? (row.expired ? "vencido" : null) : lotUrgency(row.expiresOn, row.expired, todayDate);
         return (
           <span className="flex flex-wrap items-center gap-2">
             <span>{formatDay(row.expiresOn)}</span>
-            <Badge data-urgency={urgency} variant={urgency === "vencido" ? "destructive" : "outline"} className={URGENCY_CLASS[urgency]}>{LOT_URGENCY_LABELS[urgency]}</Badge>
+            {urgency ? <Badge data-urgency={urgency} variant={urgency === "vencido" ? "destructive" : "outline"} className={URGENCY_CLASS[urgency]}>{LOT_URGENCY_LABELS[urgency]}</Badge> : null}
           </span>
         );
       },
@@ -101,7 +105,7 @@ export function LotsList({ today }: { today?: string }) {
           </NativeSelect>
         </Field>
         <Field label="Vencimento" className="w-full sm:w-56">
-          <NativeSelect value={window} onChange={(event) => { setWindow(event.target.value as Window); setPage(1); }}>
+          <NativeSelect value={window} disabled={todayDate === ""} onChange={(event) => { setWindow(event.target.value as Window); setPage(1); }}>
             <option value="">Todos</option>
             <option value="vencidos">Já vencidos</option>
             <option value="7">Vencem em até 7 dias</option>
@@ -109,6 +113,7 @@ export function LotsList({ today }: { today?: string }) {
           </NativeSelect>
         </Field>
       </div>
+      {today === undefined ? <BusinessDayNotice day={day} /> : null}
       <DataTable
         label="Lotes"
         columns={columns}

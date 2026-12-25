@@ -73,7 +73,7 @@ describe('DashboardInsightService grounding', () => {
 
     expect(insight.status).toBe('available');
     // 7 came from the metric, not from anything the model wrote.
-    expect(insight.highlights[0]).toBe('7 contatos criados — mais gente para atender');
+    expect(insight.highlights[0]).toBe('7 novos clientes — mais gente para atender');
   });
 
   it('agrees in number with the value it renders', async () => {

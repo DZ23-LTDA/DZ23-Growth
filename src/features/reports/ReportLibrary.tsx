@@ -31,16 +31,24 @@ const DESCRIPTIONS: Readonly<Record<string, string>> = {
   movimentacoes_estoque: "Entradas, saídas e ajustes de estoque no período, com a quantidade de cada movimento.",
   cmv: "Custo das mercadorias vendidas por produto, origem ou mês.",
   contratos: "Contratos recorrentes: receita prevista e situação.",
+  resumo_operacional: "Todos os números da Visão geral numa tabela só.",
+  contas_do_periodo: "Contas a receber e a pagar do período, uma a uma, com a situação e o vencimento.",
+  oportunidades: "Todas as oportunidades dos funis, com contato, valor e etapa.",
+  tarefas: "Todas as tarefas, com responsável, prioridade, situação e prazo.",
+  catalogo_itens: "Todos os produtos e serviços do catálogo, com preço e situação.",
+  atendimentos: "Todas as conversas do atendimento, com prioridade, situação e responsável.",
+  vendas_do_caixa: "Cada venda do caixa, com a quantidade de itens, o total e o vendedor.",
 };
 
 interface Domain { id: string; title: string; keys: readonly string[] }
 const DOMAINS: readonly Domain[] = [
-  { id: "financeiro", title: "Financeiro", keys: ["dre_gerencial", "fluxo_caixa"] },
-  { id: "vendas", title: "Vendas", keys: ["vendas", "indicadores"] },
+  { id: "financeiro", title: "Financeiro", keys: ["dre_gerencial", "fluxo_caixa", "contas_do_periodo"] },
+  { id: "vendas", title: "Vendas", keys: ["vendas", "vendas_do_caixa", "oportunidades", "indicadores"] },
   { id: "compras", title: "Compras", keys: ["compras"] },
   { id: "estoque", title: "Estoque", keys: ["estoque", "movimentacoes_estoque"] },
   { id: "cmv", title: "CMV", keys: ["cmv"] },
   { id: "contratos", title: "Contratos", keys: ["contratos"] },
+  { id: "dia-a-dia", title: "Dia a dia", keys: ["resumo_operacional", "tarefas", "catalogo_itens", "atendimentos"] },
 ];
 
 function ReportCard({ item, href, onOpen }: { item: ReportLibraryItem; href?: string; onOpen: (key: string) => void }) {

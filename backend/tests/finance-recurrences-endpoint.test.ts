@@ -186,6 +186,21 @@ describe('F3-B8: /api/finance/recurrences', { timeout: 60_000 }, () => {
       'finance.recurrence.update', 'finance.recurrence.end']);
   });
 
+  it('FIX-REV-E: trocar o valor sem versão → 400; com a versão velha → 409 com o que vale agora no corpo da resposta', async () => {
+    const { send } = await buildFixture();
+    const created = data(await send('financeiro-1', 'POST', '/api/finance/recurrences', rentBody())).recurrence;
+    const url = `/api/finance/recurrences/${created.id}`;
+    const template = (amountCents: number) => ({ allocations: [{ categoryId: defaultCategoryId(SCOPE, 'aluguel'), amountCents }] });
+    const missing = await send('financeiro-1', 'PATCH', url, { template: template(1) });
+    expect([missing.statusCode, errorCode(missing.body)]).toEqual([400, 'RECURRENCE_VERSION_REQUIRED']);
+    const raised = await send('financeiro-1', 'PATCH', url, { template: template(260_000), version: created.version });
+    expect(raised.statusCode, raised.body).toBe(200);
+    const stale = await send('financeiro-1', 'PATCH', url, { template: template(250_000), version: created.version });
+    expect([stale.statusCode, errorCode(stale.body)]).toEqual([409, 'RECURRENCE_CHANGED']);
+    expect(JSON.parse(stale.body).error.details).toMatchObject({ current: { version: data(raised).recurrence.version, amountCents: 260_000 } });
+    expect(data(await send('financeiro-1', 'GET', url)).recurrence.totalCents).toBe(260_000);
+  });
+
   it('id de outra empresa ou inexistente → 404; id malformado → 400', async () => {
     const { send, worker } = await buildFixture();
     const foreign = await worker.create({ scope: OTHER, actorId: 'dono-1', access: preset('dono-1'), audit: async () => undefined }, {

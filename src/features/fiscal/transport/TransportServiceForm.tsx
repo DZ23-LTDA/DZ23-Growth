@@ -12,6 +12,10 @@ import { parseMoneyCents, parseQuantity } from "@/features/sales/sales-form.sche
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { normalizeFiscalCode } from "../../../../backend/shared/src/fiscal-codes";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay, useSeedDays } from "@/hooks/useBusinessDay";
+
+import { dayForSave } from "../day";
 import { useFiscalEstablishments } from "../hooks";
 
 import {
@@ -26,9 +30,9 @@ import {
 } from "./api";
 import { useAuthorizedNfe, usePartyOptions, useSaveTransportService } from "./hooks";
 import {
-  CARGO_MEASURE, CARGO_UNIT_KG, KIND_LABEL, OS_SERVICE_LABEL, SERVICE_TYPE_LABEL, TAKER_LABEL, UFS, centsToInput, ibgeOf, invalidKeys, parseKeys, todayBr,
+  CARGO_MEASURE, CARGO_UNIT_KG, KIND_LABEL, OS_SERVICE_LABEL, SERVICE_TYPE_LABEL, TAKER_LABEL, UFS, centsToInput, ibgeOf, invalidKeys, parseKeys,
 } from "./labels";
-import { TransportProblemAlert } from "./shared";
+import { PersonField, TransportProblemAlert } from "./shared";
 
 export interface TransportServiceFormProps {
   open: boolean;
@@ -67,12 +71,12 @@ interface Values {
 
 const partyOf = (service: TransportService, role: TransportPartyRole): string => service.parties.find((party) => party.role === role)?.partyId ?? "";
 
-function initialValues(service: TransportService | null | undefined, kind: TransportServiceKind): Values {
+function initialValues(service: TransportService | null | undefined, kind: TransportServiceKind, today: string): Values {
   if (!service) {
     return {
       establishmentId: "", kind, cfop: "", operationNature: "Prestação de serviço de transporte", serviceType: "normal", osService: "transporte_pessoas", serviceDescription: "",
       startUf: "", startCity: "", endUf: "", endCity: "", taker: "remetente", parties: {}, serviceValue: "", receivable: "", components: [], product: "", cargoValue: "", weight: "",
-      keys: "", deliveries: [{ recipientPartyId: "", value: "", keys: "" }], factDate: todayBr(),
+      keys: "", deliveries: [{ recipientPartyId: "", value: "", keys: "" }], factDate: today,
     ...(kind === "pessoas_valores" ? { taker: "outro" as const } : {}),
     };
   }
@@ -98,7 +102,7 @@ function initialValues(service: TransportService | null | undefined, kind: Trans
  * aparecem na prévia da emissão. A chave de idempotência é a mesma para o mesmo conteúdo (rede que caiu, clique duplo).
  */
 export function TransportServiceForm({ open, onOpenChange, service, defaultKind }: TransportServiceFormProps) {
-  const [values, setValues] = useState<Values>(() => initialValues(service, service?.kind ?? defaultKind));
+  const [values, setValues] = useState<Values>(() => initialValues(service, service?.kind ?? defaultKind, ""));
   const [errors, setErrors] = useState<Errors>({});
   const [problem, setProblem] = useState<TransportErrorInfo | null>(null);
   const [keeper] = useState(() => createIdempotencyKeeper("prestacao-transporte"));
@@ -112,7 +116,10 @@ export function TransportServiceForm({ open, onOpenChange, service, defaultKind 
 
   const active = (establishments.data ?? []).filter((item) => item.active);
   const establishmentId = values.establishmentId || (active.length === 1 ? active[0]!.id : "");
-  const partyOptions = parties.data ?? [];
+  // FUSO-3: a data do fato nasce no dia do ESTABELECIMENTO escolhido e acompanha a troca dele e a virada do dia até a pessoa mudá-la
+  // (nunca em edição). Com mais de um estabelecimento e nenhum escolhido, ainda não há dia a sugerir.
+  const day = useBusinessDay({ timeZone: active.find((item) => item.id === establishmentId)?.timeZone });
+  useSeedDays(day, setValues, ["factDate"], { enabled: !service });
   const isOs = values.kind === "pessoas_valores";
   const isSimplified = values.kind === "carga_simplificado";
 
@@ -194,7 +201,7 @@ export function TransportServiceForm({ open, onOpenChange, service, defaultKind 
       cargo: isOs || quantity === null ? null : { valueCents: cargoValue ?? 0, predominantProduct: values.product.trim(), quantities: [{ unit: CARGO_UNIT_KG, type: CARGO_MEASURE, quantityDec: quantity }] },
       transportedKeys,
       ...(isSimplified ? { deliveries } : {}),
-      factDate: values.factDate,
+      factDate: service ? values.factDate : dayForSave(values.factDate, day),
     };
 
     busyRef.current = true;
@@ -218,12 +225,7 @@ export function TransportServiceForm({ open, onOpenChange, service, defaultKind 
 
   const partySelect = (role: TransportPartyRole, label: string, errorKey: string) => (
     <div className="space-y-1">
-      <Field label={label}>
-        <NativeSelect value={values.parties[role] ?? ""} onChange={(event) => patch({ parties: { ...values.parties, [role]: event.target.value } })} aria-invalid={errors[errorKey] ? true : undefined}>
-          <option value="">Escolha a pessoa</option>
-          {partyOptions.map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-        </NativeSelect>
-      </Field>
+      <PersonField label={label} value={values.parties[role] ?? ""} onChange={(id) => patch({ parties: { ...values.parties, [role]: id } })} people={parties.data} invalid={Boolean(errors[errorKey])} />
       <FieldError id={`erro-${errorKey}`} message={errors[errorKey]} />
     </div>
   );
@@ -388,12 +390,8 @@ export function TransportServiceForm({ open, onOpenChange, service, defaultKind 
               {values.deliveries.map((delivery, index) => (
                 <div key={index} className="space-y-2 rounded-md border border-border p-3">
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label={`Destinatário da entrega ${index + 1}`}>
-                      <NativeSelect value={delivery.recipientPartyId} onChange={(event) => patch({ deliveries: values.deliveries.map((item, at) => (at === index ? { ...item, recipientPartyId: event.target.value } : item)) })}>
-                        <option value="">Escolha a pessoa</option>
-                        {partyOptions.map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-                      </NativeSelect>
-                    </Field>
+                    <PersonField label={`Destinatário da entrega ${index + 1}`} value={delivery.recipientPartyId} people={parties.data}
+                      onChange={(id) => patch({ deliveries: values.deliveries.map((item, at) => (at === index ? { ...item, recipientPartyId: id } : item)) })} />
                     <Field label={`Valor da entrega ${index + 1} (R$)`}>
                       <Input inputMode="decimal" value={delivery.value} onChange={(event) => patch({ deliveries: values.deliveries.map((item, at) => (at === index ? { ...item, value: event.target.value } : item)) })} />
                     </Field>
@@ -439,6 +437,7 @@ export function TransportServiceForm({ open, onOpenChange, service, defaultKind 
             <Field label="Data do fato">
               <Input type="date" value={values.factDate} onChange={(event) => patch({ factDate: event.target.value })} />
             </Field>
+            {service ? null : <BusinessDayNotice day={day} />}
           </div>
 
           {problem ? <TransportProblemAlert info={problem} /> : null}

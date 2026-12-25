@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { purchaseErrorInfo, type PurchaseErrorInfo } from "./api";
-import { formatCents, formatDateBR } from "./format";
+import { formatCents, formatIssuedDay } from "./format";
 import { useDismissReceiptNote, useLinkReceiptNote } from "./hooks";
 import { ActionError } from "./parts";
 import { ReasonDialog } from "./ReasonDialog";
@@ -35,6 +36,7 @@ function shortKey(accessKey: string): string {
  * registra com o motivo e o confirm normal segue.
  */
 export function OpenNotePayablePanel({ receiptId, previewHash, acceptedDivergenceIds, info, onLinked, onDismissed }: OpenNotePayablePanelProps) {
+  const companyZone = useCompanyZone();
   const link = useLinkReceiptNote();
   const dismiss = useDismissReceiptNote();
   const [keeper] = useState(() => createIdempotencyKeeper("compra-confirma-e-liga"));
@@ -66,7 +68,7 @@ export function OpenNotePayablePanel({ receiptId, previewHash, acceptedDivergenc
           <li key={note.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background p-2">
             <span>
               {`Nota ${shortKey(note.accessKey)}`}
-              {note.issuedAt ? ` · emitida em ${formatDateBR(note.issuedAt)}` : ""}
+              {note.issuedAt ? ` · emitida em ${formatIssuedDay(note.issuedAt, companyZone)}` : ""}
               {note.totalCents !== undefined ? ` · ${formatCents(note.totalCents)}` : ""}
             </span>
             <Button type="button" size="sm" disabled={busy} onClick={() => void linkTo(note.id)}>Confirmar e ligar a esta nota</Button>

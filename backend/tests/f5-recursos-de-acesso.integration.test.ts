@@ -410,6 +410,8 @@ describeWithDatabase('F5-A1: ordens de serviço e presets de caixa, técnico e e
       // nenhuma migração real deixa depois da F5-A1) e sai nesta transação (desfeita no fim).
       await admin.query('DELETE FROM access_profiles WHERE company_id = $1', [companies.legacy]);
       await admin.query(fixPend89DownSql);
+      // FIX-REV2: a linha dela sai do ledger, como manda o runbook; sem isso o down da 20261221000100 recusa por ordem inversa.
+      await admin.query("DELETE FROM public.schema_migrations WHERE filename = '20261222000300_fix_pend_89_atendente_agenda_os.sql'");
       await admin.query(f6AccessDownSql);
       await admin.query(catalogFixDownSql);
       expect(await matrix(companies.a)).toEqual(f5a1Matrix());

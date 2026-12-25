@@ -9,6 +9,7 @@ import {
   reconciliationVisibilityOf,
   translateReconciliationError,
 } from '../../banking/reconciliation/index.js';
+import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { successResponse } from '../../core/responses.js';
 import { CashFlowService } from '../../finance/cash-flow/cash-flow.service.js';
 import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
@@ -328,9 +329,9 @@ export function reconciliationHandlers(deps: ReconciliationHandlerDeps) {
         const accountId = lower(account.id);
         const pending = await backend.reader.pendingTotals(tx, context.scope, accountId);
         const statement = await backend.reader.latestStatementBalance(tx, context.scope, accountId);
-        // O razão na MESMA data do saldo do extrato (sem extrato: hoje). A conta inteira: o saldo do banco
+        // O razão na MESMA data do saldo do extrato (sem extrato: hoje, no fuso da empresa). A conta inteira: o saldo do banco
         // já mostra o total da conta, então comparar com o razão inteiro não revela nada a mais.
-        const ledgerOn = statement?.on ?? businessToday(now());
+        const ledgerOn = statement?.on ?? businessToday(now(), await businessTimeZoneOf(titles.setup, tx, context.scope));
         const balances = await new CashFlowService<unknown>({ repository: backend.cashFlow, now })
           .balances(tx, context.scope, { bankAccountIds: [accountId], costCenterIds: 'all', directions: { receber: {}, pagar: {} } }, { date: ledgerOn });
         const ledgerBalanceCents = balances.accounts.find((row) => lower(row.bankAccountId) === accountId)?.balanceCents ?? 0;

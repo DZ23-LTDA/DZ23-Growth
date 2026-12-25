@@ -1,6 +1,8 @@
 import { useId, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
+import { localInputToIso } from "@/lib/instante";
 import { Field } from "@/components/ds/Field";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
@@ -34,17 +36,12 @@ const TEXTS = {
   block: { title: "Novo bloqueio", submit: "Bloquear", pending: "Bloqueando…", done: "Quantidade bloqueada.", hint: "Bloqueado não sai por venda nem entra no disponível. Quem aprova libera depois, com o motivo." },
 } as const;
 
-/** Data e hora locais ("2026-12-20T18:00") → ISO com fuso, o que o servidor exige em `expiresAt`. */
-function toIsoWithZone(local: string): string | null {
-  const time = new Date(local).getTime();
-  return Number.isNaN(time) ? null : new Date(time).toISOString();
-}
-
 /**
  * F5-F2 — reserva manual e bloqueio de estoque: produto, depósito, lote, quantidade e motivo. O servidor confere o disponível
  * (e diz quanto há, se faltar); a tela só envia, com chave de idempotência.
  */
 export function HoldDialog({ mode, open, onOpenChange, initial }: HoldDialogProps) {
+  const companyZone = useCompanyZone();
   const text = TEXTS[mode];
   const formId = useId();
   const reserve = useCreateReservation();
@@ -78,7 +75,7 @@ export function HoldDialog({ mode, open, onOpenChange, initial }: HoldDialogProp
     if (reason.trim() === "") return setProblem("Diga o motivo.");
     let expiresAt: string | undefined;
     if (mode === "reservation" && expires) {
-      const iso = toIsoWithZone(expires);
+      const iso = localInputToIso(expires, companyZone);
       if (!iso) return setProblem("A data de validade da reserva está fora do formato.");
       expiresAt = iso;
     }

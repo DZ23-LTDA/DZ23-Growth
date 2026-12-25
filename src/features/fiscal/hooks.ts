@@ -57,13 +57,14 @@ export function useReceivedCounters(enabled: boolean) {
 }
 
 /** Modelos da empresa: dá as abas principais e o "Mais tipos" do ramo (DEC-63) e diz se o emissor está em simulação. */
-/** `enabled` (padrão sim): F4-J2 — quem não vê as notas emitidas não pergunta os modelos (o servidor responderia 403). */
+/** `enabled` (padrão sim): F4-J2 — quem não vê as notas emitidas não pergunta os modelos (o servidor responderia 403); FIX-J2: conferido aqui. */
 export function useFiscalModels(options: { enabled?: boolean } = {}) {
+  const { can } = useAccess();
   const companyId = useFiscalCompanyId();
   return useQuery({
     queryKey: fiscalKeys.models(companyId),
     queryFn: () => getFiscalModels(),
-    enabled: options.enabled ?? true,
+    enabled: (options.enabled ?? true) && can("fiscal"),
     staleTime: 60_000,
     retry: false,
     // Com erro, não tenta de novo a cada montagem: a página troca de carregando para a lista e voltaria a montar sem fim.

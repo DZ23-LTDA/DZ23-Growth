@@ -3,6 +3,8 @@ import { Plus, Trash2 } from "lucide-react";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RestrictedField } from "@/features/access/Restricted";
+import { useAccess } from "@/features/access/useAccess";
 import { SearchPicker } from "@/features/sales/SearchPicker";
 
 import { brl, centsToField } from "./format";
@@ -24,6 +26,7 @@ const PRICED_FIELDS = ["kind", "productId", "quantity", "unitPrice", "discount"]
  * mostra "recalculado ao salvar" em vez de um total velho (o navegador não refaz a conta).
  */
 export function ServiceOrderItems({ drafts, onChange, problems }: ServiceOrderItemsProps) {
+  const { can } = useAccess();
   const update = (key: string, patch: Partial<ItemDraft>) =>
     onChange(drafts.map((draft) => {
       if (draft.key !== key) return draft;
@@ -66,7 +69,7 @@ export function ServiceOrderItems({ drafts, onChange, problems }: ServiceOrderIt
                     <option value="peca">Peça</option>
                   </select>
                 </Field>
-                <SearchPicker
+                {can("products") ? <SearchPicker
                   key={draft.kind}
                   label={isService ? "Serviço do catálogo" : "Peça do catálogo"}
                   value={draft.productName}
@@ -84,7 +87,7 @@ export function ServiceOrderItems({ drafts, onChange, problems }: ServiceOrderIt
                       unitPrice: draft.unitPrice.trim() === "" ? centsToField(picked.salePriceCents) : draft.unitPrice,
                     });
                   }}
-                />
+                /> : <RestrictedField label={isService ? "Serviço do catálogo" : "Peça do catálogo"} what={draft.productId ? "você não vê os produtos e serviços; o deste item fica como está" : "você não vê os produtos e serviços, e o item precisa de um"} error={issue.product} />}
                 <Field label="Descrição">
                   <Input value={draft.description} maxLength={500} aria-invalid={issue.description ? true : undefined} onChange={(event) => update(draft.key, { description: event.target.value })} />
                 </Field>

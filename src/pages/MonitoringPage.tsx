@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,6 +44,7 @@ const STATUS_META: Record<ServiceStatus, { label: string; cls: string; icon: typ
 };
 
 export function MonitoringPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("Monitoramento");
   // F1-FIX17 item 4: conectar, ligar/desligar e excluir integração e resolver incidente são
   // configuração (o servidor exige settings.edit). Sem a ação, "Validar e conectar", "Excluir" e
@@ -135,7 +138,7 @@ export function MonitoringPage() {
         <AlertDescription>
           {backendRequired
             ? metricsQuery.data
-              ? `${metricsAreFresh ? "Snapshot administrativo" : "Último snapshot administrativo, sem uso no indicador de saúde,"} declarado como ${metricsQuery.data.source} em ${new Date(metricsQuery.data.observedAt).toLocaleString("pt-BR")}.`
+              ? `${metricsAreFresh ? "Snapshot administrativo" : "Último snapshot administrativo, sem uso no indicador de saúde,"} declarado como ${metricsQuery.data.source} em ${formatInstant(metricsQuery.data.observedAt, companyZone, "completo")}.`
               : "Nenhuma coleta foi recebida para esta empresa. Os painéis permanecem vazios, sem números fabricados."
             : "Nenhuma coleta está disponível no modo local; nenhum valor é fabricado no navegador."}
           {lastRefreshAt && (

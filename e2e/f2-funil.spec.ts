@@ -201,7 +201,8 @@ test.describe("F2-G10 Funil (API simulada)", () => {
     await capture(page, testInfo, "02-teclado-sobre-proposta");
     await page.keyboard.press("Space");
     await expect(column(page, "Proposta").getByRole("article", { name: "Cestas de Natal" })).toBeVisible();
-    expect(state.calls.at(-1)).toEqual({ path: "/api/crm/opportunities/o-cesta/move", body: { stageId: "s-prop", position: 0 } });
+    // A tela mostra o cartão antes de o pedido sair: as leituras de state.calls esperam o valor.
+    await expect.poll(() => state.calls.at(-1)).toEqual({ path: "/api/crm/opportunities/o-cesta/move", body: { stageId: "s-prop", position: 0 } });
 
     // Mouse: arrasta "Uniformes 2027" para "Qualificado".
     const alca = page.getByRole("button", { name: "Mover Uniformes 2027" });
@@ -214,7 +215,7 @@ test.describe("F2-G10 Funil (API simulada)", () => {
     await page.mouse.move(para.x + para.width / 2, para.y + para.height - 40, { steps: 15 });
     await page.mouse.up();
     await expect(destino.getByRole("article", { name: "Uniformes 2027" })).toBeVisible();
-    expect(state.calls.at(-1)).toEqual({ path: "/api/crm/opportunities/o-uniformes/move", body: { stageId: "s-qual", position: 1 } });
+    await expect.poll(() => state.calls.at(-1)).toEqual({ path: "/api/crm/opportunities/o-uniformes/move", body: { stageId: "s-qual", position: 1 } });
     await capture(page, testInfo, "03-mouse-qualificado", true);
 
     // Perdido pelo teclado: pede motivo; vazio não envia.
@@ -233,7 +234,7 @@ test.describe("F2-G10 Funil (API simulada)", () => {
     await perda.getByRole("button", { name: "Marcar como perdida" }).click();
     await expect(perda).toHaveCount(0);
     await expect(column(page, "Perdido").getByRole("article", { name: "Brindes de fim de ano" })).toBeVisible();
-    expect(state.calls.at(-1)).toEqual({ path: "/api/crm/opportunities/o-brindes/move", body: { stageId: "s-perdido", position: 0, lostReason: "Preço" } });
+    await expect.poll(() => state.calls.at(-1)).toEqual({ path: "/api/crm/opportunities/o-brindes/move", body: { stageId: "s-perdido", position: 0, lostReason: "Preço" } });
 
     // Gerar orçamento: painel → itens → /quote → abre o orçamento na tela de vendas.
     await page.getByRole("button", { name: "Abrir Cestas de Natal" }).click();

@@ -46,7 +46,7 @@ function baseDoc(overrides: Partial<Doc>): Doc {
       { number: 2, dueDate: "2027-01-01", amountCents: 3000, method: "boleto" },
       { number: 3, dueDate: "2027-01-31", amountCents: 3000, method: "boleto" },
     ],
-    origin: "manual", ownerId: "dono-a", isDemo: false, createdAt: "2026-12-02T12:00:00.000Z", updatedAt: "2026-12-02T12:00:00.000Z",
+    origin: "manual", ownerId: "dono-a", isDemo: false, createdAt: "2026-12-02T12:00:00.000Z", updatedAt: "2026-12-02T12:00:00.000Z", version: "doc-v1",
     ...overrides,
   };
 }
@@ -117,12 +117,12 @@ async function mockSales(page: Page, state: State) {
     if (path === "/api/parties") return fulfill(route, 200, { items: [], total: 0, page: 1, pageSize: 20 });
     if (path === "/api/salespeople") return fulfill(route, 200, { items: [{ id: "vend-1", name: "Joana Vendas", active: true }] });
     if (path === "/api/sales/contracts") {
-      return fulfill(route, 200, { items: state.contracts ? [{ id: "contrato-1", number: 5, partyId: CLIENTE_ID, status: "ativo", billing: { frequency: "mensal", dayOfMonth: 10, startDate: "2026-01-10", end: { mode: "sem_fim" }, paymentMethod: "boleto" }, billingsGenerated: 11, nextBillingDate: "2027-01-10", ownerId: "dono-a", createdAt: "", updatedAt: "" }] : [] });
+      return fulfill(route, 200, { items: state.contracts ? [{ id: "contrato-1", number: 5, partyId: CLIENTE_ID, status: "ativo", billing: { frequency: "mensal", dayOfMonth: 10, startDate: "2026-01-10", end: { mode: "sem_fim" }, paymentMethod: "boleto" }, billingsGenerated: 11, nextBillingDate: "2027-01-10", ownerId: "dono-a", createdAt: "", updatedAt: "", version: "contrato-v1" }] : [] });
     }
     if (path === "/api/sales/contracts/contrato-1") {
       return fulfill(route, 200, {
         id: "contrato-1", number: 5, partyId: CLIENTE_ID, status: "ativo", billing: { frequency: "mensal", dayOfMonth: 10, startDate: "2026-01-10", end: { mode: "sem_fim" }, paymentMethod: "boleto" },
-        billingsGenerated: 11, nextBillingDate: "2027-01-10", ownerId: "dono-a", createdAt: "", updatedAt: "", amountCents: 25000,
+        billingsGenerated: 11, nextBillingDate: "2027-01-10", ownerId: "dono-a", createdAt: "", updatedAt: "", version: "contrato-v1", amountCents: 25000,
         items: [], billings: [], next: { dueDate: "2027-01-10", competence: "2027-01", amountCents: 26208, projected: true },
       });
     }
@@ -130,11 +130,11 @@ async function mockSales(page: Page, state: State) {
       return fulfill(route, 200, { items: Array.from({ length: 12 }, (_, index) => ({ dueDate: `2027-${String(index + 1).padStart(2, "0")}-10`, competence: `2027-${String(index + 1).padStart(2, "0")}`, amountCents: 26208, projected: index === 0 })) });
     }
     if (path === "/api/sales/contracts/contrato-1/adjustments") {
-      return fulfill(route, 200, { items: [{ id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice", index: "ipca", accumulatedPercent: "4.832100", beforeCents: 25000, afterCents: 26208, status: "proposto" }] });
+      return fulfill(route, 200, { items: [{ id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice", index: "ipca", accumulatedPercent: "4.832100", beforeCents: 25000, afterCents: 26208, status: "proposto", version: "reajuste-v1" }] });
     }
     if (path === "/api/sales/contracts/contrato-1/adjustments/aj-1/reject") {
-      state.posts.push({ path, body: {} });
-      return fulfill(route, 200, { id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice", beforeCents: 25000, status: "recusado" });
+      state.posts.push({ path, body: request.postDataJSON() as Record<string, unknown> });
+      return fulfill(route, 200, { id: "aj-1", contractId: "contrato-1", competence: "2027-01", mode: "indice", beforeCents: 25000, status: "recusado", version: "reajuste-v2" });
     }
     return route.fallback();
   });
@@ -179,7 +179,7 @@ test.describe("F2-G5 página Vendas (API simulada)", () => {
     await expect(parcelas).toContainText("Parcela 2/3 · aberta");
     await expect(parcelas).toContainText("Parcela 3/3 · vencida");
     expect(state.posts.filter((post) => post.path.endsWith("/convert"))).toHaveLength(1);
-    expect(state.posts[0]?.body).toMatchObject({ to: "venda" });
+    expect(state.posts[0]?.body).toMatchObject({ to: "venda", version: "doc-v1" });
     expect(String(state.posts[0]?.body.idempotencyKey)).toMatch(/^converter-venda_/u);
     await expect(page.getByRole("tab", { name: "Vendas", includeHidden: true })).toHaveAttribute("aria-selected", "true");
     await capture(page, testInfo, "03-venda-criada-titulos");
@@ -234,6 +234,7 @@ test.describe("F2-G5 página Vendas (API simulada)", () => {
     await capture(page, testInfo, "06-contrato-reajuste");
     await panel.getByRole("button", { name: "Recusar reajuste" }).click();
     await expect.poll(() => state.posts.filter((post) => post.path.endsWith("/reject")).length).toBe(1);
+    expect(state.posts.find((post) => post.path.endsWith("/reject"))?.body).toEqual({ version: "contrato-v1", adjustmentVersion: "reajuste-v1" });
     expect(external).toEqual([]);
   });
 

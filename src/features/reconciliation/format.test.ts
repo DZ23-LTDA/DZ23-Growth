@@ -52,7 +52,7 @@ describe("dinheiro em centavos inteiros (F3-I3)", () => {
 describe("datas e confiança em palavras", () => {
   it("DD/MM/AAAA e hora de Brasília", () => {
     expect(formatDateBr("2026-12-05")).toBe("05/12/2026");
-    expect(formatDateTimeBr("2026-12-06T15:30:00.000Z")).toBe("06/12/2026 12:30");
+    expect(formatDateTimeBr("2026-12-06T15:30:00.000Z", "America/Sao_Paulo")).toBe("06/12/2026 12:30");
   });
 
   it("Quase certo, Provável e Confira", () => {

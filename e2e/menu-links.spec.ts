@@ -10,7 +10,7 @@ import { openRoute, type OwnerBranch } from "./helpers/owner-session";
 import { routeAccessDenials } from "./helpers/access-denials";
 import { routeRealContract } from "./helpers/real-contract";
 import { routeSampleData } from "./helpers/sample-data";
-import { preparePersonaSession, type Persona } from "./helpers/seller-session";
+import { preparePersonaSession, presetOf, type Persona } from "./helpers/seller-session";
 
 /**
  * F1-J1 — links do menu e nenhuma rota em branco.
@@ -40,7 +40,9 @@ import { preparePersonaSession, type Persona } from "./helpers/seller-session";
 const enabled = process.env.E2E_MENU_LINKS === "1";
 const apiUrl = process.env.E2E_MENU_LINKS_API_URL ?? "";
 const reportFile = process.env.E2E_MENU_LINKS_REPORT;
-const PERSONAS: readonly Persona[] = ["dono", "vendedor", "contador", "financeiro", "comprador", "operador_caixa", "tecnico", "estoquista"];
+const PERSONAS: readonly Persona[] = ["dono", "vendedor", "contador", "financeiro", "comprador", "operador_caixa", "tecnico", "estoquista",
+  // F6-J1: quem só lê e o Financeiro com centro de custo também abrem Relatórios.
+  "somente_leitura", "financeiro_centro_custo"];
 const BRANCHES: readonly OwnerBranch[] = BUSINESS_BRANCHES;
 const FORBIDDEN_TITLE = "Sem permissão para ver esta tela";
 
@@ -50,7 +52,7 @@ function canView(persona: Persona, entry: ModuleEntry): boolean {
   if (persona === "dono") return true;
   // `orResources`: o item abre para quem vê qualquer um dos recursos (Financeiro: receber OU pagar; o Comprador só paga).
   const resources: readonly string[] = [entry.access.resource, ...(entry.access.orResources ?? [])];
-  return PRESET_PROFILES[persona].grants.some(
+  return PRESET_PROFILES[presetOf(persona)].grants.some(
     (grant) => resources.includes(grant.resource) && grant.actions.includes("view"),
   );
 }

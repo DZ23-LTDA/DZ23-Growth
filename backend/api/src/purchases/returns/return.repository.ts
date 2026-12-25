@@ -21,6 +21,8 @@ import type {
 export interface PurchaseReturnConfirmChange {
   valueCents: number;
   costDifferenceCents: number;
+  /** FIX-CUSTO-2027: Σ do que volta na conta do fornecedor; null = o `valueCents`. */
+  payableValueCents: number | null;
   financeOutcome: PurchaseReturnFinanceOutcome;
   abatedCents: number;
   supplierCreditCents: number;
@@ -38,19 +40,23 @@ export interface PurchaseReturnRepository<Tx> {
   insertLines(tx: Tx, scope: PurchaseScope, returnId: string, lines: readonly PurchaseReturnLine[], createdBy: string): Promise<void>;
   /** registrando → confirmada, uma vez. */
   confirm(tx: Tx, scope: PurchaseScope, id: string, change: PurchaseReturnConfirmChange): Promise<boolean>;
-  /** Σ devolvido (quantidade e valor efetivo) por linha do recebimento, nas devoluções gravadas (e nas desta transação). */
-  returnedByReceipt(tx: Tx, scope: PurchaseScope, receiptId: string): Promise<Map<string, { qtyMilli: number; valueCents: number }>>;
+  /** Σ devolvido (quantidade, valor efetivo e parte da conta) por linha do recebimento, nas devoluções gravadas (e nas desta transação). */
+  returnedByReceipt(tx: Tx, scope: PurchaseScope, receiptId: string): Promise<Map<string, ReturnedLineTotals>>;
   list(tx: Tx, scope: PurchaseScope, query: PurchaseReturnListQuery): Promise<{ items: PurchaseReturnRecord[]; total: number }>;
 }
+
+export interface ReturnedLineTotals { qtyMilli: number; valueCents: number; payableCents: number }
 
 /* ------------------------------------------------------------------------------------------------
  * Postgres
  * ---------------------------------------------------------------------------------------------- */
 
+const centsOrNull = (value: unknown): number | null => (value === null || value === undefined ? null : centsOf(value));
+
 const RETURN_COLUMNS = sql`
   r.id::text AS id, r.receipt_id::text AS receipt_id, r.supplier_party_id::text AS supplier_party_id, r.location_id::text AS location_id,
   r.business_unit_id::text AS business_unit_id, r.status, r.reason, r.value_cents::text AS value_cents, r.cost_difference_cents::text AS cost_difference_cents,
-  r.payable_document_id::text AS payable_document_id, r.finance_outcome, r.abated_cents::text AS abated_cents, r.supplier_credit_cents::text AS supplier_credit_cents,
+  r.payable_value_cents::text AS payable_value_cents, r.payable_document_id::text AS payable_document_id, r.finance_outcome, r.abated_cents::text AS abated_cents, r.supplier_credit_cents::text AS supplier_credit_cents,
   r.credit_document_id::text AS credit_document_id, r.fiscal_note_status, r.idempotency_key, r.request_fingerprint, r.confirmed_at, r.created_at, r.created_by`;
 
 function lineOf(row: DbRow): PurchaseReturnLine {
@@ -64,6 +70,7 @@ function lineOf(row: DbRow): PurchaseReturnLine {
     stockMovementId: String(row.stock_movement_id),
     valueCents: centsOf(row.value_cents),
     costDifferenceCents: centsOf(row.cost_difference_cents),
+    payableValueCents: centsOrNull(row.payable_value_cents),
   };
 }
 
@@ -78,6 +85,7 @@ function returnOf(row: DbRow, lines: PurchaseReturnLine[]): PurchaseReturnRecord
     reason: textOrNull(row.reason),
     valueCents: centsOf(row.value_cents),
     costDifferenceCents: centsOf(row.cost_difference_cents),
+    payableValueCents: centsOrNull(row.payable_value_cents),
     payableDocumentId: textOrNull(row.payable_document_id),
     financeOutcome: row.finance_outcome === null || row.finance_outcome === undefined ? null : String(row.finance_outcome) as PurchaseReturnFinanceOutcome,
     abatedCents: centsOf(row.abated_cents),
@@ -129,31 +137,32 @@ export class PostgresPurchaseReturnRepository implements PurchaseReturnRepositor
     for (const line of lines) {
       await tx.execute(sql`
         INSERT INTO public.purchase_return_lines (id, tenant_id, company_id, return_id, line_no, receipt_line_id, product_id, lot_id, qty, stock_movement_id, value_cents,
-          cost_difference_cents, created_by)
+          cost_difference_cents, payable_value_cents, created_by)
         VALUES (${line.id}::uuid, ${scope.tenantId}, ${scope.companyId}, ${returnId}::uuid, ${line.lineNo}, ${line.receiptLineId}::uuid, ${line.productId}::uuid,
-          ${line.lotId}::uuid, ${qtyText(line.qtyMilli)}::numeric, ${line.stockMovementId}::uuid, ${line.valueCents}, ${line.costDifferenceCents}, ${createdBy})`);
+          ${line.lotId}::uuid, ${qtyText(line.qtyMilli)}::numeric, ${line.stockMovementId}::uuid, ${line.valueCents}, ${line.costDifferenceCents}, ${line.payableValueCents ?? null}, ${createdBy})`);
     }
   }
 
   async confirm(tx: DatabaseTransaction, scope: PurchaseScope, id: string, change: PurchaseReturnConfirmChange): Promise<boolean> {
     const rows = await queryRows(tx, sql`
       UPDATE public.purchase_returns AS r SET status = 'confirmada', value_cents = ${change.valueCents}, cost_difference_cents = ${change.costDifferenceCents},
-        finance_outcome = ${change.financeOutcome}, abated_cents = ${change.abatedCents}, supplier_credit_cents = ${change.supplierCreditCents},
+        payable_value_cents = ${change.payableValueCents}, finance_outcome = ${change.financeOutcome}, abated_cents = ${change.abatedCents}, supplier_credit_cents = ${change.supplierCreditCents},
         credit_document_id = ${change.creditDocumentId}::uuid, confirmed_at = ${change.confirmedAt}::timestamptz
        WHERE r.tenant_id = ${scope.tenantId} AND r.company_id = ${scope.companyId} AND r.id = ${id}::uuid AND r.status = 'registrando'
       RETURNING r.id::text AS id`);
     return rows.length > 0;
   }
 
-  async returnedByReceipt(tx: DatabaseTransaction, scope: PurchaseScope, receiptId: string): Promise<Map<string, { qtyMilli: number; valueCents: number }>> {
+  async returnedByReceipt(tx: DatabaseTransaction, scope: PurchaseScope, receiptId: string): Promise<Map<string, ReturnedLineTotals>> {
     const rows = await queryRows(tx, sql`
-      SELECT l.receipt_line_id::text AS receipt_line_id, pg_catalog.sum(l.qty)::text AS qty, pg_catalog.sum(l.value_cents)::text AS value
+      SELECT l.receipt_line_id::text AS receipt_line_id, pg_catalog.sum(l.qty)::text AS qty, pg_catalog.sum(l.value_cents)::text AS value,
+             COALESCE(pg_catalog.sum(l.payable_value_cents), 0)::text AS payable
         FROM public.purchase_return_lines AS l
         JOIN public.purchase_returns AS r ON r.tenant_id = l.tenant_id AND r.company_id = l.company_id AND r.id = l.return_id
        WHERE l.tenant_id = ${scope.tenantId} AND l.company_id = ${scope.companyId} AND r.receipt_id = ${receiptId}::uuid
        GROUP BY l.receipt_line_id
        ORDER BY l.receipt_line_id`);
-    return new Map(rows.map((row) => [String(row.receipt_line_id), { qtyMilli: qtyOf(row.qty), valueCents: centsOf(row.value) }]));
+    return new Map(rows.map((row) => [String(row.receipt_line_id), { qtyMilli: qtyOf(row.qty), valueCents: centsOf(row.value), payableCents: centsOf(row.payable) }]));
   }
 
   async list(tx: DatabaseTransaction, scope: PurchaseScope, query: PurchaseReturnListQuery): Promise<{ items: PurchaseReturnRecord[]; total: number }> {
@@ -173,7 +182,7 @@ export class PostgresPurchaseReturnRepository implements PurchaseReturnRepositor
     const lineRows = await queryRows(tx, sql`
       SELECT l.id::text AS id, l.return_id::text AS return_id, l.line_no, l.receipt_line_id::text AS receipt_line_id, l.product_id::text AS product_id,
              l.lot_id::text AS lot_id, l.qty::text AS qty, l.stock_movement_id::text AS stock_movement_id, l.value_cents::text AS value_cents,
-             l.cost_difference_cents::text AS cost_difference_cents
+             l.cost_difference_cents::text AS cost_difference_cents, l.payable_value_cents::text AS payable_value_cents
         FROM public.purchase_return_lines AS l
        WHERE l.tenant_id = ${scope.tenantId} AND l.company_id = ${scope.companyId} AND l.return_id::text = ANY(${textArray(ids)})
        ORDER BY l.return_id, l.line_no, l.id`);
@@ -235,18 +244,19 @@ export class InMemoryPurchaseReturnRepository implements PurchaseReturnRepositor
     const value = current.lines.reduce((sum, line) => sum + line.valueCents, 0);
     const difference = current.lines.reduce((sum, line) => sum + line.costDifferenceCents, 0);
     if (value !== change.valueCents || difference !== change.costDifferenceCents) throw new PurchaseReturnError('PURCHASE_RETURN_CONCURRENT_UPDATE');
-    Object.assign(current, { status: 'confirmada', valueCents: change.valueCents, costDifferenceCents: change.costDifferenceCents, financeOutcome: change.financeOutcome,
+    Object.assign(current, { status: 'confirmada', valueCents: change.valueCents, costDifferenceCents: change.costDifferenceCents, payableValueCents: change.payableValueCents, financeOutcome: change.financeOutcome,
       abatedCents: change.abatedCents, supplierCreditCents: change.supplierCreditCents, creditDocumentId: change.creditDocumentId, confirmedAt: change.confirmedAt });
     return true;
   }
 
-  async returnedByReceipt(_tx: unknown, scope: PurchaseScope, receiptId: string): Promise<Map<string, { qtyMilli: number; valueCents: number }>> {
-    const result = new Map<string, { qtyMilli: number; valueCents: number }>();
+  async returnedByReceipt(_tx: unknown, scope: PurchaseScope, receiptId: string): Promise<Map<string, ReturnedLineTotals>> {
+    const result = new Map<string, ReturnedLineTotals>();
     for (const row of this.rows.values()) {
       if (row.scope !== scopeKey(scope) || row.receiptId !== receiptId) continue;
       for (const line of row.lines) {
-        const current = result.get(line.receiptLineId) ?? { qtyMilli: 0, valueCents: 0 };
-        result.set(line.receiptLineId, { qtyMilli: current.qtyMilli + line.qtyMilli, valueCents: current.valueCents + line.valueCents });
+        const current = result.get(line.receiptLineId) ?? { qtyMilli: 0, valueCents: 0, payableCents: 0 };
+        result.set(line.receiptLineId, { qtyMilli: current.qtyMilli + line.qtyMilli, valueCents: current.valueCents + line.valueCents,
+          payableCents: current.payableCents + (line.payableValueCents ?? 0) });
       }
     }
     return result;

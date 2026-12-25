@@ -18,47 +18,35 @@ const ts = createRequire(import.meta.url)('typescript') as typeof typescript;
 
 /*
  * FUSO-EMPRESA (R-F6-31, P-O16-01), sem banco:
- *   1. VIGIA do levantamento: nenhum arquivo do backend usa fuso fixo fora da lista abaixo. Cada linha tem o motivo (o mesmo
- *      do README da FUSO-EMPRESA). Uso novo → este teste falha: use `readCompanyTimeZone` + `businessToday`/`businessDateOf`.
+ *   1. VIGIA do levantamento: nenhum arquivo do backend usa fuso fixo fora da lista abaixo. Desde a FUSO-3 a lista só tem
+ *      regra de OUTRO fuso (banco, fiscal, pessoa) e a definição do padrão; cada linha diz qual. Uso novo → este teste falha: use `readCompanyTimeZone` + `businessToday`/`businessDateOf`.
  *   2. o serviço do caixa, o CSV, os lotes e o link do orçamento usam o fuso que recebem.
  * A virada do dia no Postgres real está em `fuso-empresa.integration.test.ts`. Dados SINTETICOS.
  */
 const FIXED_ZONE_ALLOWED: Readonly<Record<string, string>> = {
-  'shared/src/business-date.ts': 'o padrão da empresa sem fuso gravado',
-  'shared/src/ofx.ts': 'extrato do banco: o arquivo traz a hora do banco (ADR-0002 §2.1-4)',
-  'api/src/accounting-events/accounting-event.ts': 'padrão dos eventos antigos (o evento novo grava o fuso da empresa)',
-  'api/src/audit-trail/audit-trail.query.ts': 'trilha: filtro por dia no horário de Brasília (pendência)',
-  'api/src/card-reconciliation/in-memory-card-reconciliation.repository.ts': 'memória de teste',
-  'api/src/fiscal/archive/archive.repository.ts': 'guarda fiscal: prazo legal por dia civil de Brasília',
-  'api/src/fiscal/archive/archive.service.ts': 'guarda fiscal: prazo legal por dia civil de Brasília',
-  'api/src/fiscal/archive/in-memory-archive.repository.ts': 'memória de teste',
-  'api/src/fiscal/delivery/batch-export.service.ts': 'fiscal: competência máxima do pacote da contabilidade',
-  'api/src/fiscal/delivery/delivery-message.ts': 'mensagem escreve "horário de Brasília"',
-  'api/src/fiscal/events/void-numbers-rules.ts': 'cronograma da SEFAZ',
-  'api/src/fiscal/manifest/mdfe-events.service.ts': 'leiaute do MDF-e (dtEnc)',
-  'api/src/fiscal/received/in-memory-received.repository.ts': 'memória de teste',
-  'api/src/inventory/analytics/analytics.repository.ts': 'memória de teste (o Postgres lê o fuso da empresa)',
-  'api/src/onboarding-missions/demo-data.repository.ts': 'dados de demonstração',
-  'api/src/payments/pix-bcb/pix-bcb.adapter.ts': 'Pix: o BCB conta o dia da cobrança em Brasília',
-  'api/src/payments/webhooks/payment-webhook.service.ts': 'data pura do provedor: meio-dia, o dia não muda em fuso nenhum do Brasil',
-  'api/src/plugins/public-inbox.ts': 'fila de atendimento: a pessoa escolhe o fuso; este é o valor inicial',
-  'api/src/plugins/public-profile.ts': 'preferência da pessoa, não da empresa',
-  'api/src/privacy/subject-requests/subject-requests.repository.ts': 'LGPD: dia do fato da guarda, prazo de anos (pendência: o banco já usa o da empresa, 001801)',
-  'api/src/sales/sales.service.ts': '`todayInBrazil`: só contratos recorrentes (pendência)',
-  'api/src/users/repositories/user.persistence.ts': 'preferência da pessoa, não da empresa',
+  // --- a definição única do padrão (empresa sem fuso gravado); todo o resto importa a constante ---
+  'shared/src/business-date.ts': 'define o padrão do produto: a empresa sem fuso gravado',
+  // --- regra de OUTRO fuso: banco e Pix ---
+  'shared/src/ofx.ts': 'dia do banco: o extrato traz a hora do banco (ADR-0002 §2.1-4)',
+  'api/src/payments/pix-bcb/pix-bcb.adapter.ts': 'dia do Pix: o Banco Central conta o vencimento da cobrança em Brasília',
+  'api/src/payments/webhooks/payment-webhook.service.ts': 'data pura do provedor de pagamento: meio-dia de Brasília cai no mesmo dia em todo fuso do Brasil',
+  // --- regra de OUTRO fuso: fiscal ---
+  'api/src/fiscal/archive/archive.repository.ts': 'guarda do XML: prazo legal por dia civil de Brasília (mudar poderia liberar a exclusão antes)',
+  'api/src/fiscal/archive/archive.service.ts': 'guarda do XML: prazo legal por dia civil de Brasília (mudar poderia liberar a exclusão antes)',
+  'api/src/fiscal/delivery/batch-export.service.ts': 'fiscal: mês máximo do pacote da contabilidade no calendário da SEFAZ (Brasília)',
+  'api/src/fiscal/delivery/delivery-message.ts': 'a mensagem escreve "horário de Brasília" ao lado da hora',
+  'api/src/fiscal/events/void-numbers-rules.ts': 'fiscal: cronograma da SEFAZ, em horário de Brasília',
+  'api/src/fiscal/manifest/mdfe-events.service.ts': 'fiscal: leiaute do MDF-e (dtEnc)',
+  // --- regra de OUTRO fuso: o da pessoa ---
+  'api/src/plugins/public-profile.ts': 'fuso da PESSOA (preferência do perfil), não o da empresa',
+  'api/src/users/repositories/user.persistence.ts': 'fuso da PESSOA (preferência do perfil), não o da empresa',
 };
-/** Quem ainda chama a função fixa de Brasília: só os contratos recorrentes (pendência no README). */
-const TODAY_IN_BRAZIL_ALLOWED = ['api/src/recurring-contracts/billing.job.ts', 'api/src/recurring-contracts/contracts.service.ts', 'api/src/sales/sales.service.ts'];
-/** Chamadas SEM o fuso (caem no padrão de Brasília sem avisar): arquivo → motivo. */
+/** Chamadas SEM o fuso (caem no padrão de Brasília sem avisar): arquivo → a regra de outro fuso. */
 const IMPLICIT_DEFAULT_ALLOWED: Readonly<Record<string, string>> = {
-  'api/src/automations/automation.scheduler.ts': 'valor padrão de um parâmetro; quem chama passa o dia da empresa',
-  'api/src/banking/open-finance/http.ts': 'extrato com hora: dia do banco (ADR-0002 §2.3)',
-  'api/src/finance/setup/in-memory-setup.repository.ts': 'memória de teste',
-  'api/src/fiscal-reference/fiscal-reference.import.ts': 'carga das tabelas fiscais (linha de comando, sem empresa)',
-  'api/src/integrations/health/providers/bcb-sgs.health.ts': 'mês do índice do Banco Central',
-  'api/src/privacy/subject-requests/party-anonymizer.ts': 'LGPD: reserva sem data nenhuma, prazo de anos (pendência)',
-  'api/src/routes/finance/reconciliation.handlers.ts': 'conciliação sem extrato: saldo de hoje (pendência)',
-  'shared/src/boleto.ts': 'fator de vencimento do boleto (FEBRABAN)',
+  'api/src/banking/open-finance/http.ts': 'dia do banco: extrato com hora do Open Finance (ADR-0002 §2.3)',
+  'api/src/fiscal-reference/fiscal-reference.import.ts': 'tabelas fiscais nacionais, sem empresa: vigência em Brasília',
+  'api/src/integrations/health/providers/bcb-sgs.health.ts': 'mês do índice do Banco Central, sem empresa: Brasília',
+  'shared/src/boleto.ts': 'fator de vencimento do boleto: calendário da FEBRABAN (Brasília)',
 };
 const ZONE_ARGUMENT: Readonly<Record<string, number>> = { businessToday: 2, businessDateOf: 2, businessHourOf: 2, localTimeOf: 2, msUntilNextBusinessDay: 2, zonedInstant: 3 };
 
@@ -102,8 +90,8 @@ describe('FUSO-EMPRESA: vigia do levantamento', () => {
     expect([...literals].sort()).toEqual(Object.keys(FIXED_ZONE_ALLOWED).sort());
   });
 
-  it('`todayInBrazil` só nos contratos recorrentes', () => {
-    expect([...brazil].sort()).toEqual([...TODAY_IN_BRAZIL_ALLOWED].sort());
+  it('a função fixa de Brasília (`todayInBrazil`) não existe mais', () => {
+    expect([...brazil]).toEqual([]);
   });
 
   it('chamada sem o fuso (padrão calado) só nos lugares da lista', () => {
@@ -113,7 +101,7 @@ describe('FUSO-EMPRESA: vigia do levantamento', () => {
 
 const SCOPE = { tenantId: 'inquilino-SINTETICO', companyId: 'empresa-SINTETICO', businessUnitIds: [] };
 const saleAt = (createdAt: string): PosReportSaleRow => ({
-  id: 'venda-SINTETICO', createdAt, status: 'concluida', ownerId: 'u-1', operator: 'Ana SINTETICO', vendor: null, clientId: null, terminalId: null, terminalName: null,
+  id: 'venda-SINTETICO', createdAt, businessDate: '2026-12-09', status: 'concluida', ownerId: 'u-1', operator: 'Ana SINTETICO', vendor: null, clientId: null, terminalId: null, terminalName: null,
   shiftId: 'turno-SINTETICO', totalCents: 1000, discountCents: 0, changeCents: 0,
 });
 

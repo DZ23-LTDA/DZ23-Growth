@@ -1,6 +1,7 @@
 import { KeyRound, ShieldCheck } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -51,10 +52,11 @@ function errorMessage(error: unknown): string {
 }
 
 function CheckLine({ check }: { check: CreditCheck }) {
+  const companyZone = useCompanyZone();
   return (
     <li className="rounded-md border border-border p-3 text-sm">
       <p className="font-medium text-foreground">
-        {formatDateBR(check.checkedAt)} · {RECOMMENDATION_LABELS[check.recommendation]}
+        {formatDateBR(check.checkedAt, companyZone)} · {RECOMMENDATION_LABELS[check.recommendation]}
         {check.score !== null ? ` · pontuação ${check.score}` : ""}
       </p>
       <p className="text-muted-foreground">
@@ -76,6 +78,7 @@ function CheckLine({ check }: { check: CreditCheck }) {
  * resumida (que é da própria pessoa). Pessoa anonimizada (LGPD) não tem dado de crédito.
  */
 export function CreditCheckCard({ party, creditStatus, anonymized }: CreditCheckCardProps) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const canView = can("credit_checks", "view");
   const canCreate = can("credit_checks", "create");
@@ -145,13 +148,13 @@ export function CreditCheckCard({ party, creditStatus, anonymized }: CreditCheck
       <div aria-live="polite">
         {outcome?.kind === "done" && !outcome.result.reused ? (
           <p role="status" className="rounded-md border border-border bg-muted p-3 text-sm text-foreground">
-            Consulta feita em {formatDateBR(outcome.result.check.checkedAt)}: {RECOMMENDATION_LABELS[outcome.result.check.recommendation].toLowerCase()}.
+            Consulta feita em {formatDateBR(outcome.result.check.checkedAt, companyZone)}: {RECOMMENDATION_LABELS[outcome.result.check.recommendation].toLowerCase()}.
           </p>
         ) : null}
         {outcome?.kind === "done" && outcome.result.reused ? (
           <div role="status" className="space-y-2 rounded-md border border-border bg-muted p-3 text-sm text-foreground">
             <p>
-              Usamos a consulta de {formatDateBR(outcome.result.check.checkedAt)}, feita há menos de 30 dias: nada foi cobrado.
+              Usamos a consulta de {formatDateBR(outcome.result.check.checkedAt, companyZone)}, feita há menos de 30 dias: nada foi cobrado.
             </p>
             {canCreate ? (
               <Button type="button" variant="outline" size="sm" onClick={() => setConfirm({ force: true })}>

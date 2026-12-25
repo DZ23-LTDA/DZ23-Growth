@@ -3,8 +3,8 @@
  *
  *   createVersion — fora de transação: forma do pedido (produto, início AAAA-MM-DD, 1–100 componentes sem
  *                   repetir, fator ×10⁴ > 0), componente igual ao produto → 422 BOM_SELF_REFERENCE e a impressão do corpo;
- *                   dentro: início de hoje (o dia da EMPRESA) em diante; depois, com as gravações da ficha da empresa em fila,
- *                   chave repetida (mesmo corpo → a mesma; outro → 409),
+ *                   dentro, com as gravações da ficha da empresa em fila: chave repetida (mesmo corpo → a mesma, também nos dias
+ *                   seguintes; outro → 409), início de hoje (o dia da EMPRESA) em diante,
  *                   produto e componentes do catálogo com estoque próprio, início antes da versão aberta → 409, ciclo pelas
  *                   fichas em vigor ou futuras (A→B→A, direto ou indireto) → 422 BOM_CYCLE, fecha a versão aberta na véspera
  *                   e grava a nova (versão + 1) com a trilha na MESMA transação.
@@ -129,11 +129,12 @@ export class InventoryBomService<Tx> {
     const fingerprint = bomFingerprint(normalized);
     try {
       return await this.backend.transaction(ctx.scope, async (tx) => {
-        const today = await productionToday(this.backend, tx, ctx.scope);
-        if (normalized.validFrom < today) throw invalid(`início da vigência: a versão nova vale de hoje (${today}) em diante; o passado não muda.`);
         await this.backend.repository.lockBomWrites(tx, ctx.scope);
+        // A chave antes da data: repetir o pedido no dia seguinte devolve a versão já criada (FIX-REV-C 1B-7).
         const earlier = await this.backend.repository.findBomByIdempotencyKey(tx, ctx.scope, key);
         if (earlier) return this.replay(earlier, fingerprint);
+        const today = await productionToday(this.backend, tx, ctx.scope);
+        if (normalized.validFrom < today) throw invalid(`início da vigência: a versão nova vale de hoje (${today}) em diante; o passado não muda.`);
         const products = await this.backend.ledgerRepository.loadProducts(tx, ctx.scope, [normalized.productId, ...normalized.items.map((item) => item.productId)]);
         for (const id of [normalized.productId, ...normalized.items.map((item) => item.productId)]) {
           const product = products.get(id);

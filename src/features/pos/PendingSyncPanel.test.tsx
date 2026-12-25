@@ -7,7 +7,7 @@ import type { FakeAccessOptions } from "@/test/access";
 import { expectNoAxeViolations } from "@/test/axe";
 
 import { PendingSyncPanel } from "./PendingSyncPanel";
-import { HASH, HASH_REABRIR, apiError, fakeApi, fakePosService, installPosFake, makeOfflineSale, newPosFake, renderPos, type FakePos } from "./test-utils";
+import { HASH, HASH_REABRIR, apiError, fakeApi, fakePosService, installPosFake, makeOfflineSale, makeReceipt, newPosFake, renderPos, type FakePos } from "./test-utils";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
 const mocks = vi.hoisted(() => ({ access: { options: {} as FakeAccessOptions }, service: null as null | ReturnType<typeof import("./test-utils").fakePosService> }));
@@ -51,6 +51,16 @@ describe("PendingSyncPanel — pendências do caixa (F5-D7, ADR-0008 §2.9)", ()
     expect(within(remote).getByText("Recusada")).toBeInTheDocument();
     expect(within(remote).getByText("Este aparelho não está registrado no caixa desta empresa.")).toBeInTheDocument();
     await expectNoAxeViolations(container);
+  });
+
+  it("FIX-F6-FINAL: a venda que ainda está na fila reabre o comprovante guardado no aparelho", async () => {
+    const user = userEvent.setup();
+    mocks.service!.posService.offline.deviceReceipt.mockResolvedValue({ ...makeReceipt({ client: null }), pendingSend: true });
+    renderPos(<PendingSyncPanel />);
+    const local = await screen.findByRole("list", { name: "Vendas na fila deste aparelho" });
+    await user.click(within(local).getAllByRole("button", { name: /^Comprovante da venda/u })[0]!);
+    expect(await screen.findByRole("article", { name: "Comprovante da venda" })).toHaveTextContent("Venda ainda não enviada");
+    expect(mocks.service!.posService.offline.deviceReceipt).toHaveBeenCalledWith("11110000-0000-4000-8000-000000000001");
   });
 
   it("baixar agora usa a prévia do servidor", async () => {

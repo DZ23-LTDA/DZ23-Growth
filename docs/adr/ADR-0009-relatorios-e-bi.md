@@ -1,6 +1,6 @@
 # ADR-0009 — Relatórios e BI: fonte única, catálogo de métricas, semântica, motor, construtor, exportação e envio agendado
 
-- **Status:** proposto (F6-A2, 21/12/2026). Vira "aceito" depois da auditoria da onda em que a C6 entrar e do CI verde do
+- **Status:** aceito (24/12/2026; proposto na F6-A2 em 21/12/2026). Aceito depois da auditoria da onda em que a C6 entrou e do CI verde do
   retrato dessa onda (plano da F6, tarefa A2, passo 3; REQ-F6-050). A implementação é das tarefas A1, A3, A5, B1–B3,
   C1–C6, D1, D2, E1, E2, H1–H3, I1, I2, F1–F3 e L1 da F6.
 - **Base:** branch `dz23/f6-relatorios-bi`, HEAD `0d298c7a1` (criado em `7a00b7f42`, último HEAD da F5 na O22). Citações
@@ -154,19 +154,22 @@ números entre crases são centavos (`*Cents`), milésimos (`*QtyMilli`) ou pont
 
   | Métrica | Chave (tarefa) | Origem | Fórmula | Base | Exemplo fechado à mão |
   |---|---|---|---|---|---|
-  | **Faturamento** | `faturamento` (C5) | `sales_documents` (vendas confirmadas de Vendas) + vendas do PDV, a venda do PDV espelhada em Vendas (origem `pdv`) contada **uma vez**, no canal `pdv` | Σ vendas confirmadas não canceladas, líquido de desconto, sem frete (mesma regra da F2-C8) | `emissao` | V1 (Vendas) `50000` + PDV `12000` espelhada = `62000` (**não** `74000`); V2 `20000` cancelada fora; nov `40000` → dez × nov `deltaCents 22000`, `percentBp 5500` |
+  | **Faturamento** | `faturamento` (C5) | `sales_documents` (vendas confirmadas de Vendas) + vendas do PDV, a venda do PDV espelhada em Vendas (origem `pdv`) contada **uma vez**, no canal `pdv` | Σ vendas confirmadas não canceladas, líquido de desconto, com frete e outros custos: é o total da venda, o mesmo do relatório de vendas (R-F6-78; o texto antigo dizia "sem frete" e divergia do catálogo e da conferência diária) | `emissao` | V1 (Vendas) `50000` + PDV `12000` espelhada = `62000` (**não** `74000`); V2 `20000` cancelada fora; nov `40000` → dez × nov `deltaCents 22000`, `percentBp 5500` |
+  | **Faturamento após descontos** | `vendas_itens_faturamento` (construtor, R-F6-84 e) | itens das vendas confirmadas de Vendas (sem o espelho do PDV) + itens das vendas concluídas do caixa | Σ dos itens vendidos, já com o desconto, **sem frete e outros custos** (o frete é da venda inteira e não é dividido por item) | `emissao` | itens `50000` + frete e outros custos `2000`: por item `50000`, `faturamento` da venda `52000` |
+  | **Devoluções de vendas** | `devolucoes_vendas` (FIX-REV-A) | deduções que as notas de devolução de venda lançaram no razão financeiro | Σ (abatimento do título aberto + crédito ao cliente), com o sinal trocado, no dia do lançamento da devolução; no canal da venda original | `emissao` | Vendas `30000` + PDV `10000` = `40000` |
+  | **Faturamento líquido de devoluções** | `faturamento_liquido_devolucoes` (FIX-REV-A) | `faturamento` e `devolucoes_vendas` | faturamento − devoluções de vendas do período; pode ficar negativo quando a devolução é de venda de outro período | `emissao` | `75000` − `40000` = `35000`; só devolução no período → negativo |
   | **Receita** | `dre_receita_bruta` (C4) | `fin_ledger_entries`, `fin_installments`, `fin_allocations`, `fin_dre_layouts` (via `DreService`) | receita bruta da DRE gerencial por competência | `competencia` | dez `100000` × nov `80000` → `deltaCents 20000`, `percentBp 2500`; perfil só com CC1 → `partial: true`, dez `60000` |
   | **Recebido** | métrica de recebido do resumo operacional (I1, `operacional.metrics.ts`); `revenue_received` do Início (I2) | razão financeiro (mesma regra do Início, `/api/dashboard/summary`) | Σ baixas a receber no período | `caixa` | recebido `30000` (igual ao Início para o mesmo período) |
   | **Contas a receber** | a receber em aberto (I1); `receivables_open` (I2) | razão financeiro / parcelas a receber | Σ em aberto na data; "vencido" = em aberto com vencimento passado no dia da empresa | `posicao` | em aberto `70000`, vencido `15000` (iguais ao Início) |
   | **Contas a pagar** | sem métrica de total própria na F6 (ver §6, A-06); aparece no conjunto `titulos_financeiros` (B3), no previsto de saídas do fluxo (`fluxo_previsto_saidas`, C4) e na base do PMP (C6) | `fin_installments` (direção pagar), com `titleVisibilityFor` | Σ em aberto na data | `posicao` | sem valor fechado no plano |
   | **Saldo** | `saldo_contas` (C4) | razão das contas bancárias (via `CashFlowService`) | saldo das contas numa data | `posicao` | sem valor fechado no plano; provado pela equivalência da C4 |
   | **Lucro / resultado** | `dre_resultado`, rótulo "Resultado da DRE gerencial" (C4) | as mesmas da DRE | resultado do modelo de DRE da empresa | a da DRE (ver §6, A-03) | sem valor fechado no plano; provado pela equivalência da C4 |
-  | **Margem bruta gerencial** | `margem_bruta_gerencial_bp` (C6) | faturamento (C5) e CMV (C2) | `ratioBp(faturamento − cmv, faturamento)`; ambos pela data da venda e do movimento; rotulada "gerencial" (não contábil) | ver §6, A-04 | faturamento `62000`, CMV `3300` → 58700 ÷ 62000 = 94,677 % → `9468` bp; sem vendas → `null` ("sem base") |
+  | **Margem bruta gerencial** | `margem_bruta_gerencial_bp` (C6) | faturamento líquido de devoluções e CMV (C2) | `ratioBp(faturamento líquido de devoluções − cmv, faturamento líquido de devoluções)` (R-F6-65); faturamento pela data da venda, devolução pela data do lançamento e CMV pela data do movimento, menos o custo da venda do caixa, que conta no dia da venda; rotulada "gerencial" (não contábil) | ver §6, A-04 | líquido `62000` (sem devolução), CMV `3300` → 58700 ÷ 62000 = 94,677 % → `9468` bp; líquido `35000`, CMV `30000` → 5000 ÷ 35000 = 14,286 % → `1429` bp; sem líquido positivo → `null` ("sem base") |
   | **CMV** | `cmv` (C2) | `inventory_stock_movements` (saídas por venda, PDV e OS e os estornos delas); conferência com `accounting_events` (domínio `inventory`) | Σ valor das saídas por venda, PDV e OS − Σ valor dos estornos dessas saídas, no período, pelo custo médio do razão (ADR-0007 §2.3) | `movimento` | cenário da ADR-0007 (P): saídas `5500` (Vendas) + `1100` (PDV) + `2200` (OS) − estorno `5500` = `3300`; por origem: venda `0`, pdv `1100`, ordem_servico `2200`; ajuste de inventário e transferência não entram |
-  | **Ticket médio** | `ticket_medio` (C5) | faturamento e quantidade de vendas | faturamento ÷ quantidade de vendas **não canceladas** | `emissao` | `62000` ÷ 2 = `31000` |
+  | **Ticket médio** | `ticket_medio` (C5) | faturamento líquido de devoluções e quantidade de vendas | faturamento líquido de devoluções ÷ quantidade de vendas **não canceladas** (R-F6-65); a venda devolvida continua contando na quantidade | `emissao` | sem devolução: `62000` ÷ 2 = `31000`; com devolução: `35000` ÷ 2 = `17500` |
   | **Inadimplência** | `inadimplencia_bp` (C6) | parcelas a receber | `ratioBp(em aberto vencido, total com vencimento no período)` | ver §6, A-05 | `15000` ÷ `100000` → `1500` bp |
-  | **PMR** | `pmr_dias` (C6) | baixas a receber do período | média dos dias entre emissão e baixa, ponderada pelo valor baixado (`weightedAverageDays`) | ver §6, A-05 | `30000` em 10 dias e `70000` em 40 dias → 3.100.000 ÷ 100.000 = `31` |
-  | **PMP** | `pmp_dias` (C6) | baixas a pagar do período | idem, a pagar | ver §6, A-05 | `20000` em 15 dias e `20000` em 45 dias → 1.200.000 ÷ 40.000 = `30` |
+  | **PMR** | `pmr_dias` (C6) | baixas a receber do período **com dinheiro de fato** (devolução, retenção e outras baixas sem dinheiro ficam fora: R-F6-84 b) | média dos dias entre emissão e baixa, ponderada pelo valor baixado (`weightedAverageDays`) | ver §6, A-05 | `30000` em 10 dias e `70000` em 40 dias → 3.100.000 ÷ 100.000 = `31` |
+  | **PMP** | `pmp_dias` (C6) | baixas a pagar do período **com dinheiro de fato** (R-F6-84 b) | idem, a pagar | ver §6, A-05 | `20000` em 15 dias e `20000` em 45 dias → 1.200.000 ÷ 40.000 = `30` |
   | **Giro** | `giro_estoque` (C6, pelo adaptador da B7) | `InventoryAnalyticsService` (`/api/inventory/v2/analytics/turnover`) | a da F5-B7, sem recálculo | ver §6, A-05 | sem valor fechado no plano; equivalência com a rota da B7 |
   | **Cobertura** | `cobertura_dias` (C6, pelo adaptador da B7) | idem | a da F5-B7, sem recálculo | ver §6, A-05 | idem |
   | **Receita recorrente mensal contratada** | `contratos_receita_recorrente_mensal` (C3; repetida no indicador da C6) | `sales_contracts`, `sales_contract_items`, `sales_contract_adjustments` | Σ valor vigente ÷ meses da periodicidade, arredondado **por contrato** (NBR 5891) | `posicao` no último dia (ver §6, A-01) | A mensal `33000` (reajuste de 10 % vigente em 01/12/2026) + B trimestral `30000` (90000 ÷ 3) + D anual `8333` (100000 ÷ 12 = 8333,33) = dez `71333`; nov `68333` (C, mensal `20000`, cancelado em 30/11, não está ativo no último dia) → `deltaCents 3000`, `percentBp 439` |
@@ -186,12 +189,14 @@ números entre crases são centavos (`*Cents`), milésimos (`*QtyMilli`) ou pont
 - **Alternativa rejeitada.** Um "valor" genérico por relatório, ou indicadores com nome de mercado sem fórmula
   escrita (ex.: conversão do CRM dividindo ganhas por **todas**, como a `ReportsPage.tsx` faz hoje).
 - **Custo se estiver errado.** O contador pode preferir outra definição de margem, inadimplência, PMR/PMP ou
-  mensalização → PEND-93. A troca fica localizada na fórmula do catálogo e no leitor do indicador.
+  mensalização → PEND-93. A troca fica localizada na fórmula do catálogo e no leitor do indicador. O contador também precisa validar o
+  ticket médio pelo líquido com a venda devolvida ainda contando no divisor (R-F6-65).
 - **Como testar.** C5 `faturamento consolidado` (`62000`), `por canal`, `comparação dez × nov`; C2 `CMV do período`
   (`3300`), `por origem`, `estorno abate o CMV`; C3 `receita recorrente mensal em dez/2026` (`71333`), `em nov/2026`
   (`68333`), `anual mensalizado = 8333 com a limitação escrita`; C6 `ticket médio` (`31000`), `margem bruta gerencial`
   (`9468`), `inadimplência` (`1500`), `PMR` (`31`), `PMP` (`30`), `sem vendas a margem é sem base`; C4 receita bruta dez
-  × nov; I1 `conversaoBp 6667`; C6 `report-catalog-semantica.test.ts`.
+  × nov; I1 `conversaoBp 6667`; C6 `report-catalog-semantica.test.ts`; FIX-REV-A `f6-vendas-devolucoes.integration.test.ts` (devoluções,
+  líquido, ticket `17500` e margem `1429`).
 
 ### 2.4 Períodos e comparação (decisões 7 e 8)
 
@@ -260,7 +265,9 @@ números entre crases são centavos (`*Cents`), milésimos (`*QtyMilli`) ou pont
     mês corrente até ontem): executa cada relatório como sistema (acesso total da empresa, só leitura) e recalcula os
     totais direto da fonte bruta (`raw-totals.reader.ts`, SQL independente do leitor do relatório). Divergência → trilha
     `reports.reconciliation.divergent`, sino ao dono e saúde degradada (`FinanceJobDegradedError`, sem laço apertado);
-    sem divergência → `reports.reconciliation.ok` uma vez por dia. **Nunca corrige nada.**
+    sem divergência → `reports.reconciliation.ok` uma vez por dia. Relatório que não pôde ser conferido (tempo, volume ou erro) →
+    `reports.reconciliation.incomplete` com os nomes, aviso ao dono e saúde degradada; a ordem da biblioteca roda um lugar por dia,
+    para nenhum ficar sempre de fora (FIX-F6-W6). **Nunca corrige nada.**
 - **Motivo.** Aceite do GOAL §12: "cada total reconcilia com a fonte transacional". Um envelope único deixa a tela, a
   exportação e o envio iguais e impede relatório sem conferência.
 - **Alternativa rejeitada.** Formato próprio por relatório e conferência só em alguns (como hoje: vendas × recebíveis
@@ -575,7 +582,7 @@ números entre crases são centavos (`*Cents`), milésimos (`*QtyMilli`) ou pont
 | **PEND-90** (dona) | Anexar o arquivo no e-mail? | Só o link, com login (§2.9) | O corpo passa a levar anexo; a regra "corpo sem número" deixa de valer para o anexo. |
 | **PEND-91** (dona) | Provedor de e-mail real da empresa | Simulador até a credencial (§2.9) | REQ-F6-021 sai de `BLOCKED_BY_EXTERNAL_DEPENDENCY` com a prova real. |
 | **PEND-92** (dona) | Relatório consolidado de várias empresas | F8 com o BPO (§2.6) | Escopo do relatório ganha grupo de empresas. |
-| **PEND-93** (dona + contador) | Definições de margem bruta gerencial, inadimplência, PMR/PMP e mensalização de contratos | As da §2.3 | Troca localizada na fórmula do catálogo e no leitor do indicador. |
+| **PEND-93** (dona + contador) | Definições de margem bruta gerencial e ticket médio (pelo líquido de devoluções, com a venda devolvida no divisor do ticket), inadimplência, PMR/PMP e mensalização de contratos | As da §2.3 | Troca localizada na fórmula do catálogo e no leitor do indicador. |
 | **PEND-94** (dona + advogado) | Prazo de guarda dos arquivos exportados | 7 dias (§2.8) | Muda a rotina `limpeza-exportacoes` e a matriz de guarda. |
 | **PEND-95** (dona) | Quem cria e compartilha relatórios | Financeiro/contador criam os seus; só dono/admin compartilham e autorizam (§2.6) | Muda só o preset (A1). |
 | **PEND-96** (dona) | Saúde do cliente: fatores, pesos, visibilidade | Manter com selo Estimativa (§2.11) | Desligar ou redefinir com NPS real (F7). |
@@ -627,6 +634,21 @@ onde divergirem do plano, valem estas):
 - **R-F6-04** (A-03): uma métrica pode aceitar várias bases (ex.: `dre_resultado`); o resultado informa a base usada.
 - **R-F6-05** (A-04): métricas compostas usam a base de cada componente (ex.: margem bruta).
 - **R-F6-06** (A-07): datas reaproveitam `backend/shared/src/business-date.ts`.
+- **R-F6-65** (revisão final da F6): ticket médio e margem usam o faturamento líquido de devoluções; o faturamento continua bruto, com as
+  devoluções à parte.
+- **R-F6-84** (revisão separada do catálogo): (a) "Automações configuradas" conta só as regras cadastradas; (b) PMR e PMP só com baixas em que
+  houve dinheiro; (c) `contacts_created` chama "Novos clientes"; (d) no construtor de estoque, o movimento de antes da abertura (sem depósito)
+  aparece e não soma, porque o saldo dele já está na abertura; (e) o faturamento por item do construtor é a soma dos itens, sem frete e outros
+  custos, com métrica própria (`vendas_itens_faturamento`); (f) "Faturas do período" conta também as parcelas canceladas e renegociadas.
+- **R-F6-86** (dúvidas da mesma revisão): (a) todo percentual de relatório arredonda pela NBR 5891 (meio para o par), inclusive o da
+  linha da DRE, a variação do Início e a curva ABC; a tela da DRE mostra os pontos-base exatos, com duas casas, sem arredondar de novo; (b) no
+  construtor, a medida `faturamento_liquido` (a chave não muda) aparece como "Faturamento após descontos" e a explicação diz que as devoluções
+  não estão descontadas; (c) no conjunto `movimentos_estoque`, com contagem cega ativa na empresa, o resultado de quem não aprova inventário sai
+  `partial` + `blindCount`, com qualquer filtro ou período: o sinal não diz qual produto nem quantos.
+- **R-F6-87** (textos das métricas, só texto): (a) cada métrica tem o seu texto de período em `backend/shared/src/report-metric-texts.ts`, usado
+  pelo painel "Sobre esta métrica"; (b) o recebido avisa que a venda do caixa em cartão, vale, voucher ou link conta no dia da venda, antes do
+  repasse; (c) a venda do caixa feita sem internet conta no dia em que chegou ao servidor; (d) a margem bruta mostra, junto do número, o aviso de
+  que o faturamento inclui serviço e frete e o CMV não; (e) o nome da métrica é o do catálogo em toda coluna, medida, cartão e arquivo.
 
 ## 7. Consequências
 

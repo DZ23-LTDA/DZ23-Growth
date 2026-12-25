@@ -7,9 +7,9 @@ import { STOCK_MOVEMENT_KINDS, TWO_WAY_KINDS, canViewInventoryCost } from '../..
 import { purchaseBlindScope } from '../../purchases/purchase-blind-count.js';
 import { METRIC_CATALOG } from '../catalog/index.js';
 import { STOCK_MOVEMENTS_METRICS } from '../catalog/metrics/movimentacoes-estoque.metrics.js';
-import { buildReportResult, metricLookupOf, pageWindow, reportFiltersSchema, reportOwnOnly } from '../engine/index.js';
+import { buildReportResult, keysetKinds, metricLookupOf, nextCursorOf, pageWindow, reportFiltersSchema } from '../engine/index.js';
 import { INVENTORY_REPORT_MODULE, inventoryReport } from './inventory.report.js';
-import { postgresStockMovementsReader } from './stock-movements.reader.js';
+import { STOCK_MOVEMENTS_KEYS, postgresStockMovementsReader } from './stock-movements.reader.js';
 
 import type { BusinessDate } from '../../../../shared/src/report-period.js';
 import type { StockMovementKind } from '../../inventory/ledger/index.js';
@@ -34,6 +34,7 @@ import type { MovementGroup, StockMovementsQuery, StockMovementsReader } from '.
 export const STOCK_MOVEMENTS_REPORT_KEY = 'movimentacoes_estoque';
 export const STOCK_MOVEMENTS_REPORT_TITLE = 'Movimentações de estoque';
 
+const KEYSET = Object.freeze(keysetKinds(STOCK_MOVEMENTS_KEYS));
 const MAX_IDS = 100;
 const idList = (field: string) => z.preprocess(
   (value) => (value === undefined || value === null ? [] : typeof value === 'string' ? value.split(',').map((item) => item.trim()).filter((item) => item.length > 0) : value),
@@ -121,9 +122,10 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
     key: STOCK_MOVEMENTS_REPORT_KEY,
     title: STOCK_MOVEMENTS_REPORT_TITLE,
     module: INVENTORY_REPORT_MODULE,
+    longPeriod: true,
+    keyset: KEYSET,
     access(actorId, access) {
-      const decision = inventoryReport.access(actorId, access);
-      return decision.allowed && reportOwnOnly(access, 'inventory') ? { allowed: false, code: 'ACCESS_OWN_ONLY' } : decision;
+      return inventoryReport.access(actorId, access);
     },
     filters: stockMovementsFiltersSchema,
     async run(ctx: ReportRunContext, filters: StockMovementsFilters): Promise<ReportResult<StockMovementRow>> {
@@ -187,8 +189,8 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
           sourceCents: source,
           differenceCents: assertSafeCents(summary.valueCents - source),
           source: wholeCompany
-            ? 'inventory_item_stock.stock_value_cents voltado ao fim do período − Σ inventory_stock_movements.value_cents antes do começo'
-            : 'Σ inventory_stock_movements.value_cents até o fim do período − Σ antes do começo, nos depósitos e produtos do recorte',
+            ? 'Valor guardado por produto voltado ao fim do período − soma do valor dos movimentos antes do começo'
+            : 'Soma do valor dos movimentos até o fim do período − soma antes do começo, nos depósitos e produtos do recorte',
         });
       }
 
@@ -199,7 +201,7 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
         period: filters.period,
         columns: columnsFor(canViewCost),
         rows,
-        page: { page: filters.page, pageSize: filters.pageSize, total: summary.total },
+        page: { page: filters.page, pageSize: filters.pageSize, total: summary.total, nextCursor: nextCursorOf(ctx, STOCK_MOVEMENTS_REPORT_KEY, KEYSET, filters, facts.at(-1)?.nextKey) },
         totals: {
           movimentacoes_estoque_total: summary.total,
           movimentacoes_estoque_entradas: summary.inbound,
@@ -213,6 +215,7 @@ export function createStockMovementsReport(options: StockMovementsReportOptions 
         reconciliation,
         metrics: [...METRIC_KEYS],
         partial: unitCut || anyHidden,
+        blindCount: anyHidden,
         restricted: [...(anyHidden ? QUANTITY_METRICS : []), ...(showValue ? [] : [VALUE_METRIC])],
         limitations: [
           ...BASE_LIMITATIONS,

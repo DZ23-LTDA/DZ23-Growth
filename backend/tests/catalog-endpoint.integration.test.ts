@@ -293,21 +293,21 @@ describeWithDatabase('F2-B4: API do catálogo no PostgreSQL', () => {
     const result = await service.create(ctx(), input as Parameters<typeof service.create>[1], idempotencyKey);
     expect(result.warnings).toEqual([expect.objectContaining({ code: 'FISCAL_WARNINGS_UNAVAILABLE', severity: 'warning' })]);
     expect((await admin.query('SELECT 1 FROM public.catalog_items WHERE id = $1', [result.item.id])).rowCount).toBe(1);
-    const updated = await service.update(ctx(), result.item.id, { salePriceCents: 4990 });
+    const updated = await service.update(ctx(), result.item.id, { salePriceCents: 4990, version: result.item.version });
     expect(updated.warnings).toEqual([expect.objectContaining({ code: 'FISCAL_WARNINGS_UNAVAILABLE' })]);
     expect(await storedPrice(result.item.id)).toBe('49.90');
   });
 
   it('F2-FIX2: o dono é reconferido com a linha travada (dono trocado depois da leitura → nada muda)', async () => {
     const service = directService({ hasTable: async () => false, lookup: async () => { throw new Error('não usado'); } });
-    const id = (await call(app, 'POST', '/api/catalog/items', product({ salePriceCents: 1500 }))).body.data.item.id as string;
+    const { id, version } = (await call(app, 'POST', '/api/catalog/items', product({ salePriceCents: 1500 }))).body.data.item as { id: string; version: string };
     const seenAtRoute = owner.id;
     // Outra requisição troca o dono depois que a rota conferiu (o item lido antes ainda é do owner).
     await admin.query("UPDATE public.catalog_items SET owner_id = 'outro-dono' WHERE id = $1", [id]);
     const sameOwner = (locked: { ownerId: string }) => {
       if (locked.ownerId !== seenAtRoute) throw new Error('ACCESS_OWN_ONLY');
     };
-    await expect(service.update(ctx(), id, { salePriceCents: 1 }, sameOwner)).rejects.toThrow('ACCESS_OWN_ONLY');
+    await expect(service.update(ctx(), id, { salePriceCents: 1, version }, sameOwner)).rejects.toThrow('ACCESS_OWN_ONLY');
     expect(await storedPrice(id)).toBe('15.00');
     await expect(service.remove(ctx(), id, sameOwner)).rejects.toThrow('ACCESS_OWN_ONLY');
     const row = await admin.query<{ deleted: boolean }>('SELECT deleted_at IS NOT NULL AS deleted FROM public.catalog_items WHERE id = $1', [id]);

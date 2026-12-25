@@ -1,3 +1,4 @@
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -18,15 +19,16 @@ export interface ProfessionalColumnsProps {
 
 const byStart = (a: Appointment, b: Appointment) => a.startsAt.localeCompare(b.startsAt) || a.id.localeCompare(b.id);
 
-/** F5-E6 — visão do dia: uma coluna por profissional, com os agendamentos dele em ordem de horário (Brasília). */
+/** F5-E6 — visão do dia: uma coluna por profissional, com os agendamentos dele em ordem de horário (fuso da empresa). */
 export function ProfessionalColumns({ date, professionals, appointments, onOpen, onCreate, onDropOnProfessional }: ProfessionalColumnsProps) {
+  const companyZone = useCompanyZone();
   return (
     <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(professionals.length, 6))}, minmax(0, 1fr))` }}>
       {professionals.map((professional) => (
         <Column
           key={professional.id}
           professional={professional}
-          appointments={appointments.filter((item) => item.professionalMemberId === professional.id && dayOf(item.startsAt) === date).sort(byStart)}
+          appointments={appointments.filter((item) => item.professionalMemberId === professional.id && dayOf(item.startsAt, companyZone) === date).sort(byStart)}
           onOpen={onOpen}
           onCreate={onCreate}
           onDropOnProfessional={onDropOnProfessional}

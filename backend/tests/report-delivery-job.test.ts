@@ -70,7 +70,7 @@ const database = new DatabaseService(ConfigService.fromEnv(validEnv()));
 afterAll(async () => { await database.shutdown(); });
 beforeEach(() => { executadoPor = []; });
 
-async function montar(options: { frequency?: Record<string, unknown>; format?: string; channel?: MessageChannel | null } = {}) {
+async function montar(options: { frequency?: Record<string, unknown>; format?: string; channel?: MessageChannel | null; moduleEnabled?: (moduleId: string) => boolean } = {}) {
   const clock = { now: new Date('2026-12-20T12:00:00.000Z') };
   const backend = new InMemoryReportScheduleBackend();
   const exportsBackend = new InMemoryReportExportBackend();
@@ -106,6 +106,7 @@ async function montar(options: { frequency?: Record<string, unknown>; format?: s
     exports: new ReportExportService<unknown>({ backend: exportsBackend, storage, executor, reports: [COMPRAS], metricLookup: lookup, clock: () => clock.now }),
     requesterAccess: async (_scope, userId) => { const found = access.get(userId); return found ? { access: found, businessUnitIds: [] } : null; },
     email: { resolve: async () => email.channel },
+    ...(options.moduleEnabled ? { moduleEnabled: async (_scope: { tenantId: string; companyId: string }, moduleId: string) => options.moduleEnabled!(moduleId) } : {}),
   });
   const rodar = () => runner.run({ scope: { ...A, timeZone: TZ }, now: clock.now, audit });
   const entregas = () => backend.deliveries.map((item) => [item.recipientUserId, item.occurrenceKey, item.status, item.reason]);
@@ -329,6 +330,64 @@ describe('F6-E1: acesso reconferido na hora', () => {
   });
 });
 
+describe('FIX-F6-W5: módulo desligado, contato e recorte conferidos na hora de mandar', () => {
+  it('módulo do relatório desligado na empresa → suspenso com o motivo; nenhum arquivo, nenhum e-mail', async () => {
+    const pedidos: string[] = [];
+    const m = await montar({ moduleEnabled: (moduleId) => { pedidos.push(moduleId); return false; } });
+    expect(await m.rodar()).toMatchObject({ suspended: 1, sent: 0 });
+    expect(pedidos).toEqual(['purchases']);
+    expect(situacao(m)).toMatchObject({ status: 'suspenso', suspendedReason: 'modulo_desligado' });
+    expect([m.objects.size, m.channel.attempts]).toEqual([0, 0]);
+    const { schedule } = await m.service.get({ scope: m.dono, audit: m.audit }, m.id);
+    expect(schedule.suspendedMessage).toMatch(/Ligue o módulo/u);
+  });
+
+  it('falha do banco ao ler o módulo → adia; não suspende', async () => {
+    const m = await montar({ moduleEnabled: () => { throw Object.assign(new Error('banco fora SINTETICO'), { code: 'BANCO_FORA' }); } });
+    expect(await m.rodar()).toMatchObject({ suspended: 0, sent: 0, deferred: 1, codes: ['BANCO_FORA'] });
+    expect(situacao(m).status).toBe('ativo');
+  });
+
+  it('conta desativada enquanto o arquivo era gerado → sem_acesso, nada reservado, nenhum e-mail', async () => {
+    const m = await montar();
+    m.access.set('bia', null);
+    const put = m.storage.putObject;
+    m.storage.putObject = async (input) => { await put(input); m.backend.setMember(A, 'ana', { name: 'ana', email: 'ana@empresa.test', userActive: false }); };
+    await m.rodar();
+    expect(m.entregas()).toContainEqual(['ana', '2026-12-21T08:00', 'pulada', 'sem_acesso']);
+    expect([m.backend.reservations.length, m.channel.attempts]).toEqual([0, 0]);
+  });
+
+  it('e-mail trocado ou apagado enquanto o arquivo era gerado → vale o contato de agora, nunca o antigo', async () => {
+    const m = await montar();
+    m.access.set('bia', null);
+    const put = m.storage.putObject;
+    m.storage.putObject = async (input) => { await put(input); m.backend.setMember(A, 'ana', { name: 'ana', email: 'novo@empresa.test', userActive: true }); };
+    await m.rodar();
+    expect(m.channel.sent.map((item) => item.to)).toEqual(['novo@empresa.test']);
+
+    const n = await montar();
+    n.access.set('bia', null);
+    const putN = n.storage.putObject;
+    n.storage.putObject = async (input) => { await putN(input); n.backend.setMember(A, 'ana', { name: 'Anonimizada', email: null, userActive: true }); };
+    await n.rodar();
+    expect(n.entregas()).toContainEqual(['ana', '2026-12-21T08:00', 'pulada', 'sem_contato']);
+    expect([n.backend.reservations.length, n.channel.attempts]).toEqual([0, 0]);
+  });
+
+  it('perdeu um centro de custo depois de o arquivo ficar pronto → não recebe link de arquivo que não pode baixar', async () => {
+    const m = await montar();
+    m.access.set('bia', null);
+    const comCentros = (ids: string[]): EffectiveAccess => ({ ...preset('administrador'), scopes: { bankAccountIds: 'all', costCenterIds: ids } });
+    m.access.set('ana', comCentros(['centro-1', 'centro-2']));
+    const put = m.storage.putObject;
+    m.storage.putObject = async (input) => { await put(input); m.access.set('ana', comCentros(['centro-1'])); };
+    await m.rodar();
+    expect(m.objects.size).toBe(1);
+    expect(m.entregas()).toContainEqual(['ana', '2026-12-21T08:00', 'pulada', 'sem_acesso']);
+    expect([m.backend.reservations.length, m.channel.attempts]).toEqual([0, 0]);
+  });
+});
 describe('F6-E1: autorização e versão na hora do envio', () => {
   it('editado e não autorizado → nenhuma entrega', async () => {
     const m = await montar();

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,14 +37,14 @@ describe("FinancialDocumentsPage — permissão de criar", () => {
   });
 
   it("sem permissão de criar documentos, 'Novo documento' não aparece", () => {
-    render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><FinancialDocumentsPage /></MemoryRouter></QueryClientProvider>);
     expect(screen.getByRole("heading", { name: "Documentos Financeiros" })).toBeInTheDocument();
     expect(screen.queryByText("Novo documento")).not.toBeInTheDocument();
   });
 
   it("com permissão de criar documentos, 'Novo documento' aparece", () => {
     accessState.allowed = new Set(["documents:view", "documents:create"]);
-    render(<MemoryRouter><FinancialDocumentsPage /></MemoryRouter>);
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><FinancialDocumentsPage /></MemoryRouter></QueryClientProvider>);
     expect(screen.getByText("Novo documento")).toBeInTheDocument();
   });
 });

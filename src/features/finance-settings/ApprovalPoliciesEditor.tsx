@@ -2,21 +2,30 @@ import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { ChangedMeanwhile } from "@/components/ds/ChangedMeanwhile";
 import { Field } from "@/components/ds/Field";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAccess } from "@/features/access/useAccess";
 
-import { errorMessage, type ApprovalPolicies } from "./api";
+import { errorMessage, isChangedMeanwhile, type ApprovalPolicies, type ApprovalPolicy } from "./api";
 import { MAX_APPROVALS, MAX_RANGES, checkRanges, followMax, newRowKey, rowsFromPolicies, sameRanges, type RangeRow } from "./approval-ranges";
 import { InlineError, NativeSelect, ReadOnlyNote } from "./fields";
-import { useApprovalPolicies, useSaveApprovalPolicies } from "./hooks";
+import { useApprovalPolicies, useFinanceSettingsCompanyId, useReloadApprovalPolicies, useSaveApprovalPolicies } from "./hooks";
 
 const brl = (cents: number): string => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
 
 /** Configurações › Alçadas: quantas aprovações o pagamento em lote exige em cada faixa de valor. Faixas sem buraco nem sobreposição. */
 export function ApprovalPoliciesEditor() {
+  // Trocou de empresa: o que se digitou para uma nunca vai para a outra.
+  return <ApprovalPoliciesForm key={useFinanceSettingsCompanyId()} />;
+}
+
+const summaryOf = (policies: readonly ApprovalPolicy[]): string => policies
+  .map((p) => `${p.maxCents === null ? `acima de ${brl(p.minCents - 1)}` : `${brl(p.minCents)} a ${brl(p.maxCents)}`} → ${p.requiredApprovals}`).join(" · ");
+
+function ApprovalPoliciesForm() {
   const { can } = useAccess();
   const canEdit = can("finance_setup", "edit");
   const query = useApprovalPolicies();
@@ -24,14 +33,35 @@ export function ApprovalPoliciesEditor() {
   const [rows, setRows] = useState<RangeRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const saved: ApprovalPolicies | undefined = query.data;
+  /** FIX-REV-E: as faixas que a pessoa viu por último; a versão delas vai ao salvar. */
+  const [base, setBase] = useState<ApprovalPolicies | null>(null);
+  const [touched, setTouched] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const reload = useReloadApprovalPolicies();
 
-  useEffect(() => { if (saved) setRows(rowsFromPolicies(saved.policies)); }, [saved]);
+  const adopt = (policies: ApprovalPolicies) => {
+    setBase(policies);
+    setRows(rowsFromPolicies(policies.policies));
+    setTouched(false);
+    setChanged(false);
+    setError(null);
+  };
+  // A tela só acompanha uma releitura enquanto ninguém mexeu: depois disso, o que se digitou não some.
+  useEffect(() => {
+    if (!saved || touched) return;
+    setBase(saved);
+    setRows(rowsFromPolicies(saved.policies));
+  }, [saved, touched]);
+  const edit = (update: (rows: RangeRow[]) => RangeRow[]) => {
+    setTouched(true);
+    setRows(update);
+  };
 
   const check = useMemo(() => checkRanges(rows), [rows]);
-  const unchanged = Boolean(saved && check.policies && !saved.isDefault && sameRanges(saved.policies, check.policies));
-  const patchRow = (key: string, change: Partial<RangeRow>) => setRows((current) => current.map((r) => (r.key === key ? { ...r, ...change } : r)));
+  const unchanged = Boolean(base && check.policies && !base.isDefault && sameRanges(base.policies, check.policies));
+  const patchRow = (key: string, change: Partial<RangeRow>) => edit((current) => current.map((r) => (r.key === key ? { ...r, ...change } : r)));
 
-  const addRow = () => setRows((current) => {
+  const addRow = () => edit((current) => {
     if (current.length >= MAX_RANGES) return current;
     const last = current[current.length - 1];
     const updated = last && last.noCeiling ? current.map((r) => (r === last ? { ...r, noCeiling: false, maxText: "" } : r)) : current;
@@ -41,11 +71,22 @@ export function ApprovalPoliciesEditor() {
   const submit = async () => {
     if (!check.policies) return;
     setError(null);
+    setChanged(false);
     try {
-      await save.mutateAsync(check.policies);
+      adopt(await save.mutateAsync({ policies: check.policies, ...(base?.version ? { version: base.version } : {}) }));
       toast.success("Alçadas salvas.");
     } catch (e) {
-      setError(errorMessage(e));
+      const message = errorMessage(e);
+      if (isChangedMeanwhile(e)) {
+        try {
+          setBase(await reload());
+          setChanged(true);
+        } catch {
+          setError(`${message} Não foi possível carregar os valores atuais agora; o que você digitou continua aqui.`);
+          return;
+        }
+      }
+      setError(message);
     }
   };
 
@@ -71,7 +112,7 @@ export function ApprovalPoliciesEditor() {
                   <div className="flex items-center justify-between gap-3">
                     <p className="text-sm font-semibold">Faixa {index + 1}</p>
                     {canEdit ? (
-                      <Button type="button" size="sm" variant="outline" disabled={rows.length === 1} aria-label={`Tirar a faixa ${index + 1}`} onClick={() => setRows((c) => c.filter((r) => r.key !== row.key))}>
+                      <Button type="button" size="sm" variant="outline" disabled={rows.length === 1} aria-label={`Tirar a faixa ${index + 1}`} onClick={() => edit((c) => c.filter((r) => r.key !== row.key))}>
                         <Trash2 className="size-4" aria-hidden="true" /> Tirar
                       </Button>
                     ) : null}
@@ -88,7 +129,7 @@ export function ApprovalPoliciesEditor() {
                         disabled={!canEdit || row.noCeiling}
                         aria-invalid={Boolean(errors)}
                         aria-describedby={errors ? errorId : undefined}
-                        onChange={(e) => setRows((c) => followMax(c, index, e.target.value))}
+                        onChange={(e) => edit((c) => followMax(c, index, e.target.value))}
                       />
                     </Field>
                     <Field label={`Aprovações — faixa ${index + 1}`}>
@@ -112,11 +153,20 @@ export function ApprovalPoliciesEditor() {
             </Button>
           ) : null}
           {check.general.map((m) => <InlineError key={m}>{m}</InlineError>)}
-          <InlineError>{error}</InlineError>
+          {error && changed && base ? (
+            <div role="alert" className="space-y-2 rounded-md border border-danger/40 bg-danger/5 p-3 text-sm text-danger">
+              <p>{error}</p>
+              <ChangedMeanwhile
+                rows={check.policies && !sameRanges(base.policies, check.policies) ? [{ label: "Faixas", now: summaryOf(base.policies), typed: summaryOf(check.policies) }] : []}
+                busy={save.isPending}
+                onKeepCurrent={() => adopt(base)}
+              />
+            </div>
+          ) : <InlineError>{error}</InlineError>}
           {canEdit ? <Button type="submit" disabled={!check.policies || unchanged || save.isPending}>{save.isPending ? "Salvando…" : "Salvar alçadas"}</Button> : null}
           {check.policies ? (
             <p className="text-xs text-muted-foreground">
-              Resumo: {check.policies.map((p) => `${p.maxCents === null ? `acima de ${brl(p.minCents - 1)}` : `${brl(p.minCents)} a ${brl(p.maxCents)}`} → ${p.requiredApprovals}`).join(" · ")}.
+              Resumo: {summaryOf(check.policies)}.
             </p>
           ) : null}
         </form>

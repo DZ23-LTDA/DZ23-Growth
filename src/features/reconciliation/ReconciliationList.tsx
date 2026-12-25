@@ -3,11 +3,12 @@ import { useEffect, useMemo, useState } from "react";
 import { ScreenBody } from "@/components/ds/ScreenBody";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
+import { RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 
 import { errorMessage, isUnavailable, type BankAccountOption, type LineStatus, type OpenTitle, type ReconciliationLine } from "./api";
 import { confidenceLevel, formatCents, messageForCode } from "./format";
-import { RECONCILIATION_PAGE_SIZE, useBatchMutation, useCategoryOptions, useOpenInstallments, useReconciliationLines, useRules } from "./hooks";
+import { RECONCILIATION_PAGE_SIZE, titleResource, useBatchMutation, useCanSeeCategories, useCategoryOptions, useOpenInstallments, useReconciliationLines, useRules } from "./hooks";
 import { InlineError } from "./fields";
 import { DoneRow, PendingRow, type RowPermissions } from "./ReconciliationRow";
 import type { SuggestionLookups } from "./explain";
@@ -58,6 +59,9 @@ export function ReconciliationList({ bankAccountId, status, accounts, onImport }
   const needsTitles = pending && (kinds.has("baixa_nova") || kinds.has("baixa_multipla"));
   const receivables = useOpenInstallments(needsTitles && lines.some((line) => line.amountCents > 0) ? "receber" : null);
   const payables = useOpenInstallments(needsTitles && lines.some((line) => line.amountCents < 0) ? "pagar" : null);
+  const hiddenTitles = (["receber", "pagar"] as const).filter((direction) => needsTitles && !can(titleResource(direction))
+    && lines.some((line) => (direction === "receber" ? line.amountCents > 0 : line.amountCents < 0)));
+  const canSeeCategories = useCanSeeCategories();
   const needsRules = pending && kinds.has("titulo_novo_por_regra");
   const rulesQuery = useRules(needsRules);
   const categoriesQuery = useCategoryOptions(needsRules);
@@ -133,6 +137,8 @@ export function ReconciliationList({ bankAccountId, status, accounts, onImport }
           {selected.size > 0 ? <Button type="button" size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Limpar seleção</Button> : null}
         </div>
       ) : null}
+      {hiddenTitles.length > 0 ? <RestrictedNote what={`você não vê as contas a ${hiddenTitles.join(" nem a ")}, então as sugestões aparecem sem o nome da pessoa e o vencimento`} /> : null}
+      {needsRules && !canSeeCategories ? <RestrictedNote what="você não vê as categorias do financeiro, então as sugestões por regra aparecem sem o nome da categoria" /> : null}
       <InlineError>{batch.isError ? errorMessage(batch.error) : null}</InlineError>
 
       {outcome ? (

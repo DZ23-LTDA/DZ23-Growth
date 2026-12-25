@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { versionAt } from '../database/row-version.js';
 import { commissionRulesVisibleTo } from './resolve-commission-rule.js';
 import {
   applyPatch,
@@ -24,6 +25,7 @@ import type {
   CommissionRuleInput,
   CommissionRulePatch,
   PriceList,
+  PriceListRule,
   PriceListInput,
   PriceListItem,
   PriceListPatch,
@@ -47,8 +49,10 @@ type Stored<T> = {
   deletedAt?: string;
 };
 
+const priceListOf = (stored: Stored<PriceListRule>): PriceList => ({ ...structuredClone(stored.value), version: versionAt(stored.updatedAt), updatedBy: stored.updatedBy });
+
 type State = {
-  priceLists: Map<string, Stored<PriceList>>;
+  priceLists: Map<string, Stored<PriceListRule>>;
   salespeople: Map<string, Stored<Salesperson>>;
   commissionRules: Map<string, Stored<CommissionRule>>;
 };
@@ -101,39 +105,45 @@ export class InMemoryPricingRepository implements PricingRepository<InMemoryPric
       .filter((stored) => query.active === undefined || stored.value.active === query.active)
       .sort((left, right) => left.value.name.toLowerCase().localeCompare(right.value.name.toLowerCase()) || left.value.id.localeCompare(right.value.id))
       .map((stored) => {
-        const { items, ...header } = structuredClone(stored.value);
+        const { items, ...header } = priceListOf(stored);
         return { ...header, itemCount: items.length, createdAt: stored.createdAt, updatedAt: stored.updatedAt };
       });
   }
 
   async getPriceList(scope: PricingScope, id: string): Promise<PriceList | null> {
     const stored = this.find(this.state.priceLists, scope, id);
-    return stored ? structuredClone(stored.value) : null;
+    return stored ? priceListOf(stored) : null;
+  }
+
+  async lockPriceList(tx: InMemoryPricingTransaction, scope: PricingScope, id: string): Promise<PriceList> {
+    this.assertOpen(tx);
+    return priceListOf(this.require(this.state.priceLists, scope, id, 'PRICE_LIST_NOT_FOUND'));
   }
 
   async createPriceList(tx: InMemoryPricingTransaction, scope: PricingScope, input: PriceListInput, actorId: string): Promise<PriceList> {
     this.assertOpen(tx);
     const { items = [], ...header } = input;
-    const list: PriceList = { ...header, id: header.id ?? randomUUID(), name: header.name.trim(), items: [] };
+    const list: PriceListRule = { ...header, id: header.id ?? randomUUID(), name: header.name.trim(), items: [] };
     validatePriceListHeader(list);
     validatePriceListItems(items);
     this.assertNewId(list.id);
     this.assertUniqueName(scope, list.name, list.id);
     list.items = sortPriceListItems(items.map((item) => ({ ...item })));
-    this.state.priceLists.set(list.id, this.stamp(scope, list, actorId));
-    return structuredClone(list);
+    const stored = this.stamp(scope, list, actorId);
+    this.state.priceLists.set(list.id, stored);
+    return priceListOf(stored);
   }
 
   async updatePriceList(tx: InMemoryPricingTransaction, scope: PricingScope, id: string, patch: PriceListPatch, actorId: string): Promise<Change<PriceList>> {
     this.assertOpen(tx);
     const stored = this.require(this.state.priceLists, scope, id, 'PRICE_LIST_NOT_FOUND');
-    const before = structuredClone(stored.value);
+    const before = priceListOf(stored);
     const next = applyPatch(structuredClone(stored.value), patch);
     next.name = next.name.trim();
     validatePriceListHeader(next);
     this.assertUniqueName(scope, next.name, id);
     this.touch(stored, next, actorId);
-    return { before, after: structuredClone(next) };
+    return { before, after: priceListOf(stored) };
   }
 
   async replacePriceListItems(tx: InMemoryPricingTransaction, scope: PricingScope, id: string, items: readonly PriceListItem[], actorId: string): Promise<PriceList> {
@@ -141,7 +151,7 @@ export class InMemoryPricingRepository implements PricingRepository<InMemoryPric
     validatePriceListItems(items);
     const stored = this.require(this.state.priceLists, scope, id, 'PRICE_LIST_NOT_FOUND');
     this.touch(stored, { ...stored.value, items: sortPriceListItems(items.map((item) => ({ ...item }))) }, actorId);
-    return structuredClone(stored.value);
+    return priceListOf(stored);
   }
 
   async softDeletePriceList(tx: InMemoryPricingTransaction, scope: PricingScope, id: string, actorId: string): Promise<void> {

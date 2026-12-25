@@ -13,7 +13,7 @@ export function useSupplierNames() {
   const query = useSupplierLookup(can("suppliers"));
   const suppliers = useMemo(() => (query.data ?? []).map((party) => ({ id: party.id, name: party.name })), [query.data]);
   const names = useMemo(() => new Map(suppliers.map((supplier) => [supplier.id, supplier.name])), [suppliers]);
-  return { suppliers, nameOf: (id: string) => names.get(id) ?? "Fornecedor", isLoading: query.isPending && can("suppliers") };
+  return { suppliers, nameOf: (id: string) => names.get(id) ?? "Fornecedor", isLoading: query.isPending && can("suppliers"), canSee: can("suppliers") };
 }
 
 export function useProductNames() {
@@ -28,6 +28,7 @@ export function useProductNames() {
     knownNameOf: (id: string): string | undefined => byId.get(id)?.name,
     unitOf: (id: string): string | undefined => byId.get(id)?.unit,
     isLoading: query.isPending && can("products"),
+    canSee: can("products"),
   };
 }
 

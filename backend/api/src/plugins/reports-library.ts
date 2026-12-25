@@ -5,6 +5,7 @@ import { METRIC_CATALOG, ReportCatalogError } from '../reports/catalog/index.js'
 import {
   ReportEngineError, assertLibrary, buildReportScope, metricLookupOf, postgresCompanyTimeZone, postgresReportReadExecutor, reportSessionOf, runReport,
 } from '../reports/engine/index.js';
+import { reportDeniedMessage } from '../reports/library/denied-message.js';
 import { REPORTS_LIBRARY } from '../reports/library/index.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -26,7 +27,7 @@ import type { AnyLibraryReport, ReportReadExecutor, ReportScopeDependencies } fr
  * de outra → 403 WORKSPACE_RECORD_COMPANY_DENIED) → RBAC de leitura → perfil. Executar: quem não abre NENHUM relatório da
  * biblioteca → 403 ACCESS_ACTION_DENIED; chave desconhecida, sem a ação na fonte (`report.access`) ou de módulo desligado →
  * o MESMO 404 REPORT_NOT_FOUND; com a ação na fonte mas restrita (`report.access` nega com ACCESS_OWN_ONLY ou
- * ACCESS_SCOPE_DENIED, ex.: DRE com títulos "só os seus") → 403 com esse código (REQ-F6-029). Depois: consulta (400 REPORT_PAGE_INVALID / REPORT_QUERY_INVALID, 422
+ * ACCESS_SCOPE_DENIED, ex.: DRE com títulos "só os seus") → 403 com esse código (REQ-F6-029). Depois: consulta (400 REPORT_PAGE_INVALID / REPORT_CURSOR_INVALID / REPORT_QUERY_INVALID, 422
  * REPORT_PERIOD_*) → UMA transação READ ONLY REPEATABLE READ com tempo-limite (503 REPORT_TIMEOUT), com o acesso de quem vê.
  * Junção: `app.ts` chama `registerReportsLibraryRoutes(app, reportsLibrary)` depois de `registerAccessControl`.
  */
@@ -70,7 +71,7 @@ function errorEnvelope(status: number, codes: readonly string[], description: st
 }
 
 const ok = (description: string) => ({ description, type: 'object', additionalProperties: true } as const);
-const E400 = errorEnvelope(400, ['REPORT_PAGE_INVALID', 'REPORT_QUERY_INVALID'], 'Página fora do limite (1 a 500 linhas) ou filtro fora do formato (campo desconhecido, comparação ou granularidade fora da lista)');
+const E400 = errorEnvelope(400, ['REPORT_PAGE_INVALID', 'REPORT_CURSOR_INVALID', 'REPORT_QUERY_INVALID'], 'Página fora do limite (1 a 500 linhas), cursor alterado ou de outra empresa, relatório, período ou filtro, ou filtro fora do formato (campo desconhecido, comparação ou granularidade fora da lista)');
 const E401 = errorEnvelope(401, ['AUTH_REQUIRED'], 'Sem sessão');
 const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'ACCESS_SCOPE_DENIED', 'AUTH_PERMISSION_DENIED', 'WORKSPACE_RECORD_COMPANY_DENIED'],
   'O perfil não abre nenhum relatório da biblioteca (ou não vê nenhuma métrica), o acesso à fonte é restrito (só os seus ou escopo de centro/conta numa fonte da empresa inteira), ou a empresa pedida não é a da sessão');
@@ -91,7 +92,12 @@ const tags = ['Relatórios'];
 const keyParams = { type: 'object', properties: { key: { type: 'string' } } } as const;
 const QUERY = 'Consulta: preset (hoje | ontem | ultimos_7_dias | ultimos_30_dias | mes_atual | mes_anterior | trimestre_atual | ano_atual | ano_anterior | personalizado; '
   + 'padrão mes_atual), from e to (AAAA-MM-DD, só no personalizado; data de negócio no fuso da empresa), comparison (nenhuma | periodo_anterior | ano_anterior), '
-  + 'granularity (dia | semana | mes; padrão dia — até 366 dias; mês até 24 meses), page (desde 1), pageSize (1–500; padrão 50) e os filtros do relatório.';
+  + 'granularity (dia | semana | mes; padrão dia — até 366 dias; mês até 24 meses), page (desde 1), pageSize (1–500; padrão 50), cursor (opcional; o page.nextCursor da página anterior) e os filtros do relatório. '
+  + 'Listas de detalhe (movimentacoes_estoque, contas_do_periodo, oportunidades, vendas_do_caixa, tarefas, catalogo_itens, atendimentos) trazem page.nextCursor: '
+  + 'com ele a página começa depois da última linha vista e page é só o número mostrado; null = acabou. '
+  + 'Para continuar, envie em cursor o page.nextCursor recebido e mantenha o período e os filtros; page e pageSize podem mudar. '
+  + 'Avançando assim nenhuma linha se repete, mas linha criada ou alterada depois de a lista ser aberta pode não aparecer até voltar à primeira página. '
+  + 'Os demais relatórios paginam por page e recusam cursor.';
 
 const schemas = {
   list: {
@@ -102,7 +108,7 @@ const schemas = {
   run: {
     tags, security, params: keyParams, summary: 'Executa um relatório da biblioteca',
     description: `${QUERY} Devolve { report: ReportResult } — período, comparação (totalsComparison com deltaCents e percentBp; base 0 → null), colunas tipadas, `
-      + 'linhas da página, totais em centavos inteiros, bloco de conferência (reportCents × sourceCents, differenceCents), métricas do catálogo e a base usada de cada uma '
+      + 'linhas da página, totais em centavos inteiros, bloco de conferência (reportCents × sourceCents, differenceCents; unit = centavos | quantidade | pontos_base, ausente = centavos), métricas do catálogo e a base usada de cada uma '
       + '(metricBases), partial/restricted pelo acesso de quem vê, limitações, generatedAt, dataAsOf (instante do retrato) e timeZone. Roda numa transação só de '
       + 'leitura (REPEATABLE READ) com tempo-limite, com o acesso de quem vê.',
     response: { 200: ok('Relatório'), 400: E400, 401: E401, 403: E403, 404: E404, 422: E422, 503: E503 },
@@ -199,7 +205,7 @@ export async function registerReportsLibraryRoutes(app: FastifyInstance, depende
         // Sem a ação na fonte: o mesmo 404 do inexistente. Com a ação, mas restrita ("só os seus" ou escopo de centro/conta
         // numa fonte que soma a empresa inteira, ex.: DRE): 403 com o código da fonte (REQ-F6-029; ADR-0009 §2.6).
         if (decision.code === 'ACCESS_ACTION_DENIED') throw notFound();
-        throw new AccessDeniedError(decision.code, accessDeniedMessage(decision.code, VIEW_REPORTS));
+        throw new AccessDeniedError(decision.code, reportDeniedMessage(report.key, decision.code));
       }
       if (!(await moduleEnabled(session.scope, report.module))) throw notFound();
       decided.set(request, { report, access });

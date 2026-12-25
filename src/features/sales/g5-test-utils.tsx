@@ -37,6 +37,7 @@ export function makeDoc(overrides: Partial<SalesDocumentDetail> = {}): SalesDocu
     isDemo: false,
     createdAt: "2026-12-02T12:00:00.000Z",
     updatedAt: "2026-12-02T12:00:00.000Z",
+    version: "v1",
     receivables: [],
     ...overrides,
   };
@@ -82,6 +83,7 @@ export function makeContract(overrides: Partial<ContractDetail> = {}): ContractD
     ownerId: "u1",
     createdAt: "2026-01-01T12:00:00.000Z",
     updatedAt: "2026-01-01T12:00:00.000Z",
+    version: "2026-01-01T12:00:00.000000Z",
   };
   return {
     ...summary,

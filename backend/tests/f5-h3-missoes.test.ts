@@ -6,7 +6,8 @@ import type { SQL } from 'drizzle-orm';
 import {
   COMMON_MISSIONS, MISSION_AVAILABLE_FROM, MISSION_IDS, MISSION_MODULE, MISSION_SETS, MISSIONS_CURRENT_PHASE, missionSetFor,
 } from '../shared/src/onboarding-missions.js';
-import { computeMissions, emptyMissionFacts } from '../api/src/onboarding-missions/missions.service.js';
+import { emptyMissionFacts } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 import { PostgresMissionsRepository } from '../api/src/onboarding-missions/missions.repository.js';
 
 import type { DatabaseService } from '../api/src/database/index.js';
@@ -23,14 +24,14 @@ const BRANCHES = ['comercio', 'servicos', 'industria', 'misto'] as const;
 const context = (overrides: Partial<MissionContext> = {}): MissionContext => ({ branch: 'comercio', facts: emptyMissionFacts(), dismissed: [], ...overrides });
 
 describe('F5-H3: missões da F5 (ids, ramo, fase, módulo)', () => {
-  it('as quatro existem, valem a partir da F5 e a fase atual do produto é F5 (a virada foi a J1)', () => {
+  it('as quatro existem, valem a partir da F5 e continuam valendo na fase atual do produto (F6, virada da F6-J1)', () => {
     for (const id of F5_MISSIONS) {
       expect(MISSION_IDS, id).toContain(id);
       expect(MISSION_AVAILABLE_FROM[id], id).toBe('F5');
       expect(Object.hasOwn(MISSION_MODULE, id), id).toBe(true);
       expect(COMMON_MISSIONS, id).not.toContain(id);
     }
-    expect(MISSIONS_CURRENT_PHASE).toBe('F5');
+    expect(MISSIONS_CURRENT_PHASE).toBe('F6');
   });
 
   it('o módulo de cada uma é o que se pode desligar (estoque, compras, caixa); a OS não tem módulo desligável', () => {

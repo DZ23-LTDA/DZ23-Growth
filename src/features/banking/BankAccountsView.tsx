@@ -9,7 +9,8 @@ import { ScreenState } from "@/components/ds/ScreenState";
 import { isForbidden, useScreenState } from "@/components/ds/useScreenState";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
-import { hojeLocal } from "@/lib/date-br";
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 
 import type { BankAccount } from "./api";
 import { AccountMovements } from "./AccountMovements";
@@ -59,7 +60,9 @@ export function BankAccountsView() {
   const [reactivateProblem, setReactivateProblem] = useState<string | null>(null);
 
   // "Hoje" é o dia da empresa: o servidor devolve a data dos saldos no fuso dela.
-  const today = balances.data?.accounts[0]?.asOf ?? hojeLocal();
+  // FUSO-TELAS: sem o dia que o servidor devolveu com os saldos, vale o dia da EMPRESA (e "" enquanto o fuso não chega).
+  const businessDay = useBusinessDay();
+  const today = balances.data?.accounts[0]?.asOf ?? businessDay.today;
 
   const all = useMemo(() => accounts.data ?? [], [accounts.data]);
   const active = useMemo(() => all.filter((account) => account.active), [all]);
@@ -256,6 +259,7 @@ export function BankAccountsView() {
         description="Saldo de cada conta, transferências e a conexão com o seu banco."
         actions={actions}
       />
+      {balances.data?.accounts[0]?.asOf ? null : <BusinessDayNotice day={businessDay} />}
       {content}
 
       <BankAccountForm open={formOpen} onOpenChange={setFormOpen} account={formAccount} today={today} />

@@ -143,9 +143,13 @@ export function TenantProvider({ children, navigateAfterSwitch = navigateWithHis
   const storeMembershipsValue = useAuthStore((s) => s.memberships);
   const storeMemberships = useMemo(() => storeMembershipsValue ?? [], [storeMembershipsValue]);
 
-  useEffect(() => {
-    if (runtime.USE_REST_API && storeTenant) setTenant(storeTenant);
-  }, [storeTenant]);
+  // FECHO-W7: ajuste DURANTE o desenho, não em efeito. No efeito, a tela era desenhada uma vez com a sessão já aberta e a empresa
+  // ainda vazia: as leituras saíam com a chave vazia e de novo com a empresa certa.
+  const [appliedStoreTenant, setAppliedStoreTenant] = useState(storeTenant);
+  if (runtime.USE_REST_API && storeTenant && storeTenant !== appliedStoreTenant) {
+    setAppliedStoreTenant(storeTenant);
+    setTenant(storeTenant);
+  }
 
   // As stores por empresa acompanham a empresa da sessão: na montagem e, como o `dz23.auth` não
   // guarda mais a empresa (F02-FIX4 item 2), também quando o `/me` a confirma depois. Na troca

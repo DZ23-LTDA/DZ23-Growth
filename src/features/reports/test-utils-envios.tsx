@@ -8,8 +8,8 @@ import { TenantContext, type TenantContextValue } from "@/contexts/tenant-contex
 import type { TeamMember } from "@/stores/teamStore";
 import type { Tenant } from "@/types/tenant";
 
-import type { ReportExportItem } from "./api-exports";
-import type { AuthorizationPreview, ReportSchedule, ScheduleDelivery } from "./api-schedules";
+import type { ReportExportItem, ReportExportList } from "./api-exports";
+import type { AuthorizationPreview, ReportSchedule, ScheduleDelivery, ScheduleList } from "./api-schedules";
 
 /**
  * F6-F3 — apoio dos testes das telas de exportações e de envios agendados: provedores (QueryClient REAL, empresa com
@@ -51,8 +51,10 @@ export const ACCESS = {
   dono: profile("Dono", true, []),
   /** Administrador: relatórios com todas as ações e sem "só os seus". */
   administrador: profile("Administrador", false, [{ resource: "reports", actions: ALL_ACTIONS, ownOnly: false }]),
-  /** Financeiro: cria, edita e exclui, mas NÃO autoriza (R-F6-01). */
-  financeiro: profile("Financeiro", false, [{ resource: "reports", actions: ["view", "create", "edit", "delete"], ownOnly: false }]),
+  /** Financeiro: o perfil pronto do servidor (`presets.ts`): cria, edita e exclui SÓ os seus e não autoriza (R-F6-01). */
+  financeiro: profile("Financeiro", false, [{ resource: "reports", actions: ["view", "create", "edit", "delete"], ownOnly: true }]),
+  /** Perfil personalizado que edita o de qualquer dono, mas não autoriza. */
+  editaTodos: profile("Edita todos", false, [{ resource: "reports", actions: ["view", "create", "edit", "delete"], ownOnly: false }]),
   /** Perfil com "autorizar", mas só nos próprios registros: o servidor recusa, então a tela não mostra "Autorizar". */
   autorizaSoOsSeus: profile("Autoriza só os seus", false, [{ resource: "reports", actions: ALL_ACTIONS, ownOnly: true }]),
   /** Só vê relatórios. */
@@ -96,6 +98,7 @@ export function makeSchedule(overrides: Partial<ReportSchedule> = {}): ReportSch
     recipients: ["u-ana", "u-bruno"],
     createdAt: NOW,
     updatedAt: NOW,
+    capabilities: { edit: true, authorize: true, pause: false, resume: false, close: true },
     ...overrides,
   };
 }
@@ -157,6 +160,38 @@ export function makeExport(overrides: Partial<ReportExportItem> = {}): ReportExp
     createdAt: NOW,
     finishedAt: "2026-12-22T13:31:00.000Z",
     expiresAt: "2026-12-29T13:31:00.000Z",
+    capabilities: { download: overrides.status === undefined || overrides.status === "pronto" },
     ...overrides,
   };
 }
+
+/* ---------------------------------- `capabilities`, ditas pelo servidor ---------------------------------- */
+
+const has = (access: EffectiveAccess | null, action: AccessAction, anyOwner = false): boolean => access?.isOwner === true
+  || (access?.grants.some((grant) => grant.resource === "reports" && grant.actions.includes(action) && !(anyOwner && grant.ownOnly)) ?? false);
+
+/**
+ * O servidor falso responde `capabilities` como o de verdade (a regra e a prova dela: `backend/tests/f6-risco-envios-permissoes.test.ts`).
+ * `writes: false` = o papel da empresa só lê.
+ */
+export function schedulesFor(access: EffectiveAccess | null, items: readonly ReportSchedule[], options: { writes?: boolean } = {}): ScheduleList {
+  const writes = options.writes ?? true;
+  return {
+    capabilities: { create: writes && has(access, "create") },
+    items: items.map((item) => {
+      const touch = (action: AccessAction) => writes && ((item.isMine && has(access, action)) || has(access, action, true));
+      const authorizes = writes && has(access, "approve", true);
+      const operates = authorizes || (writes && item.isMine && has(access, "edit"));
+      return {
+        ...item,
+        capabilities: {
+          edit: item.status !== "encerrado" && touch("edit"), authorize: authorizes && (item.status === "aguardando_autorizacao" || item.status === "suspenso"),
+          pause: item.status === "ativo" && operates, resume: item.status === "pausado" && operates, close: item.status !== "encerrado" && touch("delete"),
+        },
+      };
+    }),
+  };
+}
+
+export const exportsFor = (access: EffectiveAccess | null, items: readonly ReportExportItem[], timeZone: string | null): ReportExportList =>
+  ({ items: [...items], timeZone, capabilities: { seeAll: has(access, "approve", true) } });

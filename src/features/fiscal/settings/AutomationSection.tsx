@@ -1,6 +1,7 @@
 import { Loader2 } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -37,6 +38,7 @@ export function AutomationSection({ establishment }: { establishment: SectionEst
 }
 
 function DeliveryForm({ establishmentId, current, canApprove }: { establishmentId: string; current: DeliverySettings; canApprove: boolean }) {
+  const companyZone = useCompanyZone();
   const save = usePutDeliverySettings(establishmentId);
   const busyRef = useRef(false);
   const nonceRef = useRef(0);
@@ -92,7 +94,7 @@ function DeliveryForm({ establishmentId, current, canApprove }: { establishmentI
         </Field>
         {emailError ? <p id="envio-email-erro" className={FIELD_ERROR}>{emailError}</p> : null}
       </div>
-      {current.autoSince ? <p className="text-sm text-muted-foreground">Ligado desde {dateOnly(current.autoSince)}. Vale só para as notas autorizadas depois dessa data.</p> : <p className="text-sm text-muted-foreground">Vale só para as notas autorizadas depois de ligar; as anteriores não são enviadas sozinhas.</p>}
+      {current.autoSince ? <p className="text-sm text-muted-foreground">Ligado desde {dateOnly(current.autoSince, companyZone)}. Vale só para as notas autorizadas depois dessa data.</p> : <p className="text-sm text-muted-foreground">Vale só para as notas autorizadas depois de ligar; as anteriores não são enviadas sozinhas.</p>}
       {problem ? <ProblemNote focusKey={problem.nonce}>{problem.message}</ProblemNote> : null}
       {saved ? <SuccessNote>Envio automático salvo.</SuccessNote> : null}
       {canApprove ? (

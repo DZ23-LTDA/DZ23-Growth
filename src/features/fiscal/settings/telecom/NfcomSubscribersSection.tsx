@@ -4,6 +4,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { RestrictedField, RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { FiscalCodeField } from "@/features/catalog/FiscalCodeField";
 import { NativeSelect } from "@/features/catalog/fields";
@@ -31,9 +32,10 @@ export function NfcomSubscribersSection() {
   const { can } = useAccess();
   const canEdit = can("fiscal_setup", "edit");
   const subscribers = useNfcomSubscribers();
-  const contracts = useContracts();
+  const canContracts = can("contracts");
+  const contracts = useContracts({}, { enabled: canContracts });
   const items = contracts.data ?? [];
-  const names = usePartyNames(items.map((contract) => contract.partyId));
+  const names = usePartyNames(can("customers") || can("suppliers") ? items.map((contract) => contract.partyId) : []);
   const [editing, setEditing] = useState<{ subscriber: NfcomSubscriber | null } | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [problem, setProblem] = useState<CadastroErrorInfo | null>(null);
@@ -74,22 +76,24 @@ export function NfcomSubscribersSection() {
           )}
           {problem ? <TransportProblemAlert info={problem}>{problem.versionConflict ? <p className="text-foreground">Lemos o cadastro de novo. Abra o assinante outra vez, confira e repita a alteração.</p> : null}</TransportProblemAlert> : null}
           {saved ? <SuccessNote>{saved}</SuccessNote> : null}
+          {canContracts ? null : <RestrictedNote what="você não vê os contratos, então os assinantes aparecem sem o contrato e não dá para cadastrar um novo" />}
           {canEdit ? (
             // FIX-O9 (15): os contratos são a base do cadastro — carregando, o formulário espera; falhou, o aviso traz Tentar de novo.
-            editing && contracts.isPending ? <SectionLoading title="Carregando os contratos…" />
+            editing && canContracts && contracts.isPending ? <SectionLoading title="Carregando os contratos…" />
             : editing && contracts.isError ? <SectionProblem error={contracts.error} onRetry={() => void contracts.refetch()} />
             : editing ? (
               <SubscriberForm
                 key={`${editing.subscriber?.contractId ?? "novo"}:${editing.subscriber?.rowVersion ?? 0}`}
                 subscriber={editing.subscriber}
                 contracts={items}
+                canContracts={canContracts}
                 taken={new Set((subscribers.data ?? []).map((item) => item.contractId))}
                 contractName={contractName}
                 onCancel={() => setEditing(null)}
                 onSaved={(message) => { setEditing(null); setSaved(message); setProblem(null); }}
                 onProblem={(info) => { setEditing(null); setSaved(null); setProblem(info); }}
               />
-            ) : <Button type="button" onClick={() => { setSaved(null); setProblem(null); setEditing({ subscriber: null }); }}><Plus aria-hidden="true" />Cadastrar assinante</Button>
+            ) : !canContracts ? null : <Button type="button" onClick={() => { setSaved(null); setProblem(null); setEditing({ subscriber: null }); }}><Plus aria-hidden="true" />Cadastrar assinante</Button>
           ) : <ReadOnlyNote>Só quem pode editar as configurações fiscais cadastra o assinante da NFCom.</ReadOnlyNote>}
         </>
       ) : null}
@@ -100,6 +104,7 @@ export function NfcomSubscribersSection() {
 interface FormProps {
   subscriber: NfcomSubscriber | null;
   contracts: ContractSummary[];
+  canContracts: boolean;
   taken: ReadonlySet<string>;
   contractName: (id: string) => string;
   onCancel: () => void;
@@ -107,7 +112,7 @@ interface FormProps {
   onProblem: (info: CadastroErrorInfo) => void;
 }
 
-function SubscriberForm({ subscriber, contracts, taken, contractName, onCancel, onSaved, onProblem }: FormProps) {
+function SubscriberForm({ subscriber, contracts, canContracts, taken, contractName, onCancel, onSaved, onProblem }: FormProps) {
   const save = useSaveNfcomSubscriber();
   const busyRef = useRef(false);
   const [contractId, setContractId] = useState(subscriber?.contractId ?? "");
@@ -161,12 +166,12 @@ function SubscriberForm({ subscriber, contracts, taken, contractName, onCancel, 
     <form onSubmit={(event) => void submit(event)} noValidate aria-label="Assinante da NFCom" className="space-y-3 border-t border-border pt-4">
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
-          <Field label="Contrato do assinante">
+          {canContracts ? <Field label="Contrato do assinante">
             <NativeSelect value={contractId} disabled={subscriber !== null} onChange={(event) => setContractId(event.target.value)} aria-invalid={errors.contract ? true : undefined}>
               <option value="">Escolha o contrato</option>
               {available.map((contract) => <option key={contract.id} value={contract.id}>{contractName(contract.id)}</option>)}
             </NativeSelect>
-          </Field>
+          </Field> : <RestrictedField label="Contrato do assinante" what="você não vê os contratos; o contrato já gravado continua" />}
           {errors.contract ? <p className={FIELD_ERROR}>{errors.contract}</p> : null}
         </div>
         <div className="space-y-1">

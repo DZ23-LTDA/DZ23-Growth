@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ShoppingCart } from "lucide-react";
 
 import { useWideLayout } from "@/components/ds/useWideLayout";
+import { ReceiptDialog } from "@/components/pos/ReceiptDialog";
 import { PosProductPicker, type ScaleLabelHit } from "@/components/pos/PosProductPicker";
 import { quantityFromPriceLabel, type ScaleLabelFormat } from "@/components/pos/scale-label";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,7 @@ import { finalizeSale, posErrorInfo, type CardTransaction, type PosSale, type Sa
 import { CartPanel, type CartLine } from "./CartPanel";
 import { useOffline } from "./connection-state";
 import { formatCents, parseMoneyToCents } from "./format";
-import { usePosCompanyId, useSalePreview } from "./hooks";
+import { usePosCompanyId, useSalePreview, type ReceiptSource } from "./hooks";
 import { posKeys } from "./keys";
 import { connection } from "./offline/device";
 import { estimateOfflineTotal } from "./offline/estimativa-offline";
@@ -56,7 +57,10 @@ export interface SaleOrigin {
 
 type Done =
   | { kind: "online"; sale: PosSale; changeCents: number }
-  | { kind: "fila"; totalCents: number; changeCents: number };
+  | { kind: "fila"; clientSaleId: string; totalCents: number; changeCents: number };
+
+/** FIX-F6-FINAL: de onde sai o comprovante da última venda. */
+const receiptSourceOf = (done: Done): ReceiptSource => (done.kind === "online" ? { kind: "venda", saleId: done.sale.id } : { kind: "aparelho", clientSaleId: done.clientSaleId });
 
 const DISCOUNT_OFFLINE_REASON = "Desconto manual só com internet.";
 const DISCOUNT_INVALID_HINT = "Use vírgula: 5,50";
@@ -103,7 +107,8 @@ function priceCentsOf(product: Product): number {
 
 /**
  * F5-D7 — venda rápida só por teclado: **F2** busca, **Enter** adiciona pelo leitor, **F4** pagamento, **F8** tira o último item,
- * **Esc** volta. A cada mudança do carrinho a tela pede a prévia ao servidor (`POST /api/pos/v2/sales/preview`) e mostra o que ele
+ * **F9** abre o
+ * comprovante da última venda, **Esc** volta. A cada mudança do carrinho a tela pede a prévia ao servidor (`POST /api/pos/v2/sales/preview`) e mostra o que ele
  * devolveu; o navegador não soma preço × quantidade. A venda leva `deviceId` + `clientSaleId` (chave derivada
  * `pos-v2:<deviceId>:<clientSaleId>`, a mesma online e offline): a nova tentativa do mesmo carrinho nunca duplica.
  *
@@ -134,6 +139,7 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
   const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [showFiscal, setShowFiscal] = useState(false);
+  const [receipt, setReceipt] = useState<ReceiptSource | null>(null);
   /** Cobranças no cartão deste carrinho (`cartRef` = `clientSaleId`): sobrevivem ao pagamento fechar e à rede cair (G-01). */
   const [charges, setCharges] = useState<CardTransaction[]>([]);
   const rememberCharge = (transaction: CardTransaction) =>
@@ -238,8 +244,12 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
   // Atalhos do caixa (o diálogo de pagamento cuida do próprio Enter e do Esc).
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keyHandler.current = (event: KeyboardEvent) => {
-    if (payOpen) return;
-    if (event.key === "F2") {
+    if (payOpen || receipt) return;
+    if (event.key === "F9") {
+      if (!done) return;
+      event.preventDefault();
+      setReceipt(receiptSourceOf(done));
+    } else if (event.key === "F2") {
       event.preventDefault();
       searchRef.current?.focus();
     } else if (event.key === "F4") {
@@ -290,7 +300,7 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
       changeCents,
       ...saleDetailsBody(details),
     });
-    finishCart({ kind: "fila", totalCents: totalCents ?? 0, changeCents });
+    finishCart({ kind: "fila", clientSaleId, totalCents: totalCents ?? 0, changeCents });
   };
 
   const confirm = async (payments: SalePaymentInput[], changeCents: number) => {
@@ -342,6 +352,8 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
     return <p className="rounded-md border p-4 text-sm text-muted-foreground">Seu perfil não registra vendas no caixa.</p>;
   }
 
+  // FIX-F6-FINAL: a recusa fica junto do carrinho; no celular a gaveta aberta cobria o aviso solto no fim da página.
+  const refusal = payError && !payOpen ? <p role="alert" className="text-sm text-destructive">{payError}</p> : null;
   const cart = (
     <CartPanel
       lines={lines}
@@ -364,7 +376,7 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_24rem]">
       <section aria-label="Produtos do caixa" className="space-y-3">
-        <p className="text-xs text-muted-foreground">Atalhos: F2 busca · Enter adiciona pelo leitor · F4 pagamento · F8 tira o último item · Esc volta ao leitor.</p>
+        <p className="text-xs text-muted-foreground">Atalhos: F2 busca · Enter adiciona pelo leitor · F4 pagamento · F8 tira o último item · F9 comprovante da última venda · Esc volta ao leitor.</p>
         {canViewProducts ? (
           <PosProductPicker enabled onAdd={addProduct} onScaleLabel={addScaleLabel} scaleFormat={scaleFormat} readerRef={readerRef} searchRef={searchRef} />
         ) : (
@@ -379,12 +391,13 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
         {cartNotice ? <p role="alert" className="text-sm text-destructive">{cartNotice}</p> : null}
         {deviceNotice ? <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">{deviceNotice}</p> : null}
         <SaleDetailsFields value={details} onChange={setDetails} />
-        {done ? <SaleDone done={done} showFiscal={showFiscal} onShowFiscal={() => setShowFiscal(true)} /> : null}
+        {done ? <SaleDone done={done} showFiscal={showFiscal} onShowFiscal={() => setShowFiscal(true)} onReceipt={() => setReceipt(receiptSourceOf(done))} /> : null}
       </section>
 
       {wide ? (
         <section aria-label="Carrinho" className="space-y-3 rounded-lg border p-3">
           <h2 className="flex items-center gap-2 text-base font-semibold"><ShoppingCart className="h-4 w-4" aria-hidden="true" /> Carrinho</h2>
+          {refusal}
           {cart}
         </section>
       ) : (
@@ -399,6 +412,7 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
                 <SheetTitle>Carrinho</SheetTitle>
                 <SheetDescription>O total é o que o servidor calculou para estes itens.</SheetDescription>
               </SheetHeader>
+              {refusal}
               {cart}
             </SheetContent>
           </Sheet>
@@ -422,25 +436,29 @@ export function SaleScreen({ terminalId, shift, initialLines, initialDiscountTex
           onConfirm={(payments, changeCents) => void confirm(payments, changeCents)}
         />
       ) : null}
-      {payError && !payOpen ? <p role="alert" className="text-sm text-destructive">{payError}</p> : null}
+      {receipt ? <ReceiptDialog source={receipt} onClose={() => { setReceipt(null); readerRef.current?.focus(); }} /> : null}
+      {!wide && !cartOpen ? refusal : null}
     </div>
   );
 }
 
-function SaleDone({ done, showFiscal, onShowFiscal }: { done: Done; showFiscal: boolean; onShowFiscal: () => void }) {
+function SaleDone({ done, showFiscal, onShowFiscal, onReceipt }: { done: Done; showFiscal: boolean; onShowFiscal: () => void; onReceipt: () => void }) {
+  const receiptButton = <Button type="button" size="sm" variant="outline" onClick={onReceipt}>Ver comprovante (F9)</Button>;
   if (done.kind === "fila") {
     return (
-      <div role="status" aria-label="Venda concluída" className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+      <div role="status" aria-label="Venda concluída" className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
         <p className="font-medium">Venda guardada na fila deste aparelho.</p>
         <p>Ela vai para o servidor quando a internet voltar; acompanhe em Pendências.</p>
         {done.changeCents > 0 ? <p className="font-semibold">{`Troco: ${formatCents(done.changeCents)}`}</p> : null}
+        {receiptButton}
       </div>
     );
   }
   return (
-    <div role="status" aria-label="Venda concluída" className="space-y-2 rounded-md border border-emerald-300 bg-emerald-50 p-3 text-sm">
+    <div role="status" aria-label="Venda concluída" className="space-y-2 rounded-md border border-emerald-300 bg-emerald-50 p-3 text-sm text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-100">
       <p className="font-medium">{`Venda concluída: ${formatCents(done.sale.totalCents)}`}</p>
       {done.changeCents > 0 ? <p className="font-semibold">{`Troco: ${formatCents(done.changeCents)}`}</p> : null}
+      {receiptButton}
       {done.sale.fiscal.canIssue ? (
         showFiscal ? (
           <IssueFromOriginButton origin={{ kind: "pdv", posSaleId: done.sale.id }} type="nfce" label="Emitir NFC-e" allowedTypes={["nfce", "nfe"]} />

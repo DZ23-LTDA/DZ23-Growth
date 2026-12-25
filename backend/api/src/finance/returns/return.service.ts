@@ -4,6 +4,7 @@ import { isValidIsoDate } from '../../../../shared/src/recurrence.js';
 
 import { buildAccountingEvent, competenceOf } from '../../accounting-events/index.js';
 import { isLedgerUuid } from '../ledger/ledger.types.js';
+import { lockTitles } from '../ledger/lock-titles.js';
 import { FINANCE_SYSTEM_CATEGORIES } from '../setup/system-categories.js';
 import { FISCAL_FINANCE_ACTOR, FinanceContractError } from '../withholding/withholding.service.js';
 
@@ -71,13 +72,18 @@ export class FinanceReturnService<Tx = unknown> {
     const ref = input.fiscalDocumentId.toLowerCase();
     const id = returnId(scope, ref);
 
+    // FIX-F6-RISCO: trava as parcelas e os títulos da venda ANTES de ler o aberto; outra devolução ou um recebimento no meio
+    // mudaria a conta, e a recusa da baixa desfaria a transação que grava a nota já autorizada.
+    const documentIds = await this.deps.titles.titlesOf(tx, scope, input.originalDocumentId.toLowerCase());
+    await lockTitles(this.deps.repository, tx, scope, documentIds);
+
     const prior = (await this.deps.repository.listSettlementsBySource(tx, scope, 'devolucao', ref)).filter((row) => row.kind === 'baixa');
     const priorCredit = await this.deps.repository.findDocumentsByOrigin(tx, scope, ['nota_fiscal'], ref);
     if (prior.length > 0 || priorCredit.length > 0) return { outcome: outcomeOf(prior.length > 0, priorCredit.length > 0), replayed: true };
 
     // 1. Abatimento nas parcelas abertas dos títulos a receber ATIVOS da venda original.
     const aggregates: DocumentAggregate[] = [];
-    for (const documentId of await this.deps.titles.titlesOf(tx, scope, input.originalDocumentId.toLowerCase())) {
+    for (const documentId of documentIds) {
       const aggregate = await this.deps.repository.findDocument(tx, scope, documentId);
       if (aggregate && aggregate.document.direction === 'receber' && aggregate.document.status === 'ativo') aggregates.push(aggregate);
     }

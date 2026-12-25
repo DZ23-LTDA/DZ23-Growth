@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { useSignedOut } from "@/hooks/useSignedOut";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
@@ -14,12 +15,14 @@ import { ApiError } from "@/lib/http/ApiError";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import { EXPORT_FORMATS, listReportLibrary, type PeriodPreset, type ReportLibraryItem } from "./api";
-import { formatNameOf } from "./api-exports";
+import type { DefinitionView } from "./api-builder";
+import { formatNameOf, libraryTitle } from "./api-exports";
 import {
   MONTH_DAYS, SCHEDULE_MAX_RECIPIENTS, WEEKDAY_OPTIONS, createSchedule, editSchedule, useReportMembers,
-  type ReportSchedule, type ScheduleFrequency, type ScheduleInput,
+  type ReportSchedule, type ScheduleFields, type ScheduleFrequency, type ScheduleInput,
 } from "./api-schedules";
 import { useReportsCompanyId } from "./hooks";
+import { formatDateBR } from "./format";
 import { reportsKeys } from "./keys";
 import { PERIOD_PRESET_LABELS, WHOLE_MONTH_PRESETS } from "./PeriodPicker";
 import { REPORT_FILTER_FIELDS, defaultFiltersFor, requiresWholeMonths } from "./ReportFilters";
@@ -51,11 +54,32 @@ function presetsFor(wholeMonths: boolean): ReadonlyArray<readonly [PeriodPreset,
 
 const selectFieldNames = (reportKey: string): string[] => (REPORT_FILTER_FIELDS[reportKey] ?? []).flatMap((field) => (field.kind === "select" ? [field.name] : []));
 
-function initialValues(schedule: ReportSchedule | null, library: readonly ReportLibraryItem[]): FormValues {
+/**
+ * FIX-F6-W5: os filtros gravados no envio que esta tela não edita (produto, depósito, data da posição, granularidade…). Editar precisa
+ * devolvê-los como estão: sem isso, mudar só o nome apagava o filtro e o envio passava a levar mais dados.
+ */
+function untouchedFilters(schedule: ReportSchedule | null, edited: readonly string[]): Record<string, string | string[]> {
+  const handled = ["preset", "from", "to", ...edited];
+  return Object.fromEntries(Object.entries(schedule?.filters ?? {}).filter((entry): entry is [string, string | string[]] => !handled.includes(entry[0])
+    && (typeof entry[1] === "string" || (Array.isArray(entry[1]) && entry[1].every((item) => typeof item === "string")))));
+}
+
+/** Datas fixas de um envio criado pela API; a tela não cria envio assim, mas não pode apagá-las. */
+function fixedDates(schedule: ReportSchedule | null): { from: string; to: string } | null {
+  const { preset, from, to } = schedule?.filters ?? {};
+  return preset === "personalizado" && typeof from === "string" && typeof to === "string" ? { from, to } : null;
+}
+
+/** O relatório personalizado que está aberto na tela e vai ser agendado. */
+export type ScheduledDefinition = Pick<DefinitionView, "id" | "name" | "version" | "visibility"> & { definition: Pick<DefinitionView["definition"], "period"> };
+
+function initialValues(schedule: ReportSchedule | null, library: readonly ReportLibraryItem[], definition?: ScheduledDefinition): FormValues {
   if (!schedule) {
-    const reportKey = library[0]?.key ?? "";
+    const reportKey = definition ? "" : library[0]?.key ?? "";
+    // O período do próprio relatório, se for relativo; datas fixas envelhecem num envio que se repete.
+    const period = definition?.definition.period;
     return {
-      name: "", reportKey, format: EXPORT_FORMATS[0]?.format ?? "csv", preset: DEFAULT_PRESET, filters: defaultFiltersFor(reportKey),
+      name: "", reportKey, format: EXPORT_FORMATS[0]?.format ?? "csv", preset: period && "preset" in period ? period.preset : DEFAULT_PRESET, filters: defaultFiltersFor(reportKey),
       frequency: "semanal", weekday: "1", monthDay: "1", localTime: DEFAULT_TIME, recipients: [],
     };
   }
@@ -69,9 +93,13 @@ function initialValues(schedule: ReportSchedule | null, library: readonly Report
   };
 }
 
+const NO_LIBRARY: readonly ReportLibraryItem[] = [];
+
 export interface ScheduleFormProps {
   /** `null` = novo envio. */
   schedule: ReportSchedule | null;
+  /** Envio novo de um relatório personalizado: a fonte é ele, e a biblioteca nem é lida. */
+  definition?: ScheduledDefinition;
   onClose: () => void;
   /** O servidor gravou: a lista precisa ser lida de novo. */
   onSaved: () => void;
@@ -81,12 +109,15 @@ export interface ScheduleFormProps {
  * F6-F3 (REQ-F6-018) — criar e editar o envio agendado. Frequência (todos os dias, semanal com o dia, mensal com o dia de 1 a 28),
  * horário no fuso da empresa e destinatários SÓ da lista de pessoas ativas que o servidor devolve (de 1 a 20). Salvar grava com
  * chave de repetição e o envio nasce (ou volta) "Aguardando autorização": nada sai antes de o dono ou um administrador autorizar.
- * O período é sempre relativo ("mês anterior") e a fonte é um relatório da biblioteca.
+ * O período é sempre relativo ("mês anterior"). A fonte é um relatório da biblioteca ou, com `definition`, o relatório personalizado aberto na
+ * tela. Sem relatório escolhido, "Salvar envio" fica desligado.
  */
-export function ScheduleForm({ schedule, onClose, onSaved }: ScheduleFormProps) {
+export function ScheduleForm({ schedule, definition, onClose, onSaved }: ScheduleFormProps) {
   const companyId = useReportsCompanyId();
   const title = schedule ? "Editar envio agendado" : "Novo envio agendado";
-  const library = useQuery({ queryKey: reportsKeys.library(companyId), queryFn: listReportLibrary, retry: false });
+  const signedOut = useSignedOut();
+  const library = useQuery({ queryKey: reportsKeys.library(companyId), queryFn: listReportLibrary, enabled: !signedOut && !definition, retry: false });
+  if (definition) return <ScheduleFormBody schedule={schedule} definition={definition} library={NO_LIBRARY} onClose={onClose} onSaved={onSaved} />;
   if (library.isPending || library.isError) {
     return (
       <SidePanel open onOpenChange={(next) => (next ? undefined : onClose())} title={title}>
@@ -99,10 +130,10 @@ export function ScheduleForm({ schedule, onClose, onSaved }: ScheduleFormProps) 
   return <ScheduleFormBody schedule={schedule} library={library.data} onClose={onClose} onSaved={onSaved} />;
 }
 
-function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormProps & { library: readonly ReportLibraryItem[] }) {
+function ScheduleFormBody({ schedule, definition, library, onClose, onSaved }: ScheduleFormProps & { library: readonly ReportLibraryItem[] }) {
   const baseId = useId();
-  const initial = useMemo(() => initialValues(schedule, library), [schedule, library]);
-  const form = useDraftForm<FormValues>({ formKey: schedule ? `envio-agendado:editar:${schedule.id}` : "envio-agendado:novo", initial });
+  const initial = useMemo(() => initialValues(schedule, library, definition), [schedule, library, definition]);
+  const form = useDraftForm<FormValues>({ formKey: schedule ? `envio-agendado:editar:${schedule.id}` : definition ? `envio-agendado:novo:${definition.id}` : "envio-agendado:novo", initial });
   const { values, setValues } = form;
   const members = useReportMembers();
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -131,12 +162,19 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
     });
   };
 
-  const fixedSource = schedule !== null;
+  const fixedSource = schedule !== null || definition !== undefined;
   const personalized = schedule?.source.kind === "personalizado";
-  const reportTitle = personalized ? "Relatório personalizado" : library.find((item) => item.key === values.reportKey)?.title ?? values.reportKey;
+  const reportTitle = definition ? definition.name : personalized ? "Relatório personalizado" : libraryTitle(library, values.reportKey);
+  /** Envio novo sem relatório: biblioteca vazia para a pessoa, ou rascunho de um relatório que ela não abre mais. */
+  const chosen = library.some((item) => item.key === values.reportKey);
+  const withoutReport = !fixedSource && !chosen;
   const wholeMonths = requiresWholeMonths(values.reportKey, values.filters);
   const presets = presetsFor(wholeMonths);
   const selectFields = (REPORT_FILTER_FIELDS[values.reportKey] ?? []).flatMap((field) => (field.kind === "select" ? [field] : []));
+
+  const kept = untouchedFilters(schedule, selectFields.map((field) => field.name));
+  const hasHiddenFilters = Object.keys(kept).some((name) => name !== "granularity");
+  const dates = fixedDates(schedule);
 
   const changeReport = (reportKey: string) => {
     const filters = defaultFiltersFor(reportKey);
@@ -160,6 +198,7 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
   const close = () => form.requestClose(onClose);
 
   const submit = async () => {
+    if (withoutReport) return;
     setProblem(null);
     const found: Record<string, string> = {};
     if (values.name.trim() === "") found.name = "Dê um nome ao envio.";
@@ -170,24 +209,28 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
       setFocusTick((tick) => tick + 1);
       return;
     }
-    const value: ScheduleInput = {
+    const fields: ScheduleFields = {
       name: values.name.trim(),
-      reportKey: values.reportKey,
       format: values.format,
-      filters: { preset: values.preset, ...Object.fromEntries(selectFields.map((field) => [field.name, values.filters[field.name] ?? ""])) },
+      filters: { ...kept, preset: values.preset, ...(values.preset === "personalizado" && dates ? dates : {}), ...Object.fromEntries(selectFields.map((field) => [field.name, values.filters[field.name] ?? ""])) },
       frequency: values.frequency,
       ...(values.frequency === "semanal" ? { weekday: Number(values.weekday) } : {}),
       ...(values.frequency === "mensal" ? { monthDay: Number(values.monthDay) } : {}),
       localTime: values.localTime,
       recipients: values.recipients,
     };
+    const value: ScheduleInput = definition ? { ...fields, definitionId: definition.id } : { ...fields, reportKey: values.reportKey };
     try {
-      await save.mutateAsync({ value, key: keeper.current.keyFor(draftSignature(value)) });
+      const saved = await save.mutateAsync({ value, key: keeper.current.keyFor(draftSignature(value)) });
       keeper.current.reset();
       form.clearOnSave();
       toast.success(schedule
         ? "Envio salvo. Ele volta a aguardar autorização antes de enviar."
-        : "Envio salvo. Aguardando autorização: ninguém recebe nada até o dono ou um administrador autorizar.");
+        : `Envio salvo. Aguardando autorização: ninguém recebe nada até o dono ou um administrador autorizar.${definition ? " Acompanhe na aba Envios agendados." : ""}`);
+      const source = "schedule" in saved ? saved.schedule.source : null;
+      if (definition && source?.kind === "personalizado" && source.definitionVersion !== definition.version) {
+        toast.warning(`O relatório foi alterado depois que você o abriu: o envio usa a versão nova (versão ${source.definitionVersion}). Confira o relatório antes de autorizar.`);
+      }
       onSaved();
       onClose();
     } catch (error) {
@@ -198,7 +241,7 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
   const footer = (
     <>
       <Button type="button" variant="ghost" className="h-11" disabled={save.isPending} onClick={close}>Cancelar</Button>
-      <Button type="button" className="h-11" disabled={save.isPending} onClick={() => void submit()}>
+      <Button type="button" className="h-11" disabled={save.isPending || withoutReport} onClick={() => void submit()}>
         {save.isPending ? <Loader2 className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
         Salvar envio
       </Button>
@@ -225,19 +268,29 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">Relatório</p>
                 <p className="text-sm text-foreground">{reportTitle}</p>
-                <p className="text-xs text-muted-foreground">O relatório de um envio não muda. Para outro relatório, crie outro envio.</p>
+                {definition ? (
+                  <p className="text-xs text-muted-foreground">Vai como está salvo: o mesmo agrupamento, as mesmas medidas e os mesmos filtros. Só o período muda a cada envio.</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">O relatório de um envio não muda. Para outro relatório, crie outro envio.</p>
+                )}
+                {definition?.visibility === "privada" ? (
+                  <p className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">Este relatório é privado. Para as outras pessoas receberem, compartilhe-o com a empresa antes de autorizar.</p>
+                ) : null}
               </div>
             ) : (
               <Field label="Relatório" id={`${baseId}-relatorio`}>
-                <select id={`${baseId}-relatorio`} className={SELECT_CLASS} value={values.reportKey} onChange={(event) => changeReport(event.target.value)}>
+                <select id={`${baseId}-relatorio`} className={SELECT_CLASS} value={chosen ? values.reportKey : ""} aria-describedby={`${baseId}-relatorio-ajuda`} onChange={(event) => changeReport(event.target.value)}>
+                  {chosen ? null : <option value="">{library.length === 0 ? "Nenhum relatório disponível" : "Escolha um relatório"}</option>}
                   {library.map((item) => <option key={item.key} value={item.key}>{item.title}</option>)}
                 </select>
+                <p id={`${baseId}-relatorio-ajuda`} className="text-xs text-muted-foreground">Para enviar um relatório personalizado, abra-o em Meus relatórios e use “Agendar envio”.</p>
               </Field>
             )}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Período de cada envio" id={`${baseId}-periodo`}>
                 <select id={`${baseId}-periodo`} className={SELECT_CLASS} value={values.preset} onChange={(event) => set("preset", event.target.value as PeriodPreset)}>
+                  {dates ? <option value="personalizado">{`Datas fixas: ${formatDateBR(dates.from)} a ${formatDateBR(dates.to)}`}</option> : null}
                   {presets.map(([preset, label]) => <option key={preset} value={preset}>{label}</option>)}
                 </select>
               </Field>
@@ -254,6 +307,7 @@ function ScheduleFormBody({ schedule, library, onClose, onSaved }: ScheduleFormP
                 </select>
               </Field>
             </div>
+            {hasHiddenFilters ? <p className="text-xs text-muted-foreground">Este envio tem filtros que esta tela não mostra. Eles continuam valendo; a prévia da autorização mostra todos.</p> : null}
             {wholeMonths ? <p className="text-xs text-muted-foreground">Este relatório só aceita meses inteiros, por isso o período é o mês anterior ou o ano anterior.</p> : null}
 
             <div className="grid gap-4 sm:grid-cols-3">

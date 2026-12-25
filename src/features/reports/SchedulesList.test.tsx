@@ -7,7 +7,8 @@ import { ApiError } from "@/lib/http/ApiError";
 import { expectNoAxeViolations } from "@/test/axe";
 import { setViewport } from "@/test/parties";
 
-import { ACCESS, MEMBERS, makeDelivery, makePreview, makeSchedule, renderReports } from "./test-utils-envios";
+import type { ReportSchedule } from "./api-schedules";
+import { ACCESS, MEMBERS, makeDelivery, makePreview, makeSchedule, renderReports, schedulesFor } from "./test-utils-envios";
 
 const fns = vi.hoisted(() => ({
   listSchedules: vi.fn(), pauseSchedule: vi.fn(), resumeSchedule: vi.fn(), closeSchedule: vi.fn(), createSchedule: vi.fn(), editSchedule: vi.fn(),
@@ -31,13 +32,15 @@ import { SchedulesList } from "./SchedulesList";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const NAME = "Vendas da semana SINTETICO";
+/** O servidor responde com o perfil da hora do pedido, como a rota real. */
+const serve = (items: ReportSchedule[], options: { writes?: boolean } = {}) => fns.listSchedules.mockImplementation(async () => schedulesFor(accessState.access, items, options));
 
 beforeEach(() => {
   vi.clearAllMocks();
   window.localStorage.clear();
   window.sessionStorage.clear();
   accessState.access = ACCESS.dono;
-  fns.listSchedules.mockResolvedValue([makeSchedule()]);
+  serve([makeSchedule()]);
   fns.listDeliveries.mockResolvedValue({ items: [makeDelivery()], page: 1, pageSize: 20, total: 1 });
   fns.previewAuthorization.mockResolvedValue(makePreview());
   listReportLibrary.mockResolvedValue([{ key: "vendas", title: "Vendas por canal", module: "crm" }, { key: "dre_gerencial", title: "DRE gerencial", module: "finance" }]);
@@ -95,6 +98,8 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(fns.listSchedules.mock.calls.length).toBeGreaterThanOrEqual(2);
+    // FUSO-3 (item 2 do console da JUNCAO-W6): o envio já está ativo; pedir a prévia de novo só rende um 409.
+    expect(fns.previewAuthorization).toHaveBeenCalledTimes(1);
   });
 
   it("leitura não vê 'Novo envio' nem 'Editar'; quem cria vê 'Novo envio'", async () => {
@@ -112,7 +117,7 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
 
   it("envio suspenso: mostra o motivo e o que fazer (texto do servidor) e o aviso no alto para o dono do envio", async () => {
     const message = "Quem criou este envio não pode mais criar relatórios. Ajuste o perfil da pessoa e autorize de novo.";
-    fns.listSchedules.mockResolvedValue([makeSchedule({ status: "suspenso", suspendedReason: "dono_sem_permissao", suspendedMessage: message })]);
+    serve([makeSchedule({ status: "suspenso", suspendedReason: "dono_sem_permissao", suspendedMessage: message })]);
     renderReports(<SchedulesList />);
     const table = await screen.findByRole("table", { name: "Envios agendados" });
     expect(within(table).getByText("Suspenso")).toBeInTheDocument();
@@ -125,14 +130,14 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
   });
 
   it("o aviso de suspensão no alto é só do dono do envio: o envio suspenso de outra pessoa não acende o alerta", async () => {
-    fns.listSchedules.mockResolvedValue([makeSchedule({ isMine: false, ownerId: "u-outro", status: "suspenso", suspendedReason: "fonte_indisponivel", suspendedMessage: "O relatório foi arquivado." })]);
+    serve([makeSchedule({ isMine: false, ownerId: "u-outro", status: "suspenso", suspendedReason: "fonte_indisponivel", suspendedMessage: "O relatório foi arquivado." })]);
     renderReports(<SchedulesList />);
     await screen.findByRole("table", { name: "Envios agendados" });
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("próximo envio no fuso da empresa: 11:00 UTC é 07:00 em Manaus", async () => {
-    fns.listSchedules.mockResolvedValue([makeSchedule({ status: "ativo", timeZone: "America/Manaus", nextOccurrenceAt: "2026-12-28T11:00:00.000Z" })]);
+    serve([makeSchedule({ status: "ativo", timeZone: "America/Manaus", nextOccurrenceAt: "2026-12-28T11:00:00.000Z" })]);
     renderReports(<SchedulesList />);
     const table = await screen.findByRole("table", { name: "Envios agendados" });
     expect(within(table).getByText("28/12/2026 07:00")).toBeInTheDocument();
@@ -140,10 +145,10 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
   });
 
   it("ativo: 'Pausar' chama a rota e atualiza; pausado: 'Retomar'", async () => {
-    fns.listSchedules.mockResolvedValue([makeSchedule({ status: "ativo" })]);
+    serve([makeSchedule({ status: "ativo" })]);
     fns.pauseSchedule.mockImplementation(async () => {
       // O servidor pausou: a próxima leitura da lista já traz o envio pausado.
-      fns.listSchedules.mockResolvedValue([makeSchedule({ status: "pausado" })]);
+      serve([makeSchedule({ status: "pausado" })]);
       return makeSchedule({ status: "pausado" });
     });
     fns.resumeSchedule.mockResolvedValue(makeSchedule({ status: "ativo" }));
@@ -158,7 +163,7 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
   });
 
   it("retomar editado durante a pausa: mostra a mensagem do servidor (peça nova autorização)", async () => {
-    fns.listSchedules.mockResolvedValue([makeSchedule({ status: "pausado" })]);
+    serve([makeSchedule({ status: "pausado" })]);
     fns.resumeSchedule.mockRejectedValue(new ApiError({ code: "conflict", httpStatus: 409, message: "O envio agendado não está numa situação que permita isto. Recarregue a página; se ele foi editado, peça uma nova autorização." }));
     renderReports(<SchedulesList />);
     await userEvent.setup().click(await screen.findByRole("button", { name: `Retomar ${NAME}` }));
@@ -178,7 +183,7 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
   });
 
   it("envio encerrado não tem nenhuma ação, só as entregas", async () => {
-    fns.listSchedules.mockResolvedValue([makeSchedule({ status: "encerrado" })]);
+    serve([makeSchedule({ status: "encerrado" })]);
     renderReports(<SchedulesList />);
     await screen.findByRole("table", { name: "Envios agendados" });
     for (const label of ["Autorizar", "Editar", "Pausar", "Retomar", "Encerrar"]) expect(screen.queryByRole("button", { name: new RegExp(`^${label}`, "u") })).toBeNull();
@@ -206,7 +211,7 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
   });
 
   it("sem nenhum envio: estado vazio com o próximo passo para quem cria; e sem o botão para quem só lê", async () => {
-    fns.listSchedules.mockResolvedValue([]);
+    serve([]);
     const first = renderReports(<SchedulesList />);
     expect(await screen.findByText("Nenhum envio agendado")).toBeInTheDocument();
     expect(screen.getByText(/Escolha um relatório, o dia e a hora/u)).toBeInTheDocument();
@@ -218,6 +223,12 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
     expect(screen.queryByRole("button", { name: "Novo envio" })).toBeNull();
   });
 
+  it("FIX-F6-W5: perdeu o acesso no meio (403) → a tela mostra o motivo do servidor, não 'algo deu errado do nosso lado'", async () => {
+    fns.listSchedules.mockRejectedValueOnce(new ApiError({ code: "forbidden", httpStatus: 403, message: "O seu perfil não vê relatórios. Peça acesso a quem administra a empresa." }));
+    renderReports(<SchedulesList />);
+    expect(await screen.findByText("Não foi possível carregar os envios agendados")).toBeInTheDocument();
+    expect(screen.getByText("O seu perfil não vê relatórios. Peça acesso a quem administra a empresa.")).toBeInTheDocument();
+  });
   it("erro ao ler os envios: mensagem com 'Tentar de novo', nunca lista vazia", async () => {
     fns.listSchedules.mockRejectedValueOnce(new ApiError({ code: "server", httpStatus: 500, message: "falhou" }));
     renderReports(<SchedulesList />);
@@ -227,6 +238,31 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
     expect(await screen.findByRole("table", { name: "Envios agendados" })).toBeInTheDocument();
   });
 
+  it("FIX-F6-RISCO c: a tela só mostra o que o servidor disse em `capabilities`, mesmo que o perfil do navegador diga outra coisa", async () => {
+    const nada = { edit: false, authorize: false, pause: false, resume: false, close: false };
+    fns.listSchedules.mockResolvedValue({ capabilities: { create: false }, items: [makeSchedule({ status: "pausado", capabilities: nada })] });
+    const first = renderReports(<SchedulesList />);
+    await screen.findByRole("table", { name: "Envios agendados" });
+    for (const label of ["Novo envio", "Autorizar", "Editar", "Pausar", "Retomar", "Encerrar"]) expect(screen.queryByRole("button", { name: new RegExp(`^${label}`, "u") }), label).toBeNull();
+    first.unmount();
+
+    accessState.access = ACCESS.leitura;
+    fns.listSchedules.mockResolvedValue({ capabilities: { create: true }, items: [makeSchedule({ status: "pausado", capabilities: { ...nada, resume: true } })] });
+    renderReports(<SchedulesList />);
+    expect(await screen.findByRole("button", { name: `Retomar ${NAME}` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Novo envio" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: `Editar ${NAME}` })).toBeNull();
+  });
+
+  it("FIX-F6-RISCO c: perfil que pode tudo, mas com papel da empresa que só lê: nenhum botão que o servidor recusaria", async () => {
+    accessState.access = ACCESS.administrador;
+    serve([makeSchedule({ status: "suspenso" })], { writes: false });
+    renderReports(<SchedulesList />);
+    await screen.findByRole("table", { name: "Envios agendados" });
+    for (const label of ["Novo envio", "Autorizar", "Editar", "Encerrar"]) expect(screen.queryByRole("button", { name: new RegExp(`^${label}`, "u") }), label).toBeNull();
+    expect(screen.getByRole("button", { name: `Entregas de ${NAME}` })).toBeInTheDocument();
+  });
+
   it("acessível em 1280 px e, em 390 px, cada envio vira um cartão (sem tabela e sem rolagem lateral)", async () => {
     const wide = renderReports(<SchedulesList />);
     await screen.findByRole("table", { name: "Envios agendados" });
@@ -234,7 +270,7 @@ describe("SchedulesList — envios agendados (REQ-F6-018, REQ-F6-019, REQ-F6-022
     wide.unmount();
 
     setViewport(390);
-    fns.listSchedules.mockResolvedValue([makeSchedule({ status: "suspenso", suspendedReason: "autorizacao_invalida", suspendedMessage: "A configuração não é mais a que foi autorizada. Confira a prévia e autorize de novo." })]);
+    serve([makeSchedule({ status: "suspenso", suspendedReason: "autorizacao_invalida", suspendedMessage: "A configuração não é mais a que foi autorizada. Confira a prévia e autorize de novo." })]);
     const narrow = renderReports(<SchedulesList />);
     await screen.findByText("Suspenso");
     expect(screen.queryByRole("table")).toBeNull();

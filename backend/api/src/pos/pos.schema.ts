@@ -4,6 +4,7 @@ import {
 import {
   bigint,
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -95,6 +96,8 @@ export const posSales = pgTable('pos_sales', {
   createdBy: text('created_by'),
   updatedBy: text('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** FIX-F6-RISCO: dia da venda no fuso que a empresa tinha. Quem grava é o banco (gatilho da 20261222000898); nunca muda. */
+  businessDate: date('business_date', { mode: 'string' }).notNull().default(writableEither),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
 }, (table) => [

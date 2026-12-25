@@ -6,18 +6,29 @@ import { SidePanel } from "@/components/ds/SidePanel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/http/ApiError";
 
-import type { MetricBasis, MetricDefinition } from "./api";
-import { useMetricDefinition } from "./hooks";
+import { metricPeriodText } from "../../../backend/shared/src/report-metric-texts";
+import { originAreasText } from "../../../backend/shared/src/report-origin-labels";
 
-/** Base de período por extenso (o que o número mede): GOAL §9, faturamento, receita, recebido e saldo não são sinônimos. */
+import type { MetricBasis, MetricDefinition } from "./api";
+import { useMetricCatalog, useMetricDefinition } from "./hooks";
+
+/**
+ * Texto geral da base, só para a métrica que ainda não tem o texto próprio (`metricPeriodText`): GOAL §9, faturamento, receita, recebido e
+ * saldo não são sinônimos.
+ */
 export const BASIS_TEXT: Readonly<Record<MetricBasis, string>> = {
-  emissao: "Data de emissão: o dia em que a venda ou o pedido foi confirmado.",
-  competencia: "Competência: o mês a que o valor pertence, mesmo que seja pago depois.",
-  caixa: "Caixa: o dia em que o dinheiro entrou ou saiu.",
+  emissao: "Data de emissão: a data do registro (na venda, a data de emissão dela).",
+  competencia: "Competência: a data a que o valor pertence, mesmo que seja pago depois.",
+  caixa: "Caixa: a data do recebimento ou do pagamento registrada no financeiro.",
   posicao: "Posição: um retrato numa data (o que estava em aberto ou em estoque naquele dia).",
   movimento: "Movimento: o dia em que o item entrou ou saiu do estoque.",
   composta: "Composta: cada parte usa a sua base (veja abaixo).",
 };
+
+const periodText = (key: string, basis: MetricBasis): string => metricPeriodText(key) ?? BASIS_TEXT[basis];
+
+/** A mesma base numa palavra, para listar. */
+const BASIS_NAME: Readonly<Record<MetricBasis, string>> = { emissao: "emissão", competencia: "competência", caixa: "caixa", posicao: "posição", movimento: "movimento", composta: "composta" };
 
 const REFRESH_TEXT = {
   tempo_real_na_consulta: "Calculado na hora em que você abre o relatório.",
@@ -33,6 +44,18 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** As partes de uma métrica composta pelo nome do catálogo; a que o perfil não revela fica com a chave (melhor que sumir). */
+function MetricComponents({ components }: { components: NonNullable<MetricDefinition["components"]> }) {
+  const labels = new Map((useMetricCatalog().data ?? []).map((metric) => [metric.key, metric.label] as const));
+  return (
+    <ul className="list-disc space-y-0.5 pl-5">
+      {components.map((component) => (
+        <li key={`${component.metricKey}-${component.basis}`}>{`${labels.get(component.metricKey) ?? component.metricKey}: ${periodText(component.metricKey, component.basis)}`}</li>
+      ))}
+    </ul>
+  );
+}
+
 function MetricInfoBody({ metric }: { metric: MetricDefinition }) {
   const bases = metric.allowedBases && metric.allowedBases.length > 1 ? metric.allowedBases : null;
   return (
@@ -44,22 +67,15 @@ function MetricInfoBody({ metric }: { metric: MetricDefinition }) {
         ) : null}
       </div>
       <Section title="De onde vem">
-        <p>Tabelas: {metric.origin.tables.join(", ")}.</p>
-        {metric.origin.columns.length > 0 ? <p>Colunas: {metric.origin.columns.join(", ")}.</p> : null}
+        <p>{originAreasText(metric.origin.tables)}.</p>
       </Section>
       <Section title="Como é calculada">
         <p>{metric.formula}</p>
       </Section>
       <Section title="Período">
-        <p>{BASIS_TEXT[metric.basis]}</p>
-        {metric.components && metric.components.length > 0 ? (
-          <ul className="list-disc space-y-0.5 pl-5">
-            {metric.components.map((component) => (
-              <li key={`${component.metricKey}-${component.basis}`}>{component.metricKey}: {BASIS_TEXT[component.basis]}</li>
-            ))}
-          </ul>
-        ) : null}
-        {bases ? <p>O relatório informa a base usada. Bases possíveis: {bases.join(", ")}.</p> : null}
+        <p>{periodText(metric.key, metric.basis)}</p>
+        {metric.components && metric.components.length > 0 ? <MetricComponents components={metric.components} /> : null}
+        {bases ? <p>O relatório informa a base usada. Bases possíveis: {bases.map((basis) => BASIS_NAME[basis]).join(", ")}.</p> : null}
       </Section>
       <Section title="Atualização">
         <p>{REFRESH_TEXT[metric.refresh]}</p>
@@ -101,7 +117,7 @@ export function MetricInfoButton({ metricKey, label, onOpen }: { metricKey: stri
       type="button"
       aria-label={`Sobre esta métrica: ${label}`}
       onClick={() => onOpen(metricKey)}
-      className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="inline-flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Info aria-hidden="true" className="h-4 w-4" />
     </button>

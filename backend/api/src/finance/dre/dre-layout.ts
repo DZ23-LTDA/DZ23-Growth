@@ -1,4 +1,5 @@
 import { sumCents } from '../../../../shared/src/money.js';
+import { divideRoundHalfEven } from '../../../../shared/src/rounding.js';
 
 import {
   DRE_RESULT_LINE_KEY,
@@ -103,15 +104,14 @@ export type DreSums = {
   byCategory: Map<string, Map<string, number>>;
 };
 
-/** Pontos-base de `part` sobre `base`, arredondado meio para longe do zero. */
-function ratioBp(part: number, base: number): number {
+/**
+ * Pontos-base de `part` sobre `base` (≠ 0) pela NBR 5891: o meio exato vai para o par (ADR-0009, R-F6-86).
+ * O sinal é o da divisão, também com receita negativa (o `ratioBp` de `report-compare` divide por |base|, regra de variação).
+ */
+function percentOfBaseBp(part: number, base: number): number {
   const numerator = BigInt(part) * 10_000n;
   const denominator = BigInt(base);
-  let quotient = numerator / denominator;
-  const remainder = numerator % denominator;
-  const abs = (value: bigint) => (value < 0n ? -value : value);
-  if (2n * abs(remainder) >= abs(denominator)) quotient += (numerator < 0n) !== (denominator < 0n) ? -1n : 1n;
-  return Number(quotient);
+  return Number(denominator < 0n ? divideRoundHalfEven(-numerator, -denominator) : divideRoundHalfEven(numerator, denominator));
 }
 
 function monthsOf(sums: DreSums): string[] {
@@ -166,7 +166,7 @@ export function evaluateLayout(lines: readonly DreLineDraft[], sums: DreSums, mo
   const revenue = revenueIndex >= 0 ? results[revenueIndex]!.totalCents : 0;
   if (revenue !== 0) {
     lines.forEach((line, index) => {
-      if (line.showPercent && line.kind !== 'titulo') results[index]!.percentOfRevenueBp = ratioBp(results[index]!.totalCents, revenue);
+      if (line.showPercent && line.kind !== 'titulo') results[index]!.percentOfRevenueBp = percentOfBaseBp(results[index]!.totalCents, revenue);
     });
   }
   return results;

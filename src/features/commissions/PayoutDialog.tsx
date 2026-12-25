@@ -3,6 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import { Link } from "react-router";
 
+import { BusinessDayNotice } from "@/components/ds/BusinessDayNotice";
 import { Field } from "@/components/ds/Field";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,7 +12,7 @@ import { describedBy } from "@/features/catalog/catalog-form";
 import { FieldError } from "@/features/catalog/fields";
 import { formatMoneyCents } from "@/features/pricing/api";
 import { formatDateBR } from "@/features/pricing/pricing-hooks";
-import { hojeLocal } from "@/lib/date-br";
+import { useBusinessDayField } from "@/hooks/useBusinessDay";
 import { createIdempotencyKeeper } from "@/lib/idempotency";
 
 import {
@@ -48,7 +49,8 @@ interface Problem {
 export function PayoutDialog({ open, onOpenChange, row, period, onChanged }: PayoutDialogProps) {
   const baseId = useId();
   const dueId = `${baseId}-vencimento`;
-  const [dueDate, setDueDate] = useState(() => hojeLocal());
+  const dayField = useBusinessDayField();
+  const { reset: resetDay } = dayField;
   const [dueError, setDueError] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [nothingToPay, setNothingToPay] = useState(false);
@@ -60,14 +62,14 @@ export function PayoutDialog({ open, onOpenChange, row, period, onChanged }: Pay
   // Cada abertura começa do zero (outro vendedor, outro período).
   useEffect(() => {
     if (!open) return;
-    setDueDate(hojeLocal());
+    resetDay();
     setDueError(null);
     setProblem(null);
     setNothingToPay(false);
     setPayout(null);
     setUndone(false);
     keeper.current.reset();
-  }, [open, row?.salespersonId, period.from, period.to]);
+  }, [open, row?.salespersonId, period.from, period.to, resetDay]);
 
   const pay = useMutation({
     mutationFn: (input: { key: string; dueDate: string }) => {
@@ -81,6 +83,8 @@ export function PayoutDialog({ open, onOpenChange, row, period, onChanged }: Pay
 
   const confirm = async () => {
     setProblem(null);
+    // FUSO-TELAS: sem escolha da pessoa, o vencimento é o dia da empresa neste instante (tela aberta desde ontem).
+    const dueDate = dayField.current();
     if (!dueDate) {
       setDueError("Informe o vencimento do título.");
       dueRef.current?.focus();
@@ -179,14 +183,15 @@ export function PayoutDialog({ open, onOpenChange, row, period, onChanged }: Pay
                   ref={dueRef}
                   id={dueId}
                   type="date"
-                  value={dueDate}
+                  value={dayField.value}
                   disabled={busy}
                   aria-invalid={dueError ? true : undefined}
                   aria-describedby={describedBy(dueError && `${dueId}-erro`)}
-                  onChange={(event) => setDueDate(event.target.value)}
+                  onChange={(event) => dayField.set(event.target.value)}
                 />
               </Field>
               <FieldError id={`${dueId}-erro`} message={dueError ?? undefined} />
+              <BusinessDayNotice day={dayField.day} />
             </div>
           </div>
         )}

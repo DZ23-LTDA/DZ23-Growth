@@ -125,7 +125,8 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
     const note = await received(establishmentId, issuedAt);
     const input = { receivedDocumentId: note.id, locationId: ids.location };
     const preview = await service().preview(ctx('estoquista-p78'), input);
-    const result = await service().confirm(ctx('estoquista-p78'), { ...input, previewHash: preview.previewHash, idempotencyKey: `p78-${randomUUID()}` });
+    const result = await service().confirm(ctx('estoquista-p78'), { ...input, previewHash: preview.previewHash, idempotencyKey: `p78-${randomUUID()}`,
+      ...(preview.reform && preview.reform.pendingReviewIds.length > 0 ? { acceptedReviewIds: preview.reform.pendingReviewIds } : {}) });
     const lines = await sql<{ item: number; cost: string }>(`SELECT l.xml_item_number AS item, l.cost_cents::text AS cost FROM public.purchase_receipt_lines AS l
       WHERE l.receipt_id = $1 ORDER BY l.line_no`, [result.receiptId]);
     const movements = await sql<{ product: string; value: string }>(`SELECT m.product_id::text AS product, m.value_cents::text AS value FROM public.inventory_stock_movements AS m
@@ -184,7 +185,7 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
     if (tenantId) {
       await admin.query('BEGIN');
       try {
-        const tables = ['purchase_xml_entries', 'purchase_supplier_product_links', 'purchase_receipt_divergences', 'purchase_receipt_lines', 'purchase_receipts'];
+        const tables = ['purchase_receipt_line_reform_taxes', 'purchase_xml_entries', 'purchase_supplier_product_links', 'purchase_receipt_divergences', 'purchase_receipt_lines', 'purchase_receipts'];
         for (const table of tables) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
         for (const table of tables) await admin.query(`DELETE FROM public.${table} WHERE tenant_id = $1`, [tenantId]);
         for (const table of tables) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
@@ -229,7 +230,10 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
     expect(before.lines).toEqual([[1, 87_750], [2, 31_083]]);
     const after = await enter(est.presumidoDepoisReal, '2027-01-01T03:30:00Z');
     expect(after.preview.acquisitionCredit.regime).toBe('lucro_real');
-    expect(after.lines).toEqual([[1, 78_500], [2, 28_000]]);
+    // FIX-CUSTO-2027 (R-F6-35): esta nota é de 01/01/2027. PIS e COFINS acabaram nessa data, então o Real abate só o ICMS (antes, 78500 e
+    // 28000 com PIS e COFINS); como a nota ainda os destaca, a pessoa confere.
+    expect(after.preview.reform?.pendingReviewIds).toEqual(['PIS_COFINS_EM_2027:1', 'PIS_COFINS_EM_2027:2']);
+    expect(after.lines).toEqual([[1, 87_750], [2, 31_083]]);
   });
 
   it('Lucro Real não cumulativo: abate ICMS, PIS e COFINS — 78500 e 28000 (Σ 106500 = 140833 − 34333); trilha com o regime e o crédito', async () => {
@@ -260,8 +264,8 @@ describeWithDatabase('FIX-PEND-78: custo de aquisição pelo regime do estabelec
   });
 
   it('o saldo da empresa soma os custos líquidos de todas as entradas (razão sem divergência)', async () => {
-    // paraf: Simples 105750 + Presumido 87750 ×2 + Real 78500 ×3 (31/12 depois de 03h30 UTC, Real e corrigido) + sem perfil 105750
-    const expected = 105_750 + 87_750 * 2 + 78_500 * 3 + 105_750;
+    // paraf: Simples 105750 + Presumido 87750 ×2 + Real 78500 ×2 (Real e corrigido) + Real de 01/01/2027 87750 (sem PIS/COFINS) + sem perfil 105750
+    const expected = 105_750 + 87_750 * 2 + 78_500 * 2 + 87_750 + 105_750;
     expect(await sql<{ value: string }>(`SELECT s.stock_value_cents::text AS value FROM public.inventory_item_stock AS s
       WHERE s.tenant_id = $1 AND s.company_id = $2 AND s.product_id = $3`, [A.tenantId, A.companyId, ids.paraf])).toEqual([{ value: String(expected) }]);
   });

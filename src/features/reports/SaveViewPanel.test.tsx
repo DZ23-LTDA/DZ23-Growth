@@ -10,7 +10,7 @@ import type { MembershipRole } from "@/types/tenant";
 import type { ReportQuery } from "./api";
 import { LIBRARY_COMPLETA, SINTETICO_METRIC, sinteticoResult } from "./test-utils";
 import {
-  ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_SOMENTE_LEITURA, renderBuilder, savedView, serveApi, type FakeCall, type FakeHandler,
+  ACCESS_DONO, ACCESS_FINANCEIRO, ACCESS_PERSONALIZADO, ACCESS_SOMENTE_LEITURA, READ_PERMISSIONS, renderBuilder, savedView, serveApi, setServerPermissions, setServerProfile, type FakeCall, type FakeHandler,
 } from "./test-utils-builder";
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }));
@@ -53,6 +53,7 @@ beforeEach(() => {
   Object.values(http).forEach((fn) => fn.mockReset());
   Object.values(toast).forEach((fn) => fn.mockReset());
   profile = ACCESS_DONO;
+  setServerProfile(ACCESS_DONO);
   setViewport(1280);
   window.localStorage.clear();
 });
@@ -200,9 +201,11 @@ describe("SaveViewPanel — editar uma visão que já existe", () => {
 });
 
 describe("ReportViewerWithViews — o botão 'Salvar visão' do visualizador", () => {
-  async function openViewer(role: MembershipRole, access: EffectiveAccess) {
+  async function openViewer(role: MembershipRole, access: EffectiveAccess, permissions?: readonly string[]) {
     profile = access;
+  setServerProfile(access);
     serve();
+    if (permissions) setServerPermissions(permissions);
     renderBuilder(<ReportViewerWithViews reportKey="vendas" onBack={() => undefined} />, { role });
     await screen.findByRole("group", { name: "Faturamento" });
   }
@@ -219,13 +222,19 @@ describe("ReportViewerWithViews — o botão 'Salvar visão' do visualizador", (
   });
 
   it("perfil só-leitura: o botão não salva (nada abre, nada é enviado)", async () => {
-    await openViewer("viewer", ACCESS_SOMENTE_LEITURA);
+    await openViewer("viewer", ACCESS_SOMENTE_LEITURA, READ_PERMISSIONS);
     const button = screen.queryByRole("button", { name: "Salvar visão" });
     if (button) {
       expect(button).toBeDisabled();
       await userEvent.setup().click(button);
     }
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(posts("/api/reports/views")).toHaveLength(0);
+  });
+
+  it("perfil PERSONALIZADO que vê relatórios, mas o servidor informa papel só de leitura: não há botão Salvar visão", async () => {
+    await openViewer("owner", ACCESS_PERSONALIZADO, READ_PERMISSIONS);
+    expect(screen.queryByRole("button", { name: "Salvar visão" })).toBeNull();
     expect(posts("/api/reports/views")).toHaveLength(0);
   });
 

@@ -265,6 +265,21 @@ describe('F2-C4: orçamento → venda em 1 clique pela API', () => {
     expect(copy.json().data).toMatchObject({ kind: 'orcamento', status: 'rascunho' });
   });
 
+  it('FIX-REV-E: valor sem versão → 400; com a versão velha → 409 com quem mudou e o que vale agora no corpo da resposta', async () => {
+    const f = await buildFixture();
+    const quote = await create(f, 'dono');
+    const url = `/api/sales/documents/${quote.id}`;
+    const version = (await call(f.app, 'dono', 'GET', url)).body.data.version as string;
+    const missing = await call(f.app, 'dono', 'PATCH', url, { freightCents: 100 });
+    expect([missing.status, missing.body.error?.code, missing.body.error?.details]).toEqual([400, 'SALES_VERSION_REQUIRED', { fields: ['version'] }]);
+    const changed = await call(f.app, 'admin', 'PATCH', url, { freightCents: 500, version });
+    expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+    const stale = await call(f.app, 'dono', 'PATCH', url, { freightCents: 0, version });
+    expect([stale.status, stale.body.error?.code]).toEqual([409, 'SALES_DOCUMENT_CHANGED']);
+    expect(stale.body.error?.details).toMatchObject({ changedBy: 'outra_pessoa', current: { totalCents: changed.body.data.totals.totalCents } });
+    expect((await call(f.app, 'dono', 'GET', url)).body.data.freightCents).toBe(500);
+  });
+
   it('erros de domínio com status e próxima ação: corpo inválido 400, cliente que não é cliente 422, venda travada 409', async () => {
     const f = await buildFixture();
     const invalid = await call(f.app, 'vendedor', 'POST', '/api/sales/documents', { ...document(f), campoEstranho: 1 });

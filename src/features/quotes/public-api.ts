@@ -19,9 +19,13 @@ export type QuoteDecision = "aprovado" | "recusado";
 /** Espelho de `PublicQuoteView` (backend/api/src/sales/quote-share.service.ts). */
 export interface PublicQuoteView {
   seller: { name: string; document?: string; email?: string; phone?: string; city?: string; state?: string };
+  /** Fuso da empresa que vende (nome IANA). */
+  timeZone?: string;
   customer: { name: string };
   quote: {
     number: number;
+    /** FIX-REV-E: a versão que o cliente está lendo; volta na resposta. */
+    version?: string;
     status: SalesDocumentStatus;
     issueDate: string;
     validUntil?: string;
@@ -48,6 +52,8 @@ export interface PublicDecisionInput {
   decision: QuoteDecision;
   name: string;
   comment?: string;
+  /** `quote.version` da página: se a empresa mudou o orçamento, o servidor responde 409 QUOTE_CHANGED e não registra. */
+  version?: string;
 }
 
 /** Mesmo formato que a C9 aceita: 32 bytes em base64url, sem preenchimento. */
@@ -128,6 +134,6 @@ export async function fetchPublicQuote(token: string): Promise<PublicQuoteView> 
 export async function sendPublicQuoteDecision(token: string, input: PublicDecisionInput): Promise<PublicDecisionResult> {
   if (!isQuoteToken(token)) throw new PublicQuoteError(404, "QUOTE_LINK_NOT_FOUND", NOT_FOUND_MESSAGE);
   const comment = input.comment?.trim();
-  const body = { decision: input.decision, name: input.name.trim(), ...(comment ? { comment } : {}) };
+  const body = { decision: input.decision, name: input.name.trim(), ...(comment ? { comment } : {}), ...(input.version ? { version: input.version } : {}) };
   return request<PublicDecisionResult>(quoteUrl(token, "/decision"), { method: "POST", body: JSON.stringify(body) });
 }

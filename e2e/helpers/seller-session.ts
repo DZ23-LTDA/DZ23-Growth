@@ -13,7 +13,8 @@ import { OWNER_SESSION_ID, prepareOwnerSession, type OwnerBranch, type PageTheme
  * O Playwright atende a rota registrada por último primeiro: este `/me` vale; o resto da API cai
  * na simulação do dono.
  */
-export type Persona = "dono" | "vendedor" | "contador" | "financeiro" | "comprador" | "operador_caixa" | "tecnico" | "estoquista";
+export type Persona = "dono" | "vendedor" | "contador" | "financeiro" | "comprador" | "operador_caixa" | "tecnico" | "estoquista"
+  | "somente_leitura" | "financeiro_centro_custo";
 
 const COMPANY_A = { id: "empresa-a", name: "Empresa A Teste" };
 
@@ -29,7 +30,18 @@ const NON_OWNER: Record<Exclude<Persona, "dono">, { preset: PresetProfileKey; co
   operador_caixa: { preset: "operador_caixa", companyRole: "operator", userId: "caixa-a", name: "Operador de caixa A" },
   tecnico: { preset: "tecnico", companyRole: "operator", userId: "tecnico-a", name: "Técnico A" },
   estoquista: { preset: "estoquista", companyRole: "operator", userId: "estoquista-a", name: "Estoquista A" },
+  // F6-J1: quem só lê e o Financeiro limitado a um centro de custo (o mesmo perfil pronto, com escopo): os dois abrem Relatórios.
+  somente_leitura: { preset: "somente_leitura", companyRole: "viewer", userId: "leitura-a", name: "Leitura A" },
+  financeiro_centro_custo: { preset: "financeiro", companyRole: "financial", userId: "financeiro-cc-a", name: "Financeiro CC A" },
 };
+
+/** Centro de custo do Financeiro com escopo (F6-J1). */
+const COST_CENTER_ID = "aaaaaaaa-0000-4000-8000-0000000000f6";
+
+/** Perfil pronto por trás da pessoa (o Financeiro com centro de custo é o perfil Financeiro com escopo). */
+export function presetOf(persona: Exclude<Persona, "dono">): PresetProfileKey {
+  return NON_OWNER[persona].preset;
+}
 
 function personaMeBody(persona: Exclude<Persona, "dono">, branch: OwnerBranch) {
   const who = NON_OWNER[persona];
@@ -44,13 +56,14 @@ function personaMeBody(persona: Exclude<Persona, "dono">, branch: OwnerBranch) {
       companies: [{ id: COMPANY_A.id, companyId: COMPANY_A.id, tenantId: "tenant-a", name: COMPANY_A.name, businessBranch: branch, role: who.companyRole }],
       activeCompanyId: COMPANY_A.id,
       memberships: { tenantRole: "member", companyRole: who.companyRole, status: "active", roles: [who.companyRole] },
-      permissions: [],
+      // JUNCAO-W6 (F2B): todos estes papéis gravam na empresa, menos quem só lê (`COMPANY_ROLE_PERMISSIONS`); quem limita é o perfil de acesso.
+      permissions: persona === "somente_leitura" ? ["company:read", "workspace:data:read"] : ["company:read", "workspace:data:read", "workspace:data:write"],
       access: {
         profileId: `preset-${who.preset}`,
         profileName: preset.name,
         isOwner: preset.isOwner,
         grants: preset.grants.map((grant) => ({ resource: grant.resource, actions: [...grant.actions], ownOnly: grant.ownOnly })),
-        scopes: { bankAccountIds: "all", costCenterIds: "all" },
+        scopes: { bankAccountIds: "all", costCenterIds: persona === "financeiro_centro_custo" ? [COST_CENTER_ID] : "all" },
       },
       onboardingRequired: false,
       nextRoute: null,

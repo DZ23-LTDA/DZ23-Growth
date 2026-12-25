@@ -1,22 +1,23 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { RecordHistory } from "@/components/ds/RecordHistory";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { RESTRICTED } from "@/features/access/restricted-text";
 import { useAccess } from "@/features/access/useAccess";
 import { formatAuditDateTime } from "@/features/audit/audit-format";
 import { useAuditActorNames } from "@/features/audit/useAuditActorNames";
-import { useParty } from "@/features/parties/hooks";
 
 import { financeErrorInfo, type ChargeSummary, type TitleDetailData, type TitleInstallment, type TitleSettlement } from "./api";
 import { AttachmentsField } from "./AttachmentsField";
 import { CancelInstallmentsDialog } from "./CancelInstallmentsDialog";
 import { ChargeDialog } from "./ChargeDialog";
 import { brl, dateBr, originHref, originSeal, PAYMENT_METHOD_LABELS, STATUS_LABELS } from "./format";
-import { useBankAccounts, useDocument, useInstallmentCharges, useInstallmentDunning } from "./hooks";
+import { useBankAccounts, useDocument, useInstallmentCharges, useInstallmentDunning, useTitleParty } from "./hooks";
 import { RenegotiateDialog } from "./RenegotiateDialog";
 import { RescheduleDialog } from "./RescheduleDialog";
 import { ReverseSettlementDialog } from "./ReverseSettlementDialog";
@@ -53,6 +54,7 @@ export function TitleDetail({ documentId, onClose, onEdit }: TitleDetailProps) {
 }
 
 function DetailBody({ documentId, onEdit }: { documentId: string; onEdit: (detail: TitleDetailData) => void }) {
+  const companyZone = useCompanyZone();
   const query = useDocument(documentId);
   if (query.isPending) {
     return (
@@ -79,6 +81,7 @@ function DetailBody({ documentId, onEdit }: { documentId: string; onEdit: (detai
 }
 
 function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (detail: TitleDetailData) => void }) {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const doc = detail.document;
   const resource = doc.direction === "receber" ? "finance_receivables" : "finance_payables";
@@ -87,7 +90,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
   const canApprove = can(resource, "approve");
   const canCharge = doc.direction === "receber" && can("charges", "create");
   const canSeeCharges = doc.direction === "receber" && can("charges", "view");
-  const party = useParty(doc.partyId);
+  const party = useTitleParty(doc.partyId);
   const accounts = useBankAccounts();
   const names = useAuditActorNames(detail.settlements.length > 0);
 
@@ -101,7 +104,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
   const seal = originSeal(doc.origin, doc.documentNumber);
   const sealLink = originHref(doc.origin, doc.originRef);
   const reversed = useMemo(() => new Set(detail.settlements.filter((item) => item.kind === "estorno" && item.reversalOf).map((item) => item.reversalOf as string)), [detail.settlements]);
-  const accountName = (id: string) => accounts.data?.find((item) => item.id === id)?.name ?? "Conta não disponível";
+  const accountName = (id: string) => accounts.data?.find((item) => item.id === id)?.name ?? (can("bank_accounts") ? "Conta não disponível" : `Conta: ${RESTRICTED.toLowerCase()}`);
   const open = detail.installments.filter((item) => item.status === "aberta" || item.status === "parcial");
   const toTarget = (item: TitleInstallment): SettleTarget => ({
     installmentId: item.id,
@@ -122,7 +125,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
             <p className="break-words text-lg font-semibold">{doc.description}</p>
             <p className="text-sm text-muted-foreground">
               {doc.direction === "receber" ? "A receber" : "A pagar"}
-              {party.data ? ` · ${party.data.name}` : ""}
+              {party.data ? ` · ${party.data.name}` : doc.partyId && !can("customers") && !can("suppliers") ? ` · Nome ${RESTRICTED.toLowerCase()}` : ""}
               {` · Competência ${doc.competenceDate.slice(5, 7)}/${doc.competenceDate.slice(0, 4)}`}
             </p>
           </div>
@@ -203,7 +206,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
                     {wasReversed ? <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium">Desfeito</span> : null}
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    {`${PAYMENT_METHOD_LABELS[settlement.method]} · ${accountName(settlement.bankAccountId)} · por ${names.nameOf({ actorId: settlement.createdBy, actorKind: "user" })} em ${formatAuditDateTime(settlement.createdAt)}`}
+                    {`${PAYMENT_METHOD_LABELS[settlement.method]} · ${accountName(settlement.bankAccountId)} · por ${names.nameOf({ actorId: settlement.createdBy, actorKind: "user" })} em ${formatAuditDateTime(settlement.createdAt, companyZone)}`}
                   </p>
                   {settlement.fineCents + settlement.interestCents > 0 || settlement.discountCents > 0 ? (
                     <p className="text-xs text-muted-foreground">
@@ -274,6 +277,7 @@ function DetailContent({ detail, onEdit }: { detail: TitleDetailData; onEdit: (d
 
 /** Cobranças e mensagens da régua de UMA parcela (só para quem pode ver cobranças). Falha aqui não derruba o detalhe. */
 function InstallmentExtras({ installmentId, number, total }: { installmentId: string; number: number; total: number }) {
+  const companyZone = useCompanyZone();
   const charges = useInstallmentCharges(installmentId, true);
   const dunning = useInstallmentDunning(installmentId, true);
   const label = total > 1 ? `parcela ${number}` : "a parcela";
@@ -294,7 +298,7 @@ function InstallmentExtras({ installmentId, number, total }: { installmentId: st
       {messages.length > 0 ? (
         <ul aria-label={`Mensagens da régua d${label === "a parcela" ? "a parcela" : `a ${label}`}`} className="space-y-0.5 text-muted-foreground">
           {messages.map((message) => (
-            <li key={message.id}>{`${message.channel} · ${message.sentAt ? `enviada em ${formatAuditDateTime(message.sentAt)}` : message.scheduledFor ? `agendada para ${formatAuditDateTime(message.scheduledFor)}` : message.status}${message.skipReason ? ` (${message.skipReason})` : ""}`}</li>
+            <li key={message.id}>{`${message.channel} · ${message.sentAt ? `enviada em ${formatAuditDateTime(message.sentAt, companyZone)}` : message.scheduledFor ? `agendada para ${formatAuditDateTime(message.scheduledFor, companyZone)}` : message.status}${message.skipReason ? ` (${message.skipReason})` : ""}`}</li>
           ))}
         </ul>
       ) : null}

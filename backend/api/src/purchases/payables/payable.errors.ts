@@ -9,6 +9,7 @@ export type PurchasePayableErrorCode =
   | 'PURCHASE_PAYABLE_RECEIPT_ALREADY_LINKED'
   | 'PURCHASE_PAYABLE_DUPLICATE'
   | 'PURCHASE_PAYABLE_CATEGORY_MISSING'
+  | 'PURCHASE_PAYABLE_NOTE_TOTAL_UNAVAILABLE'
   | 'PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT'
   | 'PURCHASE_PAYABLE_CONCURRENT_UPDATE';
 
@@ -30,6 +31,11 @@ export const PURCHASE_PAYABLE_ERRORS: Readonly<Record<PurchasePayableErrorCode, 
   PURCHASE_PAYABLE_CATEGORY_MISSING: {
     status: 409,
     message: 'Não há categoria de despesa ativa para a conta a pagar da compra. Reative "Fornecedores e insumos" (ou outra categoria do grupo Custos) em Financeiro → Categorias e confirme de novo.',
+  },
+  // FIX-CUSTO-2027: nota de 2027 em diante sem o valor devido lido do XML — o valor da lista não tem CBS nem IBS e a conta ficaria menor.
+  PURCHASE_PAYABLE_NOTE_TOTAL_UNAVAILABLE: {
+    status: 409,
+    message: 'Esta nota é de 2027 em diante e o valor com CBS e IBS ainda não foi lido do XML. Sem ele a conta a pagar ficaria menor que a cobrança. Baixe o XML completo em Notas fiscais › Recebidas e tente de novo.',
   },
   PURCHASE_PAYABLE_IDEMPOTENCY_CONFLICT: {
     status: 409,

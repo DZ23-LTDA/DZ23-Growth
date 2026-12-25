@@ -1,8 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { F5_INVENTORY_TAB_IDS, F5_POS_TAB_IDS, F5_PURCHASE_TAB_IDS, mainRoutePaths, mainRoutes } from "../../e2e/helpers/main-routes";
+import { F5_INVENTORY_TAB_IDS, F5_POS_TAB_IDS, F5_PURCHASE_TAB_IDS, F6_OPEN_REPORT_KEYS, F6_REPORT_TAB_IDS, mainRoutePaths, mainRoutes } from "../../e2e/helpers/main-routes";
 import { F5_SEED_PURCHASE_ORDER_ID, F5_SEED_SERVICE_ORDER_ID, F5_SEED_SHIFT_ID } from "../../e2e/helpers/f5-seed";
 import { f5FixtureFor } from "../../e2e/helpers/f5-fixtures";
+import { F6_SEED_SCHEDULE_ID, f6FixtureFor } from "../../e2e/helpers/f6-fixtures";
+import { api } from "@/lib/api";
+import { getOperationalSummary, isReportResult, listMetricCatalog, listReportLibrary } from "@/features/reports/api";
+import { listDefinitions, listViews } from "@/features/reports/api-builder";
+import { listReportExports } from "@/features/reports/api-exports";
+import { listDeliveries, listSchedules } from "@/features/reports/api-schedules";
+import { REPORT_TABS } from "@/features/reports/tabs";
 import { INVENTORY_TABS } from "@/features/inventory/tabs";
 import { PURCHASE_TABS } from "@/features/purchases/tabs";
 import { POS_TABS } from "@/features/pos/tabs";
@@ -89,5 +96,43 @@ describe("e2e: seed da F5 na API simulada (F5-J1)", () => {
     expect(order.items!.reduce((sum, item) => sum + item.totalCents, 0)).toBe(order.totalCents);
     const purchase = get("/api/purchases/orders")!.items![0]!;
     expect(purchase.goodsCents! + purchase.freightCents!).toBe(purchase.totalCents);
+  });
+});
+
+describe("e2e: Relatórios nas rotas principais e no seed da API simulada (F6-J1)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("as abas do helper são exatamente as abas de Relatórios, na ordem da tela, e cada uma vira rota", () => {
+    expect([...F6_REPORT_TAB_IDS]).toEqual(REPORT_TABS.map((tab) => tab.id));
+    const byUrl = new Map(mainRoutes().map((route) => [route.url, route]));
+    expect(byUrl.get("/dashboard/relatorios")?.origin).toBe("menu");
+    for (const tab of F6_REPORT_TAB_IDS) expect(byUrl.get(`/dashboard/relatorios?aba=${tab}`)?.path, tab).toBe("/dashboard/relatorios");
+  });
+
+  it("abre um relatório de cada domínio, e o seed responde cada um no formato que a tela aceita", () => {
+    const urls = mainRoutes().map((route) => route.url);
+    for (const key of F6_OPEN_REPORT_KEYS) {
+      expect(urls).toContain(`/dashboard/relatorios?aba=biblioteca&relatorio=${key}`);
+      const answer = f6FixtureFor(`/api/reports/library/${key}`) as { report: unknown } | undefined;
+      expect(isReportResult(answer?.report), key).toBe(true);
+    }
+  });
+
+  it("a biblioteca, o resumo, as visões, as exportações e os envios do seed passam pela conferência de formato de cada tela", async () => {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string): Promise<T> => JSON.parse(JSON.stringify({ success: true, data: f6FixtureFor(path) })));
+    const keys = (await listReportLibrary()).map((item) => item.key);
+    for (const key of F6_OPEN_REPORT_KEYS) expect(keys, key).toContain(key);
+    expect((await getOperationalSummary({ preset: "mes_atual" })).blocks.financeiro?.receivedCents).toBe(30000);
+    expect(await listMetricCatalog()).toEqual([]);
+    expect((await listDefinitions()).items).toEqual([]);
+    expect((await listViews()).items).toHaveLength(1);
+    expect((await listReportExports()).items.map((item) => item.status)).toEqual(["pronto", "expirado"]);
+    expect((await listSchedules()).items.map((item) => item.status)).toEqual(["ativo", "aguardando_autorizacao"]);
+    expect((await listDeliveries(F6_SEED_SCHEDULE_ID, 1)).items[0]?.provider).toBe("simulador");
+  });
+
+  it("só responde caminhos de Relatórios", () => {
+    expect(f6FixtureFor("/api/contacts")).toBeUndefined();
+    expect(f6FixtureFor("/api/reports/library/nao-existe")).toBeUndefined();
   });
 });

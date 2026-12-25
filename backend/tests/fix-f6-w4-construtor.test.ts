@@ -55,6 +55,15 @@ describe('FIX-F6-W4: movimentos_estoque respeita a contagem cega', () => {
     }
   });
 
+  it('R-F6-86: o sinal pergunta só se há contagem cega ativa na empresa (sim ou não, sem produto); quem aprova e o dono não perguntam', () => {
+    const dataset = datasetByKey('movimentos_estoque')!;
+    const query = new PgDialect().sqlToQuery(dataset.blindCount!(scopeOf([grant('inventory', ['view', 'edit'])]))!);
+    expect(query.sql).toMatch(/^EXISTS \(SELECT 1 FROM public\.inventory_counts/u);
+    expect(query.sql).not.toMatch(/product/u);
+    expect(query.params).toEqual(['tenant-SINTETICO', 'empresa-SINTETICO']);
+    for (const scope of [scopeOf([grant('inventory', ['view', 'approve'])]), scopeOf([], {}, true)]) expect(dataset.blindCount!(scope)).toBeNull();
+  });
+
   it('a limitação diz que o produto em contagem fica fora', () => {
     expect(datasetByKey('movimentos_estoque')!.limitations.join(' ')).toMatch(/contagem cega/iu);
   });

@@ -59,7 +59,9 @@ export class WorkspaceModuleAccessService implements WorkspaceModuleAccess {
           // F0-B7: módulo fora do catálogo tem um só código em todo lugar (o mesmo da troca de estado).
           throw new WorkspaceModuleAccessError('WORKSPACE_MODULE_UNKNOWN', 'Este módulo não pertence ao catálogo do DZ23.', 422);
         }
-        records ??= await listAllWorkspaceRecordItems(this.records, { ...scope, resource: 'modules' });
+        // Só inquilino e empresa: o estado do módulo é da empresa inteira. Quem chama pode mandar um escopo maior (o dos relatórios traz
+        // `businessUnitIds: 'all'`), e o repositório de registros leria esse campo como filtro de unidade (JUNCAO-W6: 500 para o dono).
+        records ??= await listAllWorkspaceRecordItems(this.records, { tenantId: scope.tenantId, companyId: scope.companyId, resource: 'modules' });
         const state = records.find((item) => isModuleState(item, candidate));
         if (state && !isCapabilityInstalled(capabilityStatusFromRecord(state))) {
           throw new WorkspaceModuleAccessError('WORKSPACE_MODULE_NOT_INSTALLED', `O módulo ${candidate} não está instalado para esta empresa.`, 409);

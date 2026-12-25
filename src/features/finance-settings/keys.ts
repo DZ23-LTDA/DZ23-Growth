@@ -11,5 +11,6 @@ export const financeSettingsKeys = {
   dunning: (companyId: string) => ["finance-settings", companyId, "dunning-policy"] as const,
   approvals: (companyId: string) => ["finance-settings", companyId, "approval-policies"] as const,
   legacy: (companyId: string) => ["finance-settings", companyId, "legacy-report"] as const,
-  timezone: (companyId: string) => ["finance-settings", companyId, "timezone"] as const,
+  /** FECHO-W7: o fuso vem das configurações da empresa, a mesma leitura do menu e do ramo: um cache e um pedido só. */
+  timezone: (companyId: string) => ["company-settings", companyId] as const,
 };

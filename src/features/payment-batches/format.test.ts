@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { BATCH_STATUS_LABEL, ITEM_STATUS_LABEL, approvalsText, maskDocument, requiredApprovalsFor, todayIso } from "./format";
+import { BATCH_STATUS_LABEL, ITEM_STATUS_LABEL, approvalsText, maskDocument, requiredApprovalsFor } from "./format";
+import { hojeNoFuso } from "@/lib/date-br";
 
 describe("format — pagamento em lote (F3-I6)", () => {
   it("toda situação do servidor tem texto em português", () => {
@@ -32,7 +33,7 @@ describe("format — pagamento em lote (F3-I6)", () => {
   });
 
   it("'hoje' é a data de Brasília", () => {
-    expect(todayIso(new Date("2026-12-10T02:30:00.000Z"))).toBe("2026-12-09");
-    expect(todayIso(new Date("2026-12-10T12:00:00.000Z"))).toBe("2026-12-10");
+    expect(hojeNoFuso("America/Sao_Paulo", new Date("2026-12-10T02:30:00.000Z"))).toBe("2026-12-09");
+    expect(hojeNoFuso("America/Sao_Paulo", new Date("2026-12-10T12:00:00.000Z"))).toBe("2026-12-10");
   });
 });

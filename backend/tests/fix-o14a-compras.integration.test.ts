@@ -53,7 +53,7 @@ const auditRequest = { id: 'req-o14a', ip: '127.0.0.1', headers: {} } as unknown
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const keyFor = (n: number) => `352612${EMITTER_CNPJ}55001${String(8_000_000 + n).padStart(9, '0')}1${String(n).padStart(8, '0')}${n % 10}`;
 const cx12With = (accessKey: string) => new TextEncoder().encode(new TextDecoder().decode(readFixture('nfe-cx12.SINTETICO.xml')).replace(KEY_CX12, accessKey));
-const COMPANIES = 4;
+const COMPANIES = 5;
 
 async function errorOf(promise: Promise<unknown>): Promise<{ code?: string; statusCode?: number; message?: string; details?: Record<string, unknown> } | null> {
   try {
@@ -93,12 +93,12 @@ describeWithDatabase('FIX-O14A: contagem cega nas compras e alcance das notas qu
   const countCtx = (scope: PurchaseScope, actorId: string): InventoryActorContext => ({ scope, actorId, audit: async () => undefined });
   const key = (label: string) => `${label}-${randomUUID()}`;
 
-  async function company(): Promise<Company> {
+  async function company(timeZone = 'America/Sao_Paulo'): Promise<Company> {
     const scope = scopes[used];
     used += 1;
     if (!scope) throw new Error('faltam empresas no cenário');
     const establishment = (await admin.query<{ id: string }>(`INSERT INTO public.company_establishments (tenant_id, company_id, is_head_office, name, cnpj, time_zone, created_by)
-      VALUES ($1, $2, true, 'Matriz SINTETICO', '11222333000181', 'America/Sao_Paulo', 'teste:o14a') RETURNING id::text AS id`, [scope.tenantId, scope.companyId])).rows[0]!.id;
+      VALUES ($1, $2, true, 'Matriz SINTETICO', '11222333000181', $3, 'teste:o14a') RETURNING id::text AS id`, [scope.tenantId, scope.companyId, timeZone])).rows[0]!.id;
     const supplier = randomUUID();
     const copo = randomUUID();
     await adminCompanyScope(admin, scope);
@@ -112,7 +112,7 @@ describeWithDatabase('FIX-O14A: contagem cega nas compras e alcance das notas qu
   }
 
   /** Nota recebida SINTETICA da cx12 (NF-e autorizada, produção, emitida em 08/12/2026, total 120,00) com o XML guardado. */
-  async function note(c: Company): Promise<string> {
+  async function note(c: Company, issuedAt = '2026-12-08T12:00:00Z'): Promise<string> {
     noteSeq += 1;
     const id = randomUUID();
     const accessKey = keyFor(noteSeq);
@@ -122,8 +122,8 @@ describeWithDatabase('FIX-O14A: contagem cega nas compras e alcance das notas qu
       await app.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true)", [c.scope.tenantId, c.scope.companyId]);
       await app.query(`INSERT INTO public.fiscal_received_documents (id, tenant_id, company_id, establishment_id, provider_id, environment, model, access_key, issuer_cnpj,
           issuer_name, total_cents, issued_at, provider_status, payload_kind, manifestation_status, created_by)
-        VALUES ($1, $2, $3, $4, 'open_notas_br', 'producao', 'nfe', $5, $6, 'Fornecedor SINTETICO Ltda', 12000, '2026-12-08T12:00:00Z', 'autorizada', 'completo', 'ciencia', 'teste:o14a')`,
-      [id, c.scope.tenantId, c.scope.companyId, c.establishment, accessKey, EMITTER_CNPJ]);
+        VALUES ($1, $2, $3, $4, 'open_notas_br', 'producao', 'nfe', $5, $6, 'Fornecedor SINTETICO Ltda', 12000, $7, 'autorizada', 'completo', 'ciencia', 'teste:o14a')`,
+      [id, c.scope.tenantId, c.scope.companyId, c.establishment, accessKey, EMITTER_CNPJ, issuedAt]);
       const objectKey = `fiscal/${c.scope.tenantId}/${c.scope.companyId}/2026-12/${accessKey}-xml_recebido-${sha(body).slice(0, 16)}.xml`;
       objects.set(objectKey, body);
       await app.query(`INSERT INTO public.fiscal_document_files (id, tenant_id, company_id, received_id, kind, source, environment, establishment_id, competence, object_key, content_type,
@@ -283,7 +283,7 @@ describeWithDatabase('FIX-O14A: contagem cega nas compras e alcance das notas qu
     const doc = await note(c);
     const entered = await xmlEntry(c, doc);
     const later = await inReview(c, '2026-12-10T15:00:00.000Z');
-    expect(later.preview.enteredNotesBefore).toEqual([{ id: doc, accessKey: expect.any(String), issuedAt: '2026-12-08T12:00:00.000Z', enteredBy: 'entrada_xml',
+    expect(later.preview.enteredNotesBefore).toEqual([{ id: doc, accessKey: expect.any(String), issuedAt: '2026-12-08T09:00:00.000-03:00', enteredBy: 'entrada_xml',
       receiptId: entered.receipt.id, purchaseOrderId: null, totalCents: 12_000 }]);
     expect(later.preview.hiddenEnteredNotesBefore).toBe(0);
     // O recebimento aberto ANTES da entrada (esse o confirm recusa) não recebe o aviso.
@@ -292,6 +292,21 @@ describeWithDatabase('FIX-O14A: contagem cega nas compras e alcance das notas qu
     await xmlEntry(c2, await note(c2));
     expect((await receipts().preview(ctx(c2.scope, 'almoxarife-o14a', ESTOQUISTA), before.id)).enteredNotesBefore).toEqual([]);
     expect((await confirm(c, later)).receipt.status).toBe('confirmado');
+  });
+
+  it('FIX-F6-FINAL (ponto 4): filial no Acre — a emissão dos avisos vem com a hora de lá (mesmo instante), sem dizer o fuso configurado', async () => {
+    const c = await company('America/Rio_Branco');
+    const instant = '2026-12-10T04:30:00Z'; // 23h30 de 09/12 no Acre; 01h30 de 10/12 em São Paulo.
+    const doc = await note(c, instant);
+    const open = await inReview(c, '2026-12-09T12:00:00.000Z');
+    await xmlEntry(c, doc);
+    const refused = await errorOf(confirm(c, open));
+    expect(refused).toMatchObject({ code: 'PURCHASE_RECEIPT_NOTE_ALREADY_ENTERED', details: { enteredNotes: [expect.objectContaining({ id: doc, issuedAt: '2026-12-09T23:30:00.000-05:00' })] } });
+    const later = await inReview(c, '2026-12-10T15:00:00.000Z');
+    const [before] = later.preview.enteredNotesBefore!;
+    expect(before).toMatchObject({ id: doc, issuedAt: '2026-12-09T23:30:00.000-05:00' });
+    expect(Date.parse(before!.issuedAt!)).toBe(Date.parse(instant));
+    expect(JSON.stringify([refused?.details, later.preview.enteredNotesBefore])).not.toContain('Rio_Branco');
   });
 
   it('nenhuma transação parada no servidor', async () => {

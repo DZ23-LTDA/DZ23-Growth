@@ -119,6 +119,43 @@ describe('DashboardService', () => {
     expect(result.attention.items).toEqual([]);
   });
 
+  it.each([
+    [3_300, 3_200, 3.12], // 100 ÷ 3200 = 312,5 bp → 312 (antes 3,13)
+    [3_500, 3_200, 9.38], // 300 ÷ 3200 = 937,5 bp → 938
+    [2_900, 3_200, -9.38], // −937,5 bp → −938 (antes −9,37)
+    [3_100, 3_200, -3.12], // −312,5 bp → −312
+    [50_010, 25_000, 100.04], // 25010 ÷ 25000 = 10004 bp, exato
+  ])('variação do Início: %i sobre %i centavos = %f %% (meio para o par, R-F6-86)', async (receivedCents, previousReceivedCents, changePercent) => {
+    const service = new DashboardService({ listAll: async () => [] }, undefined, undefined, financeLoader({ receivedCents, previousReceivedCents }));
+    expect((await service.summary(query)).metrics.find((metric) => metric.key === 'revenue_received')).toMatchObject({ value: receivedCents / 100, changePercent });
+  });
+
+  it('FIX-W10: a variação compara os centavos do razão, não os reais: 1 centavo a mais num valor enorme ainda é alta', async () => {
+    const [receivedCents, previousReceivedCents] = [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1];
+    const service = new DashboardService({ listAll: async () => [] }, undefined, undefined, financeLoader({ receivedCents, previousReceivedCents }));
+    expect((await service.summary(query)).metrics.find((metric) => metric.key === 'revenue_received')).toMatchObject({ value: receivedCents / 100, changePercent: 0, trend: 'up' });
+  });
+
+  it('automações configuradas: só o cadastro conta; execução, auditoria e recibo ficam fora (R-F6-84 a)', async () => {
+    const at = (day: string) => ({ createdAt: `${day}T12:00:00.000Z`, updatedAt: `${day}T12:00:00.000Z` });
+    const automations = [
+      // Duas automações cadastradas (uma desligada também conta) e quatro registros que a execução delas deixou.
+      record('regra-1', { recordType: 'automation_rule', templateKey: 'cobranca-diaria', enabled: true, ...at('2026-03-01') }),
+      record('regra-2', { recordType: 'automation_rule', templateKey: 'boas-vindas', enabled: false, ...at('2026-03-02') }),
+      record('execucao-1', { recordType: 'automation_run', templateKey: 'cobranca-diaria', status: 'failed', ...at('2026-06-28') }),
+      record('execucao-2', { recordType: 'automation_run', templateKey: 'cobranca-diaria', status: 'completed', ...at('2026-06-29') }),
+      record('auditoria-1', { recordType: 'automation_audit_event', ...at('2026-06-29') }),
+      record('recibo-1', { recordType: 'automation_event_receipt', ...at('2026-06-30') }),
+    ];
+    const service = new DashboardService({ listAll: async (input: { resource: string }) => input.resource === 'automations' ? automations : [] },
+      () => new Date('2026-07-01T00:00:00.000Z'), undefined, financeLoader({}));
+    const result = await service.summary(query);
+    // À mão: 2 regras. A data da fonte é a da regra mais nova, não a da execução.
+    expect(result.metrics.find((metric) => metric.key === 'automations_configured')).toMatchObject({ value: 2, status: 'available', sourceUpdatedAt: '2026-03-02T12:00:00.000Z' });
+    // A falha da execução continua no "precisa de atenção".
+    expect(result.attention.items.map((item) => item.kind)).toEqual(['failed_automation']);
+  });
+
   it('uses the effective actor role instead of a broader stored membership role', () => {
     const adminMembership = { ...membership('operator'), companyRole: 'company_admin' as const, tenantRole: 'tenant_admin' as const };
     expect(dashboardAccessForMembership(adminMembership, 'operator')).not.toContain('finance');

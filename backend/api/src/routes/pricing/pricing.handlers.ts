@@ -43,7 +43,8 @@ import type {
  *     gravar com configurações: editar;
  *   - regras de comissão: ler com comissões: ver ("só os seus": só as regras do vendedor ligado ao
  *     usuário e as de todos); gravar com comissões: aprovar;
- *   - configurações de venda (e numeração): configurações: editar.
+ *   - configurações de venda (e numeração): configurações: editar;
+ *   - regras de venda (só os campos que a venda e o PDF usam): vendas: ver.
  */
 export type PricingRouteDependencies = {
   service: PricingApiService<unknown>;
@@ -78,6 +79,11 @@ export const pricingAccessFirst = {
   writeRules: () => async (request: FastifyRequest) => {
     sessionOf(request, 'workspace:data:write');
     await requireAccess(request, { resource: 'commissions', action: 'approve' });
+  },
+  /** R-F6-73: as regras que o formulário de venda e o PDF usam: vendas (ver). */
+  readSalesRules: () => async (request: FastifyRequest) => {
+    sessionOf(request, 'workspace:data:read');
+    await requireAccess(request, { resource: 'sales', action: 'view' });
   },
   settings: (permission: Permission) => async (request: FastifyRequest) => {
     sessionOf(request, permission);
@@ -139,15 +145,15 @@ export async function handleCreatePriceList(request: FastifyRequest, reply: Fast
 export async function handleUpdatePriceList(request: FastifyRequest, dependencies: PricingRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:write');
   const id = idOf(request);
-  const patch = exact(updatePriceListBodySchema.parse(request.body ?? {})) as PriceListPatch;
+  const patch = exact(updatePriceListBodySchema.parse(request.body ?? {})) as PriceListPatch & { version?: string };
   return successResponse({ priceList: await dependencies.service.updatePriceList(contextOf(request, dependencies, session), id, patch) }, request.id);
 }
 
 export async function handleReplacePriceListItems(request: FastifyRequest, dependencies: PricingRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:write');
   const id = idOf(request);
-  const { items } = replacePriceListItemsBodySchema.parse(request.body ?? {});
-  const priceList = await dependencies.service.replacePriceListItems(contextOf(request, dependencies, session), id, items.map((item) => exact(item) as PriceListItem));
+  const { items, version } = replacePriceListItemsBodySchema.parse(request.body ?? {});
+  const priceList = await dependencies.service.replacePriceListItems(contextOf(request, dependencies, session), id, items.map((item) => exact(item) as PriceListItem), version);
   return successResponse({ priceList }, request.id);
 }
 
@@ -265,6 +271,11 @@ export async function handleUnitPrice(request: FastifyRequest, dependencies: Pri
 export async function handleGetSalesSettings(request: FastifyRequest, dependencies: PricingRouteDependencies) {
   const session = sessionOf(request, 'workspace:data:read');
   return successResponse({ settings: await dependencies.service.getSettings(session.scope) }, request.id);
+}
+
+export async function handleGetSalesRules(request: FastifyRequest, dependencies: PricingRouteDependencies) {
+  const session = sessionOf(request, 'workspace:data:read');
+  return successResponse({ rules: await dependencies.service.getSalesRules(session.scope) }, request.id);
 }
 
 export async function handleUpdateSalesSettings(request: FastifyRequest, dependencies: PricingRouteDependencies) {

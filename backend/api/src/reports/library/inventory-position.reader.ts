@@ -6,7 +6,7 @@ import { postgresBlindCounts } from '../../inventory/counts/blind-counts.reposit
 import { uuidList } from '../../inventory/ledger/sql-lists.js';
 
 import type { DatabaseTransaction } from '../../database/connection/client.js';
-import type { InventoryAnalyticsBackend } from '../../inventory/analytics/index.js';
+import type { InventoryAnalyticsBackend, ProductAggregateRow } from '../../inventory/analytics/index.js';
 import type { BlindCount } from '../../inventory/counts/blind-counts.repository.js';
 
 /*
@@ -79,6 +79,31 @@ function movementFilter(query: InventoryPositionQuery, locations: readonly strin
   const product = products.length === 0 ? sql`` : sql`AND m.product_id = ANY(${uuidList(products)})`;
   return sql`m.tenant_id = ${query.tenantId} AND m.company_id = ${query.companyId} AND m.location_id = ANY(${uuidList(locations)})
     AND m.created_at < ${query.endExclusive.toISOString()}::timestamptz ${product}`;
+}
+
+/**
+ * F6-FIX-PERF: ABC, giro e reposição pedem ao banco a MESMA soma por produto (toda a movimentação do período). Numa execução do
+ * relatório ela é lida uma vez e serve aos três. A leitura guardada vale só para o objeto devolvido (uma execução, uma transação, uma
+ * empresa); recorte, período ou empresa diferentes leem de novo.
+ */
+export function analyticsBackendOfRun<Tx>(backend: InventoryAnalyticsBackend<Tx>): InventoryAnalyticsBackend<Tx> {
+  const { repository } = backend;
+  const read = new Map<string, Promise<ProductAggregateRow[]>>();
+  return {
+    ...backend,
+    repository: {
+      locations: (tx, scope) => repository.locations(tx, scope),
+      businessTimeZone: (tx, scope) => repository.businessTimeZone(tx, scope),
+      openPurchases: (tx, scope, query) => repository.openPurchases(tx, scope, query),
+      purchaseMultiples: (tx, scope, query) => repository.purchaseMultiples(tx, scope, query),
+      productAggregates(tx, scope, query) {
+        const key = JSON.stringify([scope.tenantId, scope.companyId, query.locationIds, query.productId ?? null, query.fromInstant, query.toInstantExclusive, query.today, query.limit]);
+        const rows = read.get(key) ?? repository.productAggregates(tx, scope, query);
+        read.set(key, rows);
+        return rows;
+      },
+    },
+  };
 }
 
 export const postgresInventoryPositionReader: InventoryPositionReader = Object.freeze<InventoryPositionReader>({

@@ -162,11 +162,45 @@ export interface PosSale {
   payments: Array<{ method: PaymentMethod; amountCents: number; installments: number | null }>;
   status: "concluida" | "cancelada";
   createdAt: string;
+  /** A hora em que a venda sem internet foi feita; `null` = venda com internet. `createdAt` é a hora em que ela chegou ao servidor. */
+  soldOfflineAt?: string | null;
   createdBy: string | null;
   cancelReason: string | null;
   canceledAt: string | null;
   canceledBy: string | null;
   fiscal: { canIssue: boolean; reason?: string };
+}
+
+export const RECEIPT_PAPERS = ["80mm", "58mm", "a4"] as const;
+export type ReceiptPaper = (typeof RECEIPT_PAPERS)[number];
+
+/** Quem vende, como sai no topo do comprovante, e o fuso da empresa. O aparelho guarda para imprimir sem internet. */
+export interface ReceiptHeader {
+  timeZone: string;
+  terminal: string | null;
+  company: { name: string; legalName: string | null; unit: string | null; document: string | null; address: string | null; phone: string | null };
+}
+
+/** FIX-F6-FINAL: comprovante da venda, pronto do servidor (CPF já mascarado; nada de custo). Não é documento fiscal. */
+export interface PosReceipt extends ReceiptHeader {
+  saleId: string;
+  status: "concluida" | "cancelada";
+  soldAt: string;
+  offline: boolean;
+  operator: string | null;
+  vendor: string | null;
+  client: { name: string; document: string | null } | null;
+  clientHidden: boolean;
+  items: Array<{ name: string; qtyMilli: number; unitPriceCents: number; discountCents: number; totalCents: number }>;
+  subtotalCents: number;
+  discountCents: number;
+  totalCents: number;
+  payments: Array<{ method: PaymentMethod; amountCents: number; installments: number | null }>;
+  changeCents: number;
+  observations: string | null;
+  canceled: { at: string | null; reason: string | null } | null;
+  /** Impressões já registradas: zero = a próxima é a primeira via. */
+  prints: number;
 }
 
 export interface SaleCancelPreview { sale: PosSale; refundCashCents: number; cardTransactionIds: string[]; previewHash: string }
@@ -413,6 +447,17 @@ export async function getSaleCancelPreview(saleId: string): Promise<SaleCancelPr
 
 export function cancelSale(saleId: string, input: { idempotencyKey: string; previewHash: string; reason: string }) {
   return call<{ sale: PosSale; replayed: boolean }>(() => api.post(`/api/pos/v2/sales/${enc(saleId)}/cancel`, input, quiet));
+}
+
+/* Comprovante */
+
+export async function getReceipt(saleId: string): Promise<PosReceipt> {
+  return (await call<{ receipt: PosReceipt }>(() => api.get(`/api/pos/v2/sales/${enc(saleId)}/receipt`, quiet))).receipt;
+}
+
+/** Registra a impressão na trilha e devolve a via (1 = primeira; 2 em diante = segunda via). O mesmo `printId` não conta de novo. */
+export function registerReceiptPrint(saleId: string, input: { printId: string; paper: ReceiptPaper }): Promise<{ copy: number; replayed: boolean; receipt: PosReceipt }> {
+  return call(() => api.post(`/api/pos/v2/sales/${enc(saleId)}/receipt/prints`, input, quiet));
 }
 
 /* Maquininha (TEF) */

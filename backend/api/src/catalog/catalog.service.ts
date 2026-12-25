@@ -4,7 +4,9 @@ import { sql } from 'drizzle-orm';
 
 import { DEFAULT_BUSINESS_TIME_ZONE, businessToday } from '../../../shared/src/business-date.js';
 import { formatFiscalCode, normalizeFiscalCode } from '../../../shared/src/fiscal-codes.js';
+import { formatBRL } from '../../../shared/src/money.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
+import { NOTHING_SAVED, whoChanged } from '../database/row-version.js';
 import {
   PRICE_ADJUSTMENT_MAX_ITEMS,
   PRICE_ADJUSTMENT_TOKEN_TTL_MS,
@@ -167,7 +169,7 @@ export interface CatalogWarning {
   message: string;
 }
 
-export type CatalogApiErrorCode = 'FISCAL_CODE_UNKNOWN' | 'CATALOG_FISCAL_UNAVAILABLE';
+export type CatalogApiErrorCode = 'FISCAL_CODE_UNKNOWN' | 'CATALOG_FISCAL_UNAVAILABLE' | 'CATALOG_ITEM_CHANGED' | 'CATALOG_VERSION_REQUIRED';
 
 /** Erro do serviço com status HTTP (`{ code, message }` com próxima ação; `details` para a tela). */
 export class CatalogApiError extends Error {
@@ -325,17 +327,25 @@ export class CatalogService<Tx> {
     return { item, warnings: await this.warningsFor(ctx.scope, item), replayed: false };
   }
 
-  /** `authorize` (F2-FIX2): reconfere o perfil com o item travado, antes de gravar, na mesma transação. */
-  async update(ctx: CatalogContext<Tx>, id: string, patch: CatalogItemPatch, authorize?: CatalogItemAuthorizer): Promise<CatalogItemResult> {
+  /**
+   * `authorize` (F2-FIX2): reconfere o perfil com o item travado, antes de gravar, na mesma transação.
+   * FIX-REV-E: preço, custo, variações e kit só mudam com a versão que a pessoa leu (400 sem ela), conferida com o item TRAVADO: um
+   * reajuste em massa no meio → 409 e nada gravado. Nos outros campos ela é conferida se vier.
+   */
+  async update(ctx: CatalogContext<Tx>, id: string, input: CatalogItemPatch & { version?: string }, authorize?: CatalogItemAuthorizer): Promise<CatalogItemResult> {
+    const { version, ...patch } = input;
     const current = await this.get(ctx.scope, id);
+    const priced = PRICED_FIELDS.filter((field) => patch[field] !== undefined);
+    if (version === undefined && priced.length > 0) throw versionRequired();
     const normalized: CatalogItemPatch = patch.fiscal === undefined ? patch : { ...patch, fiscal: normalizeFiscalInput(patch.fiscal) };
     if (normalized.fiscal !== undefined) await this.assertFiscalCodes(ctx.scope, normalized.fiscal, current.fiscal);
     const touchesInventoryControl = normalized.tracksLots !== undefined || normalized.tracksExpiry !== undefined;
     const { after } = await this.backend.transaction(ctx.scope, async (tx) => {
-      const locked = authorize || touchesInventoryControl ? await this.repository.lock(tx, ctx.scope, id) : undefined;
-      if (authorize && locked) await authorize(locked);
-      if (locked && touchesInventoryControl) await this.assertInventoryControl(tx, ctx.scope, locked, normalized);
-      const changed = await this.repository.update(tx, ctx.scope, id, normalized, ctx.actorId);
+      const locked = await this.repository.lock(tx, ctx.scope, id);
+      if (authorize) await authorize(locked);
+      if (version !== undefined && locked.version !== version) throw itemChanged(locked, ctx.actorId);
+      if (touchesInventoryControl) await this.assertInventoryControl(tx, ctx.scope, locked, normalized);
+      const changed = await this.repository.update(tx, ctx.scope, id, keepVariantCosts(locked, normalized), ctx.actorId);
       const summary = `Item alterado: ${changed.after.name} (código ${changed.after.sku})${inventoryControlSummary(changed.before, changed.after)}.`;
       await ctx.audit([itemEvent('catalog.item.update', changed.after, summary, changed.before, changed.after)], tx);
       return changed;
@@ -601,6 +611,36 @@ function fiscalUnavailable(): CatalogApiError {
 }
 
 /** Retrato do item para a trilha: só o que ajuda a entender a mudança (sem descrição longa). */
+/** FIX-REV-E: o que carrega preço ou custo (as variações e o kit substituem o conjunto inteiro, com os preços dentro). */
+/** FIX-REV-E: quem não vê custo recebe as variações sem ele (R-F5-08). Variação já gravada que volta sem custo mantém o que tem; antes, apagava. */
+function keepVariantCosts(locked: CatalogItem, patch: CatalogItemPatch): CatalogItemPatch {
+  if (patch.variants === undefined) return patch;
+  const costs = new Map(locked.variants.map((variant) => [variant.id, variant.costPriceCents]));
+  return {
+    ...patch,
+    variants: patch.variants.map((variant) => {
+      const cost = variant.id === undefined ? undefined : costs.get(variant.id);
+      return variant.costPriceCents === undefined && cost !== undefined ? { ...variant, costPriceCents: cost } : variant;
+    }),
+  };
+}
+
+const PRICED_FIELDS = ['salePriceCents', 'costPriceCents', 'variants', 'kit'] as const;
+
+function versionRequired(): CatalogApiError {
+  return new CatalogApiError('CATALOG_VERSION_REQUIRED',
+    'Para mudar preço, custo, variações ou kit, envie a versão que você leu (ela vem em "version" ao abrir o item). '
+      + 'Sem ela, a mudança poderia apagar um reajuste que acabou de ser feito. Abra o item de novo e refaça a mudança.', 400, { fields: ['version'] });
+}
+
+/** FIX-REV-E: 409 de quem salva sobre um item que já andou. Só depois de `authorize`; sem o custo, que nem todos podem ver. */
+function itemChanged(current: CatalogItem, actorId: string): CatalogApiError {
+  const { changedBy, who } = whoChanged(current.updatedBy, actorId);
+  return new CatalogApiError('CATALOG_ITEM_CHANGED',
+    `Este item mudou depois que você abriu a tela (${who}). O preço de venda agora é ${formatBRL(current.salePriceCents)}. ${NOTHING_SAVED}`, 409,
+    { changedBy, current: { version: current.version, salePriceCents: current.salePriceCents } });
+}
+
 function itemSnapshot(item: CatalogItem): Record<string, unknown> {
   return {
     type: item.type,

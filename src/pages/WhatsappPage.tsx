@@ -5,6 +5,8 @@ import {
   Bot, CheckCircle2, ChevronDown, Inbox, MessageCircle, Pencil, Plus, QrCode, RefreshCw, Send,
   Trash2, Users, Zap,
 } from "lucide-react";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -51,6 +53,7 @@ type ChannelOption = {
 };
 
 export function WhatsappPage() {
+  const companyZone = useCompanyZone();
   usePageTitle("WhatsApp");
 
   const { status, number, lastSync, mode, queue, quickReplies, setMode, disconnect, sync, addAgent, removeAgent, addQuickReply, removeQuickReply } = useWhatsappStore();
@@ -378,7 +381,7 @@ export function WhatsappPage() {
           <StatusCard label="Status" value="Conectado" tone="success" icon={<CheckCircle2 className="h-4 w-4" />} />
           <StatusCard
             label={backendMode ? "Canal ativo" : "Última sincronização"}
-            value={backendMode ? activeChannelLabel : lastSync ? new Date(lastSync).toLocaleString("pt-BR") : "—"}
+            value={backendMode ? activeChannelLabel : lastSync ? formatInstant(lastSync, companyZone, "completo") : "—"}
           />
           <StatusCard
             label={backendMode ? "Sofia" : "Fila atribuída"}

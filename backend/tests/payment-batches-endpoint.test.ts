@@ -140,11 +140,16 @@ describe('F3-E8: rotas do pagamento em lote', () => {
 
   it('alçadas: padrão visível; troca pelo financeiro com finance_setup; sobreposição → 422; contador não troca', async () => {
     const fx = await fixture();
-    expect((await fx.call('financeiro', 'GET', '/api/finance/approval-policies')).body.data).toMatchObject({ isDefault: true, policies: [{ requiredApprovals: 1 }, { requiredApprovals: 2 }] });
+    const before = await fx.call('financeiro', 'GET', '/api/finance/approval-policies');
+    expect(before.body.data).toMatchObject({ isDefault: true, policies: [{ requiredApprovals: 1 }, { requiredApprovals: 2 }] });
     const bad = await fx.call('financeiro', 'PUT', '/api/finance/approval-policies', { policies: [{ minCents: 0, maxCents: 100, requiredApprovals: 1 }, { minCents: 50, maxCents: null, requiredApprovals: 2 }] });
     expect([bad.status, bad.body.error?.code]).toEqual([422, 'APPROVAL_POLICY_INVALID']);
     const good = await fx.call('financeiro', 'PUT', '/api/finance/approval-policies', { policies: [{ minCents: 0, maxCents: null, requiredApprovals: 2 }] });
     expect(good.body.data).toMatchObject({ isDefault: false, policies: [{ minCents: 0, maxCents: null, requiredApprovals: 2 }] });
+    // FIX-REV-E: a segunda pessoa, com a tela de antes, não apaga a alçada da primeira.
+    const stale = await fx.call('dono', 'PUT', '/api/finance/approval-policies', { policies: [{ minCents: 0, maxCents: null, requiredApprovals: 1 }], version: before.body.data.version });
+    expect([stale.status, stale.body.error?.code]).toEqual([409, 'APPROVAL_POLICY_CHANGED']);
+    expect(stale.body.error?.details).toMatchObject({ changedBy: 'outra_pessoa', current: { version: good.body.data.version, policies: [{ requiredApprovals: 2 }] } });
     expect((await fx.call('contador', 'PUT', '/api/finance/approval-policies', { policies: [] })).status).toBe(403);
   });
 

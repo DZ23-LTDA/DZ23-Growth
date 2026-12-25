@@ -14,9 +14,9 @@ import {
 import {
   MissionNotFoundError,
   OnboardingMissionsService,
-  computeMissions,
   emptyMissionFacts,
 } from '../api/src/onboarding-missions/missions.service.js';
+import { computeOwnerMissions as computeMissions } from './helpers/owner-missions.js';
 
 import type { MissionContext, MissionFacts, MissionsRepository } from '../api/src/onboarding-missions/missions.service.js';
 import type { MissionId, MissionsResponse } from '../shared/src/onboarding-missions.js';
@@ -48,7 +48,7 @@ describe('missões do financeiro (F3-I8)', () => {
       expect(isMissionId(id), id).toBe(true);
     }
     // F4-PEND-SRV (I7): + emissao_notas (vale a partir da F4). F5-H3: + as quatro missões da F5 (depósito, entrada de compra, turno e OS).
-    expect(MISSION_IDS).toHaveLength(20);
+    expect(MISSION_IDS).toHaveLength(21); // F6-J1: + primeira_visao_relatorio
   });
 
   it('valem a partir da F3; as da F1 e da F2 não mudam de fase', () => {
@@ -58,8 +58,8 @@ describe('missões do financeiro (F3-I8)', () => {
     expect(MISSION_AVAILABLE_FROM.empresa).toBe('F1');
   });
 
-  it('F5-J1: a fase atual das missões é F5 (as do financeiro, da F3, continuam valendo)', () => {
-    expect(MISSIONS_CURRENT_PHASE).toBe('F5');
+  it('F6-J1: a fase atual das missões é F6 (as do financeiro, da F3, continuam valendo)', () => {
+    expect(MISSIONS_CURRENT_PHASE).toBe('F6');
   });
 
   it('na fase F2 (antes da virada) nenhuma das quatro aparece, em nenhum ramo; na fase atual (F3) todas aparecem', () => {
@@ -74,8 +74,8 @@ describe('missões do financeiro (F3-I8)', () => {
   it('com a fase F3 aparecem nos quatro ramos, no fim da lista e na ordem do caminho do dinheiro', () => {
     for (const branch of ['comercio', 'servicos', 'industria', 'misto'] as const) {
       expect(missionSetFor(branch, 'F3').slice(-4), branch).toEqual([...F3_MISSIONS]);
-      // F4-PEND-SRV (I7): no conjunto inteiro, emissao_notas (F4) vem depois delas.
-      expect(MISSION_SETS[branch].slice(-5, -1), branch).toEqual([...F3_MISSIONS]);
+      // No conjunto inteiro vêm depois delas emissao_notas (F4-PEND-SRV, I7) e primeira_visao_relatorio (F6-J1), nesta ordem.
+      expect(MISSION_SETS[branch].slice(-6), branch).toEqual([...F3_MISSIONS, 'emissao_notas', 'primeira_visao_relatorio']);
     }
     for (const id of F3_MISSIONS) expect(isMissionAvailable(id, 'F3'), id).toBe(true);
   });

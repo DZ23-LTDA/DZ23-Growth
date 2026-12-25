@@ -102,7 +102,7 @@ export class InMemoryFinanceSetupRepository implements FinanceSetupRepository<un
     const hasDefault = [...store.bankAccounts.values()].some((account) => account.isDefault);
     if (!store.bankAccounts.has(accountId) && !hasDefault) {
       store.bankAccounts.set(accountId, { id: accountId, name: DEFAULT_BANK_ACCOUNT.name, kind: DEFAULT_BANK_ACCOUNT.kind, bankCode: null, branch: null,
-        accountNumber: null, openingBalanceCents: 0, openingDate: businessToday(this.now()), isDefault: true, active: true, legacySource: null,
+        accountNumber: null, openingBalanceCents: 0, openingDate: businessToday(this.now(), this.zones.get(scope)), isDefault: true, active: true, legacySource: null,
         createdAt: stamp, updatedAt: stamp, createdBy: FINANCE_DEFAULTS_ACTOR, updatedBy: null });
     }
     if (!store.settings) store.settings = { ...emptySettings(), updatedAt: stamp, updatedBy: FINANCE_DEFAULTS_ACTOR };

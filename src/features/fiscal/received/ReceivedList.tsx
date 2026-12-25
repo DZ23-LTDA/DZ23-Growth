@@ -1,10 +1,12 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
+import { useEstablishmentZones } from "../establishment-zone";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useWideLayout } from "@/components/ds/useWideLayout";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
+import { useBusinessDay } from "@/hooks/useBusinessDay";
 
 import { FiscalEnvironmentSeal } from "../FiscalStatusBadge";
 import { brl, dateBr } from "../format";
@@ -22,7 +24,6 @@ import {
   cnpjText,
   deadlineView,
   issuedOn,
-  todayCivil,
   type DeadlineTone,
 } from "./labels";
 import { ManifestDialog } from "./ManifestDialog";
@@ -35,6 +36,12 @@ const NO_ESTABLISHMENTS: readonly { id: string; name: string; active: boolean }[
 type Filter = "a_manifestar" | "vence_7_dias";
 type OpenDialog = { type: "manifest"; note: ReceivedNote; kind: ManifestKind } | { type: "payable"; note: ReceivedNote } | { type: "products"; note: ReceivedNote } | null;
 type Notice = { tone: "info" | "error"; text: string } | null;
+
+/** Valor da nota: o que o fornecedor cobra (nota de 2027 em diante, com CBS e IBS) ou o total da nota. FIX-CUSTO-2027. */
+function amountText(note: ReceivedNote): string {
+  const cents = note.amountDue?.cents ?? note.totalCents;
+  return cents === null ? "—" : brl(cents);
+}
 
 /** O link do Início e do sino abre a aba já filtrada (`?filtro=a_manifestar` ou `vence_7_dias`; `sem_conta` liga o outro filtro). */
 function filtersFromUrl(raw: string | null): { filter: Filter | null; withoutPayable: boolean } {
@@ -57,6 +64,7 @@ const ALERT_TONE: Record<ReceivedAlert["thresholdDays"], DeadlineTone> = { 7: "w
  * Tabela em tela larga e cartões em 390 px. Estado, prazo, contadores e o que cabe vêm do servidor; a tela só mostra.
  */
 export function ReceivedList() {
+  const zoneOf = useEstablishmentZones();
   const { can } = useAccess();
   const wide = useWideLayout();
   const [search] = useSearchParams();
@@ -91,7 +99,7 @@ export function ReceivedList() {
 
   const items = query.data?.items ?? NO_NOTES;
   const filtered = filter !== null || withoutPayable;
-  const today = todayCivil();
+  const today = useBusinessDay().today; // FUSO-TELAS (J3): o dia da EMPRESA; sem o fuso lido o prazo não aparece.
   const alertByNote = useMemo(() => {
     // Vale o aviso mais urgente de cada nota (7, 3, 1 dia: o menor limiar é o mais perto do prazo).
     const map = new Map<string, ReceivedAlert>();
@@ -249,9 +257,9 @@ export function ReceivedList() {
               <article aria-label={`Nota de ${issuerOf(note)}`} data-received-id={note.id} className="space-y-3 rounded-lg border border-border p-3">
                 <div className="flex items-start justify-between gap-3">
                   {issuerBlock(note)}
-                  <p className="shrink-0 text-sm font-semibold tabular-nums">{note.totalCents === null ? "—" : brl(note.totalCents)}</p>
+                  <p className="shrink-0 text-sm font-semibold tabular-nums">{amountText(note)}</p>
                 </div>
-                <p className="text-xs text-muted-foreground">{`${note.model === "nfe" ? "NF-e" : note.model === "cte" ? "CT-e" : "NFS-e Nacional"} · Emissão ${issuedOn(note.issuedAt)}`}</p>
+                <p className="text-xs text-muted-foreground">{`${note.model === "nfe" ? "NF-e" : note.model === "cte" ? "CT-e" : "NFS-e Nacional"} · Emissão ${issuedOn(note.issuedAt, zoneOf(note))}`}</p>
                 {situationBlock(note)}
                 {deadlineBlock(note)}
                 {actionsBlock(note)}
@@ -278,8 +286,8 @@ export function ReceivedList() {
             {items.map((note) => (
               <tr key={note.id} data-received-id={note.id}>
                 <td className="max-w-[16rem] px-3 py-2 align-top">{issuerBlock(note)}</td>
-                <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums">{issuedOn(note.issuedAt)}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-right align-top tabular-nums">{note.totalCents === null ? "—" : brl(note.totalCents)}</td>
+                <td className="whitespace-nowrap px-3 py-2 align-top tabular-nums">{issuedOn(note.issuedAt, zoneOf(note))}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right align-top tabular-nums">{amountText(note)}</td>
                 <td className="px-3 py-2 align-top">{situationBlock(note)}</td>
                 <td className="px-3 py-2 align-top">{deadlineBlock(note)}</td>
                 <td className="px-3 py-2 align-top">{actionsBlock(note)}</td>

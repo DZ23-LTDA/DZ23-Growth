@@ -23,6 +23,7 @@ import {
   type InformedLine,
   type OfflineSaleView,
   type PaymentMethod,
+  type PosReceipt,
   type PosSale,
   type PosSettings,
   type PosTerminal,
@@ -33,6 +34,7 @@ import {
   type TefConnection,
   type TefShiftSummary,
 } from "./api";
+import type { DeviceReceipt } from "./offline/device-receipt";
 
 export const TERMINAL = "a1a1a1a1-0000-4000-8000-000000000001";
 export const TERMINAL_2 = "a1a1a1a1-0000-4000-8000-000000000009";
@@ -145,6 +147,19 @@ export function makeSale(overrides: Partial<PosSale> = {}): PosSale {
   };
 }
 
+/** Comprovante como o servidor devolve (FIX-F6-FINAL). */
+export function makeReceipt(overrides: Partial<PosReceipt> = {}): PosReceipt {
+  return {
+    saleId: VENDA_1, status: "concluida", soldAt: "2026-12-19T12:00:00.000Z", offline: false, timeZone: "America/Sao_Paulo",
+    company: { name: "Padaria SINTETICO", legalName: "Padaria SINTETICO Ltda", unit: null, document: "11.222.333/0001-81", address: "Rua A, 10, Centro", phone: null },
+    terminal: "Caixa 1", operator: "Ana Caixa", vendor: null, client: { name: "Maria SINTETICO", document: "***.982.247-**" }, clientHidden: false,
+    items: [{ name: "Pão francês SINTETICO", qtyMilli: 1500, unitPriceCents: 3333, discountCents: 100, totalCents: 4900 }],
+    subtotalCents: 4900, discountCents: 400, totalCents: 4500, payments: [{ method: "dinheiro", amountCents: 3000, installments: null }, { method: "pix", amountCents: 2000, installments: null }],
+    changeCents: 500, observations: null, canceled: null, prints: 0,
+    ...overrides,
+  };
+}
+
 export function makeTef(overrides: Partial<CardTransaction> = {}): CardTransaction {
   return {
     id: TEF_1, terminalId: TERMINAL, shiftId: SHIFT, cartRef: "carrinho", provider: "simulador", method: "credito", installments: 1, amountCents: 4990,
@@ -188,6 +203,9 @@ export interface FakePos {
   /** A prévia da venda que o "servidor" devolve (de propósito diferente de preço × quantidade). */
   salePreview: (body: SaleBody) => SalePreview;
   sales: PosSale[];
+  /** O comprovante que o "servidor" devolve; as impressões contam em `receipt.prints`. */
+  receipt: PosReceipt;
+  prints: Array<{ printId: string; copy: number }>;
   /** Tamanho da página de `GET /api/pos/v2/sales` (o real aceita até 200); o cursor é a posição da próxima venda. */
   salesPageSize: number;
   /** Esperado de cada forma que o "servidor" conhece mesmo no fechamento cego (a prévia cega devolve `null`). */
@@ -299,6 +317,8 @@ export function newPosFake(initial: Partial<FakePos> = {}): FakePos {
       lines: body.items.map((item) => ({ productId: item.productId, totalCents: 199, available: true })),
     }),
     sales: [],
+    receipt: makeReceipt(),
+    prints: [],
     salesPageSize: 200,
     expected: { dinheiro: 7550, pix: 1000, credito: 4990 },
     tefSummary: null,
@@ -382,6 +402,8 @@ function route(fake: FakePos, method: string, path: string, arg: unknown): unkno
       if (!sale) throw apiError(404, "POS_SALE_NOT_FOUND", "Venda do caixa não encontrada nesta empresa.");
       return ok({ preview: { sale, refundCashCents: 220, cardTransactionIds: [], previewHash: HASH } });
     }
+    if (/^\/api\/pos\/v2\/sales\/[^/]+\/receipt$/u.test(path)) return ok({ receipt: { ...fake.receipt, prints: fake.prints.length } });
+    if (/^\/api\/pos\/v2\/terminals\/[^/]+\/receipt-header$/u.test(path)) return ok({ header: { timeZone: fake.receipt.timeZone, terminal: fake.receipt.terminal, company: fake.receipt.company } });
     if (path === "/api/pos/v2/tef/connection") return ok({ connection: fake.tefConnection });
     if (path === "/api/pos/v2/tef/transactions") return ok({ items: fake.tef.filter((tx) => (!query.shiftId || tx.shiftId === query.shiftId) && (!query.status || tx.status === query.status)) });
     if (path === "/api/pos/v2/offline-sales") return ok({ items: fake.offlineSales, nextCursor: null });
@@ -467,6 +489,12 @@ function route(fake: FakePos, method: string, path: string, arg: unknown): unkno
       });
       fake.sales.push(sale);
       return ok({ sale, replayed: false });
+    }
+    if (/^\/api\/pos\/v2\/sales\/[^/]+\/receipt\/prints$/u.test(path)) {
+      const printId = textOf(body, "printId");
+      const same = fake.prints.find((entry) => entry.printId === printId);
+      if (!same) fake.prints.push({ printId, copy: fake.prints.length + 1 });
+      return ok({ copy: (same ?? fake.prints.at(-1)!).copy, replayed: same !== undefined, receipt: { ...fake.receipt, prints: fake.prints.length } });
     }
     found = m(/^\/api\/pos\/v2\/sales\/([^/]+)\/cancel$/u);
     if (found) {
@@ -563,6 +591,9 @@ export function fakePosService() {
     summary: vi.fn(async () => ({ ...summary })),
     heartbeat: vi.fn(async () => ({ offlineSalesEnabled: false })),
     registerDevice: vi.fn(async () => undefined),
+    rememberReceiptHeader: vi.fn(async (_terminalId: string) => undefined),
+    deviceReceipt: vi.fn(async (_clientSaleId: string): Promise<DeviceReceipt | null> => null),
+    registerDevicePrint: vi.fn(async (_clientSaleId: string, _printId: string, _paper: string) => 1),
     logout: vi.fn(async () => ({ unsent: summary.pending, warning: summary.pending > 0 ? `Há ${summary.pending} vendas sem enviar neste aparelho; elas ficam aqui até alguém da empresa entrar e enviar.` : null })),
   };
   return {

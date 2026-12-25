@@ -45,7 +45,7 @@ export const CONTRATOS_DATASET: Dataset = Object.freeze<Dataset>({
   ]),
   measures: Object.freeze<DatasetMeasure[]>([
     {
-      key: 'valor_faturado', metricKey: 'contratos_faturado', label: 'Faturado na competência', kind: 'centavos',
+      key: 'valor_faturado', metricKey: 'contratos_faturado', label: 'Faturado dos contratos na competência', kind: 'centavos',
       // numeric(14,2) × 100 é exato.
       aggregate: { fn: 'sum', expr: sql`(b.amount * 100)::bigint` },
       requires: {
@@ -53,7 +53,7 @@ export const CONTRATOS_DATASET: Dataset = Object.freeze<Dataset>({
         reason: 'finance_receivables',
       },
     },
-    { key: 'cobrancas_quantidade', metricKey: 'contratos_cobrancas_quantidade', label: 'Cobranças geradas', kind: 'inteiro', aggregate: { fn: 'count', expr: sql`b.id` } },
+    { key: 'cobrancas_quantidade', metricKey: 'contratos_cobrancas_quantidade', label: 'Cobranças geradas dos contratos', kind: 'inteiro', aggregate: { fn: 'count', expr: sql`b.id` } },
   ]),
   filters: Object.freeze<DatasetFilter[]>([
     { key: 'cliente', label: 'Clientes', kind: 'em_lista', valueType: 'uuid', sql: uuidInFilter(sql`c.party_id`) },

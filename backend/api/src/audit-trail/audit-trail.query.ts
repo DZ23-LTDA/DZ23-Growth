@@ -1,6 +1,8 @@
 import { and, desc, eq, getTableColumns, gte, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { zonedInstant } from '../../../shared/src/business-date.js';
+import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { auditTrail } from './audit-trail.schema.js';
 
 import type { DatabaseService } from '../database/index.js';
@@ -31,6 +33,8 @@ export type AuditTrailListedEvent = AuditTrailEvent & { cursor: AuditTrailCursor
 export interface AuditTrailQueryRepository {
   /** Até `limit` eventos do escopo, depois do cursor (exclusivo), na ordem da trilha. */
   list(scope: AuditTrailScope, filters: AuditTrailFilters, after: AuditTrailCursor | null, limit: number): Promise<AuditTrailListedEvent[]>;
+  /** FUSO-3: fuso da empresa (filtro por dia, nome do arquivo). Sem ela (memória), o padrão do produto. */
+  businessTimeZone?(scope: AuditTrailScope): Promise<string>;
 }
 
 export type AuditQueryErrorCode = 'AUDIT_FILTER_INVALID' | 'AUDIT_CURSOR_INVALID' | 'AUDIT_RANGE_TOO_LARGE';
@@ -51,8 +55,6 @@ export const AUDIT_EXPORT_MAX_DAYS = 366;
 export const AUDIT_EXPORT_PAGE_SIZE = 500;
 const maxRepositoryPage = 1000;
 const dayMs = 24 * 60 * 60 * 1000;
-/** Brasil sem horário de verão desde 2019: data sem hora = dia inteiro em -03:00. */
-const brasiliaOffsetHours = 3;
 
 const identifierPattern = /^[a-z][a-z0-9_]*(?:[.:-][a-z0-9_]+)*$/u;
 const dateOnlyPattern = /^(\d{4})-(\d{2})-(\d{2})$/u;
@@ -78,14 +80,14 @@ export type AuditExportQuery = { filters: AuditTrailFilters & { from: Date; to: 
 const invalidFilterMessage = 'Filtro da auditoria inválido. Confira as datas (AAAA-MM-DD), o tamanho da página (1 a 100) e tente de novo.';
 
 /** `GET /api/audit`: filtros, cursor e limite (1..100, padrão 50). */
-export function parseAuditListQuery(raw: unknown): AuditListQuery {
+export function parseAuditListQuery(raw: unknown, timeZone: string): AuditListQuery {
   const query = parseQuery(raw);
   const limit = query.limit === undefined ? AUDIT_LIST_DEFAULT_LIMIT : Number(query.limit);
   if (!Number.isInteger(limit) || limit < 1 || limit > AUDIT_LIST_MAX_LIMIT) {
     throw new AuditQueryError('AUDIT_FILTER_INVALID', invalidFilterMessage);
   }
   return {
-    filters: filtersFrom(query),
+    filters: filtersFrom(query, timeZone),
     after: query.cursor ? decodeAuditCursor(query.cursor) : null,
     limit,
   };
@@ -96,9 +98,9 @@ export function parseAuditListQuery(raw: unknown): AuditListQuery {
  * até o fim do período). Sem `to`, vale agora; sem `from`, 366 dias antes do `to`. Período acima
  * de 366 dias: AUDIT_RANGE_TOO_LARGE.
  */
-export function parseAuditExportQuery(raw: unknown, now: Date): AuditExportQuery {
+export function parseAuditExportQuery(raw: unknown, now: Date, timeZone: string): AuditExportQuery {
   const query = parseQuery(raw);
-  const filters = filtersFrom(query);
+  const filters = filtersFrom(query, timeZone);
   const to = filters.to ?? now;
   const from = filters.from ?? new Date(to.getTime() - AUDIT_EXPORT_MAX_DAYS * dayMs);
   if (from.getTime() >= to.getTime()) throw new AuditQueryError('AUDIT_FILTER_INVALID', invalidFilterMessage);
@@ -136,10 +138,10 @@ function parseQuery(raw: unknown): z.infer<typeof querySchema> {
   return parsed.data;
 }
 
-function filtersFrom(query: z.infer<typeof querySchema>): AuditTrailFilters {
+function filtersFrom(query: z.infer<typeof querySchema>, timeZone: string): AuditTrailFilters {
   const filters: AuditTrailFilters = {};
-  if (query.from) filters.from = parseBoundary(query.from, 'from');
-  if (query.to) filters.to = parseBoundary(query.to, 'to');
+  if (query.from) filters.from = parseBoundary(query.from, 'from', timeZone);
+  if (query.to) filters.to = parseBoundary(query.to, 'to', timeZone);
   if (filters.from && filters.to && filters.from.getTime() >= filters.to.getTime()) {
     throw new AuditQueryError('AUDIT_FILTER_INVALID', invalidFilterMessage);
   }
@@ -150,10 +152,10 @@ function filtersFrom(query: z.infer<typeof querySchema>): AuditTrailFilters {
 }
 
 /**
- * Data sem hora (`2026-11-30`): dia inteiro no horário de Brasília (`from` = 00:00 do dia,
+ * Data sem hora (`2026-11-30`): dia inteiro no relógio da empresa (`from` = 00:00 do dia,
  * `to` = 00:00 do dia seguinte, exclusivo). Data com hora: exige fuso explícito (`Z` ou `-03:00`).
  */
-function parseBoundary(value: string, kind: 'from' | 'to'): Date {
+function parseBoundary(value: string, kind: 'from' | 'to', timeZone: string): Date {
   const dateOnly = dateOnlyPattern.exec(value);
   if (dateOnly) {
     const [year, month, day] = [Number(dateOnly[1]), Number(dateOnly[2]), Number(dateOnly[3])];
@@ -161,7 +163,7 @@ function parseBoundary(value: string, kind: 'from' | 'to'): Date {
     if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
       throw new AuditQueryError('AUDIT_FILTER_INVALID', invalidFilterMessage);
     }
-    return new Date(Date.UTC(year, month - 1, kind === 'to' ? day + 1 : day, brasiliaOffsetHours));
+    return zonedInstant(new Date(Date.UTC(year, month - 1, kind === 'to' ? day + 1 : day)).toISOString().slice(0, 10), 0, timeZone);
   }
   if (dateTimePattern.test(value)) {
     const parsed = new Date(value);
@@ -176,6 +178,10 @@ function parseBoundary(value: string, kind: 'from' | 'to'): Date {
  */
 export class DrizzleAuditTrailQueryRepository implements AuditTrailQueryRepository {
   constructor(private readonly database: DatabaseService) {}
+
+  businessTimeZone(scope: AuditTrailScope): Promise<string> {
+    return this.database.withTenantScope(scope, (transaction) => readCompanyTimeZone(transaction, scope));
+  }
 
   async list(scope: AuditTrailScope, filters: AuditTrailFilters, after: AuditTrailCursor | null, limit: number): Promise<AuditTrailListedEvent[]> {
     const boundedLimit = Math.min(Math.max(Math.trunc(limit), 1), maxRepositoryPage);

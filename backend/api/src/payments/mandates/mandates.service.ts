@@ -352,11 +352,21 @@ export class PixMandatesService<Tx = unknown> implements MandateEventsPort<Tx> {
     }
     const reason = input.reason.trim().slice(0, 500);
     const done = await this.tx(scope, async (tx) => {
-      const updated = await this.repo.update(tx, scope, mandate.id, mandate.status, { status: 'cancelada', cancelReason: reason,
-        cancelledAt: this.now().toISOString(), cancelledBy: context.actorId, updatedBy: context.actorId });
+      let before = mandate.status;
+      const patch = { status: 'cancelada', cancelReason: reason,
+        cancelledAt: this.now().toISOString(), cancelledBy: context.actorId, updatedBy: context.actorId } as const;
+      let updated = await this.repo.update(tx, scope, mandate.id, before, patch);
+      if (!updated) {
+        // FIX-F6-RISCO: o PSP já cancelou. Se a autorização do cliente entrou no meio, o mandato aqui está 'ativa': cancela a partir dela.
+        const current = await this.repo.findById(tx, scope, mandate.id);
+        if (current && (current.status === 'aguardando_autorizacao' || current.status === 'ativa')) {
+          before = current.status;
+          updated = await this.repo.update(tx, scope, mandate.id, before, patch);
+        }
+      }
       if (updated) {
         await context.audit({ action: 'charge.mandate.cancel', resource: 'pix_mandates', recordId: mandate.id, summary: 'Pix Automático cancelado',
-          before: { status: mandate.status }, after: { status: 'cancelada', reason } }, tx);
+          before: { status: before }, after: { status: 'cancelada', reason } }, tx);
       }
       return updated;
     });
@@ -375,7 +385,7 @@ export class PixMandatesService<Tx = unknown> implements MandateEventsPort<Tx> {
    * Aplica `mandate.authorized|rejected|cancelled` na transação do webhook. Fora de ordem não desfaz:
    * autorizado só sai de 'aguardando_autorizacao'; cancelado é final. Trilha do sistema na mesma transação.
    */
-  async apply(tx: Tx, scope: FinanceScope, event: PaymentWebhookEvent): Promise<void> {
+  async apply(tx: Tx, scope: FinanceScope, event: PaymentWebhookEvent, attempt = 1): Promise<void> {
     if (event.type !== 'mandate.authorized' && event.type !== 'mandate.rejected' && event.type !== 'mandate.cancelled') return;
     const mandate = await this.repo.findByProviderId(tx, scope, PIX_MANDATE_PROVIDER, event.providerMandateId);
     if (!mandate) return;
@@ -391,7 +401,9 @@ export class PixMandatesService<Tx = unknown> implements MandateEventsPort<Tx> {
     }
     if (!target) return;
     const updated = await this.repo.update(tx, scope, mandate.id, mandate.status, target.patch);
-    if (!updated) return;
+    // FIX-F6-RISCO: outro aviso mudou a situação no meio. Relê e decide de novo: o cancelamento que chega junto com a autorização
+    // não se perde. A situação só anda para a frente, então são no máximo duas voltas.
+    if (!updated) return attempt < 3 ? this.apply(tx, scope, event, attempt + 1) : undefined;
     const summary = target.status === 'ativa' ? 'Cliente autorizou o Pix Automático'
       : target.status === 'recusada' ? 'Cliente recusou (ou deixou expirar) o Pix Automático' : 'Pix Automático cancelado no PSP';
     if (this.options.systemAudit) {

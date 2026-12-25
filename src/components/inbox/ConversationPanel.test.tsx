@@ -3,10 +3,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConversationPanel } from "./ConversationPanel";
 import { useInboxStore, type InboxThread } from "@/stores/inboxStore";
+import type { FakeAccessOptions } from "@/test/access";
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({ toastSuccess: vi.fn(), toastError: vi.fn() }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: toastSuccess, error: toastError }) }));
 
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(accessState.options) };
+});
 vi.mock("@/services/hooks", () => ({ useKnowledgeBase: () => ({ data: [] }) }));
 
 const thread: InboxThread = {

@@ -21,16 +21,17 @@ describe("catálogo de missões (F1-F2)", () => {
     // F2-I1: 9 da F1 + primeiro_orcamento e primeira_venda (valem a partir da F2); F3-I8: + 4 do financeiro (valem a partir da F3);
     // F4-PEND-SRV (I7): + emissao_notas (vale a partir da F4).
     // F5-H3: + depósito, entrada de compra, turno do caixa e OS (valem a partir da F5, cada uma só no ramo que usa a tela).
-    expect(MISSION_IDS).toHaveLength(20);
+    // F6-J1: + primeira_visao_relatorio (vale a partir da F6, só para quem vê Relatórios).
+    expect(MISSION_IDS).toHaveLength(21);
     expect(COMMON_MISSIONS).toEqual(["empresa", "equipe", "primeiro_cliente", "whatsapp"]);
-    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", "primeiro_deposito", "primeira_entrada_compra", "primeiro_turno_caixa", ...F3_MISSIONS, "emissao_notas"]);
+    expect(MISSION_SETS.comercio).toEqual([...COMMON_MISSIONS, "primeiro_produto", "primeira_venda_caixa", "primeiro_orcamento", "primeira_venda", "primeiro_deposito", "primeira_entrada_compra", "primeiro_turno_caixa", ...F3_MISSIONS, "emissao_notas", "primeira_visao_relatorio"]);
     for (const id of MISSION_IDS) expect(Object.hasOwn(MISSION_MODULE, id), id).toBe(true);
   });
 
   it("a fase das missões é a mesma do registro de módulos", () => {
     expect(MISSIONS_CURRENT_PHASE).toBe(CURRENT_PHASE);
-    // F2-J1, F3-J1, F4-J1 e F5-J1: as duas viram juntas.
-    expect(MISSIONS_CURRENT_PHASE).toBe("F5");
+    // F2-J1, F3-J1, F4-J1, F5-J1 e F6-J1: as duas viram juntas.
+    expect(MISSIONS_CURRENT_PHASE).toBe("F6");
   });
 
   it("F2-J1: orçamento e venda já valem", () => {
@@ -144,7 +145,8 @@ describe("missões do financeiro (F3-I8)", () => {
 
   it("valem para todo ramo, no fim da lista; sem ramo confirmado continuam só as comuns", () => {
     for (const branch of ["comercio", "servicos", "industria", "misto"] as const) {
-      expect(MISSION_SETS[branch].slice(-5, -1), branch).toEqual([...F3_MISSIONS]);
+      // F6-J1: depois delas vêm a emissão de notas (F4) e a visão de relatório (F6), nesta ordem.
+      expect(MISSION_SETS[branch].slice(-6), branch).toEqual([...F3_MISSIONS, "emissao_notas", "primeira_visao_relatorio"]);
     }
     for (const id of F3_MISSIONS) expect(COMMON_MISSIONS).not.toContain(id);
   });
@@ -161,7 +163,7 @@ describe("missão da emissão de notas (F4-PEND-SRV, I7)", () => {
     expect(isAvailable(MISSION_AVAILABLE_FROM.emissao_notas, "F3")).toBe(false);
     expect(isAvailable(MISSION_AVAILABLE_FROM.emissao_notas, "F4")).toBe(true);
     expect(MISSION_MODULE.emissao_notas).toBeNull();
-    for (const branch of ["comercio", "servicos", "industria", "misto"] as const) expect(MISSION_SETS[branch].at(-1), branch).toBe("emissao_notas");
+    for (const branch of ["comercio", "servicos", "industria", "misto"] as const) expect(MISSION_SETS[branch].slice(-2), branch).toEqual(["emissao_notas", "primeira_visao_relatorio"]);
     expect(COMMON_MISSIONS).not.toContain("emissao_notas");
   });
 

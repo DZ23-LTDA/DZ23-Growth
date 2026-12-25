@@ -1,11 +1,12 @@
 import { deterministicUuid } from '../../../../shared/src/deterministic-id.js';
 import { FINANCE_DIRECTIONS, FINANCE_PAYMENT_METHODS, MAX_CONSUMER_FINE_BP, businessToday, competenceOf } from '../../../../shared/src/finance.js';
-import { sumCents } from '../../../../shared/src/money.js';
+import { formatBRL, sumCents } from '../../../../shared/src/money.js';
 import { RecurrenceError as SharedRecurrenceError, billingDates, isValidIsoDate } from '../../../../shared/src/recurrence.js';
 
 import { AccessDeniedError, accessDeniedMessage } from '../../access-control/require-access.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { AutoAccountingEventSink } from '../../accounting-events/index.js';
+import { NOTHING_SAVED, whoChanged } from '../../database/row-version.js';
 import { FinanceServiceError } from '../ledger/finance.errors.js';
 import { DrizzleFinanceLedgerRepository } from '../ledger/ledger.repository.js';
 import { FinanceLedgerService, PostgresFinancePartyReader } from '../ledger/ledger.service.js';
@@ -83,6 +84,8 @@ export type FinanceRecurrenceErrorCode =
   | 'RECURRENCE_ENDED'
   | 'RECURRENCE_STATUS_INVALID'
   | 'RECURRENCE_PATCH_EMPTY'
+  | 'RECURRENCE_VERSION_REQUIRED'
+  | 'RECURRENCE_CHANGED'
   | 'RECURRENCE_RUN_DUPLICATE';
 
 export const FINANCE_RECURRENCE_ERRORS: Record<FinanceRecurrenceErrorCode, { status: number; message: string }> = {
@@ -96,6 +99,11 @@ export const FINANCE_RECURRENCE_ERRORS: Record<FinanceRecurrenceErrorCode, { sta
   RECURRENCE_ENDED: { status: 409, message: 'Esta recorrência foi encerrada e não muda mais. Crie uma nova se precisar.' },
   RECURRENCE_STATUS_INVALID: { status: 409, message: 'A recorrência não está nessa situação (só se pausa a ativa e só se retoma a pausada). Atualize a tela.' },
   RECURRENCE_PATCH_EMPTY: { status: 400, message: 'Nada para alterar: envie ao menos um campo.' },
+  RECURRENCE_VERSION_REQUIRED: {
+    status: 400,
+    message: 'Para mudar o valor ou o rateio, envie a versão que você leu (ela vem em "version" ao abrir a recorrência). Sem ela, a mudança poderia apagar o que outra pessoa acabou de salvar. Abra a recorrência de novo e refaça a mudança.',
+  },
+  RECURRENCE_CHANGED: { status: 409, message: `Esta recorrência mudou depois que você abriu a tela. ${NOTHING_SAVED}` },
   RECURRENCE_RUN_DUPLICATE: { status: 409, message: 'Esta ocorrência já foi gerada. Atualize a tela.' },
 };
 
@@ -360,6 +368,15 @@ function view(row: RecurrenceRow): RecurrenceView {
   return { ...rest, totalCents: totalOf(row.template), upcoming };
 }
 
+/** FIX-REV-E: 409 de quem salva sobre uma recorrência que já andou (o robô que gera os títulos também a muda). Só depois do acesso. */
+function recurrenceChanged(row: RecurrenceRow, actorId: string): FinanceRecurrenceError {
+  const amountCents = totalOf(row.template);
+  const { changedBy, who } = whoChanged(row.updatedBy ?? undefined, actorId, { feminine: true, robot: { actor: RECURRENCE_SYSTEM_ACTOR, code: 'geracao_automatica', name: 'a geração automática dos títulos' } });
+  return new FinanceRecurrenceError('RECURRENCE_CHANGED',
+    `Esta recorrência mudou depois que você abriu a tela (${who}). Agora cada lançamento vale ${formatBRL(amountCents)}. ${NOTHING_SAVED}`,
+    { changedBy, current: { version: row.version, amountCents, status: row.status } });
+}
+
 function auditState(row: RecurrenceRow): Record<string, unknown> {
   return {
     direction: row.direction, partyId: row.partyId, description: row.description, frequency: row.frequency, dayOfMonth: row.dayOfMonth,
@@ -537,14 +554,21 @@ export class RecurrencesService<Tx = unknown> {
     }
   }
 
-  async update(context: RecurrenceContext, id: string, patch: RecurrencePatch): Promise<RecurrenceView> {
-    if (!patch || typeof patch !== 'object' || Object.values(patch).every((value) => value === undefined)) throw new FinanceRecurrenceError('RECURRENCE_PATCH_EMPTY');
+  /**
+   * FIX-REV-E: o modelo do título (valor e rateio) só muda com a versão lida (400 sem ela); nos outros campos ela é conferida se vier.
+   * Conferida com a linha TRAVADA: mudou no meio → 409 e nada gravado.
+   */
+  async update(context: RecurrenceContext, id: string, input: RecurrencePatch & { version?: string }): Promise<RecurrenceView> {
+    const { version, ...patch }: RecurrencePatch & { version?: string } = input ?? {};
+    if (!input || typeof input !== 'object' || Object.values(patch).every((value) => value === undefined)) throw new FinanceRecurrenceError('RECURRENCE_PATCH_EMPTY');
     const scope = context.scope;
     try {
       return await this.backend.transaction(scope, async (tx) => {
         const before = await this.visibleRow(tx, context, id, true);
         this.assertAction(context, before, 'edit');
         if (before.status === 'encerrada') throw new FinanceRecurrenceError('RECURRENCE_ENDED');
+        if (version === undefined && patch.template !== undefined) throw new FinanceRecurrenceError('RECURRENCE_VERSION_REQUIRED', undefined, { fields: ['version'] });
+        if (version !== undefined && before.version !== version) throw recurrenceChanged(before, context.actorId);
         if (patch.description !== undefined && !isText(patch.description, 300)) throw invalid('Descrição: informe um texto de até 300 caracteres.');
         if (patch.partyId !== undefined && patch.partyId !== null && !isRecurrenceUuid(patch.partyId)) throw invalid('Pessoa: identificador inválido.');
         const template = patch.template === undefined ? before.template : normalizeTemplateInput(patch.template);

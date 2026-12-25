@@ -151,7 +151,7 @@ type DbRow = {
   standing_approval_id: string | null; rejection_code: string | null; rejection_message: string | null; row_version: number;
   pending_since: string | null; next_check_at: string | null; check_count: number; recheck_alert_at: string | null; last_checked_at: string | null;
   cancel_idempotency_key_hash: string | null; cancel_request_hash: string | null; cancelled_at: string | null; provider_connection_ref: string | null;
-  has_provider_request: boolean;
+  has_provider_request: boolean; time_zone: string | null;
 };
 
 const iso = (column: string) => sql.raw(`pg_catalog.to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
@@ -168,7 +168,8 @@ const SELECT = sql`SELECT d.id::text AS id, d.tenant_id::text AS tenant_id, d.co
   d.rejection_code, d.rejection_message, d.row_version, ${iso('d.pending_since')} AS pending_since, ${iso('d.next_check_at')} AS next_check_at,
   d.check_count, ${iso('d.recheck_alert_at')} AS recheck_alert_at, ${iso('d.last_checked_at')} AS last_checked_at,
   d.cancel_idempotency_key_hash, d.cancel_request_hash, ${iso('d.cancelled_at')} AS cancelled_at, d.provider_connection_ref,
-  (d.provider_request IS NOT NULL) AS has_provider_request
+  (d.provider_request IS NOT NULL) AS has_provider_request,
+  (SELECT e.time_zone FROM public.company_establishments AS e WHERE e.tenant_id = d.tenant_key AND e.company_id = d.company_key AND e.id = d.establishment_id) AS time_zone
   FROM public.fiscal_documents AS d`;
 
 function fromRow(row: DbRow): FiscalDocumentRow {
@@ -177,6 +178,7 @@ function fromRow(row: DbRow): FiscalDocumentRow {
     tenantId: row.tenant_id,
     companyId: row.company_id,
     establishmentId: row.establishment_id,
+    timeZone: row.time_zone,
     providerId: row.provider_id as FiscalDocumentRow['providerId'],
     environment: row.environment as FiscalDocumentRow['environment'],
     authority: row.authority as FiscalDocumentRow['authority'],

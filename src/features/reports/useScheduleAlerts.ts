@@ -41,7 +41,7 @@ export function useScheduleAlerts(options: { enabled: boolean }): ScheduleAlerts
   const query = useQuery({ queryKey: schedulesKeys.list(companyId), queryFn: listSchedules, enabled, retry: false, staleTime: 60_000 });
 
   const alerts: ScheduleAlert[] = enabled
-    ? (query.data ?? []).filter((schedule) => schedule.status === "suspenso" && schedule.isMine).map((schedule) => ({
+    ? (query.data?.items ?? []).filter((schedule) => schedule.status === "suspenso" && schedule.isMine).map((schedule) => ({
       id: `envio-agendado-suspenso:${schedule.id}`,
       title: `Envio agendado suspenso: ${schedule.name}`,
       detail: schedule.suspendedMessage ?? UNKNOWN_REASON_DETAIL,

@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useCompanyZone } from "@/contexts/company-zone";
+import { formatInstant } from "@/lib/instante";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -8,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useApiLogs, useClearApiLogs } from "@/services/hooks/useDeveloper";
 
 export function LogsTab() {
+  const companyZone = useCompanyZone();
   const { data: logs = [] } = useApiLogs();
   const clear = useClearApiLogs();
   const [type, setType] = useState<string>("all");
@@ -84,7 +87,7 @@ export function LogsTab() {
             <TableBody>
               {filtered.slice(0, 100).map((l) => (
                 <TableRow key={l.id}>
-                  <TableCell className="text-xs">{new Date(l.createdAt).toLocaleString()}</TableCell>
+                  <TableCell className="text-xs">{formatInstant(l.createdAt, companyZone, "completo")}</TableCell>
                   <TableCell><Badge variant="outline">{l.type}</Badge></TableCell>
                   <TableCell className="text-xs">{l.method ?? "—"}</TableCell>
                   <TableCell className="max-w-[280px] truncate text-xs"><code>{l.endpoint}</code></TableCell>

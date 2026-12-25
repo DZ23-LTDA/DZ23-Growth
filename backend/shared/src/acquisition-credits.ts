@@ -29,6 +29,8 @@ export type AcquisitionTaxRegime = (typeof ACQUISITION_TAX_REGIMES)[number];
 export interface AcquisitionCreditPolicy {
   regime: string | null;
   pisCofinsRegime: string | null;
+  /** FIX-CUSTO-2027: `ibs_cbs_regime` do perfil (`simples_hibrido` = o Simples que optou pelo regime regular). Só a nota de 2027 usa. */
+  ibsCbsRegime?: string | null;
 }
 
 /** Sem perfil fiscal: nada é abatido (custo como antes da FIX-PEND-78). */
@@ -39,6 +41,8 @@ export type AcquisitionCreditReason =
   | 'presumido_abate_icms'
   | 'real_abate_icms_pis_cofins'
   | 'real_cumulativo_abate_icms'
+  | 'real_abate_icms_2027'
+  | 'presumido_abate_icms_2027'
   | 'regime_sem_credito'
   | 'sem_perfil_fiscal';
 
@@ -58,6 +62,8 @@ const MESSAGES: Readonly<Record<AcquisitionCreditReason, string>> = {
   presumido_abate_icms: 'Lucro Presumido: o custo de aquisição abate o ICMS recuperável da nota. PIS e COFINS são cumulativos e ficam no custo; IPI e ICMS-ST também.',
   real_abate_icms_pis_cofins: 'Lucro Real: o custo de aquisição abate o ICMS, o PIS e a COFINS recuperáveis da nota. IPI e ICMS-ST ficam no custo.',
   real_cumulativo_abate_icms: 'Lucro Real com PIS/COFINS cumulativo no perfil fiscal: o custo abate só o ICMS recuperável da nota. IPI e ICMS-ST ficam no custo.',
+  real_abate_icms_2027: 'Lucro Real, nota de 2027 em diante: o custo de aquisição abate só o ICMS recuperável. PIS e COFINS acabaram em 01/01/2027; IPI e ICMS-ST ficam no custo.',
+  presumido_abate_icms_2027: 'Lucro Presumido, nota de 2027 em diante: o custo de aquisição abate só o ICMS recuperável. IPI e ICMS-ST ficam no custo.',
   regime_sem_credito: 'O regime do perfil fiscal não abate créditos no custo de aquisição.',
   sem_perfil_fiscal: 'O estabelecimento não tem regime tributário na data da nota: o custo de aquisição não abate créditos. Configure o regime em Configurações fiscais.',
 };
@@ -66,13 +72,18 @@ const rulesOf = (regime: AcquisitionTaxRegime | null, icms: boolean, pisCofins: 
   regime, abates: { icms, pisCofins, ipi: false, icmsSt: false }, reason, message: MESSAGES[reason],
 });
 
-/** Quais créditos o regime do estabelecimento abate do custo de aquisição (tabela do topo do arquivo). */
-export function acquisitionCreditRules(policy: AcquisitionCreditPolicy | null | undefined): AcquisitionCreditRules {
+/**
+ * Quais créditos o regime do estabelecimento abate do custo de aquisição (tabela do topo do arquivo). `reform2027` (FIX-CUSTO-2027):
+ * a nota foi emitida de 01/01/2027 em diante. PIS e COFINS acabaram nessa data (ADCT, art. 126, II; LC 214/2025, art. 542), então
+ * nenhum regime os abate; se a nota ainda os destacar, a pessoa confere na entrada.
+ */
+export function acquisitionCreditRules(policy: AcquisitionCreditPolicy | null | undefined, options: { reform2027?: boolean } = {}): AcquisitionCreditRules {
   const regime = policy?.regime ?? null;
   if (regime === null || !(ACQUISITION_TAX_REGIMES as readonly string[]).includes(regime)) return rulesOf(null, false, false, 'sem_perfil_fiscal');
   const known = regime as AcquisitionTaxRegime;
   if (SIMPLES.has(known)) return rulesOf(known, false, false, 'simples_sem_credito');
-  if (known === 'lucro_presumido') return rulesOf(known, true, false, 'presumido_abate_icms');
+  if (known === 'lucro_presumido') return rulesOf(known, true, false, options.reform2027 ? 'presumido_abate_icms_2027' : 'presumido_abate_icms');
+  if (known === 'lucro_real' && options.reform2027) return rulesOf(known, true, false, 'real_abate_icms_2027');
   if (known === 'lucro_real') {
     return policy?.pisCofinsRegime === 'nao_cumulativo'
       ? rulesOf(known, true, true, 'real_abate_icms_pis_cofins')

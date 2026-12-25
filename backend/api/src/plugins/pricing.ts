@@ -11,6 +11,7 @@ import {
   handleDeleteSalesperson,
   handleGetCommissionRule,
   handleGetPriceList,
+  handleGetSalesRules,
   handleGetSalesSettings,
   handleGetSalesperson,
   handleListCommissionRules,
@@ -55,6 +56,7 @@ export type PricingPluginDependencies = {
  *   GET|PATCH|DELETE   /api/commission-rules/:id        comissões: ver ("só os seus") | comissões: aprovar
  *   GET                /api/pricing/unit-price          vendas OU produtos: ver
  *   GET|PUT            /api/sales/settings              configurações: editar
+ *   GET                /api/sales/rules                 vendas: ver (só o que a venda e o PDF usam)
  *
  * Inventário de acesso: fragmento `f2-precos`. Junção: `app.ts` chama `registerPricingRoutes(app)`
  * depois de `registerAccessControl` e de `registerAuditTrailRoutes` (usa `app.access`,
@@ -103,5 +105,6 @@ export async function registerPricingRoutes(app: FastifyInstance, dependencies: 
 
   app.get('/api/pricing/unit-price', { schema: s.unitPrice, preValidation: a.readLists() }, async (request) => handleUnitPrice(request, d));
   app.get('/api/sales/settings', { schema: s.getSalesSettings, preValidation: a.settings('workspace:data:read') }, async (request) => handleGetSalesSettings(request, d));
+  app.get('/api/sales/rules', { schema: s.getSalesRules, preValidation: a.readSalesRules() }, async (request) => handleGetSalesRules(request, d));
   app.put('/api/sales/settings', { schema: s.updateSalesSettings, preValidation: a.settings('workspace:data:write') }, async (request) => handleUpdateSalesSettings(request, d));
 }

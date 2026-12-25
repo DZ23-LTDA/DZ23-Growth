@@ -109,7 +109,7 @@ export async function registerSecurityPlugins(app: FastifyInstance, config: Conf
     applyCorsHeaders(request.headers.origin, corsOrigin, reply);
   });
   await app.register(rateLimit, {
-    max: env.RATE_LIMIT_MAX,
+    max: (_request, key) => (key.startsWith(SESSION_KEY) ? Math.max(env.RATE_LIMIT_MAX, env.RATE_LIMIT_SESSION_MAX) : env.RATE_LIMIT_MAX),
     timeWindow: env.RATE_LIMIT_WINDOW,
     allowList: allowCorsPreflightWithoutRateLimit,
     keyGenerator: async (request) => rateLimitKey(request, rateLimitJwt),
@@ -150,6 +150,13 @@ function isApiRequest(request: FastifyRequest): boolean {
   return raw.startsWith('/api/') || decoded.replace(/^\/+/u, '/').startsWith('/api/');
 }
 
+/**
+ * FECHO-W7: prefixo da sessão que o gancho de autenticação já conferiu (ele roda antes do limite). Só ela tem o teto maior
+ * (`RATE_LIMIT_SESSION_MAX`), porque a loja divide UMA sessão entre várias abas e o caixa. Token válido numa rota pública conta à
+ * parte, no teto comum; login, webhooks e as outras rotas com teto próprio não mudam.
+ */
+const SESSION_KEY = 'session:';
+
 async function rateLimitKey(request: FastifyRequest, jwtAdapter: JoseJwtAuthAdapter): Promise<string> {
   const ipKey = `ip:${request.ip}`;
   const authorization = request.headers.authorization;
@@ -158,6 +165,6 @@ async function rateLimitKey(request: FastifyRequest, jwtAdapter: JoseJwtAuthAdap
   if (!match?.[1]) return ipKey;
   const validation = await jwtAdapter.validateToken(match[1]);
   if (!validation.valid || !validation.authClaims) return ipKey;
-  if (validation.authClaims.sessionId) return `session:${validation.authClaims.sessionId}`;
+  if (validation.authClaims.sessionId) return `${request.authenticated ? SESSION_KEY : 'public-session:'}${validation.authClaims.sessionId}`;
   return `actor:${validation.authClaims.userId}`;
 }

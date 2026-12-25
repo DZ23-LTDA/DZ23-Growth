@@ -256,10 +256,11 @@ describeWithDatabase('F6-I1: resumo operacional no PostgreSQL (RLS, fuso, unidad
     expect(summary.blocks).toEqual({
       clientes: { totalCount: 5, newCount: 2 },
       crm: { openCount: 2, wonCount: 2, lostCount: 1, conversionBp: 6667, openValueCents: 150_000 },
-      tarefas: { openCount: 2, overdueCount: 1 },
-      produtos: { activeCount: 2 },
-      conversas: { pendingCount: 2 },
-      financeiro: { receivedCents: 30_000, openCents: 70_000, overdueCents: 15_000 },
+      tarefas: { totalCount: 3, openCount: 2, doneCount: 1, overdueCount: 1, highPriorityCount: 0 },
+      produtos: { totalCount: 3, activeCount: 2, productsCount: 3, servicesCount: 0 },
+      conversas: { totalCount: 3, pendingCount: 2, overdueCount: 0, resolvedCount: 1 },
+      // Faturas: só a paga (05/12). As abertas entram pelo dia em que foram criadas, que é o do relógio do banco (depois do período).
+      financeiro: { receivedCents: 30_000, openCents: 70_000, overdueCents: 15_000, periodTitlesCount: 1 },
       caixa: { salesCents: 20_000, salesCount: 2 },
     });
     expect(summary.blocks.crm?.conversionBp).not.toBe(4000);
@@ -276,11 +277,12 @@ describeWithDatabase('F6-I1: resumo operacional no PostgreSQL (RLS, fuso, unidad
       const home = await dashboard.load({ tenantId: A.tenantId, companyId: A.companyId, from: start, to: end, previousFrom: new Date('2026-11-01T03:00:00.000Z'),
         previousTo: new Date('2026-11-22T02:59:59.999Z'), timezone: 'America/Sao_Paulo', visibility });
       const summary = await summaryOf(A, access);
-      expect(summary.blocks.financeiro, access.profileId).toEqual({ receivedCents: home.receivedCents, openCents: home.receivablesOpenCents, overdueCents: home.receivableOverdueCents });
+      expect(summary.blocks.financeiro, access.profileId).toEqual({ receivedCents: home.receivedCents, openCents: home.receivablesOpenCents, overdueCents: home.receivableOverdueCents,
+        periodTitlesCount: 1 }); // o Início não tem este número: vale o do caso acima (só a parcela paga)
     }
     const own = await summaryOf(A, ANA_OWN);
     // "Só os seus" no financeiro: só o título da Ana (pago) → recebido 30000, nada em aberto.
-    expect(own.blocks.financeiro).toEqual({ receivedCents: 30_000, openCents: 0, overdueCents: 0 });
+    expect(own.blocks.financeiro).toEqual({ receivedCents: 30_000, openCents: 0, overdueCents: 0, periodTitlesCount: 1 });
   });
 
   it('caixa: membro sem unidade vê só a venda sem unidade (12000); com a U1, as duas (20000); cancelada nunca entra', async () => {
@@ -295,9 +297,9 @@ describeWithDatabase('F6-I1: resumo operacional no PostgreSQL (RLS, fuso, unidad
     const summary = await summaryOf(A, ANA_OWN, [unit]);
     expect(summary.blocks.clientes).toEqual({ totalCount: 2, newCount: 1 });
     expect(summary.blocks.crm).toEqual({ openCount: 1, wonCount: 2, lostCount: 1, conversionBp: 6667, openValueCents: 100_000 });
-    expect(summary.blocks.tarefas).toEqual({ openCount: 2, overdueCount: 1 });
-    expect(summary.blocks.conversas).toEqual({ pendingCount: 0 });
-    expect(summary.blocks.produtos).toEqual({ activeCount: 0 });
+    expect(summary.blocks.tarefas).toEqual({ totalCount: 3, openCount: 2, doneCount: 1, overdueCount: 1, highPriorityCount: 0 });
+    expect(summary.blocks.conversas).toEqual({ totalCount: 0, pendingCount: 0, overdueCount: 0, resolvedCount: 0 });
+    expect(summary.blocks.produtos).toEqual({ totalCount: 0, activeCount: 0, productsCount: 0, servicesCount: 0 });
     expect(summary.blocks.caixa).toEqual({ salesCents: 20_000, salesCount: 2 });
     expect(summary.partial).toBe(true);
   });
@@ -320,10 +322,10 @@ describeWithDatabase('F6-I1: resumo operacional no PostgreSQL (RLS, fuso, unidad
     const summary = await summaryOf(B, OWNER);
     expect(summary.blocks.clientes).toEqual({ totalCount: 2, newCount: 1 });
     expect(summary.blocks.crm).toEqual({ openCount: 0, wonCount: 1, lostCount: 0, conversionBp: 10_000, openValueCents: 0 });
-    expect(summary.blocks.tarefas).toEqual({ openCount: 1, overdueCount: 1 });
-    expect(summary.blocks.produtos).toEqual({ activeCount: 1 });
-    expect(summary.blocks.conversas).toEqual({ pendingCount: 1 });
-    expect(summary.blocks.financeiro).toEqual({ receivedCents: 0, openCents: 777_700, overdueCents: 777_700 });
+    expect(summary.blocks.tarefas).toEqual({ totalCount: 1, openCount: 1, doneCount: 0, overdueCount: 1, highPriorityCount: 0 });
+    expect(summary.blocks.produtos).toEqual({ totalCount: 1, activeCount: 1, productsCount: 1, servicesCount: 0 });
+    expect(summary.blocks.conversas).toEqual({ totalCount: 1, pendingCount: 1, overdueCount: 0, resolvedCount: 0 });
+    expect(summary.blocks.financeiro).toEqual({ receivedCents: 0, openCents: 777_700, overdueCents: 777_700, periodTitlesCount: 0 });
     expect(summary.blocks.caixa).toEqual({ salesCents: 99_900, salesCount: 1 });
   });
 });

@@ -2,6 +2,7 @@ import { Loader2, RefreshCw } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { useScreenState } from "@/components/ds/useScreenState";
@@ -10,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { RestrictedField, RestrictedNote } from "@/features/access/Restricted";
 import { useAccess } from "@/features/access/useAccess";
 import { NativeSelect } from "@/features/catalog/fields";
 import { useCategories } from "@/features/finance/hooks";
@@ -35,7 +37,10 @@ function ddaNote(boleto: DdaBoleto): string | null {
 /* ---------------------------------- diálogos ---------------------------------- */
 
 function LaunchDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpenChange: (open: boolean) => void }) {
-  const categories = useCategories();
+  const companyZone = useCompanyZone();
+  const { can } = useAccess();
+  const canSeeCategories = can("finance_receivables") || can("finance_payables") || can("finance_setup");
+  const categories = useCategories({ enabled: canSeeCategories });
   const launch = useLaunchDda();
   const busyRef = useRef(false);
   const [categoryId, setCategoryId] = useState("");
@@ -70,22 +75,22 @@ function LaunchDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOp
           <DialogHeader>
             <DialogTitle>Lançar como conta a pagar</DialogTitle>
             <DialogDescription>
-              {`${boleto.beneficiaryName} · ${brl(boleto.amountCents)} · vence em ${dayBr(boleto.dueDate)}. O fornecedor é achado pelo documento do boleto (ou criado). Nada é pago agora: o pagamento sai por um lote, com aprovação.`}
+              {`${boleto.beneficiaryName} · ${brl(boleto.amountCents)} · vence em ${dayBr(boleto.dueDate, companyZone)}. O fornecedor é achado pelo documento do boleto (ou criado). Nada é pago agora: o pagamento sai por um lote, com aprovação.`}
             </DialogDescription>
           </DialogHeader>
-          <Field label="Categoria">
+          {canSeeCategories ? <Field label="Categoria">
             <NativeSelect value={categoryId} disabled={busy} aria-invalid={problem === "Escolha a categoria da despesa." ? true : undefined} onChange={(event) => { setCategoryId(event.target.value); setProblem(null); }}>
               <option value="">Escolha a categoria…</option>
               {options.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
             </NativeSelect>
-          </Field>
+          </Field> : <RestrictedField label="Categoria" what="você não vê as categorias do financeiro, e o lançamento precisa de uma" />}
           <Field label="Descrição (opcional)">
             <Input value={description} maxLength={250} disabled={busy} onChange={(event) => setDescription(event.target.value)} />
           </Field>
           <InlineError>{problem}</InlineError>
           <DialogFooter className="gap-2 sm:gap-0">
             <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Voltar</Button>
-            <Button type="submit" disabled={busy} aria-busy={busy}>{busy ? "Lançando…" : "Lançar conta a pagar"}</Button>
+            <Button type="submit" disabled={busy || !canSeeCategories} aria-busy={busy}>{busy ? "Lançando…" : "Lançar conta a pagar"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -94,7 +99,10 @@ function LaunchDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOp
 }
 
 function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpenChange: (open: boolean) => void }) {
+  const companyZone = useCompanyZone();
   const [search, setSearch] = useState("");
+  const { can } = useAccess();
+  const canSeePayables = can("finance_payables");
   const payables = usePayables(search, boleto !== null);
   const link = useLinkDda();
   const busyRef = useRef(false);
@@ -133,9 +141,9 @@ function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpen
               {`Ligar o boleto de ${boleto.beneficiaryName} (${brl(boleto.amountCents)}) a uma conta a pagar que você já lançou. Só aparecem contas em aberto com o mesmo valor.`}
             </DialogDescription>
           </DialogHeader>
-          <Field label="Buscar conta a pagar">
+          {canSeePayables ? <Field label="Buscar conta a pagar">
             <Input type="search" placeholder="Fornecedor ou descrição" value={search} onChange={(event) => setSearch(event.target.value)} />
-          </Field>
+          </Field> : <RestrictedNote what="você não vê as contas a pagar, então não dá para ligar o boleto a uma delas" />}
           {payables.isLoading ? <p className="text-sm text-muted-foreground">Buscando…</p> : null}
           {payables.data && matches.length === 0 ? <p className="text-sm text-muted-foreground">{`Nenhuma conta a pagar em aberto com o valor de ${brl(boleto.amountCents)}. Lance o boleto como conta nova.`}</p> : null}
           {matches.length > 0 ? (
@@ -145,7 +153,7 @@ function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpen
                 <label key={item.installmentId} className="flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border border-border p-2 text-sm">
                   <input type="radio" name="conta-dda" className="mt-1 size-4" checked={picked === item.installmentId} onChange={() => { setPicked(item.installmentId); setProblem(null); }} />
                   <span className="min-w-0 break-words">
-                    {[item.description, item.partyName, `vence em ${dayBr(item.dueDate)}`, brl(item.openCents)].filter(Boolean).join(" · ")}
+                    {[item.description, item.partyName, `vence em ${dayBr(item.dueDate, companyZone)}`, brl(item.openCents)].filter(Boolean).join(" · ")}
                   </span>
                 </label>
               ))}
@@ -154,7 +162,7 @@ function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpen
           <InlineError>{problem}</InlineError>
           <DialogFooter className="gap-2 sm:gap-0">
             <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Voltar</Button>
-            <Button type="submit" disabled={busy} aria-busy={busy}>{busy ? "Ligando…" : "Ligar"}</Button>
+            <Button type="submit" disabled={busy || !canSeePayables} aria-busy={busy}>{busy ? "Ligando…" : "Ligar"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -171,6 +179,7 @@ function LinkDialog({ boleto, onOpenChange }: { boleto: DdaBoleto | null; onOpen
  * nem ligar. Sem parceiro conectado: "Pronto, aguardando credencial".
  */
 export function DdaInbox() {
+  const companyZone = useCompanyZone();
   const { can } = useAccess();
   const wide = useWideLayout();
   const [status, setStatus] = useState<DdaStatus | "">("novo");
@@ -233,7 +242,7 @@ export function DdaInbox() {
       {boleto.warning ? <span className="mt-1 block break-words text-sm text-danger">{boleto.warning}</span> : null}
       {boleto.suggestion ? (
         <span className="mt-1 block break-words text-sm text-muted-foreground">
-          {`Parece a conta “${boleto.suggestion.description}” (vence em ${dayBr(boleto.suggestion.dueDate)}, ${brl(boleto.suggestion.amountCents)}).`}
+          {`Parece a conta “${boleto.suggestion.description}” (vence em ${dayBr(boleto.suggestion.dueDate, companyZone)}, ${brl(boleto.suggestion.amountCents)}).`}
         </span>
       ) : null}
       {ddaNote(boleto) ? <span className="mt-1 block text-sm text-muted-foreground">{ddaNote(boleto)}</span> : null}
@@ -265,7 +274,7 @@ export function DdaInbox() {
               <span className="min-w-0 break-words font-medium">{boleto.beneficiaryName}</span>
               <span className="shrink-0 font-semibold">{brl(boleto.amountCents)}</span>
             </span>
-            <span className="block text-muted-foreground">{`${maskDocument(boleto.beneficiaryDocument)} · vence em ${dayBr(boleto.dueDate)}`}</span>
+            <span className="block text-muted-foreground">{`${maskDocument(boleto.beneficiaryDocument)} · vence em ${dayBr(boleto.dueDate, companyZone)}`}</span>
             {extraOf(boleto)}
             {actionsOf(boleto)}
           </li>
@@ -291,7 +300,7 @@ export function DdaInbox() {
                 <span className="block text-xs text-muted-foreground">{maskDocument(boleto.beneficiaryDocument)}</span>
                 {extraOf(boleto)}
               </TableCell>
-              <TableCell>{dayBr(boleto.dueDate)}</TableCell>
+              <TableCell>{dayBr(boleto.dueDate, companyZone)}</TableCell>
               <TableCell className="text-right font-medium">{brl(boleto.amountCents)}</TableCell>
               <TableCell>{actionsOf(boleto)}</TableCell>
             </TableRow>

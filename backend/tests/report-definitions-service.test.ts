@@ -293,9 +293,7 @@ describe('F6-D1: executar (com o acesso de quem abre)', () => {
       [{ produto: 'Parafuso', faturamento_liquido: '42000', quantidade_itens: '3000' }, { produto: 'Porca', faturamento_liquido: '20000', quantidade_itens: '1000' }],
       // 2) totais do conjunto (sem agrupar)
       [{ faturamento_liquido: '62000', quantidade_itens: '4000' }],
-      // 3) linhas agrupadas: quantas e a soma do dinheiro
-      [{ linhas: '2', faturamento_liquido: '62000' }],
-      // 4) totais do período anterior
+      // 3) totais do período anterior
       [{ faturamento_liquido: '40000', quantidade_itens: '1000' }],
     ];
     const tx = { execute: async () => ({ rows: answers.shift() ?? [] }) } as unknown as DatabaseTransaction;
@@ -320,8 +318,8 @@ describe('F6-D1: executar (com o acesso de quem abre)', () => {
     expect(report.reconciliation).toEqual([expect.objectContaining({ reportCents: 62000, sourceCents: 62000, differenceCents: 0 })]);
     expect(report.comparison).toEqual({ mode: 'periodo_anterior', period: { from: '2026-11-10', to: '2026-11-30' } });
     expect(report.totalsComparison?.faturamento_liquido).toEqual({ currentCents: 62000, previousCents: 40000, deltaCents: 22000, percentBp: 5500 });
-    expect(report.metrics).toEqual(['faturamento', 'vendas_itens_quantidade']);
-    expect(report.metricBases).toEqual({ faturamento: 'emissao', vendas_itens_quantidade: 'emissao' });
+    expect(report.metrics).toEqual(['vendas_itens_faturamento', 'vendas_itens_quantidade']);
+    expect(report.metricBases).toEqual({ vendas_itens_faturamento: 'emissao', vendas_itens_quantidade: 'emissao' });
     expect(report.reportKey).toBe('personalizado');
     expect(report.dataAsOf).toBe('2026-12-21T14:59:00.000Z');
   });
@@ -345,7 +343,7 @@ describe('F6-D1: conjuntos que a pessoa pode usar', () => {
     expect(service.datasetsFor(FIN).map((dataset) => dataset.key)).toEqual(['titulos_financeiros', 'movimentos_estoque', 'compras_recebimentos']);
     const vendas = service.datasetsFor(DONO).find((dataset) => dataset.key === 'vendas_itens')!;
     expect(vendas.measures.map((measure) => [measure.key, measure.metricKey, measure.kind])).toEqual([
-      ['faturamento_liquido', 'faturamento', 'centavos'], ['vendas_quantidade', 'vendas_quantidade', 'inteiro'], ['quantidade_itens', 'vendas_itens_quantidade', 'milesimos'],
+      ['faturamento_liquido', 'vendas_itens_faturamento', 'centavos'], ['vendas_quantidade', 'vendas_quantidade', 'inteiro'], ['quantidade_itens', 'vendas_itens_quantidade', 'milesimos'],
     ]);
     // nada de SQL na resposta
     expect(JSON.stringify(vendas)).not.toMatch(/SELECT|FROM|public\./u);
@@ -353,10 +351,11 @@ describe('F6-D1: conjuntos que a pessoa pode usar', () => {
 });
 
 /*
- * R-F6-08 (PEND-97): as 9 métricas que o construtor usa e que nenhuma tarefa da biblioteca entregou entram em
+ * R-F6-08 (PEND-97): as métricas que o construtor usa e que nenhuma tarefa da biblioteca entregou (9 da D1 + o faturamento por item, R-F6-84 e) entram em
  * catalog/metrics/construtor.metrics.ts, com a unidade e a base do CATALOGO_TESTE_B3 e os rótulos do README da B3.
  */
 const ESPERADAS: ReadonlyArray<[key: string, label: string, unit: MetricDefinition['unit'], basis: MetricDefinition['basis'], domain: string]> = [
+  ['vendas_itens_faturamento', 'Faturamento após descontos', 'centavos', 'emissao', 'vendas'],
   ['vendas_itens_quantidade', 'Quantidade vendida dos itens', 'milesimos', 'emissao', 'vendas'],
   ['titulos_valor', 'Valor das parcelas', 'centavos', 'competencia', 'financeiro'],
   ['titulos_em_aberto', 'Em aberto das parcelas', 'centavos', 'competencia', 'financeiro'],
@@ -378,7 +377,7 @@ function catalogoComConstrutor(): MetricDefinition[] {
 }
 
 describe('F6-D1 (R-F6-08): métricas do construtor no catálogo (R-F6-08, PEND-97)', () => {
-  it('são exatamente as 9 chaves sem dona, com rótulo, unidade, base e domínio do README da B3', () => {
+  it('são exatamente as 10 chaves sem dona, com rótulo, unidade, base e domínio do README da B3', () => {
     expect(CONSTRUTOR_METRICS.map((metric) => [metric.key, metric.label, metric.unit, metric.basis, metric.domain])).toEqual(ESPERADAS.map((item) => [...item]));
     expect(Object.isFrozen(CONSTRUTOR_METRICS)).toBe(true);
   });

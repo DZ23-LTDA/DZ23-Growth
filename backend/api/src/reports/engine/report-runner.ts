@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { COMPARISON_MODES } from '../../../../shared/src/report-compare.js';
 import { GRANULARITIES, PERIOD_PRESETS, assertPeriodLimit, previousPeriod, resolvePeriod, samePeriodLastYear } from '../../../../shared/src/report-period.js';
 import { knownWorkspaceModuleIds } from '../../workspace-records/workspace-module-catalog.js';
+import { readCursor } from './cursor.js';
 import { parsePageRequest, MAX_REPORT_PAGE_SIZE } from './pagination.js';
 import { checkedStatementTimeout } from './read-transaction.js';
 import { ReportEngineError, assertReportResult, withComparison } from './report-envelope.js';
@@ -33,6 +34,8 @@ export interface ReportBaseFilters {
   granularity: Granularity;
   page: number;
   pageSize: number;
+  /** Valores da última linha já vista, conferidos pelo motor; com eles a página começa depois dessa linha (`cursor.ts`). */
+  cursor?: readonly string[] | undefined;
 }
 
 /** Um relatório qualquer da biblioteca (a lista de `library/index.ts`). */
@@ -48,12 +51,14 @@ export function reportFiltersSchema<Shape extends z.ZodRawShape>(shape: Shape) {
     granularity: z.enum(['dia', 'semana', 'mes'] satisfies Granularity[]),
     page: z.number().int().min(1),
     pageSize: z.number().int().min(1).max(MAX_REPORT_PAGE_SIZE),
+    // Só o motor preenche: `cursor` da consulta é chave comum e nunca chega aqui como filtro.
+    cursor: z.array(z.string()).readonly().optional(),
     ...shape,
   }).strict();
 }
 
 /** Chaves da consulta que o motor lê (o resto vai para os filtros do relatório). `companyId` já foi conferido na sessão. */
-const BASE_KEYS = new Set(['preset', 'from', 'to', 'comparison', 'granularity', 'page', 'pageSize', 'companyId']);
+const BASE_KEYS = new Set(['preset', 'from', 'to', 'comparison', 'granularity', 'page', 'pageSize', 'cursor', 'companyId']);
 
 /**
  * Forma fechada do nome de um filtro de relatório (o nome vem de quem chama a rota): letra, depois letras, dígitos ou `_`,
@@ -97,7 +102,8 @@ function oneOf<T extends string>(value: string | undefined, allowed: readonly T[
 }
 
 /** Base comum da consulta, resolvida com o "hoje" da empresa. Período padrão: mês atual; comparação: nenhuma; dia. */
-export function resolveBaseFilters(rawQuery: unknown, today: string, maxPageSize: number = MAX_REPORT_PAGE_SIZE): { base: ReportBaseFilters; rest: Record<string, unknown> } {
+/** `longPeriod` do relatório tira só o limite de tamanho do período; data inválida ou invertida continua recusada. */
+export function resolveBaseFilters(rawQuery: unknown, today: string, maxPageSize: number = MAX_REPORT_PAGE_SIZE, limits: { longPeriod?: boolean | undefined } = {}): { base: ReportBaseFilters; rest: Record<string, unknown> } {
   const query = plainQuery(rawQuery);
   const preset = oneOf<PeriodPreset>(single(query.preset, 'preset'), PERIOD_PRESETS, 'mes_atual', 'preset');
   const from = single(query.from, 'from');
@@ -106,7 +112,7 @@ export function resolveBaseFilters(rawQuery: unknown, today: string, maxPageSize
   const granularity = oneOf<Granularity>(single(query.granularity, 'granularity'), GRANULARITIES, 'dia', 'granularity');
   const { page, pageSize } = parsePageRequest({ page: query.page, pageSize: query.pageSize }, maxPageSize);
   const period = resolvePeriod({ preset, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) }, today);
-  assertPeriodLimit(period, granularity);
+  if (limits.longPeriod !== true) assertPeriodLimit(period, granularity);
   const rest = reportOwnFilters(query);
   return { base: { period, comparison, granularity, page, pageSize }, rest };
 }
@@ -141,16 +147,18 @@ export async function runReport<F extends ReportBaseFilters, R>(report: LibraryR
   const maxPageSize = Math.min(options.maxPageSize ?? MAX_REPORT_PAGE_SIZE, MAX_REPORT_PAGE_SIZE);
   const statementTimeoutMs = checkedStatementTimeout(options.statementTimeoutMs);
   const now = options.now ?? (() => new Date());
-  const { base, rest } = resolveBaseFilters(rawQuery, scope.today, maxPageSize);
+  const { base, rest } = resolveBaseFilters(rawQuery, scope.today, maxPageSize, { longPeriod: report.longPeriod });
 
   const parsed = report.filters.safeParse({ ...rest, ...base });
   if (!parsed.success) throw new ReportEngineError('REPORT_QUERY_INVALID', { issues: issuesOf(parsed.error) });
-  const filters = parsed.data;
+  let filters = parsed.data;
   if (!filters || filters.period?.from !== base.period.from || filters.period?.to !== base.period.to || filters.comparison !== base.comparison
     || filters.page !== base.page || filters.pageSize !== base.pageSize || filters.granularity !== base.granularity) {
     // O esquema do relatório não usa `reportFiltersSchema` (perdeu os campos comuns): erro de programação.
     throw new ReportEngineError('REPORT_ENGINE_CONTRACT', { reason: 'filtros_sem_campos_comuns', reportKey: report.key });
   }
+  const cursor = plainQuery(rawQuery).cursor;
+  if (cursor !== undefined) filters = { ...filters, cursor: readCursor(scope, report.key, report.keyset, filters, cursor) };
 
   return options.executor.run({
     tenantId: scope.tenantId, companyId: scope.companyId, businessUnitIds: scope.businessUnitIds, statementTimeoutMs,
@@ -161,7 +169,8 @@ export async function runReport<F extends ReportBaseFilters, R>(report: LibraryR
     assertReportResult(current, { ...expected, period: base.period });
     if (base.comparison === 'nenhuma') return current;
     const previousPeriodOfBase = comparisonPeriodOf(base.period, base.comparison);
-    const previous = await report.run(ctx, { ...filters, period: previousPeriodOfBase });
+    // O cursor é uma posição na lista do período atual; da comparação só se usam os totais.
+    const previous = await report.run(ctx, { ...filters, cursor: undefined, period: previousPeriodOfBase });
     assertReportResult(previous, { ...expected, period: previousPeriodOfBase });
     return withComparison(current, previous, base.comparison);
   });

@@ -32,7 +32,7 @@ import { ExportButton } from "./ExportButton";
 const QUERY: ReportQuery = { preset: "mes_atual", from: "", to: "", comparison: "nenhuma", page: 1, pageSize: 50, filters: { canal: "todos", agruparPor: "canal" } };
 const PERIOD = { from: "2026-12-01", to: "2026-12-21" };
 
-function mount(props: Partial<React.ComponentProps<typeof ExportButton>> = {}) {
+function mount(props: { query?: ReportQuery; period?: typeof PERIOD | null; disabled?: boolean } = {}) {
   return renderReports(<ExportButton reportKey="vendas" query={QUERY} period={PERIOD} {...props} />);
 }
 
@@ -95,6 +95,31 @@ describe("ExportButton — exportar pelo servidor (REQ-F6-016)", () => {
     await waitFor(() => expect(requestReportExport).toHaveBeenCalledTimes(2));
     const keys = requestReportExport.mock.calls.map(([input]) => (input as { idempotencyKey: string }).idempotencyKey);
     expect(keys[0]).toBe(keys[1]);
+  });
+
+  it.each(["falhou", "expirado", "pronto"] as const)("FIX-F6-W5: a chave antiga devolveu um pedido já encerrado (%s) → faz um pedido NOVO; nunca diz que vai gerar sem gerar", async (status) => {
+    exportLibraryReport.mockRejectedValue(apiError(422, "REPORT_EXPORT_TOO_LARGE_SYNC", "Grande demais."));
+    mount();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Exportar CSV" }));
+    await screen.findByRole("status");
+    requestReportExport.mockResolvedValueOnce({ export: makeExport({ status }), replayed: true });
+    await user.click(screen.getByRole("button", { name: "Exportar CSV" }));
+    await waitFor(() => expect(requestReportExport).toHaveBeenCalledTimes(3));
+    const keys = requestReportExport.mock.calls.map(([input]) => (input as { idempotencyKey: string }).idempotencyKey);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(await screen.findByRole("status")).toHaveTextContent("Vamos gerar em segundo plano");
+  });
+
+  it("FIX-F6-W5: o dia virou e a mesma chave passou a ser outro período (409) → pede de novo com chave nova, sem erro", async () => {
+    exportLibraryReport.mockRejectedValue(apiError(422, "REPORT_EXPORT_TOO_LARGE_SYNC", "Grande demais."));
+    mount();
+    requestReportExport.mockRejectedValueOnce(apiError(409, "REPORT_IDEMPOTENCY_CONFLICT", "Essa chave de repetição já foi usada num pedido diferente."));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Exportar CSV" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Vamos gerar em segundo plano");
+    expect(requestReportExport).toHaveBeenCalledTimes(2);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("o servidor recusou o pedido em segundo plano: mostra a mensagem dele e não diz que vai gerar", async () => {

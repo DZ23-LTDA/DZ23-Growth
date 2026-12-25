@@ -130,7 +130,7 @@ test.describe("F2-J2 orçamento → venda → conta a receber", () => {
 
     await test.step("relatório: mesmo total, contas a receber batem ao centavo e a linha do vendedor", async () => {
       await openRoute(page, "/dashboard/relatorios");
-      const section = page.getByRole("region", { name: "Vendas" });
+      const section = page.getByRole("region", { name: "Vendas", exact: true }); // exato: "Funil de vendas" também contém "vendas"
       await expect(section.getByRole("group", { name: "Valor líquido" })).toContainText(formatCents(TOTAL_CENTS));
       await expect(section.getByText("Vendas e contas a receber batem ao centavo.")).toBeVisible();
       await expect(section.getByRole("alert")).toHaveCount(0);

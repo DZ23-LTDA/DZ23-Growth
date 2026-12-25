@@ -1,6 +1,7 @@
 import { Pencil, Plus, Send } from "lucide-react";
 import { useState } from "react";
 
+import { useEstablishmentZone } from "../establishment-zone";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { Button } from "@/components/ui/button";
 import { useAccess } from "@/features/access/useAccess";
@@ -102,6 +103,7 @@ function ManifestRow({ manifest, vehicles, drivers, onEdit }: RowProps) {
   const documentsReady = notes.isSuccess;
   const live: FiscalDocument | null = notes.data?.live ?? null;
   const last: FiscalDocument | null = notes.data?.last ?? null;
+  const noteZone = useEstablishmentZone(live);
   const canCreate = can("fiscal", "create");
   const canEdit = can("fiscal", "edit");
   const [dialog, setDialog] = useState<"emitir" | "encerrar" | "condutor" | "nfe" | null>(null);
@@ -148,7 +150,7 @@ function ManifestRow({ manifest, vehicles, drivers, onEdit }: RowProps) {
         </div>
       ) : null}
       {closure?.state === "encerrado" ? (
-        <p className="text-xs text-muted-foreground">Encerrado em {dateTimeBr(closure.closedAt)} · protocolo {closure.protocol}</p>
+        <p className="text-xs text-muted-foreground">Encerrado em {dateTimeBr(closure.closedAt, noteZone)} · protocolo {closure.protocol}</p>
       ) : null}
       {closure?.state === "encerramento_pendente" ? (
         <p role="status" className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">Encerramento pedido: aguardando a autoridade. O DZ23 consulta de novo sozinho; a tela atualiza.</p>

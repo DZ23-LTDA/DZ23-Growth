@@ -6,7 +6,7 @@
  * Recebíveis sem acesso vêm `null` com `restricted: true` e aparecem como "—" restrito, nunca como 0.
  */
 import { api } from "@/lib/api";
-import { hojeLocal } from "@/lib/date-br";
+import { hojeNoFuso } from "@/lib/date-br";
 import { ApiError } from "@/lib/http/ApiError";
 
 export const SALES_REPORT_GROUPS = ["dia", "mes", "vendedor", "cliente", "item"] as const;
@@ -114,9 +114,9 @@ export async function downloadSalesReportCsv(params: SalesReportParams): Promise
   });
 }
 
-/** Do dia 1 do mês corrente até hoje, no fuso de Brasília (o mesmo padrão do servidor). */
-export function monthToDate(now: Date = new Date()): { from: string; to: string } {
-  const to = hojeLocal(now);
+/** Do dia 1 do mês corrente até hoje, no fuso da EMPRESA (o mesmo dia que o servidor usa). O fuso é obrigatório: sem Brasília por padrão. */
+export function monthToDate(now: Date, timeZone: string): { from: string; to: string } {
+  const to = hojeNoFuso(timeZone, now);
   return { from: `${to.slice(0, 7)}-01`, to };
 }
 

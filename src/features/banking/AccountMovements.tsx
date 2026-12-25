@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useCompanyZone } from "@/contexts/company-zone";
 import { Field } from "@/components/ds/Field";
 import { ScreenState } from "@/components/ds/ScreenState";
 import { SidePanel } from "@/components/ds/SidePanel";
@@ -30,13 +31,14 @@ function kindLabel(kind: string): string | null {
 }
 
 function MovementLine({ line }: { line: LedgerLine }) {
+  const companyZone = useCompanyZone();
   const incoming = line.amountCents >= 0;
   const label = kindLabel(line.kind);
   return (
     <li className="flex items-start justify-between gap-3 border-b border-border py-3 last:border-b-0">
       <div className="min-w-0 space-y-0.5">
         <p className="break-words text-sm font-medium text-foreground">{line.description}</p>
-        <p className="break-words text-xs text-muted-foreground">{formatDateBR(line.on)}</p>
+        <p className="break-words text-xs text-muted-foreground">{formatDateBR(line.on, companyZone)}</p>
         {label ? <span className="inline-block rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground">{label}</span> : null}
       </div>
       <div className="shrink-0 text-right">
@@ -64,6 +66,7 @@ function Summary({ label, cents }: { label: string; cents: number }) {
  * Quem escolhe o período é a pessoa (até 400 dias; o servidor recusa mais que isso e a mensagem dele aparece).
  */
 export function AccountMovements({ open, onOpenChange, account }: AccountMovementsProps) {
+  const companyZone = useCompanyZone();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
@@ -83,7 +86,7 @@ export function AccountMovements({ open, onOpenChange, account }: AccountMovemen
   } else if (data) {
     body = (
       <div className="space-y-4">
-        <p className="text-sm text-muted-foreground">{`Período: ${formatDateBR(data.from)} a ${formatDateBR(data.to)}`}</p>
+        <p className="text-sm text-muted-foreground">{`Período: ${formatDateBR(data.from, companyZone)} a ${formatDateBR(data.to, companyZone)}`}</p>
         <dl className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-muted/30 p-3">
           <Summary label="Saldo inicial" cents={data.openingBalanceCents} />
           <Summary label="Movimento do período" cents={data.periodCents} />
