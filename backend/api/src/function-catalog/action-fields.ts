@@ -13,7 +13,7 @@ import { canonicalJson, isRecord, toContractSchema, variantsOf } from './json-sc
 import type { DatabaseTransaction } from '../database/index.js';
 import type { ActionField, ActionFields, FunctionCard } from './types.js';
 
-type FieldCard = Pick<FunctionCard, 'route' | 'fields' | 'records' | 'createsOnly' | 'alsoUpdates' | 'sendsOut' | 'writesOnce' | 'releaseAfterWrite' | 'input' | 'preview' | 'retry' | 'fromBefore' | 'amountCents'>;
+type FieldCard = Pick<FunctionCard, 'route' | 'fields' | 'records' | 'createsOnly' | 'alsoUpdates' | 'sendsOut' | 'writesOnce' | 'releaseAfterWrite' | 'version' | 'outcome' | 'input' | 'preview' | 'retry' | 'fromBefore' | 'amountCents'>;
 
 const MAX_DEPTH = 8;
 /** O resumo inteiro precisa caber na tela e ser lido: pedido maior do que isto se faz na tela do DZ23. */
@@ -113,6 +113,9 @@ function writeProblems(card: FieldCard): string[] {
   if (card.alsoUpdates !== undefined && card.alsoUpdates.length > 0 && card.records === undefined) problems.push('alsoUpdates fala de registros ligados aos de records, e a ficha não tem records.');
   if ((card.alsoUpdates?.length ?? 0) > 10) problems.push('alsoUpdates tem mais de dez ligações: não caberiam na prévia.');
   if (card.sendsOut !== undefined && card.sendsOut.trim() === '') problems.push('sendsOut está sem dizer com quem a rota fala e o quê.');
+  if (!Number.isInteger(card.version) || card.version! < 1) problems.push('a ficha não diz a versão (version): 1 quando nasce, e mais 1 quando muda o que ela diz da rota.');
+  const { outsideProof } = card.outcome ?? {};
+  if (outsideProof !== undefined && (outsideProof.trim() === '' || card.sendsOut === undefined || card.outcome?.judge === undefined)) problems.push('outsideProof só vale com sendsOut e com judge, e diz o que prova que quem está de fora não fez.');
   if ((card.writesOnce === true) === (card.releaseAfterWrite !== undefined && card.releaseAfterWrite.trim() !== '')) problems.push('a ficha não diz se a rota grava tudo de uma vez: writesOnce com prova em teste, ou releaseAfterWrite com o motivo.');
   else if (card.writesOnce === true && card.releaseAfterWrite !== undefined) problems.push('a ficha diz writesOnce e releaseAfterWrite: fique com um.');
   return problems;

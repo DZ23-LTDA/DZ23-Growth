@@ -17,7 +17,7 @@ import type { ActionField, FunctionCard } from '../../api/src/function-catalog/t
  */
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any -- a entrada já passou pelo esquema da rota
 const id = z.strictObject({ id: z.uuid() });
-const base = { keywords: [], foreignText: false, countItems: 'um', directory: false, since: 1 } as const;
+const base = { keywords: [], foreignText: false, countItems: 'um', directory: false, since: 1, version: 1 } as const;
 const body = { retry: { kind: 'chave', field: 'idempotencyKey' } } as const;
 /** A rota grava tudo numa transação só; a prova de cada uma está em `f7-fix-k4b.integration.test.ts`. */
 const umaVez = { writesOnce: true } as const;
@@ -92,7 +92,7 @@ export const EMITIR: FunctionCard = {
   amountCents: (_input, before: Json) => before.preview.preview.totals.documentCents,
   describe: (input: Json, before: Json) => ({ summary: `Emitir ${input.body.type} de ${reais(before.preview.preview.totals.documentCents)}.`, amountCents: before.preview.preview.totals.documentCents, effects: ['A nota vai para a SEFAZ.'], reversible: false, undoNote: 'Cancele dentro do prazo.' }),
   // A nota da venda pode ter sido emitida por outra pessoa: só vale a que a trilha diz que ESTE pedido gravou.
-  outcome: { route: 'GET /api/sales/:saleId/fiscal-documents', answered: (answer: Json) => notaVale(answer.document.status), judge: ({ documents }: Json, { touched }) => {
+  outcome: { route: 'GET /api/sales/:saleId/fiscal-documents', outsideProof: 'a nota só é recusada com a resposta da SEFAZ ou do emissor; a que ficou em dúvida tem estado próprio (situacao_incerta)', answered: (answer: Json) => notaVale(answer.document.status), judge: ({ documents }: Json, { touched }) => {
     const mine = documents.filter((document: Json) => touched.some(({ recordId }) => recordId === document.id));
     return mine.length === 1 ? notaVale(mine[0].status) : 'incerto';
   } },

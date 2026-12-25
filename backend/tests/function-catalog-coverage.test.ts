@@ -51,7 +51,7 @@ const actionCard: FunctionCard = {
   // F7-FIX-K4 e K4B: a ficha completa declara os campos, que só cria e que grava de uma vez; sem isso, cada caso abaixo teria um segundo problema.
   // Antes dizia `records: () => []`, a lista vazia que o serviço passou a recusar.
   fields: { note: { label: 'Observação', as: 'texto' }, total: { label: 'Total', as: 'centavos' } }, createsOnly: 'cria um registro SINTETICO', writesOnce: true,
-  retry: { kind: 'unica' }, directory: false, since: 1,
+  retry: { kind: 'unica' }, directory: false, since: 1, version: 1,
 };
 /** A mesma ação com outro corpo, e todos os campos dele declarados como o servidor pede: o caso continua com UM problema só, o que ele prova. */
 function withBody(body?: FunctionCard['input']['body']): FunctionCard {
@@ -219,6 +219,7 @@ describe('catálogo de funções: o que derruba', () => {
     ['F7-FIX-K4: prévia de registro sem dizer qual', { ...without(actionCard, 'createsOnly'), preview: { kind: 'registro' as const, route: 'GET /api/sintetico' } }, 'records'],
     ['F7-FIX-K4B: ação que não diz o que muda nem que só cria', without(actionCard, 'createsOnly'), 'createsOnly'],
     ['F7-FIX-K4B: ação que não diz se grava de uma vez', without(actionCard, 'writesOnce'), 'writesOnce'],
+    ['F7-FIX-K4E: ação que não diz a versão', without(actionCard, 'version'), 'version'],
   ])('%s', (_name, card, text) => {
     const problems = mini([readCard, card]);
     expect(problems).toHaveLength(1);

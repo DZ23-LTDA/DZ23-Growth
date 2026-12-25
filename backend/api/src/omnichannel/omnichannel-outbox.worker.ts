@@ -1,4 +1,6 @@
 import type { InboxScope } from '../inbox/index.js';
+import { withoutAuditOrigin } from '../audit-trail/audit-origin.js';
+import { outsideReadOnly } from '../database/read-only.js';
 import { OMNICHANNEL_OUTBOX_MAX_ATTEMPTS } from './omnichannel.repository.js';
 import type { ChannelOutboxLease, OmnichannelRepository } from './omnichannel.repository.js';
 
@@ -67,7 +69,15 @@ export class OmnichannelOutboxWorker {
     if (!(this.pauseInitialMs >= 1) || !(this.pauseMaxMs >= this.pauseInitialMs)) throw new Error('OUTBOX_CONFIG_PAUSE_INVALID');
   }
 
-  async runOnce(scope: InboxScope) {
+  /**
+   * F7-FIX-K4E: a fila é da empresa inteira. Quem a acorda (uma rota, uma ação de IA, o temporizador) não empresta a ela o somente leitura, a origem nem a
+   * trava dos registros: a mensagem de outro cliente não espera por essa ação nem responde por ela. O ponto é este, e não cada rota.
+   */
+  runOnce(scope: InboxScope) {
+    return outsideReadOnly(() => withoutAuditOrigin(() => this.round(scope)));
+  }
+
+  private async round(scope: InboxScope) {
     const now = this.options.now?.() ?? new Date();
     let claimed = 0;
     const pausedNow = this.pause !== undefined && now.getTime() < this.pause.until.getTime();

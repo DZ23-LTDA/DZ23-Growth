@@ -14,10 +14,10 @@ import { Pool } from 'pg';
 
 import { currentAuditOrigin, currentRecordGuard } from '../../audit-trail/audit-origin.js';
 import { READ_ONLY_VIOLATION, isDatabaseReadOnly, readOnlyMode, reportBlockedWrite, writableTables } from '../read-only.js';
-import { LOCK_TIMEOUT_MS, RecordGuardError, TooManyLinkedError, codeOf, isLockFailure } from '../record-guard.js';
+import { LOCK_TIMEOUT_MS, RecordGuardError, TooManyLinkedError, codeOf, isLockFailure, isUndone } from '../record-guard.js';
 
 import type { PoolClient } from 'pg';
-import type { RecordGuard, TableWrites } from '../record-guard.js';
+import type { CommitAnswer, RecordGuard, TableWrites } from '../record-guard.js';
 
 type Query = (...args: unknown[]) => Promise<unknown>;
 type ConnectCallback = (error: Error | undefined, client: PoolClient | undefined, done: (release?: unknown) => void) => void;
@@ -41,8 +41,14 @@ function writesBetween(base: ReadonlyMap<string, string>, now: ReadonlyMap<strin
 
 const BEGIN = /^\s*(?:begin|start\s+transaction)\b/iu;
 const END = /^\s*(?:commit|rollback|end)\s*;?\s*$/iu;
-const SAVEPOINT = /^\s*savepoint\s+("[^"]+"|\w+)\s*;?\s*$/iu;
-const ROLLBACK_TO = /^\s*rollback\s+(?:(?:work|transaction)\s+)?to\s+(?:savepoint\s+)?("[^"]+"|\w+)\s*;?\s*$/iu;
+/** `savepoint x`, `release x` e `rollback to x`: o verbo e, quando dá para ler, o nome. */
+const POINT = /^\s*(savepoint|release|rollback(?:\s+(?:work|transaction))?\s+to)\b(?:\s+savepoint\b)?(?:\s+("(?:[^"]|"")+"|[a-z_]\w*)\s*;?\s*$)?/iu;
+/** `x`, `X` e `"x"` são o mesmo ponto no Postgres; `"X"` é outro. O driver e o projeto só usam nomes simples em minúsculas. */
+const pointIn = (text: string): { verb: 'savepoint' | 'release' | 'rollback'; name: string | undefined } | undefined => {
+  const [, verb, name] = POINT.exec(text) ?? [];
+  if (verb === undefined) return undefined;
+  return { verb: verb.toLowerCase().split(/\s/u)[0] as 'savepoint' | 'release' | 'rollback', name: name?.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name?.toLowerCase() };
+};
 
 /**
  * A trava de linha no fim de uma leitura (`… for update of x`). Numa transação que não grava ela não protege nada, e o Postgres a recusa: a consulta
@@ -139,31 +145,40 @@ function scopedClient(client: PoolClient): PoolClient {
         return answer;
       }
       if (!commit) return await send(...args);
-      let accepted: (() => void) | undefined;
+      let settled: ((answer: CommitAnswer) => void) | undefined;
       try {
         // Gatilho adiado grava aqui, à vista da conta, e não depois dela.
         await send('SET CONSTRAINTS ALL IMMEDIATE');
         const writes = writesBetween(base, await written());
         if (writes.size > 0) {
           await guard.settle(send, writes, locked);
-          accepted = guard.commit(writes);
+          settled = guard.commit(writes);
         }
       } catch (error) {
         // Transação que já tinha falhado: o Postgres desfaz no `commit`. Qualquer outro erro não pode virar um `commit` que não gravou.
         if (codeOf(error) !== '25P02') { await send('rollback').catch(() => undefined); throw error; }
       }
-      const answer = await send(...args);
-      accepted?.();
-      return answer;
+      try {
+        const answer = await send(...args);
+        settled?.('aceito');
+        return answer;
+      } catch (error) {
+        settled?.(isUndone(error) ? 'desfeito' : 'sem resposta');
+        throw error;
+      }
     } finally {
+      guard.undone();
       guard.leave(owner);
     }
   };
 
-  /** Pedaço desfeito (`rollback to`) não gravou nada, e o banco continua contando: sai da conta, senão uma linha criada ali esconderia outra alterada fora. */
-  const forget = async (current: NonNullable<typeof guarding>, name: string): Promise<void> => {
-    const at = current.points.map((point) => point.name).lastIndexOf(name);
-    if (at === -1) return;
+  /**
+   * Pedaço desfeito (`rollback to`) não gravou nada, e o banco continua contando: sai da conta, senão uma linha criada ali esconderia outra alterada fora.
+   * Ponto que o banco conhece e aqui não se achou: a conta não vale mais, e a transação não pode ser gravada.
+   */
+  const forget = async (current: NonNullable<typeof guarding>, name: string | undefined): Promise<void> => {
+    const at = current.points.map((point) => point.name as string | undefined).lastIndexOf(name);
+    if (at === -1) { current.denied = new Error('SAVEPOINT_UNKNOWN: a transação voltou a um ponto que o servidor não acompanhou'); return; }
     const undone = between(current.points[at]!.counts, await written());
     current.points.length = at + 1;
     for (const counts of [current.base, ...current.points.map((point) => point.counts)]) add(counts, undone);
@@ -191,8 +206,8 @@ function scopedClient(client: PoolClient): PoolClient {
     if (!current) return guarded(() => send(...args), text);
     if (current.denied !== undefined) throw current.denied;
     if (current.guard.refused !== undefined) throw new RecordGuardError(current.guard.refused);
-    const point = SAVEPOINT.exec(text)?.[1];
-    if (point !== undefined) current.points.push({ name: point, counts: await written() });
+    const point = pointIn(text);
+    if (point?.verb === 'savepoint' && point.name !== undefined) current.points.push({ name: point.name, counts: await written() });
     let answer: unknown;
     try {
       answer = await guarded(() => send(...args), text);
@@ -200,8 +215,9 @@ function scopedClient(client: PoolClient): PoolClient {
       if (isLockFailure(error)) current.guard.blocked = true;
       throw error;
     }
-    const undone = ROLLBACK_TO.exec(text)?.[1];
-    if (undone !== undefined) await forget(current, undone);
+    if (point?.verb === 'rollback') await forget(current, point.name);
+    // Solto, o ponto deixa de existir, com os abertos depois dele: o nome volta a ser o de fora.
+    if (point?.verb === 'release') current.points.length = Math.max(0, current.points.map(({ name }) => name as string | undefined).lastIndexOf(point.name));
     return answer;
   };
 

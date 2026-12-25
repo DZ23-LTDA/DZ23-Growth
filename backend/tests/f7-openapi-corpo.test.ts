@@ -31,6 +31,7 @@ describe('PONTOS-W2: corpo declarado na documentação da API', () => {
     const file = artifact.paths['/api/public/function-files']!.get as { responses?: Record<string, { content?: object }> };
     expect(Object.keys(file.responses!['200']!.content!)).toEqual(['application/octet-stream']);
     expect(bodyOf('post /api/connection-operations/{id}/confirm')?.required?.sort()).toEqual(['previewHash', 'resumo', 'valorCents']);
+    expect(bodyOf('post /api/connection-operations/{id}/resolve')?.required?.sort()).toEqual(['aconteceu', 'motivo']);
     const limited = Object.values(artifact.paths).flatMap((item) => Object.values(item)).flatMap((operation) => (operation as { responses?: Record<string, { headers?: object }> }).responses?.['429'] ?? []);
     expect(limited.length).toBeGreaterThan(20);
     expect(limited.filter(({ headers }) => !headers || !('Retry-After' in headers))).toEqual([]);

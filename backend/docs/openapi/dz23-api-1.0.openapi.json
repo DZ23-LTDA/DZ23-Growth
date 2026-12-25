@@ -2783,7 +2783,7 @@
         "tags": [
           "Conexões de IA"
         ],
-        "description": "O que vai acontecer, o valor e por que precisa do toque. Só a pessoa que pediu, na mesma empresa. Outro caso → 404.",
+        "description": "O que vai acontecer, o valor e por que precisa do toque. Só a pessoa que pediu, na mesma empresa; o pedido sem resultado, também quem o perfil deixa fazer a mesma ação. Outro caso → 404.",
         "security": [
           {
             "bearerAuth": []
@@ -2851,6 +2851,70 @@
                   "resumo",
                   "valorCents",
                   "previewHash"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/connection-operations/{id}/resolve": {
+      "post": {
+        "summary": "Diz o que houve com um pedido sem resultado",
+        "tags": [
+          "Conexões de IA"
+        ],
+        "description": "Corpo { aconteceu, motivo }. Para depois de conferir por fora (no banco, com o cliente, na SEFAZ). Nada é executado, e o limite que o pedido gastou não volta. Fica registrado quem disse e por quê. Pedido que já tem resultado → 409.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "aconteceu": {
+                    "type": "boolean"
+                  },
+                  "motivo": {
+                    "type": "string",
+                    "minLength": 5,
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "aconteceu",
+                  "motivo"
                 ],
                 "additionalProperties": false
               }

@@ -16,7 +16,7 @@ import { readOperationState } from '../connection-permissions/usage.js';
 import { guardedStatus } from '../database/record-guard.js';
 import { ConnectionOperationRepository } from './connection-operation.repository.js';
 import { DispatchError, actionCall, createFunctionDispatcher, databaseUsage, fit, verdictOf } from './dispatcher.js';
-import { answerSource, rowsIn } from './external-text-guard.js';
+import { answerSource, quoted, rowsIn } from './external-text-guard.js';
 import { isRecord } from './json-schema.js';
 import { OperationError, changesBetween, emptyOutput, messageIn, viewOf } from './outcome.service.js';
 import { OperationDrafts, PrepareService, connectionOf, touchMessage } from './prepare.service.js';
@@ -44,7 +44,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const POLL_MS = 200;
 type Finished = { to: 'completed' | 'failed' | 'uncertain'; output: OperationOutput; errorCode?: string | undefined };
 
-/** As quatro portas do plano (preparar, confirmar, andamento e cancelar) e as duas da tela. */
+/** As quatro portas do plano (preparar, confirmar, andamento e cancelar) e as três da tela. */
 export class ConnectionOperations {
   private readonly repository: ConnectionOperationRepository;
   private readonly drafts: OperationDrafts;
@@ -103,15 +103,49 @@ export class ConnectionOperations {
 
   /* -------------------------------------------------------------- a pessoa na tela do DZ23 */
 
-  /** Só a pessoa que pediu, na mesma empresa. Para todas as outras o pedido não existe. */
+  /** A pessoa que pediu, na mesma empresa. O pedido sem resultado, também quem alcança a ação: alguém precisa resolver. Para todas as outras ele não existe. */
   async show(person: OperationPerson, id: string): Promise<OperationView & { conexao: string }> {
-    const operation = await this.find(person, id, (found) => found.requestedBy === person.userId);
+    const { operation, card, actor, visible } = await this.reachable(person, id);
+    const current = card ? await this.reconcile(operation, card, actor, this.event(person.userId, person.requestId)) : operation;
+    const view = { ...this.view(current, !visible), conexao: await this.nameOf(person, operation.connectionId) };
+    if (card && visible && view.situacao === 'precisa_toque' && current.touchReason === 'pedido_igual') {
+      const same = await this.repository.lastSame(current, this.drafts.queryOf(card, current.input as Record<string, unknown>), current.id);
+      if (same?.state === 'incerto') view.pedidoEmDuvida = same.id;
+    }
+    return view;
+  }
+
+  /**
+   * F7-FIX-K4E: uma pessoa conferiu por fora e diz o que houve com o pedido sem resultado. A prova que o servidor ainda conseguir vale mais do que ela; nada
+   * é executado, e o limite que o pedido gastou não volta. Fica na trilha quem disse, e o motivo no próprio pedido. A conexão não tem esta porta.
+   */
+  async resolve(person: OperationPerson, id: string, { aconteceu, motivo }: { aconteceu: boolean; motivo: string }): Promise<OperationView> {
+    const { operation, card, actor, visible } = await this.reachable(person, id);
+    if (!card || !visible) throw new OperationError('OPERATION_ACCESS_DENIED');
+    const event = this.event(person.userId, person.requestId);
+    const current = await this.reconcile(operation, card, actor, event);
+    if (!isDoubtful(current)) {
+      if (isDoubtful(operation)) return this.view(current);
+      throw new OperationError('OPERATION_NOT_IN_DOUBT');
+    }
+    const message = `Uma pessoa conferiu e disse que ${aconteceu ? 'aconteceu' : 'não aconteceu'}. Motivo: ${quoted(motivo, 500)}.`;
+    const said = event(aconteceu ? 'resolve_done' : 'resolve_not_done', 'success', aconteceu ? undefined : 'OPERATION_UNFINISHED');
+    if (!await this.repository.finish(current, current.status as 'running' | 'uncertain', aconteceu ? 'completed' : 'failed', { ...(current.output ?? emptyOutput(null)), message }, said)) throw new OperationError('OPERATION_NOT_IN_DOUBT');
+    return this.view(await this.again(current));
+  }
+
+  private async reachable(person: OperationPerson, id: string): Promise<{ operation: ConnectionOperation; card: FunctionCard | undefined; actor: OperationActor; visible: boolean }> {
+    const operation = await this.find(person, id, (found) => found.requestedBy === person.userId || isDoubtful(found));
     const card = this.options.cardOf(operation.functionKey);
     const actor = this.drafts.bySession(person, operation.connectionId);
+    const mine = operation.requestedBy === person.userId;
     // Função que saiu do catálogo: não há por onde conferir o acesso.
-    const visible = card !== undefined && await this.drafts.seesContent(actor, card, operation);
-    const current = card ? await this.reconcile(operation, card, actor, this.event(person.userId, person.requestId)) : operation;
-    return { ...this.view(current, !visible), conexao: await this.nameOf(person, operation.connectionId) };
+    const visible = card !== undefined && await this.drafts.seesContent(actor, card, operation).catch((error: unknown) => {
+      if (mine || !(error instanceof OperationError)) throw error;
+      return false;
+    });
+    if (!mine && !visible) throw new OperationError('OPERATION_NOT_FOUND');
+    return { operation, card, actor, visible };
   }
 
   /** O toque. A rota roda com a sessão da pessoa, e não gasta o limite da conexão. */
@@ -313,8 +347,8 @@ export class ConnectionOperations {
         // O registro mostra que alguém fez. Sem a marca desta operação na trilha, pode ter sido outra pessoa.
         if (verdict === 'aconteceu' && touched.length === 0) verdict = 'incerto';
         if (verdict === 'nao_aconteceu' && !operation.abandoned) verdict = 'incerto';
-        // O nosso registro não mudou, mas a ação fala com alguém de fora: ele pode ter recebido o pedido (F7-FIX-K4C, A1).
-        if (verdict === 'nao_aconteceu' && card.sendsOut !== undefined && touched.length === 0) verdict = 'incerto';
+        // O nosso registro diz que não, mas a ação fala com alguém de fora, e ele pode ter recebido o pedido. Só vale se a consulta lê a resposta dele.
+        if (verdict === 'nao_aconteceu' && card.sendsOut !== undefined && card.outcome.outsideProof === undefined) verdict = 'incerto';
       } catch (error) {
         this.app.log.warn({ event: 'connection_operation_outcome_unavailable', operationId: operation.id, functionKey: card.key, err: error }, 'a consulta do resultado não respondeu; o pedido continua incerto');
       }
@@ -326,6 +360,9 @@ export class ConnectionOperations {
     return this.again(operation);
   }
 }
+
+/** Sem resultado, e ninguém mais rodando. */
+const isDoubtful = ({ status, abandoned, purged }: ConnectionOperation): boolean => !purged && (status === 'uncertain' || (status === 'running' && abandoned));
 
 const stateOf = (verdict: OutcomeVerdict) => (verdict === 'aconteceu' ? 'completed' : verdict === 'nao_aconteceu' ? 'failed' : 'uncertain');
 

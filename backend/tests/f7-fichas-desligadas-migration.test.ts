@@ -31,3 +31,27 @@ describe('F7-FIX-K4C: migração das fichas desligadas', () => {
     expect(down.indexOf('DOWN_COM_DADOS')).toBeLessThan(down.indexOf('DROP FUNCTION'));
   });
 });
+
+describe('F7-FIX-K4E: religar vale só para a versão conferida (migração 20270101001240)', () => {
+  const next = read('20270101001240_f7_religar_por_versao.sql');
+  const back = read('down/20270101001240_f7_religar_por_versao.sql');
+  const reopenOf = (sql: string) => sql.slice(sql.indexOf('CREATE FUNCTION dz23_private.function_card_reopen'), sql.indexOf('dz23_omnichannel_worker;', sql.indexOf('CREATE FUNCTION dz23_private.function_card_reopen')));
+
+  it('confere o papel, limita a espera, e pede a marca, quem religou e o motivo, com uma mensagem para cada falta', () => {
+    for (const sql of [next, back]) {
+      expect(sql).toContain("SET LOCAL lock_timeout = '5s';");
+      expect(sql).toContain('DZ23_F7_RELIGAR_POR_VERSAO_MIGRATION_ROLE:%');
+      expect(sql.trimEnd().endsWith('SET LOCAL search_path TO DEFAULT;')).toBe(true);
+    }
+    for (const missing of ['KEY', 'VERSION', 'WHO', 'WHY']) expect(next).toMatch(new RegExp(`FUNCTION_CARD_REOPEN_${missing}_MISSING' USING ERRCODE = '23514', DETAIL = 'Diga `, 'u'));
+    expect(next).toContain('WHERE function_key = p_function_key AND card_fingerprint = p_card_fingerprint AND resolved_at IS NULL;');
+  });
+
+  it('a aplicação só pergunta, não religa; a volta devolve a função antiga igual e só roda em transação', () => {
+    expect(next.match(/^GRANT .+;$/gmu)).toEqual(['GRANT EXECUTE ON FUNCTION dz23_private.function_card_other_version_off(text, text) TO dz23_app;']);
+    expect(next).toContain('REVOKE ALL ON FUNCTION dz23_private.function_card_reopen(text, text, text, text) FROM dz23_app,');
+    expect(back).toContain('DZ23_F7_RELIGAR_POR_VERSAO_DOWN_NOT_IN_TRANSACTION');
+    expect(reopenOf(back)).toBe(reopenOf(up));
+    expect(`${next}${back}`).not.toMatch(/ALTER TABLE|DROP TABLE|DELETE FROM/u);
+  });
+});

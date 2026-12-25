@@ -10,6 +10,12 @@ import { currentRecordGuard } from '../audit-trail/audit-origin.js';
 /** Antes de chamar alguém de fora. Lança quando a ação não pode falar com ele. */
 export const markLeaving = (port: string): void => { currentRecordGuard()?.leaving(port); };
 
+/**
+ * Antes de pôr numa fila algo que outro trabalho do servidor vai mandar para fora (a mensagem do atendimento): a decisão de enviar é da ação, e a fila
+ * roda fora dela. Lança quando a ação não pode. Chame na mesma transação que grava na fila.
+ */
+export const markQueued = (port: string): void => { currentRecordGuard()?.queueing(port); };
+
 /** A mesma porta, com cada método marcado. `local`: os que só respondem, sem falar com ninguém. */
 export function leavingPort<Port extends object>(name: string, port: Port, local: readonly (keyof Port & string)[] = []): Port {
   return new Proxy(Object.create(port) as Port, {

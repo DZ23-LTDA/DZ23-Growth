@@ -6,6 +6,7 @@ import { inboxAuditEvents, inboxBusinessHours, inboxConversations, inboxHolidays
 import { InboxError } from '../inbox/inbox.types.js';
 import { firstResponseDue } from '../inbox/links/conversation-list.repository.js';
 import { PostgresLinksStore, replaceChannelIdentity, resolveChannelContact } from '../inbox/links/links.repository.js';
+import { markQueued } from '../security/leaving-port.js';
 import { planReopen } from './conversation-reopen.js';
 import { nextDeliveryStatus } from './delivery-status.js';
 import { assertAllowed, messagingOutboundPolicy, parameterNames, renderTemplate } from './outbound-policy.js';
@@ -172,6 +173,7 @@ export class DrizzleOmnichannelRepository implements OmnichannelRepository, Outb
     }));
     const category = input.message.category === 'marketing' ? 'marketing' as const : content?.category ?? input.message.category;
     const message = { ...input.message, ...(category ? { category } : {}), ...(template && content ? { body: renderTemplate(content, template.params) } : {}) };
+    markQueued('mensagem');
     // F0-D8d: o índice único uq_inbox_messages_resend_of garante um reenvio por original.
     const rows = await tx.insert(inboxMessages).values({ ...message, deliveryStatus: 'queued' }).onConflictDoNothing().returning();
     if (!rows[0]) {

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { InMemoryInboxRepository } from '../inbox/in-memory-inbox.repository.js';
 import { InboxError } from '../inbox/inbox.types.js';
 import { attendsQueue } from '../inbox/inbox-people.js';
+import { markQueued } from '../security/leaving-port.js';
 import { planReopen } from './conversation-reopen.js';
 import { nextDeliveryStatus } from './delivery-status.js';
 import { assertTemplateParams, decideSend } from '../messaging-policy/index.js';
@@ -132,6 +133,7 @@ export class InMemoryOmnichannelRepository implements OmnichannelRepository, Out
     assertAllowed(this.decide(input.message, contact));
     const category = input.message.category === 'marketing' ? 'marketing' as const : content?.category ?? input.message.category;
     const message = { ...input.message, ...(category ? { category } : {}), ...(template && content ? { body: renderTemplate(content, template.params) } : {}), deliveryStatus: 'queued' as const };
+    markQueued('mensagem');
     this.inbox?.messages.push(structuredClone(message));
     this.inbox?.audit.push(structuredClone({ ...input.audit, metadata: { ...input.audit.metadata, channel: conversation.channel, outboxId: input.outboxId, deliveryStatus: 'queued' } }));
     this.messages.push({

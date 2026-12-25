@@ -21,6 +21,7 @@ import { cancelSalesDocumentBodySchema } from '../api/src/routes/sales/sales.sch
 import { validEnv } from './helpers/env.js';
 import { createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { companyRows, seedPeopleAndPlan } from './helpers/f7-api-v1-real.js';
+import { clienteEscreveuNoBanco } from './helpers/cliente-escreveu.js';
 import { wipeTenant } from './helpers/f7-consultas-dados.js';
 import { AVISAR, BAIXAR, CADASTRAR, COM_CHAVE, CONVERTER, FICHAS, GRUPOS, segurarResposta } from './helpers/f7-fichas-acao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
@@ -53,6 +54,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   let A: EstoqueScope;
   let B: EstoqueScope;
   let ana = '';
+  let beto = '';
   let session = '';
   let main: Connection;
   let customer = '';
@@ -118,20 +120,20 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const start = starting(service).start.bind(starting(service));
     return vi.spyOn(starting(service), 'start').mockImplementationOnce(async (...args) => { const won = await start(...args); await work(); return won; });
   };
-  const openSession = async (): Promise<string> => {
-    const { id } = await app.sessions.createSession({ userId: ana, tenantId: A.tenantId, companyIds: [A.companyId], allowedBusinessUnitIds: [], role: 'tenant_owner', metadata: {}, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+  const openSession = async (user = ana): Promise<string> => {
+    const { id } = await app.sessions.createSession({ userId: user, tenantId: A.tenantId, companyIds: [A.companyId], allowedBusinessUnitIds: [], role: 'tenant_owner', metadata: {}, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
     return new SignJWT({ tenantId: A.tenantId, role: 'tenant_owner', allowedRoles: ['tenant_owner'], allowedCompanyIds: [A], sessionId: id })
-      .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject(ana).setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
+      .setProtectedHeader({ alg: 'HS256' }).setIssuer('dz23-auth-test').setAudience('dz23-api-test').setSubject(user).setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode('placeholder-jwt-secret-at-least-32-chars'));
   };
-  const asRole = async <T>(role: string, profile: string | null, work: () => Promise<T>): Promise<T> => {
-    await rows('UPDATE public.company_memberships SET role = $3, access_profile_id = $4::uuid WHERE user_id::text = $1 AND company_id = $2', ana, A.companyId, role, profile);
-    try { return await work(); } finally { await rows("UPDATE public.company_memberships SET role = 'company_owner', access_profile_id = NULL WHERE user_id::text = $1 AND company_id = $2", ana, A.companyId); }
+  const asRole = async <T>(role: string, profile: string | null, work: () => Promise<T>, [user, usual] = [ana, 'company_owner']): Promise<T> => {
+    await rows('UPDATE public.company_memberships SET role = $3, access_profile_id = $4::uuid WHERE user_id::text = $1 AND company_id = $2', user, A.companyId, role, profile);
+    try { return await work(); } finally { await rows('UPDATE public.company_memberships SET role = $3, access_profile_id = NULL WHERE user_id::text = $1 AND company_id = $2', user, A.companyId, usual); }
   };
 
   beforeAll(async () => {
     await admin.connect();
     [A, B] = (await createTenantWithCompanies(admin, 'f7-fixk4b', 2)).scopes as [EstoqueScope, EstoqueScope];
-    ({ ana } = await seedPeopleAndPlan(admin, A, B));
+    ({ ana, beto } = await seedPeopleAndPlan(admin, A, B));
     const config = ConfigService.fromEnv(validEnv({ NODE_ENV: 'development', DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL!, DATABASE_POOL_MAX: '12', DATABASE_CONNECTION_TIMEOUT: '60000', DATABASE_STATEMENT_TIMEOUT: '30000', RATE_LIMIT_MAX: '100000' }));
     database = new DatabaseService(config);
     // As dependências de `buildApp` são por posição: o e-mail da proposta é a 38a, e o provedor das cobranças, a 43a.
@@ -465,7 +467,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
 
   /** Uma ação que só termina na tela, sobre qualquer rota real. */
   const onlyOnScreen = (route: string, more: object): FunctionCard => ({
-    key: `financeiro.prova_${randomUUID().slice(0, 8).replace(/^\d/u, 'x')}`, title: 'Prova', description: 'Prova.', route, keywords: [], foreignText: false, directory: false, since: 1, groups: ['financeiro'], area: 'financeiro',
+    key: `financeiro.prova_${randomUUID().slice(0, 8).replace(/^\d/u, 'x')}`, title: 'Prova', description: 'Prova.', route, keywords: [], foreignText: false, directory: false, since: 1, version: 1, groups: ['financeiro'], area: 'financeiro',
     risk: 'tela', exception: 'dinheiro', retry: { kind: 'unica' }, writesOnce: true, preview: { kind: 'entrada' }, amountCents: 'sem_valor', countItems: () => 1, resultItems: () => 1, maxItems: 1,
     describe: () => ({ summary: 'Prova.', effects: ['Prova.'], reversible: true }), ...more,
   }) as unknown as FunctionCard;
@@ -602,7 +604,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     server.close();
     expect([guard.out, problems]).toEqual(['rede', ['terceiro:rede']]);
     expect(guardedStatus(guard, 409)?.status).toBe(500);
-    expect(guardedStatus(guard, 200)).toBeUndefined();
+    // F7-FIX-K4E (B5): sem o aviso da ficha, ninguém sabe o que saiu. A resposta boa da rota também não vale como "feito".
+    expect(guardedStatus(guard, 200)).toMatchObject({ status: 500, body: { error: { code: 'OPERATION_OUTSIDE_UNKNOWN' } } });
   });
 
   /* ------------------------------------------------------------------------------------------------ A2 e A7 */
@@ -734,20 +737,21 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     expect(await prepare(CADASTRAR, person(name, { phone: '(11) 98888-7777' }))).toMatchObject({ situacao: 'precisa_toque' });
   });
 
+  /** O tempo passou: só o relógio das linhas anda para trás. */
+  const age = async ({ pedido }: { pedido: string }, days: number) => {
+    await admin.query('ALTER TABLE public.agent_tool_operations DISABLE TRIGGER USER');
+    try {
+      await rows('UPDATE public.agent_tool_operations SET created_at = created_at - make_interval(days => $2), expires_at = expires_at - make_interval(days => $2), started_at = started_at - make_interval(days => $2), completed_at = completed_at - make_interval(days => $2) WHERE id::text = $1', pedido, days);
+    } finally { await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER'); }
+  };
+
   it('A5: o pedido incerto não trava a função para sempre: depois de 7 dias só avisa', async () => {
     const name = `Antigo ${randomUUID().slice(0, 8)} SINTETICO`;
     const old = await uncertain(CADASTRAR, person(name));
     const again = () => prepare(CADASTRAR, person(name));
-    /** O tempo passou: só o relógio das linhas anda para trás. */
-    const age = async (days: number) => {
-      await admin.query('ALTER TABLE public.agent_tool_operations DISABLE TRIGGER USER');
-      try {
-        await rows('UPDATE public.agent_tool_operations SET created_at = created_at - make_interval(days => $2), expires_at = expires_at - make_interval(days => $2), started_at = started_at - make_interval(days => $2), completed_at = completed_at - make_interval(days => $2) WHERE id::text = $1', old.pedido, days);
-      } finally { await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER'); }
-    };
-    await age(6);
+    await age(old, 6);
     expect(await again()).toMatchObject({ situacao: 'precisa_toque' });
-    await age(2);
+    await age(old, 2);
     const free = await again();
     expect(free).toMatchObject({ situacao: 'aguardando' });
     expect(free.resumo).toMatch(/^Atenção: um pedido igual .*não se sabe se aconteceu/u);
@@ -774,8 +778,9 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     await confirm(await prepare(silent, (await proposal()).input, one), one);
     const { input } = await proposal();
     expect(await settled(prepare(silent, input, two))).toMatchObject(off);
-    // Ficha corrigida é outra ficha: volta sozinha.
-    expect(await prepare(ENVIAR, input, using(ENVIAR))).toMatchObject({ situacao: 'aguardando' });
+    // Ficha corrigida, com a versão nova, volta.
+    const fixed = { ...ENVIAR, version: 2 };
+    expect(await prepare(fixed, input, using(fixed))).toMatchObject({ situacao: 'aguardando' });
 
     const [{ card_fingerprint: mark }] = await rows('SELECT card_fingerprint FROM public.function_card_incidents WHERE tenant_id = $1', A.tenantId);
     const stateFor = (tenantId: string, companyId: string) => database.withTenantScope({ tenantId, companyId }, (tx) => tx.execute(sqlTag`SELECT dz23_private.function_card_state(${silent.key}, ${mark}) AS state`)).then((found) => (found as unknown as { rows: Json[] }).rows[0].state);
@@ -788,14 +793,23 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       expect(await stateFor('outro-SINTETICO', 'empresa-SINTETICA')).toBe('todas');
       // A aplicação não vê o caso dos outros, não religa e não apaga.
       expect(await database.withTenantScope(A, (tx) => tx.execute(sqlTag`SELECT count(*)::int AS n FROM public.function_card_incidents`)).then((found) => (found as unknown as { rows: Json[] }).rows[0].n)).toBe(1);
-      for (const forbidden of [sqlTag`UPDATE public.function_card_incidents SET resolved_at = now()`, sqlTag`DELETE FROM public.function_card_incidents`, sqlTag`SELECT dz23_private.function_card_reopen(${silent.key}, 'x', 'y')`]) {
+      for (const forbidden of [sqlTag`UPDATE public.function_card_incidents SET resolved_at = now()`, sqlTag`DELETE FROM public.function_card_incidents`, sqlTag`SELECT dz23_private.function_card_reopen(${silent.key}, ${mark}, 'x', 'y')`]) {
         await expect(database.withTenantScope(A, (tx) => tx.execute(forbidden))).rejects.toMatchObject({ cause: { code: '42501' } });
       }
-      await expect(admin.query('SELECT dz23_private.function_card_reopen($1, $2, $3)', [silent.key, 'Suporte SINTETICO', ' '])).rejects.toMatchObject({ code: '23514' });
-      expect((await admin.query('SELECT dz23_private.function_card_reopen($1, $2, $3) AS n', [silent.key, 'Suporte SINTETICO', 'rota corrigida'])).rows[0].n).toBe(3);
+      // F7-FIX-K4E: religar vale só para a versão conferida, e diz o que faltou.
+      const next = 'c'.repeat(64);
+      await admin.query(incident, [B.tenantId, B.companyId, silent.key, next, 'terceiro', 'e-mail']);
+      const reopen = (...values: (string | null)[]) => admin.query('SELECT dz23_private.function_card_reopen($1, $2, $3, $4) AS n', [silent.key, ...values]);
+      for (const [message, detail, ...values] of [
+        ['FUNCTION_CARD_REOPEN_VERSION_MISSING', 'marca da versão', null, 'Suporte SINTETICO', 'rota corrigida'], ['FUNCTION_CARD_REOPEN_VERSION_MISSING', 'marca da versão', 'todas', 'Suporte SINTETICO', 'rota corrigida'],
+        ['FUNCTION_CARD_REOPEN_WHO_MISSING', 'quem religou', mark, ' ', 'rota corrigida'], ['FUNCTION_CARD_REOPEN_WHO_MISSING', 'quem religou', mark, null, 'rota corrigida'],
+        ['FUNCTION_CARD_REOPEN_WHY_MISSING', 'por que religou', mark, 'Suporte SINTETICO', ' '], ['FUNCTION_CARD_REOPEN_WHY_MISSING', 'por que religou', mark, 'Suporte SINTETICO', null],
+      ] as const) await expect(reopen(...values)).rejects.toMatchObject({ code: '23514', message, detail: expect.stringContaining(detail) });
+      expect((await reopen(mark, 'Suporte SINTETICO', 'rota corrigida')).rows[0].n).toBe(3);
+      expect((await admin.query('SELECT count(*)::int AS n FROM public.function_card_incidents WHERE card_fingerprint = $1 AND resolved_at IS NULL', [next])).rows[0].n).toBe(1);
       expect(await prepare(silent, input, two)).toMatchObject({ situacao: 'aguardando' });
     } finally {
-      await admin.query("DELETE FROM public.function_card_incidents WHERE tenant_id = 'cliente-SINTETICO'");
+      await admin.query('DELETE FROM public.function_card_incidents WHERE function_key = $1', [silent.key]);
     }
   });
 
@@ -821,5 +835,220 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   it('auditoria 1: a rota que engole a espera por outra pessoa e responde 200 não vira "feito"', () => {
     const waited = (wrote: boolean) => Object.assign(new RecordGuard(A, []), { blocked: true, writes: wrote ? 1 : 0 });
     expect([guardedStatus(waited(false), 200)?.status, guardedStatus(waited(true), 200)?.status, guardedStatus(waited(false), 422)]).toEqual([409, 500, undefined]);
+  });
+
+  /* ================================================================================================ F7-FIX-K4E */
+
+  /* ------------------------------------------------------------------------------------------------ B1 */
+
+  const CANCELAR_PARCELA = (more: object = {}) => onlyOnScreen('POST /api/finance/installments/cancel', {
+    input: { body: cancelInstallmentsBody }, fields: { 'installmentIds[]': { label: 'Parcela', as: 'registro' }, ...reason }, records: (input: Json) => input.body.installmentIds.map((id: string) => ({ table: 'fin_installments', id })), ...more,
+  });
+  const statusOf = async (id: string) => (await rows('SELECT i.status AS parcela, d.status AS titulo FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE i.id::text = $1', id))[0];
+
+  it('B1: cancelar a última parcela também cancela o título: sem a ficha dizer, nada fica gravado; dizendo, a prévia mostra', async () => {
+    const id = await installment(10_000);
+    const before = await statusOf(id);
+    const silent = CANCELAR_PARCELA();
+    const input = { body: { installmentIds: [id], reason: 'SINTETICO' } };
+    const refused = await doOnScreen(silent, input);
+    expect(await statusOf(id), JSON.stringify(refused)).toEqual(before);
+    expect(refused).toMatchObject({ situacao: 'falhou' });
+    expect(await incidents(silent)).toMatchObject([{ problem: 'registros', detail: expect.stringContaining('fin_documents') }]);
+    const told = CANCELAR_PARCELA({ alsoUpdates: [{ table: 'fin_documents', of: 'fin_installments', from: 'document_id', why: 'o título, quando era a última parcela em aberto' }] });
+    const done = await doOnScreen(told, input);
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'concluida' });
+    expect(done.efeitos).toContain('Também muda: o título, quando era a última parcela em aberto');
+    expect(await statusOf(id)).toEqual({ parcela: 'cancelada', titulo: 'cancelado' });
+  });
+
+  /* ------------------------------------------------------------------------------------------------ B2 */
+
+  const RESPONDER = (more: object = { sendsOut: 'uma mensagem para o cliente da conversa' }) => onlyOnScreen('POST /api/inbox/conversations/:id/messages', {
+    input: { ...byId, body: z.strictObject({ body: z.string(), direction: z.literal('outbound') }) }, retry: { kind: 'chave', field: 'idempotency-key' }, exception: 'aprovacao',
+    fields: { 'params.id': { label: 'Conversa', as: 'registro' }, body: { label: 'Mensagem', as: 'texto' }, direction: { label: 'Sentido', as: 'texto' } }, records: (input: Json) => [{ table: 'inbox_conversations', id: input.params.id }], ...more,
+  });
+  let queue = '';
+  const conversation = async (): Promise<string> => {
+    queue ||= (await create('/api/inbox/queues', { idempotencyKey: undefined, name: 'Fila SINTETICA' })).id;
+    const made = await app.inbox.create({ ...A, actorId: ana, queueId: queue, customerName: 'Cliente SINTETICO', channel: 'web_chat', recipient: { externalId: `sessao-${randomUUID()}`, displayName: 'Cliente SINTETICO' } });
+    await clienteEscreveuNoBanco(admin, A, made.id);
+    return made.id;
+  };
+  const queuedFor = (id: string) => rows("SELECT status, claimed_at IS NOT NULL AS andou FROM public.inbox_channel_outbox WHERE conversation_id::text = $1 AND effect = 'outbound_send'", id);
+
+  it('B2: responder ao cliente fala com alguém de fora: sem a ficha dizer, a mensagem nem entra na fila', async () => {
+    const id = await conversation();
+    const silent = RESPONDER({});
+    const done = await doOnScreen(silent, { params: { id }, body: { body: 'Olá SINTETICO', direction: 'outbound' } });
+    expect(await queuedFor(id), JSON.stringify(done)).toEqual([]);
+    expect(done).toMatchObject({ situacao: 'falhou' });
+    expect(await incidents(silent)).toMatchObject([{ problem: 'terceiro', detail: 'mensagem' }]);
+  });
+
+  it('B2: a mensagem de outro cliente que estava na fila anda, e a ação que a acordou termina sem culpa', async () => {
+    const [mine, other] = [await conversation(), await conversation()];
+    await app.inbox.addMessage({ ...A, actorId: ana, conversationId: other, body: 'Do outro cliente SINTETICO', direction: 'outbound', idempotencyKey: `outra-${randomUUID()}` });
+    expect(await queuedFor(other)).toEqual([{ status: 'pending', andou: false }]);
+    const told = RESPONDER();
+    const done = await doOnScreen(told, { params: { id: mine }, body: { body: 'Olá SINTETICO', direction: 'outbound' } });
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'concluida' });
+    expect(done.efeitos).toContain('Sai do DZ23: uma mensagem para o cliente da conversa');
+    await vi.waitFor(async () => { expect(await queuedFor(other)).toEqual([{ status: expect.stringMatching(/^(?:completed|dead_letter)$/u), andou: true }]); }, { timeout: 15_000 });
+    expect(await queuedFor(mine)).toHaveLength(1);
+    expect(await incidents(told)).toEqual([]);
+  });
+
+  it('B2: com a ação ainda aberta, a fila que ela acordou anda, e nada disso conta para a ação', async () => {
+    const other = await conversation();
+    await app.inbox.addMessage({ ...A, actorId: ana, conversationId: other, body: 'Do outro cliente SINTETICO', direction: 'outbound', idempotencyKey: `outra-${randomUUID()}` });
+    const problems: string[] = [];
+    const guard = new RecordGuard(A, [], { onProblem: (problem: string, detail: string) => { problems.push(`${problem}:${detail}`); } } as never);
+    const round = await runWithAuditOrigin(async (mark) => {
+      mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId: null }, guard);
+      return app.omnichannelOutbox.runOnce(A).then(() => 'andou', (error: Error) => error.message);
+    });
+    expect([round, problems, guard.left, guard.out]).toEqual(['andou', [], false, undefined]);
+    expect((await queuedFor(other))[0]).toMatchObject({ andou: true });
+  });
+
+  /* ------------------------------------------------------------------------------------------------ B3 */
+
+  const lostMail = async (): Promise<{ view: OperationView; again: () => Promise<OperationView> }> => {
+    const { input } = await proposal();
+    const sender = using(ENVIAR);
+    outside.after = () => { throw new Error('caiu depois de enviar SINTETICO'); };
+    const view = await prepare(ENVIAR, input, sender);
+    expect(await confirm(view, sender)).toMatchObject({ situacao: 'incerto' });
+    outside.after = undefined;
+    return { view, again: () => prepare(ENVIAR, input, sender) };
+  };
+  /** A pessoa na tela, com a ficha do teste. */
+  const onPersonScreen = (card: FunctionCard) => { const service = using(card); for (const name of ['show', 'resolve'] as const) vi.spyOn(app.connectionOperations, name).mockImplementation(((...args: Json[]) => (service[name] as Json)(...args)) as never); };
+  const resolve = (pedido: string, aconteceu: boolean, motivo = 'o cliente confirmou por telefone', token = session) => app.inject({ method: 'POST', url: `/api/connection-operations/${pedido}/resolve`, headers: { authorization: `Bearer ${token}` }, payload: { aconteceu, motivo } });
+  const trail = (pedido: string) => rows("SELECT action, actor_id::text AS actor FROM public.agent_tool_audit_events WHERE operation_id::text = $1 AND action LIKE 'connection.operation.resolve%'", pedido);
+
+  it('B3: a dúvida de quem fala com alguém de fora, ou tem valor, não acaba com o tempo', async () => {
+    const mailed = await lostMail();
+    await age(mailed.view, 30);
+    expect(await mailed.again()).toMatchObject({ situacao: 'precisa_toque' });
+    const id = await installment(10_000);
+    const paid = await uncertain(BAIXAR, settle(id, { principalCents: 1_000 }));
+    await age(paid, 30);
+    expect(await prepare(BAIXAR, settle(id, { principalCents: 1_000 }))).toMatchObject({ situacao: 'precisa_toque' });
+  });
+
+  it('B3: nem depois que o conteúdo do pedido é apagado, com um ano: o igual ainda é reconhecido', async () => {
+    const mailed = await lostMail();
+    await age(mailed.view, 400);
+    expect((await rows('SELECT dz23_private.connection_operations_purge($1, $2, 5000) AS n', A.tenantId, A.companyId))[0].n).toBeGreaterThan(0);
+    expect((await rows('SELECT purged_at IS NOT NULL AS apagado FROM public.agent_tool_operations WHERE id::text = $1', mailed.view.pedido))[0].apagado).toBe(true);
+    expect(await mailed.again()).toMatchObject({ situacao: 'precisa_toque' });
+  });
+
+  it('B3: uma pessoa confere e diz que não aconteceu: fica no histórico, a função volta, e o limite gasto não volta', async () => {
+    onPersonScreen(ENVIAR);
+    const { view, again } = await lostMail();
+    // A tela mostra qual é o pedido que prende o novo.
+    const held = await again();
+    expect((await screen('GET', `/api/connection-operations/${held.pedido}`)).json().data).toMatchObject({ situacao: 'precisa_toque', pedidoEmDuvida: view.pedido });
+    for (const payload of [{ aconteceu: false }, { aconteceu: false, motivo: 'oi' }, { aconteceu: 'nao', motivo: 'o cliente confirmou' }, { aconteceu: false, motivo: 'o cliente confirmou', extra: 1 }]) expect((await screen('POST', `/api/connection-operations/${view.pedido}/resolve`, payload)).statusCode).toBe(400);
+    // A conexão não resolve a própria dúvida.
+    expect((await resolve(view.pedido, false, undefined, main.token)).statusCode).toBe(401);
+    expect(await trail(view.pedido)).toEqual([]);
+    const answer = await resolve(view.pedido, false);
+    expect(answer.json().data, answer.body).toMatchObject({ situacao: 'falhou' });
+    expect(answer.json().data.mensagem).toContain('o cliente confirmou por telefone');
+    expect(await trail(view.pedido)).toEqual([{ action: 'connection.operation.resolve_not_done', actor: ana }]);
+    expect((await spent(view))[0].status).toBe('incerta');
+    expect(await again()).toMatchObject({ situacao: 'aguardando' });
+    // Já tem resultado: ninguém troca.
+    expect((await resolve(view.pedido, true)).statusCode).toBe(409);
+    expect((await resolve(held.pedido, true)).statusCode).toBe(409);
+    expect(await trail(view.pedido)).toHaveLength(1);
+  });
+
+  it('B3: outra pessoa da empresa resolve se o perfil dela faz a mesma ação; sem isso, o pedido não existe para ela', async () => {
+    onPersonScreen(ENVIAR);
+    const { view, again } = await lostMail();
+    const token = await openSession(beto);
+    const show = (pedido: string) => app.inject({ method: 'GET', url: `/api/connection-operations/${pedido}`, headers: { authorization: `Bearer ${token}` } });
+    await asRole('viewer', null, async () => { expect([(await show(view.pedido)).statusCode, (await resolve(view.pedido, true, undefined, token)).statusCode]).toEqual([404, 404]); }, [beto, 'sales']);
+    await asRole('company_owner', null, async () => {
+      // O pedido que só espera continua sendo de quem pediu.
+      expect((await show((await again()).pedido)).statusCode).toBe(404);
+      expect((await show(view.pedido)).json().data).toMatchObject({ situacao: 'incerto' });
+      expect((await resolve(view.pedido, true, undefined, token)).json().data).toMatchObject({ situacao: 'concluida' });
+    }, [beto, 'sales']);
+    expect(await trail(view.pedido)).toEqual([{ action: 'connection.operation.resolve_done', actor: beto }]);
+  });
+
+  /* ------------------------------------------------------------------------------------------------ B4 */
+
+  it('B4: o nosso registro diz que não aconteceu, mas quem recebeu foi alguém de fora: continua "incerto" até haver a prova dele', async () => {
+    const { view } = await lostMail();
+    await age(view, 1);
+    const asking = (outcome: object) => {
+      const service = using({ ...ENVIAR, outcome: { route: 'GET /api/sales/documents/:id', judge: () => 'nao_aconteceu', ...outcome } } as FunctionCard);
+      // A ação já tinha gravado alguma coisa nossa antes de falar com quem está de fora.
+      vi.spyOn((service as unknown as { repository: { touchedBy: () => Promise<unknown> } }).repository, 'touchedBy').mockResolvedValue([{ resource: 'sales_documents', recordId: randomUUID() }]);
+      return service.status(principal(), view.pedido);
+    };
+    expect(await asking({})).toMatchObject({ situacao: 'incerto' });
+    expect(await asking({ outsideProof: 'a consulta lê a recusa do servidor de e-mail' })).toMatchObject({ situacao: 'falhou' });
+  });
+
+  /* ------------------------------------------------------------------------------------------------ B6 */
+
+  it('B6: escrever o mesmo de outro jeito não religa a ficha; só a versão nova, e isso fica no registro', async () => {
+    const wrong = CANCELAR_PARCELA();
+    expect(await doOnScreen(wrong, { body: { installmentIds: [await installment(1_000)], reason: 'SINTETICO' } })).toMatchObject({ situacao: 'falhou' });
+    const input = { body: { installmentIds: [await installment(2_000)], reason: 'SINTETICO' } };
+    const rewritten = { ...wrong, records: ({ body: { installmentIds } }: Json) => installmentIds.map((code: string) => ({ id: code, table: 'fin_installments' })) } as FunctionCard;
+    expect(await settled(prepare(rewritten, input, using(rewritten)))).toMatchObject(off);
+    const warned = vi.spyOn(app.log, 'warn');
+    const next = { ...rewritten, version: 2 };
+    const service = using(next);
+    for (let turn = 0; turn < 2; turn += 1) expect(await prepare(next, input, service)).toMatchObject({ situacao: 'precisa_toque' });
+    expect(warned.mock.calls.filter(([entry]) => (entry as Json)?.event === 'connection_operation_card_back_by_version')).toHaveLength(1);
+  });
+
+  /* ------------------------------------------------------------------------------------------------ B7 e o nome do ponto */
+
+  it('B7: o banco gravou, a resposta se perdeu e a rota disse que falhou, ou que deu certo: é "incerto"', async () => {
+    for (const status of [409, 200]) {
+      const guard = new RecordGuard(A, []);
+      const real = Client.prototype.query as (...args: unknown[]) => Promise<unknown>;
+      let lost = 0;
+      const ours = new WeakSet<Client>();
+      const cut = vi.spyOn(Client.prototype, 'query').mockImplementation((async function lose(this: Client, ...args: unknown[]) {
+        const answer = await real.apply(this, args);
+        const text = String((args[0] as { text?: string })?.text ?? args[0]).trim();
+        // Só a transação desta prova: outros trabalhos do servidor também gravam.
+        if (text.startsWith('INSERT INTO public.parties')) ours.add(this);
+        if (/^commit$/iu.test(text) && ours.has(this) && lost === 0) { lost += 1; throw new Error('Connection terminated unexpectedly'); }
+        return answer;
+      }) as never);
+      const name = `Resposta perdida ${randomUUID().slice(0, 8)} SINTETICO`;
+      const answer = await underGuard(guard, (tx) => tx.execute(sqlTag`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, owner_id, name, created_by, updated_by) VALUES (${randomUUID()}::uuid, ${A.tenantId}, ${A.companyId}, 'pf', ARRAY['customer'], ${ana}, ${name}, ${ana}, ${ana})`));
+      cut.mockRestore();
+      expect([lost, answer === 'gravou', await people(name)]).toEqual([1, false, 1]);
+      expect(guardedStatus(guard, status), String(status)).toMatchObject({ status: 500, body: { error: { code: 'OPERATION_WRITE_UNKNOWN' } } });
+    }
+  });
+
+  it('o ponto desfeito é reconhecido com aspas, maiúsculas ou nome repetido; o que não se reconhece impede a gravação', async () => {
+    const stranger = await party('Ponto SINTETICO');
+    for (const [name, back] of [['Ponto', 'ROLLBACK TO SAVEPOINT "ponto"'], ['"ponto"', 'rollback to PONTO'], ['ponto', 'ROLLBACK TO SAVEPOINT /* SINTETICO */ ponto']] as const) {
+      const guard = new RecordGuard(A, []);
+      expect(await underGuard(guard, async (tx) => { await tx.execute(sqlTag.raw(`SAVEPOINT ${name}`)); await tx.execute(newParty()); await tx.execute(sqlTag.raw(back)); await tx.execute(setNotes(stranger)); }), back).not.toBe('gravou');
+      expect([await notes(stranger), guard.wrote], back).toEqual([null, false]);
+    }
+    // Solto o de dentro, o mesmo nome volta a ser o de fora.
+    const guard = new RecordGuard(A, []);
+    expect(await underGuard(guard, async (tx) => {
+      for (const step of ['SAVEPOINT p', newParty(), 'SAVEPOINT p', 'RELEASE SAVEPOINT p', 'ROLLBACK TO SAVEPOINT p', setNotes(stranger)]) await tx.execute(typeof step === 'string' ? sqlTag.raw(step) : step);
+    })).not.toBe('gravou');
+    expect(await notes(stranger)).toBeNull();
   });
 });

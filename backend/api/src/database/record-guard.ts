@@ -9,10 +9,11 @@
  * A garantia não depende de a ficha estar certa. A regra é uma só, e na dúvida recusa:
  *
  *   alterar ou apagar   antes do `commit`, o banco conta as linhas que a transação alterou e apagou em TODAS as tabelas. Linha que já existia, não foi
- *                       conferida e não é das tabelas técnicas (lista curta, abaixo): nada fica gravado. Criar linha nova é livre.
+ *                       conferida e não é das tabelas técnicas (lista curta, abaixo): nada fica gravado. Criar linha nova é livre. O dono que o servidor
+ *                       achou sozinho (o título da parcela, a pessoa da venda) é travado e conferido, mas só pode mudar se a ficha disse (`alsoUpdates`).
  *   gravar de novo      uma segunda transação que grava só passa se a ficha avisou (`releaseAfterWrite`).
  *   falar com terceiro  o que sai do DZ23 é marcado no ponto de saída (`leaving-port.ts`), e não pela ficha. Saiu: nenhuma falha depois disso vira "nada
- *                       foi feito".
+ *                       foi feito". O que só entra na fila de envio conta como saída quando o banco aceita a gravação.
  *
  * Uma parte que já valeu (gravada, ou lá fora) nunca é escondida: a resposta vira "incerto", e o limite não volta.
  *
@@ -48,8 +49,8 @@ export const TECHNICAL_TABLES: Readonly<Record<string, string>> = {
 export const TRAIL_TABLES: ReadonlySet<string> = new Set(['public.audit_trail']);
 
 export interface RecordRef { table: string; id: string }
-/** `version` vazia = o registro não existe para esta empresa. */
-export interface RecordVersion extends RecordRef { version: string | null }
+/** `version` vazia = o registro não existe para esta empresa. `owner`: a ficha não o citou; o servidor subiu até ele. */
+export interface RecordVersion extends RecordRef { version: string | null; owner?: true }
 /**
  * Como se chega de um registro conferido aos outros que a ação muda: `column` = a coluna de `table` que guarda o código de `of` (as parcelas do título);
  * `from` = a coluna de `of` que guarda o código de `table` (o título da parcela).
@@ -133,8 +134,13 @@ export async function readRecords(tx: DatabaseTransaction, scope: RecordScope, r
     seen.set(nameOf(ref), rows[0]?.version ?? null);
     if (parent && rows[0]?.parent) waiting.push({ table: parent.table, id: rows[0].parent.toLowerCase() });
   }
-  for (const link of links) for (const row of await linkedRows(send, scope, link, seen, false)) seen.set(nameOf({ table: link.table, id: row.id.toLowerCase() }), row.version);
-  return [...seen].map(([name, version]) => { const cut = name.indexOf(':'); return { table: name.slice(0, cut), id: name.slice(cut + 1), version }; });
+  const told = new Set(refs.map(({ table, id }) => nameOf({ table, id: id.toLowerCase() })));
+  for (const link of links) for (const row of await linkedRows(send, scope, link, seen, false)) {
+    const name = nameOf({ table: link.table, id: row.id.toLowerCase() });
+    seen.set(name, row.version);
+    told.add(name);
+  }
+  return [...seen].map(([name, version]) => { const cut = name.indexOf(':'); return { table: name.slice(0, cut), id: name.slice(cut + 1), version, ...(told.has(name) ? {} : { owner: true as const }) }; });
 }
 
 const REFUSALS = {
@@ -196,8 +202,14 @@ export class RecordGuard {
   readonly sendsOut: boolean;
   /** Um `commit` já foi pedido ao banco e ele ainda não respondeu (ou a conexão caiu). */
   private committing = 0;
+  /** A conexão caiu no meio de um `commit`: ninguém sabe se ele valeu. */
+  private lost = false;
+  /** Algo foi posto na fila de envio: sai do DZ23 se a transação valer. */
+  private queued: string | undefined;
   private found: CardProblem | undefined;
   private readonly expected: Map<string, string | null>;
+  /** Os donos que a ficha não citou: conferidos, e a ação não pode mudá-los. */
+  private readonly owners: ReadonlySet<string>;
   private readonly tables = new Map<string, Set<string>>();
   private holder: object | null = null;
 
@@ -205,13 +217,17 @@ export class RecordGuard {
     this.untilWrite = options.untilWrite === true;
     this.sendsOut = options.sendsOut === true;
     this.expected = new Map(records.map((record) => [nameOf(record), record.version]));
+    this.owners = new Set(records.filter(({ owner }) => owner === true).map(nameOf));
     for (const table of [...new Set(records.map((record) => record.table))].sort(inOrder)) this.tables.set(table, new Set(records.filter((record) => record.table === table).map(({ id }) => id).sort()));
   }
 
   get wrote(): boolean { return this.writes > 0; }
 
   /** Alguma parte da ação já valeu, ou pode ter valido. */
-  get left(): boolean { return this.wrote || this.committing > 0 || this.out !== undefined || this.doubt; }
+  get left(): boolean { return this.wrote || this.committing > 0 || this.lost || this.out !== undefined || this.doubt; }
+
+  /** Não dá para saber se um `commit` valeu: ficou sem resposta, ou a rota já disse que falhou e o banco ainda não respondeu. */
+  undecided(failed: boolean): boolean { return this.lost || (failed && this.committing > 0); }
 
   /** A rota não para mais no meio: já gravou e a ficha avisou que há mais, ou já falou com alguém de fora e precisa registrar o que houve. */
   get released(): boolean { return (this.untilWrite && this.wrote) || this.out !== undefined; }
@@ -225,19 +241,32 @@ export class RecordGuard {
 
   /** Algo vai sair por uma porta do sistema. Sem a ficha avisar, ou com a ação já recusada, não sai. */
   leaving(port: string): void {
-    if (this.refused !== undefined) throw new RecordGuardError(this.refused);
-    if (!this.sendsOut) {
-      this.refused = 'terceiro';
-      this.report('terceiro', port);
-      throw new RecordGuardError('terceiro');
-    }
+    this.mayLeave(port);
     this.out ??= port;
   }
 
-  /** Já saiu: a rede viu um pedido que não passou por porta nenhuma. Não dá mais para impedir, só para dizer a verdade. */
+  /** Algo entra na fila de envio: quem decide enviar é esta ação, embora outro trabalho envie depois. Vale como saída quando o banco aceitar a gravação. */
+  queueing(port: string): void {
+    this.mayLeave(port);
+    this.queued ??= port;
+  }
+
+  /** A transação acabou: o que ela pôs na fila já contou como saída, ou não existe. */
+  undone(): void { this.queued = undefined; }
+
+  private mayLeave(port: string): void {
+    if (this.refused !== undefined) throw new RecordGuardError(this.refused);
+    if (this.sendsOut) return;
+    this.refused = 'terceiro';
+    this.report('terceiro', port);
+    throw new RecordGuardError('terceiro');
+  }
+
+  /** Já saiu: a rede viu um pedido que não passou por porta nenhuma. Não dá mais para impedir, só para dizer a verdade: sem o aviso da ficha, nem "feito" serve. */
   wentOut(port: string): void {
     const first = this.out === undefined;
     this.out ??= port;
+    if (!this.sendsOut) this.doubt = true;
     if (first && !this.sendsOut) this.report('terceiro', port);
     else if (this.refused !== undefined) this.report('terceiro', `${port}, depois da recusa`);
   }
@@ -312,11 +341,19 @@ export class RecordGuard {
     if (this.untilWrite || this.released) await this.remember(send, writes, seen);
   }
 
-  /** O `commit` vai sair agora. Devolve quem anota que ele foi aceito. */
-  commit(writes: ReadonlyMap<string, TableWrites>): () => void {
+  /** O `commit` vai sair agora. Devolve quem anota o que o banco respondeu. */
+  commit(writes: ReadonlyMap<string, TableWrites>): (answer: CommitAnswer) => void {
     if (this.refused !== undefined) throw new RecordGuardError(this.refused);
     this.committing += 1;
-    return () => { this.committing -= 1; this.writes += 1; this.kept ||= [...writes.keys()].some((name) => !TRAIL_TABLES.has(name)); };
+    return (answer) => {
+      this.committing -= 1;
+      if (answer === 'desfeito') { this.undone(); return; }
+      this.out ??= this.queued;
+      this.queued = undefined;
+      if (answer === 'sem resposta') { this.lost = true; return; }
+      this.writes += 1;
+      this.kept ||= [...writes.keys()].some((name) => !TRAIL_TABLES.has(name));
+    };
   }
 
   private wrong(problem: 'etapas' | 'registros', detail: string): void {
@@ -330,6 +367,7 @@ export class RecordGuard {
    * Em que tabelas a transação alterou ou apagou linha que já existia e que ninguém conferiu? As contas são do banco. Com `T` = linhas de agora escritas
    * por ela, `I` = as que criou, `D` = as que apagou e `G` = as conferidas que apagou: toda linha criada continua lá (`T`) ou foi apagada por ela mesma
    * (`D - G`). Se `T` não é `I - (D - G)`, sobrou linha dos outros. Tabela que o papel da aplicação não lê conta como mexida.
+   * O dono que a ficha não citou não está entre as conferidas: se ESTA transação o escreveu, é linha dos outros.
    */
   private async strays(send: Send, writes: ReadonlyMap<string, TableWrites>, seen: ReadonlyMap<string, string | null>, locked: boolean): Promise<string[]> {
     const strays: string[] = [];
@@ -337,7 +375,7 @@ export class RecordGuard {
       if (updated + deleted === 0 || Object.hasOwn(TECHNICAL_TABLES, name)) continue;
       const table = name.startsWith('public.') ? name.slice('public.'.length) : undefined;
       if (table === undefined || !NAME.test(table)) { strays.push(name); continue; }
-      const now = [...seen].filter(([record]) => record.startsWith(`${table}:`)).map(([record, after]) => ({ id: record.slice(table.length + 1), before: this.expected.get(record), after }));
+      const now = [...seen].filter(([record]) => record.startsWith(`${table}:`)).map(([record, after]) => ({ id: record.slice(table.length + 1), before: this.owners.has(record) ? undefined : this.expected.get(record), after }));
       // Cada registro conferido que mudou explica uma alteração. Se a conta fecha, não houve outra.
       const mine = now.filter(({ before }) => before !== undefined);
       const changed = mine.filter(({ before, after }) => before !== after).length;
@@ -394,6 +432,10 @@ const OWN = `CASE WHEN pg_catalog.age(xmin) <= 0 THEN pg_catalog.pg_xact_status(
 const LOCK_NOT_AVAILABLE = '55P03';
 const DEADLOCK = '40P01';
 export const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
+/** O que o banco disse do `commit`. `sem resposta`: a conexão caiu, e ele pode ter valido. */
+export type CommitAnswer = 'aceito' | 'desfeito' | 'sem resposta';
+/** Só estes erros do Postgres, no `commit`, garantem que nada valeu: conflito entre transações e regra do banco que não passou. */
+export const isUndone = (error: unknown): boolean => /^(?:40001|40P01|23[0-9A-Z]{3})$/u.test(String(codeOf(error)));
 /** Outra pessoa estava com o que a rota precisava. */
 export const isLockFailure = (error: unknown): boolean => codeOf(error) === LOCK_NOT_AVAILABLE || codeOf(error) === DEADLOCK;
 
@@ -411,7 +453,8 @@ export function guardedStatus(guard: RecordGuard | undefined, status: number): G
   // Esperou demais por outra pessoa: vale quando a rota falhou no servidor, e também quando ela engoliu a falha e disse que deu certo.
   const refusal = guard.refused ?? (guard.blocked && !guard.left && (status >= 500 || !failed) ? 'ocupado' : undefined);
   if (refusal !== undefined && !guard.left) { const { code, message } = new RecordGuardError(refusal); return answerOf(409, code, message); }
-  if (refusal === undefined && !guard.doubt && !(guard.blocked && !failed) && !(failed && (guard.out !== undefined || guard.kept))) return undefined;
+  if (refusal === undefined && !guard.doubt && !guard.undecided(failed) && !(guard.blocked && !failed) && !(failed && (guard.out !== undefined || guard.kept))) return undefined;
+  if (guard.out === undefined && !guard.wrote && guard.undecided(failed)) return answerOf(500, 'OPERATION_WRITE_UNKNOWN', 'O banco não confirmou se a ação ficou gravada. Confira no DZ23 antes de pedir de novo.');
   return guard.out !== undefined
     ? answerOf(500, OUTSIDE_UNKNOWN, 'Algo pode ter saído do DZ23 antes da falha. Confira no DZ23 antes de pedir de novo.')
     : answerOf(500, refusal === undefined ? 'OPERATION_PARTIAL' : new RecordGuardError(refusal).code, 'Uma parte da ação ficou gravada. Confira no DZ23 antes de pedir de novo.');

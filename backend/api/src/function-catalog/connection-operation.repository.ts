@@ -66,14 +66,15 @@ export interface ConnectionOperation extends ConnectionScope {
 
 /**
  * Um pedido com o mesmo conteúdo, ou quase, na mesma empresa, por qualquer conexão. O `incerto` e o `em_andamento` levam o novo para a tela. Depois de
- * `UNCERTAIN_DAYS` sem ninguém saber, o incerto vira `incerto_antigo`: o resumo avisa, mas a função não fica presa para sempre (F7-FIX-K4C, A5).
+ * `UNCERTAIN_DAYS` sem ninguém saber, o incerto que só mexe no próprio DZ23 e não tem valor vira `incerto_antigo`: o resumo avisa, e a função não fica
+ * presa (F7-FIX-K4C, A5). Com valor, ou falando com alguém de fora, não há prazo: só a prova de fora ou uma pessoa resolve (F7-FIX-K4E, `resolve`).
  */
 export interface SameOperation { id: string; state: 'incerto' | 'em_andamento' | 'concluido' | 'incerto_antigo'; at: Date; likeness: Likeness }
 /** Sem resultado certo: outra igual pode fazer duas vezes. */
 export const isOpen = ({ state }: Pick<SameOperation, 'state'>): boolean => state === 'incerto' || state === 'em_andamento';
 export const UNCERTAIN_DAYS = 7;
 /** O que procurar: a função e a comparação do conteúdo (`same-request.ts`). */
-export interface SameQuery { functionKey: string; payloadHash: string; likeness: (stored: unknown, open: boolean) => Likeness | undefined }
+export interface SameQuery { functionKey: string; payloadHash: string; /** A dúvida perde a força com o tempo? */ expires: boolean; likeness: (stored: unknown, open: boolean) => Likeness | undefined }
 
 export class TooManyPendingError extends Error {}
 
@@ -181,22 +182,24 @@ export class ConnectionOperationRepository {
     return this.inScope(scope, (tx) => this.sameIn(tx, scope, query, exceptId));
   }
 
-  private async sameIn(tx: DatabaseTransaction, scope: ConnectionScope, { functionKey, payloadHash, likeness }: SameQuery, exceptId: string): Promise<SameOperation | undefined> {
+  private async sameIn(tx: DatabaseTransaction, scope: ConnectionScope, { functionKey, payloadHash, likeness, expires }: SameQuery, exceptId: string): Promise<SameOperation | undefined> {
     const order = sql`CASE kept.state WHEN 'incerto' THEN 0 WHEN 'em_andamento' THEN 1 WHEN 'concluido' THEN 2 ELSE 3 END`;
-    const rows = await rowsOf(tx, sql`SELECT * FROM (SELECT id::text AS id, payload_envelope, kept.state, ${order} AS place, CASE kept.state WHEN 'concluido' THEN completed_at ELSE COALESCE(started_at, created_at) END AS at
+    const rows = await rowsOf(tx, sql`SELECT * FROM (SELECT id::text AS id, payload_envelope, purged_at IS NOT NULL AS purged, kept.state, ${order} AS place, CASE kept.state WHEN 'concluido' THEN completed_at ELSE COALESCE(started_at, created_at) END AS at
       FROM public.agent_tool_operations CROSS JOIN LATERAL (SELECT CASE WHEN status = 'completed' THEN 'concluido'
         WHEN status = 'running' AND started_at >= pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES}) THEN 'em_andamento'
-        WHEN COALESCE(started_at, created_at) < pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => ${UNCERTAIN_DAYS}) THEN 'incerto_antigo' ELSE 'incerto' END AS state) AS kept
-      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL AND purged_at IS NULL AND function_key = ${functionKey} AND id <> ${exceptId}::uuid
+        WHEN ${expires} AND amount_cents IS NULL AND COALESCE(started_at, created_at) < pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => ${UNCERTAIN_DAYS}) THEN 'incerto_antigo' ELSE 'incerto' END AS state) AS kept
+      WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL AND function_key = ${functionKey} AND id <> ${exceptId}::uuid
+        AND (purged_at IS NULL OR (status IN ('running', 'uncertain') AND payload_hash = ${payloadHash} AND NOT (${expires} AND amount_cents IS NULL)))
         AND (status IN ('running', 'uncertain') OR (status = 'completed' AND completed_at > pg_catalog.clock_timestamp() - '24:00:00'::interval))
-      ORDER BY payload_hash = ${payloadHash} DESC, 4, 5 DESC, id LIMIT ${MAX_COMPARED}) AS found
+      ORDER BY payload_hash = ${payloadHash} DESC, place, at DESC, id LIMIT ${MAX_COMPARED}) AS found
       ORDER BY found.place, found.at DESC, found.id`);
     let similar: SameOperation | undefined;
     for (const row of rows) {
       const [id, state] = [String(row.id), row.state as SameOperation['state']];
       // Já passou para um estado mais fraco: o parecido do estado mais forte vale mais que um igual daqui.
       if (similar && similar.state !== state) break;
-      const found = likeness(this.open(scope, id, row.payload_envelope), isOpen({ state }));
+      // O conteúdo já foi apagado: sobrou o resumo em código, que só diz se é igual.
+      const found = row.purged === true ? 'igual' : likeness(this.open(scope, id, row.payload_envelope), isOpen({ state }));
       if (found === undefined || (found === 'parecido' && similar)) continue;
       const same: SameOperation = { id, state, at: new Date(String(row.at)), likeness: found };
       if (found === 'igual') return same;

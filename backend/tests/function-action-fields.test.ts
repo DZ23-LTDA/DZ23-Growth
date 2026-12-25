@@ -91,6 +91,14 @@ describe('F7-FIX-K4B: a ficha errada é recusada', () => {
     expect(problems({ ...without(CONVERTER, 'writesOnce'), releaseAfterWrite: 'fala com terceiro' })).toBe('');
   });
 
+  it('F7-FIX-K4E: a versão é escrita na ficha, e a prova de fora só vale para quem fala com alguém de fora', () => {
+    for (const version of [undefined, 0, -1, 1.5, '1']) expect(problems({ ...CONVERTER, version } as unknown as FunctionCard), String(version)).toContain('version');
+    const proof = { ...CONVERTER, outcome: { ...CONVERTER.outcome!, outsideProof: 'a consulta lê a resposta do banco' } };
+    expect(problems(proof)).toContain('outsideProof');
+    expect(problems({ ...proof, sendsOut: 'o banco recebe o pagamento' })).toBe('');
+    expect(problems({ ...proof, sendsOut: 'o banco recebe o pagamento', outcome: { ...proof.outcome, outsideProof: ' ' } })).toContain('outsideProof');
+  });
+
   it('N6: a conta em que juros diminuem, desconto aumenta ou só uma parte entra é recusada', () => {
     const input = { params: { id: 'x' }, body: { paidOn: '2026-12-15', interestCents: 500, discountCents: 100 } };
     const { sent } = sentFields(BAIXAR, input);

@@ -70,6 +70,11 @@ export type AlsoUpdates = RecordLink & { why: string };
 export interface FunctionCard {
   /** 'notas.emitir_da_venda'. Nunca muda depois de publicada. */
   key: string;
+  /**
+   * Toda ação diz: 1 quando nasce, e mais 1 quando muda o que a ficha diz da rota (`route`, `records`, `createsOnly`, `alsoUpdates`, `sendsOut`,
+   * `writesOnce`, `releaseAfterWrite`). Reescrever um motivo não conta. Versão nova religa a ficha desligada: só suba depois de corrigir (F7-FIX-K4E).
+   */
+  version?: number;
   title: string;
   /** Até 300 caracteres. Diz o que a função faz, não como a IA deve se portar. */
   description: string;
@@ -105,10 +110,14 @@ export interface FunctionCard {
   createsOnly?: string;
   /**
    * A rota também muda registros LIGADOS aos de `records`, na ordem em que se chega a eles: por quê (a pessoa lê isto na prévia) e por qual coluna. São
-   * lidos e guardados com a versão, como os de `records`. Mudar qualquer outro registro, de qualquer tabela, desfaz a gravação (F7-FIX-K4C).
+   * lidos e guardados com a versão, como os de `records`. Mudar qualquer outro registro, de qualquer tabela, desfaz a gravação (F7-FIX-K4C). O dono entra
+   * aqui também: cancelar a última parcela cancela o título, e o título precisa ser dito.
    */
   alsoUpdates?: readonly AlsoUpdates[];
-  /** A rota fala com alguém fora do DZ23 (e-mail, cobrança, banco, SEFAZ, loja): com quem e o quê, na frase que a pessoa lê na prévia. Sem isto, nada sai. */
+  /**
+   * A rota fala com alguém fora do DZ23 (e-mail, cobrança, banco, SEFAZ, loja), ou deixa na fila o que vai sair depois (a mensagem do atendimento): com
+   * quem e o quê, na frase que a pessoa lê na prévia. Sem isto, nada sai nem entra na fila.
+   */
   sendsOut?: string;
   /** Toda ação diz UM dos dois. `writesOnce`: a rota grava tudo numa transação só (há prova em teste). O servidor conta, e ficha que mentiu para de valer. */
   writesOnce?: true;
@@ -131,7 +140,11 @@ export interface FunctionCard {
   fromBefore?(input: unknown, before: unknown): Record<string, unknown>;
   /** Onde consultar quando o resultado é incerto. Recebe os `params` da ação. Sem `judge`, continua incerto até uma pessoa conferir. */
   /** `answered`: a rota respondeu bem, mas o fim depende de fora (a nota que a SEFAZ ainda não respondeu). Sem ele, 2xx é o fim. */
-  outcome?: { route: string; answered?(answer: unknown): OutcomeVerdict; judge?(answer: unknown, context: { input: unknown; operationId: string; /** O que ESTA operação gravou, pela trilha. */ touched: readonly TouchedRecord[] }): OutcomeVerdict };
+  /**
+   * `outsideProof`: só com `sendsOut`. O que, na resposta da consulta, veio de quem está de fora e prova que ele NÃO fez ("a nota só fica rejeitada com a
+   * resposta da SEFAZ"). Sem isto, `nao_aconteceu` continua incerto: o nosso registro não sabe o que o outro recebeu (F7-FIX-K4E).
+   */
+  outcome?: { route: string; outsideProof?: string; answered?(answer: unknown): OutcomeVerdict; judge?(answer: unknown, context: { input: unknown; operationId: string; /** O que ESTA operação gravou, pela trilha. */ touched: readonly TouchedRecord[] }): OutcomeVerdict };
   /** Chave da ficha que desfaz. */
   undo?: string;
   /** Pode aparecer na vitrine publicada (B). */

@@ -3,8 +3,10 @@
  *
  *   GET  /api/connection-operations/:id           a prévia, o que passou do limite e o resultado
  *   POST /api/connection-operations/:id/confirm   o toque: executa com a sessão da pessoa
+ *   POST /api/connection-operations/:id/resolve   a pessoa conferiu por fora e diz o que houve com o pedido sem resultado
  *
- * Só sessão, e só a pessoa que pediu, na mesma empresa: para os outros o pedido não existe. Token e chave respondem 401 antes do corpo.
+ * Só sessão, e só a pessoa que pediu, na mesma empresa: para os outros o pedido não existe. O pedido sem resultado também aparece, e pode ser resolvido,
+ * para quem o perfil deixa fazer a mesma ação. Token e chave respondem 401 antes do corpo: a conexão não resolve a própria dúvida.
  * Preparar e confirmar pela conexão não têm rota aqui: quem as abre são a API (K5) e o MCP (C3), com `app.connectionOperations`.
  */
 import { z } from 'zod';
@@ -33,6 +35,8 @@ const confirmBody = z.strictObject({
   previewHash: z.string().regex(/^[0-9a-f]{64}$/u),
 });
 
+const resolveBody = z.strictObject({ aconteceu: z.boolean(), motivo: z.string().trim().min(5).max(500) });
+
 const docs = (summary: string, description: string) => ({ tags: ['Conexões de IA'], security: [{ bearerAuth: [] }], summary, description });
 
 export async function registerConnectionOperationRoutes(app: FastifyInstance, { now, ...options }: ConnectionOperationsPluginDependencies = {}): Promise<void> {
@@ -46,7 +50,7 @@ export async function registerConnectionOperationRoutes(app: FastifyInstance, { 
   const idOf = (request: FastifyRequest): string => (request.params as { id: string }).id;
   const human = { preValidation: async (request: FastifyRequest): Promise<void> => { requireHumanSession(request); } };
 
-  app.get('/api/connection-operations/:id', { ...human, schema: { ...docs('Pedido preparado por uma IA', 'O que vai acontecer, o valor e por que precisa do toque. Só a pessoa que pediu, na mesma empresa. Outro caso → 404.'), ...semFiltros() } }, async (request, reply) => {
+  app.get('/api/connection-operations/:id', { ...human, schema: { ...docs('Pedido preparado por uma IA', 'O que vai acontecer, o valor e por que precisa do toque. Só a pessoa que pediu, na mesma empresa; o pedido sem resultado, também quem o perfil deixa fazer a mesma ação. Outro caso → 404.'), ...semFiltros() } }, async (request, reply) => {
     reply.header('cache-control', 'no-store');
     return successResponse(await operations.show(await personOf(request), idOf(request)), request.id);
   });
@@ -57,5 +61,13 @@ export async function registerConnectionOperationRoutes(app: FastifyInstance, { 
   }, async (request, reply) => {
     reply.header('cache-control', 'no-store');
     return successResponse(await operations.touch(await personOf(request), { pedido: idOf(request), ...confirmBody.parse(request.body) }), request.id);
+  });
+
+  app.post('/api/connection-operations/:id/resolve', {
+    ...human, config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+    schema: { ...docs('Diz o que houve com um pedido sem resultado', 'Corpo { aconteceu, motivo }. Para depois de conferir por fora (no banco, com o cliente, na SEFAZ). Nada é executado, e o limite que o pedido gastou não volta. Fica registrado quem disse e por quê. Pedido que já tem resultado → 409.'), ...documentBody(resolveBody) },
+  }, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    return successResponse(await operations.resolve(await personOf(request), idOf(request), resolveBody.parse(request.body)), request.id);
   });
 }

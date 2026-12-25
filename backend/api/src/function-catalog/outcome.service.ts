@@ -23,6 +23,7 @@ const ERRORS = {
   OPERATION_CONFIRMATION_MISMATCH: [409, 'O resumo, o valor ou o código não são os da prévia. Nada foi feito. Mostre a prévia de novo e confirme com o texto exato dela.'],
   OPERATION_SAME_REQUEST: [409, 'Preparar e confirmar não podem ir no mesmo envio. Mostre a prévia para a pessoa e confirme depois.'],
   OPERATION_SESSION_NOT_RECENT: [403, 'Por segurança, entre de novo no DZ23 para confirmar esta ação.'],
+  OPERATION_NOT_IN_DOUBT: [409, 'Este pedido já tem resultado, ou ainda está em andamento. Não há o que resolver.'],
   OPERATION_UNAVAILABLE: [503, 'Não foi possível conferir o pedido agora. Tente de novo em instantes.'],
 } as const satisfies Record<string, readonly [number, string]>;
 export type OperationErrorCode = keyof typeof ERRORS;
@@ -60,6 +61,8 @@ export interface OperationView {
   /** Só em `precisa_toque`: a pessoa abre no DZ23, com a sessão dela. Sem código nem dado pessoal. */
   link?: string;
   resultado?: { status: number | null; dados: unknown; textoDeFora: boolean };
+  /** Só na tela, quando este pedido espera por ser igual a outro sem resultado: o número do outro, para a pessoa resolver antes. */
+  pedidoEmDuvida?: string;
   /** Só em `mudou`. */
   mudancas?: string[];
   novoPedido?: OperationView;

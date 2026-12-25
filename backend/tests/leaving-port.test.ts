@@ -4,12 +4,14 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { runWithAuditOrigin } from '../api/src/audit-trail/audit-origin.js';
+import { currentRecordGuard, runWithAuditOrigin } from '../api/src/audit-trail/audit-origin.js';
 import { RecordGuard, TECHNICAL_TABLES, guardedStatus } from '../api/src/database/record-guard.js';
+import { isDatabaseReadOnly, runReadOnly } from '../api/src/database/read-only.js';
+import { OmnichannelOutboxWorker } from '../api/src/omnichannel/index.js';
 import { leavingRouter } from '../api/src/payments/payment-router.js';
-import { leavingPort, markLeaving } from '../api/src/security/leaving-port.js';
+import { leavingPort, markLeaving, markQueued } from '../api/src/security/leaving-port.js';
 
-/* F7-FIX-K4C (A1): a porta marca a saída, e não a ficha nem a rota. */
+/* F7-FIX-K4C (A1) e F7-FIX-K4E (B2, B5 e B7): a porta e a fila marcam a saída, e não a ficha nem a rota. */
 const src = fileURLToPath(new URL('../api/src/', import.meta.url));
 const files = readdirSync(src, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.ts')).map((entry) => relative(src, join(entry.parentPath, entry.name)).split(sep).join('/'));
 const textOf = (file: string) => readFileSync(join(src, file), 'utf8');
@@ -55,6 +57,42 @@ describe('F7-FIX-K4C: as portas de saída', () => {
     expect(late.abandon()).toBe(false);
   });
 
+  const INSERTED = new Map([['public.inbox_messages', { inserted: 1, updated: 0, deleted: 0 }]]);
+
+  it('o que entra na fila conta como saída quando o banco aceita; desfeito, nada saiu; sem a ficha avisar, não entra', async () => {
+    const silent = guardOf(false);
+    await under(silent.guard, async () => { expect(() => { markQueued('mensagem'); }).toThrow(expect.objectContaining({ code: 'OPERATION_CARD_INVALID' })); });
+    expect(silent.problems).toEqual(['terceiro:mensagem']);
+    const kept = guardOf(true).guard;
+    await under(kept, async () => { markQueued('mensagem'); });
+    expect(kept.out).toBeUndefined();
+    kept.commit(INSERTED)('aceito');
+    expect([kept.out, guardedStatus(kept, 409)?.status, guardedStatus(kept, 200)]).toEqual(['mensagem', 500, undefined]);
+    const undone = guardOf(true).guard;
+    await under(undone, async () => { markQueued('mensagem'); });
+    undone.commit(INSERTED)('desfeito');
+    expect([undone.out, undone.left, guardedStatus(undone, 409)]).toEqual([undefined, false, undefined]);
+    expect(() => { markQueued('mensagem'); }).not.toThrow();
+  });
+
+  it('a rota diz que falhou, ou que deu certo, e ninguém sabe se o banco gravou: "incerto"', () => {
+    const waiting = guardOf(true).guard;
+    const settled = waiting.commit(INSERTED);
+    expect([guardedStatus(waiting, 409)?.status, guardedStatus(waiting, 503)?.status]).toEqual([500, 500]);
+    settled('sem resposta');
+    expect([waiting.left, guardedStatus(waiting, 409)?.status, guardedStatus(waiting, 200)?.status]).toEqual([true, 500, 500]);
+  });
+
+  it('a fila do atendimento roda fora da ação que a acordou: sem a trava, sem a origem e sem o somente leitura dela', async () => {
+    const seen: unknown[] = [];
+    const look = (where: string) => { seen.push([where, currentRecordGuard(), isDatabaseReadOnly()]); };
+    const record = { id: 'o', tenantId: 't', companyId: 'e', leaseToken: 'l', correlationId: 'c', attempts: 0, effect: 'outbound_send' };
+    const waiting = [record];
+    const worker = new OmnichannelOutboxWorker({ claimOutbox: async () => { look('pega'); return waiting.splice(0); }, completeOutbox: async () => { look('conclui'); return true; }, renewOutbox: async () => true, failClaimedOutbox: async () => 'retry' } as never, async () => { look('envia'); }, { workerId: 'prova' });
+    await under(guardOf(false).guard, () => runReadOnly('estrito', () => worker.runOnce({ tenantId: 't', companyId: 'e' })));
+    expect(seen).toEqual([['pega', undefined, false], ['envia', undefined, false], ['conclui', undefined, false], ['pega', undefined, false]]);
+  });
+
   it('o roteador das cobranças entrega todo provedor marcado', async () => {
     const provider = { id: 'simulador', cancelCharge: async () => undefined, verifyWebhook: () => [] };
     const found = { key: 'stripe', simulated: true, provider, release: async () => undefined };
@@ -85,6 +123,15 @@ describe('F7-FIX-K4C: as portas de saída', () => {
   it('vigia: os pontos que criam ou usam um provedor passam pela porta', () => {
     for (const file of ['payments/payment-router.ts', 'payments/batches/batches.service.ts', 'banking/dda/dda.service.ts', 'banking/open-finance/index.ts', 'fiscal/providers/registry.ts', 'marketplaces/index.ts', 'pos/tef/tef-simulator.adapter.ts', 'credit/index.ts', 'dunning/dunning.job.ts', 'sales/quote-share.service.ts']) expect(textOf(file), file).toContain('leavingPort(');
     for (const file of ['payments/charges/charges.service.ts', 'payments/mandates/mandates.service.ts']) expect(textOf(file), file).toContain('leavingRouter(options.router)');
+  });
+
+  it('vigia: quem põe na fila de envio do atendimento marca a porta antes', () => {
+    const queues = files.filter((file) => /effect: '(?:outbound_send)'/u.test(textOf(file)) && /\.insert\(inboxChannelOutbox\)|\.outbox\.push\(/u.test(textOf(file)));
+    expect(queues).toEqual(expect.arrayContaining(['omnichannel/drizzle-omnichannel.repository.ts']));
+    for (const file of queues) {
+      const sends = textOf(file).match(/effect: 'outbound_send', status: 'pending'/gu) ?? [];
+      expect(textOf(file).match(/markQueued\('mensagem'\)/gu) ?? [], file).toHaveLength(sends.length);
+    }
   });
 
   it('a lista das tabelas técnicas é curta, e cada uma diz por que não é dado da empresa', () => {

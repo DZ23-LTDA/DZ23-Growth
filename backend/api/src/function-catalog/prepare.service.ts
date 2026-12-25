@@ -188,6 +188,11 @@ export class OperationDrafts {
     return sha256(canonicalJson({ v: 2, functionKey: card.key, input: isRecord(payload) ? normalizedInput(card, payload) : payload }));
   }
 
+  /** Como achar o pedido igual. Dinheiro e quem está de fora não esquecem: a dúvida deles não perde a força com o tempo (F7-FIX-K4E). */
+  queryOf(card: FunctionCard, payload: Record<string, unknown>): SameQuery {
+    return { functionKey: card.key, payloadHash: this.payloadHash(card, payload), likeness: likenessTo(card, payload), expires: card.amountCents === 'sem_valor' && card.sendsOut === undefined && card.exception !== 'dinheiro' };
+  }
+
   /** Lê em nome da conexão: a pessoa, o perfil e a conexão são conferidos em cada leitura. */
   byConnection(principal: DispatchPrincipal, signal: AbortSignal): OperationActor {
     const connection = connectionOf(principal);
@@ -362,8 +367,8 @@ export class OperationDrafts {
     const recipients = card.recipients?.(input, before) ?? [];
     if (!recipientsHaveRecord(recipients)) throw new OperationError('OPERATION_INPUT_INVALID', { message: 'O destinatário precisa ter cadastro no DZ23.' });
 
-    const payloadHash = this.payloadHash(card, payload);
-    const query: SameQuery = { functionKey: card.key, payloadHash, likeness: likenessTo(card, payload) };
+    const query = this.queryOf(card, payload);
+    const { payloadHash } = query;
     const same = await this.repository.lastSame(connection, query, id);
     const { warning, limit, names } = await this.app.database.withTenantScope(connection, async (tx) => {
       const zone = await readCompanyTimeZone(tx, connection);

@@ -226,6 +226,7 @@ const FORWARD_MIGRATIONS = [
   '20270101001210_f7_acoes_conexao.sql', // F7-K4: f7-acoes-conexao-migration.test.ts, f7-confirmacao-conexao.integration.test.ts
   '20270101001220_f7_guarda_pedidos.sql', // F7-FIX-K4: f7-guarda-pedidos-migration.test.ts, f7-fix-k4.integration.test.ts
   '20270101001230_f7_fichas_desligadas.sql', // F7-FIX-K4C: f7-fichas-desligadas-migration.test.ts, f7-fix-k4b.integration.test.ts
+  '20270101001240_f7_religar_por_versao.sql', // F7-FIX-K4E: f7-fichas-desligadas-migration.test.ts, f7-fix-k4b.integration.test.ts
   '20270101001810_f7_despacho_seguranca.sql', // F7-FIX-SEG-K3: f7-despacho-seguranca-migration.test.ts, f7-conexoes-permissoes.integration.test.ts
   '20270101001820_f7_origem_trilhas.sql', // F7-FIX-SEG-2: f7-origem-trilhas-migration.test.ts, f7-origem-trilhas.integration.test.ts
   '20270101001830_f7_origem_trilhas_rotas.sql', // F7-FIX-SEG-3: f7-origem-trilhas-rotas-migration.test.ts, f7-origem-trilhas-rotas.integration.test.ts

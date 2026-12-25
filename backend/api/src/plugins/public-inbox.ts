@@ -14,6 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isWhatsAppSendNotStarted, sendWhatsAppForScope } from '../routes/whatsapp/whatsapp-outbound.handlers.js';
 import { successResponse } from '../core/responses.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
+import { markLeaving } from '../security/leaving-port.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/index.js';
 import { requireValidLicense } from '../billing/index.js';
 import { canViewAllOf, filterByAccess, requireAccess } from '../access-control/require-access.js';
@@ -324,7 +325,10 @@ export async function registerPublicInboxRoutes(
   });
   app.post('/api/inbox/outbox/run', mutation, async (request) => {
     requireAuthentication(request);
-    return successResponse(await app.omnichannelOutbox.runOnce(await writable(request, inboxTarget('create'))), request.id);
+    const scope = await writable(request, inboxTarget('create'));
+    // A própria rota manda enviar o que está na fila: para uma ação de IA, é falar com alguém de fora.
+    markLeaving('mensagem');
+    return successResponse(await app.omnichannelOutbox.runOnce(scope), request.id);
   });
   app.post('/api/inbox/queues', mutation, async (request) => {
     const actor = requireAuthentication(request);
