@@ -1,3 +1,4 @@
+import { CARD_NOTE } from '../../../../../shared/src/report-metric-texts.js';
 import type { MetricDefinition } from '../../../../../shared/src/report-metric.types.js';
 
 /*
@@ -34,7 +35,7 @@ export const INICIO_METRICS: readonly MetricDefinition[] = Object.freeze<MetricD
     origin: { tables: ['parties'], columns: ['parties.roles', 'parties.created_at', 'parties.is_demo', 'parties.owner_id'] },
     formula: 'Quantidade de pessoas com o papel cliente cadastradas no período (pela data de cadastro, a emissão do cadastro).',
     refresh: LIVE,
-    limitations: ['Só clientes: fornecedores e outros contatos não contam.', PERIOD, LARGE, NO_DEMO, OWN('os clientes de que a pessoa é dona'), NO_UNIT, COMPANY],
+    limitations: ['Só clientes: fornecedores e outros contatos não contam.', 'Cliente importado conta pela data em que entrou no DZ23, não pela data do sistema antigo.', PERIOD, LARGE, NO_DEMO, OWN('os clientes de que a pessoa é dona'), NO_UNIT, COMPANY],
     revealedBy: [{ resource: 'customers', action: 'view' }],
     estimate: false,
     domain: 'inicio',
@@ -60,7 +61,7 @@ export const INICIO_METRICS: readonly MetricDefinition[] = Object.freeze<MetricD
     origin: { tables: ['fin_ledger_entries', 'fin_documents', 'fin_installments', 'fin_allocations'], columns: ['fin_ledger_entries.amount_cents', 'fin_ledger_entries.entry_date', 'fin_ledger_entries.basis', 'fin_documents.direction'] },
     formula: 'Σ das linhas de caixa do razão dos títulos a receber no período (baixas − estornos, com multa e juros), pela data do lançamento.',
     refresh: LIVE,
-    limitations: ['É dinheiro que entrou (caixa): não é receita da DRE (competência), faturamento nem lucro.', PERIOD, IN_REAIS, FINANCE_ACCESS, NO_UNIT, COMPANY],
+    limitations: ['É o recebimento registrado no financeiro (caixa): não é receita da DRE (competência), faturamento nem lucro.', CARD_NOTE, PERIOD, IN_REAIS, FINANCE_ACCESS, NO_UNIT, COMPANY],
     revealedBy: [{ resource: 'finance_receivables', action: 'view' }],
     estimate: false,
     domain: 'inicio',

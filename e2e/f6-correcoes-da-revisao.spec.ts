@@ -34,8 +34,8 @@ test.describe("no relógio do plano", () => {
     await test.step("por canal", async () => {
       await openReport(page, "vendas", "Vendas por canal");
       await expectTotal(page, "Faturamento", reaisOf(75_000));
-      await expectTotal(page, "Devoluções", reaisOf(15_000));
-      await expectTotal(page, "Faturamento líquido", reaisOf(60_000));
+      await expectTotal(page, "Devoluções de vendas", reaisOf(15_000));
+      await expectTotal(page, "Faturamento líquido de devoluções", reaisOf(60_000));
       await expectTotal(page, "Quantidade de vendas", "2");
       // 600,00 ÷ 2 = 300,00; pelo bruto seria 375,00.
       await expectTotal(page, "Ticket médio", reaisOf(30_000));
@@ -51,7 +51,7 @@ test.describe("no relógio do plano", () => {
       const shirt = rowWith(page, "Vendas por canal", "Camiseta SINTETICO");
       await expect(shirt).toHaveCount(1);
       await expect(shirt).toContainText(/R\$\s320,00/u);
-      await expectTotal(page, "Devoluções", reaisOf(15_000));
+      await expectTotal(page, "Devoluções de vendas", reaisOf(15_000));
       await shot(dono, info, "vendas-por-item");
     });
     await test.step("construtor, Vendas por item: cada variação na sua linha", async () => {

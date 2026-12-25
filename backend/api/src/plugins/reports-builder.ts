@@ -239,10 +239,18 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
   });
   const created = (replayed: boolean) => (replayed ? 200 : 201);
   /** Todo item sai com `capabilities` (JUNCAO-W6, F2B): a tela mostra o botão que o servidor aceita, sem refazer a regra. */
-  const definitionOf = (request: FastifyRequest, scope: ReportScope) => <T extends { definition: DefinitionView }>(result: T) => (
-    { ...result, definition: { ...result.definition, capabilities: definitionCapabilities(scope, result.definition, canWrite(request)) } });
-  const viewOf = (request: FastifyRequest, scope: ReportScope) => <T extends { view: ViewOutput }>(result: T) => (
-    { ...result, view: { ...result.view, capabilities: viewCapabilities(scope, result.view, canWrite(request)) } });
+  const definitionOf = (request: FastifyRequest, scope: ReportScope) => {
+    const opens = definitions.openChecker(scope);
+    return async <T extends { definition: DefinitionView }>(result: T) => (
+      { ...result, definition: { ...result.definition, capabilities: definitionCapabilities(scope, result.definition, { canWrite: canWrite(request), opens: await opens(result.definition.definition) }) } });
+  };
+  const viewOf = (request: FastifyRequest, scope: ReportScope) => {
+    const opens = views.openChecker(scope);
+    return async <T extends { view: ViewOutput }>(result: T) => (
+      { ...result, view: { ...result.view, capabilities: viewCapabilities(scope, result.view, { canWrite: canWrite(request), opens: await opens(result.view.target) }) } });
+  };
+  /** O que a pessoa pode criar: relatório personalizado exige ao menos um conjunto de dados ao alcance dela (J2-D26). */
+  const listCapabilitiesOf = (request: FastifyRequest, scope: ReportScope) => reportListCapabilities(scope, canWrite(request), async () => (await definitions.availableDatasets(scope)).length > 0);
 
   /* Conjuntos ---------------------------------------------------------------------------------- */
 
@@ -250,13 +258,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     schema: schema('Conjuntos de dados do construtor', 'Os conjuntos que o perfil pode usar e com o módulo ligado: dimensões, medidas (com a métrica do catálogo) e filtros em lista fechada. Nada de SQL.', list),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
-    const scope = await scopeOf(request);
-    const items = [];
-    for (const summary of definitions.datasetsFor(scope)) {
-      const dataset = datasets.find((candidate) => candidate.key === summary.key);
-      if (dataset && await datasetEnabled(scope, dataset)) items.push(summary);
-    }
-    return successResponse({ items }, request.id);
+    return successResponse({ items: await definitions.availableDatasets(await scopeOf(request)) }, request.id);
   });
 
   /* Definições --------------------------------------------------------------------------------- */
@@ -271,17 +273,19 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('create', 'workspace:data:write'),
   }, async (request, reply) => {
     const scope = await scopeOf(request);
-    const result = definitionOf(request, scope)(await definitions.create(actorOf(request, scope, definitionsRepository.persistent), request.body));
+    const result = await definitionOf(request, scope)(await definitions.create(actorOf(request, scope, definitionsRepository.persistent), request.body));
     return reply.status(created(result.replayed)).send(successResponse(result, request.id));
   });
 
   app.get('/api/reports/definitions', {
-    schema: schema('Relatórios personalizados', 'Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.', list),
+    schema: schema('Relatórios personalizados', 'Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados. Cada item traz capabilities { open, edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora. open = abre e exporta os dados; sem ele, edit e share também são falsos. createBlocked "sem_fonte" = criaria, mas não tem nenhum conjunto de dados ao alcance.', list),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    const items = (await definitions.list(scope)).map((definition) => definitionOf(request, scope)({ definition }).definition);
-    return successResponse({ items, capabilities: reportListCapabilities(scope, canWrite(request)) }, request.id);
+    const withCapabilities = definitionOf(request, scope);
+    const items = [];
+    for (const definition of await definitions.list(scope)) items.push((await withCapabilities({ definition })).definition);
+    return successResponse({ items, ...await listCapabilitiesOf(request, scope) }, request.id);
   });
 
   app.get('/api/reports/definitions/:id', {
@@ -289,7 +293,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    const { definition } = definitionOf(request, scope)({ definition: await definitions.get(scope, idOf(request)) });
+    const { definition } = await definitionOf(request, scope)({ definition: await definitions.get(scope, idOf(request)) });
     return successResponse({ definition: { ...definition, sendImpact: await sendImpactOf(scope, definition, definition.capabilities.edit) } }, request.id);
   });
 
@@ -298,7 +302,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('edit', 'workspace:data:write'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(definitionOf(request, scope)(await definitions.edit(actorOf(request, scope, definitionsRepository.persistent), idOf(request), request.body)), request.id);
+    return successResponse(await definitionOf(request, scope)(await definitions.edit(actorOf(request, scope, definitionsRepository.persistent), idOf(request), request.body)), request.id);
   });
 
   app.delete('/api/reports/definitions/:id', {
@@ -306,7 +310,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('delete', 'workspace:data:write'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(definitionOf(request, scope)(await definitions.archive(actorOf(request, scope, definitionsRepository.persistent), idOf(request))), request.id);
+    return successResponse(await definitionOf(request, scope)(await definitions.archive(actorOf(request, scope, definitionsRepository.persistent), idOf(request))), request.id);
   });
 
   app.get('/api/reports/definitions/:id/run', {
@@ -314,7 +318,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(definitionOf(request, scope)(await definitions.run(scope, idOf(request), request.query)), request.id);
+    return successResponse(await definitionOf(request, scope)(await definitions.run(scope, idOf(request), request.query)), request.id);
   });
 
   app.post('/api/reports/definitions/:id/share/preview', {
@@ -327,18 +331,20 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: shareFirst,
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(definitionOf(request, scope)(await definitions.share(actorOf(request, scope, definitionsRepository.persistent), idOf(request), request.body)), request.id);
+    return successResponse(await definitionOf(request, scope)(await definitions.share(actorOf(request, scope, definitionsRepository.persistent), idOf(request), request.body)), request.id);
   });
 
   /* Visões ------------------------------------------------------------------------------------- */
 
   app.get('/api/reports/views', {
-    schema: schema('Visões salvas', 'As próprias e as compartilhadas com a empresa, sem as arquivadas. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.', list),
+    schema: schema('Visões salvas', 'As próprias e as compartilhadas com a empresa, sem as arquivadas. Cada item traz capabilities { open, edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora. open = abre e exporta os dados; sem ele, edit e share também são falsos. createBlocked "sem_fonte" = criaria, mas não tem nenhum conjunto de dados ao alcance.', list),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    const items = (await views.list(scope)).map((view) => viewOf(request, scope)({ view }).view);
-    return successResponse({ items, capabilities: reportListCapabilities(scope, canWrite(request)) }, request.id);
+    const withCapabilities = viewOf(request, scope);
+    const items = [];
+    for (const view of await views.list(scope)) items.push((await withCapabilities({ view })).view);
+    return successResponse({ items, ...await listCapabilitiesOf(request, scope) }, request.id);
   });
 
   app.post('/api/reports/views', {
@@ -346,7 +352,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('view', 'workspace:data:write'),
   }, async (request, reply) => {
     const scope = await scopeOf(request);
-    const result = viewOf(request, scope)(await views.create(actorOf(request, scope, viewsRepository.persistent), request.body));
+    const result = await viewOf(request, scope)(await views.create(actorOf(request, scope, viewsRepository.persistent), request.body));
     return reply.status(created(result.replayed)).send(successResponse(result, request.id));
   });
 
@@ -355,7 +361,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('view', 'workspace:data:write'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(viewOf(request, scope)(await views.edit(actorOf(request, scope, viewsRepository.persistent), idOf(request), request.body)), request.id);
+    return successResponse(await viewOf(request, scope)(await views.edit(actorOf(request, scope, viewsRepository.persistent), idOf(request), request.body)), request.id);
   });
 
   app.delete('/api/reports/views/:id', {
@@ -363,7 +369,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('view', 'workspace:data:write'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(viewOf(request, scope)(await views.archive(actorOf(request, scope, viewsRepository.persistent), idOf(request))), request.id);
+    return successResponse(await viewOf(request, scope)(await views.archive(actorOf(request, scope, viewsRepository.persistent), idOf(request))), request.id);
   });
 
   app.get('/api/reports/views/:id/run', {
@@ -371,7 +377,7 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(viewOf(request, scope)(await views.run(scope, idOf(request), request.query)), request.id);
+    return successResponse(await viewOf(request, scope)(await views.run(scope, idOf(request), request.query)), request.id);
   });
 
   app.post('/api/reports/views/:id/share/preview', {
@@ -384,6 +390,6 @@ export async function registerReportsBuilderRoutes(app: FastifyInstance, depende
     preValidation: shareFirst,
   }, async (request) => {
     const scope = await scopeOf(request);
-    return successResponse(viewOf(request, scope)(await views.share(actorOf(request, scope, viewsRepository.persistent), idOf(request), request.body)), request.id);
+    return successResponse(await viewOf(request, scope)(await views.share(actorOf(request, scope, viewsRepository.persistent), idOf(request), request.body)), request.id);
   });
 }

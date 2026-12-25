@@ -166,7 +166,7 @@ export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
   measures: Object.freeze<DatasetMeasure[]>([
     { key: 'faturamento_liquido', metricKey: 'vendas_itens_faturamento', label: 'Faturamento após descontos', kind: 'centavos', aggregate: { fn: 'sum', expr: sql`s.valor_cents` } },
     { key: 'vendas_quantidade', metricKey: 'vendas_quantidade', label: 'Quantidade de vendas', kind: 'inteiro', aggregate: { fn: 'count_distinct', expr: sql`s.id` } },
-    { key: 'quantidade_itens', metricKey: 'vendas_itens_quantidade', label: 'Quantidade vendida', kind: 'milesimos', aggregate: { fn: 'sum', expr: sql`s.quantidade_milli` } },
+    { key: 'quantidade_itens', metricKey: 'vendas_itens_quantidade', label: 'Quantidade vendida dos itens', kind: 'milesimos', aggregate: { fn: 'sum', expr: sql`s.quantidade_milli` } },
   ]),
   filters: Object.freeze<DatasetFilter[]>([
     { key: 'cliente', label: 'Clientes', kind: 'em_lista', valueType: 'uuid', sql: uuidInFilter(sql`s.party_id`) },
@@ -177,7 +177,7 @@ export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
     { key: 'descricao', label: 'Descrição do item contém', kind: 'texto_contem', valueType: 'texto', sql: textContainsFilter(sql`s.description`) },
   ]),
   limitations: Object.freeze<string[]>([
-    'Faturamento = vendas confirmadas de Vendas (data de emissão) + vendas concluídas do caixa (dia da venda no fuso da empresa); cancelada, orçamento e pedido não entram.',
+    'Faturamento = vendas confirmadas de Vendas (data de emissão) + vendas concluídas do caixa (dia em que a venda chegou ao servidor); cancelada, orçamento e pedido não entram.',
     'A venda do PDV conta UMA vez, pelo caixa; a cópia dela em Vendas fica fora (a mesma regra do relatório de vendas por canal).',
     'Faturamento após descontos: as devoluções NÃO estão descontadas. Para ver o faturamento já sem as devoluções, use o relatório Vendas por canal da biblioteca.',
     'Valor do item já com os descontos (no caixa, com o desconto da venda rateado pelo maior resto), sem frete nem outros custos: o total por canal da biblioteca inclui o frete de Vendas.',

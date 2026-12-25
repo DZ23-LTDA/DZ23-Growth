@@ -154,7 +154,7 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'AUTH_PERMISSION_DENIED
 const E404 = errorEnvelope(404, codesWith(404), 'Vendedor, turno ou terminal não encontrado nesta empresa (ou de outro operador, para quem vê só os seus)');
 const E422 = errorEnvelope(422, codesWith(422), 'Período invertido, maior que 366 dias ou com vendas demais (escolha um período menor)');
 
-const description = 'Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia da venda no fuso da empresa). totals: salesCount e '
+const description = 'Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia em que a venda chegou ao servidor, no fuso da empresa). totals: salesCount e '
   + 'totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e '
   + 'canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do '
   + 'dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: '

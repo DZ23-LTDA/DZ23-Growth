@@ -1,3 +1,4 @@
+import { CARD_NOTE, OFFLINE_NOTE } from '../../../../../shared/src/report-metric-texts.js';
 import type { MetricDefinition } from '../../../../../shared/src/report-metric.types.js';
 
 /*
@@ -165,7 +166,7 @@ export const OPERATIONAL_METRICS: readonly MetricDefinition[] = Object.freeze<Me
   },
   {
     key: 'operacional_conversas_pendentes',
-    label: 'Conversas pendentes',
+    label: 'Atendimentos pendentes',
     unit: 'contagem',
     basis: 'posicao',
     origin: { tables: ['inbox_conversations'], columns: ['inbox_conversations.status', 'inbox_conversations.assignee_actor_id'] },
@@ -185,7 +186,8 @@ export const OPERATIONAL_METRICS: readonly MetricDefinition[] = Object.freeze<Me
     formula: 'Σ das linhas de caixa do razão dos títulos a receber no período (baixas − estornos, com multa e juros), pela data do lançamento — a mesma regra do "Recebido" do Início.',
     refresh: LIVE,
     limitations: [
-      'É dinheiro que entrou (caixa): não é receita da DRE (competência) nem faturamento (vendas emitidas).',
+      'É o recebimento registrado no financeiro (caixa): não é receita da DRE (competência) nem faturamento (vendas emitidas).',
+      CARD_NOTE,
       'Respeita o acesso de quem vê: "só os seus" conta só os títulos da pessoa; centro de custo restrito conta só título com todo o rateio no escopo; conta bancária restrita conta só o que passou pelas contas do escopo.',
       PERIOD_DAYS, NO_UNIT, COMPANY,
     ],
@@ -234,12 +236,12 @@ export const OPERATIONAL_METRICS: readonly MetricDefinition[] = Object.freeze<Me
     unit: 'centavos',
     basis: 'emissao',
     origin: { tables: ['pos_sales', 'pos_cash_registers'], columns: ['pos_sales.total_cents', 'pos_sales.status', 'pos_sales.business_date', 'pos_sales.business_unit_id', 'pos_cash_registers.created_by'] },
-    formula: 'Σ total das vendas concluídas do caixa (PDV) no período, pela data da venda no fuso da empresa — a regra do relatório do caixa; venda cancelada não entra.',
+    formula: 'Σ total das vendas concluídas do caixa (PDV) no período, pelo dia em que a venda chegou ao servidor, no fuso da empresa — a regra do relatório do caixa; venda cancelada não entra.',
     refresh: LIVE,
     limitations: [
       'Só as vendas do caixa: as vendas de Vendas ficam no relatório de vendas por canal (faturamento).',
       'Respeita a unidade de quem vê (sem unidade sempre; com unidade, só as suas; o dono vê todas) e o "só os seus" do caixa (quem abriu o turno).',
-      PERIOD_DAYS, COMPANY,
+      OFFLINE_NOTE, PERIOD_DAYS, COMPANY,
     ],
     revealedBy: [{ resource: 'pos', action: 'view' }],
     estimate: false,
@@ -251,11 +253,11 @@ export const OPERATIONAL_METRICS: readonly MetricDefinition[] = Object.freeze<Me
     unit: 'contagem',
     basis: 'emissao',
     origin: { tables: ['pos_sales', 'pos_cash_registers'], columns: ['pos_sales.id', 'pos_sales.status', 'pos_sales.business_date', 'pos_sales.business_unit_id'] },
-    formula: 'Quantidade de vendas concluídas do caixa (PDV) no período, pela data da venda no fuso da empresa; venda cancelada não entra.',
+    formula: 'Quantidade de vendas concluídas do caixa (PDV) no período, pelo dia em que a venda chegou ao servidor, no fuso da empresa; venda cancelada não entra.',
     refresh: LIVE,
     limitations: [
       'Respeita a unidade de quem vê e o "só os seus" do caixa, como o valor das vendas do caixa.',
-      PERIOD_DAYS, COMPANY,
+      OFFLINE_NOTE, PERIOD_DAYS, COMPANY,
     ],
     revealedBy: [{ resource: 'pos', action: 'view' }],
     estimate: false,
@@ -305,11 +307,11 @@ export const OPERATIONAL_METRICS: readonly MetricDefinition[] = Object.freeze<Me
     revealedBy: [{ resource: 'products', action: 'view' }], estimate: false, domain: 'operacional',
   })),
   ...([
-    ['operacional_conversas_total', 'Total de conversas', 'Quantidade de conversas do atendimento, em qualquer situação, na data da consulta.', []],
-    ['operacional_conversas_atrasadas', 'Conversas com SLA estourado',
+    ['operacional_conversas_total', 'Total de atendimentos', 'Quantidade de conversas do atendimento, em qualquer situação, na data da consulta.', []],
+    ['operacional_conversas_atrasadas', 'Atendimentos com SLA estourado',
       'Conversas não resolvidas com o prazo vencido no instante da consulta: o da primeira resposta até alguém responder; depois, o da solução.',
-      ['Conversa sem prazo gravado nunca conta como atrasada.']],
-    ['operacional_conversas_resolvidas', 'Conversas resolvidas', 'Quantidade de conversas do atendimento com a situação resolvida, na data da consulta.', []],
+      ['SLA é o prazo combinado para responder ou resolver o atendimento.', 'Conversa sem prazo gravado nunca conta como atrasada.']],
+    ['operacional_conversas_resolvidas', 'Atendimentos resolvidos', 'Quantidade de conversas do atendimento com a situação resolvida, na data da consulta.', []],
   ] as const).map(([key, label, formula, extra]): MetricDefinition => ({
     key, label, unit: 'contagem', basis: 'posicao',
     origin: { tables: ['inbox_conversations'], columns: ['inbox_conversations.status', 'inbox_conversations.first_response_due_at', 'inbox_conversations.resolution_due_at', 'inbox_conversations.assignee_actor_id'] },

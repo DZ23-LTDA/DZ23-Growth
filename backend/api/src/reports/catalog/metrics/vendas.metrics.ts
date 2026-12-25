@@ -1,3 +1,4 @@
+import { OFFLINE_NOTE } from '../../../../../shared/src/report-metric-texts.js';
 import type { MetricDefinition } from '../../../../../shared/src/report-metric.types.js';
 
 /*
@@ -45,6 +46,8 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
     refresh: 'tempo_real_na_consulta',
     limitations: [
       CHANNELS,
+      OFFLINE_NOTE,
+      'Os impostos da venda e a taxa do cartão não são descontados: este valor não é o que sobra para a empresa.',
       'É o faturamento bruto: a devolução aparece à parte (Devoluções de vendas) e é descontada no Faturamento líquido de devoluções.',
       'Venda cancelada não entra (nem a de Vendas, nem a do caixa); orçamento e pedido não são venda.',
       'O total de cada venda de Vendas é o do relatório de vendas (itens − desconto + frete + outros custos); o do caixa é o total cobrado (sem troco).',
@@ -85,7 +88,11 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
     },
     formula: 'Faturamento do período − devoluções de vendas do período. Pode ficar negativo quando as devoluções de vendas antigas passam das vendas do período.',
     refresh: 'tempo_real_na_consulta',
-    limitations: [RETURN_DAY, RETURN_SCOPE, RETURN_ONCE, CHANNELS, NO_UNIT, ACCESS, COMPANY],
+    limitations: [
+      RETURN_DAY, RETURN_SCOPE, RETURN_ONCE, RETURN_CANCELLED, CHANNELS, OFFLINE_NOTE,
+      '"Líquido" aqui quer dizer só sem as devoluções: os impostos da venda e a taxa do cartão continuam dentro do valor.',
+      NO_UNIT, ACCESS, COMPANY,
+    ],
     revealedBy: REVEALED_BY,
     estimate: false,
     domain: 'vendas',
@@ -101,7 +108,7 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
     },
     formula: 'Quantidade de vendas confirmadas de Vendas (sem os espelhos do PDV) + quantidade de vendas concluídas do caixa, no período; cada venda contada uma vez.',
     refresh: 'tempo_real_na_consulta',
-    limitations: [CHANNELS, 'Venda cancelada não conta.', NO_UNIT, ACCESS, COMPANY],
+    limitations: [CHANNELS, OFFLINE_NOTE, 'Venda cancelada não conta.', NO_UNIT, ACCESS, COMPANY],
     revealedBy: REVEALED_BY,
     estimate: false,
     domain: 'vendas',
@@ -122,7 +129,9 @@ export const SALES_METRICS: readonly MetricDefinition[] = Object.freeze<MetricDe
       'Divide pelo número de vendas válidas (canceladas fora do numerador e do denominador).',
       RETURN_DAY,
       RETURN_SCOPE,
+      RETURN_CANCELLED,
       CHANNELS,
+      OFFLINE_NOTE,
       ACCESS,
       COMPANY,
     ],

@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 
 import { BLIND_COUNT_TEXT, isBlindCountCell } from "../../../backend/shared/src/report-blind-count";
 import { reportTextLabel } from "../../../backend/shared/src/report-channel";
+import { METRIC_NOTICES } from "../../../backend/shared/src/report-metric-texts";
 import { extraReportTotal } from "../../../backend/shared/src/report-totals";
 
 import type { ColumnKind, MetricDefinition, ReportResult, ReportRow } from "./api";
@@ -111,6 +112,10 @@ export function ReportResultBody({ result, catalog: givenCatalog, loading = fals
           <p className="text-muted-foreground">O relatório soma só o que o seu perfil pode ver. Para ver tudo, peça acesso a quem administra a empresa.</p>
         </div>
       ) : null}
+
+      {Object.entries(METRIC_NOTICES).filter(([key]) => typeof result.totals[key] === "number").map(([key, text]) => (
+        <p key={key} role="note" className="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-foreground">{text}</p>
+      ))}
 
       {totalEntries.length > 0 ? (
         <div data-testid="relatorio-totais" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">

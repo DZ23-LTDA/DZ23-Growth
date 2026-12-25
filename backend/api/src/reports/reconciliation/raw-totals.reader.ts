@@ -558,7 +558,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
       totals: [
         count('operacional_tarefas_total', 'Total de tarefas', TASKS), count('operacional_tarefas_abertas', 'Tarefas abertas', TASKS),
         count('operacional_tarefas_concluidas', 'Tarefas concluídas', TASKS), count('operacional_tarefas_atrasadas', 'Tarefas atrasadas', TASKS),
-        count('operacional_tarefas_alta_prioridade', 'Alta prioridade', TASKS),
+        count('operacional_tarefas_alta_prioridade', 'Tarefas de alta prioridade', TASKS),
       ],
     }],
     notReconciled: {},
@@ -569,7 +569,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
       name: 'padrao', query: {}, read: operational('produtos'),
       totals: [
         count('operacional_catalogo_itens', 'Itens no catálogo', ITEMS), count('operacional_produtos_ativos', 'Itens ativos (produtos, serviços e kits)', ITEMS),
-        count('operacional_catalogo_produtos', 'Produtos', ITEMS), count('operacional_catalogo_servicos', 'Serviços', ITEMS),
+        count('operacional_catalogo_produtos', 'Produtos no catálogo', ITEMS), count('operacional_catalogo_servicos', 'Serviços no catálogo', ITEMS),
       ],
     }],
     notReconciled: {},
@@ -580,7 +580,7 @@ export const REPORT_CHECKS: readonly ReportCheck[] = Object.freeze<ReportCheck[]
       name: 'padrao', query: {}, read: operational('conversas'),
       totals: [
         count('operacional_conversas_total', 'Total de atendimentos', TALKS), count('operacional_conversas_pendentes', 'Atendimentos pendentes', TALKS),
-        count('operacional_conversas_atrasadas', 'SLA estourado', TALKS), count('operacional_conversas_resolvidas', 'Atendimentos resolvidos', TALKS),
+        count('operacional_conversas_atrasadas', 'Atendimentos com SLA estourado', TALKS), count('operacional_conversas_resolvidas', 'Atendimentos resolvidos', TALKS),
       ],
     }],
     notReconciled: {},

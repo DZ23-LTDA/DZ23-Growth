@@ -1,3 +1,4 @@
+import { MARGIN_NOTE, PMR_CARD_NOTE } from '../../../../../shared/src/report-metric-texts.js';
 import type { MetricDefinition } from '../../../../../shared/src/report-metric.types.js';
 
 /*
@@ -45,8 +46,10 @@ export const INDICATORS_METRICS: readonly MetricDefinition[] = Object.freeze<Met
       + 'Ex.: líquido 62000 e CMV 3300 → 58700 ÷ 62000 = 94,677 % → 9468 bp. Sem faturamento líquido positivo no período: vazio ("sem base"), nunca 0.',
     refresh: 'tempo_real_na_consulta',
     limitations: [
+      MARGIN_NOTE,
       'Composta: faturamento líquido de devoluções pela data de emissão da venda (base emissão, relatório de vendas por canal) e CMV do razão de estoque (base movimento).',
-      'O custo da venda do caixa conta no dia gravado na venda, o mesmo do faturamento dela; o das outras vendas, na data do movimento. Por isso o CMV daqui pode diferir do relatório de CMV, que usa sempre a data do movimento, quando a venda feita sem internet chega ao estoque em outro período.',
+      'O custo da venda do caixa conta no dia gravado na venda, o mesmo do faturamento dela; o das outras vendas, na data do movimento. Por isso o CMV daqui pode diferir do relatório de CMV, que usa sempre a data do movimento, quando a baixa do estoque acontece em outro período.',
+      'Venda do caixa cancelada em outro período: aqui, o custo dela sai do mês da venda, junto com o faturamento; no relatório de CMV, sai no mês do cancelamento.',
       'A nota de devolução reduz o faturamento líquido, mas não o CMV: o custo só diminui quando a volta da mercadoria foi registrada no estoque.',
       'Margem bruta GERENCIAL, não contábil, e não é lucro: o lucro é o resultado da DRE gerencial.',
       'Só aparece com a visão completa das duas fontes: vendas e caixa da empresa inteira (sem "só os seus") e estoque com custo de todos os depósitos; senão sai vazia, com o motivo.',
@@ -73,6 +76,7 @@ export const INDICATORS_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     refresh: 'tempo_real_na_consulta',
     limitations: [
       'Posição no último dia do período (ou hoje, se o período ainda não acabou): vence no próprio dia da posição ainda não é vencido.',
+      'Usa o vencimento escrito na parcela, sem passar para o próximo dia útil: a parcela que venceu num sábado já conta como vencida no domingo. O resumo e o financeiro esperam o próximo dia útil, por isso podem mostrar menos vencido.',
       'Parcela cancelada ou renegociada e título cancelado ficam fora do numerador e do denominador (pela situação de hoje); a parcela nova da renegociação entra pelo vencimento dela.',
       'O aberto é o valor da parcela menos o principal baixado; multa, juros e desconto não entram.',
       FULL_VIEW_FINANCE,
@@ -96,7 +100,7 @@ export const INDICATORS_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     formula: 'Média dos dias entre a emissão do título a receber e a baixa com dinheiro, ponderada pelo valor baixado (principal) no período: Σ(valor × dias) ÷ Σ valor, '
       + 'em dias inteiros pela NBR 5891. Ex.: 30000 em 10 dias e 70000 em 40 dias → 3.100.000 ÷ 100.000 = 31. Sem baixa com dinheiro no período: vazio.',
     refresh: 'tempo_real_na_consulta',
-    limitations: [CASH_ONLY, SETTLEMENTS, EMISSION, ADVANCE, FULL_VIEW_FINANCE, PEND_93, COMPANY],
+    limitations: [CASH_ONLY, PMR_CARD_NOTE, SETTLEMENTS, EMISSION, ADVANCE, FULL_VIEW_FINANCE, PEND_93, COMPANY],
     revealedBy: [{ resource: 'finance_receivables', action: 'view' }],
     estimate: false,
     domain: 'indicadores',
@@ -132,7 +136,7 @@ export const INDICATORS_METRICS: readonly MetricDefinition[] = Object.freeze<Met
     formula: 'Saídas a custo do período ÷ estoque médio a custo, com 2 casas pela NBR 5891 (a regra dos indicadores do estoque), devolvido em milésimos de giro '
       + '(ex.: giro 0,28 → 280). Sem estoque médio: vazio ("sem base").',
     refresh: 'tempo_real_na_consulta',
-    limitations: [STOCK_RULES, 'Giro em milésimos de vez, com a precisão dos indicadores do estoque (2 casas): o terceiro dígito é sempre 0.', STOCK_ACCESS, STOCK_PERIOD, COMPANY],
+    limitations: [STOCK_RULES, 'É o giro do período escolhido, sem converter para o ano: 0,28 em um mês não se compara com 0,28 em um ano.', 'Tem 2 casas: um giro menor que 0,005 aparece como 0, mesmo havendo saída.', STOCK_ACCESS, STOCK_PERIOD, COMPANY],
     revealedBy: [{ resource: 'inventory', action: 'view' }],
     estimate: false,
     domain: 'indicadores',

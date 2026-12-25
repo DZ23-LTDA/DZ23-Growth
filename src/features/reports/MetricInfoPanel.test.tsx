@@ -74,6 +74,18 @@ describe("MetricInfoPanel — 'Sobre esta métrica'", () => {
     expect(within(panel).getByText(/cmv_total/u)).toBeInTheDocument();
   });
 
+  it("F6-FIX-TEXTOS: o período é o da própria métrica, não o texto geral da base; na composta, o de cada parte", async () => {
+    getMetricDefinition.mockResolvedValue({ ...SINTETICO_METRIC, key: "contacts_created", label: "Novos clientes" });
+    const { unmount } = renderWithProviders(<MetricInfoPanel metricKey="contacts_created" open onOpenChange={() => undefined} />);
+    expect(await screen.findByText("Data do cadastro: o dia em que o cliente foi cadastrado no DZ23.")).toBeInTheDocument();
+    expect(screen.queryByText(/data de emissão/iu)).toBeNull();
+    unmount();
+
+    getMetricDefinition.mockResolvedValue({ ...SINTETICO_ESTIMATE_METRIC, components: [{ metricKey: "revenue_received", basis: "caixa" }] });
+    renderWithProviders(<MetricInfoPanel metricKey="indicador_estimado" open onOpenChange={() => undefined} />);
+    expect(await screen.findByText(/^revenue_received: Caixa: a data do recebimento.*antes do repasse da maquininha/u)).toBeInTheDocument();
+  });
+
   it("métrica que o perfil não revela (404) diz isso, sem inventar texto", async () => {
     getMetricDefinition.mockRejectedValue(new ApiError({ code: "not_found", httpStatus: 404, message: "Métrica não encontrada." }));
     renderWithProviders(<MetricInfoPanel metricKey="nao_existe" open onOpenChange={() => undefined} />);

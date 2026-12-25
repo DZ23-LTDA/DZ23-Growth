@@ -46,11 +46,11 @@ export const COMPRAS_RECEBIMENTOS_DATASET: Dataset = Object.freeze<Dataset>({
     { key: 'mes', label: 'Mês da confirmação', kind: 'mes', sql: sql`to_char(bd.business_date, 'YYYY-MM')` },
   ]),
   measures: Object.freeze<DatasetMeasure[]>([
-    { key: 'valor_recebido', metricKey: 'compras_recebido', label: 'Entradas de mercadoria (valor)', kind: 'centavos', aggregate: { fn: 'sum', expr: sql`rl.cost_cents` } },
+    { key: 'valor_recebido', metricKey: 'compras_recebido', label: 'Entradas de mercadoria', kind: 'centavos', aggregate: { fn: 'sum', expr: sql`rl.cost_cents` } },
     // numeric(15,3) × 1000 é exato.
-    { key: 'quantidade_recebida', metricKey: 'compras_quantidade_recebida', label: 'Quantidade que entrou (unidade de estoque)', kind: 'milesimos',
+    { key: 'quantidade_recebida', metricKey: 'compras_quantidade_recebida', label: 'Quantidade de mercadoria que entrou', kind: 'milesimos',
       aggregate: { fn: 'sum', expr: sql`(rl.stock_qty * 1000)::bigint` } },
-    { key: 'recebimentos_quantidade', metricKey: 'compras_recebimentos_quantidade', label: 'Recebimentos confirmados', kind: 'inteiro',
+    { key: 'recebimentos_quantidade', metricKey: 'compras_recebimentos_quantidade', label: 'Entradas de mercadoria confirmadas', kind: 'inteiro',
       aggregate: { fn: 'count_distinct', expr: sql`r.id` } },
   ]),
   filters: Object.freeze<DatasetFilter[]>([

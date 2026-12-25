@@ -355,7 +355,7 @@ describe('F6-D1: conjuntos que a pessoa pode usar', () => {
  * catalog/metrics/construtor.metrics.ts, com a unidade e a base do CATALOGO_TESTE_B3 e os rótulos do README da B3.
  */
 const ESPERADAS: ReadonlyArray<[key: string, label: string, unit: MetricDefinition['unit'], basis: MetricDefinition['basis'], domain: string]> = [
-  ['vendas_itens_faturamento', 'Faturamento dos itens vendidos', 'centavos', 'emissao', 'vendas'],
+  ['vendas_itens_faturamento', 'Faturamento após descontos', 'centavos', 'emissao', 'vendas'],
   ['vendas_itens_quantidade', 'Quantidade vendida dos itens', 'milesimos', 'emissao', 'vendas'],
   ['titulos_valor', 'Valor das parcelas', 'centavos', 'competencia', 'financeiro'],
   ['titulos_em_aberto', 'Em aberto das parcelas', 'centavos', 'competencia', 'financeiro'],

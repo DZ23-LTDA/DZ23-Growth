@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/http/ApiError";
 
 import { listReportLibrary } from "./api";
-import { loadErrorDescription } from "./api-exports";
+import { NO_SOURCE_TEXT } from "./api-builder";
+import { libraryTitle, loadErrorDescription } from "./api-exports";
 import {
   closeSchedule, frequencyText, listSchedules, pauseSchedule, resumeSchedule, scheduleStatusText, schedulesKeys, useReportMembers, useReportsPermissions,
   type ReportSchedule,
@@ -83,8 +84,7 @@ export function SchedulesList() {
     return <ScreenState kind="forbidden" headingLevel="h2" description="Para ver os envios agendados é preciso ter acesso a Relatórios. Peça acesso a quem administra a empresa." />;
   }
 
-  const titles = new Map((library.data ?? []).map((report) => [report.key, report.title] as const));
-  const reportOf = (schedule: ReportSchedule): string => (schedule.source.kind === "biblioteca" ? titles.get(schedule.source.reportKey) ?? schedule.source.reportKey : "Relatório personalizado");
+  const reportOf = (schedule: ReportSchedule): string => (schedule.source.kind === "biblioteca" ? libraryTitle(library.data, schedule.source.reportKey) : "Relatório personalizado");
   const recipientsOf = (schedule: ReportSchedule): string => {
     if (!members.ready || members.failed) return `${schedule.recipients.length} ${schedule.recipients.length === 1 ? "pessoa" : "pessoas"}`;
     return schedule.recipients.map((id) => members.nameOf(id) ?? "Pessoa da empresa").join(", ");
@@ -92,6 +92,8 @@ export function SchedulesList() {
 
   const items = list.data?.items ?? [];
   const canCreate = list.data?.capabilities.create ?? false;
+  /** Cria envio, mas só de relatório personalizado: nenhum relatório da biblioteca abre para esta pessoa. */
+  const onlyPersonalized = canCreate && library.data?.length === 0;
   const suspendedMine = items.filter((schedule) => schedule.status === "suspenso" && schedule.isMine);
   const zones = [...new Set(items.map((schedule) => schedule.timeZone))];
 
@@ -171,12 +173,15 @@ export function SchedulesList() {
             Relatórios enviados por e-mail em dias e horas combinados. Ninguém recebe nada antes de o dono ou um administrador autorizar. O e-mail leva só o link; o arquivo é gerado com o acesso de cada pessoa.
           </p>
         </div>
-        {canCreate ? (
+        {canCreate && !onlyPersonalized ? (
           <Button type="button" className="h-11 w-full sm:w-auto" onClick={() => setPanel({ kind: "new" })}>
             <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Novo envio
           </Button>
         ) : null}
       </div>
+
+      {list.data?.createBlocked === "sem_fonte" ? <p className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">{NO_SOURCE_TEXT}</p> : null}
+      {onlyPersonalized ? <p className="rounded-lg border bg-muted/40 p-3 text-sm text-foreground">Para agendar um relatório personalizado, abra-o em Meus relatórios e use “Agendar envio”.</p> : null}
 
       {suspendedMine.length > 0 ? (
         <div role="alert" className="space-y-2 rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm">

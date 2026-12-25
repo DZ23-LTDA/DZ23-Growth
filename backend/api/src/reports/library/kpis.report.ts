@@ -1,5 +1,6 @@
 import pino from 'pino';
 
+import { MARGIN_NOTE, PMR_CARD_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { assertSafeCents } from '../../../../shared/src/money.js';
 import { zonedInstant } from '../../../../shared/src/business-date.js';
 import { ratioBp, weightedAverageDays } from '../../../../shared/src/report-compare.js';
@@ -139,10 +140,13 @@ export interface KpiSources {
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Cada indicador tem a fórmula, a base de período e a origem escritas no catálogo ("Sobre esta métrica"); nenhum é estimativa.',
   'Ticket médio e margem usam o faturamento LÍQUIDO (faturamento − devoluções do período).',
+  MARGIN_NOTE,
   'Margem bruta GERENCIAL (não contábil), composta: faturamento líquido e CMV. O custo da venda do caixa conta no dia da venda; o das outras vendas, no dia em que a mercadoria saiu do estoque. Margem não é lucro (o lucro é o resultado da DRE gerencial).',
   'A nota de devolução tira o valor do faturamento, mas não devolve a mercadoria ao estoque: o CMV só diminui quando a volta foi registrada no estoque.',
   'Faturamento e devoluções são conferidos no relatório de vendas por canal, e o CMV, no relatório de CMV; a conferência diária refaz a margem com as vendas, as notas de devolução e os eventos contábeis do estoque.',
   'Inadimplência é a posição no fim do período (ou hoje, se o período ainda não acabou); PMR e PMP são das baixas pagas no período, só as com dinheiro de fato (devolução, retenção e outras baixas sem dinheiro ficam fora).',
+  'A inadimplência usa o vencimento escrito na parcela, sem passar para o próximo dia útil: pode mostrar mais vencido que o resumo e o financeiro.',
+  PMR_CARD_NOTE,
   'Um indicador só aparece com a visão completa das fontes dele; sem acesso a uma fonte, ou com acesso parcial, ele sai vazio com o motivo.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
 ]);

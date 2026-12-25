@@ -54,7 +54,7 @@ export const INVENTORY_METRICS: readonly MetricDefinition[] = Object.freeze<Metr
   },
   {
     key: 'estoque_custo_medio_exibido',
-    label: 'Custo médio unitário (exibição)',
+    label: 'Custo médio unitário (R$)',
     unit: 'centavos',
     basis: 'posicao',
     origin: { tables: ['inventory_stock_movements'], columns: ['inventory_stock_movements.value_cents', 'inventory_stock_movements.quantity'] },

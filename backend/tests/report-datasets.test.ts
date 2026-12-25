@@ -34,7 +34,7 @@ function metrica(key: string, label: string, unit: MetricDefinition['unit'], bas
 /** Catálogo de TESTE com as chaves que os conjuntos usam (unidade e base esperadas de cada uma). */
 const CATALOGO_TESTE_B3: readonly MetricDefinition[] = [
   // C5 (vendas)
-  metrica('vendas_itens_faturamento', 'Faturamento dos itens vendidos', 'centavos', 'emissao', 'vendas', ['sales_documents', 'sales_document_items'], 'sales'),
+  metrica('vendas_itens_faturamento', 'Faturamento após descontos', 'centavos', 'emissao', 'vendas', ['sales_documents', 'sales_document_items'], 'sales'),
   metrica('vendas_quantidade', 'Quantidade de vendas', 'contagem', 'emissao', 'vendas', ['sales_documents'], 'sales'),
   // sem dona entre as C* (pedido no README): quantidade vendida por item
   metrica('vendas_itens_quantidade', 'Quantidade vendida dos itens', 'milesimos', 'emissao', 'vendas', ['sales_document_items'], 'sales'),

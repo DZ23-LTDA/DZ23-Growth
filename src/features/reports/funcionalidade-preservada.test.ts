@@ -61,20 +61,20 @@ const CARTOES: Funcao[] = [
 
 /** Indicadores (rótulos dos quadradinhos) e para onde foram. Rótulo trocado de propósito: nota. */
 const INDICADORES: Funcao[] = [
-  { cartao: "Visão consolidada", grupo: "indicador", antigo: "Receita (pago)", destinos: [d(RESUMO, '"Recebido"')], nota: "renomeado: é dinheiro recebido, não receita (R-F6-16)" },
-  { cartao: "Visão consolidada", grupo: "indicador", antigo: "A receber", destinos: [d(RESUMO, '"A receber em aberto"')] },
-  { cartao: "Visão consolidada", grupo: "indicador", antigo: "Vencido", destinos: [d(RESUMO, '"Vencido"')] },
+  { cartao: "Visão consolidada", grupo: "indicador", antigo: "Receita (pago)", destinos: [d(RESUMO, '"Recebido no período"')], nota: "renomeado: é dinheiro recebido, não receita (R-F6-16)" },
+  { cartao: "Visão consolidada", grupo: "indicador", antigo: "A receber", destinos: [d(RESUMO, '"Contas a receber em aberto"')] },
+  { cartao: "Visão consolidada", grupo: "indicador", antigo: "Vencido", destinos: [d(RESUMO, '"Contas a receber vencidas"')] },
   { cartao: "Visão consolidada", grupo: "indicador", antigo: "Oportunidades", destinos: [d(RESUMO, '"Oportunidades abertas"')], nota: "agora só as abertas (R-F6-16)" },
-  { cartao: "Visão consolidada", grupo: "indicador", antigo: "Conversão", destinos: [d(RESUMO, '"Conversão"')], nota: "ganhas ÷ (ganhas + perdidas), no servidor (I1)" },
+  { cartao: "Visão consolidada", grupo: "indicador", antigo: "Conversão", destinos: [d(RESUMO, '"Conversão do funil no período"')], nota: "ganhas ÷ (ganhas + perdidas), no servidor (I1)" },
   { cartao: "Visão consolidada", grupo: "indicador", antigo: "Produtos e serviços", destinos: [d(RESUMO, '"Itens ativos (produtos, serviços e kits)"')] },
   { cartao: "Visão consolidada", grupo: "indicador", antigo: "Tarefas atrasadas", destinos: [d(RESUMO, '"Tarefas atrasadas"')] },
   { cartao: "Visão consolidada", grupo: "indicador", antigo: "Atend. pendentes", destinos: [d(RESUMO, '"Atendimentos pendentes"')] },
-  { cartao: "Financeiro", grupo: "indicador", antigo: "Recebido", destinos: [d(RESUMO, '"Recebido"')] },
-  { cartao: "Financeiro", grupo: "indicador", antigo: "Em aberto", destinos: [d(RESUMO, '"A receber em aberto"')] },
-  { cartao: "Financeiro", grupo: "indicador", antigo: "Vencido", destinos: [d(RESUMO, '"Vencido"')] },
-  { cartao: "CRM", grupo: "indicador", antigo: "Clientes", destinos: [d(RESUMO, '"Clientes"')] },
+  { cartao: "Financeiro", grupo: "indicador", antigo: "Recebido", destinos: [d(RESUMO, '"Recebido no período"')] },
+  { cartao: "Financeiro", grupo: "indicador", antigo: "Em aberto", destinos: [d(RESUMO, '"Contas a receber em aberto"')] },
+  { cartao: "Financeiro", grupo: "indicador", antigo: "Vencido", destinos: [d(RESUMO, '"Contas a receber vencidas"')] },
+  { cartao: "CRM", grupo: "indicador", antigo: "Clientes", destinos: [d(RESUMO, '"Clientes cadastrados"')] },
   { cartao: "CRM", grupo: "indicador", antigo: "Oportunidades", destinos: [d(RESUMO, '"Oportunidades abertas"')] },
-  { cartao: "CRM", grupo: "indicador", antigo: "Ganhas", destinos: [d(RESUMO, '"Ganhas"')] },
+  { cartao: "CRM", grupo: "indicador", antigo: "Ganhas", destinos: [d(RESUMO, '"Oportunidades ganhas no período"')] },
   { cartao: "CRM", grupo: "indicador", antigo: "Valor total", destinos: [d(RESUMO, '"Valor do funil aberto"')], nota: "agora só o funil aberto (R-F6-16)" },
   { cartao: "Tarefas", grupo: "indicador", antigo: "Atrasadas", destinos: [d(RESUMO, '"Tarefas atrasadas"')] },
   { cartao: "Produtos e serviços", grupo: "indicador", antigo: "Itens", destinos: [d(CATALOGO, "data.total")] },
@@ -160,7 +160,7 @@ const RECUPERADAS: Funcao[] = [
   arquivoDoCartao("CRM", "crm", "oportunidades", "Imprimir"),
   { cartao: "Tarefas", grupo: "indicador", antigo: "Total", destinos: [d(RESUMO, '"Total de tarefas"'), d(RESUMO_SERVIDOR, "operacional_tarefas_total")] },
   { cartao: "Tarefas", grupo: "indicador", antigo: "Concluídas", destinos: [d(RESUMO, '"Tarefas concluídas"'), d(RESUMO_SERVIDOR, "operacional_tarefas_concluidas")] },
-  { cartao: "Tarefas", grupo: "indicador", antigo: "Alta prioridade", destinos: [d(RESUMO, '"Alta prioridade"'), d(RESUMO_SERVIDOR, "operacional_tarefas_alta_prioridade")] },
+  { cartao: "Tarefas", grupo: "indicador", antigo: "Alta prioridade", destinos: [d(RESUMO, '"Tarefas de alta prioridade"'), d(RESUMO_SERVIDOR, "operacional_tarefas_alta_prioridade")] },
   arquivoDoCartao("Tarefas", "tarefas", "tarefas", "CSV (tarefas.csv)"),
   arquivoDoCartao("Tarefas", "tarefas", "tarefas", "Imprimir"),
   arquivoDoCartao("Produtos e serviços", "produtos", "catalogo_itens", "Imprimir"),
@@ -173,9 +173,9 @@ const RECUPERADAS: Funcao[] = [
 
 /** O que a L1 não listou e estava só em outra tela (ou em lugar nenhum): voltou para o cartão onde a pessoa procurava. */
 const DE_VOLTA_AO_CARTAO: Funcao[] = [
-  ...([["Itens", '"Itens no catálogo"'], ["Produtos", '"Produtos"'], ["Serviços", '"Serviços"']] as const)
+  ...([["Itens", '"Itens no catálogo"'], ["Produtos", '"Produtos no catálogo"'], ["Serviços", '"Serviços no catálogo"']] as const)
     .map(([antigo, marcador]): Funcao => ({ cartao: "Produtos e serviços", grupo: "indicador", antigo, destinos: [d(RESUMO, marcador)] })),
-  ...([["Total", '"Total de atendimentos"'], ["SLA estourado", '"SLA estourado"'], ["Resolvidas", '"Atendimentos resolvidos"']] as const)
+  ...([["Total", '"Total de atendimentos"'], ["SLA estourado", '"Atendimentos com SLA estourado"'], ["Resolvidas", '"Atendimentos resolvidos"']] as const)
     .map(([antigo, marcador]): Funcao => ({ cartao: "Atendimentos (Inbox)", grupo: "indicador", antigo, destinos: [d(RESUMO, marcador)] })),
   { cartao: "PDV / Vendas", grupo: "exportacao", antigo: "CSV (pdv.csv)", destinos: [d(ACOES, 'caixa: "vendas_do_caixa"')] },
   // A tabela de 8 linhas de cada cartão ("Mostrando 8 de N registros"): agora é a lista inteira, a um clique.

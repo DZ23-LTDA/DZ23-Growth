@@ -42,7 +42,7 @@ const RESULTS: Readonly<Record<string, Seed>> = {
     conferencia: { label: "Entradas de mercadoria líquidas de devoluções × razão de estoque", cents: 40000, source: "Razão de estoque, no período" },
   },
   cmv: {
-    columns: [texto("rotulo", "Produto, origem ou mês"), centavos("saidasCents", "Saídas a custo (venda, PDV e OS)"), centavos("estornosCents", "Estornos e devoluções"), centavos("cmvCents", "CMV")],
+    columns: [texto("rotulo", "Produto, origem ou mês"), centavos("saidasCents", "CMV: saídas a custo por venda, PDV e OS"), centavos("estornosCents", "CMV: estornos e devoluções das saídas"), centavos("cmvCents", "CMV (custo das mercadorias vendidas)")],
     rows: [{ chave: "p1", rotulo: "Produto P1 SINTETICO", saidasCents: 4300, estornosCents: 1000, cmvCents: 3300 }],
     totals: { saidasCents: 4300, estornosCents: 1000, cmvCents: 3300 },
     conferencia: { label: "CMV × evento contábil do estoque", cents: 3300, source: "Eventos contábeis do estoque" },
@@ -82,8 +82,8 @@ const RESULTS: Readonly<Record<string, Seed>> = {
   indicadores: {
     columns: [texto("rotulo", "Indicador"), { key: "valorPontosBase", label: "Valor (%)", kind: "pontos_base" }, { key: "valorDias", label: "Valor (dias)", kind: "dias" }, texto("situacao", "Situação")],
     rows: [
-      { chave: "margem", rotulo: "Margem bruta", valorPontosBase: 9468, valorDias: null, situacao: "Calculado" },
-      { chave: "pmr", rotulo: "Prazo médio de recebimento", valorPontosBase: null, valorDias: 31, situacao: "Calculado" },
+      { chave: "margem", rotulo: "Margem bruta gerencial", valorPontosBase: 9468, valorDias: null, situacao: "Calculado" },
+      { chave: "pmr", rotulo: "Prazo médio de recebimento (PMR)", valorPontosBase: null, valorDias: 31, situacao: "Calculado" },
     ],
     totals: {},
   },
@@ -91,7 +91,7 @@ const RESULTS: Readonly<Record<string, Seed>> = {
     columns: [texto("area", "Área"), texto("indicador", "Indicador"), centavos("valorCents", "Valor (R$)"), { key: "quantidade", label: "Quantidade", kind: "inteiro" }],
     rows: [
       { chave: "r1", area: "Financeiro", indicador: "Recebido no período", valorCents: 30000, quantidade: null },
-      { chave: "r2", area: "Clientes", indicador: "Clientes novos", valorCents: null, quantidade: 2 },
+      { chave: "r2", area: "Clientes", indicador: "Clientes novos no período", valorCents: null, quantidade: 2 },
     ],
     totals: {},
   },
@@ -131,7 +131,7 @@ const METRICS: readonly MetricDefinition[] = [];
 const VIEW: SavedView = {
   id: "88888888-0000-4000-8000-0000000000f6", name: "Vendas do mês por canal SINTETICO", target: { kind: "biblioteca", reportKey: "vendas" },
   filters: { preset: "mes_atual", canal: "todos", agruparPor: "canal" }, comparison: "nenhuma", visibility: "privada", version: 1, ownerId: "dono-a", isMine: true,
-  archivedAt: null, createdAt: GENERATED_AT, updatedAt: GENERATED_AT, capabilities: { edit: true, archive: true, share: true },
+  archivedAt: null, createdAt: GENERATED_AT, updatedAt: GENERATED_AT, capabilities: { open: true, edit: true, archive: true, share: true },
 };
 
 const exportItem = (id: string, status: "pronto" | "expirado"): ReportExportItem => ({

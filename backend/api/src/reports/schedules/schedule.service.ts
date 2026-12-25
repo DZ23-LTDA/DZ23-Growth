@@ -13,6 +13,7 @@ import { resolveScheduleSource, scheduleReachReader } from './recipient-reach.js
 
 import type { AccessAction } from '../../access-control/access.types.js';
 import type { AuditEvent } from '../../audit-trail/audit-trail.service.js';
+import type { ReportCreateBlocked } from '../builder/definitions.service.js';
 import type { AnyLibraryReport, ReportScope } from '../engine/index.js';
 import type { ExportAuditContext, ExportContext, ExportSourceRef, RequesterAccessResolver } from '../export/export.service.js';
 import type { ScheduleFrequency } from './occurrences.js';
@@ -262,6 +263,8 @@ export interface ReportScheduleServiceDeps<Tx> extends ScheduleSourceDeps {
   backend: ReportScheduleBackend<Tx>;
   clock: () => Date;
   moduleEnabled?: (scope: CompanyScope, moduleId: string) => Promise<boolean>;
+  /** A pessoa tem algum conjunto de dados do construtor ao alcance (acesso e módulo)? Ele também é fonte de envio. Sem ele, só a biblioteca conta. */
+  hasDataset?: (scope: ReportScope) => Promise<boolean>;
   /** O acesso ATUAL de cada destinatário (o mesmo da rotina), para a prévia dizer quem não receberia. Sem ele, a prévia não confere. */
   requesterAccess?: RequesterAccessResolver;
   ids?: () => string;
@@ -429,8 +432,11 @@ export class ReportScheduleService<Tx> {
 
   /* ---------------------------------- leitura ---------------------------------- */
 
-  /** `capabilities.create`: a pessoa pode criar envio. A fonte de cada envio é conferida uma vez por fonte (`sourceCheck`). */
-  async list(ctx: ScheduleContext): Promise<{ items: ReportScheduleView[]; capabilities: { create: boolean } }> {
+  /**
+   * `capabilities.create`: a pessoa pode criar envio e tem ao menos uma fonte ao alcance (J2-D26); só a falta de fonte sai em `createBlocked`.
+   * A fonte de cada envio é conferida uma vez por fonte (`sourceCheck`).
+   */
+  async list(ctx: ScheduleContext): Promise<{ items: ReportScheduleView[]; capabilities: { create: boolean }; createBlocked?: ReportCreateBlocked }> {
     const { scope } = ctx;
     this.assertView(scope);
     const rows = await this.deps.backend.transaction(scope, (tx) => this.deps.backend.repository.list(tx, scope, {
@@ -439,7 +445,15 @@ export class ReportScheduleService<Tx> {
     const usable = this.sourceCheck(scope);
     const items: ReportScheduleView[] = [];
     for (const row of rows) items.push(await this.view(ctx, row, usable));
-    return { items, capabilities: { create: ctx.canWrite === true && reportsActionAllowed(scope, 'create') } };
+    const mayCreate = ctx.canWrite === true && reportsActionAllowed(scope, 'create');
+    const create = mayCreate && await this.hasSource(scope, usable);
+    return { items, capabilities: { create }, ...(mayCreate && !create ? { createBlocked: 'sem_fonte' as const } : {}) };
+  }
+
+  /** Algum relatório da biblioteca ou conjunto do construtor que a pessoa usaria agora. */
+  private async hasSource(scope: ReportScope, usable: (source: ScheduleSource) => Promise<boolean>): Promise<boolean> {
+    for (const report of this.deps.reports) if (await usable({ kind: 'biblioteca', reportKey: report.key })) return true;
+    return this.deps.hasDataset ? this.deps.hasDataset(scope) : false;
   }
 
   async get(ctx: ScheduleContext, id: string): Promise<{ schedule: ReportScheduleView }> {

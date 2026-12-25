@@ -893,6 +893,48 @@ describeWithDatabase('F6-H3: matriz de acesso e isolamento dos relatórios (app 
     expect(observado).toEqual(MATRIZ);
   }, 900_000);
 
+  it('o que a lista oferece é o que a rota faz: `open` = abre e exporta, sem abrir não há Editar nem Compartilhar, e "criar" só com fonte (J2-D25, J2-D26)', async () => {
+    type Item = { id: string; name: string; capabilities: { open: boolean; edit: boolean; archive: boolean; share: boolean } };
+    type Lista = { items: Item[]; capabilities: { create: boolean }; createBlocked?: string };
+    const aqui = ids.ALFA;
+    const vistos = { abre: 0, fechado: 0, semFonte: 0 };
+    for (const quem of COLUNAS) {
+      const eu = pessoa[`ALFA:${quem}`];
+      const resposta = await pedir(`ALFA:${quem}`, get(DEFS));
+      if (resposta.status !== 200) continue;
+      const minhas = new Set<string>([aqui.defPrivada!, ...REPORT_DATASETS.map((item) => aqui[`def_${item.key}`]!)]);
+      for (const { key } of REPORT_DATASETS) minhas.add(await definicaoDe('ALFA', eu, 'privada', key));
+      const visoes = new Set<string>([aqui.visao!, aqui.visaoPrivada!]);
+      for (const { key } of REPORTS_LIBRARY) visoes.add(await visaoDe('ALFA', eu, 'privada', key));
+      const definicoes = await ok(`ALFA:${quem}`, get(DEFS)) as unknown as Lista;
+      const salvas = await ok(`ALFA:${quem}`, get(VIEWS)) as unknown as Lista;
+      for (const [base, itens] of [[DEFS, definicoes.items.filter((item) => minhas.has(item.id))], [VIEWS, salvas.items.filter((item) => visoes.has(item.id))]] as const) {
+        expect(itens.length, `${quem} ${base}`).toBeGreaterThanOrEqual(base === DEFS ? REPORT_DATASETS.length : REPORTS_LIBRARY.length);
+        for (const item of itens) {
+          const abriu = (await pedir(`ALFA:${quem}`, get(`${base}/${item.id}/run`))).status;
+          // Só recusa de ACESSO fecha. 422 é visão de relatório que pede um filtro que ela não traz: abre, e a rota diz o que falta.
+          expect(base === DEFS ? [200, 403] : [200, 403, 404, 422], `${quem} · ${base} · ${item.name}`).toContain(abriu);
+          expect(item.capabilities.open, `${quem} · ${base} · ${item.name}: ${abriu}`).toBe(abriu === 200 || abriu === 422);
+          if (base === DEFS) expect((await pedir(`ALFA:${quem}`, get(`${base}/${item.id}/export?format=csv&${PERIODO}`))).status === 200, `${quem} exporta ${item.name}`).toBe(item.capabilities.open);
+          if (!item.capabilities.open) expect(item.capabilities, `${quem} · ${item.name}`).toMatchObject({ edit: false, share: false });
+          vistos[item.capabilities.open ? 'abre' : 'fechado'] += 1;
+        }
+      }
+      const conjuntos = (await ok(`ALFA:${quem}`, get('/api/reports/datasets'))).items as Array<{ key: string }>;
+      const primeiro = conjuntos[0]?.key ?? REPORT_DATASETS[0]!.key;
+      const criou = (await pedir(`ALFA:${quem}`, post(DEFS, { name: `Criar ${randomUUID()}`, definition: simples(primeiro) }))).status;
+      expect(definicoes.capabilities.create, `${quem} cria relatório: ${criou}`).toBe(criou === 201);
+      if (definicoes.createBlocked) {
+        expect(conjuntos, quem).toEqual([]);
+        vistos.semFonte += 1;
+      }
+      const envios = await pedir(`ALFA:${quem}`, get(ENVIOS));
+      if (envios.status === 200 && (envios.json().data as unknown as Lista).createBlocked) expect((await ok(`ALFA:${quem}`, get(LIB))).items, quem).toEqual([]);
+    }
+    expect(vistos.abre).toBeGreaterThan(0);
+    expect(vistos.fechado).toBeGreaterThan(0);
+  }, 600_000);
+
   it('caminho feliz do dono: todo relatório traz linhas do cenário, conferência sem diferença e arquivo nos três formatos', async () => {
     for (const { key } of REPORTS_LIBRARY) {
       const { report } = await ok('ALFA:dono', get(`${LIB}/${key}?${periodoDe(key)}`)) as { report: { rows: unknown[]; reconciliation: Array<{ label: string; differenceCents: number }> } };

@@ -206,7 +206,7 @@ test.describe("F2-J2 acesso do vendedor e do contador", () => {
       await expect(page.getByRole("heading", { level: 1, name: "Relatórios" })).toBeVisible();
       const main = page.getByRole("main");
       // F6 (FIX-L1): o Resumo da empresa mostra o que está em aberto, a quantidade de faturas e a lista delas a um clique.
-      await expect(main).toContainText(/A receber em aberto\s*R\$\s*200,00/u);
+      await expect(main).toContainText(/Contas a receber em aberto\s*R\$\s*200,00/u);
       await expect(main).toContainText(/Faturas no período\s*2(?!\d)/u);
       await expect(page.getByRole("region", { name: "Vendas", exact: true })).toHaveCount(0);
       await expect(page.getByRole("region", { name: "Funil de vendas" })).toContainText("Restrito ao seu perfil.");

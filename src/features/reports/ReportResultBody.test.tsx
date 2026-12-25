@@ -52,6 +52,16 @@ describe("ReportResultBody — o que as duas telas precisam", () => {
     expect(screen.queryByText("—")).toBeNull();
   });
 
+  it("F6-FIX-TEXTOS: a margem mostra o aviso de serviço e frete aberto, junto do número; sem o número, não há aviso", () => {
+    const { unmount } = renderWithProviders(<ReportResultBody result={sinteticoResult({ totals: { margem_bruta_gerencial_bp: 7000 }, limitations: [] })} />);
+    const notice = screen.getByRole("note");
+    expect(notice).toHaveTextContent(/pode aparecer maior.*serviços, frete.*CMV é só o custo da mercadoria.*não use este número sozinho/u);
+    expect(notice.closest("details")).toBeNull();
+    unmount();
+    renderWithProviders(<ReportResultBody result={sinteticoResult({ totals: { margem_bruta_gerencial_bp: null } })} />);
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
   it("J2-D23: a coluna de mês sai como MM/AAAA, na ordem que o servidor mandou; mês vazio continua um traço", () => {
     renderWithProviders(<ReportResultBody result={sinteticoResult({
       columns: [{ key: "mes", label: "Mês da emissão", kind: "mes" }], rows: [{ mes: "2025-12" }, { mes: "2026-01" }, { mes: null }], totals: {}, reconciliation: [],

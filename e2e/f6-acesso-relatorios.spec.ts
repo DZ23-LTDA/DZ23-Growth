@@ -155,7 +155,7 @@ test("ponto 6: na contagem cega, quem não aprova inventário não lê a quantid
     await page.getByLabel("Nome do relatório").fill("Movimentos SINTETICO");
     await page.getByRole("radio", { name: /^Movimentos do estoque/u }).check();
     await page.getByRole("group", { name: /^Agrupar por/u }).getByRole("checkbox", { name: "Produto", exact: true }).check();
-    await page.getByRole("group", { name: /^Medidas/u }).getByRole("checkbox", { name: "Quantidade movimentada", exact: true }).check();
+    await page.getByRole("group", { name: /^Medidas/u }).getByRole("checkbox", { name: "Quantidade movimentada no estoque", exact: true }).check();
     await page.getByRole("button", { name: "Pré-visualizar" }).click();
     const preview = page.getByRole("region", { name: "Prévia" });
     await expect(preview.getByText("Parte dos dados não aparece pelo seu acesso.")).toBeVisible();

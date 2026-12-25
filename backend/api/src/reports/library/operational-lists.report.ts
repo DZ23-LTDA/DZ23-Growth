@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { CARD_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { instantOfLocalText } from '../../../../shared/src/business-date.js';
 import { assertSafeCents } from '../../../../shared/src/money.js';
 import { businessDateIn } from '../../../../shared/src/report-period.js';
@@ -189,6 +190,7 @@ export function createOperationalLists(options: OperationalListsOptions = {}): r
         assertSafeCents(sums.paidSourceCents + sums.otherSourceCents), 'Baixas não estornadas do período + contas criadas no período')],
       limitations: [
         'A conta paga entra pelo dia do pagamento; a que ainda não foi paga, pelo dia em que foi criada.',
+        ...(views.receber === null ? [] : [CARD_NOTE]),
         '"Cliente" é a pessoa da conta: nas contas a pagar, é o fornecedor. Os totais em aberto e vencido são de hoje e só das contas a receber.',
         ...(views.receber === null ? ['Sem acesso às contas a receber: a lista traz só as contas a pagar.'] : []),
         ...(views.pagar === null ? ['Sem acesso às contas a pagar: a lista traz só as contas a receber.'] : []),

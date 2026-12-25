@@ -220,11 +220,22 @@ describeWithDatabase('JUNCAO-W6: rotas HTTP da onda 6 no PostgreSQL, com a confe
     const created = await send('dono', 'POST', '/api/reports/definitions', { name: 'Parcelas SINTETICO', definition });
     expect(created.statusCode, created.body).toBe(201);
     const { id, capabilities } = created.json().data.definition;
-    expect(capabilities).toEqual({ edit: true, archive: true, share: true });
-    const { previewHash } = (await send('dono', 'POST', `/api/reports/definitions/${id}/share/preview`, {})).json().data;
-    expect((await send('dono', 'POST', `/api/reports/definitions/${id}/share`, { previewHash })).statusCode).toBe(200);
+    expect(capabilities).toEqual({ open: true, edit: true, archive: true, share: true });
+    const receber = await send('dono', 'POST', '/api/reports/definitions', { name: 'A receber SINTETICO', definition: { ...definition, filters: [{ key: 'direcao', op: 'igual', value: 'receber' }] } });
+    expect(receber.statusCode, receber.body).toBe(201);
+    const receberId = receber.json().data.definition.id;
+    for (const shared of [id, receberId]) {
+      const { previewHash } = (await send('dono', 'POST', `/api/reports/definitions/${shared}/share/preview`, {})).json().data;
+      expect((await send('dono', 'POST', `/api/reports/definitions/${shared}/share`, { previewHash })).statusCode).toBe(200);
+    }
     const list = (await get('leitora', '/api/reports/definitions')).json().data;
-    expect(list).toMatchObject({ capabilities: { create: false, saveView: false }, items: [{ id, capabilities: { edit: false, archive: false, share: false } }] });
+    expect(list.capabilities).toEqual({ create: false, saveView: false });
+    // J2-D25: ela só vê contas a receber. O que junta receber e pagar não abre para ela; o só de receber abre. A lista diz o que a rota faz.
+    const byId = new Map<string, unknown>(list.items.map((item: { id: string; capabilities: unknown }) => [item.id, item.capabilities]));
+    for (const [shared, open] of [[id, false], [receberId, true]] as const) {
+      expect(byId.get(shared)).toEqual({ open, edit: false, archive: false, share: false });
+      expect((await get('leitora', `/api/reports/definitions/${shared}/run?page=1&pageSize=50`)).statusCode).toBe(open ? 200 : 403);
+    }
     expect((await send('leitora', 'POST', '/api/reports/definitions', { name: 'X SINTETICO', definition })).statusCode).toBe(403);
   });
 

@@ -1,3 +1,4 @@
+import { CARD_NOTE, OFFLINE_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { instantOfLocalText } from '../../../../shared/src/business-date.js';
 import { ratioBp } from '../../../../shared/src/report-compare.js';
 import { decideAccess } from '../../access-control/access-policy.js';
@@ -152,14 +153,14 @@ type Definitions = { [Block in OperationalBlockKey]: ReadonlyArray<Omit<Operatio
 
 const INDICATORS: Readonly<Definitions> = Object.freeze<Definitions>({
   clientes: [
-    { metricKey: 'operacional_clientes_cadastrados', label: 'Clientes', kind: 'inteiro', read: (b) => b.totalCount },
+    { metricKey: 'operacional_clientes_cadastrados', label: 'Clientes cadastrados', kind: 'inteiro', read: (b) => b.totalCount },
     { metricKey: 'operacional_clientes_novos', label: 'Clientes novos no período', kind: 'inteiro', read: (b) => b.newCount },
   ],
   crm: [
     { metricKey: 'operacional_oportunidades_abertas', label: 'Oportunidades abertas', kind: 'inteiro', read: (b) => b.openCount },
-    { metricKey: 'operacional_oportunidades_ganhas', label: 'Ganhas', kind: 'inteiro', read: (b) => b.wonCount },
-    { metricKey: 'operacional_oportunidades_perdidas', label: 'Perdidas', kind: 'inteiro', read: (b) => b.lostCount },
-    { metricKey: 'operacional_conversao_crm_bp', label: 'Conversão', kind: 'pontos_base', read: (b) => b.conversionBp },
+    { metricKey: 'operacional_oportunidades_ganhas', label: 'Oportunidades ganhas no período', kind: 'inteiro', read: (b) => b.wonCount },
+    { metricKey: 'operacional_oportunidades_perdidas', label: 'Oportunidades perdidas no período', kind: 'inteiro', read: (b) => b.lostCount },
+    { metricKey: 'operacional_conversao_crm_bp', label: 'Conversão do funil no período', kind: 'pontos_base', read: (b) => b.conversionBp },
     { metricKey: 'operacional_funil_aberto', label: 'Valor do funil aberto', kind: 'centavos', read: (b) => b.openValueCents },
   ],
   tarefas: [
@@ -167,29 +168,29 @@ const INDICATORS: Readonly<Definitions> = Object.freeze<Definitions>({
     { metricKey: 'operacional_tarefas_abertas', label: 'Tarefas abertas', kind: 'inteiro', read: (b) => b.openCount },
     { metricKey: 'operacional_tarefas_concluidas', label: 'Tarefas concluídas', kind: 'inteiro', read: (b) => b.doneCount },
     { metricKey: 'operacional_tarefas_atrasadas', label: 'Tarefas atrasadas', kind: 'inteiro', read: (b) => b.overdueCount },
-    { metricKey: 'operacional_tarefas_alta_prioridade', label: 'Alta prioridade', kind: 'inteiro', read: (b) => b.highPriorityCount },
+    { metricKey: 'operacional_tarefas_alta_prioridade', label: 'Tarefas de alta prioridade', kind: 'inteiro', read: (b) => b.highPriorityCount },
   ],
   produtos: [
     { metricKey: 'operacional_catalogo_itens', label: 'Itens no catálogo', kind: 'inteiro', read: (b) => b.totalCount },
     { metricKey: 'operacional_produtos_ativos', label: 'Itens ativos (produtos, serviços e kits)', kind: 'inteiro', read: (b) => b.activeCount },
-    { metricKey: 'operacional_catalogo_produtos', label: 'Produtos', kind: 'inteiro', read: (b) => b.productsCount },
-    { metricKey: 'operacional_catalogo_servicos', label: 'Serviços', kind: 'inteiro', read: (b) => b.servicesCount },
+    { metricKey: 'operacional_catalogo_produtos', label: 'Produtos no catálogo', kind: 'inteiro', read: (b) => b.productsCount },
+    { metricKey: 'operacional_catalogo_servicos', label: 'Serviços no catálogo', kind: 'inteiro', read: (b) => b.servicesCount },
   ],
   conversas: [
     { metricKey: 'operacional_conversas_total', label: 'Total de atendimentos', kind: 'inteiro', read: (b) => b.totalCount },
     { metricKey: 'operacional_conversas_pendentes', label: 'Atendimentos pendentes', kind: 'inteiro', read: (b) => b.pendingCount },
-    { metricKey: 'operacional_conversas_atrasadas', label: 'SLA estourado', kind: 'inteiro', read: (b) => b.overdueCount },
+    { metricKey: 'operacional_conversas_atrasadas', label: 'Atendimentos com SLA estourado', kind: 'inteiro', read: (b) => b.overdueCount },
     { metricKey: 'operacional_conversas_resolvidas', label: 'Atendimentos resolvidos', kind: 'inteiro', read: (b) => b.resolvedCount },
   ],
   financeiro: [
-    { metricKey: 'operacional_recebido', label: 'Recebido', kind: 'centavos', read: (b) => b.receivedCents },
-    { metricKey: 'operacional_contas_a_receber_em_aberto', label: 'A receber em aberto', kind: 'centavos', read: (b) => b.openCents },
-    { metricKey: 'operacional_contas_a_receber_vencidas', label: 'Vencido', kind: 'centavos', read: (b) => b.overdueCents },
+    { metricKey: 'operacional_recebido', label: 'Recebido no período', kind: 'centavos', read: (b) => b.receivedCents },
+    { metricKey: 'operacional_contas_a_receber_em_aberto', label: 'Contas a receber em aberto', kind: 'centavos', read: (b) => b.openCents },
+    { metricKey: 'operacional_contas_a_receber_vencidas', label: 'Contas a receber vencidas', kind: 'centavos', read: (b) => b.overdueCents },
     { metricKey: 'operacional_faturas_periodo', label: 'Faturas no período', kind: 'inteiro', read: (b) => b.periodTitlesCount },
   ],
   caixa: [
-    { metricKey: 'operacional_caixa_vendas', label: 'Vendas do caixa', kind: 'centavos', read: (b) => b.salesCents },
-    { metricKey: 'operacional_caixa_vendas_quantidade', label: 'Vendas do caixa (quantidade)', kind: 'inteiro', read: (b) => b.salesCount },
+    { metricKey: 'operacional_caixa_vendas', label: 'Vendas do caixa no período', kind: 'centavos', read: (b) => b.salesCents },
+    { metricKey: 'operacional_caixa_vendas_quantidade', label: 'Quantidade de vendas do caixa no período', kind: 'inteiro', read: (b) => b.salesCount },
   ],
 });
 
@@ -342,6 +343,8 @@ export async function summarizeOperational(input: SummarizeOperationalInput): Pr
     metricBases[key] = basis;
   }
   const limitations = [...GENERAL_LIMITATIONS];
+  if (blocks.financeiro) limitations.push(CARD_NOTE);
+  if (blocks.caixa) limitations.push(OFFLINE_NOTE);
   if (partial) limitations.push('Parcial pelo seu acesso: parte dos registros ficou de fora ("só os seus", centro de custo, conta bancária ou unidade).');
   if (restricted.length > 0) limitations.push(`Sem acesso para ver: ${restrictedNames(restricted)}.`);
 

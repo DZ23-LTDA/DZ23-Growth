@@ -14,7 +14,7 @@ import { useTenant } from "@/hooks/useTenant";
 import { listReportLibrary } from "./api";
 import {
   EXPORT_LIST_LIMIT, EXPORT_STATUS_TEXT, exportErrorMessage, exportFailureText, exportsKeys,
-  formatNameOf, getReportExport, listReportExports, loadErrorDescription, openDownloadLink, reportExportDownloadLink, type ReportExportItem,
+  formatNameOf, getReportExport, libraryTitle, listReportExports, loadErrorDescription, openDownloadLink, reportExportDownloadLink, type ReportExportItem,
 } from "./api-exports";
 import { useReportMembers, useReportsPermissions } from "./api-schedules";
 import { formatInstant, formatInteger } from "./format";
@@ -95,8 +95,7 @@ export function ExportsList() {
     return <ScreenState kind="forbidden" headingLevel="h2" description="Para ver as exportações é preciso ter acesso a Relatórios. Peça acesso a quem administra a empresa." />;
   }
 
-  const titles = new Map((library.data ?? []).map((report) => [report.key, report.title] as const));
-  const titleOf = (item: ReportExportItem): string => (item.sourceKind === "personalizado" ? "Relatório personalizado" : titles.get(item.reportKey ?? "") ?? item.reportKey ?? "Relatório");
+  const titleOf = (item: ReportExportItem): string => (item.sourceKind === "personalizado" ? "Relatório personalizado" : libraryTitle(library.data, item.reportKey));
   const timeZone = list.data?.timeZone ?? companyZone;
 
   const runDownload = async (item: ReportExportItem) => {

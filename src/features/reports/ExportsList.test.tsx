@@ -143,12 +143,13 @@ describe("ExportsList — pedidos de exportação (REQ-F6-016, REQ-F6-017)", () 
     expect(openDownloadLink).not.toHaveBeenCalled();
   });
 
-  it("relatório personalizado aparece como tal; chave desconhecida aparece como veio, nunca em branco", async () => {
+  it("relatório personalizado aparece como tal; o que a pessoa não abre aparece como 'Relatório sem acesso', nunca a chave interna nem em branco", async () => {
     serve([makeExport({ id: ID_A, sourceKind: "personalizado", reportKey: null, definitionId: "def-1", format: "xlsx" }), makeExport({ id: ID_B, reportKey: "novo_relatorio" })]);
     renderReports(<ExportsList />);
     const table = await screen.findByRole("table", { name: "Exportações" });
     expect(within(table).getByText("Relatório personalizado")).toBeInTheDocument();
-    expect(within(table).getByText("novo_relatorio")).toBeInTheDocument();
+    expect(await within(table).findByText("Relatório sem acesso")).toBeInTheDocument();
+    expect(table).not.toHaveTextContent("novo_relatorio");
     expect(within(table).getByText("Excel")).toBeInTheDocument();
   });
 

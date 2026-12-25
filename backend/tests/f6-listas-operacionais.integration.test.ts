@@ -240,15 +240,15 @@ describeWithDatabase('FIX-L1: listas operacionais e "todo o período" no Postgre
 
   it('F6-FECHO-REQ: os números da fonte são os esperados (não só iguais entre si), por pessoa', async () => {
     const line = async (label: string, access = OWNER, units: string[] = []) => (await run(A, 'resumo_operacional', access, { units })).reconciliation.find((item) => item.label === label);
-    expect(await line('Financeiro: Recebido')).toMatchObject({ reportCents: 30_000, sourceCents: 30_000 });
-    expect(await line('Financeiro: A receber em aberto')).toMatchObject({ reportCents: 22_000, sourceCents: 22_000 });
+    expect(await line('Financeiro: Recebido no período')).toMatchObject({ reportCents: 30_000, sourceCents: 30_000 });
+    expect(await line('Financeiro: Contas a receber em aberto')).toMatchObject({ reportCents: 22_000, sourceCents: 22_000 });
     expect(await line('Financeiro: Faturas no período')).toMatchObject({ sourceCents: 4, unit: 'quantidade' });
     expect(await line('Funil de vendas: Valor do funil aberto')).toMatchObject({ sourceCents: 150_050 });
-    expect(await line('Caixa (PDV): Vendas do caixa')).toMatchObject({ sourceCents: 20_000 });
-    expect(await line('Caixa (PDV): Vendas do caixa', MEMBER)).toMatchObject({ sourceCents: 12_000 });
+    expect(await line('Caixa (PDV): Vendas do caixa no período')).toMatchObject({ sourceCents: 20_000 });
+    expect(await line('Caixa (PDV): Vendas do caixa no período', MEMBER)).toMatchObject({ sourceCents: 12_000 });
     expect(await line('Tarefas: Tarefas atrasadas')).toMatchObject({ sourceCents: 1, unit: 'quantidade' });
     expect(await line('Tarefas: Total de tarefas', OWN)).toMatchObject({ reportCents: 1, sourceCents: 1 });
-    expect(await line('Financeiro: A receber em aberto', OWN)).toMatchObject({ reportCents: 0, sourceCents: 0 });
+    expect(await line('Financeiro: Contas a receber em aberto', OWN)).toMatchObject({ reportCents: 0, sourceCents: 0 });
     // Conta e centro restritos: o recorte da fonte é o do relatório.
     for (const scopes of [{ bankAccountIds: [randomUUID()], costCenterIds: 'all' }, { bankAccountIds: 'all', costCenterIds: [randomUUID()] }] as Array<EffectiveAccess['scopes']>) {
       const lines = (await run(A, 'resumo_operacional', profile([['finance_receivables', false], ['finance_payables', false]], false, scopes))).reconciliation;
@@ -273,7 +273,7 @@ describeWithDatabase('FIX-L1: listas operacionais e "todo o período" no Postgre
     await task(D, { ownerId: 12 });
     for (const access of [OWNER, MEMBER, OWN]) {
       const lines = (await run(D, 'tarefas', access)).reconciliation;
-      expect(lines.map((line) => [line.label, line.differenceCents])).toEqual(['Total de tarefas', 'Tarefas abertas', 'Tarefas concluídas', 'Tarefas atrasadas', 'Alta prioridade', 'Linhas da lista de tarefas'].map((label) => [label, 0]));
+      expect(lines.map((line) => [line.label, line.differenceCents])).toEqual(['Total de tarefas', 'Tarefas abertas', 'Tarefas concluídas', 'Tarefas atrasadas', 'Tarefas de alta prioridade', 'Linhas da lista de tarefas'].map((label) => [label, 0]));
       expect(lines[3]!.sourceCents).toBeGreaterThan(8);
       expect(lines[4]!.sourceCents).toBe(3);
       expect(lines[2]!.sourceCents).toBe(5);
@@ -294,8 +294,8 @@ describeWithDatabase('FIX-L1: listas operacionais e "todo o período" no Postgre
     await tamper(2_500, 'parcial');
     try {
       const wrong = (await run(A, 'resumo_operacional')).reconciliation.filter((line) => line.differenceCents !== 0);
-      expect(wrong).toContainEqual(expect.objectContaining({ label: 'Financeiro: A receber em aberto', reportCents: 19_500, sourceCents: 22_000, differenceCents: -2_500 }));
-      expect(wrong.map((line) => line.label).every((label) => /aberto|Vencido/u.test(label))).toBe(true);
+      expect(wrong).toContainEqual(expect.objectContaining({ label: 'Financeiro: Contas a receber em aberto', reportCents: 19_500, sourceCents: 22_000, differenceCents: -2_500 }));
+      expect(wrong.map((line) => line.label).every((label) => /em aberto|vencidas/u.test(label))).toBe(true);
     } finally {
       await tamper(0, 'aberta');
     }

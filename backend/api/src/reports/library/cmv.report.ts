@@ -84,9 +84,9 @@ type Totals = Pick<CmvReportRow, 'saidasCents' | 'estornosCents' | 'cmvCents'>;
 
 const COLUMNS: readonly ReportColumn[] = Object.freeze([
   { key: 'rotulo', label: 'Produto, origem ou mês', kind: 'texto' },
-  { key: 'saidasCents', label: 'Saídas a custo (venda, PDV e OS)', kind: 'centavos', metricKey: 'cmv_saidas' },
-  { key: 'estornosCents', label: 'Estornos e devoluções', kind: 'centavos', metricKey: 'cmv_estornos' },
-  { key: 'cmvCents', label: 'CMV', kind: 'centavos', metricKey: 'cmv' },
+  { key: 'saidasCents', label: 'CMV: saídas a custo por venda, PDV e OS', kind: 'centavos', metricKey: 'cmv_saidas' },
+  { key: 'estornosCents', label: 'CMV: estornos e devoluções das saídas', kind: 'centavos', metricKey: 'cmv_estornos' },
+  { key: 'cmvCents', label: 'CMV (custo das mercadorias vendidas)', kind: 'centavos', metricKey: 'cmv' },
 ] satisfies ReportColumn[]);
 
 const METRIC_KEYS: readonly string[] = CMV_METRICS.map((metric) => metric.key);

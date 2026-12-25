@@ -12,8 +12,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/http/ApiError";
 
 import {
-  archiveView, builderErrorMessage, builderKeys, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type SavedView,
+  NO_DATA_ACCESS_TEXT, archiveView, builderErrorMessage, builderKeys, useBuilderAccess, useDefinitions, useRefreshBuilder, useViewRun, useViews, type SavedView,
 } from "./api-builder";
+import { libraryTitle } from "./api-exports";
 import { ListChangedNotice } from "./ListChangedNotice";
 import { ReportResultBody } from "./ReportResultBody";
 import { useForgetReads, useReportLibrary, useReportsCompanyId } from "./hooks";
@@ -96,8 +97,15 @@ function SavedViewsBody() {
   const [archiving, setArchiving] = useState<SavedView | null>(null);
 
   const targetTitle = (view: SavedView): string => (view.target.kind === "biblioteca"
-    ? (library.data?.find((item) => item.key === (view.target as { reportKey: string }).reportKey)?.title ?? view.target.reportKey)
+    ? libraryTitle(library.data, view.target.reportKey)
     : (definitions.data?.find((item) => item.id === (view.target as { definitionId: string }).definitionId)?.name ?? "Relatório personalizado"));
+
+  /** Por que a visão não abre: o relatório personalizado dela saiu da lista (arquivado ou privado de outra pessoa) ou a pessoa não vê os dados. */
+  const closedReason = (view: SavedView): string => {
+    const target = view.target;
+    const gone = target.kind === "personalizado" && definitions.data !== undefined && !definitions.data.some((item) => item.id === target.definitionId);
+    return gone ? "Este relatório não está mais disponível para você" : NO_DATA_ACCESS_TEXT;
+  };
 
   const confirmArchive = async () => {
     const target = archiving;
@@ -122,7 +130,9 @@ function SavedViewsBody() {
       id: "acoes", header: "Ações",
       cell: (view) => (
         <span className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${view.name}`} onClick={() => setOpened(view.id)}>Abrir</Button>
+          {view.capabilities.open
+            ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Abrir ${view.name}`} onClick={() => setOpened(view.id)}>Abrir</Button>
+            : <span className="flex min-h-11 items-center text-sm text-muted-foreground">{closedReason(view)}</span>}
           {view.capabilities.edit ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Editar ${view.name}`} onClick={() => setEditing(view)}>Editar</Button> : null}
           {view.capabilities.share && view.visibility === "privada" ? <Button type="button" size="sm" variant="outline" className="min-h-11" aria-label={`Compartilhar com a empresa: ${view.name}`} onClick={() => setSharing(view)}>Compartilhar com a empresa</Button> : null}
           {view.capabilities.archive ? <Button type="button" size="sm" variant="ghost" className="min-h-11" aria-label={`Arquivar ${view.name}`} onClick={() => setArchiving(view)}>Arquivar</Button> : null}

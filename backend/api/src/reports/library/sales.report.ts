@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { OFFLINE_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { assertSafeCents } from '../../../../shared/src/money.js';
 import { assertPeriodLimit } from '../../../../shared/src/report-period.js';
 import { decideAccess } from '../../access-control/access-policy.js';
@@ -82,8 +83,8 @@ const COLUMNS: readonly ReportColumn[] = Object.freeze([
   { key: 'canal', label: 'Canal', kind: 'texto' },
   { key: 'vendas', label: 'Quantidade de vendas', kind: 'inteiro', metricKey: 'vendas_quantidade' },
   { key: 'faturamentoCents', label: 'Faturamento', kind: 'centavos', metricKey: 'faturamento' },
-  { key: 'devolucoesCents', label: 'Devoluções', kind: 'centavos', metricKey: 'devolucoes_vendas' },
-  { key: 'faturamentoLiquidoCents', label: 'Faturamento líquido', kind: 'centavos', metricKey: 'faturamento_liquido_devolucoes' },
+  { key: 'devolucoesCents', label: 'Devoluções de vendas', kind: 'centavos', metricKey: 'devolucoes_vendas' },
+  { key: 'faturamentoLiquidoCents', label: 'Faturamento líquido de devoluções', kind: 'centavos', metricKey: 'faturamento_liquido_devolucoes' },
 ] satisfies ReportColumn[]);
 
 const METRIC_KEYS: readonly string[] = SALES_METRICS.map((metric) => metric.key);
@@ -92,8 +93,10 @@ const CHANNEL_LABEL: Readonly<Record<'vendas' | 'pdv', string>> = Object.freeze(
 
 const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Faturamento = vendas confirmadas pela data de emissão (não é receita da DRE nem dinheiro recebido).',
+  'Os impostos da venda e a taxa do cartão não são descontados: este valor não é o que sobra para a empresa.',
   'A venda do PDV também aparece em Vendas: aqui ela conta uma vez, no canal PDV; o canal Vendas exclui esses espelhos.',
   'Canal PDV pelo dia da venda no fuso da empresa (regra do relatório do caixa); canal Vendas pela data de emissão.',
+  OFFLINE_NOTE,
   'Vendas de Vendas não têm unidade de negócio (somam a empresa inteira).',
   'Por vendedor, cliente e item, as linhas de cada canal vêm separadas (Vendas usa o cadastro de vendedores; o caixa, quem abriu o turno).',
   'Por item, o canal Vendas mostra o valor dos itens líquido de desconto, sem frete nem outros custos (a regra do relatório de vendas); o total do canal inclui frete.',
@@ -101,6 +104,7 @@ const BASE_LIMITATIONS: readonly string[] = Object.freeze([
   'Devolução conta no dia em que a nota de devolução foi lançada no financeiro (a mesma base da DRE por competência), mesmo quando a venda é de outro período; por isso uma linha pode ter só devolução.',
   'Só entra a devolução feita por nota de devolução de uma venda registrada aqui. Dinheiro devolvido sem nota, ou nota avulsa sem venda, não aparece.',
   'Venda cancelada e estorno do caixa já ficam fora do faturamento: não são descontados de novo como devolução.',
+  'Cancelar a nota de devolução não desfaz o lançamento dela no financeiro: ela continua descontada aqui e na DRE.',
   'Relatório da empresa ativa; outras empresas do grupo ficam de fora.',
 ]);
 export const RETURNS_CHECK_LABEL = 'Devoluções lançadas no financeiro × notas de devolução do período';

@@ -6,7 +6,7 @@
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/http/ApiError";
 
-import type { ExportFormat, ReportQuery } from "./api";
+import type { ExportFormat, Period, ReportQuery } from "./api";
 
 /** Situações do pedido, como o servidor grava (`report_exports.status`). Vencido pelo relógio já chega como `expirado`. */
 export type ExportStatus = "pendente" | "gerando" | "pronto" | "falhou" | "expirado";
@@ -97,18 +97,37 @@ export function exportFilters(query: ReportQuery): Record<string, string> {
   };
 }
 
-export interface ExportRequest {
-  reportKey: string;
+/** A versão do relatório personalizado que a pessoa tem na tela. */
+export interface DefinitionRef { id: string; version: number }
+
+/**
+ * O pedido do personalizado: só o período; o resto (agrupar, medidas, filtros) está na definição. As datas são as que a tela mostra, para o
+ * arquivo não mudar se o dia virar. `granularity: mes` é o que faz o servidor aceitar o mesmo período longo que ele aceita na tela.
+ */
+export function definitionExportQuery(period: Period): ReportQuery {
+  return { preset: "personalizado", from: period.from, to: period.to, comparison: "nenhuma", page: 1, pageSize: 50, filters: { granularity: "mes" } };
+}
+
+/** O arquivo do relatório personalizado, na hora. Sai sempre da versão ATUAL: quem chama confere se é a da tela. */
+export async function exportDefinition(id: string, format: ExportFormat, period: Period): Promise<Blob> {
+  return api.get<Blob>(`/api/reports/definitions/${encodeURIComponent(id)}/export`, { query: { format, ...exportFilters(definitionExportQuery(period)) }, responseType: "blob", ...QUIET });
+}
+
+export type ExportSource = { reportKey: string } | { definition: DefinitionRef };
+
+export type ExportRequest = ExportSource & {
   format: ExportFormat;
   query: ReportQuery;
   /** 16 a 128 caracteres; a mesma chave com o mesmo pedido devolve o mesmo arquivo (o servidor responde `replayed`). */
   idempotencyKey: string;
-}
+};
 
 /** Pede o arquivo em segundo plano (o servidor responde 202; o worker gera com o acesso de quem pediu). */
 export async function requestReportExport(input: ExportRequest): Promise<{ export: ReportExportItem; replayed: boolean }> {
   const data = unwrap(await api.post("/api/reports/exports", {
-    source: { kind: "biblioteca", reportKey: input.reportKey },
+    source: "definition" in input
+      ? { kind: "personalizado", definitionId: input.definition.id, definitionVersion: input.definition.version }
+      : { kind: "biblioteca", reportKey: input.reportKey },
     format: input.format,
     filters: exportFilters(input.query),
     idempotencyKey: input.idempotencyKey,
@@ -185,6 +204,15 @@ export function saveBlobAs(blob: Blob, filename: string): void {
 /* ------------------------------------------------------------------------------------------------
  * Textos (a tela só escolhe a frase; o motivo vem do servidor em maiúsculas)
  * ---------------------------------------------------------------------------------------------- */
+
+/** Relatório que a pessoa não abre (ou que saiu da biblioteca dela): nunca a chave interna. */
+export const NO_REPORT_ACCESS_TEXT = "Relatório sem acesso";
+
+/** O nome de um relatório da biblioteca. Enquanto ela não chegou (ou falhou), só "Relatório": a tela não afirma falta de acesso que não sabe. */
+export function libraryTitle(library: readonly { key: string; title: string }[] | undefined, reportKey: string | null): string {
+  if (!library || reportKey === null) return "Relatório";
+  return library.find((item) => item.key === reportKey)?.title ?? NO_REPORT_ACCESS_TEXT;
+}
 
 export const FORMAT_NAMES: Readonly<Record<string, string>> = { csv: "CSV", xlsx: "Excel", pdf: "PDF" };
 export const formatNameOf = (format: string): string => FORMAT_NAMES[format] ?? format.toUpperCase();

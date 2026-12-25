@@ -1,6 +1,7 @@
 import { requireAccess, requireAnyAccess } from '../access-control/require-access.js';
 import { auditSinkOf } from '../audit-trail/audit-writer.js';
 import { successResponse } from '../core/responses.js';
+import { REPORT_DATASETS } from '../reports/builder/datasets/index.js';
 import { buildReportScope, postgresCompanyTimeZone } from '../reports/engine/index.js';
 import { postgresReportExportBackend } from '../reports/export/export.repository.js';
 import { postgresRequesterAccess } from '../reports/export/requester-access.js';
@@ -8,10 +9,11 @@ import { REPORTS_LIBRARY } from '../reports/library/index.js';
 import { ReportScheduleService, assertReportsAuthorize, postgresReportScheduleBackend } from '../reports/schedules/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
+import { DATASET_WORKSPACE_MODULE } from './reports-builder.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction } from '../access-control/access.types.js';
-import type { AnyLibraryReport, ReportScopeDependencies } from '../reports/engine/index.js';
+import type { AnyLibraryReport, ReportScope, ReportScopeDependencies } from '../reports/engine/index.js';
 import type { DefinitionExportResolver, RequesterAccessResolver } from '../reports/export/export.service.js';
 import type { ReportScheduleBackend, ScheduleContext } from '../reports/schedules/index.js';
 
@@ -157,9 +159,17 @@ export async function registerReportsSchedulesRoutes(app: FastifyInstance, depen
     }
   });
   const requesterAccess = dependencies.requesterAccess ?? (dependencies.backend ? undefined : postgresRequesterAccess(postgresReportExportBackend(app.database), app.access));
+  /** O relatório personalizado também é fonte: basta um conjunto do construtor com acesso e módulo ligado para a pessoa ter o que agendar. */
+  const hasDataset = async (scope: ReportScope): Promise<boolean> => {
+    for (const dataset of REPORT_DATASETS) {
+      const moduleId = DATASET_WORKSPACE_MODULE[dataset.module];
+      if (moduleId !== undefined && dataset.access(scope.actorId, scope.access).allowed && await moduleEnabled(scope, moduleId)) return true;
+    }
+    return false;
+  };
   const service = new ReportScheduleService<unknown>({
     backend: dependencies.backend ?? postgresReportScheduleBackend(app.database), reports: dependencies.reports ?? REPORTS_LIBRARY, clock: now, moduleEnabled,
-    ...(dependencies.definitions ? { definitions: dependencies.definitions } : {}), ...(requesterAccess ? { requesterAccess } : {}),
+    ...(dependencies.definitions ? { definitions: dependencies.definitions, hasDataset } : {}), ...(requesterAccess ? { requesterAccess } : {}),
   });
   const sink = auditSinkOf(app);
   const contextOf = async (request: FastifyRequest): Promise<ScheduleContext> => ({ scope: await buildReportScope(request, { now, timeZoneOf }), audit: { sink, request }, canWrite: canWrite(request) });
@@ -173,7 +183,7 @@ export async function registerReportsSchedulesRoutes(app: FastifyInstance, depen
   });
 
   app.get('/api/reports/schedules', {
-    schema: schema('Envios agendados', 'Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo). Cada item traz capabilities { edit, authorize, pause, resume, close } e a lista capabilities { create }: o que as rotas aceitam desta pessoa agora.', read, false),
+    schema: schema('Envios agendados', 'Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo). Cada item traz capabilities { edit, authorize, pause, resume, close } e a lista capabilities { create }: o que as rotas aceitam desta pessoa agora. createBlocked "sem_fonte" = criaria, mas não tem nenhum relatório nem conjunto de dados ao alcance.', read, false),
     preValidation: reportsFirst('view', 'workspace:data:read'),
   }, async (request) => successResponse(await service.list(await contextOf(request)), request.id));
 

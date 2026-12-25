@@ -104,7 +104,7 @@ export const TITULOS_FINANCEIROS_DATASET: Dataset = Object.freeze<Dataset>({
   measures: Object.freeze<DatasetMeasure[]>([
     { key: 'valor_parcelas', metricKey: 'titulos_valor', label: 'Valor das parcelas', kind: 'centavos', aggregate: { fn: 'sum', expr: sql`i.amount_cents` } },
     {
-      key: 'em_aberto', metricKey: 'titulos_em_aberto', label: 'Em aberto', kind: 'centavos',
+      key: 'em_aberto', metricKey: 'titulos_em_aberto', label: 'Em aberto das parcelas', kind: 'centavos',
       // mesma regra de `openCentsOf` (ledger.types.ts): aberta/parcial → valor − pago; paga → 0.
       aggregate: { fn: 'sum', expr: sql`CASE WHEN i.status IN ('aberta', 'parcial') THEN i.amount_cents - i.paid_cents ELSE 0 END` },
     },

@@ -97,8 +97,8 @@ describe("useBuilderAccess — permissão real do servidor", () => {
   });
 
   it("a tela não refaz a regra: dono com `capabilities` false não vê botão nenhum, e quem só vê relatórios segue o que o servidor mandou", async () => {
-    const closed = { edit: false, archive: false, share: false };
-    const open = { edit: true, archive: true, share: true };
+    const closed = { open: false, edit: false, archive: false, share: false };
+    const open = { open: true, edit: true, archive: true, share: true };
     for (const [access, item, list, expected] of [
       [ACCESS_DONO, closed, { create: false, saveView: false }, "false"],
       [ACCESS_SOMENTE_LEITURA, open, { create: true, saveView: true }, "true"],

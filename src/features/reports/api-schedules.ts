@@ -54,7 +54,8 @@ export interface ReportSchedule {
   updatedAt: string;
 }
 
-export interface ScheduleList { items: ReportSchedule[]; capabilities: { create: boolean } }
+/** `createBlocked`: a pessoa criaria envio, mas não tem nenhuma fonte de dados ao alcance. */
+export interface ScheduleList { items: ReportSchedule[]; capabilities: { create: boolean }; createBlocked?: "sem_fonte" }
 
 export type DeliveryStatus = "enviada" | "pulada" | "falhou" | "incerta";
 
@@ -92,10 +93,9 @@ export interface AuthorizationPreview {
   };
 }
 
-/** O que o formulário envia. A fonte é sempre um relatório da biblioteca (o personalizado entra pela tela do construtor). */
-export interface ScheduleInput {
+/** O que o formulário envia, fora a fonte (que não muda depois de criado). */
+export interface ScheduleFields {
   name: string;
-  reportKey: string;
   format: string;
   filters: Record<string, string | string[]>;
   frequency: ScheduleFrequency;
@@ -104,6 +104,12 @@ export interface ScheduleInput {
   localTime: string;
   recipients: string[];
 }
+
+/**
+ * Um envio novo: a fonte é um relatório da biblioteca ("Novo envio", na aba Envios agendados) ou um relatório personalizado ("Agendar envio", no
+ * relatório aberto em Meus relatórios). No personalizado, o servidor prende o envio à versão atual da definição.
+ */
+export type ScheduleInput = ScheduleFields & ({ reportKey: string; definitionId?: undefined } | { definitionId: string; reportKey?: undefined });
 
 export const DELIVERIES_PAGE_SIZE = 20;
 export const SCHEDULE_MAX_RECIPIENTS = 20;
@@ -174,10 +180,10 @@ function scheduleOf(data: unknown): ReportSchedule {
   return schedule;
 }
 
-const withoutEmpty = (filters: ScheduleInput["filters"]): ScheduleInput["filters"] => Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
+const withoutEmpty = (filters: ScheduleFields["filters"]): ScheduleFields["filters"] => Object.fromEntries(Object.entries(filters).filter(([, value]) => value !== ""));
 
 /** Só o dia que a frequência usa: semanal leva o dia da semana, mensal o dia do mês, diária nenhum. */
-function timingOf(input: Pick<ScheduleInput, "frequency" | "weekday" | "monthDay">): { weekday?: number; monthDay?: number } {
+function timingOf(input: Pick<ScheduleFields, "frequency" | "weekday" | "monthDay">): { weekday?: number; monthDay?: number } {
   if (input.frequency === "semanal" && input.weekday !== undefined) return { weekday: input.weekday };
   if (input.frequency === "mensal" && input.monthDay !== undefined) return { monthDay: input.monthDay };
   return {};
@@ -188,14 +194,14 @@ export async function listSchedules(): Promise<ScheduleList> {
   const items = isRecord(data) ? data.items : null;
   const capabilities = isRecord(data) ? data.capabilities : null;
   if (!Array.isArray(items) || !items.every(isSchedule) || !isRecord(capabilities) || typeof capabilities.create !== "boolean") throw parseError("lista de envios agendados");
-  return { items, capabilities: { create: capabilities.create } };
+  return { items, capabilities: { create: capabilities.create }, ...(isRecord(data) && data.createBlocked === "sem_fonte" ? { createBlocked: "sem_fonte" as const } : {}) };
 }
 
 /** Cria o envio: nasce "Aguardando autorização" e nada é enviado antes dela. A chave de repetição evita envio duplicado. */
 export async function createSchedule(input: ScheduleInput, idempotencyKey: string): Promise<{ schedule: ReportSchedule; replayed: boolean }> {
   const data = unwrap(await api.post("/api/reports/schedules", {
     name: input.name,
-    source: { kind: "biblioteca", reportKey: input.reportKey },
+    source: input.definitionId === undefined ? { kind: "biblioteca", reportKey: input.reportKey } : { kind: "personalizado", definitionId: input.definitionId },
     format: input.format,
     filters: withoutEmpty(input.filters),
     frequency: input.frequency,
@@ -208,7 +214,7 @@ export async function createSchedule(input: ScheduleInput, idempotencyKey: strin
 }
 
 /** Edita com a versão que a pessoa viu (outra pessoa mudou antes → 409). Qualquer edição volta o envio para "Aguardando autorização". */
-export async function editSchedule(id: string, expectedVersion: number, changes: Omit<Partial<ScheduleInput>, "reportKey">): Promise<ReportSchedule> {
+export async function editSchedule(id: string, expectedVersion: number, changes: Partial<ScheduleFields>): Promise<ReportSchedule> {
   const data = unwrap(await api.patch(`/api/reports/schedules/${encodeURIComponent(id)}`, {
     expectedVersion,
     ...(changes.name === undefined ? {} : { name: changes.name }),

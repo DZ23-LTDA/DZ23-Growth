@@ -114,10 +114,10 @@ describe("Visões salvas — os totais com nome, dinheiro e selo certos (J2-D20)
   it("Atendimentos: os cartões saem com o rótulo em português, nunca com o nome interno", async () => {
     serve(ATENDIMENTOS);
     await openSavedView();
-    expect(await card("Total de conversas")).toHaveTextContent("124");
-    expect(await card("Conversas pendentes")).toHaveTextContent("7");
-    expect(await card("Conversas com SLA estourado")).toHaveTextContent("2");
-    expect(await card("Conversas resolvidas")).toHaveTextContent("110");
+    expect(await card("Total de atendimentos")).toHaveTextContent("124");
+    expect(await card("Atendimentos pendentes")).toHaveTextContent("7");
+    expect(await card("Atendimentos com SLA estourado")).toHaveTextContent("2");
+    expect(await card("Atendimentos resolvidos")).toHaveTextContent("110");
     expectNoRawTotal();
   });
 
@@ -166,7 +166,7 @@ describe("Visões salvas — os totais com nome, dinheiro e selo certos (J2-D20)
     signInAs(ACCESS_SOMENTE_LEITURA);
     serve(ATENDIMENTOS);
     await openSavedView();
-    expect(await card("Total de conversas")).toHaveTextContent("124");
+    expect(await card("Total de atendimentos")).toHaveTextContent("124");
     expect(metricCalls()).toHaveLength(1);
   });
 });

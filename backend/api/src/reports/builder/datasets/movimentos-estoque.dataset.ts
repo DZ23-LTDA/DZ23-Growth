@@ -71,13 +71,13 @@ export const MOVIMENTOS_ESTOQUE_DATASET: Dataset = Object.freeze<Dataset>({
   ]),
   measures: Object.freeze<DatasetMeasure[]>([
     {
-      key: 'quantidade_movimentada', metricKey: 'estoque_quantidade_movimentada', label: 'Quantidade movimentada', kind: 'milesimos',
+      key: 'quantidade_movimentada', metricKey: 'estoque_quantidade_movimentada', label: 'Quantidade movimentada no estoque', kind: 'milesimos',
       // numeric(15,3) × 1000 é exato: milésimos inteiros com sinal (entrada +, saída −).
       // R-F6-84 (d): o movimento de antes da F5 (sem depósito) já está no saldo de abertura; aparece na lista, mas não soma de novo.
       aggregate: { fn: 'sum', expr: sql`CASE WHEN m.location_id IS NOT NULL THEN (m.quantity * 1000)::bigint ELSE 0 END` },
     },
     {
-      key: 'valor_estoque', metricKey: 'estoque_valor_movimentado', label: 'Valor movimentado (custo)', kind: 'centavos',
+      key: 'valor_estoque', metricKey: 'estoque_valor_movimentado', label: 'Valor movimentado no estoque', kind: 'centavos',
       aggregate: { fn: 'sum', expr: sql`m.value_cents` },
       requires: { allowed: (scope) => canViewInventoryCost(scope.access), reason: 'custo_estoque' },
     },

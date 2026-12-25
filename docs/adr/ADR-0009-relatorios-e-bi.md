@@ -155,7 +155,7 @@ números entre crases são centavos (`*Cents`), milésimos (`*QtyMilli`) ou pont
   | Métrica | Chave (tarefa) | Origem | Fórmula | Base | Exemplo fechado à mão |
   |---|---|---|---|---|---|
   | **Faturamento** | `faturamento` (C5) | `sales_documents` (vendas confirmadas de Vendas) + vendas do PDV, a venda do PDV espelhada em Vendas (origem `pdv`) contada **uma vez**, no canal `pdv` | Σ vendas confirmadas não canceladas, líquido de desconto, com frete e outros custos: é o total da venda, o mesmo do relatório de vendas (R-F6-78; o texto antigo dizia "sem frete" e divergia do catálogo e da conferência diária) | `emissao` | V1 (Vendas) `50000` + PDV `12000` espelhada = `62000` (**não** `74000`); V2 `20000` cancelada fora; nov `40000` → dez × nov `deltaCents 22000`, `percentBp 5500` |
-  | **Faturamento dos itens vendidos** | `vendas_itens_faturamento` (construtor, R-F6-84 e) | itens das vendas confirmadas de Vendas (sem o espelho do PDV) + itens das vendas concluídas do caixa | Σ dos itens vendidos, já com o desconto, **sem frete e outros custos** (o frete é da venda inteira e não é dividido por item) | `emissao` | itens `50000` + frete e outros custos `2000`: por item `50000`, `faturamento` da venda `52000` |
+  | **Faturamento após descontos** | `vendas_itens_faturamento` (construtor, R-F6-84 e) | itens das vendas confirmadas de Vendas (sem o espelho do PDV) + itens das vendas concluídas do caixa | Σ dos itens vendidos, já com o desconto, **sem frete e outros custos** (o frete é da venda inteira e não é dividido por item) | `emissao` | itens `50000` + frete e outros custos `2000`: por item `50000`, `faturamento` da venda `52000` |
   | **Devoluções de vendas** | `devolucoes_vendas` (FIX-REV-A) | deduções que as notas de devolução de venda lançaram no razão financeiro | Σ (abatimento do título aberto + crédito ao cliente), com o sinal trocado, no dia do lançamento da devolução; no canal da venda original | `emissao` | Vendas `30000` + PDV `10000` = `40000` |
   | **Faturamento líquido de devoluções** | `faturamento_liquido_devolucoes` (FIX-REV-A) | `faturamento` e `devolucoes_vendas` | faturamento − devoluções de vendas do período; pode ficar negativo quando a devolução é de venda de outro período | `emissao` | `75000` − `40000` = `35000`; só devolução no período → negativo |
   | **Receita** | `dre_receita_bruta` (C4) | `fin_ledger_entries`, `fin_installments`, `fin_allocations`, `fin_dre_layouts` (via `DreService`) | receita bruta da DRE gerencial por competência | `competencia` | dez `100000` × nov `80000` → `deltaCents 20000`, `percentBp 2500`; perfil só com CC1 → `partial: true`, dez `60000` |
@@ -645,6 +645,10 @@ onde divergirem do plano, valem estas):
   construtor, a medida `faturamento_liquido` (a chave não muda) aparece como "Faturamento após descontos" e a explicação diz que as devoluções
   não estão descontadas; (c) no conjunto `movimentos_estoque`, com contagem cega ativa na empresa, o resultado de quem não aprova inventário sai
   `partial` + `blindCount`, com qualquer filtro ou período: o sinal não diz qual produto nem quantos.
+- **R-F6-87** (textos das métricas, só texto): (a) cada métrica tem o seu texto de período em `backend/shared/src/report-metric-texts.ts`, usado
+  pelo painel "Sobre esta métrica"; (b) o recebido avisa que a venda do caixa em cartão, vale, voucher ou link conta no dia da venda, antes do
+  repasse; (c) a venda do caixa feita sem internet conta no dia em que chegou ao servidor; (d) a margem bruta mostra, junto do número, o aviso de
+  que o faturamento inclui serviço e frete e o CMV não; (e) o nome da métrica é o do catálogo em toda coluna, medida, cartão e arquivo.
 
 ## 7. Consequências
 

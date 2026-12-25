@@ -62,11 +62,11 @@ export interface ReportDefinitionBody {
   comparison: ComparisonMode;
 }
 
-/** O que esta pessoa pode fazer com o item AGORA, dito pelo servidor com as regras das rotas. */
-export interface ItemCapabilities { edit: boolean; archive: boolean; share: boolean }
+/** O que esta pessoa pode fazer com o item AGORA, dito pelo servidor com as regras das rotas. `open`: abre (e exporta) os dados do relatório. */
+export interface ItemCapabilities { open: boolean; edit: boolean; archive: boolean; share: boolean }
 export interface ListCapabilities { create: boolean; saveView: boolean }
-/** Lista com o que a pessoa pode criar. */
-export interface ItemList<T> { items: T[]; capabilities: ListCapabilities }
+/** Lista com o que a pessoa pode criar. `createBlocked`: ela criaria, mas não tem nenhuma fonte de dados ao alcance. */
+export interface ItemList<T> { items: T[]; capabilities: ListCapabilities; createBlocked?: "sem_fonte" }
 
 /** O que a edição faz com os envios agendados do relatório compartilhado (ele volta a privado). A conta e o texto são do servidor. */
 export interface DefinitionSendImpact { schedules: number; recipients: number; suspended: number; message: string }
@@ -175,7 +175,7 @@ function isDefinitionBody(value: unknown): value is ReportDefinitionBody {
     && Array.isArray(value.sort) && isRecord(value.period) && isComparison(value.comparison);
 }
 
-const isItemCapabilities = (value: unknown): value is ItemCapabilities => isRecord(value) && typeof value.edit === "boolean" && typeof value.archive === "boolean" && typeof value.share === "boolean";
+const isItemCapabilities = (value: unknown): value is ItemCapabilities => isRecord(value) && typeof value.open === "boolean" && typeof value.edit === "boolean" && typeof value.archive === "boolean" && typeof value.share === "boolean";
 const isListCapabilities = (value: unknown): value is ListCapabilities => isRecord(value) && typeof value.create === "boolean" && typeof value.saveView === "boolean";
 
 function isDefinitionView(value: unknown): value is DefinitionView {
@@ -208,7 +208,7 @@ function itemListOf<T>(data: unknown, guard: (item: unknown) => item is T, what:
   const items = listOf(data, guard, what);
   const capabilities = isRecord(data) ? data.capabilities : null;
   if (!isListCapabilities(capabilities)) throw parseError(what);
-  return { items, capabilities };
+  return { items, capabilities, ...(isRecord(data) && data.createBlocked === "sem_fonte" ? { createBlocked: "sem_fonte" as const } : {}) };
 }
 
 function fieldOf<T>(data: unknown, name: string, guard: (item: unknown) => item is T, what: string): T {
@@ -359,6 +359,8 @@ export interface BuilderAccess {
   canView: boolean;
   canCreate: boolean;
   canSaveViews: boolean;
+  /** Só não cria porque não tem nenhuma fonte de dados ao alcance: a tela diz isso no lugar do botão. */
+  withoutSource: boolean;
 }
 
 /**
@@ -369,18 +371,24 @@ export function useBuilderAccess(): BuilderAccess {
   const { can, status: accessStatus } = useAccess();
   const canView = can("reports", "view");
   const companyId = useReportsCompanyId();
-  const list = useQuery({ ...definitionsQuery(companyId), enabled: accessStatus === "ready" && canView, select: (data) => data.capabilities });
+  const list = useQuery({ ...definitionsQuery(companyId), enabled: accessStatus === "ready" && canView });
   return {
     status: accessStatus === "ready" && canView && list.isPending ? "loading" : accessStatus,
     canView,
-    canCreate: list.data?.create === true,
-    canSaveViews: list.data?.saveView === true,
+    canCreate: list.data?.capabilities.create === true,
+    canSaveViews: list.data?.capabilities.saveView === true,
+    withoutSource: list.data?.createBlocked === "sem_fonte",
   };
 }
 
 /* ------------------------------------------------------------------------------------------------
  * Textos (só rótulos; nenhuma conta)
  * ---------------------------------------------------------------------------------------------- */
+
+/** No lugar de "Abrir" quando `capabilities.open` é falso (J2-D25). */
+export const NO_DATA_ACCESS_TEXT = "Sem acesso aos dados deste relatório";
+/** No lugar de "Novo relatório" e de "Novo envio" para quem não tem nenhuma fonte de dados (J2-D26). */
+export const NO_SOURCE_TEXT = "Nenhuma fonte de dados está disponível para você, então não dá para criar relatórios nem envios: peça acesso a quem administra a empresa.";
 
 export const COMPARISON_LABELS: Readonly<Record<ComparisonMode, string>> = {
   nenhuma: "Nenhuma", periodo_anterior: "Período anterior", ano_anterior: "Mesmo período do ano anterior",

@@ -57,7 +57,7 @@ test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, pag
     const back = await db("SELECT sum(value_cents)::text AS n FROM public.inventory_stock_movements WHERE movement_type = 'sale_reversal' AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN $1 AND $2", DEC);
     expect({ out, back }).toEqual({ out: 8_800, back: 5_500 });
     const result = await openAndCapture(page, "cmv", "CMV — custo das mercadorias vendidas");
-    await expectTotal(page, "CMV", reaisOf(out - back));
+    await expectTotal(page, "CMV (custo das mercadorias vendidas)", reaisOf(out - back));
     await reconciles(page);
     expect(differences(result).every((value) => value === 0)).toBe(true);
     numbers.cmv = { out, back, conferencia: result.reconciliation };
@@ -196,7 +196,7 @@ test("passo 1: cada total da biblioteca bate com a fonte", async ({ browser, pag
     const [won, lost] = [await db("SELECT count(*)::text AS n FROM public.crm_opportunities WHERE status = 'ganha'"), await db("SELECT count(*)::text AS n FROM public.crm_opportunities WHERE status = 'perdida'")];
     expect({ won, lost }).toEqual({ won: 2, lost: 1 });
     await openRoute(page, REPORTS);
-    await expect(page.getByRole("group", { name: "Conversão", exact: true })).toContainText(/66,67\s?%/u);
+    await expect(page.getByRole("group", { name: "Conversão do funil no período", exact: true })).toContainText(/66,67\s?%/u);
     await shot(dono, info, "resumo", true);
     const run = await runReportsWorker(page, company, "conferencia-relatorios", PLAN_NOW);
     const trail = await api<{ items: Array<{ action: string; summary: string }> }>(page, "GET", "/api/audit?resource=report_reconciliation");
@@ -278,11 +278,11 @@ test("Atendimentos: os quatro números batem com a fonte e a lista de três pág
   };
   const matches = async (report: Inbox["data"]["report"], numbers: Awaited<ReturnType<typeof byHand>>) => {
     expect(report.totals).toMatchObject(numbers);
-    // Cartão do total e linha da conferência (cada um com o seu rótulo).
-    for (const [card, line, value] of [["Total de conversas", "Total de atendimentos", numbers.operacional_conversas_total], ["Conversas pendentes", "Atendimentos pendentes", numbers.operacional_conversas_pendentes],
-      ["Conversas com SLA estourado", "SLA estourado", numbers.operacional_conversas_atrasadas], ["Conversas resolvidas", "Atendimentos resolvidos", numbers.operacional_conversas_resolvidas]] as const) {
-      await expectTotal(page, card, String(value));
-      expect(report.reconciliation, line).toContainEqual(expect.objectContaining({ label: line, reportCents: value, sourceCents: value, differenceCents: 0 }));
+    // Cartão do total e linha da conferência (o mesmo nome, o do catálogo).
+    for (const [label, value] of [["Total de atendimentos", numbers.operacional_conversas_total], ["Atendimentos pendentes", numbers.operacional_conversas_pendentes],
+      ["Atendimentos com SLA estourado", numbers.operacional_conversas_atrasadas], ["Atendimentos resolvidos", numbers.operacional_conversas_resolvidas]] as const) {
+      await expectTotal(page, label, String(value));
+      expect(report.reconciliation, label).toContainEqual(expect.objectContaining({ label, reportCents: value, sourceCents: value, differenceCents: 0 }));
     }
     await reconciles(page);
   };

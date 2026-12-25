@@ -180629,7 +180629,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.",
+        "description": "Os próprios (privados e compartilhados) e os compartilhados com a empresa, sem os arquivados. Cada item traz capabilities { open, edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora. open = abre e exporta os dados; sem ele, edit e share também são falsos. createBlocked \"sem_fonte\" = criaria, mas não tem nenhum conjunto de dados ao alcance.",
         "security": [
           {
             "bearerAuth": []
@@ -183450,7 +183450,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "As próprias e as compartilhadas com a empresa, sem as arquivadas. Cada item traz capabilities { edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora.",
+        "description": "As próprias e as compartilhadas com a empresa, sem as arquivadas. Cada item traz capabilities { open, edit, archive, share } e a lista, capabilities { create, saveView }: o que esta pessoa pode fazer agora. open = abre e exporta os dados; sem ele, edit e share também são falsos. createBlocked \"sem_fonte\" = criaria, mas não tem nenhum conjunto de dados ao alcance.",
         "security": [
           {
             "bearerAuth": []
@@ -188875,7 +188875,7 @@
         "tags": [
           "Relatórios"
         ],
-        "description": "Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo). Cada item traz capabilities { edit, authorize, pause, resume, close } e a lista capabilities { create }: o que as rotas aceitam desta pessoa agora.",
+        "description": "Os próprios e aqueles de que a pessoa é destinatária; relatórios: autorizar → todos da empresa. Traz a situação (inclusive suspenso, com o motivo). Cada item traz capabilities { edit, authorize, pause, resume, close } e a lista capabilities { create }: o que as rotas aceitam desta pessoa agora. createBlocked \"sem_fonte\" = criaria, mas não tem nenhum relatório nem conjunto de dados ao alcance.",
         "security": [
           {
             "bearerAuth": []
@@ -223454,7 +223454,7 @@
         "tags": [
           "PDV"
         ],
-        "description": "Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia da venda no fuso da empresa). totals: salesCount e totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: { count, limit, items [{ productId, name, qtyMilli, totalCents }] } com o desconto da venda rateado: count é o total de produtos diferentes e items traz só os limit mais vendidos; a soma de TODOS os produtos é totalCents (a de items só fecha quando count <= limit). \"Só os seus\" (decidido pelo perfil, não é parâmetro; a resposta traz ownOnly: true): só as vendas dos turnos que a pessoa abriu; outro vendedor ou turno alheio = 404. Tudo em centavos e milésimos inteiros.",
+        "description": "Exige caixa: ver e o módulo PDV ligado. Vendas do PDV v2 feitas no período (dia em que a venda chegou ao servidor, no fuso da empresa). totals: salesCount e totalCents das vendas válidas, discountCents (descontos de linha + da venda), averageTicketCents (meio para o par), canceledCount e canceledTotalCents (canceladas, fora dos totais válidos); byPayment: { method, salesCount, amountCents } das válidas, troco descontado do dinheiro (a soma é totalCents); bySeller: { sellerId (quem abriu o turno), sellerName, salesCount, totalCents, discountCents }; byProduct: { count, limit, items [{ productId, name, qtyMilli, totalCents }] } com o desconto da venda rateado: count é o total de produtos diferentes e items traz só os limit mais vendidos; a soma de TODOS os produtos é totalCents (a de items só fecha quando count <= limit). \"Só os seus\" (decidido pelo perfil, não é parâmetro; a resposta traz ownOnly: true): só as vendas dos turnos que a pessoa abriu; outro vendedor ou turno alheio = 404. Tudo em centavos e milésimos inteiros.",
         "parameters": [
           {
             "schema": {

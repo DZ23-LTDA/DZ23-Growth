@@ -98,7 +98,8 @@ const serverWrites = (): boolean => serverPermissions.includes("workspace:data:w
 function serverCapabilities(item: Pick<DefinitionView, "isMine" | "visibility" | "archivedAt">, kind: "definition" | "view"): ItemCapabilities {
   const active = serverWrites() && item.archivedAt === null;
   const touch = (action: "edit" | "delete") => active && ((item.isMine && has(action)) || onAnyOwner(action) || (kind === "view" && item.isMine && item.visibility === "privada" && has("view")));
-  return { edit: touch("edit"), archive: touch("delete"), share: active && onAnyOwner("edit") };
+  // Aqui a pessoa abre os dados; o caso "sem acesso aos dados" manda a própria `capabilities` (`capacidades-sem-acesso.test.tsx`).
+  return { open: item.archivedAt === null, edit: touch("edit"), archive: touch("delete"), share: active && onAnyOwner("edit") };
 }
 
 /** Acrescenta `capabilities` às respostas de relatórios personalizados e visões, como as rotas reais. */
@@ -178,7 +179,7 @@ export function definitionView(overrides: Partial<DefinitionView> = {}): Definit
   return {
     id: "d1d1d1d1-1111-4111-8111-111111111111", name: "Vendas por produto SINTETICO", description: null, dataset: "vendas_itens",
     definition: { ...DEFINICAO_PADRAO }, version: 1, visibility: "privada", ownerId: "usuario-1", isMine: true, archivedAt: null,
-    createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { edit: true, archive: true, share: true }, ...overrides,
+    createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { open: true, edit: true, archive: true, share: true }, ...overrides,
   };
 }
 
@@ -186,7 +187,7 @@ export function savedView(overrides: Partial<SavedView> = {}): SavedView {
   return {
     id: "a1a1a1a1-1111-4111-8111-111111111111", name: "Vendas do mês SINTETICO", target: { kind: "biblioteca", reportKey: "vendas" },
     filters: { preset: "mes_atual", canal: "todos", agruparPor: "canal" }, comparison: "nenhuma", visibility: "privada", version: 1,
-    ownerId: "usuario-1", isMine: true, archivedAt: null, createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { edit: true, archive: true, share: true }, ...overrides,
+    ownerId: "usuario-1", isMine: true, archivedAt: null, createdAt: "2026-12-20T12:00:00.000Z", updatedAt: "2026-12-21T12:00:00.000Z", capabilities: { open: true, edit: true, archive: true, share: true }, ...overrides,
   };
 }
 

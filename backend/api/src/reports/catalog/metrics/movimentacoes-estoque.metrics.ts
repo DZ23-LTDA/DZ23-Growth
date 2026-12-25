@@ -26,7 +26,8 @@ const base = {
 const count = (key: string, label: string, formula: string): MetricDefinition => ({
   ...base, key, label, formula, unit: 'contagem', revealedBy: [...base.revealedBy],
   origin: { tables: ['inventory_stock_movements'], columns: ['inventory_stock_movements.movement_type', 'inventory_stock_movements.created_at'] },
-  limitations: ['Conta movimentos, não quantidade de produto.', SCOPE, COMPANY],
+  limitations: ['Conta movimentos, não quantidade de produto.',
+    'A contagem inclui os movimentos antigos sem depósito (de antes do razão atual); as somas de quantidade não incluem.', SCOPE, COMPANY],
 });
 
 const quantity = (key: string, label: string, formula: string): MetricDefinition => ({

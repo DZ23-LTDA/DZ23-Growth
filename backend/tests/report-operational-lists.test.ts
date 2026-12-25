@@ -193,10 +193,10 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
     expect(result.reconciliation).toHaveLength(result.rows.length);
     expect(result.reconciliation.every((line) => line.differenceCents === 0)).toBe(true);
     const line = (label: string) => result.reconciliation.find((item) => item.label === label);
-    expect(line('Financeiro: Recebido')).toMatchObject({ reportCents: 30_000, sourceCents: 30_000 });
-    expect(line('Financeiro: Recebido')).not.toHaveProperty('unit');
-    expect(line('Funil de vendas: Conversão')).toMatchObject({ reportCents: 6_667, unit: 'pontos_base' });
-    expect(line('Clientes: Clientes')).toMatchObject({ reportCents: 5, unit: 'quantidade' });
+    expect(line('Financeiro: Recebido no período')).toMatchObject({ reportCents: 30_000, sourceCents: 30_000 });
+    expect(line('Financeiro: Recebido no período')).not.toHaveProperty('unit');
+    expect(line('Funil de vendas: Conversão do funil no período')).toMatchObject({ reportCents: 6_667, unit: 'pontos_base' });
+    expect(line('Clientes: Clientes cadastrados')).toMatchObject({ reportCents: 5, unit: 'quantidade' });
   });
 
   it('F6-FECHO-REQ: um número errado no relatório aparece como diferença, com o valor da fonte ao lado', async () => {
@@ -223,8 +223,8 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
     expect(text).toContain('Conferência — Total de tarefas: relatório 2; fonte 2; diferença 0 (');
     expect(text).not.toMatch(/Conferência — [^\n]*R\$/u);
     const summaryText = (await csv('resumo_operacional')).join('\n');
-    expect(summaryText).toContain('Conferência — Financeiro: Recebido: relatório R$ 300,00; fonte R$ 300,00; diferença R$ 0,00 (');
-    expect(summaryText).toContain('Conferência — Funil de vendas: Conversão: relatório 66,67 %; fonte 66,67 %; diferença 0,00 % (');
+    expect(summaryText).toContain('Conferência — Financeiro: Recebido no período: relatório R$ 300,00; fonte R$ 300,00; diferença R$ 0,00 (');
+    expect(summaryText).toContain('Conferência — Funil de vendas: Conversão do funil no período: relatório 66,67 %; fonte 66,67 %; diferença 0,00 % (');
     const pdf = (await extractText(new Uint8Array((await exportAs('tarefas', 'pdf')).body), { mergePages: true })).text.replace(/\s+/gu, ' ');
     expect(pdf).toContain('Conferência: diferença 0 (relatório 2; fonte 2)');
     const summaryPdf = (await extractText(new Uint8Array((await exportAs('resumo_operacional', 'pdf')).body), { mergePages: true })).text.replace(/\s+/gu, ' ');
@@ -246,8 +246,8 @@ describe('FIX-L1: as listas da página antiga como relatórios do servidor', () 
     const lines = await csv('resumo_operacional');
     expect(lines[1]).toBe('Área;Indicador;Valor;Valor (R$);Quantidade;Percentual');
     expect(lines).toEqual(expect.arrayContaining([
-      'Financeiro;Recebido;R$ 300,00;300,00;;', 'Financeiro;Faturas no período;3;;3;', 'Funil de vendas;Conversão;66,67 %;;;66,67',
-      'Tarefas;Alta prioridade;1;;1;', 'Atendimentos;SLA estourado;1;;1;', 'Caixa (PDV);Vendas do caixa;R$ 200,00;200,00;;',
+      'Financeiro;Recebido no período;R$ 300,00;300,00;;', 'Financeiro;Faturas no período;3;;3;', 'Funil de vendas;Conversão do funil no período;66,67 %;;;66,67',
+      'Tarefas;Tarefas de alta prioridade;1;;1;', 'Atendimentos;Atendimentos com SLA estourado;1;;1;', 'Caixa (PDV);Vendas do caixa no período;R$ 200,00;200,00;;',
     ]));
   });
 

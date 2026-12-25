@@ -6,20 +6,26 @@ import { SidePanel } from "@/components/ds/SidePanel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/http/ApiError";
 
+import { metricPeriodText } from "../../../backend/shared/src/report-metric-texts";
 import { originAreasText } from "../../../backend/shared/src/report-origin-labels";
 
 import type { MetricBasis, MetricDefinition } from "./api";
 import { useMetricCatalog, useMetricDefinition } from "./hooks";
 
-/** Base de período por extenso (o que o número mede): GOAL §9, faturamento, receita, recebido e saldo não são sinônimos. */
+/**
+ * Texto geral da base, só para a métrica que ainda não tem o texto próprio (`metricPeriodText`): GOAL §9, faturamento, receita, recebido e
+ * saldo não são sinônimos.
+ */
 export const BASIS_TEXT: Readonly<Record<MetricBasis, string>> = {
-  emissao: "Data de emissão: o dia em que a venda ou o pedido foi confirmado.",
-  competencia: "Competência: o mês a que o valor pertence, mesmo que seja pago depois.",
-  caixa: "Caixa: o dia em que o dinheiro entrou ou saiu.",
+  emissao: "Data de emissão: a data do registro (na venda, a data de emissão dela).",
+  competencia: "Competência: a data a que o valor pertence, mesmo que seja pago depois.",
+  caixa: "Caixa: a data do recebimento ou do pagamento registrada no financeiro.",
   posicao: "Posição: um retrato numa data (o que estava em aberto ou em estoque naquele dia).",
   movimento: "Movimento: o dia em que o item entrou ou saiu do estoque.",
   composta: "Composta: cada parte usa a sua base (veja abaixo).",
 };
+
+const periodText = (key: string, basis: MetricBasis): string => metricPeriodText(key) ?? BASIS_TEXT[basis];
 
 /** A mesma base numa palavra, para listar. */
 const BASIS_NAME: Readonly<Record<MetricBasis, string>> = { emissao: "emissão", competencia: "competência", caixa: "caixa", posicao: "posição", movimento: "movimento", composta: "composta" };
@@ -44,7 +50,7 @@ function MetricComponents({ components }: { components: NonNullable<MetricDefini
   return (
     <ul className="list-disc space-y-0.5 pl-5">
       {components.map((component) => (
-        <li key={`${component.metricKey}-${component.basis}`}>{`${labels.get(component.metricKey) ?? component.metricKey}: ${BASIS_TEXT[component.basis]}`}</li>
+        <li key={`${component.metricKey}-${component.basis}`}>{`${labels.get(component.metricKey) ?? component.metricKey}: ${periodText(component.metricKey, component.basis)}`}</li>
       ))}
     </ul>
   );
@@ -67,7 +73,7 @@ function MetricInfoBody({ metric }: { metric: MetricDefinition }) {
         <p>{metric.formula}</p>
       </Section>
       <Section title="Período">
-        <p>{BASIS_TEXT[metric.basis]}</p>
+        <p>{periodText(metric.key, metric.basis)}</p>
         {metric.components && metric.components.length > 0 ? <MetricComponents components={metric.components} /> : null}
         {bases ? <p>O relatório informa a base usada. Bases possíveis: {bases.map((basis) => BASIS_NAME[basis]).join(", ")}.</p> : null}
       </Section>

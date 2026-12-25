@@ -13,7 +13,7 @@ import { MAX_REPORT_PAGE_SIZE, ReportEngineError, parsePageRequest, resolveBaseF
 import type { ComparisonMode } from '../../../../shared/src/report-compare.js';
 import type { Period } from '../../../../shared/src/report-period.js';
 import type { CompanyScope } from '../builder/definitions.repository.js';
-import type { ReportActor, ReportDefinitionsService, ReportItemCapabilities } from '../builder/definitions.service.js';
+import type { ReportActor, ReportDefinitionsService, ReportItemCapabilities, ReportItemFacts } from '../builder/definitions.service.js';
 import type { AnyLibraryReport, MetricLookup, ReportReadExecutor, ReportScope } from '../engine/index.js';
 import type { ReportResult } from '../types.js';
 import type { StoredView, ViewTarget, ViewsRepository } from './views.repository.js';
@@ -87,7 +87,7 @@ export interface ViewSharePreview {
 export interface ReportViewsServiceOptions<Tx> {
   repository: ViewsRepository<Tx>;
   /** As definições do construtor (abrir e executar a definição de uma visão "personalizado"). */
-  definitions: Pick<ReportDefinitionsService<unknown>, 'openable' | 'run'>;
+  definitions: Pick<ReportDefinitionsService<unknown>, 'openable' | 'openChecker' | 'run'>;
   /** A biblioteca: os relatórios (padrão da rota: `REPORTS_LIBRARY`) e o módulo ligado na empresa. */
   library: { reports: readonly AnyLibraryReport[]; moduleEnabled: (scope: CompanyScope, moduleId: string) => Promise<boolean> };
   /** Execução da visão da biblioteca pelo motor da B2. */
@@ -116,10 +116,10 @@ function assertViewTouch(scope: ReportScope, view: StoredView, action: 'edit' | 
 }
 
 /** O que a pessoa pode fazer com a visão, pelas mesmas regras de `assertViewTouch` e `assertReportsShare` (JUNCAO-W6, F2B). */
-export function viewCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, view: ViewOwnership & Pick<StoredView, 'archivedAt'>, canWrite: boolean): ReportItemCapabilities {
-  const rules = definitionCapabilities(scope, view, canWrite);
-  const own = canWrite && view.archivedAt === null && ownPrivateView(scope, view);
-  return { ...rules, edit: rules.edit || own, archive: rules.archive || own };
+export function viewCapabilities(scope: Pick<ReportScope, 'actorId' | 'access'>, view: ViewOwnership & Pick<StoredView, 'archivedAt'>, facts: ReportItemFacts): ReportItemCapabilities {
+  const rules = definitionCapabilities(scope, view, facts);
+  const own = facts.canWrite && view.archivedAt === null && ownPrivateView(scope, view);
+  return { ...rules, edit: rules.edit || (own && rules.open), archive: rules.archive || own };
 }
 
 export class ReportViewsService<Tx> {
@@ -150,6 +150,31 @@ export class ReportViewsService<Tx> {
     }
     if (!(await this.library.moduleEnabled(scope, report.module))) throw new ReportEngineError('REPORT_NOT_FOUND');
     return report;
+  }
+
+  /**
+   * A pessoa abre o relatório desta visão agora? A mesma conferência de `run`, sem executar: na biblioteca, o acesso e o módulo; no
+   * personalizado, a definição ainda visível e os dados dela. Cada relatório é conferido uma vez por conferente (um por pedido).
+   */
+  openChecker(scope: ReportScope): (target: ViewTarget) => Promise<boolean> {
+    const known = new Map<string, Promise<boolean>>();
+    const opensDefinition = this.definitions.openChecker(scope);
+    const opens = async (target: ViewTarget): Promise<boolean> => {
+      try {
+        if (target.kind === 'biblioteca') return Boolean(await this.libraryReport(scope, target.reportKey));
+        return await opensDefinition((await this.definitions.openable(scope, target.definitionId)).definition);
+      } catch (error) {
+        const status = (error as { statusCode?: unknown })?.statusCode;
+        if (status === 403 || status === 404) return false;
+        throw error;
+      }
+    };
+    return (target) => {
+      const key = target.kind === 'biblioteca' ? `biblioteca:${target.reportKey}` : `personalizado:${target.definitionId}`;
+      const found = known.get(key) ?? opens(target);
+      known.set(key, found);
+      return found;
+    };
   }
 
   /** Valida os filtros da visão contra o alvo, com o acesso de quem age; devolve os filtros a guardar. */

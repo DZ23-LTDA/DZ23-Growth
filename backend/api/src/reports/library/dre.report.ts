@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { CARD_NOTE } from '../../../../shared/src/report-metric-texts.js';
 import { assertSafeCents } from '../../../../shared/src/money.js';
 import { ReportPeriodError, assertPeriodLimit } from '../../../../shared/src/report-period.js';
 import { decideAccess } from '../../access-control/access-policy.js';
@@ -108,6 +109,7 @@ const LIMITATIONS: readonly string[] = Object.freeze([
   'DRE gerencial, não contábil: não substitui a demonstração contábil, feita com plano de contas e partidas dobradas.',
   'Mesmos números da DRE do Financeiro: a biblioteca chama o mesmo serviço, com o mesmo modelo e o mesmo perfil.',
   'A DRE é por mês inteiro (até 24 meses); valores com o sinal do razão (despesa negativa).',
+  `Na base caixa: ${CARD_NOTE}`,
   'Investimentos e retiradas dos sócios aparecem "Fora do resultado"; transferência entre contas não tem categoria e fica fora da DRE.',
   'Sem unidade de negócio: o financeiro soma a empresa inteira ou os centros de custo (e, no caixa, as contas) que o seu perfil vê.',
 ]);

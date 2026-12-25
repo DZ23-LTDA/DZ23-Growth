@@ -631,7 +631,7 @@ function FinanceOverview({ data, noReceivables, noPayables }: { data: DashboardF
             {noPayables ? null : (
               <>
                 <OverviewValue label="Contas a pagar em aberto" value={data.payablesOpen} money />
-                <OverviewValue label="Despesas pagas" value={data.expensesPaid} money />
+                <OverviewValue label="Pagamentos feitos" value={data.expensesPaid} money />
               </>
             )}
             {noReceivables || noPayables ? null : (
