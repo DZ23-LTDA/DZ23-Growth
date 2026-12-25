@@ -81,9 +81,10 @@ BEGIN
        WHERE incident.function_key = p_function_key AND incident.card_fingerprint = p_card_fingerprint AND incident.resolved_at IS NULL) >= 2 THEN
     RETURN 'todas';
   END IF;
-  IF EXISTS (SELECT 1 FROM public.function_card_incidents AS incident
-       WHERE incident.function_key = p_function_key AND incident.card_fingerprint = p_card_fingerprint AND incident.resolved_at IS NULL
-         AND incident.tenant_id = v_tenant AND incident.company_id = v_company) THEN
+  PERFORM 1 FROM public.function_card_incidents AS incident
+    WHERE incident.function_key = p_function_key AND incident.card_fingerprint = p_card_fingerprint AND incident.resolved_at IS NULL
+      AND incident.tenant_id = v_tenant AND incident.company_id = v_company;
+  IF FOUND THEN
     RETURN 'empresa';
   END IF;
   RETURN NULL;
