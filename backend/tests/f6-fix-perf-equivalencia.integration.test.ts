@@ -13,9 +13,11 @@ import { DrizzleFinanceSetupRepository, FINANCE_SYSTEM_CATEGORIES, defaultCatego
 import { postgresReportReadExecutor } from '../api/src/reports/engine/index.js';
 import { postgresOperationalSummaryReader } from '../api/src/reports/indicators/operational-summary.reader.js';
 import { periodTitlesCountFromWhere, periodTitlesFromWhere } from '../api/src/reports/indicators/period-titles.sql.js';
+import { postgresKpisReader } from '../api/src/reports/library/kpis.reader.js';
 import { postgresOperationalRawReader } from '../api/src/reports/reconciliation/operational-raw.reader.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
+import { legacyKpiSettlements } from './helpers/f6-fix-perf-2-legado.js';
 import { legacyCashByDay, legacyPeriodTitlesFromWhere, legacyRawFinance } from './helpers/f6-fix-perf-legado.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -55,6 +57,8 @@ const ENDINGS: ReadonlyArray<{ pays: ReadonlyArray<readonly [share: number, day:
   { pays: [[1, '2026-12-08']], undo: 'ultima' }, { pays: [[1, '2026-11-08']], undo: 'todas', again: '2026-12-18' },
   { pays: [[0.3, '2026-11-25'], [0.7, '2026-12-15']], undo: 'ultima' }, { pays: [[0.3, '2026-12-01'], [0.7, '2026-12-21']] },
   { pays: [], cancel: true }, { pays: [], noCash: '2026-12-09' },
+  // Adiantamento: pago antes da emissão do título (competência 01/11).
+  { pays: [[0.6, '2026-10-20'], [0.4, '2026-12-12']] },
 ];
 /** Instantes de criação em volta da meia-noite de São Paulo (03:00 UTC). */
 const CREATED = ['2026-11-01T02:59:59Z', '2026-11-01T03:00:00Z', '2026-12-01T02:30:00Z', '2026-12-10T15:00:00Z', '2026-12-22T02:59:59Z', '2026-12-22T03:00:00Z', '2026-03-05T12:00:00Z'];
@@ -212,5 +216,23 @@ describeWithDatabase('F6-FIX-PERF: consulta antiga = consulta nova no financeiro
       compared += before.length;
     });
     expect(compared).toBeGreaterThan(500);
+  }, 120_000);
+
+  it('FIX-PERF-2: prazos dos indicadores (PMR e PMP): as duas direções numa leitura só dão o mesmo que uma de cada vez e que a consulta antiga', async () => {
+    const seen = new Set<string>();
+    for (const [index, scope] of companies.entries()) await read(scope, async (tx) => {
+      for (const period of PERIODS) {
+        const name = `empresa ${index + 1}, ${period.from} a ${period.to}`;
+        const both = await postgresKpisReader.bothSettlements!(tx, { ...scope, ...period });
+        for (const direction of ['receber', 'pagar'] as const) {
+          const before = await legacyKpiSettlements(tx, { ...scope, ...period, direction });
+          expect(both[direction], `${direction}, ${name}`).toEqual(before);
+          expect(await postgresKpisReader.settlements(tx, { ...scope, ...period, direction }), `${direction}, ${name}`).toEqual(before);
+          seen.add(JSON.stringify(before));
+        }
+        if (period.from === '2026-01-01') expect(both.receber.advanceCount, name).toBeGreaterThan(0);
+      }
+    });
+    expect(seen.size).toBeGreaterThan(8);
   }, 120_000);
 });

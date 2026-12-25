@@ -362,6 +362,11 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
       };
       const positionDate: BusinessDate = period.to < ctx.today ? period.to : ctx.today;
       const receivables = titleVisibilityFor(ctx.actorId, ctx.access, 'receber');
+      const payables = titleVisibilityFor(ctx.actorId, ctx.access, 'pagar');
+      const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId, from: period.from, to: period.to };
+      // Quem vê as duas direções inteiras lê as baixas das duas de uma vez; senão, só a que pode ver.
+      const both = receivables !== null && !isRestrictedVisibility(receivables) && payables !== null && !isRestrictedVisibility(payables)
+        ? await sources.finance.bothSettlements?.(ctx.tx, scope) : undefined;
       if (receivables === null) {
         outcomes.set('inadimplencia_bp', denied(['finance_receivables']));
         outcomes.set('pmr_dias', denied(['finance_receivables']));
@@ -370,21 +375,19 @@ export function createKpisReport(options: KpisReportOptions = {}): LibraryReport
         outcomes.set('pmr_dias', partialOutcome());
         limitations.push(RECEIVABLES_PARTIAL);
       } else {
-        const scope = { tenantId: ctx.tenantId, companyId: ctx.companyId, from: period.from, to: period.to };
         const due = await sources.finance.receivables(ctx.tx, { ...scope, positionDate });
         outcomes.set('inadimplencia_bp', valued(ratioBp(due.overdueOpenCents, due.dueCents)));
-        const settled = await sources.finance.settlements(ctx.tx, { ...scope, direction: 'receber' });
+        const settled = both?.receber ?? await sources.finance.settlements(ctx.tx, { ...scope, direction: 'receber' });
         outcomes.set('pmr_dias', valued(weightedAverageDays(settled.byDays)));
         settlementLine('receber', settled);
       }
-      const payables = titleVisibilityFor(ctx.actorId, ctx.access, 'pagar');
       if (payables === null) {
         outcomes.set('pmp_dias', denied(['finance_payables']));
       } else if (isRestrictedVisibility(payables)) {
         outcomes.set('pmp_dias', partialOutcome());
         limitations.push(PAYABLES_PARTIAL);
       } else {
-        const settled = await sources.finance.settlements(ctx.tx, { tenantId: ctx.tenantId, companyId: ctx.companyId, from: period.from, to: period.to, direction: 'pagar' });
+        const settled = both?.pagar ?? await sources.finance.settlements(ctx.tx, { ...scope, direction: 'pagar' });
         outcomes.set('pmp_dias', valued(weightedAverageDays(settled.byDays)));
         settlementLine('pagar', settled);
       }

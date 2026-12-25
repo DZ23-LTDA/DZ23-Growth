@@ -11,7 +11,7 @@ import type { Period } from '../../../../shared/src/report-period.js';
 import type { AccessDecision } from '../../access-control/access-policy.js';
 import type { AccessAction, AccessResource, EffectiveAccess } from '../../access-control/access.types.js';
 import type { ReportColumn } from '../types.js';
-import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetScope, FilterValue } from './dataset.types.js';
+import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetScope, DatasetSelection, FilterValue } from './dataset.types.js';
 import type { ReportDefinitionFilter } from './definition.schema.js';
 
 /*
@@ -324,8 +324,9 @@ export function compileDefinition(dataset: Dataset, definition: unknown, scope: 
   });
 
   // 6) Guarda do conjunto (ex.: direção dos títulos que quem vê não enxerga).
-  dataset.guard?.({ dimensions: dimensions.map((d) => d.key), measures: measures.map((m) => m.key),
-    filters: filterValues.map(({ filter, value }) => ({ key: filter.key, value })) }, scope);
+  const selection: DatasetSelection = { dimensions: dimensions.map((d) => d.key), measures: measures.map((m) => m.key),
+    filters: filterValues.map(({ filter, value }) => ({ key: filter.key, value })) };
+  dataset.guard?.(selection, scope);
 
   // 7) Período: do executor (comparação) ou da definição pelo "hoje" da empresa; limites de tamanho.
   const period = options?.period
@@ -345,16 +346,20 @@ export function compileDefinition(dataset: Dataset, definition: unknown, scope: 
     ...measures.map((measure) => sql`${aggregateSql(measure)} AS ${sql.identifier(measure.key)}`),
   ], sql`, `);
   const where = sql.join([
-    dataset.base(scope, period),
+    dataset.base(scope, period, selection),
     sql`(${periodCondition(dataset, scope, period)})`,
     ...filterValues.map(({ filter, value }) => sql`(${filter.sql(value, scope)})`),
   ], sql` AND `);
-  const groupBy = dimensions.flatMap((dimension) => (dimension.groupKey ? [dimension.sql, dimension.groupKey] : [dimension.sql]));
+  const groupBy = dimensions.flatMap((dimension) => {
+    const label = dimension.sortKey ?? dimension.sql;
+    return dimension.groupKey ? [label, dimension.groupKey] : [label];
+  });
   const orderBy = [
     ...parsed.sort.map((sort) => {
       const declared = findByKey(dimensions, sort.key) ?? findByKey(measures, sort.key);
       if (!declared) throw invalid({ path: 'sort' });
-      return sort.direction === 'desc' ? sql`${sql.identifier(declared.key)} DESC` : sql`${sql.identifier(declared.key)} ASC`;
+      const column = 'sortKey' in declared && declared.sortKey ? declared.sortKey : sql.identifier(declared.key);
+      return sort.direction === 'desc' ? sql`${column} DESC` : sql`${column} ASC`;
     }),
     ...groupBy.map((expression) => sql`${expression} ASC`),
   ];

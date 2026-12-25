@@ -66,6 +66,11 @@ export interface DatasetDimension {
    * linha só. Entra no `GROUP BY` e no desempate do `ORDER BY`.
    */
   groupKey?: SQL;
+  /**
+   * Expressão mais barata que faz os MESMOS grupos na MESMA ordem do rótulo, e da qual o rótulo é calculado (ex.: a data, para o dia por
+   * extenso). Agrupa e ordena no lugar dele: o rótulo é montado uma vez por grupo, não por linha.
+   */
+  sortKey?: SQL;
 }
 
 /** Agregações permitidas (lista fechada, ADR-0009 §2.7). */
@@ -133,8 +138,11 @@ export interface Dataset {
   module: string;
   /** Acesso ao conjunto (o da fonte, ADR-0009 §2.6), decidido ANTES de ler a definição. */
   access(actorId: string, access: EffectiveAccess): AccessDecision;
-  /** `FROM … JOIN … WHERE <inquilino> AND <empresa> AND <escopo de quem vê>` — o compilador só acrescenta `AND (…)`. */
-  base(scope: DatasetScope, period: Period): SQL;
+  /**
+   * `FROM … JOIN … WHERE <inquilino> AND <empresa> AND <escopo de quem vê>` — o compilador só acrescenta `AND (…)`. `selection` diz o que a
+   * definição usa: o conjunto pode deixar de fora os cadastros que ninguém pediu, desde que nenhuma linha nem soma mude. Sem ela, vai tudo.
+   */
+  base(scope: DatasetScope, period: Period, selection?: DatasetSelection): SQL;
   /** Coluna do período (data de negócio; `periodGrain = 'mes'` → texto `AAAA-MM`). */
   periodColumn(scope: DatasetScope): SQL;
   periodGrain: 'dia' | 'mes';

@@ -185,18 +185,18 @@ export const postgresCmvReader: CmvReader = {
  * faturamento dela (a venda sem internet chega ao estoque dias depois). A volta da mercadoria de uma venda do caixa desfeita vai para o
  * mesmo dia. O que não é do caixa segue pela data do movimento, como no relatório de CMV.
  * F6-H2: a saída do caixa sem venda gravada é uma soma à parte; dentro de um OR, o banco procurava a venda uma vez por saída.
+ * FIX-PERF-2: os movimentos do período são lidos uma vez só: ficam os que não são do caixa (a junção não procura venda para eles) e os do
+ * caixa sem venda gravada.
  */
 export async function cmvBySaleDay(tx: DatabaseTransaction, query: { tenantId: string; companyId: string; start: Date; end: Date; from: BusinessDate; to: BusinessDate }): Promise<number> {
   const mine = sql`m.tenant_id = ${query.tenantId} AND m.company_id = ${query.companyId} AND m.location_id IS NOT NULL`;
   const pos = textArray(allTypes(['pdv']));
   const [row] = await rowsOf(tx, sql`
     SELECT (COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.inventory_stock_movements AS m
+                        LEFT JOIN public.pos_sales AS p
+                          ON m.movement_type = ANY(${pos}) AND p.id = m.sale_id AND p.tenant_id = m.tenant_id AND p.company_id = m.company_id
                        WHERE ${mine} AND m.created_at >= ${query.start} AND m.created_at < ${query.end}
-                         AND m.movement_type = ANY(${textArray(allTypes(['venda', 'ordem_servico']))})), 0)
-          + COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.inventory_stock_movements AS m
-                       WHERE ${mine} AND m.created_at >= ${query.start} AND m.created_at < ${query.end} AND m.movement_type = ANY(${pos})
-                         AND NOT EXISTS (SELECT 1 FROM public.pos_sales AS p
-                                WHERE p.id = m.sale_id AND p.tenant_id = m.tenant_id AND p.company_id = m.company_id)), 0)
+                         AND m.movement_type = ANY(${textArray(allTypes(CMV_ORIGINS))}) AND p.id IS NULL), 0)
           + COALESCE((SELECT -pg_catalog.sum(m.value_cents) FROM public.pos_sales AS p
                         JOIN public.inventory_stock_movements AS m ON m.sale_id = p.id
                        WHERE p.tenant_id = ${query.tenantId} AND p.company_id = ${query.companyId} AND p.business_date BETWEEN ${query.from}::date AND ${query.to}::date

@@ -8,7 +8,7 @@ import { productOrVariantFilter, variantNameJoin } from './variant-name.js';
 
 import type { SQL } from 'drizzle-orm';
 import type { Period } from '../../../../../shared/src/report-period.js';
-import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetScope } from '../dataset.types.js';
+import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetScope, DatasetSelection } from '../dataset.types.js';
 
 /*
  * F6-B3 → F6-D1 — conjunto `vendas_itens` (REQ-F6-010, REQ-F6-036; ADR-0009 §2.7): itens das vendas, com a MESMA regra de
@@ -36,10 +36,32 @@ import type { Dataset, DatasetDimension, DatasetFilter, DatasetMeasure, DatasetS
  * fuso da empresa entra como PARÂMETRO, dentro da base; as dimensões ficam sem parâmetro.
  */
 
-const UUID_TEXT = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+/**
+ * Id do cadastro guardado como texto pelo caixa → uuid; qualquer outro texto → nulo. O molde (36 letras, traços nos lugares certos) mais a
+ * validação do próprio Postgres aceitam os mesmos textos que a expressão regular de antes, seis vezes mais rápido (FIX-PERF-2).
+ */
+const uuidOf = (column: SQL): SQL => sql`CASE WHEN ${column} LIKE '________-____-____-____-____________' AND pg_catalog.pg_input_is_valid(${column}, 'uuid') THEN ${column}::uuid END`;
 
 /** O caixa (canal PDV) entra para quem vê: `pos.view` (o dono sempre). */
 const posVisible = (scope: DatasetScope): boolean => decideAccess(scope.actorId, scope.access, { resource: 'pos', action: 'view' }).allowed;
+
+/** As colunas da venda e do item que a definição usa (dimensões, filtros e contagem de vendas). */
+function usedColumns(selection: DatasetSelection | undefined): { columns: SQL; byItem: boolean; seller: boolean } {
+  const asks = (key: string): boolean => !selection || selection.dimensions.includes(key) || selection.filters.some((filter) => filter.key === key);
+  const used: Array<[boolean, SQL]> = [
+    [!selection || selection.measures.includes('vendas_quantidade'), sql`l.id`],
+    [asks('origem'), sql`l.origin`],
+    [asks('cliente'), sql`l.party_id, l.cliente_rotulo`],
+    [asks('vendedor'), sql`l.salesperson_id, l.vendedor_rotulo`],
+    [asks('produto'), sql`l.item_id, l.nome_item`],
+    [asks('descricao'), sql`l.description`],
+  ];
+  return {
+    columns: sql.join([sql`l.tenant_id, l.company_id, l.canal, l.issue_date`, ...used.filter(([wanted]) => wanted).map(([, column]) => column)], sql`, `),
+    // Sem dimensão (o total) somar antes não adianta: sai uma linha só.
+    byItem: asks('produto') || asks('descricao') || selection?.dimensions.length === 0, seller: asks('vendedor'),
+  };
+}
 
 /**
  * Os itens dos dois canais, cada linha já com a venda dela, no escopo de quem vê em cada canal e no período. F6-H2: venda e item saem
@@ -50,17 +72,24 @@ const posVisible = (scope: DatasetScope): boolean => decideAccess(scope.actorId,
  * o que sobra, um centavo por vez, para os maiores restos; empate → o item que veio antes), só quando há desconto e algum
  * item positivo. O rateio é por venda, então deixar uma venda inteira de fora não muda nenhuma parte das outras.
  * Quantidade `numeric(12,3)` × 1000 é exata. `item_id` = a variação, quando há (o caixa já grava o id dela).
+ * FIX-PERF-2: venda do caixa sem desconto (a maioria) não passa pelo rateio, que ordena linha por linha; e, quando a definição não olha o
+ * item, cada bloco já sai somado só pelas colunas que ela usa (o banco soma em paralelo e a contagem de vendas continua por `id`).
  */
-function soldItems(scope: DatasetScope, period: Period): SQL {
+function soldItems(scope: DatasetScope, period: Period, selection?: DatasetSelection): SQL {
+  const { columns, byItem, seller } = usedColumns(selection);
+  const block = (lines: SQL): SQL => (byItem
+    ? sql`SELECT ${columns}, l.quantidade_milli, l.valor_cents FROM (${lines}) AS l`
+    : sql`SELECT ${columns}, SUM(l.quantidade_milli)::bigint AS quantidade_milli, SUM(l.valor_cents)::bigint AS valor_cents FROM (${lines}) AS l GROUP BY ${columns}`);
+
   const salesConditions: SQL[] = [salesBaseExcludingMirrors(scope, 'd'), sql`d.issue_date BETWEEN ${period.from}::date AND ${period.to}::date`];
   if (isOwnOnly(scope.access, 'sales')) salesConditions.push(sql`d.owner_id = ${scope.actorId}`);
-  const sales = sql`SELECT d.tenant_id, d.company_id, d.id, 'vendas'::text AS canal, d.origin, d.party_id, 'Cliente sem cadastro'::text AS cliente_rotulo,
+  const sales = block(sql`SELECT d.tenant_id, d.company_id, d.id, 'vendas'::text AS canal, d.origin, d.party_id, 'Cliente sem cadastro'::text AS cliente_rotulo,
       d.salesperson_id, 'Sem vendedor'::text AS vendedor_rotulo, d.issue_date,
       COALESCE(i.variant_id, i.item_id) AS item_id, i.description, NULL::text AS nome_item, ${milliHalfEven(sql`i.quantity`)} AS quantidade_milli,
       ((i.line_total - i.allocated_discount) * 100)::bigint AS valor_cents
     FROM public.sales_documents AS d
     JOIN public.sales_document_items AS i ON i.tenant_id = d.tenant_id AND i.company_id = d.company_id AND i.document_id = d.id
-    WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND ${sql.join(salesConditions, sql` AND `)}`;
+    WHERE i.tenant_id = ${scope.tenantId} AND i.company_id = ${scope.companyId} AND ${sql.join(salesConditions, sql` AND `)}`);
   if (!posVisible(scope)) return sales;
 
   const posConditions: SQL[] = [
@@ -69,42 +98,39 @@ function soldItems(scope: DatasetScope, period: Period): SQL {
   ];
   const units = unitScopeCondition(sql`ps.business_unit_id`, scope);
   if (units) posConditions.push(units);
-  if (isOwnOnly(scope.access, 'pos')) posConditions.push(sql`r.created_by = ${scope.actorId}`);
-  const pos = sql`SELECT k.tenant_id, k.company_id, k.sale_id AS id, 'pdv'::text AS canal, 'pdv'::text AS origin,
-      CASE WHEN k.client_id ~ ${UUID_TEXT} THEN pg_catalog.lower(k.client_id)::uuid END AS party_id,
-      CASE WHEN k.client_id IS NULL THEN 'Sem cliente informado' ELSE 'Cliente do caixa sem cadastro' END AS cliente_rotulo,
-      NULL::uuid AS salesperson_id, COALESCE('Caixa: ' || k.operator, 'Caixa sem operador') AS vendedor_rotulo, k.business_date AS issue_date,
-      k.item_id, k.nome AS description, k.nome AS nome_item, k.quantidade_milli,
+  const ownOnly = isOwnOnly(scope.access, 'pos');
+  if (ownOnly) posConditions.push(sql`r.created_by = ${scope.actorId}`);
+  // O turno do caixa só entra para dar o nome do operador ou para o "só os seus".
+  const register = seller || ownOnly
+    ? sql`LEFT JOIN public.pos_cash_registers AS r ON r.tenant_id = ps.tenant_id AND r.company_id = ps.company_id AND r.id = ps.register_id` : sql``;
+  const gross = sql`((pi.quantity * 1000)::bigint * pi.unit_price_cents)`;
+  /** As linhas do caixa das vendas que passam em `which`, com o valor antes do desconto da venda. */
+  const posLines = (which: SQL): SQL => sql`SELECT ps.tenant_id, ps.company_id, pi.sale_id AS id, 'pdv'::text AS canal, 'pdv'::text AS origin, ${uuidOf(sql`ps.client_id`)} AS party_id,
+      CASE WHEN ps.client_id IS NULL THEN 'Sem cliente informado' ELSE 'Cliente do caixa sem cadastro' END AS cliente_rotulo,
+      NULL::uuid AS salesperson_id, ${seller ? sql`COALESCE('Caixa: ' || r.operator, 'Caixa sem operador')` : sql`NULL::text`} AS vendedor_rotulo, ps.business_date AS issue_date,
+      ${uuidOf(sql`pi.product_id`)} AS item_id, pi.name AS description, pi.name AS nome_item, (pi.quantity * 1000)::bigint AS quantidade_milli,
+      ps.discount_cents AS desconto_venda, pi.created_at, pi.id AS item,
+      CASE WHEN pi.quantity = 1 THEN pi.unit_price_cents
+           ELSE ${gross} / 1000 + CASE WHEN ${gross} % 1000 > 500 OR (${gross} % 1000 = 500 AND (${gross} / 1000) % 2 = 1) THEN 1 ELSE 0 END END - pi.discount_cents AS valor_cents
+    FROM public.pos_sale_items AS pi
+    JOIN public.pos_sales AS ps ON ps.tenant_id = pi.tenant_id AND ps.company_id = pi.company_id AND ps.id = pi.sale_id
+    ${register}
+   WHERE pi.tenant_id = ${scope.tenantId} AND pi.company_id = ${scope.companyId} AND ${sql.join(posConditions, sql` AND `)} AND ${which}`;
+  const whole = block(posLines(sql`ps.discount_cents <= 0`));
+  const shared = block(sql`SELECT k.tenant_id, k.company_id, k.id, k.canal, k.origin, k.party_id, k.cliente_rotulo, k.salesperson_id, k.vendedor_rotulo, k.issue_date, k.item_id, k.description, k.nome_item, k.quantidade_milli,
       k.linha_cents - k.parte_piso - CASE WHEN k.posicao_resto <= k.sobra THEN 1 ELSE 0 END AS valor_cents
     FROM (
-      SELECT w.*, ROW_NUMBER() OVER (PARTITION BY w.sale_id ORDER BY w.resto DESC, w.ordem ASC) AS posicao_resto,
-             w.desconto_rateado - (SUM(w.parte_piso) OVER (PARTITION BY w.sale_id))::bigint AS sobra
+      SELECT w.*, ROW_NUMBER() OVER (PARTITION BY w.id ORDER BY w.resto DESC, w.created_at, w.item) AS posicao_resto,
+             w.desconto_rateado - (SUM(w.parte_piso) OVER (PARTITION BY w.id))::bigint AS sobra
         FROM (
           SELECT b.*,
-                 CASE WHEN b.rateia THEN (b.desconto_venda * b.linha_cents) / b.soma_linhas ELSE 0 END AS parte_piso,
-                 CASE WHEN b.rateia THEN (b.desconto_venda * b.linha_cents) % b.soma_linhas ELSE 0 END AS resto,
-                 CASE WHEN b.rateia THEN b.desconto_venda ELSE 0 END AS desconto_rateado
-            FROM (
-              SELECT l.*, (SUM(l.linha_cents) OVER (PARTITION BY l.sale_id))::bigint AS soma_linhas,
-                     (l.desconto_venda > 0 AND bool_or(l.linha_cents > 0) OVER (PARTITION BY l.sale_id)
-                       AND SUM(l.linha_cents) OVER (PARTITION BY l.sale_id) > 0) AS rateia
-                FROM (
-                  SELECT ps.tenant_id, ps.company_id, pi.sale_id, ps.client_id, r.operator, ps.business_date, pi.name AS nome, ps.discount_cents AS desconto_venda,
-                         CASE WHEN pi.product_id ~ ${UUID_TEXT} THEN pg_catalog.lower(pi.product_id)::uuid END AS item_id,
-                         (pi.quantity * 1000)::bigint AS quantidade_milli,
-                         ROW_NUMBER() OVER (PARTITION BY pi.sale_id ORDER BY pi.created_at, pi.id) AS ordem,
-                         (g.bruto / 1000) + CASE WHEN (g.bruto % 1000) * 2 > 1000 OR ((g.bruto % 1000) * 2 = 1000 AND (g.bruto / 1000) % 2 = 1) THEN 1 ELSE 0 END
-                           - pi.discount_cents AS linha_cents
-                    FROM public.pos_sale_items AS pi
-                    JOIN public.pos_sales AS ps ON ps.tenant_id = pi.tenant_id AND ps.company_id = pi.company_id AND ps.id = pi.sale_id
-                    LEFT JOIN public.pos_cash_registers AS r ON r.tenant_id = ps.tenant_id AND r.company_id = ps.company_id AND r.id = ps.register_id
-                    CROSS JOIN LATERAL (SELECT (pi.quantity * 1000)::bigint * pi.unit_price_cents AS bruto) AS g
-                   WHERE pi.tenant_id = ${scope.tenantId} AND pi.company_id = ${scope.companyId} AND ${sql.join(posConditions, sql` AND `)}
-                ) AS l
-            ) AS b
+                 CASE WHEN b.soma_linhas > 0 THEN (b.desconto_venda * b.linha_cents) / b.soma_linhas ELSE 0 END AS parte_piso,
+                 CASE WHEN b.soma_linhas > 0 THEN (b.desconto_venda * b.linha_cents) % b.soma_linhas ELSE 0 END AS resto,
+                 CASE WHEN b.soma_linhas > 0 THEN b.desconto_venda ELSE 0 END AS desconto_rateado
+            FROM (SELECT p.*, p.valor_cents AS linha_cents, (SUM(p.valor_cents) OVER (PARTITION BY p.id))::bigint AS soma_linhas FROM (${posLines(sql`ps.discount_cents > 0`)}) AS p) AS b
         ) AS w
-    ) AS k`;
-  return sql`${sales} UNION ALL ${pos}`;
+    ) AS k`);
+  return sql`${sales} UNION ALL ${whole} UNION ALL ${shared}`;
 }
 
 export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
@@ -112,13 +138,19 @@ export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
   label: 'Vendas por item',
   module: 'vendas',
   access: (actorId, access) => accessWithOwnerFilter(actorId, access, 'sales'),
-  base: (scope, period) => sql`FROM public.companies AS emp
-    JOIN (${soldItems(scope, period)}) AS s ON TRUE
-    LEFT JOIN public.catalog_items AS p ON p.tenant_id = s.tenant_id AND p.company_id = s.company_id AND p.id = s.item_id
-    ${variantNameJoin(scope, sql`s.item_id`)}
-    LEFT JOIN public.parties AS pa ON pa.tenant_id = s.tenant_id AND pa.company_id = s.company_id AND pa.id = s.party_id
-    LEFT JOIN public.salespeople AS sp ON sp.tenant_id = s.tenant_id AND sp.company_id = s.company_id AND sp.id = s.salesperson_id
-    WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND emp.tenant_id = ${scope.tenantId} AND emp.id::text = ${scope.companyId}`,
+  base(scope, period, selection) {
+    // FIX-PERF-2: só entra o cadastro que a definição usa. Cada junção acha no máximo uma linha, então tirar uma não muda linha nem soma.
+    const uses = (...keys: string[]) => !selection || keys.some((key) => selection.dimensions.includes(key));
+    const products = uses('produto');
+    const variants = products || selection?.filters.some((filter) => filter.key === 'produto') === true;
+    return sql`FROM public.companies AS emp
+    JOIN (${soldItems(scope, period, selection)}) AS s ON TRUE
+    ${products ? sql`LEFT JOIN public.catalog_items AS p ON p.tenant_id = s.tenant_id AND p.company_id = s.company_id AND p.id = s.item_id` : sql``}
+    ${variants ? variantNameJoin(scope, sql`s.item_id`) : sql``}
+    ${uses('cliente') ? sql`LEFT JOIN public.parties AS pa ON pa.tenant_id = s.tenant_id AND pa.company_id = s.company_id AND pa.id = s.party_id` : sql``}
+    ${uses('vendedor') ? sql`LEFT JOIN public.salespeople AS sp ON sp.tenant_id = s.tenant_id AND sp.company_id = s.company_id AND sp.id = s.salesperson_id` : sql``}
+    WHERE s.tenant_id = ${scope.tenantId} AND s.company_id = ${scope.companyId} AND emp.tenant_id = ${scope.tenantId} AND emp.id::text = ${scope.companyId}`;
+  },
   periodColumn: () => sql`s.issue_date`,
   periodGrain: 'dia',
   periodBasis: 'emissao',
@@ -128,8 +160,8 @@ export const VENDAS_ITENS_DATASET: Dataset = Object.freeze<Dataset>({
     { key: 'vendedor', label: 'Vendedor', kind: 'texto', sql: sql`COALESCE(sp.name, s.vendedor_rotulo)`, groupKey: sql`s.salesperson_id` },
     { key: 'canal', label: 'Canal', kind: 'texto', sql: sql`s.canal` },
     { key: 'origem', label: 'Origem da venda', kind: 'texto', sql: sql`s.origin` },
-    { key: 'dia', label: 'Dia da emissão', kind: 'data', sql: sql`to_char(s.issue_date, 'YYYY-MM-DD')` },
-    { key: 'mes', label: 'Mês da emissão', kind: 'mes', sql: sql`to_char(s.issue_date, 'YYYY-MM')` },
+    { key: 'dia', label: 'Dia da emissão', kind: 'data', sql: sql`to_char(s.issue_date, 'YYYY-MM-DD')`, sortKey: sql`s.issue_date` },
+    { key: 'mes', label: 'Mês da emissão', kind: 'mes', sql: sql`to_char(date_trunc('month', s.issue_date::timestamp), 'YYYY-MM')`, sortKey: sql`date_trunc('month', s.issue_date::timestamp)` },
   ]),
   measures: Object.freeze<DatasetMeasure[]>([
     { key: 'faturamento_liquido', metricKey: 'vendas_itens_faturamento', label: 'Faturamento após descontos', kind: 'centavos', aggregate: { fn: 'sum', expr: sql`s.valor_cents` } },

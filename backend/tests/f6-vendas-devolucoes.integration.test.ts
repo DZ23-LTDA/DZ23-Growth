@@ -16,13 +16,17 @@ import { FiscalIssuanceService, postgresFiscalIssuanceBackend } from '../api/src
 import { postgresFiscalFinanceContract, withSettlementEffects } from '../api/src/fiscal/settlement/index.js';
 import { PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
 import { PostgresStockLedgerRepository, StockLedgerService } from '../api/src/inventory/ledger/index.js';
+import { VENDAS_ITENS_DATASET } from '../api/src/reports/builder/datasets/vendas-itens.dataset.js';
+import { runDefinition } from '../api/src/reports/builder/run-definition.js';
 import { postgresReportReadExecutor, reportScopeOf, runReport } from '../api/src/reports/engine/index.js';
+import { cmvBySaleDay } from '../api/src/reports/library/cmv.reader.js';
 import { cmvReport } from '../api/src/reports/library/cmv.report.js';
 import { createKpisReport, kpiSourceFailure, kpisReport, postgresKpiSources } from '../api/src/reports/library/kpis.report.js';
 import { salesReport } from '../api/src/reports/library/sales.report.js';
 import { REPORT_CHECKS } from '../api/src/reports/reconciliation/index.js';
 import { validEnv } from './helpers/env.js';
 import { adminCompanyScope, cleanupEstoqueTenant, createBusinessUnit, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
+import { legacyCmvBySaleDay, legacySoldItemRows } from './helpers/f6-fix-perf-2-legado.js';
 import { abrirTurno, apagarClientes, espelhoDe, gravarClientes, gravarVendas } from './helpers/f6-vendas-em-massa.js';
 import { cancelRegistered } from './helpers/fiscal-cancellation-fakes.js';
 import { operationFor } from './helpers/fiscal-cenarios.js';
@@ -358,5 +362,36 @@ describeWithDatabase('FIX-REV-A: devolução de venda no faturamento líquido, n
     expect(await raw('vendas', DECEMBER)).toEqual(before.raw);
     expect(before.raw).toMatchObject({ devolucoesCents: 40_000 });
     expect(await ledger()).toEqual(before.ledger);
+  });
+
+  it('FIX-PERF-2: com devoluções gravadas, "Vendas por item" do construtor dá o mesmo que a consulta antiga (ele mostra o vendido, sem descontar a devolução)', async () => {
+    const executor = postgresReportReadExecutor(database);
+    const measures = ['faturamento_liquido', 'vendas_quantidade', 'quantidade_itens'] as const;
+    for (const [period, expected] of [[DECEMBER, 75_000], [NOVEMBER, 48_000]] as const) {
+      const now = await runDefinition({ dataset: VENDAS_ITENS_DATASET, title: 'Vendas por item SINTETICO', query: { page: 1, pageSize: 100 }, overrides: { period: { ...period } },
+        scope: reportScopeOf({ ...A, actorId: 'u-dono', access: OWNER, memberBusinessUnitIds: [], timeZone: TZ, now: NOW }),
+        definition: { dataset: 'vendas_itens', dimensions: ['produto', 'dia'], measures: [...measures], filters: [], sort: [], period: { preset: 'mes_atual' } } }, { executor, now: () => NOW });
+      const before = await executor.run({ ...A, businessUnitIds: 'all', statementTimeoutMs: 20_000 }, ({ tx }) =>
+        legacySoldItemRows(tx, { ...A, ...period, pos: true, units: 'all', salesOwnerId: null, posOwnerId: null }, { dimensions: ['produto', 'dia'], measures }));
+      expect(now.rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value === null ? null : String(value)])))).toEqual(before);
+      expect(now.totals.faturamento_liquido).toBe(expected);
+      expect(now.reconciliation.every((line) => line.differenceCents === 0)).toBe(true);
+    }
+  });
+
+  it('FIX-PERF-2: o CMV da margem é o mesmo da consulta antiga, com saída do caixa sem venda gravada, volta da mercadoria e venda que chegou depois', async () => {
+    await move('2026-12-09', { kind: 'pos_sale', qtyMilli: 3_000 });
+    const orphan = await move('2026-12-11', { kind: 'pos_sale', qtyMilli: 5_000 });
+    await move('2026-12-12', { kind: 'pos_reversal', qtyMilli: 5_000, reversesMovementId: orphan });
+    await move('2026-11-12', { kind: 'sale_output', qtyMilli: 7_000 });
+    const seen = new Set<number>();
+    for (const scope of [A, B]) for (const period of [DECEMBER, NOVEMBER, { from: '2026-11-12', to: '2026-12-09' }, { from: '2026-12-11', to: '2026-12-11' }, { from: '2025-01-01', to: '2025-12-31' }]) {
+      const query = { ...scope, ...period, start: new Date(`${period.from}T03:00:00Z`), end: new Date(Date.parse(`${period.to}T03:00:00Z`) + 86_400_000) };
+      const [now, before] = await postgresReportReadExecutor(database).run({ ...scope, businessUnitIds: 'all', statementTimeoutMs: 20_000 },
+        async ({ tx }) => [await cmvBySaleDay(tx, query), await legacyCmvBySaleDay(tx, query)] as const);
+      expect(now, `${period.from} a ${period.to}`).toBe(before);
+      seen.add(now);
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(5);
   });
 });
