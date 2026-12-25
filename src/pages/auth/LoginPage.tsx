@@ -22,6 +22,7 @@ import { invitationTokenFromRoute, postLoginTarget } from "./loginRedirect";
 import { useAuthStore } from "@/stores/authStore";
 import { AuthApiClient } from "@/services/auth/auth-api-client";
 import { mountGoogleSignInButton } from "@/services/auth/google-identity-client";
+import { UnknownSecondFactor } from "@/components/auth/UnknownSecondFactor";
 import { TotpRequiredError, totpErrorMessage, totpServerCode } from "@/services/auth/totp-api-client";
 
 const REMEMBER_KEY = "dz23.login.remember";
@@ -305,6 +306,7 @@ export function LoginPage() {
               <Button type="submit" className="w-full" disabled={busy}>
                 {busy ? "Conferindo..." : "Confirmar código"}
               </Button>
+              <UnknownSecondFactor proof={{ challengeId: totpChallenge.challengeId }} />
               <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={cancelTotp}>
                 Voltar
               </Button>

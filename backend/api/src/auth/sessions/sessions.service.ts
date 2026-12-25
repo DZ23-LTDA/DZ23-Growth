@@ -191,19 +191,26 @@ export class SessionsService implements SessionRepository {
    */
   async completeUserRevocation(input: {
     userId: string;
+    /** Só as sessões deste inquilino. */
+    tenantId?: string;
     revoked: AuthSession[];
     keepSessionId?: string;
     reasonCode: string;
   }): Promise<{ revokedCount: number }> {
     const { userId, reasonCode } = input;
+    await this.recordAuditAfterCommit({
+      action: 'session_revoke_all_requested', status: 'success', userId, reasonCode,
+      ...(input.tenantId ? { tenantId: input.tenantId } : {}),
+      ...(input.keepSessionId ? { sessionId: input.keepSessionId } : {}),
+    });
     for (const session of input.revoked) {
       await this.recordAuditAfterCommit({ action: 'session_revoked', status: 'success', session, reasonCode });
     }
     let late = 0;
     try {
       const repository = await this.repository();
-      for (const session of await repository.listActiveSessionsByUser(userId)) {
-        if (session.id === input.keepSessionId) continue;
+      for (const session of await repository.listActiveSessionsByUser(userId, input.tenantId)) {
+        if (session.id === input.keepSessionId || (input.tenantId && session.tenantId !== input.tenantId)) continue;
         const ended = await repository.revokeSession({ sessionId: session.id });
         if (!ended) continue;
         late += 1;
@@ -213,20 +220,6 @@ export class SessionsService implements SessionRepository {
       this.logger.error({ userId, errorName: error instanceof Error ? error.name : typeof error }, 'segunda passada das sessões falhou depois da mudança de senha');
     }
     return { revokedCount: input.revoked.length + late };
-  }
-
-  /** Encerra as sessões da pessoa num inquilino (papel ou vínculo mudou); as de outros inquilinos continuam. */
-  async revokeTenantSessions(input: { userId: string; tenantId: string; reasonCode: string }): Promise<{ revokedCount: number }> {
-    const repository = await this.repository();
-    let revokedCount = 0;
-    for (const session of await repository.listActiveSessionsByUser(input.userId, input.tenantId)) {
-      if (session.tenantId !== input.tenantId) continue;
-      const revoked = await repository.revokeSession({ sessionId: session.id });
-      if (!revoked) continue;
-      revokedCount += 1;
-      await this.recordAudit({ action: 'session_revoked', status: 'success', session: revoked, reasonCode: input.reasonCode });
-    }
-    return { revokedCount };
   }
 
   async revokeOtherUserSessions(input: RevokeOtherUserSessionsInput): Promise<RevokeAllUserSessionsResult> {
@@ -572,7 +565,7 @@ export class SessionsService implements SessionRepository {
    * authentication failed until someone restarted the process by hand — and the
    * container healthcheck would not have noticed either.
    */
-  private async repository(): Promise<SessionRepository> {
+  async repository(): Promise<SessionRepository> {
     if (this.resolvedRepository) {
       return this.resolvedRepository;
     }
@@ -598,6 +591,9 @@ export class SessionsService implements SessionRepository {
     status: Parameters<AuthSessionAuditRepository['record']>[0]['status'];
     session?: AuthSession;
     sessionId?: string;
+    /** Sem sessão: a pessoa e o inquilino do evento. */
+    userId?: string;
+    tenantId?: string;
     reasonCode?: string;
     audit?: {
       requestId?: string;
@@ -613,8 +609,8 @@ export class SessionsService implements SessionRepository {
     await this.audit.record({
       action: input.action,
       status: input.status,
-      ...(session?.userId ? { userId: session.userId } : {}),
-      ...(session?.tenantId ? { tenantId: session.tenantId } : {}),
+      ...(session?.userId ?? input.userId ? { userId: session?.userId ?? input.userId } : {}),
+      ...(session?.tenantId ?? input.tenantId ? { tenantId: session?.tenantId ?? input.tenantId } : {}),
       ...(session?.companyIds[0] ? { companyId: session.companyIds[0] } : {}),
       ...(session?.id ?? input.sessionId ? { sessionId: session?.id ?? input.sessionId } : {}),
       ...(session?.metadata.ipHash ? { ipHash: session.metadata.ipHash } : {}),

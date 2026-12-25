@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 /*
- * SEG-13: migração 20261229000100_seg_email_comprovado_na_credencial.sql (teste estático). O uso da coluna no banco está em
+ * SEG-13: migrações 20261229000100_seg_email_comprovado_na_credencial.sql e
+ * 20261229000101_seg_pedido_de_revisao_do_segundo_fator.sql (teste estático). O efeito das duas no banco está em
  * account-access-ownership.integration.test.ts.
  */
 const scriptsDir = new URL('../api/src/database/migration/scripts/', import.meta.url);
@@ -26,8 +27,14 @@ describe(`migração ${name}`, () => {
   });
 
   it('só mexe na coluna nova da credencial: não toca em senha nem situação, não abre privilégio e não desliga proteção', () => {
+    // A única política é a leitura temporária do migrador, criada e retirada na mesma transação.
+    expect(code(read(name)).match(/(CREATE|DROP) POLICY[^\n]+/gu)).toEqual([
+      'CREATE POLICY seg_email_comprovado_leitura ON public.google_auth_identities FOR SELECT TO dz23_migrator USING (true);',
+      'DROP POLICY seg_email_comprovado_leitura ON public.google_auth_identities;',
+    ]);
+    expect(code(read(`down/${name}`))).not.toContain('POLICY');
     for (const text of [read(name), read(`down/${name}`)]) {
-      expect(code(text)).not.toMatch(/DELETE FROM|INSERT INTO|TRUNCATE|DROP TABLE|GRANT |POLICY|(CREATE|ALTER) ROLE|BYPASSRLS|SECURITY DEFINER|DISABLE|NO FORCE|password_hash/u);
+      expect(code(text)).not.toMatch(/DELETE FROM|INSERT INTO|TRUNCATE|DROP TABLE|GRANT |(CREATE|ALTER) ROLE|BYPASSRLS|SECURITY DEFINER|DISABLE|NO FORCE|password_hash/u);
       expect(new Set([...code(text).matchAll(/ALTER TABLE (\S+)/gu)].map((match) => match[1]))).toEqual(new Set(['public.user_credentials']));
     }
     expect([...code(read(name)).matchAll(/UPDATE (public\.\S+) AS \w+\s+SET ([^\n]+)/gu)].map((match) => [match[1], match[2]])).toEqual([['public.user_credentials', 'email_verified = false']]);
@@ -36,5 +43,24 @@ describe(`migração ${name}`, () => {
   it('o down recusa fora de transação e tira a coluna', () => {
     const down = read(`down/${name}`);
     for (const text of ['DZ23_SEG_EMAIL_COMPROVADO_DOWN_NOT_IN_TRANSACTION', 'DROP COLUMN email_verified']) expect(down).toContain(text);
+  });
+});
+
+const requestsName = '20261229000101_seg_pedido_de_revisao_do_segundo_fator.sql';
+describe(`migração ${requestsName}`, () => {
+  it('cria a tabela com RLS forçado e o mínimo de privilégio, sem mexer em dado', () => {
+    const sql = code(read(requestsName));
+    expect(sql).not.toMatch(/DELETE FROM|INSERT INTO|TRUNCATE TABLE|DROP TABLE|(CREATE|ALTER) ROLE|BYPASSRLS|SECURITY DEFINER|DISABLE|NO FORCE|^\s*(BEGIN|COMMIT|ROLLBACK)\s*;/imu);
+    for (const mode of ['ENABLE', 'FORCE']) expect(sql).toContain(`ALTER TABLE public.auth_second_factor_requests ${mode} ROW LEVEL SECURITY;`);
+    expect(sql.match(/^GRANT [^\n]+/gmu)).toEqual(['GRANT SELECT, INSERT, UPDATE ON TABLE public.auth_second_factor_requests TO dz23_app;']);
+    expect(sql).toContain("SET LOCAL lock_timeout = '5s';");
+  });
+
+  it('a política de auditoria só ganha as duas ações novas, e o down devolve a de antes', () => {
+    const policy = (text: string) => /CREATE POLICY auth_session_audit_app_insert [^\n]+/u.exec(text)?.[0].replaceAll('pg_catalog.', '');
+    const original = policy(read('20261128100000_baseline_dz23_v1.sql'));
+    expect(policy(read(requestsName))?.replace(", 'credential_removed'::text, 'second_factor_request'::text", '')).toBe(original);
+    expect(policy(read(`down/${requestsName}`))).toBe(original);
+    expect(read(`down/${requestsName}`)).toContain('DZ23_SEG_SEGUNDO_FATOR_DOWN_NOT_IN_TRANSACTION');
   });
 });

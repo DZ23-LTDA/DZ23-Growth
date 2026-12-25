@@ -88,6 +88,8 @@ export type PendingLoginSession = {
   allowedBusinessUnitIds: string[];
   role: string;
   allowedRoles: string[];
+  /** Marca da senha conferida; quem conclui o login compara de novo depois de emitir a sessão. */
+  credential?: string;
   metadata: AuthSessionMetadata;
 };
 

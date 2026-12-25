@@ -66,7 +66,7 @@ export class TotpService {
   private readonly clock: TotpClock;
   private readonly issuer: string;
 
-  constructor(options: TotpServiceOptions) {
+  constructor(private readonly options: TotpServiceOptions) {
     this.repository = options.repository;
     this.crypto = new IntegrationCredentialCrypto({ secret: options.secret, keyId: ENCRYPTION_KEY_ID });
     this.recoveryKey = Buffer.from(hkdfSync(
@@ -78,6 +78,11 @@ export class TotpService {
     ));
     this.clock = options.clock ?? { now: () => new Date() };
     this.issuer = options.issuer ?? 'DZ23';
+  }
+
+  /** O mesmo serviço (chaves e relógio) com outro repositório, para gravar numa transação já aberta. */
+  withRepository(repository: TotpRepository): TotpService {
+    return new TotpService({ ...this.options, repository });
   }
 
   async status(userId: string): Promise<TotpStatus> {
@@ -96,7 +101,7 @@ export class TotpService {
     return Boolean(record?.confirmedAt);
   }
 
-  /** Tira o 2FA sem código: só quando o dono comprovou o e-mail e o 2FA era de antes disso. */
+  /** Tira o 2FA sem código: só quando a administração master libera o pedido de quem não o reconhece. */
   async reset(userId: string): Promise<void> {
     await this.repository.remove(userId);
   }
@@ -217,6 +222,30 @@ export class TotpService {
     }
     await this.repository.clearFailures(parsed.userId);
     return { context: challenge.context, method: accepted };
+  }
+
+  /** Confere um código fora do login (recuperação de senha): mesma trava e mesmo gasto do código usado. */
+  async verifyCode(userId: string, code: string): Promise<'totp' | 'recovery_code'> {
+    const record = await this.repository.find(userId);
+    if (!record?.confirmedAt) throw new TotpError('TOTP_NOT_ENABLED', 'A verificação em duas etapas não está ligada.');
+    this.assertNotLocked(record);
+    const now = this.clock.now();
+    const accepted = await this.acceptCode(record, code, now);
+    if (!accepted) {
+      await this.repository.registerFailure(userId, now, TOTP_LOCK_POLICY);
+      throw invalidCode();
+    }
+    await this.repository.clearFailures(userId);
+    return accepted;
+  }
+
+  /** De quem é o desafio, se ele ainda vale: quem o tem já passou pela senha ou pelo Google. Não gasta nada. */
+  async challengeOwner(challengeId: string): Promise<string | undefined> {
+    const parsed = parseChallengeId(challengeId);
+    const challenge = parsed ? await this.repository.findChallenge(parsed.userId, hashToken(parsed.token)) : null;
+    const open = challenge && !challenge.consumedAt && challenge.expiresAt.getTime() > this.clock.now().getTime()
+      && challenge.attempts < TOTP_CHALLENGE_MAX_ATTEMPTS;
+    return open ? challenge.userId : undefined;
   }
 
   private async acceptCode(record: TotpRecord, code: string, now: Date, onRecoveryUsed?: TotpAfterWrite): Promise<'totp' | 'recovery_code' | null> {

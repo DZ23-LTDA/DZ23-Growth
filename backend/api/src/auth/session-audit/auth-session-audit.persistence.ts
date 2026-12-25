@@ -130,6 +130,8 @@ function normalizeAction(action: string): AuthSessionAuditEvent['action'] {
     'passkey_authenticated',
     'passkey_authentication_failed',
     'passkey_removed',
+    'credential_removed',
+    'second_factor_request',
   ];
 
   return allowed.includes(action as AuthSessionAuditEvent['action'])

@@ -22,7 +22,7 @@ import {
   accountChangesFor,
   AccountChangeRejected,
 } from '../../auth/index.js';
-import { TotpError, totpServiceFor } from '../../auth/totp/index.js';
+import { TotpError, totpServiceFor, totpServiceWithin } from '../../auth/totp/index.js';
 import { randomUUID } from 'node:crypto';
 import {
   eq,
@@ -52,6 +52,7 @@ import {
   publicAuthSessionParamsSchema,
   publicAuthSessionRenameSchema,
   publicAuthSessionCompanySchema,
+  publicSecondFactorRequestSchema,
   publicClaimAcceptSchema,
   publicClaimTokenParamsSchema,
   publicTeamInvitationAcceptSchema,
@@ -74,7 +75,7 @@ import type {
 } from '../../auth/index.js';
 import type { TotpAudit, TotpLoginContext, TotpStatus } from '../../auth/totp/index.js';
 import type { AuditActorKind } from '../../audit-trail/index.js';
-import type { DatabaseTransaction } from '../../database/index.js';
+import type { DatabaseService, DatabaseTransaction } from '../../database/index.js';
 import type { MembershipContext } from '../../membership/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
 import type { PublicAuthErrorCode } from './public-auth.errors.js';
@@ -224,6 +225,7 @@ async function authenticateGoogleCredential(
     throw new PublicAuthError('GOOGLE_IDENTITY_CONFLICT', 'Não foi possível vincular esta identidade Google com segurança.');
   }
 
+  const credentialMark = await accountChangesFor(app).credentialMark(user.id);
   const result = await executeLogin(new AuthenticateUserUseCase({
     analytics: app.analytics,
     users: app.users,
@@ -240,9 +242,10 @@ async function authenticateGoogleCredential(
     }),
   });
   if (!result.success) throw publicLoginError(result);
-  const totpRequired = await startTotpChallengeIfRequired(app, result, 'google');
+  const totpRequired = await startTotpChallengeIfRequired(app, result, 'google', credentialMark);
   if (totpRequired) return { totpRequired };
   if (!result.session.issued) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  await assertCredentialUnchanged(app, { userId: user.id, sessionId: result.session.sessionId, credential: credentialMark });
   await auditLoginOrRevoke(request, app, loginAuditInput(result, result.session.sessionId, 'google'));
   const onboarding = await resolveProfileOnboarding(app, {
     tenantId: result.membership.tenantId,
@@ -487,13 +490,42 @@ export async function handlePublicPasswordResetConfirm(
   app: FastifyInstance,
 ): Promise<SuccessResponse<PublicAccountFlowOkResult>> {
   const body = publicAuthPasswordResetConfirmSchema.parse(request.body);
-  const result = await app.accountFlows.confirmPasswordReset(body, accountFlowServices(app));
+  let result;
+  try {
+    result = await app.accountFlows.confirmPasswordReset(body, accountFlowServices(app));
+  } catch (error) {
+    throw publicTotpError(error);
+  }
 
   if (!result.ok) {
     throwPublicAccountFlowError(result.code, result.message);
   }
 
   return successResponse(result, request.id);
+}
+
+/**
+ * Quem não reconhece o segundo fator da própria conta: registra o pedido para a administração master e nada mais.
+ * Exige o que a pessoa já provou: o desafio aberto pela senha ou pelo Google, ou o link de recuperação.
+ */
+export async function handlePublicSecondFactorRequest(
+  request: FastifyRequest,
+  app: FastifyInstance,
+): Promise<SuccessResponse<{ accepted: true }>> {
+  assertAllowedAuthOrigin(request, app.config);
+  const body = publicSecondFactorRequestSchema.parse(request.body);
+  try {
+    const userId = 'challengeId' in body
+      ? await totpServiceFor(app).challengeOwner(body.challengeId)
+      : await app.accountFlows.passwordResetOwner(body.resetToken);
+    if (!userId) throw new AccountChangeRejected('request_unavailable');
+    await accountChangesFor(app).requestSecondFactorReview({ userId, origin: 'challengeId' in body ? 'login' : 'password_reset' });
+  } catch (error) {
+    if (!(error instanceof AccountChangeRejected)) throw publicTotpError(error);
+    throw new PublicAuthError('AUTH_SECOND_FACTOR_REQUEST_INVALID', 'Este pedido não vale mais. Entre de novo ou abra um link de recuperação novo.');
+  }
+  request.log.info({ event: 'auth_second_factor_request_opened' }, 'pedido de revisão do segundo fator registrado');
+  return successResponse({ accepted: true }, request.id);
 }
 
 export async function handlePublicOtpRequest(
@@ -790,6 +822,7 @@ export async function handlePublicAuthLoginTotp(
   if (!session.issued) {
     throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
   }
+  await assertCredentialUnchanged(app, { userId: user.id, sessionId: session.sessionId, credential: context.credential });
 
   const result: Extract<LoginResult, { success: true }> = {
     success: true,
@@ -849,6 +882,7 @@ export async function handlePublicAuthTotpSetup(
   assertAllowedAuthOrigin(request, app.config);
   const actor = requireAuthentication(request);
   const body = publicAuthTotpSetupSchema.parse(request.body ?? {});
+  await assertEmailProven(app, actor.id);
   await assertTotpSetupReauthentication(request, app, actor.id, body.currentPassword);
   const user = await app.users.getUserById(actor.id);
   try {
@@ -868,11 +902,18 @@ export async function handlePublicAuthTotpConfirm(
   assertAllowedAuthOrigin(request, app.config);
   const actor = requireAuthentication(request);
   const body = publicAuthTotpCodeSchema.parse(request.body);
+  await assertEmailProven(app, actor.id);
   try {
-    // F1-D3: auth.totp.enable na mesma transação que liga o 2FA; sem o evento, o 2FA não liga.
-    const { recoveryCodes } = await totpServiceFor(app).confirmSetup(actor.id, body.code, {
+    // F1-D3: auth.totp.enable na mesma transação que liga o 2FA; sem o evento, o 2FA não liga. O código errado volta
+    // como valor: lançar aqui dentro desfaria também a contagem de erros.
+    const confirmed = await enrollCredential(request, app, (database) => totpServiceWithin(app, database).confirmSetup(actor.id, body.code, {
       enabled: totpAuditWriter(request, app, 'auth.totp.enable', 'Ligou a verificação em duas etapas'),
-    });
+    }).catch((error: unknown) => {
+      if (error instanceof TotpError && error.code !== 'TOTP_UNAVAILABLE') return error;
+      throw error;
+    }));
+    if (confirmed instanceof TotpError) throw confirmed;
+    const { recoveryCodes } = confirmed;
     request.log.info({ event: 'auth_totp_enabled', userId: actor.id }, '2FA ligado');
     return successResponse({ enabled: true, recoveryCodes }, request.id);
   } catch (error) {
@@ -905,6 +946,46 @@ export async function handlePublicAuthTotpDisable(
   } catch (error) {
     throw publicTotpError(error);
   }
+}
+
+/** Ligar segundo fator ou chave de acesso só depois de comprovar o e-mail da conta. */
+export async function assertEmailProven(app: FastifyInstance, userId: string): Promise<void> {
+  const credential = await app.credentials.getByUserId(userId).catch(() => {
+    throw new PublicAuthError('CREDENTIALS_UNAVAILABLE', 'Credentials are unavailable.');
+  });
+  if (credential?.emailVerified === false) throw emailProofRequired();
+}
+
+function emailProofRequired(): PublicAuthError {
+  return new PublicAuthError(
+    'AUTH_EMAIL_PROOF_REQUIRED',
+    'Antes, confirme que o e-mail da conta é seu: redefina a senha pelo link enviado ao e-mail ou entre com o Google.',
+  );
+}
+
+/** Liga a credencial nova na fila da pessoa, conferindo de novo a sessão e o e-mail (os erros já saem públicos). */
+export async function enrollCredential<T>(
+  request: FastifyRequest,
+  app: FastifyInstance,
+  work: (database: DatabaseService | undefined) => Promise<T>,
+): Promise<T> {
+  const actor = requireAuthentication(request);
+  try {
+    return await accountChangesFor(app).enrollCredential({ userId: actor.id, sessionId: request.authContext?.sessionId ?? '' }, work);
+  } catch (error) {
+    if (!(error instanceof AccountChangeRejected)) throw error;
+    if (error.reason === 'email_unproven') throw emailProofRequired();
+    throw new PublicAuthError('AUTH_SESSION_NOT_FOUND', 'Authenticated session was not found.');
+  }
+}
+
+/** A conta ou a senha mudou entre a conferência e a sessão nascer: a sessão é encerrada e a pessoa entra de novo. */
+export async function assertCredentialUnchanged(
+  app: FastifyInstance,
+  input: { userId: string; sessionId: string; credential: string | undefined },
+): Promise<void> {
+  if (await accountChangesFor(app).keepSessionIfUnchanged(input)) return;
+  throw new PublicAuthError('TOTP_CHALLENGE_INVALID', 'Os dados de acesso desta conta mudaram agora. Entre de novo.');
 }
 
 /** A conta tem senha? Sem credencial = só Google. Falha ao ler: 503 (nunca libera sem senha). */
@@ -980,10 +1061,12 @@ async function startTotpChallengeIfRequired(
   app: FastifyInstance,
   result: Extract<LoginResult, { success: true }>,
   method: TotpLoginContext['method'],
+  credential?: string,
 ): Promise<PublicAuthTotpRequiredResult | null> {
   if (result.session.issued || result.session.reason !== 'SECOND_FACTOR_REQUIRED') return null;
   const pending = result.pendingSession;
   if (!pending) throw new PublicAuthError('LOGIN_TOKEN_ISSUE_FAILED', 'Login token issue failed.');
+  const mark = pending.credential ?? credential;
   try {
     const challenge = await totpServiceFor(app).startChallenge(pending.userId, {
       method,
@@ -994,6 +1077,7 @@ async function startTotpChallengeIfRequired(
       role: pending.role,
       allowedRoles: pending.allowedRoles,
       effectiveRole: result.membership.effectiveRole,
+      ...(mark ? { credential: mark } : {}),
       metadata: pending.metadata,
     });
     return { status: 'totp_required', ...challenge };
@@ -1634,7 +1718,7 @@ export async function handlePublicAuthSecurityEvents(
     throw new PublicAuthError('AUTH_SESSION_FORBIDDEN', 'Authenticated tenant context is invalid.');
   }
   const events = (await app.authSessionAudit.listByUser(actor.id))
-    .filter((event) => event.tenantId === tenantId && isUserVisibleSecurityAction(event.action))
+    .filter((event) => (!event.tenantId || event.tenantId === tenantId) && isUserVisibleSecurityAction(event.action))
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
     .slice(0, 50)
     .map((event): PublicAuthSecurityEventSummary => ({
@@ -1659,7 +1743,9 @@ function isUserVisibleSecurityAction(action: AuthSessionAuditAction): boolean {
     || action === 'passkey_registered'
     || action === 'passkey_authenticated'
     || action === 'passkey_authentication_failed'
-    || action === 'passkey_removed';
+    || action === 'passkey_removed'
+    || action === 'credential_removed'
+    || action === 'second_factor_request';
 }
 
 export async function handlePublicAuthOtherSessionsRevoke(
@@ -2149,6 +2235,7 @@ function accountFlowServices(app: FastifyInstance) {
     passwordVerifier: new Argon2PasswordVerifier(),
     database: app.database,
     accounts: accountChangesFor(app),
+    secondFactor: totpServiceFor(app),
     breachedPasswords: breachedPasswordCheckerFor(app),
   };
 }

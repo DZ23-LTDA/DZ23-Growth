@@ -78,6 +78,21 @@ export class DeveloperApiKeyService {
     return keys.length;
   }
 
+  /** Recuperação da conta: suspende as chaves ativas da pessoa em todas as empresas; ela religa pelo painel. */
+  async suspendAllCreatedBy(input: { userId: string; requestId: string }): Promise<Array<{ name: string; maskedToken: string }>> {
+    const repository = await this.repo();
+    const keys = await repository.listActiveCreatedBy(input.userId);
+    for (const key of keys) {
+      await repository.update({
+        scope: { tenantId: key.tenantId, companyId: key.companyId },
+        id: key.id,
+        patch: { active: false, updatedBy: input.userId, updatedAt: new Date() },
+        audit: { ...auditFor(key, input.requestId, 'key.revoked', 'success', input.userId), reasonCode: 'ACCOUNT_RECOVERY' },
+      });
+    }
+    return keys.map(({ name, maskedToken }) => ({ name, maskedToken }));
+  }
+
   async authenticate(input: { token?: string; sourceIp: string; permission: DeveloperApiKeyPermission; requestId: string }): Promise<DeveloperApiKeyPrincipal> {
     const token = input.token?.trim();
     const sourceIpHash = digest(input.sourceIp || 'unknown');

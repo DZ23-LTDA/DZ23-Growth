@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
+import { sql } from 'drizzle-orm';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-import { Argon2PasswordVerifier } from '../api/src/auth/index.js';
+import { Argon2PasswordVerifier, accountChangesFor } from '../api/src/auth/index.js';
+import { base32Decode, hotp, totpServiceFor } from '../api/src/auth/totp/index.js';
+import { DeveloperApiKeyService } from '../api/src/developer/developer-api-key.service.js';
 import { buildTestApp } from './helpers/app.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
@@ -355,5 +359,208 @@ describeWithDatabase('posse da conta contra o PostgreSQL', () => {
     };
     expect(await answer(known.email)).toEqual(await answer(`${randomUUID()}@example.com`));
     expect(await stored()).toEqual(before);
+  }, 60_000);
+
+  async function secondFactorFor(user: { id: string; email: string }): Promise<string[]> {
+    const service = totpServiceFor(context.app);
+    const { otpauthUrl } = await service.beginSetup(user.id, user.email);
+    const secret = base32Decode(new URL(otpauthUrl).searchParams.get('secret') ?? '');
+    return (await service.confirmSetup(user.id, hotp(secret, Math.floor(Date.now() / 30_000)))).recoveryCodes;
+  }
+  const secondFactor = async (userId: string) => (await db.query('SELECT 1 FROM user_totp WHERE user_id = $1 AND confirmed_at IS NOT NULL', [userId])).rowCount;
+  const audited = async (userId: string) => (await db.query(
+    "SELECT reason_code FROM auth_session_audit_events WHERE user_id = $1 AND action IN ('credential_removed', 'second_factor_request') ORDER BY reason_code", [userId],
+  )).rows.map((row) => row.reason_code as string);
+  const notices = async (email: string) => (await db.query(
+    "SELECT 1 FROM dz23_api.auth_password_reset_request_outbox WHERE recipient_email = $1 AND delivery_kind = 'security_notice'", [email],
+  )).rowCount;
+  async function resetLink(userId: string): Promise<string> {
+    const token = randomUUID().replace(/-/gu, '').repeat(2);
+    await context.app.accountFlows.seedPasswordResetForTest({ token, userId });
+    return token;
+  }
+  const createKey = (target: Company, actorId: string) => context.app.developerApiKeys.create({
+    ...target, actorId, requestId: 'teste', name: 'Chave', environment: 'sandbox', permissions: ['modules:read'], ipAllowlist: [],
+  });
+  const useKey = (token: string) => context.app.developerApiKeys.authenticate({ token, sourceIp: '127.0.0.1', permission: 'modules:read', requestId: 'teste' });
+
+  it('recuperação com segundo fator: pede o código, mantém o segundo fator e suspende as chaves de API em todas as empresas', async () => {
+    const [target, second] = [await company(), await company()];
+    const [user, colleague] = [await person('active', FIRST_PASSWORD), await person('active', FIRST_PASSWORD)];
+    await link(user.id, target, 'active');
+    const [recovery] = await secondFactorFor(user);
+    const keys = [await createKey(target, user.id), await createKey(second, user.id)];
+    const other = await createKey(target, colleague.id);
+    const token = await resetLink(user.id);
+
+    const asked = await post('/api/auth/password/reset/confirm', { token, password: SECOND_PASSWORD });
+    expect(asked.statusCode, asked.body).toBe(403);
+    expect((await post('/api/auth/password/reset/confirm', { token, password: SECOND_PASSWORD, code: '000000' })).statusCode).toBe(400);
+    expect((await db.query('SELECT failed_attempts FROM user_totp WHERE user_id = $1', [user.id])).rows).toEqual([{ failed_attempts: 1 }]);
+    const done = await post('/api/auth/password/reset/confirm', { token, password: SECOND_PASSWORD, code: recovery });
+
+    expect(done.statusCode, done.body).toBe(200);
+    expect(done.json().data.suspendedApiKeys).toHaveLength(2);
+    for (const key of keys) await expect(useKey(key.oneTimeToken)).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_REVOKED' });
+    await useKey(other.oneTimeToken);
+    expect(await secondFactor(user.id)).toBe(1);
+    expect((await login(user.email, SECOND_PASSWORD)).json().data).toMatchObject({ status: 'totp_required' });
+    expect(await audited(user.id)).toEqual(['API_KEYS_SUSPENDED', 'PASSWORD_REPLACED', 'RECOVERY_CODE_USED']);
+    expect(await notices(user.email)).toBe(1);
+  }, 60_000);
+
+  it('o Google não tira o segundo fator de uma conta antiga com o e-mail não comprovado', async () => {
+    const { user, session } = await preparedAccount();
+    await secondFactorFor(user);
+    google.identity = { subject: `sub-${user.id}`, email: user.email, name: 'Pessoa' };
+
+    const entered = await post('/api/auth/google', { credential: `google-${'x'.repeat(120)}`, acceptTerms: true }, { origin: context.config.get('APP_PUBLIC_URL') });
+
+    expect(entered.statusCode, entered.body).toBe(200);
+    expect(entered.json().data).toMatchObject({ status: 'totp_required' });
+    expect(entered.headers['set-cookie']).toBeUndefined();
+    expect(await secondFactor(user.id)).toBe(1);
+    expect(await passkeys(user.id)).toBe(0);
+    expect(await me(session.accessToken)).toBe(401);
+    expect(await audited(user.id)).toEqual(['PASSKEYS_BEFORE_EMAIL_PROOF', 'PASSWORD_BEFORE_EMAIL_PROOF']);
+    expect(await notices(user.email)).toBe(1);
+  }, 60_000);
+
+  it('quem não reconhece o segundo fator deixa um pedido só; só a administração master o vê e resolve', async () => {
+    const target = await company();
+    const user = await person('active', FIRST_PASSWORD);
+    await link(user.id, target, 'active');
+    await secondFactorFor(user);
+    const challengeId = (await login(user.email, FIRST_PASSWORD)).json().data.challengeId as string;
+    const answers = await Promise.all([1, 2, 3].map(() => post('/api/auth/second-factor-requests', { challengeId })));
+    expect(answers.map((answer) => answer.statusCode)).toEqual([200, 200, 200]);
+    expect((await db.query('SELECT origin, status FROM auth_second_factor_requests WHERE user_id = $1', [user.id])).rows).toEqual([{ origin: 'login', status: 'open' }]);
+    expect(await secondFactor(user.id)).toBe(1);
+
+    const seenBy = async (userId: string) => (await context.app.database.withCredentialUserId(userId, (tx) => tx.execute(sql`SELECT id FROM auth_second_factor_requests WHERE user_id = ${user.id}::uuid`))).rows.length;
+    expect(await seenBy(randomUUID())).toBe(0);
+    const accounts = accountChangesFor(context.app);
+    const request = (await accounts.listSecondFactorRequests('master')).find((item) => item.userId === user.id)!;
+    expect(request).toMatchObject({ email: user.email, emailVerified: true, origin: 'login' });
+
+    const resolved = await Promise.allSettled([1, 2].map(() => accounts.resolveSecondFactorRequest({ id: request.id, platformActorId: 'master', decision: 'release' })));
+    expect(resolved.map((item) => item.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((await db.query('SELECT status, resolved_by FROM auth_second_factor_requests WHERE user_id = $1', [user.id])).rows).toEqual([{ status: 'released', resolved_by: 'master' }]);
+    expect(await secondFactor(user.id)).toBe(0);
+    expect(await audited(user.id)).toEqual(['SECOND_FACTOR_RELEASED', 'SECOND_FACTOR_REQUEST_OPENED', 'SECOND_FACTOR_REQUEST_RELEASED']);
+    await signedIn(user.email, FIRST_PASSWORD);
+  }, 60_000);
+
+  it('ligar o segundo fator exige a sessão ainda ativa e conta o código errado', async () => {
+    const target = await company();
+    const user = await person('active', FIRST_PASSWORD);
+    await link(user.id, target, 'active');
+    const session = await signedIn(user.email, FIRST_PASSWORD);
+    const headers = { origin: context.config.get('APP_PUBLIC_URL'), authorization: `Bearer ${session.accessToken}` };
+    const setup = await post('/api/auth/totp/setup', { currentPassword: FIRST_PASSWORD }, headers);
+    expect(setup.statusCode, setup.body).toBe(200);
+
+    expect((await post('/api/auth/totp/confirm', { code: '000000' }, headers)).statusCode).toBe(400);
+    expect((await db.query('SELECT failed_attempts FROM user_totp WHERE user_id = $1', [user.id])).rows).toEqual([{ failed_attempts: 1 }]);
+    await expect(accountChangesFor(context.app).enrollCredential({ userId: user.id, sessionId: randomUUID() }, async () => 'gravou'))
+      .rejects.toMatchObject({ reason: 'session_ended' });
+
+    const secret = base32Decode(new URL(setup.json().data.otpauthUrl as string).searchParams.get('secret') ?? '');
+    const confirmed = await post('/api/auth/totp/confirm', { code: hotp(secret, Math.floor(Date.now() / 30_000)) }, headers);
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+    expect(await secondFactor(user.id)).toBe(1);
+  }, 60_000);
+
+  it('vínculo, sessões e chaves mudam juntos: se uma etapa falha, nada muda', async () => {
+    const target = await company();
+    const [owner, admin] = [await person('active', FIRST_PASSWORD), await person('active', FIRST_PASSWORD)];
+    await link(owner.id, target, 'active', 'tenant_owner');
+    await link(admin.id, target, 'active', 'tenant_admin');
+    const [ownerSession, adminSession] = [await signedIn(owner.email, FIRST_PASSWORD), await signedIn(admin.email, FIRST_PASSWORD)];
+    const key = await createKey(target, admin.id);
+    const suspend = () => context.app.inject({
+      method: 'PATCH', url: `/api/users/${admin.id}/membership`, payload: { status: 'suspended' },
+      headers: { ...browser, authorization: `Bearer ${ownerSession.accessToken}` },
+    });
+
+    const failing = vi.spyOn(DeveloperApiKeyService.prototype, 'revokeCreatedBy').mockRejectedValueOnce(new Error('falha de teste'));
+    expect((await suspend()).statusCode).toBe(500);
+    failing.mockRestore();
+    expect((await state(admin.id, target)).membership).toBe('active');
+    expect(await me(adminSession.accessToken)).toBe(200);
+    await useKey(key.oneTimeToken);
+
+    const done = await suspend();
+    expect(done.statusCode, done.body).toBe(200);
+    expect(await me(adminSession.accessToken)).toBe(401);
+    await expect(useKey(key.oneTimeToken)).rejects.toMatchObject({ code: 'DEVELOPER_API_KEY_REVOKED' });
+  }, 60_000);
+
+  it('convites repetidos ao mesmo tempo: fica um só aberto por pessoa e empresa', async () => {
+    const [target, elsewhere] = [await company(), await company()];
+    const [user, other] = [await person('pending'), await person('pending')];
+    await invite(user, elsewhere);
+    await invite(other, target);
+    await Promise.all([1, 2, 3].map(() => invite(user, target)));
+
+    const open = async (userId: string, where: Company) => (await db.query(
+      "SELECT 1 FROM auth_team_invitations WHERE user_id = $1 AND company_id = $2 AND status = 'pending'", [userId, where.companyId],
+    )).rowCount;
+    expect(await Promise.all([open(user.id, target), open(user.id, elsewhere), open(other.id, target)])).toEqual([1, 1, 1]);
+  }, 60_000);
+
+  it('a migração só marca como não comprovado quem aceitou convite e não comprovou o e-mail depois', async () => {
+    const target = await company();
+    const people = {
+      semConvite: await person('active', FIRST_PASSWORD),
+      convite: await person('active', FIRST_PASSWORD),
+      conviteAberto: await person('active', FIRST_PASSWORD),
+      google: await person('active', FIRST_PASSWORD),
+      linkDepois: await person('active', FIRST_PASSWORD),
+      linkAntes: await person('active', FIRST_PASSWORD),
+      linkSemUso: await person('active', FIRST_PASSWORD),
+      contratacaoDepois: await person('active', FIRST_PASSWORD),
+    };
+    const accepted = async (userId: string, consumedAt: string | null) => db.query(
+      `INSERT INTO auth_team_invitations (id, token_hash, tenant_id, company_id, user_id, invited_email_hash, invited_by_user_id, role, status, expires_at, consumed_at)
+       VALUES ($1, $2, $3, $4, $5, 'h', $6, 'operator', $7, now(), $8)`,
+      [randomUUID(), randomUUID(), target.tenantId, target.companyId, userId, randomUUID(), consumedAt ? 'accepted' : 'pending', consumedAt],
+    );
+    for (const [name, user] of Object.entries(people)) {
+      if (name !== 'semConvite') await accepted(user.id, name === 'conviteAberto' ? null : '2026-12-10T12:00:00Z');
+    }
+    const usedLink = (userId: string, consumedAt: string | null) => db.query(
+      `INSERT INTO auth_password_reset_tokens (id, user_id, token_hash, status, attempts, max_attempts, expires_at, consumed_at)
+       VALUES ($1, $2, $3, 'consumed', 1, 5, now(), $4)`, [randomUUID(), userId, randomUUID(), consumedAt],
+    );
+    await usedLink(people.linkDepois.id, '2026-12-11T12:00:00Z');
+    await usedLink(people.linkAntes.id, '2026-12-09T12:00:00Z');
+    await usedLink(people.linkSemUso.id, null);
+    await db.query(
+      `INSERT INTO billing_onboarding_requests (id, checkout_session_id, owner_email, owner_name, company_name, tenant_slug, company_slug, plan_code, "interval", status, user_id, setup_token_consumed_at)
+       VALUES ($1, $2, $3, 'Pessoa', 'Empresa', $2, $2, 'starter', 'monthly', 'provisioned', $4, '2026-12-11T12:00:00Z')`,
+      [randomUUID(), `cs-${randomUUID()}`, people.contratacaoDepois.email, people.contratacaoDepois.id],
+    );
+    const subject = `sub-${people.google.id}`;
+    await context.app.database.withFederatedSubject(subject, (tx) => tx.execute(sql`
+      INSERT INTO google_auth_identities (id, user_id, subject, email) VALUES (${randomUUID()}::uuid, ${people.google.id}::uuid, ${subject}, ${people.google.email})
+    `));
+    const script = readFileSync(new URL('../api/src/database/migration/scripts/20261229000100_seg_email_comprovado_na_credencial.sql', import.meta.url), 'utf8');
+    const effect = script.slice(script.indexOf('CREATE POLICY'), script.indexOf('SET LOCAL search_path TO DEFAULT;'));
+
+    // Numa transação desfeita no fim: as contas dos outros testes não mudam.
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const before = await client.query('SELECT user_id, password_hash, status FROM user_credentials ORDER BY user_id');
+      await client.query(effect);
+      const marked = await client.query('SELECT user_id FROM user_credentials WHERE user_id = ANY($1::uuid[]) AND NOT email_verified', [Object.values(people).map((user) => user.id)]);
+      expect(marked.rows.map((row) => row.user_id as string).sort()).toEqual([people.convite.id, people.linkAntes.id, people.linkSemUso.id].sort());
+      expect((await client.query('SELECT user_id, password_hash, status FROM user_credentials ORDER BY user_id')).rows).toEqual(before.rows);
+      expect((await client.query("SELECT 1 FROM pg_policy WHERE polname = 'seg_email_comprovado_leitura'")).rowCount).toBe(0);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   }, 60_000);
 });

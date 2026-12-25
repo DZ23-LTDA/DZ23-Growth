@@ -14,6 +14,8 @@ import type { User } from '../../users/index.js';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 
 type Purpose = 'registration' | 'authentication';
+type PasskeyRow = typeof userPasskeys.$inferSelect;
+export type PasskeyCommit = (save: (database: DatabaseService) => Promise<PasskeyRow[]>) => Promise<PasskeyRow[]>;
 export type PasskeyConfig = { rpName: string; rpId: string; origin: string };
 
 export class PasskeyService {
@@ -36,7 +38,8 @@ export class PasskeyService {
     return options;
   }
 
-  async verifyRegistration(user: User, response: RegistrationResponseJSON, name: string) {
+  /** `commit` escolhe onde a chave é gravada (a rota usa a fila da pessoa); o desafio é gasto antes, mesmo se falhar. */
+  async verifyRegistration(user: User, response: RegistrationResponseJSON, name: string, commit: PasskeyCommit = (save) => save(this.database)) {
     const challenge = await this.consumeChallenge(user.id, 'registration');
     const verification = await verifyRegistrationResponse({
       response,
@@ -48,14 +51,14 @@ export class PasskeyService {
     });
     if (!verification.verified) throw new PasskeyError('PASSKEY_REGISTRATION_INVALID', 'A passkey não pôde ser verificada.', 400);
     const credential = verification.registrationInfo.credential;
-    const rows = await this.database.getClient().insert(userPasskeys).values({
+    const rows = await commit((database) => database.getClient().insert(userPasskeys).values({
       id: randomUUID(), userId: user.id, credentialId: credential.id,
       publicKey: Buffer.from(credential.publicKey).toString('base64url'), counter: credential.counter,
       transports: credential.transports ?? response.response.transports ?? [],
       deviceType: verification.registrationInfo.credentialDeviceType,
       backedUp: verification.registrationInfo.credentialBackedUp,
       name: sanitizeName(name), createdAt: this.now(),
-    }).onConflictDoNothing({ target: userPasskeys.credentialId }).returning().execute();
+    }).onConflictDoNothing({ target: userPasskeys.credentialId }).returning().execute());
     if (!rows[0]) throw new PasskeyError('PASSKEY_ALREADY_REGISTERED', 'Esta passkey já está cadastrada.', 409);
     return publicPasskey(rows[0]);
   }

@@ -41,6 +41,8 @@ export type TotpLoginContext = {
   role: string;
   allowedRoles: string[];
   effectiveRole: string;
+  /** Situação da senha quando a pessoa a comprovou: se mudar até a sessão nascer, o login recomeça. */
+  credential?: string;
   metadata: { deviceId?: string; deviceName?: string; ipHash?: string; userAgentHash?: string };
 };
 

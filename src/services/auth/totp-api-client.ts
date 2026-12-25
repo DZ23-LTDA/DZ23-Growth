@@ -20,6 +20,9 @@ export type TotpStatus = {
   reauthentication?: TotpReauthentication;
 };
 
+/** O que a pessoa já provou ao dizer que não reconhece o segundo fator: a senha (ou Google) certa ou o link do e-mail. */
+export type SecondFactorProof = { challengeId: string } | { resetToken: string };
+
 export type TotpChallenge = { status: "totp_required"; challengeId: string; expiresAt: string };
 
 /** Senha (ou Google) certa de quem tem 2FA: falta o código do aplicativo. */
@@ -57,6 +60,12 @@ export function totpErrorMessage(err: unknown): string {
   // F1-FIX3: conta só com Google precisa de login recente (menos de 5 minutos) para ligar.
   if (serverCode === "AUTH_REAUTH_REQUIRED") {
     return "Para sua segurança, saia e entre de novo com o Google; depois ligue a verificação em até 5 minutos.";
+  }
+  if (serverCode === "AUTH_EMAIL_PROOF_REQUIRED") {
+    return "Antes, confirme que o e-mail da conta é seu: use Esqueci minha senha na tela de entrada ou entre com o Google.";
+  }
+  if (serverCode === "AUTH_SECOND_FACTOR_REQUEST_INVALID") {
+    return "Este pedido não vale mais. Entre de novo ou peça outro link de redefinição.";
   }
   switch (totpServerCode(err)) {
     case "TOTP_CODE_INVALID":
@@ -105,6 +114,10 @@ export const TotpApiClient = {
   /** F1-FIX3: só com um código do aplicativo ou de recuperação (a senha sozinha não desliga). */
   async disable(code: string): Promise<void> {
     await api.post<Envelope<{ enabled: false }>>("/api/auth/totp/disable", { code }, privateOptions);
+  },
+  /** Quem não reconhece o segundo fator: registra o pedido para a administração do DZ23; não libera a entrada. */
+  async requestReview(proof: SecondFactorProof): Promise<void> {
+    await api.post<Envelope<{ accepted: true }>>("/api/auth/second-factor-requests", proof, publicOptions);
   },
   async login(challengeId: string, code: string): Promise<AuthResponseData> {
     return (await api.post<Envelope<AuthResponseData>>("/api/auth/login/totp", { challengeId, code }, publicOptions)).data;

@@ -16,6 +16,7 @@ import {
   effectiveMembershipRole,
   keepsCompanyAdministrable,
 } from '../membership/index.js';
+import { accountChangesFor } from '../auth/account-changes/account-change.runtime.js';
 import { countUsersTowardLimit } from '../billing/index.js';
 import { countsTowardUserLimit } from '../../../shared/src/plan-matrix.js';
 import {
@@ -42,7 +43,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ProtectedRoutePolicy } from '../security/index.js';
 import type { Company } from '../companies/index.js';
 import type { ConfigService } from '../config/config.service.js';
-import type { CompanyMembership, MemberManagementDecision, MembershipRole } from '../membership/index.js';
+import type { CompanyMembership, MemberManagementDecision, MembershipRole, MembershipService } from '../membership/index.js';
 import type { TenantContext } from '../tenant/index.js';
 import type { User } from '../users/index.js';
 
@@ -552,6 +553,7 @@ async function handleUpdateCompanySettings(request: FastifyRequest, app: Fastify
 }
 
 async function handleListUsers(request: FastifyRequest, app: FastifyInstance) {
+  requireAuthentication(request);
   const tenantContext = createTenantContextFromRequest(request);
   const companyId = request.membershipContext?.companyId ?? request.membershipContext?.allowedCompanyIds[0];
 
@@ -584,6 +586,7 @@ async function handleListUsers(request: FastifyRequest, app: FastifyInstance) {
 }
 
 async function handleGetUser(request: FastifyRequest, app: FastifyInstance) {
+  requireAuthentication(request);
   const { id: userId = '' } = request.params as { id?: string };
   const tenantContext = createTenantContextFromRequest(request);
   const companyId = request.membershipContext?.companyId ?? request.membershipContext?.allowedCompanyIds[0];
@@ -681,8 +684,8 @@ async function handleUpdateUserMembership(request: FastifyRequest, app: FastifyI
   // F0-G2 itens 4 e 5: tirar um dono/admin conta os outros admins ativos (vínculo de empresa
   // E de inquilino ativos) numa única consulta, sob trava por inquilino, e altera na mesma
   // transação: duas remoções simultâneas dos dois últimos admins não passam juntas (409).
-  const update = () => (losesAdmin
-    ? app.membership.updateCompanyMembershipKeepingAdmin(tenantContext, updateInput, (remainingAdmins) => {
+  const updateMembership = (membership: MembershipService) => (losesAdmin
+    ? membership.updateCompanyMembershipKeepingAdmin(tenantContext, updateInput, (remainingAdmins) => {
       enforceMemberManagement(keepsCompanyAdministrable({
         targetEffectiveRoleBefore: targetRoleBefore,
         targetEffectiveRoleAfter: targetRoleAfter,
@@ -691,7 +694,18 @@ async function handleUpdateUserMembership(request: FastifyRequest, app: FastifyI
         remainingAdmins,
       }));
     })
-    : app.membership.updateCompanyMembership(tenantContext, updateInput));
+    : membership.updateCompanyMembership(tenantContext, updateInput));
+  // A pessoa entra de novo (as sessões dela neste inquilino caem) e quem deixa de administrar a empresa perde as
+  // chaves de API que criou ou renovou, porque conhece o segredo. Vale também para o pedido repetido.
+  const update = () => accountChangesFor(app).changeMembership({
+    userId,
+    tenantId: tenantContext.identity.tenantId,
+    companyId,
+    actorId: actor.id,
+    requestId: request.id,
+    update: updateMembership,
+    keepsApiKeys: (updated) => updated.status === 'active' && COMPANY_ADMIN_ROLES.has(targetRoleAfter),
+  });
   // F0-D6c (Qwen D6b): mudar papel ou status que passa a ocupar vaga
   // (contador → operador, suspenso → ativo) passa pelo limite de usuários,
   // contado e gravado dentro da trava da empresa.
@@ -712,17 +726,6 @@ async function handleUpdateUserMembership(request: FastifyRequest, app: FastifyI
 
   if (!updatedMembership) {
     throw new UserRouteError('USER_MEMBERSHIP_UPDATE_FAILED', 'User membership could not be updated.', 404);
-  }
-
-  if (updatedMembership.role !== currentMembership.role || updatedMembership.status !== currentMembership.status) {
-    // Mudou o acesso: a pessoa entra de novo (sessões e refresh deste inquilino caem). Quem deixa de
-    // administrar a empresa perde também as chaves de API que criou ou renovou: ela conhece o segredo.
-    await app.sessions.revokeTenantSessions({ userId, tenantId: tenantContext.identity.tenantId, reasonCode: 'MEMBERSHIP_CHANGED' });
-    if (updatedMembership.status !== 'active' || !COMPANY_ADMIN_ROLES.has(targetRoleAfter)) {
-      await app.developerApiKeys.revokeCreatedBy({
-        tenantId: tenantContext.identity.tenantId, companyId, userId, actorId: actor.id, requestId: request.id,
-      });
-    }
   }
 
   const user = await app.users.getUserById(userId);

@@ -35,7 +35,7 @@ import type {
   PublicCheckoutSessionInput,
   PublicCheckoutSessionResult,
 } from '../api/src/billing/index.js';
-import { AccountChangeService, Argon2PasswordVerifier, CredentialsService } from '../api/src/auth/index.js';
+import { AccountChangeService, Argon2PasswordVerifier, CredentialsService, InMemorySecondFactorRequestRepository } from '../api/src/auth/index.js';
 import { InMemoryCredentialRepository } from '../api/src/auth/credentials/in-memory-credential.repository.js';
 import type { BillingCheckoutGateway } from '../api/src/billing/index.js';
 
@@ -714,10 +714,15 @@ describe('Billing Backend Enterprise', () => {
       sessions: context.app.sessions,
       membership: context.app.membership,
       accountFlows: context.app.accountFlows,
-      resetSecondFactor: async () => undefined,
-      cancelPendingLogins: async () => undefined,
+      audit: context.app.authSessionAudit,
+      apiKeys: context.app.developerApiKeys,
+      secondFactor: { isEnabled: async () => false, reset: async () => undefined, cancelPendingLogins: async () => undefined },
+      secondFactorRequests: new InMemorySecondFactorRequestRepository(),
     });
     const password = 'FirstAccess#2026Strong';
+    // Senha conhecida em vazamento é recusada antes de gastar o link: o mesmo link serve em seguida.
+    await expect(service.completeOnboarding({ token: rawSetupToken, password: 'jesuscristo123' }, accounts))
+      .rejects.toMatchObject({ code: 'ONBOARDING_PASSWORD_INVALID' });
     await expect(service.completeOnboarding({
       token: rawSetupToken,
       password,

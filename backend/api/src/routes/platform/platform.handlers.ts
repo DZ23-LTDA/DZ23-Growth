@@ -541,13 +541,13 @@ function requirePlatformRead(request: FastifyRequest): void {
 
 // F0-C4b item 11: o ator autenticado que passou por requirePlatformRead é quem abre o escopo de
 // plataforma no banco (dz23.platform_actor_id); sem ator, nada de leitura entre inquilinos.
-function requirePlatformActorId(request: FastifyRequest): string {
+export function requirePlatformActorId(request: FastifyRequest): string {
   const actorId = request.actor?.id?.trim();
   if (!actorId) throw new AuthPluginError('AUTH_REQUIRED', 'Authentication required.', 401);
   return actorId;
 }
 
-function requirePlatformAdmin(request: FastifyRequest): void {
+export function requirePlatformAdmin(request: FastifyRequest): void {
   requirePlatformRead(request);
   requirePermission(request, 'platform:admin', platformPermissionContext(request));
 }

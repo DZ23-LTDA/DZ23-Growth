@@ -1,4 +1,5 @@
 import { AccountChangeService } from './account-change.service.js';
+import { InMemorySecondFactorRequestRepository } from '../second-factor-requests/second-factor-request.repository.js';
 import { totpServiceFor } from '../totp/index.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -17,8 +18,14 @@ export function accountChangesFor(app: FastifyInstance): AccountChangeService {
     sessions: app.sessions,
     membership: app.membership,
     accountFlows: app.accountFlows,
-    resetSecondFactor: (userId) => totpServiceFor(app).reset(userId),
-    cancelPendingLogins: (userId) => totpServiceFor(app).cancelPendingLogins(userId),
+    audit: app.authSessionAudit,
+    apiKeys: app.developerApiKeys,
+    secondFactor: {
+      isEnabled: (userId) => totpServiceFor(app).isEnabled(userId),
+      reset: (userId) => totpServiceFor(app).reset(userId),
+      cancelPendingLogins: (userId) => totpServiceFor(app).cancelPendingLogins(userId),
+    },
+    secondFactorRequests: new InMemorySecondFactorRequestRepository(),
   });
   services.set(app, created);
   return created;

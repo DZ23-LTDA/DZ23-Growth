@@ -214,6 +214,7 @@ const FORWARD_MIGRATIONS = [
   '20261222000898_f6_dia_da_venda_do_caixa.sql', // FIX-F6-RISCO: f6-risco-dia-da-venda-migration.test.ts, f6-risco-troca-de-fuso.integration.test.ts
   '20261222000899_f6_abertura_da_conta_no_fuso.sql', // F6-FIX-ABERTURA-FUSO: f3-regua-migration.test.ts, f6-risco-troca-de-fuso.integration.test.ts
   '20261229000100_seg_email_comprovado_na_credencial.sql', // SEG-13: account-email-status-migration.test.ts, account-access-ownership.integration.test.ts
+  '20261229000101_seg_pedido_de_revisao_do_segundo_fator.sql', // SEG-13: account-email-status-migration.test.ts, account-access-ownership.integration.test.ts
 ];
 
 // Esquema efetivo para RLS e políticas: a linha de base, a C4 e (F0-B8) as migrações para a

@@ -12,6 +12,8 @@ import {
   handlePlatformLogs,
   handlePlatformOverview,
   handlePlatformSaveSettings,
+  handlePlatformSecondFactorRequests,
+  handlePlatformSecondFactorResolve,
   handlePlatformSecurityAlerts,
   handlePlatformSecretRotation,
   handlePlatformSecretRotationAttest,
@@ -77,6 +79,12 @@ export async function registerPublicPlatformRoutes(
     config: rateLimitConfig(config),
     schema: { tags: ['platform'], security: [{ bearerAuth: [] }], summary: 'Append provider secret rotation evidence to the immutable ledger' },
   }, async (request) => handlePlatformSecretRotationAttest(request, app));
+  app.get('/api/platform/second-factor-requests', async (request) => handlePlatformSecondFactorRequests(request, app));
+  app.post(
+    '/api/platform/second-factor-requests/:id/resolve',
+    { config: rateLimitConfig(config) },
+    async (request) => handlePlatformSecondFactorResolve(request, app),
+  );
   app.get('/api/platform/settings', async (request) => handlePlatformSettings(request, app));
   app.post(
     '/api/platform/settings',

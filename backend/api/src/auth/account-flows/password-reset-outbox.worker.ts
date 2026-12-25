@@ -15,6 +15,8 @@ export type OutboxDeliveryOutcome =
 
 export interface OutboxEmailDispatcher {
   dispatch(input: { to: string; token: string }): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
+  /** Aviso de mudança nos dados de acesso (`delivery_kind = 'security_notice'`); sem ele, a linha é ignorada. */
+  dispatchSecurityNotice?(input: { to: string }): Promise<{ status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }>;
 }
 
 /** Cria o token de reset para um usuário e devolve o token em claro (só para o e-mail). */
@@ -175,6 +177,10 @@ export class PasswordResetOutboxWorker {
 
   /** Entrega uma linha: cria o token e chama o provedor de e-mail. */
   private async deliver(row: AuthPasswordResetRequestOutboxRow, now: Date): Promise<OutboxDeliveryOutcome> {
+    if (row.deliveryKind === 'security_notice' && row.recipientEmail && this.email.dispatchSecurityNotice) {
+      return deliveryOutcome(await this.email.dispatchSecurityNotice({ to: row.recipientEmail }));
+    }
+
     if (row.deliveryKind !== 'password_reset') {
       // OTP tem outro caminho de entrega; o worker de reset só ignora.
       return { status: 'skipped', reasonCode: 'DELIVERY_KIND_NOT_PASSWORD_RESET' };
@@ -197,17 +203,7 @@ export class PasswordResetOutboxWorker {
       return { status: 'failed', reasonCode: issued.reasonCode, retryable: true };
     }
 
-    const delivery = await this.email.dispatch({ to: row.recipientEmail, token: issued.token });
-
-    if (delivery.status === 'sent') {
-      return { status: 'sent' };
-    }
-
-    if (delivery.status === 'skipped') {
-      return { status: 'skipped', reasonCode: delivery.reasonCode ?? 'EMAIL_PROVIDER_NOT_CONFIGURED' };
-    }
-
-    return { status: 'failed', reasonCode: delivery.reasonCode ?? 'EMAIL_PROVIDER_FAILED', retryable: true };
+    return deliveryOutcome(await this.email.dispatch({ to: row.recipientEmail, token: issued.token }));
   }
 
   private async markSent(row: AuthPasswordResetRequestOutboxRow, now: Date): Promise<boolean> {
@@ -340,6 +336,12 @@ export class PasswordResetOutboxWorker {
       checkedAt: now.toISOString(),
     };
   }
+}
+
+function deliveryOutcome(delivery: { status: 'sent' | 'skipped' | 'failed'; reasonCode?: string }): OutboxDeliveryOutcome {
+  if (delivery.status === 'sent') return { status: 'sent' };
+  if (delivery.status === 'skipped') return { status: 'skipped', reasonCode: delivery.reasonCode ?? 'EMAIL_PROVIDER_NOT_CONFIGURED' };
+  return { status: 'failed', reasonCode: delivery.reasonCode ?? 'EMAIL_PROVIDER_FAILED', retryable: true };
 }
 
 export type OutboxHealth = {

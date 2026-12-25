@@ -35,6 +35,7 @@ import type { PlatformAggregateOrigem } from "@/features/platform-admin/platform
 import { usePageTitle } from "@/hooks/usePageTitle";
 import { PasskeyApiClient } from "@/services/auth/passkey-api-client";
 import type { PlatformEvolutionInstance, PlatformIntegration, PlatformIntegrationId, PlatformIntegrationRequirement, PlatformSecretRotationPlan, PlatformSecretRotationStatus, PlatformSystemHealth } from "@/types/platform-admin";
+import { SecondFactorRequests } from "./SecondFactorRequests";
 import { emptyRotationAttestationForm, parseRotationAttestationForm, type RotationAttestationForm } from "./rotation-attestation-form";
 
 const repo = getPlatformAdminRepository();
@@ -558,6 +559,7 @@ export function UsersPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Usuários globais</h1>
+      <SecondFactorRequests />
       {list.length === 0 ? <Empty title="Sem usuários" /> : (
         <Card><CardContent className="p-0">
           <div className="overflow-x-auto"><table className="w-full text-sm">

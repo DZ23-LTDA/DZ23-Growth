@@ -65,6 +65,11 @@ export const publicAuthLoginTotpSchema = z
     code: z.string().trim().min(6).max(32),
   })
   .strict();
+/** Quem não reconhece o segundo fator mostra o que já provou: a senha (ou Google) do login em andamento, ou o link do e-mail. */
+export const publicSecondFactorRequestSchema = z.union([
+  z.object({ challengeId: z.string().trim().min(1).max(160) }).strict(),
+  z.object({ resetToken: z.string().trim().min(24).max(512) }).strict(),
+]);
 export const publicAuthOtpRequestSchema = otpRequestSchema;
 export const publicAuthOtpVerifySchema = otpVerifySchema;
 export const publicClaimTokenParamsSchema = claimTokenParamsSchema;

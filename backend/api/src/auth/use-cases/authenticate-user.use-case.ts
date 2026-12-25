@@ -1,5 +1,6 @@
 import { createTenantContext } from '../../tenant/index.js';
 import { normalizeUserEmail } from '../../users/index.js';
+import { passwordMark } from '../credentials/credential-mark.js';
 import { loginInputSchema } from '../login/index.js';
 import { DefaultLoginPolicy } from '../policies/index.js';
 
@@ -211,6 +212,7 @@ export class AuthenticateUserUseCase {
       allowedBusinessUnitIds: [...(membership.context.allowedBusinessUnitIds ?? [])],
       role: tokenRole,
       allowedRoles: tokenAllowedRoles,
+      ...(verifiedPasswordVersion === undefined ? {} : { credential: passwordMark(verifiedPasswordVersion, 'active') }),
       metadata: executionContext.sessionMetadata ?? {},
     };
     const loginUser = {

@@ -53,9 +53,10 @@ async function buildPasskeyApp() {
       },
     }),
   } as unknown as FastifyInstance['database']);
-  app.decorate('users', {
-    getUserByEmail: async () => ({ id: userId, email: 'ana@exemplo.test', status: 'active', profile: { displayName: 'Ana' } }),
-  } as unknown as FastifyInstance['users']);
+  const user = { id: userId, email: 'ana@exemplo.test', status: 'active', profile: { displayName: 'Ana' } };
+  app.decorate('users', { getUserByEmail: async () => user, getUserById: async () => user } as unknown as FastifyInstance['users']);
+  // Quem só entra com chave de acesso não tem senha.
+  app.decorate('credentials', { getByUserId: async () => null } as unknown as FastifyInstance['credentials']);
   app.decorate('membership', {
     resolveMembership: async () => ({ success: true, context: { allowedBusinessUnitIds: [] } }),
   } as unknown as FastifyInstance['membership']);
@@ -72,7 +73,8 @@ async function buildPasskeyApp() {
   await app.register(cookie);
   await registerErrorHandlerPlugin(app);
   await registerPublicPasskeyRoutes(app, config);
-  (app.passkeys as unknown as { verifyAuthentication: () => Promise<void> }).verifyAuthentication = async () => undefined;
+  const passkey = { id: 'passkey-1' };
+  Object.assign(app.passkeys, { verifyAuthentication: async () => passkey, list: async () => [passkey] });
   await app.ready();
   return { app, store, revoked };
 }

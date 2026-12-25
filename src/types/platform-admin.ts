@@ -48,6 +48,16 @@ export interface PlatformCompany {
   createdAt: string;
 }
 
+export interface PlatformSecondFactorRequest {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  origin: "login" | "password_reset";
+  createdAt: string;
+}
+
 export interface PlatformUser {
   id: string;
   tenantId: string;

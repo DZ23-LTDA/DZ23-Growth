@@ -8,6 +8,7 @@ import { checkNewPassword } from '../password/breached-password.js';
 import type { BreachedPasswordChecker } from '../password/breached-password.js';
 import type { AccountChangeService } from '../account-changes/account-change.service.js';
 import type { AuthAttemptsService, CredentialsService } from '../index.js';
+import type { TotpService } from '../totp/totp.service.js';
 import type { PasswordVerifier } from '../password/index.js';
 import type {
   AccountFlowHealthStatus,
@@ -38,6 +39,7 @@ export type AccountFlowServices = {
   passwordVerifier: PasswordVerifier;
   database: DatabaseService;
   accounts: AccountChangeService;
+  secondFactor: Pick<TotpService, 'isEnabled' | 'verifyCode'>;
   breachedPasswords: BreachedPasswordChecker;
 };
 
@@ -157,7 +159,14 @@ export class AccountFlowService {
     return genericPasswordResetAccepted();
   }
 
+  /** Dono de um link de recuperação que ainda vale; não gasta o link. */
+  async passwordResetOwner(token: string): Promise<string | undefined> {
+    const record = await (await this.repository()).getPasswordResetTokenByHash(hashSecret(token));
+    return isUsableToken(record) ? record.userId : undefined;
+  }
+
   async confirmPasswordReset(input: PasswordResetConfirmInput, services: AccountFlowServices) {
+    await services.accounts.assertAvailable();
     const tokenHash = hashSecret(input.token);
     const repository = await this.repository();
     const record = await repository.getPasswordResetTokenByHash(tokenHash);
@@ -166,18 +175,23 @@ export class AccountFlowService {
       return invalidResetToken();
     }
 
-    const attempted = await repository.incrementPasswordResetAttempts(tokenHash);
-    if (!attempted || attempted.attempts > attempted.maxAttempts) {
-      return invalidResetToken();
-    }
-
     const user = await services.users.getUserById(record.userId);
     if (!user) {
       return invalidResetToken();
     }
 
-    const credential = await services.credentials.getByUserId(user.id);
-    if (!credential) {
+    const secondFactorEnabled = await services.secondFactor.isEnabled(user.id);
+    if (secondFactorEnabled && !input.code) {
+      return secondFactorRequired();
+    }
+
+    const attempted = await repository.incrementPasswordResetAttempts(tokenHash);
+    if (!attempted || attempted.attempts > attempted.maxAttempts) {
+      return invalidResetToken();
+    }
+
+    // Sem senha: quem entra só com o Google cria a primeira aqui; conta pendente nasce pelo próprio convite.
+    if (user.status !== 'active' && !await services.credentials.getByUserId(user.id)) {
       return invalidResetToken();
     }
 
@@ -190,18 +204,19 @@ export class AccountFlowService {
       return { ok: false as const, code: policy.code, message: policy.message };
     }
 
+    const secondFactor = secondFactorEnabled && input.code
+      ? await services.secondFactor.verifyCode(user.id, input.code)
+      : undefined;
     const passwordHash = await services.passwordVerifier.hashPassword(input.password);
     try {
-      await services.accounts.resetPassword({ token: input.token, userId: user.id, passwordHash });
+      const { suspendedApiKeys } = await services.accounts.resetPassword({
+        token: input.token, userId: user.id, passwordHash, ...(secondFactor ? { secondFactor } : {}),
+      });
+      return { ok: true as const, passwordUpdated: true, suspendedApiKeys };
     } catch (error) {
-      if (error instanceof AccountChangeRejected) return invalidResetToken();
-      throw error;
+      if (!(error instanceof AccountChangeRejected)) throw error;
+      return error.reason === 'second_factor_required' ? secondFactorRequired() : invalidResetToken();
     }
-
-    return {
-      ok: true as const,
-      passwordUpdated: true,
-    };
   }
 
   async requestOtp(input: OtpRequestInput, services: AccountFlowServices) {
@@ -458,6 +473,14 @@ function genericPasswordResetAccepted() {
   return {
     accepted: true as const,
     message: 'Se o e-mail existir, enviaremos instrucoes para redefinir a senha.',
+  };
+}
+
+function secondFactorRequired() {
+  return {
+    ok: false as const,
+    code: 'AUTH_RESET_SECOND_FACTOR_REQUIRED',
+    message: 'Esta conta tem verificação em duas etapas. Informe o código do aplicativo ou um código de recuperação.',
   };
 }
 
