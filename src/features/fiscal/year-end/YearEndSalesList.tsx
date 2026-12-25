@@ -1,0 +1,147 @@
+import { useState } from "react";
+import { Link } from "react-router";
+
+import { Field } from "@/components/ds/Field";
+import { ScreenState } from "@/components/ds/ScreenState";
+import { useWideLayout } from "@/components/ds/useWideLayout";
+import { Button } from "@/components/ui/button";
+import { useAccess } from "@/features/access/useAccess";
+import { NativeSelect } from "@/features/catalog/fields";
+
+import { fiscalErrorInfo } from "../api";
+import { brl, dateBr } from "../format";
+import { SALES_PATH } from "../paths";
+import { useYearEndPending } from "./hooks";
+import { YEAR_END_SITUATION_LABELS } from "./texts";
+
+import type { YearEndFilter, YearEndSale, YearEndSituation } from "./api";
+
+const PAGE_SIZE = 50;
+const SITUATIONS = Object.keys(YEAR_END_SITUATION_LABELS) as YearEndSituation[];
+const ORIGIN_LABELS: Record<string, string> = { pdv: "Caixa", contrato: "Contrato", ordem_servico: "Ordem de serviço" };
+
+/** O que fazer em cada situação, em uma frase; com a emissão travada (depois da virada), `LOCKED_STEP` no lugar do que manda emitir. */
+const NEXT_STEP: Record<YearEndSituation, string> = {
+  sem_nota: "Abra a venda e emita a nota.",
+  rejeitada: "Abra a venda, veja o motivo, corrija e reenvie.",
+  nota_de_teste: "A nota emitida é de teste e não vale. Cancele a de teste e emita a de verdade.",
+  em_processamento: "Aguarde a resposta da emissão; não emita outra.",
+  sem_configuracao: "A venda é de antes de a empresa configurar as notas no DZ23. Confira com o contador se ela tem nota.",
+};
+
+const LOCKED_STEP = "Emissão travada por enquanto. Fale com o contador.";
+const NEEDS_ISSUE: readonly YearEndSituation[] = ["sem_nota", "rejeitada", "nota_de_teste"];
+
+const missingText = (sale: YearEndSale): string => (sale.missing.length > 1 ? "Produtos e serviços" : sale.missing[0] === "servico" ? "Serviços" : "Produtos");
+
+/**
+ * R27-AVISO (R-27-33) — as vendas de antes da virada que ainda estão sem nota, com o filtro de situação e a página do servidor.
+ * Tabela em tela larga; cartões em 390 px. A tela não soma nem decide nada.
+ */
+export function YearEndSalesList() {
+  const { can } = useAccess();
+  const wide = useWideLayout();
+  const [situation, setSituation] = useState<YearEndFilter>("pendentes");
+  const [page, setPage] = useState(1);
+  const query = useYearEndPending({ situation, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, { enabled: true });
+  const canOpen = can("sales", "view");
+  const data = query.data;
+
+  const number = (sale: YearEndSale) => (canOpen ? (
+    <Link
+      to={`${SALES_PATH}?documento=${encodeURIComponent(sale.saleId)}`}
+      aria-label={`Abrir a venda ${sale.number}`}
+      className="inline-flex min-h-6 min-w-6 items-center font-medium text-primary underline underline-offset-4 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {sale.number}
+    </Link>
+  ) : <span className="font-medium">{sale.number}</span>);
+  const origin = (sale: YearEndSale) => ORIGIN_LABELS[sale.origin];
+  const client = (sale: YearEndSale) => sale.partyName ?? "Cliente sem nome";
+  const status = (sale: YearEndSale) => (
+    <>
+      <p className="font-medium">{YEAR_END_SITUATION_LABELS[sale.situation]}</p>
+      <p className="text-xs text-muted-foreground">{data?.phase === "travada" && NEEDS_ISSUE.includes(sale.situation) ? LOCKED_STEP : NEXT_STEP[sale.situation]}</p>
+    </>
+  );
+
+  const body = () => {
+    if (query.isPending) return <ScreenState kind="loading" title="Carregando as vendas sem nota…" />;
+    if (query.isError || !data) {
+      const info = fiscalErrorInfo(query.error);
+      return info.forbidden ? (
+        <ScreenState kind="forbidden" headingLevel="h2" description="O seu perfil de acesso não inclui as notas fiscais. Peça acesso a quem administra a empresa." />
+      ) : (
+        <ScreenState kind="error" headingLevel="h2" title="Não foi possível carregar as vendas sem nota" description={info.message} action={{ label: "Tentar de novo", onClick: () => void query.refetch() }} />
+      );
+    }
+    if (data.items.length === 0) {
+      return situation === "pendentes"
+        ? <ScreenState kind="empty" headingLevel="h2" title="Nenhuma venda sem nota" description={`Nenhuma venda de ${data.deadline.slice(0, 4)} que você pode ver está esperando nota.`} />
+        : <ScreenState kind="empty" headingLevel="h2" title="Nenhuma venda nesta situação" description="Escolha outra situação para ver as demais." />;
+    }
+    if (!wide) {
+      return (
+        <ul aria-label="Vendas sem nota" className="space-y-3">
+          {data.items.map((sale) => (
+            <li key={sale.saleId} className="space-y-2 rounded-lg border border-border p-3 text-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <p>Venda {number(sale)}{origin(sale) ? ` · ${origin(sale)}` : ""}</p>
+                  <p className="break-words text-muted-foreground">{client(sale)}</p>
+                  <p className="text-xs text-muted-foreground">{`${dateBr(sale.factDate)} · Falta a nota de: ${missingText(sale)}`}</p>
+                </div>
+                <p className="shrink-0 font-semibold tabular-nums">{brl(sale.missingCents)}</p>
+              </div>
+              <div>{status(sale)}</div>
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    return (
+      <div className="rounded-lg border border-border">
+        <table aria-label="Vendas sem nota" className="w-full text-sm">
+          <thead className="bg-muted/50 text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <tr>
+              {["Venda", "Data", "Cliente", "Falta a nota de", "Situação"].map((label) => <th key={label} scope="col" className="px-3 py-2">{label}</th>)}
+              <th scope="col" className="px-3 py-2 text-right">Valor sem nota</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {data.items.map((sale) => (
+              <tr key={sale.saleId}>
+                <td className="whitespace-nowrap px-3 py-2 align-top">{number(sale)}{origin(sale) ? <span className="block text-xs text-muted-foreground">{origin(sale)}</span> : null}</td>
+                <td className="whitespace-nowrap px-3 py-2 align-top">{dateBr(sale.factDate)}</td>
+                <td className="max-w-[16rem] px-3 py-2 align-top"><span className="block truncate" title={client(sale)}>{client(sale)}</span></td>
+                <td className="px-3 py-2 align-top">{missingText(sale)}</td>
+                <td className="px-3 py-2 align-top">{status(sale)}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right align-top tabular-nums">{brl(sale.missingCents)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
+  const lastPage = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
+  return (
+    <div className="space-y-4">
+      <Field label="Situação" className="w-full sm:w-72">
+        <NativeSelect value={situation} onChange={(event) => { setSituation(event.target.value as YearEndFilter); setPage(1); }}>
+          <option value="pendentes">Todas que precisam de nota</option>
+          {SITUATIONS.map((item) => <option key={item} value={item}>{YEAR_END_SITUATION_LABELS[item]}{data ? ` (${data.summary[item].count})` : ""}</option>)}
+        </NativeSelect>
+      </Field>
+      {body()}
+      {query.isSuccess && lastPage > 1 ? (
+        <nav aria-label="Páginas" className="flex items-center justify-between gap-2">
+          <Button type="button" size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Anterior</Button>
+          <p className="text-sm text-muted-foreground">{`Página ${page} de ${lastPage}`}</p>
+          <Button type="button" size="sm" variant="outline" disabled={page >= lastPage} onClick={() => setPage((current) => current + 1)}>Próxima</Button>
+        </nav>
+      ) : null}
+    </div>
+  );
+}

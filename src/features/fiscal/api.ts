@@ -331,9 +331,9 @@ export interface SalesWithoutDocument {
 export const SALES_WITHOUT_DOCUMENT_SAMPLE = 5;
 
 /** F4-PEND-SRV: `GET /api/fiscal/v2/alerts/sales-without-document?limit=5` → `{ count, items }` (notas fiscais: ver). */
-export async function getSalesWithoutDocument(): Promise<SalesWithoutDocument> {
+export async function getSalesWithoutDocument(from: string | null = null): Promise<SalesWithoutDocument> {
   const data = unwrap<Partial<SalesWithoutDocument>>(
-    await api.get("/api/fiscal/v2/alerts/sales-without-document", { query: { limit: SALES_WITHOUT_DOCUMENT_SAMPLE }, skipGlobalErrorHandler: true }),
+    await api.get("/api/fiscal/v2/alerts/sales-without-document", { query: { limit: SALES_WITHOUT_DOCUMENT_SAMPLE, ...(from ? { from } : {}) }, skipGlobalErrorHandler: true }),
   );
   return {
     count: typeof data?.count === "number" ? data.count : 0,

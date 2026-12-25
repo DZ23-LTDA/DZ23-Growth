@@ -27,6 +27,7 @@ import type {
   FiscalStatus,
 } from "./api";
 import type { LegacyDocument } from "./legacy/api";
+import type { YearEndPending, YearEndSale, YearEndSituation } from "./year-end/api";
 
 export const ESTAB_MATRIZ = "11111111-0000-4000-8000-000000000001";
 export const ESTAB_FILIAL = "11111111-0000-4000-8000-000000000002";
@@ -146,6 +147,35 @@ export function makeModels(branch: BusinessBranch | null = "comercio", subtype: 
   };
 }
 
+/** Resposta do servidor FALSO para as vendas de antes da virada: o resumo sai das vendas, como no Postgres. */
+export function makeYearEnd({ sales, ...overrides }: Partial<YearEndPending> & { sales: YearEndSale[] }): YearEndPending {
+  const sum = (situations: readonly YearEndSituation[]) => sales.filter((sale) => situations.includes(sale.situation))
+    .reduce((total, sale) => ({ count: total.count + 1, cents: total.cents + sale.missingCents }), { count: 0, cents: 0 });
+  const pending = sum(["sem_nota", "rejeitada", "nota_de_teste"]);
+  return {
+    from: "2026-01-01", startsOn: "2027-01-01", deadline: "2026-12-31", showFrom: "2026-12-01", today: "2026-12-22", phase: "antes_da_virada", issuesNotes: true, notify: pending.count > 0,
+    pending,
+    summary: { sem_nota: sum(["sem_nota"]), rejeitada: sum(["rejeitada"]), nota_de_teste: sum(["nota_de_teste"]), em_processamento: sum(["em_processamento"]), sem_configuracao: sum(["sem_configuracao"]) },
+    situation: "pendentes", total: pending.count, limit: 50, offset: 0, items: sales, ...overrides,
+  };
+}
+
+export function makeYearEndSale(number: number, overrides: Partial<YearEndSale> = {}): YearEndSale {
+  return {
+    saleId: `55555555-0000-4000-8000-${String(number).padStart(12, "0")}`, number: String(number), origin: "manual", factDate: "2026-12-10", totalCents: 10_000, missingCents: 10_000,
+    partyName: "Maria SINTETICA", situation: "sem_nota", missing: ["produto"], ...overrides,
+  };
+}
+
+/** Filtro e página como o servidor. */
+function yearEndPage(data: YearEndPending, query: Record<string, unknown> | undefined): YearEndPending {
+  const situation = String(query?.situation ?? "pendentes");
+  const offset = Number(query?.offset ?? 0);
+  const limit = Number(query?.limit ?? 50);
+  const matching = data.items.filter((sale) => (situation === "pendentes" ? ["sem_nota", "rejeitada", "nota_de_teste"].includes(sale.situation) : sale.situation === situation));
+  return { ...data, situation: situation as YearEndPending["situation"], total: matching.length, limit, offset, items: matching.slice(offset, offset + limit) };
+}
+
 export interface FakeFiscal {
   documents: FiscalDocument[];
   models: FiscalModelsInfo;
@@ -167,6 +197,8 @@ export interface FakeFiscal {
   autoIssuePendings: { items: Array<{ id: string; establishmentId: string | null }>; restricted: boolean };
   /** Vendas confirmadas sem nota (GET /api/fiscal/v2/alerts/sales-without-document): o total e as primeiras. */
   salesWithoutDocument: { count: number; items: Array<{ saleId: string; number: string; issueDate: string; totalCents: number; partyName: string | null; ownerId: string }> };
+  /** Vendas de antes da virada ainda sem nota (GET /api/fiscal/v2/alerts/year-end-pending); `null` = nada pendente. */
+  yearEnd: YearEndPending | null;
   posts: Array<{ path: string; body: unknown }>;
   calls: Array<{ method: string; path: string; query?: Record<string, unknown> }>;
   /** Respostas forçadas por "MÉTODO caminho" (lança o erro ou devolve o valor). */
@@ -188,6 +220,7 @@ export function newFake(partial: Partial<FakeFiscal> = {}): FakeFiscal {
     receivedAlertsCount: partial.receivedAlertsCount ?? 0,
     autoIssuePendings: partial.autoIssuePendings ?? { items: [], restricted: false },
     salesWithoutDocument: partial.salesWithoutDocument ?? { count: 0, items: [] },
+    yearEnd: partial.yearEnd ?? null,
     posts: [],
     calls: [],
     overrides: new Map(),
@@ -251,6 +284,7 @@ export function fiscalRoutes(server: FakeFiscal): ApiRoutes {
       if (path === "/api/fiscal/v2/received/alerts") return ok({ count: server.receivedAlertsCount, alerts: [] });
       if (path === "/api/fiscal/v2/auto-issue/pendings") return ok({ ...server.autoIssuePendings, items: server.autoIssuePendings.items.slice(0, Number(query?.limit ?? 50)), count: server.autoIssuePendings.restricted ? 0 : server.autoIssuePendings.items.length });
       if (path === "/api/fiscal/v2/alerts/sales-without-document") return ok({ count: server.salesWithoutDocument.count, items: server.salesWithoutDocument.items.slice(0, Number(query?.limit ?? 5)) });
+      if (path === "/api/fiscal/v2/alerts/year-end-pending") return ok(yearEndPage(server.yearEnd ?? makeYearEnd({ sales: [] }), query));
       if (path === "/api/fiscal/v2/models") return ok(server.models);
       if (path === "/api/establishments") return ok({ items: server.establishments });
       // F4-M8a: a página consulta a frota para decidir se o MDF-e de carga própria ganha aba (sem veículo, nada em destaque).

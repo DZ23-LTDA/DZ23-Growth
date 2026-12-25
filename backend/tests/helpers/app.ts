@@ -166,6 +166,7 @@ import { InMemoryNfcomRepository } from '../../api/src/fiscal/telecom/index.js';
 import { InMemoryGasRepository } from '../../api/src/fiscal/gas/index.js';
 import { inMemoryCarrierSettingsStore } from '../../api/src/fiscal/transport/carrier-settings.js';
 import { inMemorySalesWithoutDocument } from '../../api/src/fiscal/alerts/sales-without-document.js';
+import { inMemoryYearEndPending } from '../../api/src/fiscal/alerts/year-end-pending.js';
 import { inMemoryFiscalManifestationBackend } from '../../api/src/fiscal/received/index.js';
 import { inMemoryReceivedPayableBackend, inMemoryReceivedProductImportBackend } from '../../api/src/fiscal/received/index.js';
 import { InMemorySettlementLinkStore } from '../../api/src/fiscal/settlement/index.js';
@@ -771,7 +772,7 @@ export async function buildTestApp(overrides: NodeJS.ProcessEnv = {}, options: B
       };
     })(),
     // F4-PEND-SRV (item 5): sino fiscal em memória.
-    { sales: inMemorySalesWithoutDocument([]), manifestationBackend: inMemoryFiscalManifestationBackend(inMemoryFiscalReceivedBackend({ establishments: [] })), ...(options.fiscalBell ?? {}) },
+    { sales: inMemorySalesWithoutDocument([]), yearEnd: inMemoryYearEndPending([]), manifestationBackend: inMemoryFiscalManifestationBackend(inMemoryFiscalReceivedBackend({ establishments: [] })), ...(options.fiscalBell ?? {}) },
     // F4-M5/M6: cadastros da NFCom e da NFGas em memória.
     { backend: { repository: new InMemoryNfcomRepository(), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) }, ...(options.fiscalTelecom ?? {}) },
     { backend: { repository: new InMemoryGasRepository(), transaction: <T>(_scope: unknown, work: (tx: unknown) => Promise<T>) => work(undefined) }, ...(options.fiscalGas ?? {}) },

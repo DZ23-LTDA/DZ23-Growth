@@ -24,6 +24,7 @@ import { fiscalSetupLink } from "./paths";
 import { listReceivedAlerts } from "./received/api";
 import { receivedKeys } from "./received/keys";
 import { listAutoIssuePendings } from "./settings/api";
+import { YEAR_END_SUMMARY, useYearEndPending } from "./year-end/hooks";
 
 /** Empresa ativa (chave do cache). Fora do provedor (testes isolados) vale "". */
 export function useFiscalCompanyId(): string {
@@ -185,12 +186,12 @@ function useReceivedDeadlineAlertCount(enabled: boolean) {
   });
 }
 
-/** F4-PEND-SRV: vendas confirmadas sem nota viva (total e as primeiras), para o aviso do sino. */
-function useSalesWithoutDocument(enabled: boolean) {
+/** F4-PEND-SRV: vendas confirmadas sem nota viva (total e as primeiras), para o aviso do sino; `from` = só as desta data em diante. */
+function useSalesWithoutDocument(enabled: boolean, from: string | null) {
   const companyId = useFiscalCompanyId();
   return useQuery({
-    queryKey: fiscalKeys.salesWithoutDocument(companyId),
-    queryFn: getSalesWithoutDocument,
+    queryKey: fiscalKeys.salesWithoutDocument(companyId, from),
+    queryFn: () => getSalesWithoutDocument(from),
     placeholderData: keepWithinCompany(companyId),
     staleTime: 60_000,
     retry: false,
@@ -227,7 +228,11 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
   const received = useReceivedCounters(canReceived);
   const deadlines = useReceivedDeadlineAlertCount(canReceived);
   const autoIssue = useAutoIssuePendingProbe(canNotes);
-  const sales = useSalesWithoutDocument(canNotes);
+  // R27-AVISO: antes da virada, o aviso dela já conta as vendas sem nota (o geral nem é pedido); depois, o geral conta só as novas.
+  const yearEnd = useYearEndPending(YEAR_END_SUMMARY, { enabled: canNotes });
+  const yearEndNotice = yearEnd.data?.notify ? yearEnd.data : null;
+  const canSales = canNotes && !yearEnd.isPending && yearEndNotice?.phase !== "antes_da_virada";
+  const sales = useSalesWithoutDocument(canSales, yearEndNotice?.startsOn ?? null);
   const establishments = useFiscalEstablishments(canSetup);
   const active = (establishments.data ?? []).filter((item) => item.active);
   const certificates = useQueries({
@@ -249,6 +254,7 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
       ? { establishmentId: commonEstablishment(autoIssue.data.items), count: autoIssue.data.count }
       : null,
     salesWithoutDocument: sales.data ?? null,
+    yearEnd: yearEnd.data ?? null,
     certificates: active.flatMap((item, index) => {
       const status = certificates[index]?.data;
       return status ? [{ establishmentId: item.id, name: item.name, status }] : [];
@@ -258,13 +264,14 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
     ...(canNotes && notes.isError ? ["notas"] : []),
     ...(canReceived && received.isError ? ["notas recebidas"] : []),
     ...(canNotes && autoIssue.isError ? ["emissão automática"] : []),
-    ...(canNotes && sales.isError ? ["vendas sem nota"] : []),
+    ...((canSales && sales.isError) || (canNotes && yearEnd.isError) ? ["vendas sem nota"] : []),
     ...(canSetup && (establishments.isError || certificates.some((query) => query.isError)) ? ["certificado"] : []),
   ];
   const pending = (canNotes && notes.isPending && notes.fetchStatus !== "idle")
     || (canReceived && received.isPending && received.fetchStatus !== "idle")
     || (canNotes && autoIssue.isPending && autoIssue.fetchStatus !== "idle")
-    || (canNotes && sales.isPending && sales.fetchStatus !== "idle")
+    || (canNotes && yearEnd.isPending && yearEnd.fetchStatus !== "idle")
+    || (canSales && sales.isPending && sales.fetchStatus !== "idle")
     || (canSetup && establishments.isPending && establishments.fetchStatus !== "idle")
     || certificates.some((query) => query.isPending && query.fetchStatus !== "idle");
   return {
@@ -276,7 +283,8 @@ export function useFiscalAlerts(options: { enabled: boolean }): FiscalAlertsStat
       if (canReceived) void received.refetch();
       if (canReceived) void deadlines.refetch();
       if (canNotes) void autoIssue.refetch();
-      if (canNotes) void sales.refetch();
+      if (canNotes) void yearEnd.refetch();
+      if (canSales) void sales.refetch();
       if (canSetup) {
         void establishments.refetch();
         certificates.forEach((query) => void query.refetch());

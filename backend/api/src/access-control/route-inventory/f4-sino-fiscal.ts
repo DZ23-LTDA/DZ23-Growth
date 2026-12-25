@@ -11,6 +11,7 @@ export const fiscalBellRouteAccess: RouteAccessFragment = {
   name: 'f4-sino-fiscal',
   routes: {
     'GET /api/fiscal/v2/alerts/sales-without-document': deny([['fiscal', 'view']], 'F4-PEND-SRV: "só os seus" pelo dono da venda (fiscal ou vendas só dos seus).'),
+    'GET /api/fiscal/v2/alerts/year-end-pending': deny([['fiscal', 'view']], 'R27-AVISO (R-27-33): "só os seus" pelo dono da venda e do contrato; unidade só as da pessoa.'),
     'GET /api/fiscal/v2/received/alerts': deny([['fiscal_received', 'view']]),
   },
 };

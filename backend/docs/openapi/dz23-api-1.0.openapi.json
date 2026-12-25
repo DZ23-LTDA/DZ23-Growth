@@ -160611,6 +160611,534 @@
         }
       }
     },
+    "/api/fiscal/v2/alerts/year-end-pending": {
+      "get": {
+        "summary": "Vendas de antes da virada da Reforma ainda sem nota (sino e lista de notas)",
+        "tags": [
+          "Fiscal"
+        ],
+        "description": "Vendas confirmadas (inclusive do caixa, de ordem de serviço cobrada e de contrato cobrado) com data de antes da virada e sem nota autorizada que valha. Filtros: situation (pendentes, sem_nota, rejeitada, nota_de_teste, em_processamento, sem_configuracao; padrão pendentes = sem_nota, rejeitada e nota_de_teste), limit (1 a 100, padrão 50) e offset. Devolve { phase (antes_da_virada, travada ou liberada), today (no fuso da empresa), from, startsOn, deadline, showFrom, issuesNotes, notify, pending { count, cents }, summary por situação, situation, total, limit, offset, items [{ saleId, number, origin, factDate, totalCents, missingCents, partyName, situation, missing }] }. Valores em centavos inteiros. Exige notas fiscais: ver (\"só os seus\" pelo dono da venda; unidade: só as da pessoa).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pendentes",
+                "sem_nota",
+                "rejeitada",
+                "nota_de_teste",
+                "em_processamento",
+                "sem_configuracao"
+              ],
+              "default": "pendentes"
+            },
+            "in": "query",
+            "name": "situation",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            },
+            "in": "query",
+            "name": "offset",
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ phase, today, deadline, notify, pending, summary, total, items }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "{ phase, today, deadline, notify, pending, summary, total, items }",
+                  "type": "object",
+                  "additionalProperties": true,
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "from",
+                        "startsOn",
+                        "deadline",
+                        "showFrom",
+                        "today",
+                        "phase",
+                        "issuesNotes",
+                        "notify",
+                        "pending",
+                        "summary",
+                        "situation",
+                        "total",
+                        "limit",
+                        "offset",
+                        "items"
+                      ],
+                      "properties": {
+                        "from": {
+                          "type": "string",
+                          "format": "date"
+                        },
+                        "startsOn": {
+                          "type": "string",
+                          "format": "date",
+                          "description": "O dia da virada"
+                        },
+                        "deadline": {
+                          "type": "string",
+                          "format": "date",
+                          "description": "Último dia para emitir"
+                        },
+                        "showFrom": {
+                          "type": "string",
+                          "format": "date",
+                          "description": "Primeiro dia do aviso no sino"
+                        },
+                        "today": {
+                          "type": "string",
+                          "format": "date",
+                          "description": "Hoje no fuso da empresa"
+                        },
+                        "phase": {
+                          "type": "string",
+                          "enum": [
+                            "antes_da_virada",
+                            "travada",
+                            "liberada"
+                          ]
+                        },
+                        "issuesNotes": {
+                          "type": "boolean",
+                          "description": "A empresa tem perfil fiscal"
+                        },
+                        "notify": {
+                          "type": "boolean",
+                          "description": "O sino e a faixa devem avisar agora"
+                        },
+                        "pending": {
+                          "type": "object",
+                          "required": [
+                            "count",
+                            "cents"
+                          ],
+                          "properties": {
+                            "count": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "cents": {
+                              "type": "integer",
+                              "description": "Centavos inteiros"
+                            }
+                          }
+                        },
+                        "summary": {
+                          "type": "object",
+                          "required": [
+                            "sem_nota",
+                            "rejeitada",
+                            "nota_de_teste",
+                            "em_processamento",
+                            "sem_configuracao"
+                          ],
+                          "properties": {
+                            "sem_nota": {
+                              "type": "object",
+                              "required": [
+                                "count",
+                                "cents"
+                              ],
+                              "properties": {
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "cents": {
+                                  "type": "integer",
+                                  "description": "Centavos inteiros"
+                                }
+                              }
+                            },
+                            "rejeitada": {
+                              "type": "object",
+                              "required": [
+                                "count",
+                                "cents"
+                              ],
+                              "properties": {
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "cents": {
+                                  "type": "integer",
+                                  "description": "Centavos inteiros"
+                                }
+                              }
+                            },
+                            "nota_de_teste": {
+                              "type": "object",
+                              "required": [
+                                "count",
+                                "cents"
+                              ],
+                              "properties": {
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "cents": {
+                                  "type": "integer",
+                                  "description": "Centavos inteiros"
+                                }
+                              }
+                            },
+                            "em_processamento": {
+                              "type": "object",
+                              "required": [
+                                "count",
+                                "cents"
+                              ],
+                              "properties": {
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "cents": {
+                                  "type": "integer",
+                                  "description": "Centavos inteiros"
+                                }
+                              }
+                            },
+                            "sem_configuracao": {
+                              "type": "object",
+                              "required": [
+                                "count",
+                                "cents"
+                              ],
+                              "properties": {
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "cents": {
+                                  "type": "integer",
+                                  "description": "Centavos inteiros"
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "situation": {
+                          "type": "string",
+                          "enum": [
+                            "pendentes",
+                            "sem_nota",
+                            "rejeitada",
+                            "nota_de_teste",
+                            "em_processamento",
+                            "sem_configuracao"
+                          ]
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Vendas da situação pedida"
+                        },
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "offset": {
+                          "type": "integer"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "saleId",
+                              "number",
+                              "origin",
+                              "factDate",
+                              "totalCents",
+                              "missingCents",
+                              "partyName",
+                              "situation",
+                              "missing"
+                            ],
+                            "properties": {
+                              "saleId": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "number": {
+                                "type": "string"
+                              },
+                              "origin": {
+                                "type": "string",
+                                "description": "Origem gravada na venda (manual, pdv, contrato, ordem_servico...)"
+                              },
+                              "factDate": {
+                                "type": "string",
+                                "format": "date",
+                                "description": "Data da venda; no contrato, o 1º dia da competência"
+                              },
+                              "totalCents": {
+                                "type": "integer",
+                                "description": "Centavos inteiros"
+                              },
+                              "missingCents": {
+                                "type": "integer",
+                                "description": "A parte da venda sem nota, em centavos inteiros"
+                              },
+                              "partyName": {
+                                "type": "string",
+                                "nullable": true,
+                                "description": "null quando o cliente foi anonimizado"
+                              },
+                              "situation": {
+                                "type": "string",
+                                "enum": [
+                                  "sem_nota",
+                                  "rejeitada",
+                                  "nota_de_teste",
+                                  "em_processamento",
+                                  "sem_configuracao"
+                                ]
+                              },
+                              "missing": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "produto",
+                                    "servico"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400: Filtro fora do formato",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "400: Filtro fora do formato",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "VALIDATION_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401: Sem sessão",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "401: Sem sessão",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTH_REQUIRED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403: O perfil de acesso não permite a leitura (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "403: O perfil de acesso não permite a leitura (código ACCESS_ACTION_DENIED ou ACCESS_OWN_ONLY)",
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "error"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "data": {
+                      "nullable": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "additionalProperties": true,
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "ACCESS_ACTION_DENIED",
+                            "ACCESS_OWN_ONLY",
+                            "AUTH_PERMISSION_DENIED",
+                            "WORKSPACE_RECORD_COMPANY_DENIED"
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "details": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    },
+                    "requestId": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error response normalized by the global API error handler.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/fiscal/v2/received/alerts": {
       "get": {
         "summary": "Alertas de manifestação das notas recebidas (aviso do sino)",

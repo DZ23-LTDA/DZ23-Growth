@@ -75,6 +75,7 @@ export const F4_VIEW_OWN_SCOPE: Readonly<Record<string, F4OwnScope>> = Object.fr
   'GET /api/pos/sales/:id/fiscal-documents': 'dono',
   'GET /api/fiscal/v2/auto-issue/pendings': 'dono',
   'GET /api/fiscal/v2/alerts/sales-without-document': 'dono',
+  'GET /api/fiscal/v2/alerts/year-end-pending': 'dono',
   // Catálogo de referência.
   'GET /api/fiscal/v2/models': 'catalogo',
 });

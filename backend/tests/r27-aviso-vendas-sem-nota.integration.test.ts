@@ -1,0 +1,390 @@
+import { randomUUID } from 'node:crypto';
+
+import { sql } from 'drizzle-orm';
+import { Client } from 'pg';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+
+import { posMirrorMarker } from '../api/src/commissions/pos-commission.bridge.js';
+import { ConfigService } from '../api/src/config/config.service.js';
+import { DatabaseService } from '../api/src/database/index.js';
+import { postgresSalesWithoutDocument } from '../api/src/fiscal/alerts/sales-without-document.js';
+import { postgresYearEndPending, readYearEndPending, yearEndWindow } from '../api/src/fiscal/alerts/year-end-pending.js';
+import { PostgresFiscalDocumentRepository } from '../api/src/fiscal/issuance/fiscal-document.repository.js';
+import { productionReleaseGates } from '../api/src/fiscal/release-gates/index.js';
+import { FISCAL_ENGINE_VERSION, FISCAL_ROUNDING_RULE, PostgresTaxCalculationRepository } from '../api/src/fiscal/tax-engine/calculation.repository.js';
+import { DrizzlePartiesRepository } from '../api/src/parties/parties.repository.js';
+import { validEnv } from './helpers/env.js';
+import { syntheticAccessKey } from './helpers/fiscal-issuance-fakes.js';
+import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
+
+import type { DatabaseTransaction } from '../api/src/database/index.js';
+import type { YearEndFilter, YearEndQuery } from '../api/src/fiscal/alerts/year-end-pending.js';
+import type { FiscalDocumentRow } from '../api/src/fiscal/issuance/index.js';
+
+/*
+ * R27-AVISO (R-27-33) no Postgres real, como dz23_app com RLS: quais vendas de antes da virada estão sem nota (venda, caixa, ordem
+ * de serviço e contrato cobrados), o que NÃO pode virar alarme falso, isolamento entre inquilinos e empresas, "só os seus" e
+ * unidade, e a virada no fuso da empresa. Dados SINTETICOS.
+ */
+const appUrl = process.env.TENANT_DATABASE_INTEGRATION_URL;
+const migrationUrl = process.env.TENANT_MIGRATION_DATABASE_INTEGRATION_URL;
+const describeWithDatabase = describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGRATION_DATABASE_INTEGRATION_URL']);
+
+type Company = { tenantId: string; companyId: string; establishmentId: string; customerId: string; product: string; service: string };
+type SaleInput = {
+  number: number; date?: string; owner?: string; status?: string; kind?: string; origin?: string; demo?: boolean; notes?: string; serviceOrderId?: string;
+  /** Reais por item; o padrão é um produto de 100,00. */
+  items?: Array<{ item: 'product' | 'service'; reais: string; allocated?: string }>; total?: string;
+};
+type NoteInput = {
+  kind?: 'venda' | 'contrato_ciclo' | 'pdv'; originId: string; type?: 'nfe' | 'nfce' | 'nfse' | 'nfse_nacional'; environment?: 'simulacao' | 'producao' | 'homologacao';
+  status?: 'enviando' | 'autorizada' | 'rejeitada' | 'cancelada' | 'erro_envio' | 'cancelamento_pendente'; attempt?: number; purpose?: 'normal' | 'devolucao';
+};
+const OWNER = 'dono-sintetico-aviso';
+const SELLER = 'vendedor-sintetico-aviso';
+const WINDOW = yearEndWindow(productionReleaseGates.startsOn);
+
+describeWithDatabase('R27-AVISO no Postgres', () => {
+  const admin = new Client({ connectionString: migrationUrl });
+  const documents = new PostgresFiscalDocumentRepository();
+  const calculations = new PostgresTaxCalculationRepository();
+  const tenants = [randomUUID(), randomUUID()] as const;
+  let database: DatabaseService;
+  let main: Company;
+  let sequence = 0;
+
+  async function scoped(company: Company, units: readonly string[] = []): Promise<void> {
+    await admin.query("SELECT set_config('dz23.tenant_id', $1, false), set_config('dz23.company_id', $2, false), set_config('dz23.business_unit_ids', $3, false)",
+      [company.tenantId, company.companyId, units.join(',')]);
+  }
+
+  async function createCompany(tenantId: string, options: { timeZone?: string; profileSince?: string | null } = {}): Promise<Company> {
+    const companyId = randomUUID();
+    sequence += 1;
+    await admin.query("INSERT INTO companies (id, tenant_id, slug, name, status, timezone) VALUES ($1, $2, $3, 'Empresa SINTETICO AVISO', 'active', $4)",
+      [companyId, tenantId, `company-aviso-${companyId}`, options.timeZone ?? 'America/Sao_Paulo']);
+    const establishment = await admin.query<{ id: string }>(
+      `INSERT INTO company_establishments (tenant_id, company_id, is_head_office, name, cnpj, time_zone, created_by, uf, city_ibge, street, address_number, district, postal_code)
+       VALUES ($1, $2, true, 'Matriz SINTETICA LTDA', $3, 'America/Sao_Paulo', 'teste:aviso', 'SP', '3550308', 'Rua SINTETICA', '100', 'Centro', '01001000')
+       RETURNING id::text AS id`, [tenantId, companyId, ['12345678000195', '98765432000198', '11222333000181', '45997418000153', '11444777000161'][(sequence - 1) % 5]]);
+    const establishmentId = establishment.rows[0]!.id;
+    if (options.profileSince !== null) {
+      await admin.query(`INSERT INTO fiscal_profile_versions (tenant_id, company_id, establishment_id, regime, crt, pis_cofins_regime, ibs_cbs_regime, valid_from, reason, created_by)
+        VALUES ($1, $2, $3::uuid, 'simples_nacional', '1', 'simples', 'simples', $4, 'AVISO SINTETICO', 'teste:aviso')`, [tenantId, companyId, establishmentId, options.profileSince ?? '2026-01-01']);
+    }
+    const scope = { tenantId, companyId };
+    const customer = await database.withTenantScope(scope, (tx) => new DrizzlePartiesRepository(database).create(tx, scope, { kind: 'pf', roles: ['customer'], name: 'Cliente Aviso SINTETICO' }, OWNER));
+    const [product, service] = [randomUUID(), randomUUID()];
+    for (const [id, type] of [[product, 'produto'], [service, 'servico']] as const) {
+      await admin.query(`INSERT INTO public.catalog_items (id, tenant_id, company_id, type, name, sku, sale_price, owner_id) VALUES ($1, $2, $3, $4, 'Item Aviso SINTETICO', $5, 100, $6)`,
+        [id, tenantId, companyId, type, `AVISO-${id}`, OWNER]);
+    }
+    return { tenantId, companyId, establishmentId, customerId: customer.id, product, service };
+  }
+
+  async function sale(company: Company, input: SaleInput): Promise<string> {
+    const id = randomUUID();
+    const owner = input.owner ?? OWNER;
+    const items = input.items ?? [{ item: 'product' as const, reais: '100.00' }];
+    const total = input.total ?? items.reduce((sum, item) => sum + Number(item.reais) - Number(item.allocated ?? 0), 0).toFixed(2);
+    const gross = items.reduce((sum, item) => sum + Number(item.reais), 0).toFixed(2);
+    const discount = items.reduce((sum, item) => sum + Number(item.allocated ?? 0), 0).toFixed(2);
+    await database.withTenantScope(company, async (tx) => {
+      await tx.execute(sql`INSERT INTO public.sales_documents (id, tenant_id, company_id, kind, number, status, party_id, issue_date, items_total, discount, total, origin, owner_id, is_demo, internal_notes,
+          service_order_id, created_by, updated_by)
+        VALUES (${id}::uuid, ${company.tenantId}, ${company.companyId}, ${input.kind ?? 'venda'}, ${input.number}, ${input.status ?? 'confirmada'}, ${company.customerId}::uuid,
+          ${input.date ?? '2026-12-10'}::date, ${gross}::numeric, ${discount}::numeric, ${total}::numeric, ${input.origin ?? 'manual'}, ${owner}, ${input.demo ?? false}, ${input.notes ?? null},
+          ${input.serviceOrderId ?? null}::uuid, ${owner}, ${owner})`);
+      for (const [index, item] of items.entries()) {
+        await tx.execute(sql`INSERT INTO public.sales_document_items (tenant_id, company_id, document_id, position, item_id, description, quantity, unit_price, line_total, allocated_discount)
+          VALUES (${company.tenantId}, ${company.companyId}, ${id}::uuid, ${index + 1}, ${company[item.item]}::uuid, 'Item SINTETICO', 1, ${item.reais}::numeric, ${item.reais}::numeric, ${item.allocated ?? '0'}::numeric)`);
+      }
+      await tx.execute(sql`INSERT INTO public.sales_document_installments (tenant_id, company_id, document_id, number, due_date, amount, method)
+        VALUES (${company.tenantId}, ${company.companyId}, ${id}::uuid, 1, '2027-01-20', ${total}::numeric, 'pix')`);
+    });
+    return id;
+  }
+
+  /** Chave SINTETICA com o dígito certo, do jeito que o banco confere em nota autorizada. */
+  function proofKey(type: string): string | null {
+    if (type === 'nfse') return null;
+    if (type === 'nfse_nacional') return String(sequence).padStart(50, '3');
+    return syntheticAccessKey(type === 'nfce' ? '65' : type === 'nfcom' ? '62' : type === 'nfgas' ? '76' : '55', sequence);
+  }
+
+  async function note(company: Company, input: NoteInput): Promise<string> {
+    sequence += 1;
+    const line = { taxKind: 'icms' as const, cst: '00', baseCents: 10_000, ratePpm: 180_000, amountCents: 1_800, ruleId: 'regra-icms-sintetico', ruleVersion: 1, informative: false, withheld: false };
+    const at = `2026-12-05T12:${String(Math.floor(sequence / 60) % 60).padStart(2, '0')}:${String(sequence % 60).padStart(2, '0')}.000Z`;
+    const row = {
+      id: randomUUID(), tenantId: company.tenantId, companyId: company.companyId, establishmentId: company.establishmentId, providerId: 'open_notas_br',
+      environment: input.environment ?? 'simulacao', authority: input.environment ? 'sefaz' : 'simulador', type: input.type ?? 'nfe', purpose: input.purpose ?? 'normal',
+      origin: { kind: input.kind ?? 'venda', id: input.originId }, originOwnerId: OWNER, attempt: input.attempt ?? 1,
+      reference: `AVISO${String(sequence).padStart(12, '0')}${randomUUID().replace(/-/gu, '').slice(0, 16)}`, replacesReference: null, replacesDocumentId: null, status: 'enviando',
+      providerStatus: 'enviando', providerHttpStatus: 0, providerResponse: {}, accessKey: null, number: null, series: null, verificationCode: null, protocol: null,
+      authorizedAt: null, processedAt: null, authorityStatusCode: null, authorityEnvironment: null, factDate: '2026-12-05',
+      calculationId: (await database.withTenantScope(company, (tx) => calculations.insert(tx as DatabaseTransaction, {
+        tenantId: company.tenantId, companyId: company.companyId, establishmentId: company.establishmentId, input: { marca: 'SINTETICO', id: randomUUID() },
+        factDate: '2026-12-05', knownAt: new Date('2026-12-05T12:00:00.000Z'), engineVersion: FISCAL_ENGINE_VERSION, roundingRule: FISCAL_ROUNDING_RULE,
+        rules: [{ id: line.ruleId, version: 1 }], result: { items: [{ itemId: '1', taxes: [line] }], totals: { icms: { baseCents: 10_000, amountCents: 1_800 } } }, totalCents: 1_800, createdBy: OWNER,
+      }))).id,
+      previewHash: 'a'.repeat(64), totals: { documentCents: 10_000, withheldCents: 0, expectedNetCents: 10_000 }, recipientPartyId: null,
+      referencedDocumentId: null, standingApprovalId: null, rejection: null,
+      recheck: { pendingSince: at, nextCheckAt: at, checkCount: 0, alertAt: null, lastCheckedAt: null },
+      issueIdempotencyKeyHash: randomUUID().replace(/-/gu, '') + randomUUID().replace(/-/gu, ''), issueRequestHash: 'b'.repeat(64), rowVersion: 0,
+      createdBy: OWNER, createdAt: at, updatedAt: at, providerConnectionRef: null,
+    } as FiscalDocumentRow;
+    expect(await database.withTenantScope(company, (tx) => documents.insertReservation(tx as DatabaseTransaction, row))).toBe(true);
+    if ((input.status ?? 'autorizada') !== 'enviando') {
+      // Só o estado interessa a esta consulta: o caminho até ele é provado nos testes da emissão.
+      await admin.query('BEGIN');
+      await admin.query('ALTER TABLE public.fiscal_documents DISABLE TRIGGER USER');
+      await admin.query(`UPDATE public.fiscal_documents SET canonical_status = $2, next_check_at = NULL, access_key = $3, number = $4, series = '1', verification_code = 'SINTETICO1',
+          protocol = $6, authorized_at = $5, processed_at = $5, authority_status_code = '100' WHERE id = $1`,
+      [row.id, input.status ?? 'autorizada', proofKey(row.type), String(sequence), at, row.type === 'nfcom' || row.type === 'nfgas' ? '1352600000000001' : '135260000000001']);
+      await admin.query('ALTER TABLE public.fiscal_documents ENABLE TRIGGER USER');
+      await admin.query('COMMIT');
+    }
+    return row.id;
+  }
+
+  async function contractSale(company: Company, input: { number: number; date: string; competence: string; billingStatus?: string; owner?: string; contractOwner?: string }): Promise<{ saleId: string; cycle: string }> {
+    const saleId = await sale(company, { number: input.number, date: input.date, origin: 'contrato', items: [{ item: 'service', reais: '250.00' }], ...(input.owner ? { owner: input.owner } : {}) });
+    const contract = await admin.query<{ id: string }>(`INSERT INTO public.sales_contracts (tenant_id, company_id, number, party_id, start_date, owner_id, created_by) VALUES ($1, $2, $3, $4, '2026-01-01', $5, $5) RETURNING id::text AS id`,
+      [company.tenantId, company.companyId, input.number, company.customerId, input.contractOwner ?? input.owner ?? OWNER]);
+    const billing = await admin.query<{ id: string }>(`INSERT INTO public.sales_contract_billings (tenant_id, company_id, contract_id, competence, due_date, amount, sales_document_id, status, created_by)
+      VALUES ($1, $2, $3, $4, '2027-01-10', 250.00, $5, $6, 'teste:aviso') RETURNING id::text AS id`, [company.tenantId, company.companyId, contract.rows[0]!.id, input.competence, saleId, input.billingStatus ?? 'gerada']);
+    return { saleId, cycle: `${contract.rows[0]!.id}:${billing.rows[0]!.id}` };
+  }
+
+  async function unit(company: Company, code: string): Promise<string> {
+    const id = randomUUID();
+    await scoped(company);
+    await admin.query("INSERT INTO public.business_units (id, tenant_id, company_id, code, name, status, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, 'Unidade SINTETICO', 'ACTIVE', 'teste:aviso', now(), now())",
+      [id, company.tenantId, company.companyId, code]);
+    return id;
+  }
+
+  async function posSale(company: Company, input: { number: number; unit?: string; status?: string; owner?: string }): Promise<{ saleId: string; posId: string }> {
+    const [posId, terminal, register] = [randomUUID(), randomUUID(), randomUUID()];
+    await scoped(company, input.unit ? [input.unit] : []);
+    await admin.query("INSERT INTO public.pos_terminals (id, tenant_id, company_id, business_unit_id, name, code, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $5, 'teste:aviso', 'teste:aviso')",
+      [terminal, company.tenantId, company.companyId, input.unit ?? null, `AV${terminal.slice(0, 8).toUpperCase()}`]);
+    await admin.query("INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, business_unit_id, terminal_id, operator, status, initial_amount_cents, opened_at) VALUES ($1, $2, $3, $4, $5, 'Operadora SINTETICO', 'fechado', 0, now())",
+      [register, company.tenantId, company.companyId, input.unit ?? null, terminal]);
+    await admin.query("INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, discount_cents, subtotal_cents, total_cents, status, business_unit_id) VALUES ($1, $2, $3, $4, 0, 10000, 10000, $5, $6)",
+      [posId, company.tenantId, company.companyId, register, input.status ?? 'concluida', input.unit ?? null]);
+    return { saleId: await sale(company, { number: input.number, origin: 'pdv', notes: posMirrorMarker(posId), ...(input.owner ? { owner: input.owner } : {}) }), posId };
+  }
+
+  async function serviceOrderSale(company: Company, input: { number: number; unit?: string }): Promise<string> {
+    const id = randomUUID();
+    await scoped(company, input.unit ? [input.unit] : []);
+    await admin.query(`INSERT INTO public.service_orders (id, tenant_id, company_id, number, sequence_number, customer_party_id, business_unit_id, reported_issue, created_by)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 'Defeito SINTETICO', 'teste:aviso')`, [id, company.tenantId, company.companyId, `OS-${String(input.number).padStart(6, '0')}`, input.number, company.customerId, input.unit ?? null]);
+    return sale(company, { number: input.number, origin: 'ordem_servico', serviceOrderId: id, items: [{ item: 'service', reais: '80.00' }] });
+  }
+
+  const query = (overrides: Partial<YearEndQuery> = {}): YearEndQuery => ({ owner: null, businessUnitIds: null, situation: 'pendentes', limit: 50, offset: 0, ...overrides });
+  const list = (company: { tenantId: string; companyId: string }, overrides: Partial<YearEndQuery> = {}) => postgresYearEndPending(database).list(company, WINDOW, query(overrides));
+  const numbers = async (company: Company, situation: YearEndFilter, overrides: Partial<YearEndQuery> = {}) => (await list(company, { situation, ...overrides })).items.map((item) => Number(item.number)).sort((a, b) => a - b);
+
+  beforeAll(async () => {
+    await admin.connect();
+    database = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_CONNECTION_TIMEOUT: '5000', DATABASE_STATEMENT_TIMEOUT: '10000' })));
+    for (const tenantId of tenants) await admin.query("INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, 'Inquilino SINTETICO AVISO', 'active')", [tenantId, `tenant-aviso-${tenantId}`]);
+    main = await createCompany(tenants[0], { profileSince: '2026-03-01' });
+  }, 60_000);
+
+  afterAll(async () => {
+    // Uma transação só, com os gatilhos de volta no fim: se algo não puder ser apagado, desfaz tudo e o teste falha.
+    const byCompany = ['fiscal_document_origins', 'fiscal_document_events', 'fiscal_documents', 'fiscal_tax_calculations', 'sales_contract_billings', 'sales_contracts', 'sales_document_installments', 'sales_document_items',
+      'sales_documents', 'service_orders', 'pos_sales', 'pos_cash_registers', 'pos_terminals', 'fiscal_profile_versions', 'business_units', 'catalog_items', 'parties', 'company_establishments'];
+    const byTenant = ['audit_trail', 'companies'];
+    try {
+      const companies = await admin.query<{ id: string; tenant_id: string }>('SELECT id::text AS id, tenant_id::text AS tenant_id FROM companies WHERE tenant_id::text = ANY ($1)', [tenants]);
+      await admin.query('BEGIN');
+      for (const table of [...byCompany, ...byTenant]) await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+      for (const company of companies.rows) {
+        await admin.query("SELECT set_config('dz23.tenant_id', $1, true), set_config('dz23.company_id', $2, true), set_config('dz23.business_unit_ids', '', true)", [company.tenant_id, company.id]);
+        const units = await admin.query<{ ids: string | null }>("SELECT string_agg(id::text, ',') AS ids FROM public.business_units WHERE company_id::text = $1", [company.id]);
+        await admin.query("SELECT set_config('dz23.business_unit_ids', $1, true)", [units.rows[0]?.ids ?? '']);
+        for (const table of byCompany) await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = $1 AND company_id::text = $2`, [company.tenant_id, company.id]);
+      }
+      for (const table of byTenant) await admin.query(`DELETE FROM public.${table} WHERE tenant_id::text = ANY ($1)`, [tenants]);
+      expect((await admin.query('DELETE FROM public.tenants WHERE id::text = ANY ($1)', [tenants])).rowCount).toBe(tenants.length);
+      for (const table of [...byCompany, ...byTenant]) await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`);
+      await admin.query('COMMIT');
+    } catch (error) {
+      await admin.query('ROLLBACK');
+      throw error;
+    } finally {
+      await database?.shutdown();
+      await admin.end();
+    }
+  });
+  it('venda direta: só entra a confirmada, com data na janela e sem nota que valha; cada situação no seu lugar', async () => {
+    const free = await sale(main, { number: 1, date: '2026-12-31', total: '123.45', items: [{ item: 'product', reais: '123.45' }] });
+    await sale(main, { number: 2, date: '2027-01-01' });
+    await sale(main, { number: 3, date: '2025-12-31' });
+    await sale(main, { number: 4, status: 'cancelada' });
+    await sale(main, { number: 5, demo: true });
+    await sale(main, { number: 6, kind: 'orcamento', status: 'rascunho' });
+    await sale(main, { number: 7, date: '2026-02-10' });
+    await note(main, { originId: await sale(main, { number: 10 }) });
+    await note(main, { originId: await sale(main, { number: 11 }), status: 'rejeitada' });
+    await note(main, { originId: await sale(main, { number: 12 }), status: 'enviando' });
+    await note(main, { originId: await sale(main, { number: 13 }), environment: 'homologacao' });
+    await note(main, { originId: await sale(main, { number: 14 }), status: 'cancelada' });
+    await note(main, { originId: await sale(main, { number: 15 }), status: 'cancelamento_pendente' });
+    const again = await sale(main, { number: 16 });
+    await note(main, { originId: again, status: 'rejeitada' });
+    await note(main, { originId: again, status: 'enviando', attempt: 2 });
+    const returned = await sale(main, { number: 17 });
+    await note(main, { originId: returned });
+    await note(main, { originId: returned, purpose: 'devolucao', status: 'rejeitada' });
+
+    expect(await numbers(main, 'sem_nota')).toEqual([1, 14]);
+    expect(await numbers(main, 'rejeitada')).toEqual([11]);
+    expect(await numbers(main, 'nota_de_teste')).toEqual([13]);
+    expect(await numbers(main, 'em_processamento')).toEqual([12, 16]);
+    expect(await numbers(main, 'sem_configuracao')).toEqual([7]);
+    const page = await list(main);
+    expect(page.issuesNotes).toBe(true);
+    expect(page.summary.sem_nota).toEqual({ count: 2, cents: 22_345 });
+    expect(page.items[0]).toEqual({
+      saleId: free, number: '1', origin: 'manual', factDate: '2026-12-31', totalCents: 12_345, missingCents: 12_345, partyName: 'Cliente Aviso SINTETICO', situation: 'sem_nota', missing: ['produto'],
+    });
+  });
+
+  it('venda de produto e serviço: falta só o grupo sem nota, com o valor dele e o desconto rateado', async () => {
+    const mixed = await createCompany(tenants[0]);
+    const id = await sale(mixed, { number: 1, items: [{ item: 'product', reais: '100.00', allocated: '10.00' }, { item: 'service', reais: '50.05', allocated: '5.01' }] });
+    expect((await list(mixed)).items).toEqual([expect.objectContaining({ situation: 'sem_nota', missing: ['produto', 'servico'], totalCents: 13_504, missingCents: 13_504 })]);
+    await note(mixed, { originId: id, type: 'nfe' });
+    expect((await list(mixed)).items).toEqual([expect.objectContaining({ situation: 'sem_nota', missing: ['servico'], totalCents: 13_504, missingCents: 4_504 })]);
+    await note(mixed, { originId: id, type: 'nfse_nacional', status: 'enviando' });
+    expect((await list(mixed, { situation: 'em_processamento' })).items).toEqual([expect.objectContaining({ missing: ['servico'], missingCents: 4_504 })]);
+    expect((await list(mixed)).items).toEqual([]);
+  });
+
+  it('contrato cobrado: vale a competência (a data que a emissão usa), a nota do ciclo cobre a venda e a cobrança cancelada não entra', async () => {
+    const company = await createCompany(tenants[0]);
+    await contractSale(company, { number: 1, date: '2027-01-05', competence: '2026-12' });
+    await contractSale(company, { number: 2, date: '2026-12-28', competence: '2027-01' });
+    await contractSale(company, { number: 3, date: '2026-12-10', competence: '2026-11', billingStatus: 'cancelada' });
+    const issued = await contractSale(company, { number: 4, date: '2026-12-10', competence: '2026-10' });
+    await note(company, { kind: 'contrato_ciclo', originId: issued.cycle, type: 'nfse' });
+    const page = await list(company);
+    expect(page.items).toEqual([expect.objectContaining({ number: '1', origin: 'contrato', factDate: '2026-12-01', missingCents: 25_000, missing: ['servico'] })]);
+    // O aviso geral de venda sem nota usava só a origem "venda": a nota do ciclo também tira a venda dele.
+    expect((await postgresSalesWithoutDocument(database).list(company, { limit: 50 })).items.map((item) => item.number).sort()).toEqual(['1', '2', '3']);
+  });
+
+  it('caixa e ordem de serviço cobrados: nota do caixa cobre o espelho, venda cancelada no caixa não entra e a unidade é respeitada', async () => {
+    const company = await createCompany(tenants[0]);
+    const [u1, u2] = [await unit(company, 'U1'), await unit(company, 'U2')];
+    const issued = await posSale(company, { number: 1 });
+    await note(company, { kind: 'pdv', originId: issued.posId, type: 'nfce' });
+    await posSale(company, { number: 2 });
+    await posSale(company, { number: 3, status: 'cancelada' });
+    await posSale(company, { number: 4, unit: u1 });
+    await serviceOrderSale(company, { number: 5 });
+    await serviceOrderSale(company, { number: 6, unit: u2 });
+    expect(await numbers(company, 'pendentes')).toEqual([2, 4, 5, 6]);
+    expect(await numbers(company, 'pendentes', { businessUnitIds: [] })).toEqual([2, 5]);
+    expect(await numbers(company, 'pendentes', { businessUnitIds: [u1] })).toEqual([2, 4, 5]);
+    expect(await numbers(company, 'pendentes', { businessUnitIds: [u2] })).toEqual([2, 5, 6]);
+    expect((await list(company, { businessUnitIds: [] })).summary.sem_nota).toEqual({ count: 2, cents: 18_000 });
+    expect((await postgresSalesWithoutDocument(database).list(company, { limit: 50 })).items.map((item) => item.number)).not.toContain('1');
+  });
+
+  it('nota ligada só pelo vínculo (fiscal_document_origins) também cobre a venda', async () => {
+    const company = await createCompany(tenants[0]);
+    const linked = await sale(company, { number: 1 });
+    const other = randomUUID();
+    const documentId = await note(company, { originId: other });
+    expect(await numbers(company, 'pendentes')).toEqual([1]);
+    await admin.query('BEGIN');
+    await admin.query('ALTER TABLE public.fiscal_document_origins DISABLE TRIGGER USER');
+    await admin.query(`INSERT INTO public.fiscal_document_origins (tenant_id, company_id, fiscal_document_id, origin_kind, origin_id, sales_document_id, total_cents, created_by)
+      VALUES ($1, $2, $3, 'venda', $4, $5, 10000, 'teste:aviso')`, [company.tenantId, company.companyId, documentId, other, linked]);
+    await admin.query('ALTER TABLE public.fiscal_document_origins ENABLE TRIGGER USER');
+    await admin.query('COMMIT');
+    expect(await numbers(company, 'pendentes')).toEqual([]);
+    expect((await postgresSalesWithoutDocument(database).list(company, { limit: 50 })).count).toBe(0);
+  });
+
+  it('empresa sem configuração fiscal não emite nota: nada é contado', async () => {
+    const company = await createCompany(tenants[0], { profileSince: null });
+    await sale(company, { number: 1 });
+    expect(await list(company)).toMatchObject({ issuesNotes: false, items: [], summary: { sem_nota: { count: 0, cents: 0 }, sem_configuracao: { count: 0, cents: 0 } } });
+  });
+
+  it('perfil fiscal que começa na virada ou depois: as vendas de antes aparecem como "antes da configuração fiscal", sem alarme', async () => {
+    for (const since of [WINDOW.startsOn, '2027-03-01']) {
+      const company = await createCompany(tenants[0], { profileSince: since });
+      await sale(company, { number: 1 });
+      expect(await list(company, { situation: 'sem_configuracao' }), since).toMatchObject({
+        issuesNotes: true, summary: { sem_nota: { count: 0, cents: 0 }, sem_configuracao: { count: 1, cents: 10_000 } }, items: [{ number: '1', situation: 'sem_configuracao' }],
+      });
+      expect(await numbers(company, 'pendentes'), since).toEqual([]);
+    }
+  });
+
+  it('venda do caixa cancelada ou apagada sai dos dois avisos, com nota ou sem nota: a regra é uma só', async () => {
+    const company = await createCompany(tenants[0]);
+    await posSale(company, { number: 1 });
+    await posSale(company, { number: 2, status: 'cancelada' });
+    const erased = await posSale(company, { number: 3 });
+    const noted = await posSale(company, { number: 4, status: 'cancelada' });
+    await note(company, { kind: 'pdv', originId: noted.posId, type: 'nfce' });
+    await scoped(company);
+    expect((await admin.query('UPDATE public.pos_sales SET deleted_at = now() WHERE id = $1', [erased.posId])).rowCount).toBe(1);
+    expect(await numbers(company, 'pendentes')).toEqual([1]);
+    const general = await postgresSalesWithoutDocument(database).list(company, { limit: 50 });
+    expect({ count: general.count, numbers: general.items.map((item) => item.number) }).toEqual({ count: 1, numbers: ['1'] });
+  });
+
+  it('isolamento: cada empresa e cada inquilino veem só as próprias vendas, também com o escopo cruzado', async () => {
+    const sister = await createCompany(tenants[0]);
+    const stranger = await createCompany(tenants[1]);
+    await sale(sister, { number: 501 });
+    await sale(stranger, { number: 601 });
+    expect(await numbers(sister, 'pendentes')).toEqual([501]);
+    expect(await numbers(stranger, 'pendentes')).toEqual([601]);
+    expect((await numbers(main, 'pendentes')).filter((number) => number >= 500)).toEqual([]);
+    expect(await list({ tenantId: tenants[1], companyId: sister.companyId })).toMatchObject({ issuesNotes: false, items: [] });
+  });
+
+  it('"só os seus": a venda do outro não aparece nem no total; no contrato, nem quando o contrato é de outra pessoa', async () => {
+    const company = await createCompany(tenants[0]);
+    await sale(company, { number: 1, owner: SELLER });
+    await sale(company, { number: 2 });
+    await contractSale(company, { number: 3, date: '2026-12-10', competence: '2026-12', owner: SELLER });
+    await contractSale(company, { number: 4, date: '2026-12-10', competence: '2026-12', owner: SELLER, contractOwner: OWNER });
+    expect(await numbers(company, 'pendentes', { owner: SELLER, businessUnitIds: [] })).toEqual([1, 3]);
+    expect((await list(company, { owner: SELLER, businessUnitIds: [] })).summary.sem_nota).toEqual({ count: 2, cents: 35_000 });
+    expect(await numbers(company, 'pendentes')).toEqual([1, 2, 3, 4]);
+  });
+
+  it('páginas sem repetir nem pular, com o total de todas; a leitura não muda venda nem nota', async () => {
+    const company = await createCompany(tenants[0]);
+    for (let number = 1; number <= 5; number += 1) await sale(company, { number, date: `2026-12-0${number}` });
+    const before = await admin.query('SELECT md5(string_agg(d::text, $2 ORDER BY d.id)) AS hash FROM public.sales_documents AS d WHERE d.company_id = $1', [company.companyId, '|']);
+    const pages = [await list(company, { limit: 2 }), await list(company, { limit: 2, offset: 2 }), await list(company, { limit: 2, offset: 4 }), await list(company, { limit: 2, offset: 6 })];
+    expect(pages.map((page) => page.items.map((item) => item.number))).toEqual([['5', '4'], ['3', '2'], ['1'], []]);
+    expect(pages.map((page) => page.summary.sem_nota.count)).toEqual([5, 5, 5, 5]);
+    const after = await admin.query('SELECT md5(string_agg(d::text, $2 ORDER BY d.id)) AS hash FROM public.sales_documents AS d WHERE d.company_id = $1', [company.companyId, '|']);
+    expect(after.rows).toEqual(before.rows);
+  });
+
+  it('a virada usa o fuso gravado na empresa: a de Manaus ainda está em 31/12 quando a de São Paulo já travou', async () => {
+    const [saoPaulo, manaus] = [await createCompany(tenants[0]), await createCompany(tenants[0], { timeZone: 'America/Manaus' })];
+    for (const company of [saoPaulo, manaus]) await sale(company, { number: 1, date: '2026-12-31' });
+    const read = (company: Company, instant: string) => readYearEndPending({ source: postgresYearEndPending(database), gates: productionReleaseGates, clock: { now: () => new Date(instant) } }, company, query());
+    expect(await read(saoPaulo, '2027-01-01T03:30:00.000Z')).toMatchObject({ today: '2027-01-01', phase: 'travada', notify: true, pending: { count: 1, cents: 10_000 } });
+    expect(await read(manaus, '2027-01-01T03:30:00.000Z')).toMatchObject({ today: '2026-12-31', phase: 'antes_da_virada', notify: true, pending: { count: 1, cents: 10_000 } });
+    expect(await read(manaus, '2027-01-01T04:00:00.000Z')).toMatchObject({ today: '2027-01-01', phase: 'travada' });
+  });
+});

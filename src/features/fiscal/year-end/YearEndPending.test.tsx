@@ -1,0 +1,189 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { api } from "@/lib/api";
+import { FiscalPage } from "@/pages/FiscalPage";
+import type { FakeAccessOptions } from "@/test/access";
+import { expectNoAxeViolations } from "@/test/axe";
+import { apiMock, routeApi, setViewport } from "@/test/parties";
+
+import { apiError, fiscalRoutes, makeYearEnd, makeYearEndSale, newFake, renderFiscal, type FakeFiscal } from "../test-utils";
+
+vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() } }));
+vi.mock("@/hooks/usePageTitle", () => ({ usePageTitle: vi.fn() }));
+const accessState = vi.hoisted(() => ({ options: {} as FakeAccessOptions }));
+vi.mock("@/features/access/useAccess", async () => {
+  const { fakeAccess } = await import("@/test/access");
+  return { useAccess: () => fakeAccess(accessState.options) };
+});
+
+/** R27-AVISO (R-27-33): a faixa em Notas fiscais e a lista das vendas de antes da virada ainda sem nota. Dados SINTETICOS. */
+const mocked = apiMock(api);
+const PATH = "/api/fiscal/v2/alerts/year-end-pending";
+const OPEN = "/dashboard/fiscal?pendencia=vendas-sem-nota";
+const SALES = [
+  makeYearEndSale(41, { missingCents: 123_456, totalCents: 200_000, missing: ["servico"] }),
+  makeYearEndSale(42, { situation: "rejeitada", partyName: null, origin: "pdv" }),
+  makeYearEndSale(43, { situation: "em_processamento" }),
+  makeYearEndSale(44, { situation: "sem_configuracao", factDate: "2026-02-03" }),
+];
+let server: FakeFiscal;
+
+function serve(partial: Partial<FakeFiscal> = {}) {
+  server = newFake({ yearEnd: makeYearEnd({ sales: SALES }), ...partial });
+  routeApi(mocked, fiscalRoutes(server));
+}
+const strip = () => screen.findByRole("region", { name: "Vendas sem nota antes da virada" });
+const calls = () => server.calls.filter((call) => call.path === PATH);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  accessState.options = {};
+  setViewport(1280);
+});
+
+describe("faixa das vendas sem nota", () => {
+  it("antes da virada: quantidade, valor, prazo e o que está em processamento à parte", async () => {
+    serve();
+    renderFiscal(<FiscalPage />, "/dashboard/fiscal");
+    const region = await strip();
+    expect(region).toHaveTextContent("2 vendas de 2026 ainda sem nota");
+    expect(region.textContent).toMatch(/R\$\s1\.334,56/u);
+    expect(region).toHaveTextContent("Emita até 31/12/2026");
+    expect(region).toHaveTextContent("Outra venda está com a nota em processamento");
+    expect(within(region).getByRole("button", { name: "Ver as vendas sem nota" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("depois da virada: diz que está travada e manda falar com o contador, sem prometer solução", async () => {
+    serve({ yearEnd: makeYearEnd({ sales: SALES, phase: "travada", today: "2027-01-01" }) });
+    renderFiscal(<FiscalPage />, "/dashboard/fiscal");
+    const region = await strip();
+    expect(region).toHaveTextContent("2 vendas de 2026 ficaram sem nota");
+    expect(region).toHaveTextContent("está travada");
+    expect(region).toHaveTextContent("contador");
+    expect(region).not.toHaveTextContent(/Emita|em breve|vamos resolver/u);
+  });
+
+  it("sem pendência a faixa não aparece; quem não vê notas emitidas não gera o pedido", async () => {
+    serve({ yearEnd: null });
+    const first = renderFiscal(<FiscalPage />, "/dashboard/fiscal");
+    await waitFor(() => expect(calls().length).toBeGreaterThan(0));
+    await screen.findByRole("tab", { name: "Todas" });
+    expect(screen.queryByRole("region", { name: "Vendas sem nota antes da virada" })).toBeNull();
+    first.unmount();
+    accessState.options = { deny: ["fiscal"] };
+    serve();
+    renderFiscal(<FiscalPage />, OPEN);
+    await screen.findByRole("tab", { name: "Recebidas" });
+    expect(calls()).toHaveLength(0);
+  });
+
+  it("falha ao conferir: diz que não conseguiu e deixa tentar de novo", async () => {
+    const user = userEvent.setup();
+    serve();
+    server.overrides.set(`GET ${PATH}`, () => { throw apiError(500, "INTERNAL", "x"); });
+    renderFiscal(<FiscalPage />, "/dashboard/fiscal");
+    expect(await screen.findByText("Não foi possível conferir as vendas sem nota.")).toBeInTheDocument();
+    server.overrides.clear();
+    await user.click(screen.getByRole("button", { name: "Conferir de novo" }));
+    expect(await strip()).toHaveTextContent("2 vendas de 2026 ainda sem nota");
+  });
+});
+
+describe("lista das vendas sem nota", () => {
+  it("abre e fecha pelo teclado; a lista mostra venda, data, cliente, o que falta, a situação e o valor", async () => {
+    const user = userEvent.setup();
+    serve();
+    renderFiscal(<FiscalPage />, "/dashboard/fiscal");
+    const open = within(await strip()).getByRole("button", { name: "Ver as vendas sem nota" });
+    open.focus();
+    await user.keyboard("{Enter}");
+    const table = await screen.findByRole("table", { name: "Vendas sem nota" });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(/41.*10\/12\/2026.*Maria SINTETICA.*Serviços.*Sem nota/u);
+    expect(rows[0]!.textContent).toMatch(/R\$\s1\.234,56/u);
+    expect(rows[1]).toHaveTextContent(/Caixa.*Cliente sem nome.*Nota rejeitada/u);
+    expect(within(rows[0]!).getByRole("link", { name: "Abrir a venda 41" })).toHaveAttribute("href", "/dashboard/vendas?documento=55555555-0000-4000-8000-000000000041");
+    expect(screen.queryByRole("tab", { name: "Todas" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Voltar para as notas" }));
+    expect(await screen.findByRole("tab", { name: "Todas" })).toBeInTheDocument();
+  });
+
+  it("o link do sino abre direto na lista; o filtro de situação pede ao servidor", async () => {
+    const user = userEvent.setup();
+    serve();
+    renderFiscal(<FiscalPage />, OPEN);
+    await screen.findByRole("table", { name: "Vendas sem nota" });
+    await user.selectOptions(screen.getByLabelText("Situação"), "em_processamento");
+    await waitFor(() => expect(calls().at(-1)!.query).toMatchObject({ situation: "em_processamento", limit: 50, offset: 0 }));
+    expect(await screen.findByText("43")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Situação"), "nota_de_teste");
+    expect(await screen.findByRole("heading", { name: "Nenhuma venda nesta situação" })).toBeInTheDocument();
+  });
+
+  it("depois da virada a lista não manda emitir: diz que está travada e para falar com o contador", async () => {
+    serve({ yearEnd: makeYearEnd({ sales: SALES, phase: "travada", today: "2027-01-02" }) });
+    renderFiscal(<FiscalPage />, OPEN);
+    const table = await screen.findByRole("table", { name: "Vendas sem nota" });
+    expect(within(table).getAllByText("Emissão travada por enquanto. Fale com o contador.")).toHaveLength(2);
+    expect(table).not.toHaveTextContent(/emita|reenvie/iu);
+  });
+
+  it("sem nada pendente, o link antigo do sino mostra o vazio e o caminho de volta", async () => {
+    serve({ yearEnd: null });
+    renderFiscal(<FiscalPage />, OPEN);
+    expect(await screen.findByRole("heading", { name: "Nenhuma venda sem nota" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Voltar para as notas" })).toBeInTheDocument();
+  });
+
+  it("carregando, sem permissão e erro com nova tentativa", async () => {
+    const user = userEvent.setup();
+    serve();
+    let release: (value: unknown) => void = () => undefined;
+    server.overrides.set(`GET ${PATH}`, () => new Promise((resolve) => { release = resolve; }));
+    const first = renderFiscal(<FiscalPage />, OPEN);
+    expect(await screen.findByText("Carregando as vendas sem nota…")).toBeInTheDocument();
+    release({ success: true, data: makeYearEnd({ sales: [] }) });
+    first.unmount();
+    server.overrides.set(`GET ${PATH}`, () => { throw apiError(403, "ACCESS_ACTION_DENIED", "x"); });
+    const second = renderFiscal(<FiscalPage />, OPEN);
+    expect(await screen.findByText(/O seu perfil de acesso não inclui/u)).toBeInTheDocument();
+    second.unmount();
+    server.overrides.set(`GET ${PATH}`, () => { throw apiError(500, "INTERNAL", "x"); });
+    renderFiscal(<FiscalPage />, OPEN);
+    expect(await screen.findByRole("heading", { name: "Não foi possível carregar as vendas sem nota" })).toBeInTheDocument();
+    server.overrides.clear();
+    await user.click(screen.getByRole("button", { name: "Tentar de novo" }));
+    expect(await screen.findByRole("table", { name: "Vendas sem nota" })).toBeInTheDocument();
+  });
+
+  it("mais de uma página: Próxima pede o deslocamento seguinte", async () => {
+    const user = userEvent.setup();
+    serve({ yearEnd: makeYearEnd({ sales: Array.from({ length: 51 }, (_, index) => makeYearEndSale(index + 1)) }) });
+    renderFiscal(<FiscalPage />, OPEN);
+    expect(await screen.findByText("Página 1 de 2")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Próxima" }));
+    expect(await screen.findByText("Página 2 de 2")).toBeInTheDocument();
+    expect(calls().at(-1)!.query).toMatchObject({ offset: 50 });
+  });
+
+  it("quem não vê vendas lê a lista sem link para a venda", async () => {
+    accessState.options = { deny: ["sales"] };
+    serve();
+    renderFiscal(<FiscalPage />, OPEN);
+    await screen.findByRole("table", { name: "Vendas sem nota" });
+    expect(screen.queryByRole("link", { name: "Abrir a venda 41" })).toBeNull();
+  });
+
+  it("390 px: cartões no lugar da tabela, sem problema de acessibilidade", async () => {
+    setViewport(390);
+    serve();
+    const { container } = renderFiscal(<FiscalPage />, OPEN);
+    const cards = await screen.findByRole("list", { name: "Vendas sem nota" });
+    expect(within(cards).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.queryByRole("table")).toBeNull();
+    await expectNoAxeViolations(container);
+  });
+});

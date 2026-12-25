@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "@/lib/api";
-import { countersOf, fiscalRoutes, makeDoc, newFake, renderFiscal, ESTAB_MATRIZ, ESTAB_FILIAL, type FakeFiscal } from "@/features/fiscal/test-utils";
+import { countersOf, fiscalRoutes, makeDoc, makeYearEnd, makeYearEndSale, newFake, renderFiscal, ESTAB_MATRIZ, ESTAB_FILIAL, type FakeFiscal } from "@/features/fiscal/test-utils";
 import { expectNoAxeViolations } from "@/test/axe";
 import type { FakeAccessOptions } from "@/test/access";
 import { apiError, apiMock, routeApi, setViewport } from "@/test/parties";
@@ -244,6 +244,27 @@ describe("sino — avisos fiscais (F4-I7)", () => {
     expect(within(menu).queryByText(/sem nota/u)).toBeNull();
     expect(fake.calls.filter((call) => call.path === "/api/fiscal/v2/alerts/sales-without-document")).toHaveLength(0);
   });
+  it("R27-AVISO: vendas de antes da virada sem nota viram um aviso só, com o link da lista filtrada, e o aviso geral não é nem pedido", async () => {
+    const user = userEvent.setup();
+    serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(1), makeYearEndSale(2)] }), salesWithoutDocument: { count: 9, items: [] } });
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Notificações, 1 aviso" }));
+    const item = within(await screen.findByRole("menu")).getByRole("menuitem", { name: /2 vendas de 2026 ainda sem nota/u });
+    expect(item).toHaveAttribute("href", "/dashboard/fiscal?pendencia=vendas-sem-nota");
+    expect(fake.calls.filter((call) => call.path === "/api/fiscal/v2/alerts/year-end-pending").map((call) => call.query)).toEqual([{ situation: "pendentes", limit: 1, offset: 0 }]);
+    expect(fake.calls.filter((call) => call.path === "/api/fiscal/v2/alerts/sales-without-document")).toHaveLength(0);
+  });
+
+  it("R27-AVISO: depois da virada o aviso geral conta só as vendas a partir dela", async () => {
+    const user = userEvent.setup();
+    serve({ yearEnd: makeYearEnd({ sales: [makeYearEndSale(1)], phase: "travada", today: "2027-01-05" }), salesWithoutDocument: { count: 3, items: [] } });
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Notificações, 2 avisos" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: /1 venda de 2026 ficou sem nota.*travada/u })).toBeInTheDocument();
+    expect(fake.calls.find((call) => call.path === "/api/fiscal/v2/alerts/sales-without-document")?.query).toEqual({ limit: 5, from: "2027-01-01" });
+  });
+
   it("perfil restrito às próprias notas (restricted): não gera aviso e não é falha", async () => {
     const user = userEvent.setup();
     serve({ autoIssuePendings: { items: [], restricted: true } });

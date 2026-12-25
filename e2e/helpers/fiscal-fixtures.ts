@@ -97,6 +97,13 @@ export function fiscalFixtureFor(pathname: string, branch: BusinessBranch): unkn
   if (pathname === "/api/fiscal/v2/received/alerts") return { count: 0, alerts: [] };
   if (pathname === "/api/fiscal/v2/auto-issue/pendings") return { items: [], restricted: false, count: 0 };
   if (pathname === "/api/fiscal/v2/alerts/sales-without-document") return { count: 0, items: [] };
+  if (pathname === "/api/fiscal/v2/alerts/year-end-pending") {
+    const none = { count: 0, cents: 0 };
+    return {
+      from: "2026-01-01", startsOn: "2027-01-01", deadline: "2026-12-31", showFrom: "2026-12-01", today: "2026-12-20", phase: "antes_da_virada", issuesNotes: true, notify: false, pending: none,
+      summary: { sem_nota: none, rejeitada: none, nota_de_teste: none, em_processamento: none, sem_configuracao: none }, situation: "pendentes", total: 0, limit: 1, offset: 0, items: [],
+    };
+  }
   if (pathname === "/api/fiscal/v2/fleet/vehicles") return { items: [], total: 0 };
   return undefined;
 }

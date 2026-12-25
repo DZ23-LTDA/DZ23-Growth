@@ -5,13 +5,16 @@ import { decideAccess } from '../access-control/access-policy.js';
 import { requireAccess, requireCompanyWideAccess } from '../access-control/require-access.js';
 import { successResponse } from '../core/responses.js';
 import { SALES_WITHOUT_DOCUMENT_MAX_LIMIT, postgresSalesWithoutDocument } from '../fiscal/alerts/sales-without-document.js';
+import { YEAR_END_FILTERS, YEAR_END_LIMIT, YEAR_END_SITUATIONS, postgresYearEndPending, readYearEndPending } from '../fiscal/alerts/year-end-pending.js';
 import { FiscalManifestationService, MANIFEST_BELL_ALERTS_LIMIT, notConnectedManifestSender, postgresFiscalManifestationBackend } from '../fiscal/received/index.js';
+import { productionReleaseGates } from '../fiscal/release-gates/index.js';
 import { requireAuthentication, requirePermission } from '../security/index.js';
 import { resolveWorkspaceRecordScope } from '../workspace-records/workspace-records.validation.js';
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AccessAction, AccessResource } from '../access-control/access.types.js';
 import type { SalesWithoutDocumentSource } from '../fiscal/alerts/sales-without-document.js';
+import type { YearEndPendingSource } from '../fiscal/alerts/year-end-pending.js';
 import type { FiscalScope } from '../fiscal/issuance/index.js';
 import type { FiscalManifestationBackend } from '../fiscal/received/index.js';
 
@@ -21,6 +24,9 @@ import type { FiscalManifestationBackend } from '../fiscal/received/index.js';
  *   GET /api/fiscal/v2/alerts/sales-without-document   fiscal: ver            vendas confirmadas sem nota viva: { count, items }
  *                                                                              (primeiras `limit`, padrão 5, até 50; `from` = desde a
  *                                                                              data de emissão da venda). "Só os seus" pelo dono da venda.
+ *   GET /api/fiscal/v2/alerts/year-end-pending         fiscal: ver            R27-AVISO (R-27-33): vendas de antes da virada da Reforma ainda sem
+ *                                                                              nota: fase, prazo, resumo por situação e a página da lista. "Só os
+ *                                                                              seus" pelo dono; unidade como na F5 (só o dono da empresa vê todas).
  *   GET /api/fiscal/v2/received/alerts                 notas recebidas: ver   alertas de manifestação gravados pela rotina
  *                                                                              `prazos-manifestacao` (7, 3 e 1 dia do prazo, uma vez cada):
  *                                                                              { count, alerts } — só os acionáveis (FIX-O8 item 2: nota
@@ -38,6 +44,8 @@ import type { FiscalManifestationBackend } from '../fiscal/received/index.js';
 export type FiscalBellPluginDependencies = {
   /** Padrão: Postgres (`app.database`). */
   sales?: SalesWithoutDocumentSource;
+  /** Padrão: Postgres (`app.database`). */
+  yearEnd?: YearEndPendingSource;
   /** Padrão: Postgres (`app.database`), o mesmo backend da manifestação (F4-F2). */
   manifestationBackend?: FiscalManifestationBackend<unknown>;
   clock?: { now(): Date };
@@ -47,6 +55,11 @@ const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u, 'Use a data no formato AAA
 const salesQuery = z.object({
   limit: z.coerce.number().int().min(1).max(SALES_WITHOUT_DOCUMENT_MAX_LIMIT).optional(),
   from: DATE.optional(),
+}).strict();
+const yearEndQuery = z.object({
+  situation: z.enum(YEAR_END_FILTERS).optional(),
+  limit: z.coerce.number().int().min(1).max(YEAR_END_LIMIT.max).optional(),
+  offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
 }).strict();
 const alertsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(MANIFEST_BELL_ALERTS_LIMIT.max).optional(),
@@ -78,6 +91,35 @@ const E403 = errorEnvelope(403, ['ACCESS_ACTION_DENIED', 'ACCESS_OWN_ONLY', 'AUT
 const security = [{ bearerAuth: [] }];
 const tags = ['Fiscal'];
 
+const CENTS = { type: 'integer', description: 'Centavos inteiros' } as const;
+const DAY = { type: 'string', format: 'date' } as const;
+const yearEndSum = { type: 'object', required: ['count', 'cents'], properties: { count: { type: 'integer', minimum: 0 }, cents: CENTS } } as const;
+const yearEndItem = {
+  type: 'object', required: ['saleId', 'number', 'origin', 'factDate', 'totalCents', 'missingCents', 'partyName', 'situation', 'missing'],
+  properties: {
+    saleId: { type: 'string', format: 'uuid' }, number: { type: 'string' },
+    origin: { type: 'string', description: 'Origem gravada na venda (manual, pdv, contrato, ordem_servico...)' },
+    factDate: { ...DAY, description: 'Data da venda; no contrato, o 1º dia da competência' }, totalCents: CENTS,
+    missingCents: { type: 'integer', description: 'A parte da venda sem nota, em centavos inteiros' },
+    partyName: { type: 'string', nullable: true, description: 'null quando o cliente foi anonimizado' },
+    situation: { type: 'string', enum: [...YEAR_END_SITUATIONS] }, missing: { type: 'array', items: { type: 'string', enum: ['produto', 'servico'] } },
+  },
+} as const;
+const yearEndData = {
+  type: 'object',
+  required: ['from', 'startsOn', 'deadline', 'showFrom', 'today', 'phase', 'issuesNotes', 'notify', 'pending', 'summary', 'situation', 'total', 'limit', 'offset', 'items'],
+  properties: {
+    from: DAY, startsOn: { ...DAY, description: 'O dia da virada' }, deadline: { ...DAY, description: 'Último dia para emitir' },
+    showFrom: { ...DAY, description: 'Primeiro dia do aviso no sino' }, today: { ...DAY, description: 'Hoje no fuso da empresa' },
+    phase: { type: 'string', enum: ['antes_da_virada', 'travada', 'liberada'] },
+    issuesNotes: { type: 'boolean', description: 'A empresa tem perfil fiscal' }, notify: { type: 'boolean', description: 'O sino e a faixa devem avisar agora' },
+    pending: yearEndSum,
+    summary: { type: 'object', required: [...YEAR_END_SITUATIONS], properties: Object.fromEntries(YEAR_END_SITUATIONS.map((situation) => [situation, yearEndSum])) },
+    situation: { type: 'string', enum: [...YEAR_END_FILTERS] }, total: { type: 'integer', minimum: 0, description: 'Vendas da situação pedida' },
+    limit: { type: 'integer' }, offset: { type: 'integer' }, items: { type: 'array', items: yearEndItem },
+  },
+} as const;
+
 const schemas = {
   salesWithoutDocument: {
     tags, security, summary: 'Vendas confirmadas sem nota fiscal viva (aviso do sino)',
@@ -85,6 +127,23 @@ const schemas = {
       + 'items [{ saleId, number, issueDate, totalCents, partyName (null se anonimizado), ownerId }] }. Nota viva = de origem venda em rascunho, envio, '
       + 'processamento, autorizada, cancelamento pendente, situação incerta ou contingência. Exige notas fiscais: ver ("só os seus" pelo dono da venda).',
     response: { 200: ok('{ count, items }'), 400: E400, 401: E401, 403: E403 },
+  },
+  yearEndPending: {
+    tags, security, summary: 'Vendas de antes da virada da Reforma ainda sem nota (sino e lista de notas)',
+    description: 'Vendas confirmadas (inclusive do caixa, de ordem de serviço cobrada e de contrato cobrado) com data de antes da virada e sem nota autorizada que valha. '
+      + `Filtros: situation (${YEAR_END_FILTERS.join(', ')}; padrão pendentes = sem_nota, rejeitada e nota_de_teste), limit (1 a ${YEAR_END_LIMIT.max}, padrão ${YEAR_END_LIMIT.default}) e offset. `
+      + 'Devolve { phase (antes_da_virada, travada ou liberada), today (no fuso da empresa), from, startsOn, deadline, showFrom, issuesNotes, notify, pending { count, cents }, '
+      + 'summary por situação, situation, total, limit, offset, items [{ saleId, number, origin, factDate, totalCents, missingCents, partyName, situation, missing }] }. '
+      + 'Valores em centavos inteiros. Exige notas fiscais: ver ("só os seus" pelo dono da venda; unidade: só as da pessoa).',
+    querystring: {
+      type: 'object',
+      properties: {
+        situation: { type: 'string', enum: [...YEAR_END_FILTERS], default: 'pendentes' },
+        limit: { type: 'integer', minimum: 1, maximum: YEAR_END_LIMIT.max, default: YEAR_END_LIMIT.default },
+        offset: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 },
+      },
+    },
+    response: { 200: { ...ok('{ phase, today, deadline, notify, pending, summary, total, items }'), required: ['success', 'data'], properties: { success: { type: 'boolean', enum: [true] }, data: yearEndData } }, 400: E400, 401: E401, 403: E403 },
   },
   receivedAlerts: {
     tags, security, summary: 'Alertas de manifestação das notas recebidas (aviso do sino)',
@@ -134,10 +193,12 @@ async function ownOnly(request: FastifyRequest): Promise<boolean> {
 
 export async function registerFiscalBellRoutes(app: FastifyInstance, dependencies: FiscalBellPluginDependencies = {}): Promise<void> {
   const sales = dependencies.sales ?? postgresSalesWithoutDocument(app.database);
+  const clock = dependencies.clock ?? { now: () => new Date() };
+  const yearEnd = { source: dependencies.yearEnd ?? postgresYearEndPending(app.database), gates: productionReleaseGates, clock };
   const manifestation = new FiscalManifestationService({
     backend: dependencies.manifestationBackend ?? (postgresFiscalManifestationBackend(app.database) as FiscalManifestationBackend<unknown>),
     sender: notConnectedManifestSender,
-    clock: dependencies.clock ?? { now: () => new Date() },
+    clock,
     logger: { error: (payload, message) => app.log.error(payload, message), warn: (payload, message) => app.log.warn(payload, message) },
   });
 
@@ -147,6 +208,17 @@ export async function registerFiscalBellRoutes(app: FastifyInstance, dependencie
     const owner = (await ownOnly(request)) ? session.actorId : undefined;
     return successResponse(await sales.list(session.scope, {
       limit: query.limit ?? 5, ...(query.from ? { from: query.from } : {}), ...(owner === undefined ? {} : { owner }),
+    }), request.id);
+  });
+
+  app.get('/api/fiscal/v2/alerts/year-end-pending', { schema: schemas.yearEndPending, preValidation: viewFirst('fiscal') }, async (request) => {
+    const session = sessionOf(request);
+    const query = yearEndQuery.parse(request.query ?? {});
+    const access = await request.server.access.forRequest(request);
+    return successResponse(await readYearEndPending(yearEnd, session.scope, {
+      owner: (await ownOnly(request)) ? session.actorId : null,
+      businessUnitIds: access.isOwner ? null : request.membershipContext?.allowedBusinessUnitIds ?? [],
+      situation: query.situation ?? 'pendentes', limit: query.limit ?? YEAR_END_LIMIT.default, offset: query.offset ?? 0,
     }), request.id);
   });
 

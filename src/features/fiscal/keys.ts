@@ -1,5 +1,6 @@
 import type { FiscalListParams } from "./api";
 import type { AutoIssuePendingsQuery } from "./settings/api";
+import type { YearEndParams } from "./year-end/api";
 
 /**
  * Chaves do React Query da área fiscal, sempre com a empresa na 2ª posição (trocar de empresa nunca mostra o cache da
@@ -13,7 +14,9 @@ export const fiscalKeys = {
   // F4-I7: só os contadores das notas recebidas (a manifestar e a vencer), para o Início e o sino.
   receivedCounters: (companyId: string) => ["fiscal", companyId, "received-counters"] as const,
   // F4-PEND-SRV: vendas confirmadas sem nota (aviso do sino).
-  salesWithoutDocument: (companyId: string) => ["fiscal", companyId, "sales-without-document"] as const,
+  salesWithoutDocument: (companyId: string, from: string | null) => ["fiscal", companyId, "sales-without-document", from] as const,
+  // R27-AVISO: vendas de antes da virada ainda sem nota (sino, faixa e lista).
+  yearEndPending: (companyId: string, params: YearEndParams) => ["fiscal", companyId, "year-end-pending", params] as const,
   establishments: (companyId: string) => ["fiscal", companyId, "establishments"] as const,
   certificate: (companyId: string, establishmentId: string) => ["fiscal", companyId, "certificate", establishmentId] as const,
   regime: (companyId: string, establishmentId: string) => ["fiscal", companyId, "regime", establishmentId] as const,
