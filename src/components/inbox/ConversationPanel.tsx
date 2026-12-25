@@ -305,7 +305,7 @@ export function ConversationPanel({ thread }: Props) {
         ))}
         <Popover>
           <PopoverTrigger asChild>
-            <Button size="sm" variant="ghost" className="h-6 px-2 text-xs">
+            <Button size="sm" variant="ghost" className="h-[24px] px-2 text-xs">
               <Plus className="mr-1 h-3 w-3" /> Etiqueta
             </Button>
           </PopoverTrigger>

@@ -41,13 +41,12 @@ function LineSummary({ line, selectable, reserveSlot = false, selected, onSelect
   return (
     <div className="flex min-w-0 items-start gap-3">
       {selectable ? (
-        <Checkbox
-          className="mt-1"
+        <label className="ux-caixa-alvo"><Checkbox
           checked={selected}
           onCheckedChange={(checked) => onSelectedChange(checked === true)}
           aria-label={`Selecionar a linha ${line.description}`}
-        />
-      ) : reserveSlot ? <span className="w-4 shrink-0" aria-hidden="true" /> : null}
+        /></label>
+      ) : reserveSlot ? <span className="w-[24px] shrink-0" aria-hidden="true" /> : null}
       <div className="min-w-0 flex-1 space-y-1">
         <p className="text-sm text-muted-foreground">{formatDateBr(line.postedOn)}</p>
         <p className="break-words font-medium text-foreground">{line.description}</p>

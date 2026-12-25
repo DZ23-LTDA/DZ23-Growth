@@ -17,7 +17,7 @@ export function SaleOriginLink({ record, className }: { record: unknown; classNa
   return (
     <Link
       to={saleDocumentHref(origin.saleId)}
-      className={cn("inline-flex min-h-6 items-center text-xs font-medium text-primary underline underline-offset-4 hover:no-underline", className)}
+      className={cn("inline-flex min-h-[24px] items-center text-xs font-medium text-primary underline underline-offset-4 hover:no-underline", className)}
     >
       {label}
     </Link>
@@ -62,7 +62,7 @@ export function SaleReceivablesLinks({ saleNumber, receivables }: { saleNumber: 
             <Link
               to={financeRecordHref(row.receivableId)}
               aria-label={`Abrir parcela ${row.installment} no Financeiro`}
-              className="inline-flex min-h-6 items-center gap-1 text-xs font-medium text-primary underline underline-offset-4 hover:no-underline"
+              className="inline-flex min-h-[24px] items-center gap-1 text-xs font-medium text-primary underline underline-offset-4 hover:no-underline"
             >
               Financeiro <ExternalLink aria-hidden="true" className="h-3 w-3" />
             </Link>

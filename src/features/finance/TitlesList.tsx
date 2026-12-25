@@ -219,7 +219,7 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
             <li key={item.installmentId}>
               <article aria-label={titleName(item)} className="space-y-2 rounded-lg border border-border p-3">
                 <div className="flex items-start gap-3">
-                  <input type="checkbox" className="mt-1 size-5 accent-primary" aria-label={`Selecionar ${titleName(item)}`} checked={selected.has(item.installmentId)} onChange={() => toggle(item)} />
+                  <label className="ux-caixa-alvo"><input type="checkbox" className="size-5 accent-primary" aria-label={`Selecionar ${titleName(item)}`} checked={selected.has(item.installmentId)} onChange={() => toggle(item)} /></label>
                   <div className="min-w-0 flex-1 space-y-1">
                     <button type="button" aria-label={`Abrir ${titleName(item)}`} className="block max-w-full break-words text-left text-sm font-semibold underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onOpen(item)}>
                       {titleName(item)}
@@ -263,7 +263,7 @@ export function TitlesList({ direction, onOpen, onNew, onEdit, onSettle, onReneg
           <tbody className="divide-y divide-border">
             {items.map((item) => (
               <tr key={item.installmentId} className={selected.has(item.installmentId) ? "bg-primary/5" : undefined}>
-                <td className="px-3 py-2"><input type="checkbox" className="size-4 accent-primary" aria-label={`Selecionar ${titleName(item)}`} checked={selected.has(item.installmentId)} onChange={() => toggle(item)} /></td>
+                <td className="px-3 py-2"><label className="ux-caixa-alvo"><input type="checkbox" className="size-4 accent-primary" aria-label={`Selecionar ${titleName(item)}`} checked={selected.has(item.installmentId)} onChange={() => toggle(item)} /></label></td>
                 <td className="whitespace-nowrap px-3 py-2">{dateBr(item.dueDate)}</td>
                 <td className="max-w-[22rem] px-3 py-2">
                   <button type="button" aria-label={`Abrir ${titleName(item)}`} className="block max-w-full truncate text-left font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onOpen(item)}>

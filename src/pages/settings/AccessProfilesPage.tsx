@@ -526,21 +526,21 @@ function MatrixRow({ resource, draft, readOnly, onChange }: {
       <th scope="row" className="px-3 py-2 text-left font-normal">{label}</th>
       {MATRIX_ACTIONS.map((action: AccessAction) => (
         <td key={action} className="px-2 py-2 text-center">
-          <Checkbox
+          <label className="ux-caixa-alvo"><Checkbox
             aria-label={`${label}: ${ACTION_LABELS[action]}`}
             checked={hasAction(draft, resource, action)}
             disabled={readOnly}
             onCheckedChange={(checked) => onChange(toggleAction(draft, resource, action, checked === true))}
-          />
+          /></label>
         </td>
       ))}
       <td className="px-2 py-2 text-center">
-        <Checkbox
+        <label className="ux-caixa-alvo"><Checkbox
           aria-label={`${label}: só os próprios registros`}
           checked={isOwnOnly(draft, resource)}
           disabled={readOnly || !anyAction || draft.isOwnerPreset}
           onCheckedChange={(checked) => onChange(toggleOwnOnly(draft, resource, checked === true))}
-        />
+        /></label>
       </td>
     </tr>
   );

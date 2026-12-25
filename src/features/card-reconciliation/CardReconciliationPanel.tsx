@@ -150,8 +150,8 @@ export function CardReconciliationPanel() {
                 <li key={match.id} className="space-y-1 rounded-md border p-2 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     {canCreate && confirmable(match) ? (
-                      <input type="checkbox" className="h-5 w-5" aria-label={`Selecionar NSU ${match.line.nsu} (${STATE_LABEL[match.state]})`}
-                        checked={selected.includes(match.id)} onChange={() => toggle(match.id)} />
+                      <label className="ux-caixa-alvo"><input type="checkbox" className="h-5 w-5" aria-label={`Selecionar NSU ${match.line.nsu} (${STATE_LABEL[match.state]})`}
+                        checked={selected.includes(match.id)} onChange={() => toggle(match.id)} /></label>
                     ) : null}
                     <span className="rounded-full border px-2 py-0.5 text-xs">{STATE_LABEL[match.state]}</span>
                     <span>{`${KIND_LABEL[match.kind]} · NSU ${match.line.nsu} · ${match.line.brand} ${match.line.method === "credito" ? "crédito" : "débito"}`}</span>

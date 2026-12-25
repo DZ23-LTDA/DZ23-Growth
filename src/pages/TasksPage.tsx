@@ -210,8 +210,8 @@ export function TasksPage() {
                 // two-word lines.
                 <div key={t.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:gap-3">
                   <div className="flex min-w-0 flex-1 items-start gap-3">
-                  <Checkbox className="mt-0.5 shrink-0" aria-label={`Selecionar tarefa ${t.title}`} checked={selectedIds.has(t.id)} onCheckedChange={() => toggleSelection(t.id)} />
-                  <button className="mt-0.5 shrink-0" onClick={() => toggle(t)} aria-label="Marcar como concluída">
+                  <label className="ux-caixa-alvo"><Checkbox className="shrink-0" aria-label={`Selecionar tarefa ${t.title}`} checked={selectedIds.has(t.id)} onCheckedChange={() => toggleSelection(t.id)} /></label>
+                  <button className="grid min-h-[24px] min-w-[24px] shrink-0 place-items-center" onClick={() => toggle(t)} aria-label="Marcar como concluída">
                     {meta.done ? <CheckCircle2 className="h-5 w-5 text-emerald-600" /> : <Circle className="h-5 w-5 text-muted-foreground" />}
                   </button>
                   <div className="min-w-0 flex-1">

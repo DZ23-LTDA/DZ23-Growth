@@ -117,7 +117,7 @@ export function MetricInfoButton({ metricKey, label, onOpen }: { metricKey: stri
       type="button"
       aria-label={`Sobre esta métrica: ${label}`}
       onClick={() => onOpen(metricKey)}
-      className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="inline-flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Info aria-hidden="true" className="h-4 w-4" />
     </button>
