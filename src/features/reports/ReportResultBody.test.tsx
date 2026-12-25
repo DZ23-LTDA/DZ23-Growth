@@ -52,6 +52,13 @@ describe("ReportResultBody — o que as duas telas precisam", () => {
     expect(screen.queryByText("—")).toBeNull();
   });
 
+  it("J2-D23: a coluna de mês sai como MM/AAAA, na ordem que o servidor mandou; mês vazio continua um traço", () => {
+    renderWithProviders(<ReportResultBody result={sinteticoResult({
+      columns: [{ key: "mes", label: "Mês da emissão", kind: "mes" }], rows: [{ mes: "2025-12" }, { mes: "2026-01" }, { mes: null }], totals: {}, reconciliation: [],
+    })} />);
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["12/2025", "01/2026", "—"]);
+  });
+
   it("J2-D11: a situação de um indicador sai pelo nome, nunca pelo código que a API devolve", () => {
     const situations = ["calculado", "sem_base", "sem_acesso", "parcial_pelo_acesso", "indisponivel"];
     renderWithProviders(<ReportResultBody result={sinteticoResult({

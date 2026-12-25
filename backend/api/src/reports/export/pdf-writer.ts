@@ -317,7 +317,7 @@ class Canvas {
 type TableColumn = { label: string; right: boolean; cells: string[]; total: string | null; min: number; wanted: number };
 type Placed = { column: TableColumn; x: number; width: number };
 
-const isNumeric = (kind: ExportColumnKind): boolean => kind !== 'texto' && kind !== 'data';
+const isNumeric = (kind: ExportColumnKind): boolean => kind !== 'texto' && kind !== 'data' && kind !== 'mes';
 
 /** Larguras: número e data pedem o maior valor inteiro (nunca quebram); texto pede entre o mínimo e o desejado. */
 function measure(columns: TableColumn[], kinds: ExportColumnKind[], size: number, regular: Face, bold: Face): void {

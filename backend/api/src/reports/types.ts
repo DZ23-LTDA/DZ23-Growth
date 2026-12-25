@@ -24,9 +24,9 @@ import type { DatabaseTransaction } from '../database/connection/client.js';
 export type { BusinessDate, Comparison, ComparisonMode, MetricBasis, Period };
 
 /** Tipo da coluna: a tela só formata (`formatBRL`, `DD/MM/AAAA`, pontos-base → "20,00 %"); a exportação tipa a célula. */
-export type ColumnKind = 'texto' | 'centavos' | 'milesimos' | 'inteiro' | 'pontos_base' | 'data' | 'dias';
+export type ColumnKind = 'texto' | 'centavos' | 'milesimos' | 'inteiro' | 'pontos_base' | 'data' | 'mes' | 'dias';
 
-export const COLUMN_KINDS: readonly ColumnKind[] = Object.freeze(['texto', 'centavos', 'milesimos', 'inteiro', 'pontos_base', 'data', 'dias'] as const);
+export const COLUMN_KINDS: readonly ColumnKind[] = Object.freeze(['texto', 'centavos', 'milesimos', 'inteiro', 'pontos_base', 'data', 'mes', 'dias'] as const);
 
 export interface ReportColumn {
   key: string;

@@ -10,9 +10,10 @@
  */
 
 import { reportTextLabel } from '../../../../shared/src/report-channel.js';
+import { reportMonthLabel } from '../../../../shared/src/report-value-labels.js';
 import { HiddenCell } from './hidden-cells.js';
 
-export type ExportColumnKind = 'texto' | 'centavos' | 'milesimos' | 'inteiro' | 'pontos_base' | 'data' | 'dias';
+export type ExportColumnKind = 'texto' | 'centavos' | 'milesimos' | 'inteiro' | 'pontos_base' | 'data' | 'mes' | 'dias';
 
 export interface ExportColumn {
   key: string;
@@ -201,6 +202,10 @@ export function normalizeCell(column: ExportColumn, raw: unknown, rowNumber: num
     case 'texto':
       if (typeof raw !== 'string') throw cellTypeError(column, rowNumber, 'texto');
       return { kind: 'texto', text: reportTextLabel(column.key, raw) };
+    case 'mes':
+      // J2-D23: nos três arquivos o mês é texto MM/AAAA; a linha continua AAAA-MM.
+      if (typeof raw !== 'string') throw cellTypeError(column, rowNumber, 'um mês AAAA-MM');
+      return { kind: 'texto', text: reportMonthLabel(raw) };
     case 'data':
       if (typeof raw !== 'string') throw cellTypeError(column, rowNumber, 'uma data AAAA-MM-DD');
       parseBusinessDate(raw);

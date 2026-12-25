@@ -27,6 +27,15 @@ export const REPORT_VALUE_LABELS: Readonly<Record<string, Readonly<Record<string
   situacaoReposicao: { comprar: 'Comprar', coberto_por_pedidos: 'Coberto por pedidos', no_minimo: 'No mínimo', acima_do_minimo: 'Acima do mínimo', sem_minimo: 'Sem mínimo definido' },
 });
 
+/**
+ * J2-D23: o mês de uma coluna `mes`. A linha guarda `AAAA-MM` (ordem, chave, API e IA); a tela e o arquivo escrevem `MM/AAAA`, como a
+ * biblioteca. Fora desse formato o texto sai como veio.
+ */
+export function reportMonthLabel(value: string): string {
+  const match = /^(\d{4})-(\d{2})$/u.exec(value);
+  return match ? `${match[2]}/${match[1]}` : value;
+}
+
 /** O nome do valor naquela coluna ou filtro; `undefined` quando a coluna não é de lista ou o valor não tem nome. */
 export function reportValueLabel(key: string, value: string): string | undefined {
   const labels = Object.hasOwn(REPORT_VALUE_LABELS, key) ? REPORT_VALUE_LABELS[key]! : undefined;

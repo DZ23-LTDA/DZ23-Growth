@@ -94,7 +94,7 @@ function rowOf(record: Record<string, unknown>, columns: readonly ReportColumn[]
   const row: BuilderRow = {};
   for (const column of columns) {
     const value = record[column.key];
-    if (column.kind === 'texto' || column.kind === 'data') row[column.key] = value === null || value === undefined ? null : String(value);
+    if (column.kind === 'texto' || column.kind === 'data' || column.kind === 'mes') row[column.key] = value === null || value === undefined ? null : String(value);
     else row[column.key] = value === null || value === undefined ? null : safeInteger(value, column.key);
   }
   return row;

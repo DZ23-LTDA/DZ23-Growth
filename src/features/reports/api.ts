@@ -15,8 +15,8 @@ export type { Comparison, ComparisonMode, MetricBasis, MetricDefinition, Period,
  * Formato das respostas (o mesmo envelope do servidor: `backend/api/src/reports/types.ts`)
  * ---------------------------------------------------------------------------------------------- */
 
-export type ColumnKind = "texto" | "centavos" | "milesimos" | "inteiro" | "pontos_base" | "data" | "dias";
-export const COLUMN_KINDS: readonly ColumnKind[] = ["texto", "centavos", "milesimos", "inteiro", "pontos_base", "data", "dias"];
+export type ColumnKind = "texto" | "centavos" | "milesimos" | "inteiro" | "pontos_base" | "data" | "mes" | "dias";
+export const COLUMN_KINDS: readonly ColumnKind[] = ["texto", "centavos", "milesimos", "inteiro", "pontos_base", "data", "mes", "dias"];
 
 export interface ReportColumn { key: string; label: string; kind: ColumnKind; metricKey?: string }
 /** `unit` diz como ler os três números (contagem, percentual); ausente = centavos. */

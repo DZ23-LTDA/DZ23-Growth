@@ -42,13 +42,13 @@ export interface DatasetScope {
   access: EffectiveAccess;
 }
 
-/** Tipo da dimensão: `mes` sai como texto `AAAA-MM`; `data` como texto `AAAA-MM-DD`. */
+/** Tipo da dimensão: `mes` sai como texto `AAAA-MM` (a tela e o arquivo escrevem `MM/AAAA`); `data` como texto `AAAA-MM-DD`. */
 export type DimensionKind = 'texto' | 'data' | 'mes' | 'inteiro';
 
 export const DIMENSION_COLUMN_KIND: Readonly<Record<DimensionKind, ColumnKind>> = Object.freeze({
   texto: 'texto',
   data: 'data',
-  mes: 'texto',
+  mes: 'mes',
   inteiro: 'inteiro',
 });
 

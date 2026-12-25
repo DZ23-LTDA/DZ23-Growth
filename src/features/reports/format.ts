@@ -4,6 +4,7 @@
  * por corte de dígitos, sem dividir, multiplicar nem arredondar (a regra vive em `sem-calculo-relatorios.test.ts`).
  */
 import { formatInstant as formatarInstante, type InstantZone } from "@/lib/instante";
+import { reportMonthLabel } from "../../../backend/shared/src/report-value-labels";
 import type { ColumnKind } from "./api";
 
 const INTEGER = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
@@ -63,6 +64,7 @@ export function formatCell(value: unknown, kind: ColumnKind): string {
   if (value === null || value === undefined) return NO_VALUE;
   if (kind === "texto") return String(value);
   if (kind === "data") return typeof value === "string" ? formatDateBR(value) : String(value);
+  if (kind === "mes") return reportMonthLabel(String(value));
   if (typeof value !== "number" || !Number.isSafeInteger(value)) return String(value);
   switch (kind) {
     case "centavos": return formatCents(value);
