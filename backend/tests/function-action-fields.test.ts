@@ -72,7 +72,16 @@ describe('F7-FIX-K4B: a ficha errada é recusada', () => {
     expect(problems({ ...CONVERTER, createsOnly: 'não muda nada' })).toContain('createsOnly');
     // O endereço fala de um registro que existe: não é "só cria", mesmo que a prévia não leia nada.
     expect(problems({ ...without(PAGAR, 'records'), createsOnly: 'não muda nada' })).toContain('createsOnly');
-    expect(problems({ ...CONVERTER, alsoUpdates: { parties: ' ' } })).toContain('alsoUpdates');
+    expect(problems({ ...CONVERTER, alsoUpdates: [{ table: 'fin_documents', of: 'sales_documents', column: 'origin_ref', why: ' ' }] })).toContain('alsoUpdates');
+    expect(problems({ ...CADASTRAR, alsoUpdates: [{ table: 'fin_documents', of: 'sales_documents', column: 'origin_ref', why: 'prova' }] })).toContain('não tem records');
+  });
+
+  it('F7-FIX-K4C: sendsOut vazio reprova, e as palavras de dinheiro em português são reconhecidas', () => {
+    expect(problems({ ...CONVERTER, sendsOut: ' ' })).toContain('sendsOut');
+    for (const name of ['honorarios', 'honorarioMensal', 'mensalidade', 'valorMensalidades', 'anuidade', 'aluguel', 'comissao', 'salario', 'taxas', 'diaria', 'reembolso', 'fretes', 'salario_base']) {
+      const card = { ...CADASTRAR, input: { body: z.object({ [name]: z.string() }) }, retry: { kind: 'unica' }, fields: { [name]: { label: 'Campo', as: 'texto' } } } as unknown as FunctionCard;
+      expect(problems(card), name).toContain('parece valor');
+    }
   });
 
   it('N4: toda ação diz em quantas etapas a rota grava', () => {

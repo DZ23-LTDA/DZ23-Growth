@@ -6,6 +6,7 @@ import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { applyChargesCredit, chargesCredit } from '../../finance/ledger/settlement-imputation.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { chargePublicToken, chargePublicUrl, chargeTokenHash, CHARGE_PUBLIC_TOKEN_PATTERN, toPublicChargeView } from './public-charge.js';
+import { leavingRouter } from '../payment-router.js';
 
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
@@ -224,6 +225,7 @@ export class ChargesService<Tx = unknown> {
     now?: () => Date;
   }) {
     if (Buffer.byteLength(options.tokenSecret, 'utf8') < 32) throw new Error('CHARGE_PUBLIC_TOKEN_SECRET_WEAK');
+    this.options = { ...options, router: leavingRouter(options.router) };
     this.now = options.now ?? (() => new Date());
   }
 

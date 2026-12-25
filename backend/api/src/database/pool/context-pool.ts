@@ -5,7 +5,8 @@
  *   consulta despachada (SEG2-2)   a transação abre `read only`; o que tenta gravar falha no Postgres e fica anotado (ver `../read-only.ts`);
  *   ação despachada (SEG2-3)       a transação leva a origem (`dz23.via_*`), e as trilhas a gravam sozinhas pelo valor padrão das colunas.
  *
- *   ação confirmada (F7-FIX-K4)     a transação só segue se os registros conferidos continuam iguais, e só termina se não mudou outros (`../record-guard.ts`).
+ *   ação confirmada (F7-FIX-K4)     a transação só segue se os registros conferidos continuam iguais, e só termina se não mudou outros (`../record-guard.ts`);
+ *                                   depois da primeira gravação, ou de algo ter saído do DZ23, ela segue sem travar, e a conta do que mudou continua.
  *
  * Pedido comum não passa por nada disto: usa o pool como sempre. Não abre segunda conexão.
  */
@@ -13,10 +14,10 @@ import { Pool } from 'pg';
 
 import { currentAuditOrigin, currentRecordGuard } from '../../audit-trail/audit-origin.js';
 import { READ_ONLY_VIOLATION, isDatabaseReadOnly, readOnlyMode, reportBlockedWrite, writableTables } from '../read-only.js';
-import { LOCK_TIMEOUT_MS, RecordGuardError, codeOf, isLockFailure } from '../record-guard.js';
+import { LOCK_TIMEOUT_MS, RecordGuardError, TooManyLinkedError, codeOf, isLockFailure } from '../record-guard.js';
 
 import type { PoolClient } from 'pg';
-import type { RecordGuard, RecordRefusal, TableWrites } from '../record-guard.js';
+import type { RecordGuard, TableWrites } from '../record-guard.js';
 
 type Query = (...args: unknown[]) => Promise<unknown>;
 type ConnectCallback = (error: Error | undefined, client: PoolClient | undefined, done: (release?: unknown) => void) => void;
@@ -28,20 +29,20 @@ const WRITTEN = `SELECT s.schemaname || '.' || s.relname AS name, s.n_tup_ins ||
 /** A entrada da pessoa (a sessão que ela usa para tocar em confirmar) também grava, na trilha dela, antes da rota: não é gravação da ação. */
 const NOT_THE_ACTION: ReadonlySet<string> = new Set(['public.auth_session_audit_events']);
 
+type Counts = Map<string, string>;
+const minus = (a: string, b = '0 0 0', sign = -1): string => { const other = b.split(' ').map(Number); return a.split(' ').map((count, index) => Number(count) + sign * other[index]!).join(' '); };
+const between = (base: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Counts => new Map([...now].map(([name, rows]) => [name, minus(rows, base.get(name))] as const).filter(([, rows]) => rows !== '0 0 0'));
+const add = (counts: Counts, more: ReadonlyMap<string, string>): void => { for (const [name, rows] of more) counts.set(name, minus(rows, counts.get(name), 1)); };
+
 /** O que a ação gravou entre duas contas. */
 function writesBetween(base: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Map<string, TableWrites> {
-  const found = new Map<string, TableWrites>();
-  for (const [name, rows] of now) {
-    if (NOT_THE_ACTION.has(name)) continue;
-    const before = (base.get(name) ?? '0 0 0').split(' ').map(Number);
-    const [inserted, updated, deleted] = rows.split(' ').map((count, index) => Number(count) - before[index]!) as [number, number, number];
-    if (inserted + updated + deleted > 0) found.set(name, { inserted, updated, deleted });
-  }
-  return found;
+  return new Map([...between(base, now)].filter(([name]) => !NOT_THE_ACTION.has(name)).map(([name, rows]) => { const [inserted, updated, deleted] = rows.split(' ').map(Number) as [number, number, number]; return [name, { inserted, updated, deleted }]; }));
 }
 
 const BEGIN = /^\s*(?:begin|start\s+transaction)\b/iu;
 const END = /^\s*(?:commit|rollback|end)\s*;?\s*$/iu;
+const SAVEPOINT = /^\s*savepoint\s+("[^"]+"|\w+)\s*;?\s*$/iu;
+const ROLLBACK_TO = /^\s*rollback\s+(?:(?:work|transaction)\s+)?to\s+(?:savepoint\s+)?("[^"]+"|\w+)\s*;?\s*$/iu;
 
 /**
  * A trava de linha no fim de uma leitura (`… for update of x`). Numa transação que não grava ela não protege nada, e o Postgres a recusa: a consulta
@@ -85,10 +86,10 @@ function scopedClient(client: PoolClient): PoolClient {
   let open = false;
   let before: Map<string, string> | undefined;
   let allowed: ReadonlySet<string> = new Set();
-  /** A conferência dos registros nesta transação; `denied` = ela não pode fazer nada; `stale` = pode ler, mas não gravar. */
-  let guarding: { guard: RecordGuard; owner: object; main: boolean; base: Map<string, string>; stale?: boolean; denied?: unknown } | undefined;
+  /** A conferência dos registros nesta transação; `denied` = ela não pode fazer nada; `points` = a conta em cada `savepoint` aberto. */
+  let guarding: { guard: RecordGuard; owner: object; locked: boolean; base: Counts; points: { name: string; counts: Counts }[]; denied?: unknown } | undefined;
 
-  const written = async (): Promise<Map<string, string>> => new Map((await send(WRITTEN) as { rows: { name: string; rows: string }[] }).rows.map((row) => [row.name, row.rows]));
+  const written = async (): Promise<Counts> => new Map((await send(WRITTEN) as { rows: { name: string; rows: string }[] }).rows.map((row) => [row.name, row.rows]));
 
   /** Modo `trilha`: só as tabelas permitidas quando a transação abriu podem ter mudado. */
   const onlyTrail = async (): Promise<void> => {
@@ -105,34 +106,32 @@ function scopedClient(client: PoolClient): PoolClient {
   const guardRecords = async (guard: RecordGuard, text: string): Promise<void> => {
     const owner = {};
     const main = guard.hold(owner);
-    guarding = { guard, owner, main, base: new Map() };
-    const refuse = (refusal: RecordRefusal): void => { guard.refused = refusal; guarding!.denied = new RecordGuardError(refusal); };
+    guarding = { guard, owner, locked: false, base: new Map(), points: [] };
     try {
-      const readOnly = /\bread\s+only\b/iu.test(text);
-      // Depois da primeira gravação a rota só relê o que fez: não trava ninguém.
-      const same = guard.matches(await (main && !readOnly && !guard.wrote ? guard.lock(send) : guard.read(send)));
-      await send("SELECT set_config('dz23.tenant_id', '', true), set_config('dz23.company_id', '', true), set_config('lock_timeout', $1, true)", [String(LOCK_TIMEOUT_MS)]);
+      if (guard.refused !== undefined) throw new RecordGuardError(guard.refused);
+      // Já gravou, ou já falou com alguém de fora: não trava nem para no meio. O que ela mudar continua na conta.
+      if (!guard.wrote && !guard.released) {
+        guarding.locked = main && !/\bread\s+only\b/iu.test(text);
+        const same = guard.matches(await (guarding.locked ? guard.lock(send) : guard.read(send)));
+        await send("SELECT set_config('dz23.tenant_id', '', true), set_config('dz23.company_id', '', true), set_config('lock_timeout', $1, true)", [String(LOCK_TIMEOUT_MS)]);
+        if (!same) throw new RecordGuardError('mudou');
+      }
       guarding.base = await written();
-      if (same) return;
     } catch (error) {
-      if (error instanceof RecordGuardError) refuse(error.refusal);
-      // 40001: a linha mudou depois do retrato desta transação.
-      else if (codeOf(error) === '40001') refuse('mudou');
-      else guarding.denied = error;
-      return;
+      // 40001: a linha mudou depois do retrato desta transação. Ligados demais: na prévia não eram.
+      const denied = codeOf(error) === '40001' || error instanceof TooManyLinkedError ? new RecordGuardError('mudou') : error;
+      if (denied instanceof RecordGuardError) guard.refused ??= denied.refusal;
+      guarding.denied = denied;
     }
-    // Já gravou e alguém mexeu depois: a rota ainda pode ler para responder. Se tentar gravar de novo, `end` recusa.
-    if (guard.wrote) guarding.stale = true;
-    else refuse('mudou');
   };
 
-  /** `commit` ou `rollback`, com o que a rota mudou nos próprios registros virando o esperado. */
+  /** `commit` ou `rollback`. O que a ação não pode ter gravado é desfeito aqui. */
   const end = async (args: unknown[], commit: boolean): Promise<unknown> => {
     const current = guarding;
     guarding = undefined;
     open = false;
     if (!current) return send(...args);
-    const { guard, owner, main, base, stale, denied } = current;
+    const { guard, owner, locked, base, denied } = current;
     try {
       if (denied !== undefined) {
         const answer = await send('rollback');
@@ -140,31 +139,34 @@ function scopedClient(client: PoolClient): PoolClient {
         return answer;
       }
       if (!commit) return await send(...args);
-      let seen: Map<string, string | null> | undefined;
-      let wrote = false;
+      let accepted: (() => void) | undefined;
       try {
+        // Gatilho adiado grava aqui, à vista da conta, e não depois dela.
+        await send('SET CONSTRAINTS ALL IMMEDIATE');
         const writes = writesBetween(base, await written());
-        wrote = writes.size > 0;
-        if (wrote) {
-          if (guard.wrote && !guard.untilWrite) guard.problem = 'etapas';
-          if (stale) { guard.refused = 'mudou'; throw new RecordGuardError('mudou'); }
-          seen = await guard.read(send);
-          const strays = await guard.strays(send, writes, seen);
-          if (strays.length > 0) { guard.problem = 'registros'; guard.refused = 'ficha'; throw new RecordGuardError('ficha'); }
+        if (writes.size > 0) {
+          await guard.settle(send, writes, locked);
+          accepted = guard.commit(writes);
         }
       } catch (error) {
         // Transação que já tinha falhado: o Postgres desfaz no `commit`. Qualquer outro erro não pode virar um `commit` que não gravou.
         if (codeOf(error) !== '25P02') { await send('rollback').catch(() => undefined); throw error; }
-        wrote = false;
-        seen = undefined;
       }
       const answer = await send(...args);
-      if (seen && main) guard.adopt(seen);
-      if (wrote) guard.writes += 1;
+      accepted?.();
       return answer;
     } finally {
       guard.leave(owner);
     }
+  };
+
+  /** Pedaço desfeito (`rollback to`) não gravou nada, e o banco continua contando: sai da conta, senão uma linha criada ali esconderia outra alterada fora. */
+  const forget = async (current: NonNullable<typeof guarding>, name: string): Promise<void> => {
+    const at = current.points.map((point) => point.name).lastIndexOf(name);
+    if (at === -1) return;
+    const undone = between(current.points[at]!.counts, await written());
+    current.points.length = at + 1;
+    for (const counts of [current.base, ...current.points.map((point) => point.counts)]) add(counts, undone);
   };
 
   const begin = async (query: unknown, rest: unknown[]): Promise<unknown> => {
@@ -179,15 +181,28 @@ function scopedClient(client: PoolClient): PoolClient {
       await send("SELECT set_config('dz23.via_connection_id', $1, true), set_config('dz23.via_client_name', $2, true), set_config('dz23.via_function_key', $3, true), set_config('dz23.via_operation_id', $4, true)",
         [origin.connectionId, origin.clientName, origin.functionKey, origin.operationId ?? '']);
       const guard = currentRecordGuard();
-      if (guard?.active) await guardRecords(guard, text);
+      if (guard) await guardRecords(guard, text);
     }
     return answer;
   };
 
-  const run = (args: unknown[], text: string): Promise<unknown> => {
+  const run = async (args: unknown[], text: string): Promise<unknown> => {
     const current = guarding;
-    if (current?.denied !== undefined) throw current.denied;
-    return guarded(() => send(...args), text).catch((error: unknown) => { if (current && isLockFailure(error)) current.guard.blocked = true; throw error; });
+    if (!current) return guarded(() => send(...args), text);
+    if (current.denied !== undefined) throw current.denied;
+    if (current.guard.refused !== undefined) throw new RecordGuardError(current.guard.refused);
+    const point = SAVEPOINT.exec(text)?.[1];
+    if (point !== undefined) current.points.push({ name: point, counts: await written() });
+    let answer: unknown;
+    try {
+      answer = await guarded(() => send(...args), text);
+    } catch (error) {
+      if (isLockFailure(error)) current.guard.blocked = true;
+      throw error;
+    }
+    const undone = ROLLBACK_TO.exec(text)?.[1];
+    if (undone !== undefined) await forget(current, undone);
+    return answer;
   };
 
   const query: Query = async (...args) => {

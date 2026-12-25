@@ -21,6 +21,7 @@ import {
   OPEN_FINANCE_SIMULATOR_DEFAULT_WEBHOOK_SECRET,
   SimulatorBankingAdapter,
 } from './simulator-banking.adapter.js';
+import { leavingPort } from '../../security/leaving-port.js';
 
 export * from './banking-provider.port.js';
 export { OPEN_FINANCE_TIMEOUT_MS } from './http.js';
@@ -96,6 +97,11 @@ export class NotConfiguredBankingProvider implements BankingProvider {
  * Recusa (lança) configuração perigosa: simulador em produção ou fora de loopback; polp sem https.
  */
 export function createBankingProvider(env: OpenFinanceEnv, options: { fetch?: typeof fetch } = {}): BankingProvider | null {
+  const provider = bankingProviderOf(env, options);
+  return provider && leavingPort('banco', provider, ['verifyWebhook']);
+}
+
+function bankingProviderOf(env: OpenFinanceEnv, options: { fetch?: typeof fetch }): BankingProvider | null {
   const provider = providerSetting(env);
   if (provider === 'none') return null;
   if (provider === 'simulador') {

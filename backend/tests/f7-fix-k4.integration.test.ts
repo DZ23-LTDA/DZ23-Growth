@@ -20,7 +20,7 @@ import { validEnv } from './helpers/env.js';
 import { createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { companyRows, seedPeopleAndPlan } from './helpers/f7-api-v1-real.js';
 import { wipeTenant } from './helpers/f7-consultas-dados.js';
-import { AVISAR, BAIXAR, CADASTRAR, COM_CHAVE, CONVERTER, FICHAS, GRUPOS } from './helpers/f7-fichas-acao.js';
+import { AVISAR, BAIXAR, CADASTRAR, COM_CHAVE, CONVERTER, FICHAS, GRUPOS, segurarResposta } from './helpers/f7-fichas-acao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -256,10 +256,12 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   /* ------------------------------------------------------------------------------------------------ achado 4 */
 
   it('4a: pedido igual a um incerto avisa e só termina com a pessoa', async () => {
-    const slow = new ConnectionOperations(app, { cardOf: (key) => FICHAS.get(key), keyedRoutes: COM_CHAVE, timeoutMs: 1 });
+    const slow = new ConnectionOperations(app, { cardOf: (key) => FICHAS.get(key), keyedRoutes: COM_CHAVE, timeoutMs: 3_000 });
     const name = `Incerto ${randomUUID().slice(0, 8)} SINTETICO`;
     const view = await prepare(CADASTRAR, person(name), main, slow);
+    const held = segurarResposta(app, CADASTRAR);
     expect(await confirm(view, main, slow)).toMatchObject({ situacao: 'incerto' });
+    held.mockRestore();
     await vi.waitFor(async () => { expect(await people(name)).toBe(1); }, { timeout: 20_000 });
     const again = await prepare(CADASTRAR, person(name));
     expect(again.resumo).toMatch(/^Atenção: um pedido igual .*não se sabe se aconteceu/u);

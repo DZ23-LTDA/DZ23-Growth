@@ -3,6 +3,7 @@ import { businessToday } from '../../../../shared/src/finance.js';
 import { businessTimeZoneOf } from '../../companies/business-time-zone.js';
 import { PaymentProviderError } from '../payment-provider.port.js';
 import { PIX_MANDATE_FREQUENCIES, PIX_MANDATE_LIVE_STATUSES } from './mandates.repository.js';
+import { leavingRouter } from '../payment-router.js';
 
 import type { AuditEvent } from '../../audit-trail/index.js';
 import type { FinanceScope } from '../../finance/setup/setup.repository.js';
@@ -175,6 +176,7 @@ export class PixMandatesService<Tx = unknown> implements MandateEventsPort<Tx> {
     systemAudit?: SystemAudit;
     now?: () => Date;
   }) {
+    this.options = { ...options, router: leavingRouter(options.router) };
     this.now = options.now ?? (() => new Date());
   }
 

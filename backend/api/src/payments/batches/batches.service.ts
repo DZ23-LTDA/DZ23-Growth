@@ -10,6 +10,7 @@ import { createPartnerPaymentProvider, PARTNER_ID } from '../partner/index.js';
 import { ApprovalPolicyError, batchItemsHash, requiredApprovalsFor, validateApprovalPolicies } from './approval-policy.js';
 import { BatchRepositoryError } from './batches.repository.js';
 import { BATCH_PAYMENT_METHODS, checkPaymentTarget, isBoletoOverdue } from './payment-target.js';
+import { leavingPort } from '../../security/leaving-port.js';
 
 import type { AccountingEventSink } from '../../accounting-events/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
@@ -224,6 +225,7 @@ export class PaymentBatchesService<Tx = unknown> {
     systemAudit: SystemAuditWriter;
     now?: () => Date;
   }) {
+    this.options = { ...options, partner: { resolve: async (scope) => { const { key, provider } = await options.partner.resolve(scope); return { key, provider: leavingPort('pagamento em lote', provider, ['verifyWebhook']) }; } } };
     this.now = options.now ?? (() => new Date());
     this.accountingEvents = options.backend.events ?? new AutoAccountingEventSink(this.now);
   }

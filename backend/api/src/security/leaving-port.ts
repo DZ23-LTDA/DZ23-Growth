@@ -1,0 +1,27 @@
+/**
+ * F7-FIX-K4C (A1): os pontos por onde algo sai do DZ23 (cobrança, banco, nota, e-mail, mensagem, loja). A ação de uma IA passa por eles marcada: depois
+ * de sair, nenhuma falha vira "nada foi feito"; e sem a ficha ter avisado (`sendsOut`), nem sai.
+ *
+ * Quem marca é a porta, e não a ficha nem a rota. Porta esquecida não passa calada: a rede é vista por baixo (`audit-trail/audit-origin.ts`); só o que não
+ * é HTTP (SMTP, simulador em memória) depende de estar aqui, e há teste que confere a lista. Fora de uma ação confirmada isto não faz nada.
+ */
+import { currentRecordGuard } from '../audit-trail/audit-origin.js';
+
+/** Antes de chamar alguém de fora. Lança quando a ação não pode falar com ele. */
+export const markLeaving = (port: string): void => { currentRecordGuard()?.leaving(port); };
+
+/** A mesma porta, com cada método marcado. `local`: os que só respondem, sem falar com ninguém. */
+export function leavingPort<Port extends object>(name: string, port: Port, local: readonly (keyof Port & string)[] = []): Port {
+  return new Proxy(Object.create(port) as Port, {
+    get(_shell, property) {
+      const value = Reflect.get(port, property, port) as unknown;
+      if (typeof value !== 'function') return value;
+      const call = (value as (...args: unknown[]) => unknown).bind(port);
+      if (typeof property !== 'string' || (local as readonly string[]).includes(property)) return call;
+      return (...args: unknown[]) => {
+        try { markLeaving(name); } catch (error) { return Promise.reject(error as Error); }
+        return call(...args);
+      };
+    },
+  });
+}

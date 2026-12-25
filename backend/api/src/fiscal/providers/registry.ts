@@ -18,6 +18,7 @@
  */
 import { createFocusProviderAdapter } from './focus/index.js';
 import { createOpenNotasProvider, resolveOpenNotasMode, type OpenNotasMode } from './open-notas/index.js';
+import { leavingPort } from '../../security/leaving-port.js';
 
 import type { FiscalProviderClientV2, FiscalProviderId } from './fiscal-provider.port.js';
 import type { FocusCityNames } from './focus/index.js';
@@ -82,7 +83,9 @@ export const FISCAL_PROVIDER_FACTORIES: Readonly<Record<FiscalProviderId, Factor
 export function createFiscalProviderRegistry(env: FiscalProviderRegistryEnv, options: FiscalProviderRegistryOptions = {}): FiscalProviderRegistry {
   const built = new Map<FiscalProviderId, { client: FiscalProviderClientV2 | null; simulator: boolean }>();
   for (const [id, factory] of Object.entries(FISCAL_PROVIDER_FACTORIES) as Array<[FiscalProviderId, Factory]>) {
-    built.set(id, factory(env, options));
+    const { client, simulator } = factory(env, options);
+    // F7-FIX-K4C (A1): todo emissor é uma saída do DZ23; dizer o que ele faz e ler um aviso que chegou, não.
+    built.set(id, { client: client && leavingPort('nota fiscal', client, ['capabilities', 'verifyWebhook']), simulator });
   }
   return {
     get: (id) => built.get(id)?.client ?? null,

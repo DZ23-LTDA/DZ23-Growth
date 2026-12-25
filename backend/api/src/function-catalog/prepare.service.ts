@@ -18,10 +18,11 @@ import { checkConnection, databaseNow } from '../connection-permissions/usage.js
 import { businessDateOf } from '../../../shared/src/business-date.js';
 import { PUBLIC_SCOPE_KEYS } from '../../../shared/src/public-scopes.js';
 import { runReadOnly } from '../database/read-only.js';
-import { RecordGuard, isRecordRef, readRecords } from '../database/record-guard.js';
+import { MAX_LINKED, RecordGuard, RecordSourceError, TooManyLinkedError, isRecordRef, readRecords } from '../database/record-guard.js';
 import { describeFields, fieldProblems, paramsOf, readNames, sentFields, unmeasuredField } from './action-fields.js';
 import { AUDITED_READS } from './audited-reads.js';
-import { TooManyPendingError } from './connection-operation.repository.js';
+import { CardIncidents } from './card-incidents.js';
+import { TooManyPendingError, isOpen } from './connection-operation.repository.js';
 import { DispatchError, actionCall, amountOf, countOf, createFunctionDispatcher, databaseUsage, dispatchProblem, screenCall } from './dispatcher.js';
 import { GUARD_TOUCH, cleanText, guardReason, inputProblem, quoted, recipientsHaveRecord } from './external-text-guard.js';
 import { fingerprintOf } from './fingerprint.js';
@@ -37,7 +38,7 @@ import type { RouteAccessDecision } from '../access-control/route-access-invento
 import type { TouchReason, UseCheck } from '../connection-permissions/types.js';
 import type { ConnectionRef } from '../connection-permissions/usage.js';
 import type { ConnectionScope } from '../connection-permissions/types.js';
-import type { CardProblem, RecordRef, RecordVersion } from '../database/record-guard.js';
+import type { RecordRef, RecordVersion } from '../database/record-guard.js';
 import type { ConnectionOperation, ConnectionOperationRepository, OperationPreview, SameOperation, SameQuery } from './connection-operation.repository.js';
 import type { DispatchPrincipal, FunctionDispatcher } from './dispatcher.js';
 import type { GuardTouchReason } from './external-text-guard.js';
@@ -105,10 +106,10 @@ export class OperationDrafts {
   private readonly readers = new WeakMap<FunctionCard, Map<string, FunctionCard>>();
   private readonly actionOf = new Map<string, { card: FunctionCard; action: FunctionCard }>();
   private readonly described = new WeakMap<FunctionCard, readonly string[]>();
-  /** Fichas que a execução pegou dizendo o que não é verdade. Não são mais oferecidas por este processo. */
-  private readonly lied = new Set<string>();
+  private readonly incidents: CardIncidents;
 
   constructor(private readonly app: FastifyInstance, private readonly repository: ConnectionOperationRepository, private readonly sources: OperationSources) {
+    this.incidents = new CardIncidents(app);
     this.inventory = sources.inventory ?? ROUTE_ACCESS_INVENTORY;
     const usage = databaseUsage(app);
     this.reader = createFunctionDispatcher(app, {
@@ -151,17 +152,18 @@ export class OperationDrafts {
     return new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
   }
 
-  /** O que a pessoa conferiu é o que a rota tem de encontrar, e só isso ela pode mudar. */
-  guardOf(card: FunctionCard, { tenantId, companyId }: ConnectionScope, { records }: Draft): RecordGuard {
-    return new RecordGuard({ tenantId, companyId }, records, {
-      untilWrite: card.releaseAfterWrite !== undefined, alsoUpdates: Object.keys(card.alsoUpdates ?? {}),
-      onProblem: (problem: CardProblem) => {
-        this.lied.add(card.key);
-        this.broken(card, problem === 'etapas' ? 'a rota gravou em mais de uma etapa, e a ficha diz writesOnce' : 'a rota mudou um registro que não está em records nem em alsoUpdates');
-      },
+  /**
+   * O que a pessoa conferiu é o que a rota tem de encontrar, e só isso ela pode mudar. `reported`: espera a ficha errada ficar registrada, para que o
+   * pedido seguinte, em qualquer processo, já não a encontre.
+   */
+  guardOf(card: FunctionCard, { id, tenantId, companyId }: ConnectionScope & { id: string }, { records }: Draft): { guard: RecordGuard; reported: () => Promise<void> } {
+    let saving = Promise.resolve();
+    const guard = new RecordGuard({ tenantId, companyId }, records, {
+      untilWrite: card.releaseAfterWrite !== undefined, sendsOut: card.sendsOut !== undefined, links: card.alsoUpdates ?? [],
+      onProblem: (problem, detail) => { saving = saving.then(() => this.incidents.report({ tenantId, companyId }, card, problem, detail, id)); },
     });
+    return { guard, reported: () => saving };
   }
-
   /** A conexão pode esta função agora? Recusa vira erro com o motivo; `precisa_toque` volta. */
   async assertConnection(connection: ConnectionRef, card: FunctionCard): Promise<Exclude<UseCheck, { status: 'recusado' }>> {
     const answer = await this.app.database.withTenantScope(connection, (tx) => checkConnection(tx, connection, card));
@@ -314,12 +316,17 @@ export class OperationDrafts {
   async build(actor: OperationActor, card: FunctionCard, payload: Record<string, unknown>, id: string): Promise<Draft> {
     const { connection } = actor;
     await this.assertProfile(actor, card);
-    if (this.lied.has(card.key)) throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
     // Entrada errada é recusada antes de qualquer leitura.
     this.assertInput(card, payload, id, true);
     const refs = this.refsOf(card, payload);
     // Lidos antes da prévia: o que mudar daqui em diante, a execução percebe.
-    const records = await this.app.database.withTenantScope(connection, (tx) => readRecords(tx, connection, refs));
+    const records = await this.app.database.withTenantScope(connection, async (tx) => {
+      if (await this.incidents.isOff(tx, connection, card)) throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
+      return readRecords(tx, connection, refs, card.alsoUpdates);
+    }).catch((error: unknown) => {
+      if (error instanceof TooManyLinkedError) throw new OperationError('OPERATION_INPUT_INVALID', { message: `Esta ação mexe em mais de ${MAX_LINKED} registros ligados. Faça na tela do DZ23.`, cause: error });
+      throw error instanceof RecordSourceError ? this.broken(card, 'records ou alsoUpdates fala de uma tabela ou de uma coluna que não serve para conferir', error) : error;
+    });
     const missing = records.some(({ version }) => version === null);
     if (missing && (!card.preview || card.preview.kind === 'entrada')) throw new OperationError('OPERATION_INPUT_INVALID', { message: 'Registro não encontrado. Confira o código enviado.' });
     let before: unknown;
@@ -372,14 +379,16 @@ export class OperationDrafts {
         reason ??= 'itens_demais';
       }
       reason ??= await guardReason(tx, connection, { card, input, before, recipients, records });
-      if (same !== undefined && same.state !== 'concluido') reason ??= 'pedido_igual';
+      if (same !== undefined && isOpen(same)) reason ??= 'pedido_igual';
       return { limit: reason, warning: warningOf(same, zone), names: await readNames(tx, connection, sent) };
     });
     const details = describeFields(sent, names);
     if (details === null) throw new OperationError('OPERATION_INPUT_INVALID', { message: 'O pedido tem dados demais para a pessoa conferir num resumo. Faça na tela do DZ23, ou divida em pedidos menores.' });
 
+    // O que a rota faz além do registro principal é dito aqui, e não pode ser cortado por uma ficha que escreveu efeitos demais.
+    const beyond = [...(card.alsoUpdates ?? []).map(({ why }) => `Também muda: ${why}`), ...(card.sendsOut === undefined ? [] : [`Sai do DZ23: ${card.sendsOut}`])];
     const preview: OperationPreview = {
-      summary: `${cleanText(`${warning}${told.summary}`, 400)}${details === '' ? '' : ` Dados enviados: ${details}.`}`, amountCents, effects: told.effects.slice(0, 20).map((effect) => cleanText(effect, 300)), reversible: told.reversible,
+      summary: `${cleanText(`${warning}${told.summary}`, 400)}${details === '' ? '' : ` Dados enviados: ${details}.`}`, amountCents, effects: [...told.effects.slice(0, 20 - beyond.length), ...beyond].map((effect) => cleanText(effect, 300)), reversible: told.reversible,
       undoNote: told.undoNote === undefined ? null : cleanText(told.undoNote, 300), recipients: recipients.slice(0, 50).map(({ name, channel }) => `${quoted(name)} (${channel})`),
     };
     const fingerprint = fingerprintOf(before);
@@ -392,6 +401,7 @@ export class OperationDrafts {
 
   /** As ações automáticas da empresa estão desligadas, ou a conexão parou? Lido na transação que começa a execução. */
   async assertStillOpen(tx: Parameters<Parameters<FastifyInstance['database']['withTenantScope']>[1]>[0], connection: ConnectionRef, card: FunctionCard): Promise<void> {
+    if (await this.incidents.isOff(tx, connection, card)) throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
     const answer = await checkConnection(tx, connection, card);
     if (answer.status === 'recusado' || await isCompanyStopped(tx, connection)) {
       throw new OperationError('OPERATION_CONNECTION_REFUSED', answer.status === 'recusado' ? { message: answer.message, details: { motivo: answer.reason } } : {});
@@ -405,7 +415,7 @@ function warningOf(same: SameOperation | undefined, timeZone: string): string {
   const time = same.at.toLocaleTimeString('pt-BR', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false });
   if (same.state === 'concluido') return `Atenção: ${same.likeness} ao que foi feito às ${time}. `;
   const day = same.at.toLocaleDateString('pt-BR', { timeZone, day: '2-digit', month: '2-digit' });
-  return `Atenção: um pedido ${same.likeness} de ${day} às ${time} ${same.state === 'incerto' ? 'ficou sem resposta, e não se sabe se aconteceu' : 'ainda está em andamento'}. `;
+  return `Atenção: um pedido ${same.likeness} de ${day} às ${time} ${same.state !== 'em_andamento' ? 'ficou sem resposta, e não se sabe se aconteceu' : 'ainda está em andamento'}. `;
 }
 
 const KEY = /^[A-Za-z0-9._-]{8,128}$/u;

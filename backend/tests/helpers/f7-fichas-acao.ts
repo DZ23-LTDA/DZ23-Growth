@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import { z } from 'zod';
 
 import { quoted } from '../../api/src/function-catalog/external-text-guard.js';
@@ -6,6 +7,8 @@ import { settleBody } from '../../api/src/routes/finance/titles.schemas.js';
 import { createPartyBodySchema } from '../../api/src/routes/parties/parties.schemas.js';
 import { convertSalesDocumentBodySchema } from '../../api/src/routes/sales/sales.schemas.js';
 
+import type { FastifyInstance, InjectOptions } from 'fastify';
+import type { MockInstance } from 'vitest';
 import type { ActionField, FunctionCard } from '../../api/src/function-catalog/types.js';
 
 /*
@@ -84,6 +87,7 @@ export const EMITIR: FunctionCard = {
   fields: { type: texto('Tipo de nota'), previewHash: SERVIDOR, idempotencyKey: SERVIDOR, establishmentId: registro('Estabelecimento emissor') },
   records: (input: Json) => [{ table: 'sales_documents', id: input.params.saleId }],
   releaseAfterWrite: 'a nota é gravada antes de ir para a SEFAZ; parar no meio deixaria uma nota enviada sem registro',
+  sendsOut: 'a nota segue para a SEFAZ pelo emissor da empresa',
   fromBefore: (_input, before: Json) => ({ previewHash: before.preview.previewHash }),
   amountCents: (_input, before: Json) => before.preview.preview.totals.documentCents,
   describe: (input: Json, before: Json) => ({ summary: `Emitir ${input.body.type} de ${reais(before.preview.preview.totals.documentCents)}.`, amountCents: before.preview.preview.totals.documentCents, effects: ['A nota vai para a SEFAZ.'], reversible: false, undoNote: 'Cancele dentro do prazo.' }),
@@ -96,7 +100,7 @@ export const EMITIR: FunctionCard = {
 export const AVISAR: FunctionCard = {
   ...base, ...body, ...umaVez, key: 'vendas.prova_avisar', title: 'Enviar a proposta por e-mail', description: 'Prova.', route: 'POST /api/sales/documents/:id/send-email', groups: ['mensagens'], area: 'vendas', risk: 'medio',
   input: { params: id, body: z.strictObject({ idempotencyKey: z.string(), message: z.string().optional(), to: z.string().optional() }) }, preview: { kind: 'registro', route: 'GET /api/sales/documents/:id' }, amountCents: 'sem_valor',
-  fields: { idempotencyKey: SERVIDOR, message: texto('Mensagem'), to: texto('Para') }, records: venda,
+  fields: { idempotencyKey: SERVIDOR, message: texto('Mensagem'), to: texto('Para') }, records: venda, sendsOut: 'um e-mail para o cliente',
   recipients: (_input, before: Json) => [{ recordId: before.partyId, name: before.partyName ?? 'Cliente', channel: 'email' }],
   describe: (_input, before: Json) => ({ summary: `Enviar a proposta ${before.number}.`, effects: ['O cliente recebe um e-mail.'], reversible: false }),
 };
@@ -120,3 +124,15 @@ export const FICHAS: ReadonlyMap<string, FunctionCard> = new Map([CONVERTER, BAI
 /** A prova da chave de cada rota está na própria integração: a operação repetida deixa um registro só. */
 export const COM_CHAVE: Readonly<Record<string, string>> = { ...KEYED_ROUTES, ...Object.fromEntries([CONVERTER, BAIXAR, EMITIR, AVISAR].map(({ route }) => [route, 'idempotencyKey'])) };
 export const GRUPOS = [...new Set([...FICHAS.values()].flatMap(({ groups, area }) => groups.map((group) => `${group}.${area}`)))].sort();
+
+/** A rota termina, e a resposta dela não chega a tempo: é assim que um pedido fica "incerto". Vale para as chamadas seguintes desta ação. */
+export const segurarResposta = (app: FastifyInstance, card: FunctionCard, ms = 8_000): MockInstance => {
+  const real = app.inject.bind(app) as (options: InjectOptions) => Promise<unknown>;
+  const [method, path = ''] = card.route.split(' ');
+  const mine = new RegExp(`^${path.replace(/:\w+/gu, '[^/]+')}$`, 'u');
+  return vi.spyOn(app, 'inject').mockImplementation((async (options: InjectOptions) => {
+    const answer = await real(options);
+    if (options.method === method && mine.test(String(options.url))) await new Promise((resolve) => { setTimeout(resolve, ms).unref(); });
+    return answer;
+  }) as never);
+};

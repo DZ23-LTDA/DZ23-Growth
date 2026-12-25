@@ -13,6 +13,7 @@ import type {
   IntegrationConnectionService,
 } from "./integration-connection.service.js";
 import { isPublicIpAddress } from "../security/ip-address-policy.js";
+import { markLeaving } from "../security/leaving-port.js";
 
 const RESEND_API_ORIGIN = "https://api.resend.com";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -344,6 +345,7 @@ async function createPinnedSmtpTransport(
   credentials: ParsedSmtpCredentials,
   options: SmtpValidationOptions,
 ): Promise<MailTransport> {
+  markLeaving("e-mail");
   const addresses = await resolvePublicAddresses(
     credentials.host,
     options.resolve ?? defaultResolver,

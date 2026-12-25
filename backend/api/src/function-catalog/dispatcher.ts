@@ -387,7 +387,10 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     try {
       answer = await within(track(callScreen(call, card, principal, connection, gate, operationId, guard)), signal, timeoutMs);
     } catch (error) {
-      if (!replayed) await settle(connection, card, operationId, 'incerta');
+      // Desistiu antes de qualquer gravação ou saída: a rota que ficou para trás já não grava nem fala com ninguém, e o limite volta uma vez.
+      const nothing = guard?.abandon() === true;
+      if (!replayed) await settle(connection, card, operationId, nothing ? 'falhou' : 'incerta');
+      if (nothing && error instanceof DispatchError) throw new DispatchError(error.code, { message: `${error.message} Nada foi feito. Prepare de novo.`, cause: error });
       throw error;
     }
     const outcome: UsageOutcome = answer.status < 400 ? 'concluida' : answer.status < 500 && answer.status !== 408 ? 'falhou' : 'incerta';

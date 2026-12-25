@@ -4,6 +4,7 @@ import {
   analyticsEventDefinition,
   type AnalyticsEventDefinition,
 } from './analytics.taxonomy.js';
+import { withoutAuditOrigin } from '../audit-trail/audit-origin.js';
 import type {
   AnalyticsDelivery,
   AnalyticsEvent,
@@ -207,8 +208,8 @@ export class AnalyticsService {
       return;
     }
     const batch = this.buffer.splice(0, this.maxBatchSize);
-    this.draining = this.provider
-      .deliver(batch)
+    // Medição de uso, com eventos de muita gente juntos: não é obra da ação que só acordou a fila.
+    this.draining = withoutAuditOrigin(() => this.provider.deliver(batch))
       .catch((error: unknown) => {
         // Descarta o lote: repetir indefinidamente transformaria analytics em
         // pressão sobre um provedor já degradado, e o dado não vale isso.

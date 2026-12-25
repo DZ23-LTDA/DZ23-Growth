@@ -64,8 +64,14 @@ export interface ConnectionOperation extends ConnectionScope {
   purged: boolean;
 }
 
-/** Um pedido com o mesmo conteúdo, ou quase, na mesma empresa, por qualquer conexão. `incerto` e `em_andamento` não têm prazo: podem ter acontecido. */
-export interface SameOperation { id: string; state: 'incerto' | 'em_andamento' | 'concluido'; at: Date; likeness: Likeness }
+/**
+ * Um pedido com o mesmo conteúdo, ou quase, na mesma empresa, por qualquer conexão. O `incerto` e o `em_andamento` levam o novo para a tela. Depois de
+ * `UNCERTAIN_DAYS` sem ninguém saber, o incerto vira `incerto_antigo`: o resumo avisa, mas a função não fica presa para sempre (F7-FIX-K4C, A5).
+ */
+export interface SameOperation { id: string; state: 'incerto' | 'em_andamento' | 'concluido' | 'incerto_antigo'; at: Date; likeness: Likeness }
+/** Sem resultado certo: outra igual pode fazer duas vezes. */
+export const isOpen = ({ state }: Pick<SameOperation, 'state'>): boolean => state === 'incerto' || state === 'em_andamento';
+export const UNCERTAIN_DAYS = 7;
 /** O que procurar: a função e a comparação do conteúdo (`same-request.ts`). */
 export interface SameQuery { functionKey: string; payloadHash: string; likeness: (stored: unknown, open: boolean) => Likeness | undefined }
 
@@ -78,7 +84,7 @@ export type OperationEvent = { action: string; outcome: 'success' | 'rejected' |
 const ABANDONED_MINUTES = 10;
 /** Pedidos esperando confirmação, por conexão. Uma pessoa não confere mais do que isto em 10 minutos. */
 export const MAX_PENDING = 50;
-/** Quantos pedidos guardados da função são comparados: os de conteúdo idêntico, depois os sem resultado certo, depois os concluídos mais novos. */
+/** Quantos pedidos guardados da função são comparados: os de conteúdo idêntico, depois os sem resultado certo, depois os concluídos mais novos. Se só os sem resultado já enchem a conta, o novo é tratado como parecido. */
 const MAX_COMPARED = 300;
 /** O que fica no lugar do conteúdo apagado (migração 001220). */
 const PURGED_PREVIEW: Omit<OperationPreview, 'amountCents'> = { summary: 'O conteúdo deste pedido já passou do prazo de guarda.', effects: [], reversible: false, undoNote: null, recipients: [] };
@@ -170,33 +176,37 @@ export class ConnectionOperationRepository {
     });
   }
 
-  /** Pedido igual, ou parecido, na empresa, por qualquer conexão: o que ficou incerto, o que está em andamento ou o concluído nas últimas 24 horas, nesta ordem. */
+  /** Pedido igual, ou parecido, na empresa, por qualquer conexão: o que ficou incerto, o que está em andamento, o concluído nas últimas 24 horas ou o incerto antigo, nesta ordem. */
   lastSame(scope: ConnectionScope, query: SameQuery, exceptId: string): Promise<SameOperation | undefined> {
     return this.inScope(scope, (tx) => this.sameIn(tx, scope, query, exceptId));
   }
 
   private async sameIn(tx: DatabaseTransaction, scope: ConnectionScope, { functionKey, payloadHash, likeness }: SameQuery, exceptId: string): Promise<SameOperation | undefined> {
-    const rows = await rowsOf(tx, sql`SELECT * FROM (SELECT id::text AS id, payload_envelope, kept.state, CASE kept.state WHEN 'concluido' THEN completed_at ELSE COALESCE(started_at, created_at) END AS at
+    const order = sql`CASE kept.state WHEN 'incerto' THEN 0 WHEN 'em_andamento' THEN 1 WHEN 'concluido' THEN 2 ELSE 3 END`;
+    const rows = await rowsOf(tx, sql`SELECT * FROM (SELECT id::text AS id, payload_envelope, kept.state, ${order} AS place, CASE kept.state WHEN 'concluido' THEN completed_at ELSE COALESCE(started_at, created_at) END AS at
       FROM public.agent_tool_operations CROSS JOIN LATERAL (SELECT CASE WHEN status = 'completed' THEN 'concluido'
-        WHEN status = 'running' AND started_at >= pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES}) THEN 'em_andamento' ELSE 'incerto' END AS state) AS kept
+        WHEN status = 'running' AND started_at >= pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => ${ABANDONED_MINUTES}) THEN 'em_andamento'
+        WHEN COALESCE(started_at, created_at) < pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => ${UNCERTAIN_DAYS}) THEN 'incerto_antigo' ELSE 'incerto' END AS state) AS kept
       WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId} AND connection_id IS NOT NULL AND purged_at IS NULL AND function_key = ${functionKey} AND id <> ${exceptId}::uuid
         AND (status IN ('running', 'uncertain') OR (status = 'completed' AND completed_at > pg_catalog.clock_timestamp() - '24:00:00'::interval))
-      ORDER BY payload_hash = ${payloadHash} DESC, CASE kept.state WHEN 'incerto' THEN 0 WHEN 'em_andamento' THEN 1 ELSE 2 END, 4 DESC, id LIMIT ${MAX_COMPARED}) AS found
-      ORDER BY CASE found.state WHEN 'incerto' THEN 0 WHEN 'em_andamento' THEN 1 ELSE 2 END, found.at DESC, found.id`);
+      ORDER BY payload_hash = ${payloadHash} DESC, 4, 5 DESC, id LIMIT ${MAX_COMPARED}) AS found
+      ORDER BY found.place, found.at DESC, found.id`);
     let similar: SameOperation | undefined;
     for (const row of rows) {
       const [id, state] = [String(row.id), row.state as SameOperation['state']];
       // Já passou para um estado mais fraco: o parecido do estado mais forte vale mais que um igual daqui.
       if (similar && similar.state !== state) break;
-      const found = likeness(this.open(scope, id, row.payload_envelope), state !== 'concluido');
+      const found = likeness(this.open(scope, id, row.payload_envelope), isOpen({ state }));
       if (found === undefined || (found === 'parecido' && similar)) continue;
       const same: SameOperation = { id, state, at: new Date(String(row.at)), likeness: found };
       if (found === 'igual') return same;
       similar = same;
     }
+    // Há mais pedidos sem resultado do que dá para comparar: o igual pode estar entre os que ficaram de fora.
+    const last = rows.at(-1);
+    if (!similar && rows.length === MAX_COMPARED && isOpen({ state: last!.state as SameOperation['state'] })) return { id: String(last!.id), state: last!.state as SameOperation['state'], at: new Date(String(last!.at)), likeness: 'parecido' };
     return similar;
   }
-
   /** O que esta operação gravou, pela trilha da empresa: é a prova de que foi ela, e não outra pessoa. */
   touchedBy(scope: ConnectionScope, id: string): Promise<TouchedRecord[]> {
     return this.inScope(scope, async (tx) => (await rowsOf(tx, sql`SELECT DISTINCT resource, record_id FROM public.audit_trail WHERE tenant_id = ${scope.tenantId} AND company_id = ${scope.companyId}

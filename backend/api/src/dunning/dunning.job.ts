@@ -37,13 +37,14 @@ import { dunningConsentPolicy } from './whatsapp-consent.js';
 import { DrizzleDunningWhatsappQueue } from './whatsapp-queue.js';
 import { DrizzleDunningRepository } from './dunning.repository.js';
 import { DUNNING_SYSTEM_ACTOR, DunningService } from './dunning.service.js';
+import { leavingPort } from '../security/leaving-port.js';
 
 import type { FastifyRequest } from 'fastify';
 import type { DatabaseTransaction } from '../database/index.js';
 import type { FinanceScope } from '../finance/setup/setup.repository.js';
 import type { IntegrationConnectionService as ConnectionService } from '../integration-connections/index.js';
 import type { FinanceJob, FinanceJobContext } from '../scheduler/finance-worker.runtime.js';
-import type { ChannelResolution, DunningChannel, DunningChannelResolver, DunningChannelsEnv } from './channels/channel.port.js';
+import type { ChannelResolution, DunningChannel, DunningChannelResolver, DunningChannelsEnv, MessageChannel } from './channels/channel.port.js';
 import type { DunningSystemAudit } from './dunning.service.js';
 
 export const DUNNING_JOB = 'regua-cobranca';
@@ -61,22 +62,23 @@ export function createDunningChannelResolver(deps: { env: DunningChannelsEnv; co
     if (!deps.connections) return undefined;
     return deps.connections.resolveRuntimeCredentialSet(scope, providerId).catch(() => undefined);
   };
+  const ready = (channel: MessageChannel): ChannelResolution => ({ channel: leavingPort(channel.channel === 'email' ? 'e-mail' : 'mensagem', channel) });
   return {
     async resolve(scope: FinanceScope, channel: DunningChannel): Promise<ChannelResolution> {
       if (channel === 'sms') {
         const sms = smsChannelFromEnv(env, { simulatorCredentials: MESSAGES_SIMULATOR_CREDENTIALS, ...fetchOption });
-        return sms ? { channel: sms } : { skip: 'canal_sem_provedor' };
+        return sms ? ready(sms) : { skip: 'canal_sem_provedor' };
       }
       if (channel === 'email') {
         if (env.DUNNING_EMAIL_PROVIDER === 'none') return { skip: 'canal_sem_provedor' };
         if (env.DUNNING_EMAIL_PROVIDER === 'simulador') {
-          return { channel: new ResendCompatibleEmailChannel({ baseUrl: env.MESSAGES_SIMULATOR_URL, apiKey: MESSAGES_SIMULATOR_CREDENTIALS.emailApiKey,
-            from: MESSAGES_SIMULATOR_CREDENTIALS.emailFrom, provider: 'simulador', ...fetchOption }) };
+          return ready(new ResendCompatibleEmailChannel({ baseUrl: env.MESSAGES_SIMULATOR_URL, apiKey: MESSAGES_SIMULATOR_CREDENTIALS.emailApiKey,
+            from: MESSAGES_SIMULATOR_CREDENTIALS.emailFrom, provider: 'simulador', ...fetchOption }));
         }
         if (!deps.emailConsumer) return { skip: 'canal_sem_provedor' };
         for (const providerId of ['resend', 'smtp'] as const) {
           if (await credentialSet(scope, providerId)) {
-            return { channel: new ConnectionEmailChannel({ consumer: deps.emailConsumer, providerId, actorId: DUNNING_SYSTEM_ACTOR }) };
+            return ready(new ConnectionEmailChannel({ consumer: deps.emailConsumer, providerId, actorId: DUNNING_SYSTEM_ACTOR }));
           }
         }
         return { skip: 'canal_sem_provedor' };

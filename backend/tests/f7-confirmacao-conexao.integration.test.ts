@@ -18,7 +18,7 @@ import { validEnv } from './helpers/env.js';
 import { createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { companyRows, seedPeopleAndPlan } from './helpers/f7-api-v1-real.js';
 import { wipeTenant } from './helpers/f7-consultas-dados.js';
-import { APROVAR, AVISAR, BAIXAR, CADASTRAR, COM_CHAVE, CONVERTER, FICHAS, GRUPOS, PAGAR, PERFIL } from './helpers/f7-fichas-acao.js';
+import { APROVAR, AVISAR, BAIXAR, CADASTRAR, COM_CHAVE, CONVERTER, FICHAS, GRUPOS, PAGAR, PERFIL, segurarResposta } from './helpers/f7-fichas-acao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -444,9 +444,11 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     await clean();
     const id = await quote(2_000);
     const never: FunctionCard = { ...CONVERTER, outcome: { route: CONVERTER.outcome!.route, judge: () => 'nao_aconteceu' } };
-    const slow = new ConnectionOperations(app, { cardOf: () => never, keyedRoutes: COM_CHAVE, timeoutMs: 1 });
+    const slow = new ConnectionOperations(app, { cardOf: () => never, keyedRoutes: COM_CHAVE, timeoutMs: 3_000 });
     const view = await slow.prepare(principal('ana'), never.key, toSale(id), `chave-${randomUUID()}`, caller());
+    const held = segurarResposta(app, never);
     expect(await slow.confirm(principal('ana'), asRead(view), caller())).toMatchObject({ situacao: 'incerto' });
+    held.mockRestore();
     expect(await slow.status(principal('ana'), view.pedido)).toMatchObject({ situacao: 'incerto' });
     await vi.waitFor(async () => { expect(await salesOf(id)).toBe(1); }, { timeout: 20_000 });
     expect(await one.status(principal('ana'), view.pedido)).toMatchObject({ situacao: 'concluida' });

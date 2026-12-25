@@ -131,7 +131,7 @@ export class ConnectionOperations {
       if (!await this.repository.start(current, event('touch', 'success'), (tx) => this.drafts.assertStillOpen(tx, actor.connection, card), { approvedBy: person.userId, same: draft.same, query: draft.query })) return undefined;
 
       let answer: { status: number; body: unknown };
-      const guard = this.drafts.guardOf(card, current, draft);
+      const { guard, reported } = this.drafts.guardOf(card, current, draft);
       try {
         answer = await runWithAuditOrigin(async (mark) => {
           mark({ connectionId: current.connectionId, clientName, functionKey: card.key, operationId: current.id }, guard);
@@ -140,8 +140,10 @@ export class ConnectionOperations {
         });
       } catch (error) {
         this.app.log.error({ event: 'connection_operation_touch_unfinished', operationId: current.id, functionKey: card.key, err: error }, 'a ação confirmada na tela não terminou');
+        await reported();
         return this.finished(current, { to: 'uncertain', output: emptyOutput(null), errorCode: 'OPERATION_UNFINISHED' }, event);
       }
+      await reported();
       const { status, body } = answer;
       const to = status < 400 ? stateOf(verdictOf(card, body)) : status < 500 && status !== 408 ? 'failed' : 'uncertain';
       // A conexão lê o que fica guardado: nada de resposta de acesso (pode ter segredo), nem de endereço assinado do armazenamento.
@@ -249,10 +251,12 @@ export class ConnectionOperations {
 
   /** Só depois de `start` dizer sim. Quem pediu pode ter desistido de esperar: a ação termina e o resultado fica gravado do mesmo jeito. */
   private async run(principal: DispatchPrincipal, card: FunctionCard, operation: ConnectionOperation, draft: Draft, event: ReturnType<ConnectionOperations['event']>): Promise<OperationView> {
-    const answer = await this.dispatcher.dispatch({ principal, card, input: draft.input, idempotencyKey: operation.id, before: draft.before, guard: this.drafts.guardOf(card, operation, draft), signal: new AbortController().signal }).catch((error: unknown) => {
+    const { guard, reported } = this.drafts.guardOf(card, operation, draft);
+    const answer = await this.dispatcher.dispatch({ principal, card, input: draft.input, idempotencyKey: operation.id, before: draft.before, guard, signal: new AbortController().signal }).catch((error: unknown) => {
       if (error instanceof DispatchError) return error;
       return new DispatchError('FUNCTION_UNFINISHED', { outcome: 'incerto', cause: error });
     });
+    await reported();
     const failure = answer instanceof DispatchError ? answer : undefined;
     // O limite acabou entre a conferência e a reserva: nada rodou, e quem termina é a pessoa.
     if (failure?.code === 'FUNCTION_NEEDS_TOUCH' && failure.outcome === 'nao_aconteceu') {
@@ -309,6 +313,8 @@ export class ConnectionOperations {
         // O registro mostra que alguém fez. Sem a marca desta operação na trilha, pode ter sido outra pessoa.
         if (verdict === 'aconteceu' && touched.length === 0) verdict = 'incerto';
         if (verdict === 'nao_aconteceu' && !operation.abandoned) verdict = 'incerto';
+        // O nosso registro não mudou, mas a ação fala com alguém de fora: ele pode ter recebido o pedido (F7-FIX-K4C, A1).
+        if (verdict === 'nao_aconteceu' && card.sendsOut !== undefined && touched.length === 0) verdict = 'incerto';
       } catch (error) {
         this.app.log.warn({ event: 'connection_operation_outcome_unavailable', operationId: operation.id, functionKey: card.key, err: error }, 'a consulta do resultado não respondeu; o pedido continua incerto');
       }

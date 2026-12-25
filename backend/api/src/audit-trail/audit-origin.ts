@@ -5,6 +5,7 @@
  * feita ali dentro a lê sozinha (colunas `via_*`), sem a rota saber. Quando a rota termina, a origem some: trabalho que ficou para trás não a leva.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { subscribe } from 'node:diagnostics_channel';
 
 import type { RecordGuard } from '../database/record-guard.js';
 
@@ -35,12 +36,22 @@ export function currentRecordGuard(): RecordGuard | undefined {
   return current.getStore()?.guard;
 }
 
+/** O pedido de rede é criado no contexto de quem o fez, em qualquer biblioteca HTTP do servidor: a testemunha não depende de a rota passar por uma porta. */
+const NETWORK = ['undici:request:create', 'http.client.request.created', 'http.client.request.start', 'http2.client.stream.created', 'http2.client.stream.start'];
+let watching = false;
+function watchNetwork(): void {
+  if (watching) return;
+  watching = true;
+  // Aqui só se anota: um erro neste ponto derrubaria o processo, e o pedido já existe. Quem impede é a porta (`security/leaving-port.ts`).
+  for (const channel of NETWORK) subscribe(channel, () => { current.getStore()?.guard?.wentOut('rede'); });
+}
+
 /** `work` recebe a função que marca a origem. Antes dela, e depois de `work` terminar, não há origem. */
 export async function runWithAuditOrigin<T>(work: (mark: MarkOrigin) => Promise<T>): Promise<T> {
   const holder: Holder = { origin: null, guard: undefined };
   return current.run(holder, async () => {
     try {
-      return await work((origin, guard) => { holder.origin = Object.freeze({ ...origin }); holder.guard = guard; });
+      return await work((origin, guard) => { if (guard) watchNetwork(); holder.origin = Object.freeze({ ...origin }); holder.guard = guard; });
     } finally {
       holder.origin = null;
       holder.guard = undefined;

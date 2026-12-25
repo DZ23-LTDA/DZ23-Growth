@@ -1,24 +1,28 @@
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 
 import { sql as sqlTag } from 'drizzle-orm';
 import { SignJWT } from 'jose';
 import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { buildApp } from '../api/src/app.js';
 import { runWithAuditOrigin } from '../api/src/audit-trail/audit-origin.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
-import { GUARDED_TABLES, RecordGuard, readRecords } from '../api/src/database/record-guard.js';
+import { GUARDED_TABLES, RecordGuard, guardedStatus, readRecords } from '../api/src/database/record-guard.js';
 import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { ConnectionOperations } from '../api/src/function-catalog/confirm.service.js';
 import { DAY_ROWS } from '../api/src/function-catalog/external-text-guard.js';
+import { PaymentProviderError } from '../api/src/payments/payment-provider.port.js';
 import { cancelInstallmentsBody } from '../api/src/routes/finance/titles.schemas.js';
+import { cancelSalesDocumentBodySchema } from '../api/src/routes/sales/sales.schemas.js';
 import { validEnv } from './helpers/env.js';
 import { createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { companyRows, seedPeopleAndPlan } from './helpers/f7-api-v1-real.js';
 import { wipeTenant } from './helpers/f7-consultas-dados.js';
-import { AVISAR, BAIXAR, CADASTRAR, COM_CHAVE, CONVERTER, FICHAS, GRUPOS } from './helpers/f7-fichas-acao.js';
+import { AVISAR, BAIXAR, CADASTRAR, COM_CHAVE, CONVERTER, FICHAS, GRUPOS, segurarResposta } from './helpers/f7-fichas-acao.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { FastifyInstance } from 'fastify';
@@ -29,7 +33,7 @@ import type { FunctionCard } from '../api/src/function-catalog/types.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
 
 /*
- * F7-FIX-K4B: os achados N1 a N7 da segunda revisão independente e os da triagem, no app inteiro sobre o Postgres (papel da aplicação, RLS forçado).
+ * F7-FIX-K4B: os achados N1 a N7 da segunda revisão independente e os da triagem; F7-FIX-K4C: os achados A1 a A8 da terceira. Tudo no app inteiro sobre o Postgres (papel da aplicação, RLS forçado).
  * A conexão é uma chave de API: o MESMO número vale na API v1 e nas ações. Fichas só do teste, dados SINTETICOS, nenhuma rede.
  */
 vi.mock('../api/src/function-catalog/keyed-routes.js', async (original) => {
@@ -54,6 +58,17 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   let customer = '';
   let product = '';
   let account = '';
+  /** Os serviços de fora, só do teste: anotam o que saiu, e podem falhar DEPOIS de sair. */
+  const outside = { mails: [] as string[], canceled: [] as string[], after: undefined as (() => unknown) | undefined };
+  const mail = { provider: 'simulador', send: async (_scope: unknown, { to }: { to: string }) => { outside.mails.push(to); await outside.after?.(); return { messageId: randomUUID() }; } };
+  const cobrador = {
+    id: 'simulador', supports: ['pix', 'boleto_pix'],
+    createCharge: async ({ chargeId }: { chargeId: string }) => ({ providerChargeId: `sim-${chargeId}`, status: 'ativa', txid: randomUUID().replaceAll('-', ''), pixCopiaECola: `00020126SINTETICO${chargeId}` }),
+    getCharge: async (id: string) => ({ providerChargeId: id, status: 'ativa' }), cancelCharge: async (id: string) => { outside.canceled.push(id); await outside.after?.(); },
+    verifyWebhook: () => [], healthCheck: async () => ({ ok: true }),
+  };
+  const emprestado = async () => ({ key: 'pix_bcb', simulated: true, provider: cobrador, release: async () => undefined });
+  const provider = { forKind: async () => cobrador, byId: async () => cobrador, resolve: emprestado, resolveByKey: emprestado, pixAutomatico: async () => { throw new Error('sem Pix Automático'); }, partner: async () => { throw new Error('sem parceiro'); } };
 
   const rows = (text: string, ...values: unknown[]) => companyRows(admin, A, text, ...values) as Promise<Json[]>;
   const connect = async (): Promise<Connection> => {
@@ -119,7 +134,11 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     ({ ana } = await seedPeopleAndPlan(admin, A, B));
     const config = ConfigService.fromEnv(validEnv({ NODE_ENV: 'development', DATABASE_URL: process.env.TENANT_DATABASE_INTEGRATION_URL!, DATABASE_POOL_MAX: '12', DATABASE_CONNECTION_TIMEOUT: '60000', DATABASE_STATEMENT_TIMEOUT: '30000', RATE_LIMIT_MAX: '100000' }));
     database = new DatabaseService(config);
-    app = await buildApp(config, database);
+    // As dependências de `buildApp` são por posição: o e-mail da proposta é a 38a, e o provedor das cobranças, a 43a.
+    const extras: unknown[] = Array.from({ length: 41 });
+    extras[35] = { email: mail };
+    extras[40] = { router: provider };
+    app = await (buildApp as (...args: unknown[]) => ReturnType<typeof buildApp>)(config, database, ...extras);
     const real = app.getFunctionCatalog.bind(app);
     Object.assign(app, { getFunctionCatalog: () => { const catalog = real(); return { ...catalog, get: (key: string) => FICHAS.get(key) ?? catalog.get(key) }; } });
     await app.ready();
@@ -132,7 +151,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     account = (await create('/api/finance/bank-accounts', { name: 'Banco SINTETICO', kind: 'corrente', openingDate: '2026-11-01', openingBalanceCents: 100_000 })).bankAccount.id;
   });
   // Conexão nova em cada teste: limite, leituras e trocas de contato de um não contam no outro.
-  beforeEach(async () => { vi.restoreAllMocks(); main = await connect(); });
+  beforeEach(async () => { vi.restoreAllMocks(); Object.assign(outside, { mails: [], canceled: [], after: undefined }); await rows('DELETE FROM public.function_card_incidents WHERE tenant_id = $1', A.tenantId); main = await connect(); });
 
   afterAll(async () => {
     vi.restoreAllMocks();
@@ -256,9 +275,11 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   /* ------------------------------------------------------------------------------------------------ N3 */
 
   const uncertain = async (card: FunctionCard, input: object): Promise<OperationView> => {
-    const slow = new ConnectionOperations(app, { cardOf: (key) => FICHAS.get(key), keyedRoutes: COM_CHAVE, timeoutMs: 1 });
+    const slow = new ConnectionOperations(app, { cardOf: (key) => FICHAS.get(key), keyedRoutes: COM_CHAVE, timeoutMs: 3_000 });
     const view = await prepare(card, input, slow);
+    const held = segurarResposta(app, card);
     expect(await confirm(view, slow)).toMatchObject({ situacao: 'incerto' });
+    held.mockRestore();
     return view;
   };
 
@@ -332,7 +353,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
       return { steps, problem: guard.problem };
     };
     const change = () => rows("UPDATE public.parties SET phone = '11900000000' WHERE id::text = $1", target);
-    expect(await run(false)).toEqual({ steps: ['um', 'dois'], problem: 'etapas' });
+    expect(await run(false)).toEqual({ steps: ['um', 'dois recusada'], problem: 'etapas' });
     expect(await run(true, change)).toEqual({ steps: ['um', 'dois'], problem: undefined });
     // Sem dizer, e com o registro mudado no meio: não grava em cima do que ninguém conferiu.
     expect(await run(false, change)).toMatchObject({ steps: ['um', 'dois recusada'], problem: 'etapas' });
@@ -344,7 +365,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const service = using(CONVERTER);
     const { dispatcher } = service as unknown as { dispatcher: FunctionDispatcher };
     const dispatch = dispatcher.dispatch.bind(dispatcher);
-    vi.spyOn(dispatcher, 'dispatch').mockImplementationOnce(async (request) => { const answer = await dispatch(request); Object.assign(request.guard!, { problem: 'etapas' }); return answer; });
+    vi.spyOn(dispatcher, 'dispatch').mockImplementationOnce(async (request) => { const answer = await dispatch(request); request.guard!.report('etapas', 'prova'); return answer; });
     const view = await prepare(CONVERTER, toSale(await quote(1_000)), service);
     expect(await confirm(view, service)).toMatchObject({ situacao: 'concluida' });
     expect(await settled(prepare(CONVERTER, toSale(await quote(1_000)), service))).toMatchObject({ code: 'OPERATION_FUNCTION_UNKNOWN' });
@@ -438,5 +459,367 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     for (const input of [{}, { body: settle('x').body }, { params: {}, body: {} }, settle('x')]) expect(await settled(prepare(BAIXAR, input)), JSON.stringify(input)).toMatchObject({ code: 'OPERATION_INPUT_INVALID', statusCode: 400 });
     expect(await settled(prepare(AVISAR, { body: { message: 'Segue.' } }))).toMatchObject({ code: 'OPERATION_INPUT_INVALID', statusCode: 400 });
     expect(await rowsRead()).toBe(0);
+  });
+
+  /* ================================================================================================ F7-FIX-K4C */
+
+  /** Uma ação que só termina na tela, sobre qualquer rota real. */
+  const onlyOnScreen = (route: string, more: object): FunctionCard => ({
+    key: `financeiro.prova_${randomUUID().slice(0, 8).replace(/^\d/u, 'x')}`, title: 'Prova', description: 'Prova.', route, keywords: [], foreignText: false, directory: false, since: 1, groups: ['financeiro'], area: 'financeiro',
+    risk: 'tela', exception: 'dinheiro', retry: { kind: 'unica' }, writesOnce: true, preview: { kind: 'entrada' }, amountCents: 'sem_valor', countItems: () => 1, resultItems: () => 1, maxItems: 1,
+    describe: () => ({ summary: 'Prova.', effects: ['Prova.'], reversible: true }), ...more,
+  }) as unknown as FunctionCard;
+  const byId = { params: z.strictObject({ id: z.uuid() }) };
+  const reason = { reason: { label: 'Motivo', as: 'texto' } };
+  /** Prepara e toca na tela, com a ficha dada. */
+  const doOnScreen = async (card: FunctionCard, input: object, between?: () => Promise<unknown>): Promise<Json> => {
+    const service = using(card);
+    vi.spyOn(app.connectionOperations, 'touch').mockImplementation((...args) => service.touch(...args));
+    const view = await prepare(card, input, service);
+    expect(view, JSON.stringify(view)).toMatchObject({ situacao: 'precisa_toque' });
+    await between?.();
+    const answer = await touch(view);
+    return { ...answer.json().data, efeitos: view.efeitos };
+  };
+  const incidents = (card: FunctionCard) => rows('SELECT problem, detail, resolved_at FROM public.function_card_incidents WHERE tenant_id = $1 AND function_key = $2', A.tenantId, card.key);
+  const off = { code: 'OPERATION_FUNCTION_UNKNOWN' };
+
+  /* ------------------------------------------------------------------------------------------------ A1 */
+
+  /** O link e o destinatário não vêm da IA: quem os preenche é o servidor. */
+  let link = '';
+  const ENVIAR = { ...AVISAR, input: { ...AVISAR.input, body: z.strictObject({ idempotencyKey: z.string(), message: z.string().optional(), to: z.string().optional(), url: z.string().optional() }) }, fields: { ...AVISAR.fields, to: 'servidor', url: 'servidor' }, fromBefore: () => ({ to: 'cliente@example.com', url: link }) } as unknown as FunctionCard;
+  const proposal = async (): Promise<{ id: string; input: object }> => {
+    const id = await quote(1_000);
+    const shared = await screen('POST', `/api/sales/documents/${id}/share`, {});
+    expect(shared.statusCode, shared.body).toBeLessThan(300);
+    link = shared.json().data.url;
+    return { id, input: { params: { id }, body: {} } };
+  };
+
+  it('A1: o e-mail saiu e o serviço falhou depois: é "incerto", o limite não volta e a IA não é chamada a repetir', async () => {
+    const sender = using(ENVIAR);
+    const { input } = await proposal();
+    outside.after = () => { throw new Error('caiu depois de enviar SINTETICO'); };
+    const view = await prepare(ENVIAR, input, sender);
+    const done = await confirm(view, sender);
+    expect(outside.mails).toHaveLength(1);
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'incerto' });
+    expect(done.mensagem).not.toMatch(/Nada foi feito|Prepare de novo/u);
+    expect((await spent(view))[0].status).toBe('incerta');
+    expect(view.efeitos.join(' ')).toContain('um e-mail para o cliente');
+    expect(await prepare(ENVIAR, input, sender)).toMatchObject({ situacao: 'precisa_toque' });
+    // A ficha avisou: ela continua valendo, e o envio que dá certo é "feito".
+    outside.after = undefined;
+    const fine = await confirm(await prepare(ENVIAR, (await proposal()).input, sender), sender);
+    expect(fine, JSON.stringify(fine)).toMatchObject({ situacao: 'concluida' });
+  });
+
+  it('A1: a ficha que não diz que a rota envia e-mail: nada sai, nada é gravado, e ela sai de uso', async () => {
+    const { sendsOut: _out, ...silent } = ENVIAR as Json;
+    const { input } = await proposal();
+    const service = using(silent);
+    const view = await prepare(silent, input, service);
+    const done = await confirm(view, service);
+    expect(outside.mails, JSON.stringify(done)).toEqual([]);
+    expect(done).toMatchObject({ situacao: 'falhou' });
+    expect((await spent(view))[0].status).toBe('devolvida');
+    expect(await incidents(silent)).toMatchObject([{ problem: 'terceiro', detail: 'e-mail' }]);
+    expect(await settled(prepare(silent, (await proposal()).input, service))).toMatchObject(off);
+  });
+
+  const CANCELAR_COBRANCA = onlyOnScreen('POST /api/finance/charges/:id/cancel', { input: { ...byId, body: z.strictObject({ reason: z.string() }) }, fields: { ...reason, 'params.id': { label: 'Cobrança', as: 'registro' } }, records: (input: Json) => [{ table: 'fin_charges', id: input.params.id }], sendsOut: 'o provedor cancela a cobrança' });
+  const charge = async (): Promise<string> => {
+    const payer = await party(`Pagador ${randomUUID().slice(0, 6)} SINTETICO`, { kind: 'pf', document: cpf(), email: 'pagador@example.com' });
+    return (await create(`/api/finance/installments/${await installment(5_000, payer)}/charges`, { kind: 'pix' })).charge.id;
+  };
+  const cpf = (): string => {
+    const base = Array.from({ length: 9 }, () => Math.floor(Math.random() * 9) + 1);
+    for (const size of [10, 11]) { const rest = (base.reduce((sum, digit, index) => sum + digit * (size - index), 0) * 10) % 11; base.push(rest === 10 ? 0 : rest); }
+    return base.join('');
+  };
+  const cancelCharge = (id: string) => ({ params: { id }, body: { reason: 'SINTETICO' } });
+
+  it('A1: a cobrança foi cancelada no provedor e a resposta se perdeu: "incerto", nunca "nada foi feito"', async () => {
+    const id = await charge();
+    outside.after = () => { throw new PaymentProviderError('PAYMENT_PROVIDER_TIMEOUT', 504); };
+    const done = await doOnScreen(CANCELAR_COBRANCA, cancelCharge(id));
+    expect(outside.canceled).toHaveLength(1);
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'incerto' });
+    expect(done.mensagem).not.toContain('Nada foi feito');
+  });
+
+  it('A1: o registro mudou enquanto o provedor cancelava: a rota ainda grava o que aconteceu lá fora', async () => {
+    const id = await charge();
+    outside.after = () => rows('UPDATE public.fin_charges SET updated_at = now() WHERE id::text = $1', id);
+    const done = await doOnScreen(CANCELAR_COBRANCA, cancelCharge(id));
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'concluida' });
+    expect((await rows('SELECT status FROM public.fin_charges WHERE id::text = $1', id))[0].status).toBe('cancelada');
+  });
+
+  it('A1: a ficha que não diz que fala com o provedor não chega a ele, e a cobrança continua ativa', async () => {
+    const id = await charge();
+    const { sendsOut: _out, ...silent } = CANCELAR_COBRANCA as Json;
+    const done = await doOnScreen(silent, cancelCharge(id));
+    expect(outside.canceled, JSON.stringify(done)).toEqual([]);
+    expect(done).toMatchObject({ situacao: 'falhou' });
+    expect((await rows('SELECT status FROM public.fin_charges WHERE id::text = $1', id))[0].status).toBe('ativa');
+    expect(await incidents(silent)).toMatchObject([{ problem: 'terceiro', detail: 'cobrança' }]);
+  });
+
+  /** A rota real de cancelar a cobrança, com a trava na parcela dela, como o revisor mediu. */
+  const cancelUnderGuard = async (id: string, sendsOut: boolean) => {
+    const [{ installment_id: owner }] = await rows('SELECT installment_id::text AS installment_id FROM public.fin_charges WHERE id::text = $1', id);
+    const seen = await database.withTenantScope(A, (tx) => readRecords(tx, A, [{ table: 'fin_installments', id: owner }]));
+    const guard = new RecordGuard(A, seen, { sendsOut, waitMs: 500 } as never);
+    const answer = await runWithAuditOrigin(async (mark) => { mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId: null }, guard); return screen('POST', `/api/finance/charges/${id}/cancel`, { reason: 'SINTETICO' }); });
+    return { owner, answer: guardedStatus(guard, answer.statusCode) ?? { status: answer.statusCode, body: answer.json() } };
+  };
+
+  it('A1: rota real, a parcela mudou depois de o provedor cancelar: nunca "nada foi feito", e o cancelamento fica registrado', async () => {
+    const id = await charge();
+    outside.after = () => rows("UPDATE public.fin_installments SET dunning_paused = true WHERE id = (SELECT installment_id FROM public.fin_charges WHERE id::text = $1)", id);
+    const { answer } = await cancelUnderGuard(id, true);
+    expect(outside.canceled).toHaveLength(1);
+    expect(JSON.stringify(answer)).not.toContain('Nada foi feito');
+    expect((await rows('SELECT status FROM public.fin_charges WHERE id::text = $1', id))[0].status).toBe('cancelada');
+  });
+
+  it('A1: rota real, sem ninguém ter avisado que ela fala com o provedor: a porta não deixa sair', async () => {
+    const id = await charge();
+    const { answer } = await cancelUnderGuard(id, false);
+    expect(outside.canceled, JSON.stringify(answer)).toEqual([]);
+    expect(answer.status).toBe(409);
+  });
+
+  it('A1: porta esquecida não passa calada: o pedido de rede é visto por baixo, e a falha depois dele é "incerto"', async () => {
+    const server = createServer((_request, response) => { response.end('ok'); });
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+    const { port } = server.address() as { port: number };
+    const problems: string[] = [];
+    const guard = new RecordGuard(A, [], { onProblem: (problem, detail) => problems.push(`${problem}:${detail}`) });
+    await runWithAuditOrigin(async (mark) => { mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId: null }, guard); await fetch(`http://127.0.0.1:${port}/`).then((answer) => answer.text()); });
+    server.close();
+    expect([guard.out, problems]).toEqual(['rede', ['terceiro:rede']]);
+    expect(guardedStatus(guard, 409)?.status).toBe(500);
+    expect(guardedStatus(guard, 200)).toBeUndefined();
+  });
+
+  /* ------------------------------------------------------------------------------------------------ A2 e A7 */
+
+  it('A2: "só cria" que muda a configuração do financeiro: a multa volta ao que era, e a ficha sai de uso', async () => {
+    const fine = async () => (await screen('GET', '/api/finance/settings')).json().data.settings.defaultFineBp as number;
+    const before = await fine();
+    const liar = onlyOnScreen('PATCH /api/finance/settings', { createsOnly: 'cria um ajuste', input: { body: z.strictObject({ defaultFineBp: z.number() }) }, fields: { defaultFineBp: { label: 'Multa', as: 'percentual', outsideAmount: 'é um percentual' } } });
+    const done = await doOnScreen(liar, { body: { defaultFineBp: 900 } });
+    expect(await fine(), JSON.stringify(done)).toBe(before);
+    expect(done).toMatchObject({ situacao: 'falhou' });
+    expect(await incidents(liar)).toMatchObject([{ problem: 'registros' }]);
+    expect(await settled(prepare(liar, { body: { defaultFineBp: 901 } }, using(liar)))).toMatchObject(off);
+  });
+
+  /** Uma "rota" qualquer: o que o trabalho faz no banco, sob a trava. */
+  const underGuard = async (guard: RecordGuard, work: (tx: Json) => Promise<unknown>): Promise<string> => runWithAuditOrigin(async (mark) => {
+    mark({ connectionId: main.id, clientName: 'SINTETICO', functionKey: 'prova', operationId: null }, guard);
+    return database.withTenantScope(A, work).then(() => 'gravou', (error: { code?: string; cause?: { code?: string } }) => error.code ?? error.cause?.code ?? 'recusou');
+  });
+  const notes = async (id: string) => (await rows('SELECT notes FROM public.parties WHERE id::text = $1', id))[0].notes;
+  const newParty = () => sqlTag`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, owner_id, name, created_by, updated_by) VALUES (${randomUUID()}::uuid, ${A.tenantId}, ${A.companyId}, 'pf', ARRAY['customer'], ${ana}, 'Criada SINTETICO', ${ana}, ${ana})`;
+  const setNotes = (id: string) => sqlTag`UPDATE public.parties SET notes = 'mexida' WHERE id = ${id}::uuid`;
+
+  it('A7: linha criada e desfeita no meio da transação não esconde a alteração de outra', async () => {
+    const stranger = await party('Estranho SINTETICO');
+    const attempts: [string, (tx: Json) => Promise<unknown>][] = [
+      ['só altera', async (tx) => tx.execute(setNotes(stranger))],
+      ['cria e altera', async (tx) => { await tx.execute(newParty()); await tx.execute(setNotes(stranger)); }],
+      ['cria, desfaz e altera', async (tx) => { await tx.transaction(async (inner: Json) => { await inner.execute(newParty()); throw new Error('desfaz SINTETICO'); }).catch(() => undefined); await tx.execute(setNotes(stranger)); }],
+
+    ];
+    for (const [name, work] of attempts) {
+      const guard = new RecordGuard(A, []);
+      expect(await underGuard(guard, work), name).not.toBe('gravou');
+      expect([await notes(stranger), guard.wrote], name).toEqual([null, false]);
+    }
+    // Criar, e mudar o que ela mesma criou, é livre.
+    const own = randomUUID();
+    const guard = new RecordGuard(A, []);
+    expect(await underGuard(guard, async (tx) => { await tx.execute(sqlTag`INSERT INTO public.parties (id, tenant_id, company_id, kind, roles, owner_id, name, created_by, updated_by) VALUES (${own}::uuid, ${A.tenantId}, ${A.companyId}, 'pf', ARRAY['customer'], ${ana}, 'Própria SINTETICO', ${ana}, ${ana})`); await tx.execute(setNotes(own)); })).toBe('gravou');
+    expect([await notes(own), guard.problem]).toEqual(['mexida', undefined]);
+  });
+
+  /* ------------------------------------------------------------------------------------------------ A3 */
+
+  const LIGADOS = [
+    { table: 'fin_documents', of: 'sales_documents', column: 'origin_ref', why: 'o título a receber da venda é cancelado' },
+    { table: 'fin_installments', of: 'fin_documents', column: 'document_id', why: 'as parcelas em aberto da venda são canceladas' },
+  ];
+  const cancelSale = (more: object = {}) => onlyOnScreen('POST /api/sales/documents/:id/cancel', { input: { ...byId, body: cancelSalesDocumentBodySchema }, fields: { ...reason, 'params.id': { label: 'Venda', as: 'registro' } }, records: (input: Json) => [{ table: 'sales_documents', id: input.params.id }], alsoUpdates: LIGADOS, ...more });
+  const sale = async (): Promise<string> => (await create('/api/sales/documents', { kind: 'venda', partyId: customer, items: [{ itemId: product, quantity: '1', unitPriceCents: 10_000 }], installments: [{ number: 1, dueDate: '2027-12-20', amountCents: 10_000, method: 'pix' }] })).id;
+  const titleOf = (id: string) => rows('SELECT i.id::text AS id, i.status FROM public.fin_installments i JOIN public.fin_documents d ON d.id = i.document_id WHERE d.company_id = $1 AND d.origin_ref = $2', A.companyId, id);
+
+  it('A3: cancelar a venda muda o título ligado a ela: a prévia diz, e os ligados são conferidos', async () => {
+    const id = await sale();
+    expect(await titleOf(id)).toMatchObject([{ status: 'aberta' }]);
+    const done = await doOnScreen(cancelSale(), { params: { id }, body: { reason: 'SINTETICO' } });
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'concluida' });
+    expect(done.efeitos.join(' ')).toMatch(/o título a receber da venda é cancelado.*as parcelas em aberto da venda são canceladas/u);
+    expect(await titleOf(id)).toMatchObject([{ status: 'cancelada' }]);
+  });
+
+  it('A3: a parcela ligada mudou entre a conferência e a rota: nada é feito', async () => {
+    const id = await sale();
+    const card = cancelSale();
+    const service = using(card);
+    vi.spyOn(app.connectionOperations, 'touch').mockImplementation((...args) => service.touch(...args));
+    const titleId = (await titleOf(id))[0].id;
+    betweenCheckAndRoute(() => rows("UPDATE public.fin_installments SET due_date = '2029-01-31' WHERE id::text = $1", titleId), service);
+    const done = (await touch(await prepare(card, { params: { id }, body: { reason: 'SINTETICO' } }, service))).json().data;
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'falhou' });
+    expect(done.mensagem).toContain('mudou');
+    expect(await titleOf(id)).toMatchObject([{ status: 'aberta' }]);
+  });
+
+  it('A3: sem dizer, ou dizendo uma ligação que não alcança o registro mudado, nada fica gravado', async () => {
+    const id = await sale();
+    const card = cancelSale({ alsoUpdates: undefined });
+    expect(await doOnScreen(card, { params: { id }, body: { reason: 'SINTETICO' } })).toMatchObject({ situacao: 'falhou' });
+    expect(await titleOf(id)).toMatchObject([{ status: 'aberta' }]);
+    // Duas parcelas de títulos diferentes, e a ficha só fala da primeira e das irmãs dela.
+    const two = [await installment(1_000), await installment(2_000)];
+    const partial = onlyOnScreen('POST /api/finance/installments/cancel', {
+      input: { body: cancelInstallmentsBody }, fields: { 'installmentIds[]': { label: 'Parcela', as: 'registro' }, ...reason }, records: (input: Json) => [{ table: 'fin_installments', id: input.body.installmentIds[0] }],
+      alsoUpdates: [{ table: 'fin_installments', of: 'fin_documents', column: 'document_id', why: 'as outras parcelas do título' }],
+    });
+    expect(await doOnScreen(partial, { body: { installmentIds: two, reason: 'SINTETICO' } })).toMatchObject({ situacao: 'falhou' });
+    expect(await rows('SELECT DISTINCT status FROM public.fin_installments WHERE id::text = ANY($1)', two)).toEqual([{ status: 'aberta' }]);
+  });
+
+  it.each([
+    ['tabela que não existe', { table: 'inventada', of: 'sales_documents', column: 'x', why: 'prova' }],
+    ['coluna que não existe', { table: 'fin_documents', of: 'sales_documents', column: 'inventada', why: 'prova' }],
+    ['coluna que não guarda código', { table: 'fin_documents', of: 'sales_documents', column: 'created_at', why: 'prova' }],
+    ['tabela sem empresa', { table: 'tenants', of: 'sales_documents', column: 'id', why: 'prova' }],
+    ['motivo vazio', { ...LIGADOS[0], why: ' ' }],
+  ])('A3: alsoUpdates com %s reprova a ficha', async (_name, link) => {
+    const card = cancelSale({ alsoUpdates: [link] });
+    expect(await settled(prepare(card, { params: { id: await sale() }, body: { reason: 'SINTETICO' } }, using(card)))).toMatchObject(off);
+  });
+
+  /* ------------------------------------------------------------------------------------------------ A4 */
+
+  it('A4: a rota grava de novo sem avisar: a segunda gravação não passa, a resposta é "incerto" e a ficha sai de uso', async () => {
+    const id = await quote(1_000);
+    const service = using(CONVERTER);
+    const view = await prepare(CONVERTER, toSale(id), service);
+    const real = app.inject.bind(app) as (options: Json) => Promise<unknown>;
+    let second = '';
+    vi.spyOn(app, 'inject').mockImplementation((async (options: Json) => {
+      const answer = await real(options);
+      if (String(options.url).endsWith('/convert')) second = await database.withTenantScope(A, (tx) => tx.execute(setNotes(customer))).then(() => 'gravou', () => 'recusada');
+      return answer;
+    }) as never);
+    const done = await confirm(view, service);
+    expect([second, await notes(customer)]).toEqual(['recusada', null]);
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'incerto' });
+    expect((await spent(view))[0].status).toBe('incerta');
+    expect(await incidents(CONVERTER)).toMatchObject([{ problem: 'etapas' }]);
+  });
+
+  /* ------------------------------------------------------------------------------------------------ A5 */
+
+  it('A5: o telefone com máscara não cria a pessoa duas vezes', async () => {
+    const name = `Telefone ${randomUUID().slice(0, 8)} SINTETICO`;
+    await uncertain(CADASTRAR, person(name, { phone: '11988887777' }));
+    expect(await people(name)).toBe(1);
+    expect(await prepare(CADASTRAR, person(name, { phone: '(11) 98888-7777' }))).toMatchObject({ situacao: 'precisa_toque' });
+  });
+
+  it('A5: o pedido incerto não trava a função para sempre: depois de 7 dias só avisa', async () => {
+    const name = `Antigo ${randomUUID().slice(0, 8)} SINTETICO`;
+    const old = await uncertain(CADASTRAR, person(name));
+    const again = () => prepare(CADASTRAR, person(name));
+    /** O tempo passou: só o relógio das linhas anda para trás. */
+    const age = async (days: number) => {
+      await admin.query('ALTER TABLE public.agent_tool_operations DISABLE TRIGGER USER');
+      try {
+        await rows('UPDATE public.agent_tool_operations SET created_at = created_at - make_interval(days => $2), expires_at = expires_at - make_interval(days => $2), started_at = started_at - make_interval(days => $2), completed_at = completed_at - make_interval(days => $2) WHERE id::text = $1', old.pedido, days);
+      } finally { await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER'); }
+    };
+    await age(6);
+    expect(await again()).toMatchObject({ situacao: 'precisa_toque' });
+    await age(2);
+    const free = await again();
+    expect(free).toMatchObject({ situacao: 'aguardando' });
+    expect(free.resumo).toMatch(/^Atenção: um pedido igual .*não se sabe se aconteceu/u);
+  });
+
+  it('A5: com mais pedidos sem resultado do que dá para comparar, o novo vai para a tela', async () => {
+    const seed = await uncertain(BAIXAR, settle(await installment(1_000)));
+    await rows(`INSERT INTO public.agent_tool_operations SELECT (jsonb_populate_record(o, jsonb_build_object('id', gen_random_uuid(), 'idempotency_key', 'cheio-' || n || '-' || o.id, 'status', 'pending_approval', 'started_at', NULL, 'output_hash', NULL, 'output_envelope', NULL, 'error_code', NULL))).*
+      FROM public.agent_tool_operations o, generate_series(1, 300) n WHERE o.id::text = $1`, seed.pedido);
+    await rows("UPDATE public.agent_tool_operations SET status = 'running', started_at = now() - interval '1 day' WHERE idempotency_key LIKE 'cheio-%' || $1", seed.pedido);
+    // O conteúdo das cópias não abre com o número delas: conta como outro pedido qualquer.
+    const { repository } = operations as unknown as { repository: Json };
+    const open = repository.open.bind(repository);
+    vi.spyOn(repository, 'open').mockImplementation(((scope: Json, id: string, envelope: Json) => (id === seed.pedido ? open(scope, id, envelope) : settle(randomUUID()))) as never);
+    expect(await prepare(BAIXAR, settle(await installment(1_000)))).toMatchObject({ situacao: 'precisa_toque' });
+    await rows("UPDATE public.agent_tool_operations SET status = 'failed', completed_at = now() WHERE idempotency_key LIKE 'cheio-%' || $1", seed.pedido);
+  });
+
+  /* ------------------------------------------------------------------------------------------------ A6 */
+
+  it('A6: a ficha desligada vale para todos os processos; um caso isolado fica na empresa, dois clientes desligam para todos, e dá para religar', async () => {
+    const { sendsOut: _out, ...silent } = ENVIAR as Json;
+    const [one, two] = [using(silent), using(silent)];
+    await confirm(await prepare(silent, (await proposal()).input, one), one);
+    const { input } = await proposal();
+    expect(await settled(prepare(silent, input, two))).toMatchObject(off);
+    // Ficha corrigida é outra ficha: volta sozinha.
+    expect(await prepare(ENVIAR, input, using(ENVIAR))).toMatchObject({ situacao: 'aguardando' });
+
+    const [{ card_fingerprint: mark }] = await rows('SELECT card_fingerprint FROM public.function_card_incidents WHERE tenant_id = $1', A.tenantId);
+    const stateFor = (tenantId: string, companyId: string) => database.withTenantScope({ tenantId, companyId }, (tx) => tx.execute(sqlTag`SELECT dz23_private.function_card_state(${silent.key}, ${mark}) AS state`)).then((found) => (found as unknown as { rows: Json[] }).rows[0].state);
+    expect([await stateFor(A.tenantId, A.companyId), await stateFor(B.tenantId, B.companyId), await stateFor('outro-SINTETICO', 'empresa-SINTETICA')]).toEqual(['empresa', null, null]);
+    const incident = 'INSERT INTO public.function_card_incidents (tenant_id, company_id, function_key, card_fingerprint, problem, detail) VALUES ($1, $2, $3, $4, $5, $6)';
+    try {
+      await admin.query(incident, [B.tenantId, B.companyId, silent.key, mark, 'terceiro', 'e-mail']);
+      expect(await stateFor('outro-SINTETICO', 'empresa-SINTETICA')).toBeNull();
+      await admin.query(incident, ['cliente-SINTETICO', 'empresa-SINTETICA', silent.key, mark, 'terceiro', 'e-mail']);
+      expect(await stateFor('outro-SINTETICO', 'empresa-SINTETICA')).toBe('todas');
+      // A aplicação não vê o caso dos outros, não religa e não apaga.
+      expect(await database.withTenantScope(A, (tx) => tx.execute(sqlTag`SELECT count(*)::int AS n FROM public.function_card_incidents`)).then((found) => (found as unknown as { rows: Json[] }).rows[0].n)).toBe(1);
+      for (const forbidden of [sqlTag`UPDATE public.function_card_incidents SET resolved_at = now()`, sqlTag`DELETE FROM public.function_card_incidents`, sqlTag`SELECT dz23_private.function_card_reopen(${silent.key}, 'x', 'y')`]) {
+        await expect(database.withTenantScope(A, (tx) => tx.execute(forbidden))).rejects.toMatchObject({ cause: { code: '42501' } });
+      }
+      await expect(admin.query('SELECT dz23_private.function_card_reopen($1, $2, $3)', [silent.key, 'Suporte SINTETICO', ' '])).rejects.toMatchObject({ code: '23514' });
+      expect((await admin.query('SELECT dz23_private.function_card_reopen($1, $2, $3) AS n', [silent.key, 'Suporte SINTETICO', 'rota corrigida'])).rows[0].n).toBe(3);
+      expect(await prepare(silent, input, two)).toMatchObject({ situacao: 'aguardando' });
+    } finally {
+      await admin.query("DELETE FROM public.function_card_incidents WHERE tenant_id = 'cliente-SINTETICO'");
+    }
+  });
+
+  /* ------------------------------------------------------------------------------------------------ A8 */
+
+  it('A8: o despacho desiste enquanto a rota ainda espera pela tela: nada é gravado depois, e o limite volta uma vez', async () => {
+    const id = await quote(2_000);
+    const service = new ConnectionOperations(app, { cardOf: (key) => FICHAS.get(key), keyedRoutes: COM_CHAVE, timeoutMs: 800 });
+    const view = await prepare(CONVERTER, toSale(id), service);
+    let held: Promise<string> | undefined;
+    betweenCheckAndRoute(async () => { await new Promise<void>((started) => { held = onScreen(id, customer, async () => { started(); }, 2_500); }); }, service);
+    const done = await confirm(view, service);
+    expect(done, JSON.stringify(done)).toMatchObject({ situacao: 'falhou' });
+    expect(done.mensagem).toContain('Nada foi feito');
+    expect(await spent(view)).toEqual([{ cents: '2000', status: 'devolvida' }]);
+    expect(await held).toBe('travou');
+    await new Promise((resolve) => { setTimeout(resolve, 2_000); });
+    expect(await sales(id)).toEqual([]);
+    expect(await spent(view)).toEqual([{ cents: '2000', status: 'devolvida' }]);
+    expect(await confirm(await prepare(CONVERTER, toSale(id)))).toMatchObject({ situacao: 'concluida' });
+  });
+
+  it('auditoria 1: a rota que engole a espera por outra pessoa e responde 200 não vira "feito"', () => {
+    const waited = (wrote: boolean) => Object.assign(new RecordGuard(A, []), { blocked: true, writes: wrote ? 1 : 0 });
+    expect([guardedStatus(waited(false), 200)?.status, guardedStatus(waited(true), 200)?.status, guardedStatus(waited(false), 422)]).toEqual([409, 500, undefined]);
   });
 });

@@ -5,7 +5,7 @@
  * A permissão da conexão guarda grupo E área (R-F7-76): função que chega depois, em área nova, não liga sozinha.
  */
 import type { ZodType } from 'zod';
-import type { GuardedTable, RecordRef } from '../database/record-guard.js';
+import type { RecordLink, RecordRef } from '../database/record-guard.js';
 
 export const FUNCTION_GROUPS = ['consultar', 'cadastrar', 'vender_cobrar', 'fiscal', 'financeiro', 'mensagens', 'configuracoes'] as const;
 export type FunctionGroup = typeof FUNCTION_GROUPS[number];
@@ -65,6 +65,8 @@ export interface TouchedRecord { resource: string; recordId: string }
 export type FieldGapKind = 'fora_do_contrato' | 'filtros_so_em_texto' | 'filtros_nao_declarados' | 'corpo' | 'resposta';
 export interface FieldGap { kind: FieldGapKind; detail?: string }
 
+export type AlsoUpdates = RecordLink & { why: string };
+
 export interface FunctionCard {
   /** 'notas.emitir_da_venda'. Nunca muda depois de publicada. */
   key: string;
@@ -101,11 +103,16 @@ export interface FunctionCard {
   records?(input: unknown): RecordRef[];
   /** A ação só cria registro novo. Escreva por quê. Não vale em rota com código no endereço nem com prévia que lê um registro. */
   createsOnly?: string;
-  /** A rota também muda outros registros de uma tabela protegida: escreva por quê, por tabela. Sem isto, a gravação é desfeita. */
-  alsoUpdates?: Readonly<Partial<Record<GuardedTable, string>>>;
+  /**
+   * A rota também muda registros LIGADOS aos de `records`, na ordem em que se chega a eles: por quê (a pessoa lê isto na prévia) e por qual coluna. São
+   * lidos e guardados com a versão, como os de `records`. Mudar qualquer outro registro, de qualquer tabela, desfaz a gravação (F7-FIX-K4C).
+   */
+  alsoUpdates?: readonly AlsoUpdates[];
+  /** A rota fala com alguém fora do DZ23 (e-mail, cobrança, banco, SEFAZ, loja): com quem e o quê, na frase que a pessoa lê na prévia. Sem isto, nada sai. */
+  sendsOut?: string;
   /** Toda ação diz UM dos dois. `writesOnce`: a rota grava tudo numa transação só (há prova em teste). O servidor conta, e ficha que mentiu para de valer. */
   writesOnce?: true;
-  /** A rota grava mais de uma vez, ou grava e depois fala com terceiro (a SEFAZ): depois da primeira gravação ela não para mais no meio. Escreva por quê. */
+  /** A rota grava mais de uma vez, ou grava e depois fala com terceiro (a SEFAZ, e aí diz também `sendsOut`): depois da primeira gravação ela não para mais no meio. Escreva por quê. */
   releaseAfterWrite?: string;
   /** Toda ação diz: a conta em centavos inteiros, ou 'sem_valor' escrito. `input` é a entrada inteira: `{ params, query, body }`. */
   amountCents?: ((input: unknown, before: unknown) => number) | 'sem_valor';

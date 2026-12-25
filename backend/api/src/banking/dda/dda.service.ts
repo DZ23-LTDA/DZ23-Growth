@@ -7,6 +7,7 @@ import { FinanceLedgerService } from '../../finance/ledger/ledger.service.js';
 import { PaymentProviderError } from '../../payments/payment-provider.port.js';
 import { createPartnerPaymentProvider, PARTNER_ID } from '../../payments/partner/index.js';
 import { DdaRepositoryError, documentKindOf } from './dda.repository.js';
+import { leavingPort } from '../../security/leaving-port.js';
 
 import type { AccountingEventSink } from '../../accounting-events/index.js';
 import type { EffectiveAccess } from '../../access-control/access.types.js';
@@ -273,7 +274,7 @@ export class DdaService<Tx = unknown> {
   private async partner(scope: FinanceScope) {
     const resolved = await this.options.partner.resolve(scope);
     if (!resolved) throw fail('PAYMENT_PARTNER_NOT_CONFIGURED');
-    return resolved;
+    return { ...resolved, source: leavingPort('banco', resolved.source) };
   }
 
   /* ------------------------------------------- sincronizar ------------------------------------ */

@@ -25,6 +25,7 @@ import { PaymentProviderError } from './payment-provider.port.js';
 import { createPartnerPaymentProvider, PARTNER_ID } from './partner/index.js';
 import { createPixProvider } from './pix-bcb/index.js';
 import { createStripeCardLinkAdapter } from './stripe-card/index.js';
+import { leavingPort } from '../security/leaving-port.js';
 
 import type { FinanceScope } from '../finance/setup/setup.repository.js';
 import type { PaymentConnections } from './payment-connections.js';
@@ -60,6 +61,21 @@ export interface PaymentProviderRouter {
   resolve(scope: FinanceScope, kind: ChargeKind, options?: ResolveOptions): Promise<ResolvedPaymentProvider>;
   /** O provedor de uma cobrança já gravada (pela chave lógica `fin_charges.provider`). */
   resolveByKey(scope: FinanceScope, key: string, options?: ResolveOptions): Promise<ResolvedPaymentProvider>;
+}
+
+const LOCAL: readonly ['verifyWebhook'] = ['verifyWebhook'];
+/** F7-FIX-K4C (A1): o provedor de cobrança, qualquer que seja, marcado como saída do DZ23. Quem o usa pede por aqui. */
+export function leavingRouter<Router extends Pick<PaymentProviderRouter, 'pixAutomatico'> & Partial<PaymentProviderRouter>>(router: Router): Router {
+  const marked = <P extends PaymentProvider>(provider: P): P => leavingPort('cobrança', provider, LOCAL);
+  const resolved = (found: ResolvedPaymentProvider): ResolvedPaymentProvider => ({ ...found, provider: marked(found.provider), release: () => found.release() });
+  return Object.assign(Object.create(router) as Router, {
+    pixAutomatico: async (scope: FinanceScope) => leavingPort('cobrança', await router.pixAutomatico(scope)),
+    ...(router.forKind ? { forKind: async (...args: Parameters<PaymentProviderRouter['forKind']>) => marked(await router.forKind!(...args)) } : {}),
+    ...(router.byId ? { byId: async (...args: Parameters<PaymentProviderRouter['byId']>) => marked(await router.byId!(...args)) } : {}),
+    ...(router.partner ? { partner: async (scope: FinanceScope) => marked(await router.partner!(scope)) } : {}),
+    ...(router.resolve ? { resolve: async (...args: Parameters<PaymentProviderRouter['resolve']>) => resolved(await router.resolve!(...args)) } : {}),
+    ...(router.resolveByKey ? { resolveByKey: async (...args: Parameters<PaymentProviderRouter['resolveByKey']>) => resolved(await router.resolveByKey!(...args)) } : {}),
+  });
 }
 
 /** Conta e chave falsas do simulador do Stripe (não são segredo; só valem em 127.0.0.1). */

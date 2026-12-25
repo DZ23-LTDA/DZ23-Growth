@@ -13,7 +13,7 @@ import { canonicalJson, isRecord, toContractSchema, variantsOf } from './json-sc
 import type { DatabaseTransaction } from '../database/index.js';
 import type { ActionField, ActionFields, FunctionCard } from './types.js';
 
-type FieldCard = Pick<FunctionCard, 'route' | 'fields' | 'records' | 'createsOnly' | 'alsoUpdates' | 'writesOnce' | 'releaseAfterWrite' | 'input' | 'preview' | 'retry' | 'fromBefore' | 'amountCents'>;
+type FieldCard = Pick<FunctionCard, 'route' | 'fields' | 'records' | 'createsOnly' | 'alsoUpdates' | 'sendsOut' | 'writesOnce' | 'releaseAfterWrite' | 'input' | 'preview' | 'retry' | 'fromBefore' | 'amountCents'>;
 
 const MAX_DEPTH = 8;
 /** O resumo inteiro precisa caber na tela e ser lido: pedido maior do que isto se faz na tela do DZ23. */
@@ -22,6 +22,10 @@ const MAX_TEXT = 200;
 const MONEY: ReadonlySet<string> = new Set([
   'amount', 'amounts', 'price', 'prices', 'total', 'totals', 'subtotal', 'fee', 'fees', 'fine', 'interest', 'discount', 'surcharge', 'cost', 'costs', 'balance', 'paid', 'due', 'sum', 'money', 'limit', 'cents',
   'valor', 'valores', 'preco', 'precos', 'juros', 'multa', 'desconto', 'abatimento', 'taxa', 'tarifa', 'custo', 'saldo', 'pago', 'soma', 'montante', 'quantia', 'dinheiro', 'limite', 'centavos',
+  'fare', 'salary', 'wage', 'wages', 'rent', 'tuition', 'commission', 'commissions', 'bonus', 'tax', 'taxes', 'refund', 'debt', 'revenue', 'expense', 'expenses', 'budget', 'deduction', 'deductions', 'rebate', 'retention', 'withholding', 'freight',
+  'honorario', 'honorarios', 'mensalidade', 'mensalidades', 'anuidade', 'anuidades', 'semestralidade', 'diaria', 'diarias', 'aluguel', 'alugueis', 'salario', 'salarios', 'remuneracao', 'prestacao', 'prestacoes', 'comissao', 'comissoes', 'gratificacao',
+  'gorjeta', 'premio', 'premios', 'adiantamento', 'reembolso', 'estorno', 'saque', 'divida', 'dividas', 'despesa', 'despesas', 'faturamento', 'verba', 'provento', 'proventos', 'encargo', 'encargos', 'imposto', 'impostos', 'tributo', 'tributos', 'deducao',
+  'deducoes', 'retencao', 'retencoes', 'acrescimo', 'acrescimos', 'descontos', 'abatimentos', 'taxas', 'tarifas', 'custos', 'custas', 'frete', 'fretes', 'gorjetas', 'adiantamentos', 'reembolsos', 'estornos', 'saques', 'verbas', 'mora', 'quantias', 'saldos',
 ]);
 /** O nome fala do valor, mas o campo não é ele: 'discountType', 'paidOn', 'tipoDesconto'. */
 const ABOUT_MONEY_LAST: ReadonlySet<string> = new Set(['type', 'mode', 'kind', 'name', 'reason', 'method', 'status', 'code', 'id', 'ids', 'on', 'at', 'by', 'date', 'until', 'from', 'day', 'notes', 'note', 'description', 'label', 'currency', 'tipo', 'modo', 'nome', 'motivo', 'metodo', 'forma', 'situacao', 'codigo', 'data', 'dia', 'em', 'por', 'ate', 'descricao', 'moeda']);
@@ -105,7 +109,10 @@ function writeProblems(card: FieldCard): string[] {
     if (card.records !== undefined) problems.push('a ficha diz records e createsOnly: ou a ação muda um registro, ou só cria.');
     else if (reads || paramsOf(card.route).length > 0) problems.push('createsOnly não vale aqui: a rota ou a prévia falam de um registro que já existe. Diga qual (records).');
   }
-  for (const [table, reason] of Object.entries(card.alsoUpdates ?? {})) if (reason.trim() === '') problems.push(`alsoUpdates de ${table} está sem o motivo.`);
+  for (const { table, why } of card.alsoUpdates ?? []) if (why.trim() === '') problems.push(`alsoUpdates de ${table} está sem o motivo.`);
+  if (card.alsoUpdates !== undefined && card.alsoUpdates.length > 0 && card.records === undefined) problems.push('alsoUpdates fala de registros ligados aos de records, e a ficha não tem records.');
+  if ((card.alsoUpdates?.length ?? 0) > 10) problems.push('alsoUpdates tem mais de dez ligações: não caberiam na prévia.');
+  if (card.sendsOut !== undefined && card.sendsOut.trim() === '') problems.push('sendsOut está sem dizer com quem a rota fala e o quê.');
   if ((card.writesOnce === true) === (card.releaseAfterWrite !== undefined && card.releaseAfterWrite.trim() !== '')) problems.push('a ficha não diz se a rota grava tudo de uma vez: writesOnce com prova em teste, ou releaseAfterWrite com o motivo.');
   else if (card.writesOnce === true && card.releaseAfterWrite !== undefined) problems.push('a ficha diz writesOnce e releaseAfterWrite: fique com um.');
   return problems;

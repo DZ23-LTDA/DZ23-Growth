@@ -1,5 +1,6 @@
 import { CardTerminalError, sanitizeAuthorization } from './card-terminal.port.js';
 import { TEF_SIMULATOR_DEFAULT_URL, isTefSimulatorUrl } from './tef-env.js';
+import { leavingPort } from '../../security/leaving-port.js';
 
 import type { CardAuthorization, CardAuthorizeInput, CardTerminalProvider } from './card-terminal.port.js';
 import type { TefEnvValues } from './tef-env.js';
@@ -189,5 +190,5 @@ export function createCardTerminalProvider(env: TefEnvValues, options: Omit<TefS
   if (env.NODE_ENV === 'production') throw new Error('TEF_SIMULATOR_FORBIDDEN_IN_PRODUCTION');
   const baseUrl = env.TEF_SIMULATOR_URL ?? TEF_SIMULATOR_DEFAULT_URL;
   if (!isTefSimulatorUrl(baseUrl)) throw new Error('TEF_SIMULATOR_REQUIRES_LOOPBACK_URL');
-  return new TefSimulatorAdapter({ ...options, baseUrl });
+  return leavingPort('maquininha', new TefSimulatorAdapter({ ...options, baseUrl }) as CardTerminalProvider);
 }

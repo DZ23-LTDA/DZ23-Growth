@@ -9,6 +9,7 @@
  */
 import { SERASA_SIMULATOR_DEFAULT_CLIENT_ID, SERASA_SIMULATOR_DEFAULT_CLIENT_SECRET } from './simulator-defaults.js';
 import { SerasaAdapter } from './serasa.adapter.js';
+import { leavingPort } from '../security/leaving-port.js';
 
 import type { AppEnv } from '../config/env.js';
 import type { CreditCheckProvider } from './credit-check.port.js';
@@ -23,6 +24,11 @@ export type CreditProviderSetting = AppEnv['CREDIT_PROVIDER'];
 type CreditEnv = Pick<AppEnv, 'CREDIT_PROVIDER' | 'SERASA_BASE_URL' | 'SERASA_CLIENT_ID' | 'SERASA_CLIENT_SECRET'>;
 
 export function createCreditCheckProvider(env: CreditEnv): CreditCheckProvider | null {
+  const provider = creditProviderOf(env);
+  return provider && leavingPort('consulta de crédito', provider);
+}
+
+function creditProviderOf(env: CreditEnv): CreditCheckProvider | null {
   if (env.CREDIT_PROVIDER === 'none') return null;
   if (env.CREDIT_PROVIDER === 'simulador') {
     return new SerasaAdapter({

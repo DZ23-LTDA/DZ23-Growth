@@ -2,6 +2,7 @@ import { createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:
 
 import { DEFAULT_BUSINESS_TIME_ZONE, businessDateOf, businessToday, zonedInstant } from '../../../shared/src/business-date.js';
 import { idempotentSalesId, salesDocumentNotFound, salesTimeZoneOf, translateSalesError } from './sales.service.js';
+import { leavingPort } from '../security/leaving-port.js';
 
 import type { AuditEvent } from '../audit-trail/index.js';
 import type { DatabaseTransaction } from '../database/index.js';
@@ -414,7 +415,7 @@ export class QuoteShareService<Tx = unknown> {
     this.links = options.links;
     this.parties = options.parties;
     this.seller = options.seller;
-    this.email = options.email;
+    this.email = options.email && leavingPort('e-mail', options.email);
     this.baseUrl = options.publicBaseUrl.replace(/\/+$/u, '');
     this.ipHashKey = options.ipHashKey;
     this.now = options.now ?? (() => new Date());
