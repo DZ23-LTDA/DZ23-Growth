@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { Client } from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-import { businessDateOf, zonedInstant } from '../shared/src/business-date.js';
+import { businessDateOf, businessToday, zonedInstant } from '../shared/src/business-date.js';
+import { CompanySettingsRepository } from '../api/src/companies/settings/company-settings.repository.js';
 import { ConfigService } from '../api/src/config/config.service.js';
 import { DatabaseService } from '../api/src/database/index.js';
+import { PosFinanceLedgerService, postgresPosFinanceDeps } from '../api/src/finance/pos-finance-ledger.service.js';
+import { defaultBankAccountId } from '../api/src/finance/setup/default-chart.js';
 import { defaultCategoryId, provisionFinanceDefaults } from '../api/src/finance/setup/index.js';
 import { posMirrorSaleId } from '../api/src/pos/pos-sales.bridge.js';
 import { PosSalesReportService, PostgresPosSalesReportReader } from '../api/src/pos/reports/index.js';
@@ -19,11 +23,13 @@ import { defaultReportsReconciliationRuntime, reconcileCompanyReports } from '..
 import { postgresDefinitionsRepository } from '../api/src/reports/views/index.js';
 import { DrizzleSalesRepository } from '../api/src/sales/index.js';
 import { validEnv } from './helpers/env.js';
+import { splitSqlStatements } from './helpers/f5-down-transacao.js';
 import { adminCompanyScope, createCatalogProduct, createTenantWithCompanies } from './helpers/f5-estoque-integracao.js';
 import { cleanupTenant } from './helpers/f6-risco-limpeza.js';
 import { describeWithIntegrationDatabase } from './helpers/integration-database.js';
 
 import type { EffectiveAccess } from '../api/src/access-control/access.types.js';
+import type { DatabaseTransaction } from '../api/src/database/index.js';
 import type { SalesDocumentDraft } from '../api/src/sales/index.js';
 import type { EstoqueScope } from './helpers/f5-estoque-integracao.js';
 
@@ -279,5 +285,215 @@ describeWithDatabase.each([
       expect(report.divergences).toEqual([]);
       expect(report.checked).toBeGreaterThan(0);
     }
+  });
+});
+
+/*
+ * F6-FIX-ABERTURA-FUSO (migração 20261222000899): o "Caixa da empresa" abre no dia da EMPRESA. Achado às 00:46 de 25/12/2026 (Brasília): a
+ * conta de uma empresa de Manaus nascia aberta "amanhã" e toda venda do caixa era recusada (FINANCE_BEFORE_OPENING). Nada aqui depende da
+ * hora em que roda: o relógio das funções do banco é trocado por um instante fixo dentro de uma transação desfeita, ou a abertura errada é
+ * gravada de propósito (sempre o dia seguinte da empresa). Dados SINTETICOS.
+ */
+describeWithDatabase('F6-FIX-ABERTURA-FUSO: a conta automática abre no dia da empresa', () => {
+  /** 00:46 de 25/12 em Brasília; ainda 24/12 em Manaus, Cuiabá e no Acre; 01:46 de 25/12 em Noronha. */
+  const APOS_MEIA_NOITE = '2026-12-25T03:46:00Z';
+  /** 23:30 de 24/12 em Brasília; já 00:30 de 25/12 em Noronha. */
+  const ANTES_DA_MEIA_NOITE = '2026-12-25T02:30:00Z';
+  const MIGRATION = '20261222000899_f6_abertura_da_conta_no_fuso.sql';
+  const script = (path: string) => readFileSync(new URL(`../api/src/database/migration/scripts/${path}${MIGRATION}`, import.meta.url), 'utf8');
+  const admin = new Client({ connectionString: migrationUrl });
+  let database: DatabaseService;
+  const tenants: Array<{ tenantId: string; scopes: EstoqueScope[] }> = [];
+
+  async function companies(count: number): Promise<EstoqueScope[]> {
+    const created = await createTenantWithCompanies(admin, 'abertura-fuso', count);
+    tenants.push(created);
+    return created.scopes;
+  }
+  /** Tudo o que `work` faz é desfeito, inclusive a troca do relógio e as empresas criadas nele. */
+  async function undone(work: (tx: DatabaseTransaction) => Promise<void>): Promise<void> {
+    const undo = new Error('desfazer');
+    const kept = tenants.length;
+    await drizzle(admin).transaction(async (tx) => {
+      await work(tx as unknown as DatabaseTransaction);
+      throw undo;
+    }).catch((error: unknown) => { if (error !== undo) throw error; });
+    tenants.length = kept;
+  }
+  /** Põe um instante fixo no lugar de now() nas funções que decidem o dia da abertura. */
+  async function clock(instant: string): Promise<void> {
+    const { rows } = await admin.query<{ definition: string }>(`SELECT pg_catalog.pg_get_functiondef(p.oid) AS definition FROM pg_catalog.pg_proc AS p
+      WHERE p.pronamespace = 'dz23_private'::regnamespace AND p.proname IN ('f3_provision_finance_defaults', 'companies_timezone_opening_date')`);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const { definition } of rows) {
+      expect(definition).toMatch(/pg_catalog\.now\(\)|'2026-12-25T[^']+'::timestamptz/u);
+      await admin.query(definition.replace(/pg_catalog\.now\(\)|'2026-12-25T[^']+'::timestamptz/gu, `'${instant}'::timestamptz`));
+    }
+  }
+  const zone = (scope: EstoqueScope, name: string) => admin.query('UPDATE public.companies SET timezone = $2 WHERE id::text = $1', [scope.companyId, name]);
+  const provision = (scope: EstoqueScope) => admin.query('SELECT dz23_private.f3_provision_finance_defaults($1, $2)', [scope.tenantId, scope.companyId]);
+  async function openings(scope: EstoqueScope): Promise<Record<string, string>> {
+    await adminCompanyScope(admin, scope);
+    const { rows } = await admin.query<{ name: string; day: string }>('SELECT name, opening_date::text AS day FROM public.fin_bank_accounts WHERE tenant_id = $1 AND company_id = $2', [scope.tenantId, scope.companyId]);
+    return Object.fromEntries(rows.map((row) => [row.name, row.day]));
+  }
+  const opening = async (scope: EstoqueScope) => (await openings(scope))['Caixa da empresa'];
+  /** Abertura errada gravada de propósito, como a função antiga deixava: nada mais na conta muda. */
+  async function openOn(scope: EstoqueScope, day: string): Promise<void> {
+    await adminCompanyScope(admin, scope);
+    const changed = await admin.query('UPDATE public.fin_bank_accounts SET opening_date = $2 WHERE id = $1', [defaultBankAccountId(scope), day]);
+    expect(changed.rowCount).toBe(1);
+  }
+  /** Venda do caixa já gravada, para o efeito financeiro dela. */
+  async function posSale(scope: EstoqueScope): Promise<string> {
+    const [terminal, register, id] = [randomUUID(), randomUUID(), randomUUID()];
+    const base = [scope.tenantId, scope.companyId];
+    await adminCompanyScope(admin, scope);
+    await admin.query("INSERT INTO public.pos_terminals (id, tenant_id, company_id, name, code, created_by, updated_by) VALUES ($1, $2, $3, 'Caixa SINTETICO', $4, 'teste:abertura', 'teste:abertura')",
+      [terminal, ...base, `AF-${terminal.slice(0, 6).toUpperCase()}`]);
+    await admin.query(`INSERT INTO public.pos_cash_registers (id, tenant_id, company_id, terminal_id, operator, status, initial_amount, initial_amount_cents, opened_at, created_by)
+      VALUES ($1, $2, $3, $4, 'Bruno SINTETICO', 'aberto', 0, 0, now(), 'u-bruno')`, [register, ...base, terminal]);
+    await admin.query(`INSERT INTO public.pos_sales (id, tenant_id, company_id, register_id, terminal_id, discount, subtotal, total, status, discount_cents, subtotal_cents, total_cents, change_cents, created_by)
+      VALUES ($1, $2, $3, $4, $5, 0, 12.34, 12.34, 'concluida', 0, 1234, 1234, 0, 'teste:abertura')`, [id, ...base, register, terminal]);
+    return id;
+  }
+  const recordSale = (tx: DatabaseTransaction, scope: EstoqueScope, saleId: string, now?: () => Date) =>
+    new PosFinanceLedgerService<DatabaseTransaction>(postgresPosFinanceDeps(now ? { now } : {})).recordSale({ ...scope, db: tx, saleId, effectKey: `abertura:${saleId}`,
+      payments: [{ method: 'dinheiro', amount: 12.34 }], total: 12.34, actorId: 'u-bruno' } as Parameters<PosFinanceLedgerService<DatabaseTransaction>['recordSale']>[0]);
+  const settled = async (scope: EstoqueScope) => {
+    await adminCompanyScope(admin, scope);
+    return (await admin.query("SELECT amount_cents::int AS cents, entry_date::text AS day FROM public.fin_ledger_entries WHERE tenant_id = $1 AND company_id = $2 AND basis = 'caixa'", [scope.tenantId, scope.companyId])).rows as Array<{ cents: number; day: string }>;
+  };
+
+  beforeAll(async () => {
+    await admin.connect();
+    database = new DatabaseService(ConfigService.fromEnv(validEnv({ DATABASE_URL: appUrl, DATABASE_POOL_MAX: '4', DATABASE_CONNECTION_TIMEOUT: '15000', DATABASE_STATEMENT_TIMEOUT: '20000' })));
+  }, 60_000);
+
+  afterAll(async () => {
+    await database?.shutdown().catch(() => undefined);
+    for (const { tenantId, scopes } of tenants) {
+      await adminCompanyScope(admin, scopes[0]!);
+      await admin.query('DELETE FROM public.company_settings WHERE tenant_id = $1', [tenantId]);
+      await cleanupTenant(admin, tenantId, scopes.map((scope) => scope.companyId), []);
+    }
+    await admin.end();
+  }, 120_000);
+
+  it.each([
+    ['America/Sao_Paulo', APOS_MEIA_NOITE, '2026-12-25'],
+    ['America/Manaus', APOS_MEIA_NOITE, '2026-12-24'],
+    ['America/Cuiaba', APOS_MEIA_NOITE, '2026-12-24'],
+    ['America/Rio_Branco', APOS_MEIA_NOITE, '2026-12-24'],
+    ['America/Noronha', APOS_MEIA_NOITE, '2026-12-25'],
+    ['America/Sao_Paulo', ANTES_DA_MEIA_NOITE, '2026-12-24'],
+    ['America/Noronha', ANTES_DA_MEIA_NOITE, '2026-12-25'],
+  ])('empresa em %s, padrões criados em %s: a conta abre em %s', (name, instant, day) => undone(async () => {
+    const [scope] = await companies(1) as [EstoqueScope];
+    await zone(scope, name);
+    await clock(instant);
+    await provision(scope);
+    expect(await opening(scope)).toBe(day);
+  }));
+
+  it.each([
+    ['America/Manaus', APOS_MEIA_NOITE, '2026-12-25', '2026-12-24'],
+    ['America/Cuiaba', APOS_MEIA_NOITE, '2026-12-25', '2026-12-24'],
+    ['America/Rio_Branco', APOS_MEIA_NOITE, '2026-12-25', '2026-12-24'],
+    ['America/Noronha', APOS_MEIA_NOITE, '2026-12-25', '2026-12-25'],
+    // A leste o dia já é 25, mas a abertura (24) não é adiantada: venda de 24 continuaria válida.
+    ['America/Noronha', ANTES_DA_MEIA_NOITE, '2026-12-24', '2026-12-24'],
+  ])('empresa nasce em Brasília e muda para %s em %s: a abertura vai de %s para %s, e a venda do caixa entra', (name, instant, born, day) => undone(async (tx) => {
+    const [scope] = await companies(1) as [EstoqueScope];
+    await clock(instant);
+    await provision(scope);
+    expect(await opening(scope)).toBe(born);
+    await zone(scope, name);
+    const saleId = await posSale(scope);
+    await recordSale(tx, scope, saleId, () => new Date(instant));
+    expect(await opening(scope)).toBe(day);
+    expect(await settled(scope)).toEqual([{ cents: 1234, day: businessDateOf(new Date(instant), name) }]);
+  }));
+
+  it('trocar de fuso várias vezes só recua: Brasília → Acre → Noronha → Brasília; e o mesmo fuso de novo não mexe', () => undone(async () => {
+    const [scope] = await companies(1) as [EstoqueScope];
+    await clock(APOS_MEIA_NOITE);
+    await provision(scope);
+    for (const name of ['America/Rio_Branco', 'America/Noronha', 'America/Sao_Paulo']) {
+      await zone(scope, name);
+      expect(await opening(scope), name).toBe('2026-12-24');
+    }
+    await openOn(scope, '2026-12-30');
+    await zone(scope, 'America/Sao_Paulo');
+    expect(await opening(scope)).toBe('2026-12-30');
+  }));
+
+  it('não mexe em conta alterada pela pessoa, em conta com saldo inicial, em conta criada pela pessoa nem em outra empresa', () => undone(async () => {
+    const [plain, edited, withBalance, neighbour] = await companies(4) as [EstoqueScope, EstoqueScope, EstoqueScope, EstoqueScope];
+    const [stranger] = await companies(1) as [EstoqueScope];
+    await clock(APOS_MEIA_NOITE);
+    for (const scope of [plain, edited, withBalance, neighbour, stranger]) await provision(scope);
+    await adminCompanyScope(admin, edited);
+    await admin.query("UPDATE public.fin_bank_accounts SET updated_by = 'u-dono' WHERE id = $1", [defaultBankAccountId(edited)]);
+    await adminCompanyScope(admin, withBalance);
+    await admin.query('UPDATE public.fin_bank_accounts SET opening_balance_cents = 1 WHERE id = $1', [defaultBankAccountId(withBalance)]);
+    await adminCompanyScope(admin, plain);
+    await admin.query("INSERT INTO public.fin_bank_accounts (tenant_id, company_id, name, kind, opening_date, created_by) VALUES ($1, $2, 'Conta da pessoa', 'corrente', '2026-12-25', 'u-dono')", [plain.tenantId, plain.companyId]);
+    for (const scope of [plain, edited, withBalance]) await zone(scope, 'America/Manaus');
+    expect(await openings(plain)).toEqual({ 'Caixa da empresa': '2026-12-24', 'Conta da pessoa': '2026-12-25' });
+    for (const scope of [edited, withBalance, neighbour, stranger]) expect(await openings(scope)).toEqual({ 'Caixa da empresa': '2026-12-25' });
+  }));
+
+  it('caminho real, como dz23_app: escolher Manaus nas configurações acerta a abertura na mesma transação e a venda entra; a vizinha não muda', async () => {
+    const [scope, neighbour] = await companies(2) as [EstoqueScope, EstoqueScope];
+    for (const each of [scope, neighbour]) await database.withTenantScope(each, (tx) => provisionFinanceDefaults(tx, each));
+    const tomorrow = shift(businessToday(new Date(), 'America/Manaus'), 1);
+    for (const each of [scope, neighbour]) await openOn(each, tomorrow);
+    const saleId = await posSale(scope);
+    const before = businessToday(new Date(), 'America/Manaus');
+    await new CompanySettingsRepository(database).upsert({ ...scope, actorId: 'u-dono', patch: { businessTimezone: 'America/Manaus' } });
+    await database.withTenantScope(scope, (tx) => recordSale(tx, scope, saleId));
+    const today = [before, businessToday(new Date(), 'America/Manaus')];
+    expect(today).toContain(await opening(scope));
+    expect(await opening(neighbour)).toBe(tomorrow);
+    expect(await settled(scope)).toEqual([{ cents: 1234, day: expect.toBeOneOf(today) as string }]);
+  });
+
+  it('migração: ida acerta só a empresa presa na janela; volta repõe a função antiga e tira o gatilho; ida de novo dá o mesmo resultado', () => undone(async () => {
+    const [stuck, person, past] = await companies(3) as [EstoqueScope, EstoqueScope, EstoqueScope];
+    const today = businessToday(new Date(), 'America/Manaus');
+    for (const scope of [stuck, person, past]) await provision(scope);
+    const catalog = async () => (await admin.query(`SELECT p.proname AS name, pg_catalog.pg_get_functiondef(p.oid) AS definition, p.proacl::text AS acl, pg_catalog.pg_get_userbyid(p.proowner) AS owner
+      FROM pg_catalog.pg_proc AS p WHERE p.pronamespace = 'dz23_private'::regnamespace AND p.proname IN ('f3_provision_finance_defaults', 'companies_timezone_opening_date')
+      UNION ALL SELECT t.tgname, pg_catalog.pg_get_triggerdef(t.oid), '', '' FROM pg_catalog.pg_trigger AS t WHERE t.tgname = 'trg_companies_timezone_opening_date' ORDER BY 1`)).rows as Array<{ name: string; definition: string }>;
+    const applied = await catalog();
+    expect(applied.map((row) => row.name)).toEqual(['companies_timezone_opening_date', 'f3_provision_finance_defaults', 'trg_companies_timezone_opening_date']);
+
+    await admin.query(script('down/'));
+    const reverted = await catalog();
+    expect(reverted.map((row) => row.name)).toEqual(['f3_provision_finance_defaults']);
+    expect(reverted[0]!.definition).toContain("pg_catalog.timezone('America/Sao_Paulo', pg_catalog.now())::date");
+    for (const scope of [stuck, person, past]) await zone(scope, 'America/Manaus');
+    await openOn(stuck, shift(today, 1));
+    await openOn(person, shift(today, 1));
+    await admin.query("UPDATE public.fin_bank_accounts SET updated_by = 'u-dono' WHERE id = $1", [defaultBankAccountId(person)]);
+    await openOn(past, '2026-01-01');
+
+    await admin.query(script(''));
+    expect(await catalog()).toEqual(applied);
+    const after = businessToday(new Date(), 'America/Manaus');
+    expect([today, after]).toContain(await opening(stuck));
+    expect([await opening(person), await opening(past)]).toEqual([shift(today, 1), '2026-01-01']);
+  }));
+
+  it('migração: o down rodado comando a comando, sem BEGIN (psql -f), recusa e nada muda', async () => {
+    const refusals: string[] = [];
+    for (const statement of splitSqlStatements(script('down/'))) {
+      await admin.query(statement).catch((error: Error) => refusals.push(error.message));
+    }
+    expect(refusals).toEqual(['DZ23_F6_ABERTURA_FUSO_DOWN_NOT_IN_TRANSACTION']);
+    const { rows } = await admin.query<{ definition: string }>(`SELECT pg_catalog.pg_get_functiondef(p.oid) AS definition FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_trigger AS t ON t.tgname = 'trg_companies_timezone_opening_date'
+      WHERE p.oid = 'dz23_private.f3_provision_finance_defaults(text, text)'::regprocedure`);
+    expect(rows).toEqual([{ definition: expect.stringContaining('pg_catalog.now() AT TIME ZONE company.timezone') as string }]);
   });
 });
