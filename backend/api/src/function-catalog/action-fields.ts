@@ -3,23 +3,34 @@
  *
  * A garantia é do servidor. A lista de campos sai do MESMO esquema que a rota confere: campo sem declaração, sobrando ou declarado com o tipo errado
  * derruba a ficha (`fieldProblems`: o catálogo não sobe, e o preparo recusa). O texto dos campos também é escrito aqui, e não na ficha. Dinheiro,
- * quantidade e percentual enviados têm de mudar o valor que conta no limite (`unmeasuredField`), ou a ficha escreve por que não mudam.
+ * quantidade e percentual enviados têm de mudar o valor que conta no limite, e para o lado certo (`unmeasuredField`), ou a ficha escreve por que não mudam.
  */
 import { sql } from 'drizzle-orm';
 
-import { cleanText, quoted } from './preview-text.js';
+import { cleanText, quoted, wordsOf } from './preview-text.js';
 import { canonicalJson, isRecord, toContractSchema, variantsOf } from './json-schema.js';
 
 import type { DatabaseTransaction } from '../database/index.js';
 import type { ActionField, ActionFields, FunctionCard } from './types.js';
 
-type FieldCard = Pick<FunctionCard, 'fields' | 'records' | 'input' | 'preview' | 'retry' | 'fromBefore' | 'amountCents'>;
+type FieldCard = Pick<FunctionCard, 'route' | 'fields' | 'records' | 'createsOnly' | 'alsoUpdates' | 'writesOnce' | 'releaseAfterWrite' | 'input' | 'preview' | 'retry' | 'fromBefore' | 'amountCents'>;
 
 const MAX_DEPTH = 8;
 /** O resumo inteiro precisa caber na tela e ser lido: pedido maior do que isto se faz na tela do DZ23. */
 const MAX_DETAILS = 3_000;
 const MAX_TEXT = 200;
-const MONEY = /(?:amount|price|total|fee|fine|interest|discount|surcharge|cost|valor|preco|juros|multa|desconto|taxa|limit|limite)(?:cents)?$/iu;
+const MONEY: ReadonlySet<string> = new Set([
+  'amount', 'amounts', 'price', 'prices', 'total', 'totals', 'subtotal', 'fee', 'fees', 'fine', 'interest', 'discount', 'surcharge', 'cost', 'costs', 'balance', 'paid', 'due', 'sum', 'money', 'limit', 'cents',
+  'valor', 'valores', 'preco', 'precos', 'juros', 'multa', 'desconto', 'abatimento', 'taxa', 'tarifa', 'custo', 'saldo', 'pago', 'soma', 'montante', 'quantia', 'dinheiro', 'limite', 'centavos',
+]);
+/** O nome fala do valor, mas o campo não é ele: 'discountType', 'paidOn', 'tipoDesconto'. */
+const ABOUT_MONEY_LAST: ReadonlySet<string> = new Set(['type', 'mode', 'kind', 'name', 'reason', 'method', 'status', 'code', 'id', 'ids', 'on', 'at', 'by', 'date', 'until', 'from', 'day', 'notes', 'note', 'description', 'label', 'currency', 'tipo', 'modo', 'nome', 'motivo', 'metodo', 'forma', 'situacao', 'codigo', 'data', 'dia', 'em', 'por', 'ate', 'descricao', 'moeda']);
+const ABOUT_MONEY_FIRST: ReadonlySet<string> = new Set(['tipo', 'modo', 'nome', 'motivo', 'metodo', 'forma', 'situacao', 'codigo', 'data', 'dia', 'descricao', 'moeda']);
+const LOWERS: ReadonlySet<string> = new Set(['discount', 'discounts', 'deduction', 'deductions', 'rebate', 'retention', 'withheld', 'withholding', 'desconto', 'descontos', 'abatimento', 'abatimentos', 'deducao', 'deducoes', 'retencao', 'retencoes', 'retido']);
+const soundsLikeMoney = (path: string): boolean => {
+  const words = wordsOf(lastName(path));
+  return words.some((word) => MONEY.has(word)) && !ABOUT_MONEY_LAST.has(words.at(-1)!) && !ABOUT_MONEY_FIRST.has(words[0]!);
+};
 const NUMBERS: ReadonlySet<ActionField['as']> = new Set(['centavos', 'percentual', 'quantidade']);
 
 /** Cada campo final do esquema, pelo caminho (`installments[].amountCents`), com os tipos que aceita. `aberto` = o esquema não explica o que cabe. */
@@ -40,12 +51,15 @@ function leavesOf(schema: unknown, path: string, found: Map<string, Set<string>>
   return found;
 }
 
-function declaredLeaves(card: Pick<FunctionCard, 'input' | 'preview'>): Map<string, Set<string>> {
+/** Com prévia lida do registro, o código do endereço é o próprio registro: quem o descreve é a ficha. Com dois, a pessoa precisa ver os dois. */
+const showsParams = (card: Pick<FunctionCard, 'route' | 'preview'>): boolean => card.preview?.kind === 'entrada' || paramsOf(card.route).length > 1;
+export const paramsOf = (route: string): string[] => [...route.matchAll(/:(\w+)/gu)].map((match) => match[1]!);
+
+function declaredLeaves(card: Pick<FunctionCard, 'route' | 'input' | 'preview'>): Map<string, Set<string>> {
   const found = new Map<string, Set<string>>();
   for (const part of ['params', 'query', 'body'] as const) {
     const schema = card.input[part];
-    // Com prévia lida do registro, os `params` são o próprio registro: quem o descreve é a ficha.
-    if (!schema || (part === 'params' && card.preview?.kind !== 'entrada')) continue;
+    if (!schema || (part === 'params' && !showsParams(card))) continue;
     for (const [path, kinds] of leavesOf(toContractSchema(schema), '', new Map())) if (path !== '') found.set(part === 'body' ? path : `${part}.${path}`, kinds);
   }
   return found;
@@ -73,11 +87,27 @@ export function fieldProblems(card: FieldCard): string[] {
     else if (!cents && kinds.has('aberto') && field.as !== 'estrutura') problems.push(`o campo ${path} é aberto: declare como estrutura.`);
     else if (kinds.has('boolean') && field.as !== 'sim_nao') problems.push(`o campo ${path} é sim ou não: declare como sim_nao.`);
     else if (numeric && !NUMBERS.has(field.as)) problems.push(`o campo ${path} é número: declare como centavos, percentual ou quantidade.`);
-    else if (kinds.has('string') && !numeric && MONEY.test(lastName(path)) && !NUMBERS.has(field.as)) problems.push(`o campo ${path} parece valor: declare como quantidade ou percentual.`);
+    else if (kinds.has('string') && !numeric && soundsLikeMoney(path) && !NUMBERS.has(field.as)) problems.push(`o campo ${path} parece valor: declare como quantidade ou percentual.`);
+    if (field.lowers && !wordsOf(lastName(path)).some((word) => LOWERS.has(word))) problems.push(`o campo ${path} diz que diminui o valor (lowers), e o nome não é de desconto, abatimento nem retenção.`);
     if (card.amountCents === 'sem_valor' && field.as === 'centavos' && !field.outsideAmount) problems.push(`o campo ${path} é dinheiro, mas a ficha diz que a ação não tem valor.`);
   }
   for (const path of Object.keys(fields)) if (!leaves.has(path)) problems.push(`fields fala de ${path}, que a rota não aceita.`);
-  if (card.preview && card.preview.kind !== 'entrada' && card.records === undefined) problems.push('a prévia lê um registro, e a ficha não diz qual (records): uma mudança no meio passaria.');
+  return [...problems, ...writeProblems(card)];
+}
+
+/** F7-FIX-K4B (N1 e N4): o que a rota grava também é dito pela ficha. O serviço e o banco conferem depois; aqui é o que dá para ver sem rodar. */
+function writeProblems(card: FieldCard): string[] {
+  const problems: string[] = [];
+  const reads = card.preview !== undefined && card.preview.kind !== 'entrada';
+  if (card.records === undefined && card.createsOnly === undefined) problems.push(`${reads ? 'a prévia lê um registro, e a' : 'a'} ficha não diz qual (records): uma mudança no meio passaria. Se a ação só cria, diga por quê (createsOnly).`);
+  if (card.createsOnly !== undefined) {
+    if (card.createsOnly.trim() === '') problems.push('createsOnly está sem o motivo.');
+    if (card.records !== undefined) problems.push('a ficha diz records e createsOnly: ou a ação muda um registro, ou só cria.');
+    else if (reads || paramsOf(card.route).length > 0) problems.push('createsOnly não vale aqui: a rota ou a prévia falam de um registro que já existe. Diga qual (records).');
+  }
+  for (const [table, reason] of Object.entries(card.alsoUpdates ?? {})) if (reason.trim() === '') problems.push(`alsoUpdates de ${table} está sem o motivo.`);
+  if ((card.writesOnce === true) === (card.releaseAfterWrite !== undefined && card.releaseAfterWrite.trim() !== '')) problems.push('a ficha não diz se a rota grava tudo de uma vez: writesOnce com prova em teste, ou releaseAfterWrite com o motivo.');
+  else if (card.writesOnce === true && card.releaseAfterWrite !== undefined) problems.push('a ficha diz writesOnce e releaseAfterWrite: fique com um.');
   return problems;
 }
 
@@ -110,7 +140,7 @@ export function sentFields(card: FieldCard, input: Record<string, unknown>): { s
     } else if (value === null && place(path) < known.length) sent.push({ path, at, field: { label: labelUnder(fields, path), as: 'texto' }, value: null });
     else undeclared ??= path;
   };
-  if (card.preview?.kind === 'entrada') walk(input.params, 'params.', ['params']);
+  if (showsParams(card)) walk(input.params, 'params.', ['params']);
   walk(input.query, 'query.', ['query']);
   walk(input.body, '', ['body']);
   return { sent, ...(undeclared === undefined ? {} : { undeclared }) };
@@ -165,17 +195,27 @@ export function describeFields(sent: readonly SentField[], names: ReadonlyMap<st
 }
 
 /**
- * O primeiro campo de dinheiro, quantidade ou percentual que veio na entrada e NÃO muda o valor da ação. A prova é a própria conta da ficha, com o
- * campo aumentado: a que esquece os juros dá o mesmo valor.
+ * O primeiro campo de dinheiro, quantidade ou percentual que a conta da ficha mede errado. A prova é a própria conta, com o campo aumentado: tem de
+ * aumentar o valor (ou diminuir, em `lowers`), e centavo sozinho entra inteiro. A que esquece os juros dá o mesmo valor; a que troca o sinal, menos.
+ * Conta que não sabe dizer (`null`) passa: aí a ação vai para a tela.
  */
 export function unmeasuredField(card: FieldCard, input: Record<string, unknown>, sent: readonly SentField[], amountOf: (input: Record<string, unknown>) => number | 'sem_valor' | null): string | undefined {
   const amount = amountOf(input);
   if (amount === null || amount === 'sem_valor') return undefined;
+  const multiplied = sent.some(({ field }) => field.as === 'quantidade' || field.as === 'percentual');
   return sent.find(({ at, field, value }) => {
     if (!NUMBERS.has(field.as) || field.outsideAmount || value === null) return false;
     const number = Number(value);
+    if (!Number.isFinite(number)) return false;
     // O segundo aumento é para o percentual que some no arredondamento de um valor pequeno.
-    return Number.isFinite(number) && [1, 1_000_000].every((more) => amountOf(withValue(input, at, typeof value === 'string' ? String(number + more) : number + more)) === amount);
+    const steps = [1, 1_000_000].map((more) => {
+      const changed = amountOf(withValue(input, at, typeof value === 'string' ? String(number + more) : number + more));
+      return typeof changed === 'number' ? { more, moved: (changed - amount) * (field.lowers ? -1 : 1) } : null;
+    });
+    const known = steps.filter((step) => step !== null);
+    if (known.length === 0) return false;
+    if (known.some(({ moved }) => moved < 0)) return true;
+    return field.as === 'centavos' && !multiplied ? known.some(({ more, moved }) => moved < more) : known.length === steps.length && known.every(({ moved }) => moved === 0);
   })?.path;
 }
 

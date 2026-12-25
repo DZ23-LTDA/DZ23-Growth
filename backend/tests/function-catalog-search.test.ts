@@ -36,6 +36,7 @@ const issueCard: FunctionCard = {
   keywords: ['emitir nota', 'tirar nota', 'fazer nota', 'faturar'], route: 'POST /api/sales/:saleId/fiscal-documents', groups: ['fiscal'], area: 'fiscal',
   risk: 'alto', input: {}, noBody: true, foreignText: false, preview: { kind: 'rota', route: 'POST /api/sales/:saleId/fiscal-documents/preview' },
   records: (input) => [{ table: 'sales_documents', id: (input as { params: { saleId: string } }).params.saleId }], // F7-FIX-K4: toda ação que lê antes diz qual registro leu.
+  releaseAfterWrite: 'a nota é gravada antes de ir à SEFAZ', // F7-FIX-K4B: toda ação diz se a rota grava de uma vez.
   describe: () => ({ summary: 'Emitir nota SINTETICO', effects: [], reversible: false }), amountCents: 'sem_valor', countItems: 'um', retry: { kind: 'unica' }, directory: false, since: 1,
 };
 

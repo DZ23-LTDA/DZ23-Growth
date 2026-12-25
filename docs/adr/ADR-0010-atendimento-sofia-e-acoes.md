@@ -275,8 +275,10 @@ decisão 20 manda as duas ADRs registrarem o plano, mas **o plano não as numero
 - **Decidido.** `proposeAction({ actionKey, input, channel: 'sofia' | 'mcp' | 'tela', principal })` devolve uma operação
   pendente com `preview { resumo, valorCents, destinatario, efeitos, reversivel, registros }`, `previewHash` e validade de
   **30 minutos**. Aprovar exige `authKind = 'sessao'`, `sofia.approve`, o acesso da ação e o `previewHash` visto; o servidor
-  **refaz a prévia na hora** e, se mudou, devolve `409 ACTION_PREVIEW_STALE`. Token de API, OAuth ou MCP **nunca aprova**
-  (`403 ACTION_REQUIRES_HUMAN`). Ações novas: oportunidade, orçamento, mensagem com modelo, cobrança de título existente e
+  **refaz a prévia na hora** e, se mudou, devolve `409 ACTION_PREVIEW_STALE`. Token de API, OAuth ou MCP **nunca aprova uma
+  proposta da Sofia** (`403 ACTION_REQUIRES_HUMAN`). O pedido feito pela própria conexão de IA é outro caminho (DEC-70): dentro
+  do limite que a pessoa deu, a conexão confirma sozinha; acima dele, ou em dinheiro para fora, acesso e aprovação, só o toque
+  da pessoa com sessão confirma (`planos/F7-adendo-DEC-70.md`). Ações novas: oportunidade, orçamento, mensagem com modelo, cobrança de título existente e
   lembrete; as sete atuais continuam. A cobrança passa a aceitar `amountCents`; o `amount` antigo é lido por texto e recusa
   mais de 2 casas. **Não existem no registro** pagar, transferir, emitir e cancelar nota, mudar acesso e apagar: o pedido
   devolve o link da tela com os dados preparados. A mesma regra vale para o MCP (ADR-0011, D2).

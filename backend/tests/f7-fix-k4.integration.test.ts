@@ -369,8 +369,8 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const recent = await prepare(CADASTRAR, person('Recente SINTETICO'));
     await operations.cancel(principal(), recent.pedido, caller());
     await admin.query('ALTER TABLE public.agent_tool_operations DISABLE TRIGGER USER');
-    await rows("UPDATE public.agent_tool_operations SET created_at = created_at - interval '91 days', expires_at = expires_at - interval '91 days', started_at = started_at - interval '91 days', completed_at = completed_at - interval '91 days' WHERE id::text = $1", old.pedido);
-    await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER');
+    // F7-FIX-K4B: religa mesmo se a mudança falhar; sem a trava, os testes seguintes passariam sem provar nada.
+    try { await rows("UPDATE public.agent_tool_operations SET created_at = created_at - interval '91 days', expires_at = expires_at - interval '91 days', started_at = started_at - interval '91 days', completed_at = completed_at - interval '91 days' WHERE id::text = $1", old.pedido); } finally { await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER'); }
     const events = async () => rows('SELECT action FROM public.agent_tool_audit_events WHERE operation_id::text = $1 ORDER BY occurred_at', old.pedido);
     const before = await events();
     await createAgentRequestsCleanupJob().run({ database, scope: A, checkpoint: async () => undefined } as Json);

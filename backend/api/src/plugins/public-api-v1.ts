@@ -138,11 +138,13 @@ export async function registerPublicApiV1(app: FastifyInstance, config: ConfigSe
           tenantId: tenantId!, companyId: companyId!, credentialRef: credentialRef!, actorId: request.actor!.id, key: idempotencyKeyOf(request), route: `${spec.method} ${spec.url}`, ...(recordId ? { recordId } : {}), body,
         });
         const clientName = await usage.open(connection, request.actor!.id);
-        // A resposta traz o registro gravado: sem direito a ler, a gravação nem começa.
-        if (!await usage.read(connection, 1)) throw new PublicApiError('PUBLIC_API_DAILY_READS');
         const origin = { connectionId: connection.connectionId, clientName: clientName.slice(0, 200), functionKey: `api-v1:${spec.method} ${spec.url}`, operationId: null };
         const status = spec.method === 'POST' ? 201 : 200;
-        const done = await runIdempotent(idempotency, identity, status, now, () => runWithAuditOrigin(async (mark) => { mark(origin); return write({ ...call, body, serviceKey }); }), (error) => {
+        const done = await runIdempotent(idempotency, identity, status, now, async () => {
+          // A resposta traz o registro gravado: sem direito a ler, a gravação nem começa. Só vale para gravação nova: repetir a que deu certo devolve o resultado.
+          if (!await usage.read(connection, 1)) throw new PublicApiError('PUBLIC_API_DAILY_READS');
+          return runWithAuditOrigin(async (mark) => { mark(origin); return write({ ...call, body, serviceKey }); });
+        }, (error) => {
           request.log.error({ event: 'public_api_idempotency_pending', err: error }, 'a chave de idempotência ficou presa até vencer');
         });
         if (done.replayed) {
@@ -152,9 +154,9 @@ export async function registerPublicApiV1(app: FastifyInstance, config: ConfigSe
         request.params = { id: done.id };
         reply.code(done.replayed ? done.responseStatus : status);
         const saved = await answer(call, page.next);
-        // Já gravou: o resto das linhas conta, e a resposta sai de qualquer jeito.
-        const more = rowsIn(saved) - 1;
-        if (more > 0) await usage.read(connection, more);
+        // Já gravou: o resto das linhas conta até encher o teto, e a resposta sai de qualquer jeito.
+        const more = rowsIn(saved) - (done.replayed ? 0 : 1);
+        if (more > 0) await usage.read(connection, more, true);
         return saved;
       },
     });

@@ -89,7 +89,10 @@ function situationOf(operation: ConnectionOperation): OperationSituation {
   }
 }
 
-export function viewOf(operation: ConnectionOperation, card: Pick<FunctionCard, 'title'> | undefined, links: { base: string; touchMessage?: string | undefined }): OperationView {
+/** Desistir é sempre livre, e saber em que pé está também. O que o pedido dizia, só para quem ainda alcança o registro. */
+const HIDDEN: Pick<OperationView, 'resumo' | 'valorCents' | 'efeitos' | 'destinatarios' | 'comoDesfazer'> = { resumo: 'O seu perfil não mostra mais o conteúdo deste pedido.', valorCents: null, efeitos: [], destinatarios: [], comoDesfazer: null };
+
+export function viewOf(operation: ConnectionOperation, card: Pick<FunctionCard, 'title'> | undefined, links: { base: string; touchMessage?: string | undefined; hidden?: boolean }): OperationView {
   const { preview, output } = operation;
   const situacao = situationOf(operation);
   const detail = situacao === 'precisa_toque' ? links.touchMessage : output?.message ?? output?.notice ?? undefined;
@@ -98,6 +101,7 @@ export function viewOf(operation: ConnectionOperation, card: Pick<FunctionCard, 
     destinatarios: preview.recipients, desfaz: preview.reversible, comoDesfazer: preview.undoNote, previewHash: operation.previewHash, validoAte: operation.expiresAt.toISOString(),
     mensagem: [MESSAGES[situacao], detail].filter(Boolean).join(' '),
   };
+  if (links.hidden) return { ...view, ...HIDDEN, mensagem: MESSAGES[situacao] };
   if (situacao === 'precisa_toque') view.link = `${links.base.replace(/\/+$/u, '')}/confirmar/${operation.id}`;
   if ((output || operation.purged) && (situacao === 'concluida' || situacao === 'falhou' || situacao === 'incerto')) view.resultado = { status: output?.status ?? null, dados: output?.data ?? null, textoDeFora: output?.foreignText ?? false };
   return view;

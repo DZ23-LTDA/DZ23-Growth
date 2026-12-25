@@ -18,6 +18,7 @@ import { businessDateOf } from '../../../shared/src/business-date.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { integerOf, rowsOf } from '../connection-permissions/connection-permissions.repository.js';
 import { isRecord } from './json-schema.js';
+import { wordsOf } from './preview-text.js';
 
 import type { ConnectionScope } from '../connection-permissions/types.js';
 import type { DatabaseTransaction } from '../database/index.js';
@@ -31,7 +32,7 @@ export const GUARD_TOUCH: Readonly<Record<GuardTouchReason, string>> = {
   contato_alterado: 'O contato foi cadastrado ou alterado por esta conexão há menos de 24 horas. Confirme no DZ23.',
   texto_de_fora: 'Esta conexão leu há pouco um texto escrito por gente de fora. Confirme no DZ23.',
   pessoa_desconhecida: 'Não dá para saber daqui quem esta ação alcança. Confirme no DZ23.',
-  pedido_igual: 'Já existe um pedido igual sem resultado certo. Confira no DZ23 antes de confirmar.',
+  pedido_igual: 'Já existe um pedido igual ou parecido sem resultado certo. Confira no DZ23 antes de confirmar.',
 };
 
 /** Linhas lidas por conexão no dia. */
@@ -40,8 +41,6 @@ export const DAY_ROWS = 20_000;
 /* ---------------------------------------------------------------- T5, T10 e segredo: a entrada */
 
 const plain = (name: string): string => name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]/gu, '');
-/** 'senhaCertificado' → ['senha', 'certificado']: a palavra vale em qualquer lugar do nome, e 'desenhado' não vira 'senha'. */
-const wordsOf = (name: string): string[] => name.normalize('NFD').replace(/\p{M}/gu, '').replace(/([a-z0-9])([A-Z])/gu, '$1 $2').replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2').toLowerCase().split(/[^a-z0-9]+/u).filter(Boolean);
 /** Uma palavra, ou duas vizinhas juntas ('reply' + 'to'). */
 const says = (words: readonly string[], known: ReadonlySet<string>): boolean => words.some((word, index) => known.has(word) || known.has(`${word}${words[index + 1] ?? ''}`));
 const SECRET = /(?:senha|password|passwd|passphrase|secret|segredo|token|apikey|privatekey|chaveprivada|clientsecret|pfx|pkcs12)$/u;
@@ -189,18 +188,20 @@ class DayLimit extends Error {}
 /**
  * Conta a leitura ANTES de ela sair do servidor. `false` = passou do teto do dia: nada é gravado e nada é entregue. A linha `geral` é a fila
  * da conexão, então duas consultas juntas não passam por cima uma da outra.
+ *
+ * `delivered`: a resposta é de uma gravação que já aconteceu e vai sair de qualquer jeito. Aí conta até encher o teto, em vez de não contar nada.
  */
-export async function recordRead(inScope: <T>(work: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>, ref: ConnectionScope & { connectionId: string }, read: { rows: number; source: string | null }, limit = DAY_ROWS): Promise<boolean> {
+export async function recordRead(inScope: <T>(work: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>, ref: ConnectionScope & { connectionId: string }, read: { rows: number; source: string | null; delivered?: true }, limit = DAY_ROWS): Promise<boolean> {
   try {
     await inScope(async (tx) => {
       const [clock] = await rowsOf(tx, sql`SELECT pg_catalog.clock_timestamp() AS now`);
       const day = businessDateOf(new Date(String(clock?.now)), await readCompanyTimeZone(tx, ref));
       const save = (source: string, rows: number, foreign: boolean) => rowsOf(tx, sql`INSERT INTO public.connection_reads AS kept (tenant_id, company_id, connection_id, business_date, source, rows_read, foreign_text_at)
           VALUES (${ref.tenantId}, ${ref.companyId}, ${ref.connectionId}::uuid, ${day}::date, ${source}, ${rows}::bigint, ${foreign ? sql`pg_catalog.clock_timestamp()` : sql`NULL::timestamptz`})
-        ON CONFLICT (tenant_id, company_id, connection_id, business_date, source) DO UPDATE SET rows_read = kept.rows_read + EXCLUDED.rows_read,
+        ON CONFLICT (tenant_id, company_id, connection_id, business_date, source) DO UPDATE SET rows_read = ${read.delivered ? sql`GREATEST(kept.rows_read, LEAST(kept.rows_read + EXCLUDED.rows_read, ${limit}::bigint))` : sql`kept.rows_read + EXCLUDED.rows_read`},
           foreign_text_at = GREATEST(EXCLUDED.foreign_text_at, kept.foreign_text_at), updated_at = pg_catalog.clock_timestamp() RETURNING rows_read`);
-      const [total] = await save('geral', read.rows, read.source === 'geral');
-      if (integerOf(total?.rows_read) > limit) throw new DayLimit();
+      const [total] = await save('geral', read.delivered ? Math.min(read.rows, limit) : read.rows, read.source === 'geral');
+      if (!read.delivered && integerOf(total?.rows_read) > limit) throw new DayLimit();
       if (read.source !== null && read.source !== 'geral') await save(read.source, 0, true);
     });
     return true;

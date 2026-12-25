@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { ROUTE_ACCESS_INVENTORY } from '../access-control/route-access-inventory.js';
-import { profileReaches } from '../access-control/route-check-mode.js';
+import { profileReaches, profileReachesEveryRecord } from '../access-control/route-check-mode.js';
 import { canonicalJson, sha256 } from '../agent-executions/action-preview.js';
 import { readCompanyTimeZone } from '../companies/business-time-zone.js';
 import { isCompanyStopped, readCompanySettings, readConnection, readDayUsage } from '../connection-permissions/connection-permissions.repository.js';
@@ -18,8 +18,8 @@ import { checkConnection, databaseNow } from '../connection-permissions/usage.js
 import { businessDateOf } from '../../../shared/src/business-date.js';
 import { PUBLIC_SCOPE_KEYS } from '../../../shared/src/public-scopes.js';
 import { runReadOnly } from '../database/read-only.js';
-import { readRecords } from '../database/record-guard.js';
-import { describeFields, fieldProblems, readNames, sentFields, unmeasuredField } from './action-fields.js';
+import { RecordGuard, isRecordRef, readRecords } from '../database/record-guard.js';
+import { describeFields, fieldProblems, paramsOf, readNames, sentFields, unmeasuredField } from './action-fields.js';
 import { AUDITED_READS } from './audited-reads.js';
 import { TooManyPendingError } from './connection-operation.repository.js';
 import { DispatchError, actionCall, amountOf, countOf, createFunctionDispatcher, databaseUsage, dispatchProblem, screenCall } from './dispatcher.js';
@@ -28,6 +28,7 @@ import { fingerprintOf } from './fingerprint.js';
 import { isRecord } from './json-schema.js';
 import { OperationError, messageIn } from './outcome.service.js';
 import { isRead } from './registry.js';
+import { likenessTo, normalizedInput } from './same-request.js';
 
 import type { FastifyInstance } from 'fastify';
 import type { ZodType } from 'zod';
@@ -35,8 +36,9 @@ import type { EffectiveAccess } from '../access-control/access.types.js';
 import type { RouteAccessDecision } from '../access-control/route-access-inventory.js';
 import type { TouchReason, UseCheck } from '../connection-permissions/types.js';
 import type { ConnectionRef } from '../connection-permissions/usage.js';
-import type { RecordVersion } from '../database/record-guard.js';
-import type { ConnectionOperation, ConnectionOperationRepository, OperationPreview, SameOperation } from './connection-operation.repository.js';
+import type { ConnectionScope } from '../connection-permissions/types.js';
+import type { CardProblem, RecordRef, RecordVersion } from '../database/record-guard.js';
+import type { ConnectionOperation, ConnectionOperationRepository, OperationPreview, SameOperation, SameQuery } from './connection-operation.repository.js';
 import type { DispatchPrincipal, FunctionDispatcher } from './dispatcher.js';
 import type { GuardTouchReason } from './external-text-guard.js';
 import type { FunctionCard } from './types.js';
@@ -80,8 +82,9 @@ export interface Draft {
   touch: AnyTouchReason | null;
   /** Os registros conferidos, na versão lida ANTES da prévia. A execução só vale sobre eles. */
   records: RecordVersion[];
-  /** O pedido igual que o resumo avisa. */
+  /** O pedido igual, ou parecido, que o resumo avisa, e como procurá-lo de novo. */
   same: SameOperation | undefined;
+  query: SameQuery;
 }
 
 const ONLY_ON_SCREEN = 'Esta função só pode ser usada na tela do DZ23.';
@@ -102,6 +105,8 @@ export class OperationDrafts {
   private readonly readers = new WeakMap<FunctionCard, Map<string, FunctionCard>>();
   private readonly actionOf = new Map<string, { card: FunctionCard; action: FunctionCard }>();
   private readonly described = new WeakMap<FunctionCard, readonly string[]>();
+  /** Fichas que a execução pegou dizendo o que não é verdade. Não são mais oferecidas por este processo. */
+  private readonly lied = new Set<string>();
 
   constructor(private readonly app: FastifyInstance, private readonly repository: ConnectionOperationRepository, private readonly sources: OperationSources) {
     this.inventory = sources.inventory ?? ROUTE_ACCESS_INVENTORY;
@@ -140,6 +145,23 @@ export class OperationDrafts {
     throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
   }
 
+  /** A ficha está errada, e só rodando se viu. A pessoa usa a tela; quem cuida do sistema vê o registro. */
+  private broken(card: FunctionCard, problem: string, cause?: unknown): OperationError {
+    this.app.log.error({ event: 'connection_operation_card_wrong', functionKey: card.key, problem, ...(cause === undefined ? {} : { err: cause }) }, 'a ficha diz o que não é verdade; a ação foi recusada');
+    return new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
+  }
+
+  /** O que a pessoa conferiu é o que a rota tem de encontrar, e só isso ela pode mudar. */
+  guardOf(card: FunctionCard, { tenantId, companyId }: ConnectionScope, { records }: Draft): RecordGuard {
+    return new RecordGuard({ tenantId, companyId }, records, {
+      untilWrite: card.releaseAfterWrite !== undefined, alsoUpdates: Object.keys(card.alsoUpdates ?? {}),
+      onProblem: (problem: CardProblem) => {
+        this.lied.add(card.key);
+        this.broken(card, problem === 'etapas' ? 'a rota gravou em mais de uma etapa, e a ficha diz writesOnce' : 'a rota mudou um registro que não está em records nem em alsoUpdates');
+      },
+    });
+  }
+
   /** A conexão pode esta função agora? Recusa vira erro com o motivo; `precisa_toque` volta. */
   async assertConnection(connection: ConnectionRef, card: FunctionCard): Promise<Exclude<UseCheck, { status: 'recusado' }>> {
     const answer = await this.app.database.withTenantScope(connection, (tx) => checkConnection(tx, connection, card));
@@ -161,7 +183,7 @@ export class OperationDrafts {
   }
 
   payloadHash(card: FunctionCard, payload: unknown): string {
-    return sha256(canonicalJson({ v: 1, functionKey: card.key, input: payload }));
+    return sha256(canonicalJson({ v: 2, functionKey: card.key, input: isRecord(payload) ? normalizedInput(card, payload) : payload }));
   }
 
   /** Lê em nome da conexão: a pessoa, o perfil e a conexão são conferidos em cada leitura. */
@@ -223,6 +245,44 @@ export class OperationDrafts {
     if (decision && !profileReaches(card.route, decision, actor.userId, access)) throw new OperationError('OPERATION_ACCESS_DENIED');
   }
 
+  /**
+   * Antes de devolver um resumo ou um resultado guardado: a pessoa ainda alcança ISTO? Perfil com recorte ("basta uma", "só os seus", conta, centro
+   * de custo) não se decide de fora: a rota da prévia é lida de novo, com o acesso de agora. `false` = não deu para saber, e o conteúdo não sai.
+   */
+  async seesContent(actor: OperationActor, card: FunctionCard, operation: ConnectionOperation): Promise<boolean> {
+    await this.assertProfile(actor, card);
+    // O conteúdo já foi apagado: não há o que esconder, nem entrada para perguntar.
+    if (operation.purged || !card.preview || !isRecord(operation.input)) return true;
+    const { preview } = card;
+    const access = await actor.accessNow();
+    const decisions = [this.inventory[card.route], ...(preview.kind === 'entrada' ? [] : [this.inventory[preview.route]])];
+    if (decisions.every((decision) => profileReachesEveryRecord(decision, actor.userId, access))) return true;
+    // Sem rota de prévia não há a quem perguntar. Enquanto espera, o pedido só diz o que a própria pessoa enviou; depois, traz a resposta da rota.
+    if (preview.kind === 'entrada') return operation.status === 'pending_approval';
+    try {
+      await this.before(actor, card, operation.input);
+      return true;
+    } catch (error) {
+      if (error instanceof OperationError && [401, 403, 404].includes(error.statusCode)) throw new OperationError('OPERATION_ACCESS_DENIED', { cause: error });
+      this.app.log.warn({ event: 'connection_operation_content_hidden', operationId: operation.id, functionKey: card.key, err: error }, 'não deu para conferir se a pessoa ainda alcança o registro; o conteúdo do pedido não saiu');
+      return false;
+    }
+  }
+
+  /** Os registros que a ficha diz mudar. Vazio só para quem escreveu que não muda nenhum. */
+  private refsOf(card: FunctionCard, payload: Record<string, unknown>): RecordRef[] {
+    if (!card.records) return [];
+    let refs: unknown;
+    try { refs = card.records(payload); } catch (error) { throw this.broken(card, 'records quebrou com uma entrada válida', error); }
+    if (!Array.isArray(refs) || refs.length === 0 || !refs.every(isRecordRef)) throw this.broken(card, 'records não disse nenhum registro, ou disse um código ou uma tabela que não existe');
+    const found = new Set(refs.map(({ id }) => id.toLowerCase()));
+    const params = isRecord(payload.params) ? payload.params : {};
+    // O endereço da rota diz qual registro ela muda: a ficha que fala de outro protege o registro errado.
+    const names = paramsOf(card.route);
+    if (names.length > 0 && !names.some((name) => found.has(String(params[name]).toLowerCase()))) throw this.broken(card, 'records não fala do registro do endereço da rota');
+    return refs;
+  }
+
   private filled(card: FunctionCard, payload: Record<string, unknown>, before: unknown): Record<string, unknown> {
     const added = card.fromBefore?.(payload, before);
     // Campo do servidor que a IA mandou e o servidor não trocou: ninguém o veria no resumo.
@@ -231,8 +291,8 @@ export class OperationDrafts {
     return added === undefined ? payload : { ...payload, body: { ...(isRecord(payload.body) ? payload.body : {}), ...added } };
   }
 
-  /** O mesmo esquema que a rota da tela confere, com a chave que o servidor vai pôr. */
-  private assertInput(card: FunctionCard, input: Record<string, unknown>, operationId: string): void {
+  /** O mesmo esquema que a rota da tela confere, com a chave que o servidor vai pôr. `early`: sem cobrar o que o servidor ainda vai preencher. */
+  private assertInput(card: FunctionCard, input: Record<string, unknown>, operationId: string, early = false): void {
     const inBody = card.retry.kind === 'chave' && !/^idempotency-key$/iu.test(card.retry.field) ? { [card.retry.field]: operationId } : {};
     for (const part of ['params', 'query', 'body'] as const) {
       const schema = card.input[part];
@@ -242,8 +302,9 @@ export class OperationDrafts {
         continue;
       }
       const parsed = schema.safeParse(value ?? {});
-      if (!parsed.success) {
-        const issues = parsed.error.issues.slice(0, 10).map(({ path, message }) => ({ campo: cleanText(path.join('.'), 80), problema: cleanText(message, 200) }));
+      const wrong = parsed.success ? [] : parsed.error.issues.filter(({ path }) => !(early && part === 'body' && card.fields?.[String(path[0])] === 'servidor'));
+      if (wrong.length > 0) {
+        const issues = wrong.slice(0, 10).map(({ path, message }) => ({ campo: cleanText(path.join('.'), 80), problema: cleanText(message, 200) }));
         throw new OperationError('OPERATION_INPUT_INVALID', { message: `Os dados enviados não servem para esta função. ${issues.map(({ campo, problema }) => (campo ? `${campo}: ${problema}` : problema)).join(' ')}`.slice(0, 500), details: { campos: issues } });
       }
     }
@@ -253,8 +314,14 @@ export class OperationDrafts {
   async build(actor: OperationActor, card: FunctionCard, payload: Record<string, unknown>, id: string): Promise<Draft> {
     const { connection } = actor;
     await this.assertProfile(actor, card);
+    if (this.lied.has(card.key)) throw new OperationError('OPERATION_FUNCTION_UNKNOWN', { message: ONLY_ON_SCREEN });
+    // Entrada errada é recusada antes de qualquer leitura.
+    this.assertInput(card, payload, id, true);
+    const refs = this.refsOf(card, payload);
     // Lidos antes da prévia: o que mudar daqui em diante, a execução percebe.
-    const records = await this.app.database.withTenantScope(connection, (tx) => readRecords(tx, connection, card.records?.(payload) ?? []));
+    const records = await this.app.database.withTenantScope(connection, (tx) => readRecords(tx, connection, refs));
+    const missing = records.some(({ version }) => version === null);
+    if (missing && (!card.preview || card.preview.kind === 'entrada')) throw new OperationError('OPERATION_INPUT_INVALID', { message: 'Registro não encontrado. Confira o código enviado.' });
     let before: unknown;
     try {
       before = await this.before(actor, card, payload);
@@ -262,6 +329,8 @@ export class OperationDrafts {
       if (!(error instanceof DispatchError)) throw error;
       throw new OperationError(error.code === 'FUNCTION_CONNECTION_REFUSED' ? 'OPERATION_CONNECTION_REFUSED' : error.code === 'FUNCTION_INPUT_INVALID' ? 'OPERATION_INPUT_INVALID' : 'OPERATION_PREVIEW_REFUSED', { message: error.message, statusCode: error.statusCode, details: error.reason ? { motivo: error.reason } : {}, cause: error });
     }
+    // A prévia achou o registro, e a ficha não: ela aponta para a tabela errada, e a trava não protegeria nada.
+    if (missing) throw this.broken(card, 'records aponta para um registro que não existe, e a prévia leu outro');
     const input = this.filled(card, payload, before);
     this.assertInput(card, input, id);
     try {
@@ -287,7 +356,8 @@ export class OperationDrafts {
     if (!recipientsHaveRecord(recipients)) throw new OperationError('OPERATION_INPUT_INVALID', { message: 'O destinatário precisa ter cadastro no DZ23.' });
 
     const payloadHash = this.payloadHash(card, payload);
-    const same = await this.repository.lastSame(connection, payloadHash, id);
+    const query: SameQuery = { functionKey: card.key, payloadHash, likeness: likenessTo(card, payload) };
+    const same = await this.repository.lastSame(connection, query, id);
     const { warning, limit, names } = await this.app.database.withTenantScope(connection, async (tx) => {
       const zone = await readCompanyTimeZone(tx, connection);
       const state = await readConnection(tx, connection, connection.connectionId, false);
@@ -313,7 +383,7 @@ export class OperationDrafts {
       undoNote: told.undoNote === undefined ? null : cleanText(told.undoNote, 300), recipients: recipients.slice(0, 50).map(({ name, channel }) => `${quoted(name)} (${channel})`),
     };
     const fingerprint = fingerprintOf(before);
-    return { before, input, payloadHash, preview, fingerprint, records, same, touch: limit, previewHash: this.hash({ id, connectionId: connection.connectionId, functionKey: card.key, payloadHash, fingerprint, preview }) };
+    return { before, input, payloadHash, preview, fingerprint, records, same, query, touch: limit, previewHash: this.hash({ id, connectionId: connection.connectionId, functionKey: card.key, payloadHash, fingerprint, preview }) };
   }
 
   hash(parts: { id: string; connectionId: string; functionKey: string; payloadHash: string; fingerprint: string; preview: OperationPreview }): string {
@@ -329,13 +399,13 @@ export class OperationDrafts {
   }
 }
 
-/** O começo do resumo quando já existe um pedido igual. */
+/** O começo do resumo quando já existe um pedido igual ou parecido. */
 function warningOf(same: SameOperation | undefined, timeZone: string): string {
   if (same === undefined) return '';
   const time = same.at.toLocaleTimeString('pt-BR', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false });
-  if (same.state === 'concluido') return `Atenção: igual ao que foi feito às ${time}. `;
+  if (same.state === 'concluido') return `Atenção: ${same.likeness} ao que foi feito às ${time}. `;
   const day = same.at.toLocaleDateString('pt-BR', { timeZone, day: '2-digit', month: '2-digit' });
-  return `Atenção: um pedido igual de ${day} às ${time} ${same.state === 'incerto' ? 'ficou sem resposta, e não se sabe se aconteceu' : 'ainda está em andamento'}. `;
+  return `Atenção: um pedido ${same.likeness} de ${day} às ${time} ${same.state === 'incerto' ? 'ficou sem resposta, e não se sabe se aconteceu' : 'ainda está em andamento'}. `;
 }
 
 const KEY = /^[A-Za-z0-9._-]{8,128}$/u;
@@ -343,7 +413,7 @@ const KEY = /^[A-Za-z0-9._-]{8,128}$/u;
 export class PrepareService {
   constructor(private readonly drafts: OperationDrafts, private readonly repository: ConnectionOperationRepository) {}
 
-  async prepare(principal: DispatchPrincipal, key: string, input: unknown, idempotencyKey: string, { requestId, signal = new AbortController().signal }: OperationCaller): Promise<ConnectionOperation> {
+  async prepare(principal: DispatchPrincipal, key: string, input: unknown, idempotencyKey: string, { requestId, signal = new AbortController().signal }: OperationCaller): Promise<{ operation: ConnectionOperation; /** A pessoa ainda alcança o conteúdo dele. */ visible: boolean }> {
     const connection = connectionOf(principal);
     const card = this.drafts.actionCard(key);
     if (!KEY.test(idempotencyKey)) throw new OperationError('OPERATION_KEY_INVALID');
@@ -354,13 +424,16 @@ export class PrepareService {
       if (operation.functionKey !== key || operation.requestedBy !== principal.actor.id || operation.payloadHash !== this.drafts.payloadHash(card, payload)) throw new OperationError('OPERATION_KEY_REUSED');
       return operation;
     };
+    const actor = this.drafts.byConnection(principal, signal);
     const known = await this.repository.findByKey(connection, stored);
-    if (known) return same(known);
+    // Repetir a chave devolve o pedido guardado: vale o acesso de agora, como nas outras portas.
+    if (known) return { operation: same(known), visible: await this.drafts.seesContent(actor, card, known) };
 
     const id = randomUUID();
-    const { preview, previewHash, payloadHash, fingerprint, touch } = await this.drafts.build(this.drafts.byConnection(principal, signal), card, payload, id);
-    return same(await this.repository.insert({
+    const { preview, previewHash, payloadHash, fingerprint, touch } = await this.drafts.build(actor, card, payload, id);
+    const operation = same(await this.repository.insert({
       ...connection, id, functionKey: key, requestedBy: principal.actor.id, requestId, idempotencyKey: stored, payloadHash, input: payload, previewHash, preview, fingerprint, touchReason: touch,
     }, { action: 'connection.operation.prepare', outcome: 'success', actorId: principal.actor.id, requestId }).catch((error: unknown) => { throw error instanceof TooManyPendingError ? new OperationError('OPERATION_TOO_MANY_PENDING', { cause: error }) : error; }));
+    return { operation, visible: true };
   }
 }

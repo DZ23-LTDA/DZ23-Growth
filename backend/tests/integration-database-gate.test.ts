@@ -7,7 +7,7 @@ import { integrationDatabaseMode } from './helpers/integration-database.js';
 
 /*
  * F0-C4b item 1: teste de integração com banco FALHA (não pula) quando CI=true e falta a URL.
- * Localmente, sem as variáveis, continua pulando. O job de unidade do CI exclui os
+ * Localmente, sem as variáveis, continua pulando. O job de unidade do CI (backend-testes) exclui os
  * *.integration.test.ts (rodam só no job postgres-integration, que tem as URLs).
  */
 const testsDirectory = fileURLToPath(new URL('./', import.meta.url));
@@ -94,7 +94,7 @@ describe('portão dos testes de integração com banco (F0-C4b item 1)', () => {
   });
 
   it('o job de unidade do CI exclui as suítes de integração e o job do Postgres roda todas', () => {
-    const backendJob = ciJob('backend');
+    const backendJob = ciJob('backend-testes');
     expect(backendJob.length).toBeGreaterThan(0);
     expect(backendJob).toContain('npm run test:coverage -- --exclude "tests/**/*.integration.test.ts"');
     const postgresJob = ciJob('postgres-integration');

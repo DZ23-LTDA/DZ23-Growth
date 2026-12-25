@@ -109,14 +109,17 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   const salesOf = (quoteId: string) => count('sales_documents', `kind = 'venda' AND source_document_id::text = '${quoteId}'`);
   const trail = (operation: string) => rows('SELECT action, resource, via_connection_id::text AS conexao, via_client_name AS aplicativo, via_function_key AS funcao FROM public.audit_trail WHERE via_operation_id::text = $1', operation);
   const steps = async (operation: string) => (await rows('SELECT action FROM public.agent_tool_audit_events WHERE operation_id::text = $1 ORDER BY occurred_at', operation)).map(({ action }) => action.replace('connection.operation.', ''));
-  /** Como se tivessem passado os minutos. Só o administrador, com os gatilhos desligados nesta transação. */
-  const age = async (operation: string, minutes: number) => {
-    await rows(`WITH a AS (UPDATE public.connection_daily_usage SET created_at = created_at - make_interval(mins => ${minutes}) WHERE operation_id::text = $1) SELECT 1`, operation).catch(async () => { await admin.query('ALTER TABLE public.connection_daily_usage DISABLE TRIGGER USER'); await rows(`UPDATE public.connection_daily_usage SET created_at = created_at - make_interval(mins => ${minutes}) WHERE operation_id::text = $1`, operation); await admin.query('ALTER TABLE public.connection_daily_usage ENABLE TRIGGER USER'); });
-    await admin.query('ALTER TABLE public.agent_tool_operations DISABLE TRIGGER USER');
-    await rows(`UPDATE public.agent_tool_operations SET created_at = created_at - make_interval(mins => ${minutes}), expires_at = expires_at - make_interval(mins => ${minutes}), started_at = started_at - make_interval(mins => ${minutes}) WHERE id::text = $1`, operation);
-    await admin.query('ALTER TABLE public.agent_tool_operations ENABLE TRIGGER USER');
+  /** Só o administrador, com os gatilhos da tabela desligados. F7-FIX-K4B: religa sempre, senão uma falha no meio deixaria os outros testes sem trava. */
+  const withoutTriggers = async (table: string, work: () => Promise<unknown>) => {
+    await admin.query(`ALTER TABLE public.${table} DISABLE TRIGGER USER`);
+    try { await work(); } finally { await admin.query(`ALTER TABLE public.${table} ENABLE TRIGGER USER`); }
   };
-  const clean = () => rows('DELETE FROM public.connection_daily_usage WHERE company_id = $1', A.companyId).catch(async () => { await admin.query('ALTER TABLE public.connection_daily_usage DISABLE TRIGGER USER'); await rows('DELETE FROM public.connection_daily_usage WHERE company_id = $1', A.companyId); await admin.query('ALTER TABLE public.connection_daily_usage ENABLE TRIGGER USER'); });
+  /** Como se tivessem passado os minutos. */
+  const age = async (operation: string, minutes: number) => {
+    await rows(`WITH a AS (UPDATE public.connection_daily_usage SET created_at = created_at - make_interval(mins => ${minutes}) WHERE operation_id::text = $1) SELECT 1`, operation).catch(() => withoutTriggers('connection_daily_usage', () => rows(`UPDATE public.connection_daily_usage SET created_at = created_at - make_interval(mins => ${minutes}) WHERE operation_id::text = $1`, operation)));
+    await withoutTriggers('agent_tool_operations', () => rows(`UPDATE public.agent_tool_operations SET created_at = created_at - make_interval(mins => ${minutes}), expires_at = expires_at - make_interval(mins => ${minutes}), started_at = started_at - make_interval(mins => ${minutes}) WHERE id::text = $1`, operation));
+  };
+  const clean = () => rows('DELETE FROM public.connection_daily_usage WHERE company_id = $1', A.companyId).catch(() => withoutTriggers('connection_daily_usage', () => rows('DELETE FROM public.connection_daily_usage WHERE company_id = $1', A.companyId)));
 
   beforeAll(async () => {
     await admin.connect();
@@ -357,8 +360,14 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
   });
 
   it('dinheiro para fora, acesso e aprovação: a conexão só prepara; acesso ainda pede entrada recente', async () => {
-    const alone = { params: { id: randomUUID() } };
-    for (const [card, input] of [[PAGAR, alone], [APROVAR, alone], [PERFIL, { body: { name: 'x SINTETICO', grants: [], scopes: {} } }]] as const) {
+    // F7-FIX-K4B: o lote precisa existir. Antes o teste preparava com um código qualquer, e o serviço aceitava registro que não existe.
+    const lot = async (number: number) => {
+      const id = randomUUID();
+      await rows(`INSERT INTO public.fin_payment_batches (id, tenant_id, company_id, number, bank_account_id, scheduled_for, total_cents, items_count, items_hash, required_approvals, items_updated_by, idempotency_key, created_by)
+        VALUES ($1, $2, $3, $4, $5, '2026-12-20', 1000, 1, $6, 1, $7, $8, $7)`, id, A.tenantId, A.companyId, number, account, 'a'.repeat(64), people.ana, `lote-${id}`);
+      return { params: { id } };
+    };
+    for (const [card, input] of [[PAGAR, await lot(9001)], [APROVAR, await lot(9002)], [PERFIL, { body: { name: 'x SINTETICO', grants: [], scopes: {} } }]] as const) {
       const view = await prepare(card, input);
       expect(view, card.key).toMatchObject({ situacao: 'precisa_toque' });
       expect(await confirm(view), card.key).toMatchObject({ situacao: 'precisa_toque' });
@@ -491,9 +500,7 @@ describeWithIntegrationDatabase(['TENANT_DATABASE_INTEGRATION_URL', 'TENANT_MIGR
     const reason = (id: string) => inScope((tx) => guardReason(tx, ref, { card: reply, input: { params: { id } }, before: null, recipients: [], records: [{ table: 'parties', id: randomUUID() }] })); // F7-FIX-K4: ação que alcança alguém diz quem.
     expect([await reason(first), await reason(second)]).toEqual([null, 'texto_de_fora']);
     // F7-FIX-K4: a marca não volta no tempo nem para o teste; só o dono da tabela, com a trava desligada, simula a passagem de meia hora.
-    await admin.query('ALTER TABLE public.connection_reads DISABLE TRIGGER USER');
-    await rows("UPDATE public.connection_reads SET foreign_text_at = now() - interval '31 minutes' WHERE connection_id::text = $1", connections.ana2);
-    await admin.query('ALTER TABLE public.connection_reads ENABLE TRIGGER USER');
+    await withoutTriggers('connection_reads', () => rows("UPDATE public.connection_reads SET foreign_text_at = now() - interval '31 minutes' WHERE connection_id::text = $1", connections.ana2));
     expect(await reason(second)).toBeNull();
 
     await rows("UPDATE public.connection_reads SET rows_read = $2 WHERE connection_id::text = $1 AND source = 'geral'", connections.ana2, DAY_ROWS - 1);

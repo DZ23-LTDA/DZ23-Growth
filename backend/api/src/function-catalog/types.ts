@@ -5,7 +5,7 @@
  * A permissão da conexão guarda grupo E área (R-F7-76): função que chega depois, em área nova, não liga sozinha.
  */
 import type { ZodType } from 'zod';
-import type { RecordRef } from '../database/record-guard.js';
+import type { GuardedTable, RecordRef } from '../database/record-guard.js';
 
 export const FUNCTION_GROUPS = ['consultar', 'cadastrar', 'vender_cobrar', 'fiscal', 'financeiro', 'mensagens', 'configuracoes'] as const;
 export type FunctionGroup = typeof FUNCTION_GROUPS[number];
@@ -48,6 +48,8 @@ export interface ActionField {
   as: 'centavos' | 'data' | 'texto' | 'sim_nao' | 'registro' | 'quantidade' | 'percentual' | 'estrutura';
   /** Número que não entra no valor da ação: escreva por quê. Sem isto, o servidor confere que ele muda o valor. */
   outsideAmount?: string;
+  /** Desconto, abatimento ou retenção: quanto maior, menor o valor da ação. Sem isto, aumentar o campo tem de aumentar o valor. */
+  lowers?: true;
   /** Só em `registro`: de onde sai o nome mostrado no lugar do código. */
   table?: 'parties' | 'fin_bank_accounts' | 'fin_categories' | 'catalog_items' | 'price_lists' | 'salespeople';
 }
@@ -89,12 +91,21 @@ export interface FunctionCard {
   describe?(input: unknown, before: unknown): ActionPreview;
   /**
    * Toda ação diz: cada campo que a rota aceita, com o nome que a pessoa lê. O servidor escreve no resumo tudo o que veio (F7-FIX-K4). Com prévia
-   * lida do registro, `params` fica de fora: é o próprio registro.
+   * lida do registro, o código do endereço fica de fora: é o próprio registro. Com dois códigos no endereço, os dois entram (`params.x`).
    */
   fields?: ActionFields;
-  /** Os registros conferidos na prévia, tirados SÓ da entrada. Obrigatório quando a prévia lê algo: se mudarem antes de a rota gravar, nada é feito. */
+  /**
+   * Os registros que a ação muda, tirados SÓ da entrada: se mudarem antes de a rota gravar, nada é feito. Toda ação diz `records` ou `createsOnly`,
+   * nunca os dois. O serviço recusa lista vazia, código inválido e registro que não existe, e confere no banco que a rota não mudou outro (F7-FIX-K4B).
+   */
   records?(input: unknown): RecordRef[];
-  /** A rota grava e depois fala com terceiro (a SEFAZ): depois da primeira gravação ela não para mais no meio. Escreva por quê. */
+  /** A ação só cria registro novo. Escreva por quê. Não vale em rota com código no endereço nem com prévia que lê um registro. */
+  createsOnly?: string;
+  /** A rota também muda outros registros de uma tabela protegida: escreva por quê, por tabela. Sem isto, a gravação é desfeita. */
+  alsoUpdates?: Readonly<Partial<Record<GuardedTable, string>>>;
+  /** Toda ação diz UM dos dois. `writesOnce`: a rota grava tudo numa transação só (há prova em teste). O servidor conta, e ficha que mentiu para de valer. */
+  writesOnce?: true;
+  /** A rota grava mais de uma vez, ou grava e depois fala com terceiro (a SEFAZ): depois da primeira gravação ela não para mais no meio. Escreva por quê. */
   releaseAfterWrite?: string;
   /** Toda ação diz: a conta em centavos inteiros, ou 'sem_valor' escrito. `input` é a entrada inteira: `{ params, query, body }`. */
   amountCents?: ((input: unknown, before: unknown) => number) | 'sem_valor';

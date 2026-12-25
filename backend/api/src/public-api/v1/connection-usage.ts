@@ -16,8 +16,8 @@ export interface V1ConnectionRef extends ConnectionScope { connectionId: string 
 export interface V1ConnectionUsage {
   /** O nome da conexão, para a trilha. Deixa a linha que a contagem usa pronta. */
   open(connection: V1ConnectionRef, actorId: string): Promise<string>;
-  /** `false` = passou do teto do dia: nada é contado, e nada pode ser entregue. */
-  read(connection: V1ConnectionRef, rows: number): Promise<boolean>;
+  /** `false` = passou do teto do dia: nada é contado, e nada pode ser entregue. `delivered`: já gravou e vai sair; conta até encher o teto. */
+  read(connection: V1ConnectionRef, rows: number, delivered?: true): Promise<boolean>;
 }
 
 export function databaseConnectionUsage(database: Pick<DatabaseService, 'withTenantScope'>): V1ConnectionUsage {
@@ -31,7 +31,7 @@ export function databaseConnectionUsage(database: Pick<DatabaseService, 'withTen
       if (!state.configured) await ensureConnection(tx, state, actorId);
       return state.name;
     }),
-    read: (connection, rows) => recordRead((work) => database.withTenantScope(scopeOf(connection), work), connection, { rows, source: null }),
+    read: (connection, rows, delivered) => recordRead((work) => database.withTenantScope(scopeOf(connection), work), connection, { rows, source: null, ...(delivered ? { delivered } : {}) }),
   };
 }
 

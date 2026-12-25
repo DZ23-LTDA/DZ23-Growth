@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { describeFields, fieldProblems, sentFields, unmeasuredField } from '../api/src/function-catalog/action-fields.js';
 import { ACTION_CARDS } from '../api/src/function-catalog/index.js';
-import { BAIXAR, CADASTRAR, CONVERTER, FICHAS } from './helpers/f7-fichas-acao.js';
+import { BAIXAR, CADASTRAR, CONVERTER, FICHAS, PAGAR } from './helpers/f7-fichas-acao.js';
 
 import type { ActionField, FunctionCard } from '../api/src/function-catalog/types.js';
 
@@ -58,5 +58,52 @@ describe('F7-FIX-K4: nenhum campo aceito pela rota fica fora do resumo', () => {
     const { sent } = sentFields(BAIXAR, input);
     expect(unmeasuredField(BAIXAR, input, sent, () => 10_000)).toBe('interestCents');
     expect(unmeasuredField(BAIXAR, input, sent, ({ body }) => 10_000 + (body as { interestCents: number }).interestCents)).toBeUndefined();
+  });
+});
+
+/* F7-FIX-K4B: o que a segunda revisão fez passar. */
+describe('F7-FIX-K4B: a ficha errada é recusada', () => {
+  const without = (card: FunctionCard, ...names: (keyof FunctionCard)[]): FunctionCard => Object.fromEntries(Object.entries(card).filter(([name]) => !names.includes(name as keyof FunctionCard))) as unknown as FunctionCard;
+  const problems = (card: FunctionCard) => fieldProblems(card).join(' ');
+
+  it('N1: toda ação diz o registro que muda, ou diz que só cria e por quê', () => {
+    expect(problems(without(CADASTRAR, 'createsOnly'))).toContain('a ficha não diz qual (records)');
+    expect(problems({ ...CADASTRAR, createsOnly: ' ' })).toContain('createsOnly');
+    expect(problems({ ...CONVERTER, createsOnly: 'não muda nada' })).toContain('createsOnly');
+    // O endereço fala de um registro que existe: não é "só cria", mesmo que a prévia não leia nada.
+    expect(problems({ ...without(PAGAR, 'records'), createsOnly: 'não muda nada' })).toContain('createsOnly');
+    expect(problems({ ...CONVERTER, alsoUpdates: { parties: ' ' } })).toContain('alsoUpdates');
+  });
+
+  it('N4: toda ação diz em quantas etapas a rota grava', () => {
+    expect(problems(without(CONVERTER, 'writesOnce'))).toContain('writesOnce');
+    expect(problems({ ...CONVERTER, releaseAfterWrite: 'fala com terceiro' })).toContain('writesOnce');
+    expect(problems({ ...without(CONVERTER, 'writesOnce'), releaseAfterWrite: ' ' })).toContain('writesOnce');
+    expect(problems({ ...without(CONVERTER, 'writesOnce'), releaseAfterWrite: 'fala com terceiro' })).toBe('');
+  });
+
+  it('N6: a conta em que juros diminuem, desconto aumenta ou só uma parte entra é recusada', () => {
+    const input = { params: { id: 'x' }, body: { paidOn: '2026-12-15', interestCents: 500, discountCents: 100 } };
+    const { sent } = sentFields(BAIXAR, input);
+    const measured = (amount: (body: { interestCents: number; discountCents: number }) => number) => unmeasuredField(BAIXAR, input, sent, (changed) => { const cents = amount(changed.body as never); return cents < 0 ? null : cents; });
+    expect(measured(({ interestCents, discountCents }) => 10_000 + interestCents - discountCents)).toBeUndefined();
+    expect(measured(({ interestCents, discountCents }) => 10_000 - Math.trunc(interestCents / 100) - discountCents)).toBe('interestCents');
+    expect(measured(({ interestCents, discountCents }) => 10_000 + Math.trunc(interestCents / 100) - discountCents)).toBe('interestCents');
+    expect(measured(({ interestCents, discountCents }) => 10_000 + interestCents + discountCents)).toBe('discountCents');
+    expect(problems({ ...BAIXAR, fields: { ...BAIXAR.fields, interestCents: { label: 'Juros', as: 'centavos', lowers: true } } })).toContain('interestCents');
+  });
+
+  it('N6: com dois códigos no endereço, os dois são declarados e aparecem no resumo', () => {
+    const two = { ...CONVERTER, route: 'POST /api/sales/documents/:id/convert/:targetId', input: { ...CONVERTER.input, params: z.strictObject({ id: z.uuid(), targetId: z.uuid() }) } } as FunctionCard;
+    expect(problems(two)).toContain('params.targetId');
+    const declared = { ...two, fields: { 'params.id': { label: 'Orçamento', as: 'registro' }, 'params.targetId': { label: 'Destino', as: 'registro' }, ...two.fields } } as FunctionCard;
+    expect(problems(declared)).toBe('');
+    expect(describeFields(sentFields(declared, { params: { id: 'um', targetId: 'dois' }, body: { to: 'venda' } }).sent, new Map())).toBe('Orçamento: código "um"; Destino: código "dois"; Transformar em: "venda"');
+  });
+
+  it('N6: dinheiro em texto não escapa pelo nome', () => {
+    const named = (name: string) => problems({ ...CADASTRAR, input: { body: z.strictObject({ [name]: z.string() }) }, fields: { [name]: { label: 'Campo', as: 'texto' } } });
+    for (const name of ['amountPaid', 'valorPago', 'saldo', 'balanceDue', 'totalAPagar', 'unitPrice', 'valor_do_frete', 'jurosMora']) expect(named(name), name).toContain('parece valor');
+    for (const name of ['paymentMethod', 'discountType', 'tipoDesconto', 'priceListName', 'paidOn', 'discountReason', 'name', 'notes']) expect(named(name), name).toBe('');
   });
 });

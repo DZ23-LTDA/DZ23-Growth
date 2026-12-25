@@ -11,3 +11,6 @@ export function cleanText(value: unknown, max: number): string {
 export function quoted(value: unknown, max = 80): string {
   return `"${cleanText(value, max).replace(/["“”„‟«»]/gu, "'")}"`;
 }
+
+/** 'senhaCertificado' → ['senha', 'certificado']: a palavra vale em qualquer lugar do nome, e 'desenhado' não vira 'senha'. */
+export const wordsOf = (name: string): string[] => name.normalize('NFD').replace(/\p{M}/gu, '').replace(/([a-z0-9])([A-Z])/gu, '$1 $2').replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2').toLowerCase().split(/[^a-z0-9]+/u).filter(Boolean);

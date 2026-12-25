@@ -48,8 +48,9 @@ const actionCard: FunctionCard = {
   key: 'sintetico.criar', title: 'Criar SINTETICO', description: 'Cria um registro SINTETICO.', keywords: [], route: 'POST /api/sintetico',
   groups: ['vender_cobrar'], area: 'vendas', risk: 'alto', input: { body: saleBody }, foreignText: false, preview: { kind: 'entrada' },
   describe: () => ({ summary: 'Criar SINTETICO', effects: [], reversible: false }), amountCents: (input) => (input as { total: number }).total, countItems: 'um',
-  // F7-FIX-K4: a ficha completa agora declara os campos e o registro; sem isso, cada caso abaixo teria um segundo problema.
-  fields: { note: { label: 'Observação', as: 'texto' }, total: { label: 'Total', as: 'centavos' } }, records: () => [],
+  // F7-FIX-K4 e K4B: a ficha completa declara os campos, que só cria e que grava de uma vez; sem isso, cada caso abaixo teria um segundo problema.
+  // Antes dizia `records: () => []`, a lista vazia que o serviço passou a recusar.
+  fields: { note: { label: 'Observação', as: 'texto' }, total: { label: 'Total', as: 'centavos' } }, createsOnly: 'cria um registro SINTETICO', writesOnce: true,
   retry: { kind: 'unica' }, directory: false, since: 1,
 };
 /** A mesma ação com outro corpo, e todos os campos dele declarados como o servidor pede: o caso continua com UM problema só, o que ele prova. */
@@ -206,7 +207,7 @@ describe('catálogo de funções: o que derruba', () => {
     ['risco tela sem exceção', { ...actionCard, risk: 'tela' as const }, 'exceção'],
     ['exceção fora do risco tela', { ...actionCard, exception: 'dinheiro' as const }, 'exceção'],
     ['exceção na vitrine publicada', { ...actionCard, risk: 'tela' as const, exception: 'dinheiro' as const, directory: true }, 'vitrine'],
-    ['prévia em rota que não existe', { ...actionCard, preview: { kind: 'rota' as const, route: 'POST /api/fantasma' } }, 'POST /api/fantasma'],
+    ['prévia em rota que não existe', { ...without(actionCard, 'createsOnly'), records: () => [{ table: 'parties' as const, id: '00000000-0000-4000-8000-000000000001' }], preview: { kind: 'rota' as const, route: 'POST /api/fantasma' } }, 'POST /api/fantasma'],
     ['resultado em rota que não existe', { ...actionCard, outcome: { route: 'GET /api/fantasma' } }, 'GET /api/fantasma'],
     ['desfazer por ficha que não existe', { ...actionCard, undo: 'sintetico.nada' }, 'sintetico.nada'],
     ['ação disfarçada de consulta', { ...actionCard, groups: ['consultar' as const] }, 'grupo'],
@@ -215,7 +216,9 @@ describe('catálogo de funções: o que derruba', () => {
     ['corpo diferente do da rota', withBody(z.object({ total: z.string() })), 'corpo'],
     ['corpo da rota esquecido na ficha', withBody(), 'corpo'],
     ['F7-FIX-K4: campo do corpo que a pessoa não veria', { ...actionCard, fields: { total: actionCard.fields!.total! } }, 'o campo note é aceito pela rota'],
-    ['F7-FIX-K4: prévia de registro sem dizer qual', { ...without(actionCard, 'records'), preview: { kind: 'registro' as const, route: 'GET /api/sintetico' } }, 'records'],
+    ['F7-FIX-K4: prévia de registro sem dizer qual', { ...without(actionCard, 'createsOnly'), preview: { kind: 'registro' as const, route: 'GET /api/sintetico' } }, 'records'],
+    ['F7-FIX-K4B: ação que não diz o que muda nem que só cria', without(actionCard, 'createsOnly'), 'createsOnly'],
+    ['F7-FIX-K4B: ação que não diz se grava de uma vez', without(actionCard, 'writesOnce'), 'writesOnce'],
   ])('%s', (_name, card, text) => {
     const problems = mini([readCard, card]);
     expect(problems).toHaveLength(1);

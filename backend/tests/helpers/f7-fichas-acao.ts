@@ -16,6 +16,8 @@ type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any -- a 
 const id = z.strictObject({ id: z.uuid() });
 const base = { keywords: [], foreignText: false, countItems: 'um', directory: false, since: 1 } as const;
 const body = { retry: { kind: 'chave', field: 'idempotencyKey' } } as const;
+/** A rota grava tudo numa transação só; a prova de cada uma está em `f7-fix-k4b.integration.test.ts`. */
+const umaVez = { writesOnce: true } as const;
 const reais = (cents: number) => `R$ ${(cents / 100).toFixed(2).replace('.', ',')}`;
 const SERVIDOR = 'servidor';
 const como = (as: ActionField['as']) => (label: string, more: Partial<ActionField> = {}): ActionField => ({ label, as, ...more });
@@ -31,7 +33,7 @@ const valorDaBaixa = ({ body: sent }: Json, { amountDue: due }: Json): number | 
 };
 
 export const CONVERTER: FunctionCard = {
-  ...base, ...body, key: 'vendas.prova_converter', title: 'Transformar orçamento em venda', description: 'Prova.', route: 'POST /api/sales/documents/:id/convert', groups: ['vender_cobrar'], area: 'vendas', risk: 'alto',
+  ...base, ...body, ...umaVez, key: 'vendas.prova_converter', title: 'Transformar orçamento em venda', description: 'Prova.', route: 'POST /api/sales/documents/:id/convert', groups: ['vender_cobrar'], area: 'vendas', risk: 'alto',
   input: { params: id, body: convertSalesDocumentBodySchema }, preview: { kind: 'registro', route: 'GET /api/sales/documents/:id' },
   // Um orçamento por vez, embora `installments` seja lista.
   countItems: () => 1, resultItems: () => 1, maxItems: 1, records: venda,
@@ -45,18 +47,18 @@ export const CONVERTER: FunctionCard = {
   outcome: { route: 'GET /api/sales/documents/:id', judge: (document: Json) => (document.status === 'convertido' ? 'aconteceu' : 'nao_aconteceu') },
 };
 export const BAIXAR: FunctionCard = {
-  ...base, ...body, key: 'financeiro.prova_baixar', title: 'Dar baixa numa parcela', description: 'Prova.', route: 'POST /api/finance/installments/:id/settle', groups: ['financeiro'], area: 'financeiro', risk: 'alto',
+  ...base, ...body, ...umaVez, key: 'financeiro.prova_baixar', title: 'Dar baixa numa parcela', description: 'Prova.', route: 'POST /api/finance/installments/:id/settle', groups: ['financeiro'], area: 'financeiro', risk: 'alto',
   input: { params: id, body: settleBody }, preview: { kind: 'registro', route: 'GET /api/finance/installments/:id/amount-due', query: z.object({ payDate: z.string() }), input: (input: Json) => ({ params: input.params, query: { payDate: input.body.paidOn } }) },
   records: (input: Json) => [{ table: 'fin_installments', id: input.params.id }],
   fields: {
     paidOn: data('Data do pagamento'), bankAccountId: registro('Conta', { table: 'fin_bank_accounts' }), method: texto('Forma de pagamento'), principalCents: centavos('Principal'), fineCents: centavos('Multa'),
-    interestCents: centavos('Juros'), discountCents: centavos('Desconto'), idempotencyKey: SERVIDOR,
+    interestCents: centavos('Juros'), discountCents: centavos('Desconto', { lowers: true }), idempotencyKey: SERVIDOR,
   },
   amountCents: (input: Json, before: Json) => valorDaBaixa(input, before) ?? Number.NaN,
   describe: (input: Json, before: Json) => ({ summary: `Dar baixa de ${valorDaBaixa(input, before) === undefined ? 'parte da parcela' : reais(valorDaBaixa(input, before)!)} em ${input.body.paidOn}.`, amountCents: valorDaBaixa(input, before), effects: ['A parcela fica paga e o valor entra na conta.'], reversible: true, undoNote: 'Estorne a baixa.' }),
 };
 export const CADASTRAR: FunctionCard = {
-  ...base, ...body, key: 'cadastros.prova_criar', title: 'Cadastrar pessoa', description: 'Prova.', route: 'POST /api/parties', groups: ['cadastrar'], area: 'cadastros', risk: 'medio',
+  ...base, ...body, ...umaVez, createsOnly: 'a pessoa ainda não existe', key: 'cadastros.prova_criar', title: 'Cadastrar pessoa', description: 'Prova.', route: 'POST /api/parties', groups: ['cadastrar'], area: 'cadastros', risk: 'medio',
   input: { body: createPartyBodySchema }, preview: { kind: 'entrada' }, amountCents: 'sem_valor',
   fields: {
     idempotencyKey: SERVIDOR, kind: texto('Tipo de pessoa'), 'roles[]': texto('Papel'), name: texto('Nome'), document: texto('CPF ou CNPJ'), taxpayerIndicator: texto('Contribuinte do ICMS'), 'tags[]': texto('Etiqueta'),
@@ -92,7 +94,7 @@ export const EMITIR: FunctionCard = {
   } },
 };
 export const AVISAR: FunctionCard = {
-  ...base, ...body, key: 'vendas.prova_avisar', title: 'Enviar a proposta por e-mail', description: 'Prova.', route: 'POST /api/sales/documents/:id/send-email', groups: ['mensagens'], area: 'vendas', risk: 'medio',
+  ...base, ...body, ...umaVez, key: 'vendas.prova_avisar', title: 'Enviar a proposta por e-mail', description: 'Prova.', route: 'POST /api/sales/documents/:id/send-email', groups: ['mensagens'], area: 'vendas', risk: 'medio',
   input: { params: id, body: z.strictObject({ idempotencyKey: z.string(), message: z.string().optional(), to: z.string().optional() }) }, preview: { kind: 'registro', route: 'GET /api/sales/documents/:id' }, amountCents: 'sem_valor',
   fields: { idempotencyKey: SERVIDOR, message: texto('Mensagem'), to: texto('Para') }, records: venda,
   recipients: (_input, before: Json) => [{ recordId: before.partyId, name: before.partyName ?? 'Cliente', channel: 'email' }],
@@ -100,14 +102,14 @@ export const AVISAR: FunctionCard = {
 };
 /** Só terminam com a pessoa: mudança de acesso, dinheiro para fora e aprovação. */
 export const PERFIL: FunctionCard = {
-  ...base, key: 'empresa.prova_perfil', title: 'Criar perfil de acesso', description: 'Prova.', route: 'POST /api/access/profiles', groups: ['configuracoes'], area: 'empresa', risk: 'tela', exception: 'acesso', retry: { kind: 'unica' },
+  ...base, ...umaVez, createsOnly: 'o perfil ainda não existe', key: 'empresa.prova_perfil', title: 'Criar perfil de acesso', description: 'Prova.', route: 'POST /api/access/profiles', groups: ['configuracoes'], area: 'empresa', risk: 'tela', exception: 'acesso', retry: { kind: 'unica' },
   countItems: () => 1, resultItems: () => 1, maxItems: 1,
   input: { body: z.strictObject({ name: z.string(), grants: z.array(z.unknown()), scopes: z.unknown() }) }, preview: { kind: 'entrada' }, amountCents: 'sem_valor',
   fields: { name: texto('Nome'), 'grants[]': estrutura('Permissão'), scopes: estrutura('Alcance') },
   describe: (input: Json) => ({ summary: `Criar o perfil ${quoted(input.body.name)}.`, effects: ['O perfil pode ser dado a alguém.'], reversible: true }),
 };
 const semRegistro = (key: string, route: FunctionCard['route'], exception: 'dinheiro' | 'aprovacao'): FunctionCard => ({
-  ...base, key, title: key, description: 'Prova.', route, groups: ['financeiro'], area: 'financeiro', risk: 'tela', exception, retry: { kind: 'unica' }, input: { params: id }, noBody: true, preview: { kind: 'entrada' }, amountCents: 'sem_valor',
+  ...base, ...umaVez, records: (input: Json) => [{ table: 'fin_payment_batches', id: input.params.id }], key, title: key, description: 'Prova.', route, groups: ['financeiro'], area: 'financeiro', risk: 'tela', exception, retry: { kind: 'unica' }, input: { params: id }, noBody: true, preview: { kind: 'entrada' }, amountCents: 'sem_valor',
   fields: { 'params.id': registro('Lote') },
   describe: () => ({ summary: 'Prova de ação só com a pessoa.', effects: [], reversible: false }),
 });

@@ -9,6 +9,7 @@
  */
 import { decideAccess } from './access-policy.js';
 
+import type { AccessTarget } from './access-policy.js';
 import type { EffectiveAccess } from './access.types.js';
 import type { RouteAccessCheck, RouteAccessDecision } from './route-inventory/builders.js';
 
@@ -61,4 +62,15 @@ export function profileReaches(route: string, decision: RouteAccessDecision | un
   const fixed = THIS_AND_ONE.get(route);
   if (fixed === undefined) return checks.every(can);
   return checks.filter(([resource]) => resource === fixed).every(can) && checks.some((check) => check[0] !== fixed && can(check));
+}
+
+/**
+ * O perfil alcança QUALQUER registro da rota? Só com todas as permissões dela, nenhuma "só os seus" e sem recorte de conta ou de centro de custo.
+ * Quando a resposta é não, `profileReaches` não basta para um registro certo: quem sabe é a rota.
+ */
+export function profileReachesEveryRecord(decision: RouteAccessDecision | undefined, userId: string, access: EffectiveAccess): boolean {
+  if (!decision) return false;
+  // Um registro sem dono, sem conta e sem centro de custo: só passa quem não tem recorte nenhum.
+  const record: AccessTarget['record'] = {};
+  return decision.kind !== 'profile' || decision.checks.every(([resource, action]) => decideAccess(userId, access, { resource, action, record }).allowed);
 }

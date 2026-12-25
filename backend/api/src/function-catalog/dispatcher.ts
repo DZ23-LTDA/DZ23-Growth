@@ -241,7 +241,7 @@ export function createFunctionDispatcher(app: FastifyInstance, options: Function
     const identity = { tenantId: connection.tenantId, companyId: connection.companyId, userId: principal.actor.id, connectionId: principal.grantId, clientId: principal.clientId, tokenId: principal.tokenId, scopes: principal.scopes, resource: principal.resource, expiresAt: principal.expiresAt };
     return withDispatchTicket({ functionKey: card.key, method, path, url, address, gate, operationId, guard, identity }, async () => {
       const answer = await app.inject({ method, url, headers, remoteAddress: address, ...(payload === undefined ? {} : { payload }) });
-      const refused = guardedStatus(guard);
+      const refused = guardedStatus(guard, answer.statusCode);
       if (refused) return { status: refused.status, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(refused.body)) };
       return { status: answer.statusCode, headers: answer.headers, body: answer.rawPayload };
     });
